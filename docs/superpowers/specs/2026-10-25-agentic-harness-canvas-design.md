@@ -86,30 +86,58 @@ inputs and outputs per iteration, token counts and cost. Persisted in SQLite.
 
 ## 6. Execution model
 
-The engine is an event-driven scheduler, not a topological sort:
+The engine is an event-driven dataflow scheduler, not a topological sort.
 
-1. A node becomes ready when every connected **required** input port has a value
-   from the current wave. Optional ports may be empty.
-2. Ready nodes run concurrently (asyncio), bounded by a per-run concurrency
+**Readiness and re-firing (Claude's call).** Every input port holds its last
+received value for the duration of the run. A node fires when (a) every
+*required* input port has received a value at least once, and (b) at least one
+connected input port has received a *new* value since the node last fired.
+Ports fed only by a back-edge (an edge whose source is a Loop node's `retry`
+output, or any edge the user marks as a back-edge) are implicitly optional for
+the first firing. When a node emits, every node downstream of it is
+re-evaluated, not just nodes up to the Loop. This is what makes the mockup's
+agent fire on iteration 1 with `brief` only, and again on iteration 2 when
+only `feedback` changes.
+
+1. Ready nodes run concurrently (asyncio), bounded by a per-run concurrency
    limit (default 4).
-3. When a node finishes it publishes values on its output ports; downstream
+2. When a node finishes it publishes values on its output ports; downstream
    nodes re-evaluate readiness.
-4. **Cycles**: a node's inputs are per-iteration. A Loop node emits on its
-   `retry` port, which feeds back upstream; the upstream node runs again with
-   the new values. Each node tracks its iteration count. A run-wide
-   `max_iterations_per_node` (default 20) and the Loop node's own `max`
-   prevent infinite loops.
-5. **Agent nodes** loop internally (tool-call loop) and emit once when done or
-   when their own `max_steps` is hit. Internal steps still produce events so
-   the timeline shows them.
-6. **Human input** nodes pause the run, raise a "waiting for input" event, and
+3. **Cycles**: a Loop node emits on its `retry` port, which feeds back
+   upstream; the upstream node fires again under the rule above. Each node
+   tracks its iteration count. A run-wide `max_iterations_per_node`
+   (default 20) and the Loop node's own `max` prevent infinite loops.
+4. **Agent nodes** loop internally (tool-call loop) and emit once when done or
+   when their own `max_steps` is hit. Internal steps produce events so the
+   timeline shows them nested under the agent's iteration; they do not count
+   as node iterations.
+5. **Human input** nodes pause the run, raise a "waiting for input" event, and
    resume when the UI submits a value.
-7. **Stop** cancels in-flight tasks and marks the run stopped. **Step** runs
-   until the next node finishes, then pauses. **Run from here** re-runs one
-   node with its last recorded inputs and optionally continues downstream.
+6. **Stop** cancels in-flight tasks and marks the run stopped. **Step** runs
+   until the next node finishes, then pauses.
+7. **Run from here (Claude's call)** always creates a *new* run with
+   `parent_run_id` set, seeded with the chosen node's last recorded inputs,
+   iteration counters reset. "Continue downstream" lets the new run proceed
+   past that node under normal rules, including re-entering a loop. The
+   inspector's History tab counts executions of that node across all runs of
+   the workflow.
 8. Values flowing on edges are JSON-serializable. Large values (documents,
    file contents) are stored once in the run store and passed by reference;
    the inspector shows them in full.
+9. **Restarts (Claude's call).** Stage 1 runs are not resumable. Run state
+   lives in memory; events are appended to SQLite as they happen. On backend
+   start, any run left in `running` or `waiting` is marked `interrupted`.
+   The event log is written so that a replayable scheduler can be added later
+   without a schema change: every state transition is an event with the
+   node id, iteration, and payload reference.
+
+**Sub-workflows and Parallel map (Claude's call).** A `Sub-workflow` node runs
+another saved workflow as a child run, mapping its inputs/outputs to ports.
+`Parallel map` takes a list and a sub-workflow and runs one child run per item
+concurrently (bounded), collecting outputs into a list. This gives
+"a subgraph per item" without per-instance value scoping inside one run;
+child runs appear nested in the timeline. Mapping a single node over a list is
+done by wrapping that node in a one-node sub-workflow.
 
 ## 7. Node families and the initial node set
 
@@ -129,13 +157,20 @@ product, not this list):
 | Classify & Rank | Classifier (labels via LLM), Router (by label → N outputs), Ranker (LLM pairwise/listwise), Top-K filter |
 | Code | Python, Shell, JSON transform (jq-like / Python expression) |
 | External | HTTP request, MCP tool, Webhook out |
-| Control flow | Condition, Loop/Until, Merge, Parallel map, Human input |
+| Control flow | Condition, Loop/Until, Merge, Sub-workflow, Parallel map, Human input |
 | Evaluate | LLM judge (rubric from Goal criteria or custom), Rubric score (deterministic checks), Compare A/B, Report |
 
-Agent tools: an Agent node has a `tools` input port. Any Code, External, or
-Inference node can be wired into it; the engine exposes those nodes to the
-agent as callable tools (name, description, JSON schema from the node's
-input ports). This is how "an agent with search and python" is drawn.
+**Agent tools (Claude's call).** Every node card has one extra handle,
+`as tool`, distinct from its output ports. Wiring it into an Agent node's
+`tools` port is a *tool edge* (`kind: "tool"` in the workflow JSON) and
+exposes that node to the agent as a callable tool: name from the node title,
+description from the node's config, parameters from the tool node's input
+ports that are **not** already wired from upstream (wired ports are fixed
+arguments, resolved from their current held values). A tool invocation runs
+the node out-of-band: it does not emit on the node's normal output edges, does
+not advance its iteration counter, and is recorded in the timeline as a tool
+call nested under the agent's step. This is how "an agent with search and
+python" is drawn.
 
 ## 8. Prompts and templating
 
@@ -231,16 +266,30 @@ class NodeType:
     family: str                     # "inference"
     name: str                       # "llm_call"
     title: str                      # "LLM call"
-    inputs: list[Port]              # Port(name, type, required, many)
-    outputs: list[Port]
     Config: type[BaseModel]         # pydantic; drives the inspector form
+    def ports(self, config: Config | None) -> tuple[list[Port], list[Port]]
+                                    # Port(name, type, required, many)
     async def run(self, ctx: RunContext, inputs: dict, config: Config) -> dict
 ```
 
+**Ports are config-derived (Claude's call).** `ports(config)` returns the
+input and output ports for a given config; the default implementation returns
+static class-level `inputs`/`outputs`, which most nodes use. Nodes whose ports
+depend on configuration (Router by labels, Python with declared
+inputs/outputs, Merge arity, Workflow input, Sub-workflow) override it. The
+frontend calls `POST /api/nodes/{type}/ports` with the node's config
+(debounced) whenever config changes and re-renders handles; edges to ports that
+disappear are removed with a warning.
+
 `ctx` gives: goal, provider access, event emitter (log, stream chunk,
 progress), run store (read previous outputs, memory), cancellation token,
-iteration number. The registry exports every type as JSON
-(ports + config JSON Schema + ui hints) to the frontend.
+iteration number, and `call_tool(node_id, args)` for agents. The registry
+exports every type as JSON (static ports + config JSON Schema + ui hints) to
+the frontend.
+
+Port types: `text`, `json`, `list`, `documents`, `messages`, `number`,
+`boolean`, `any`. Edges connect when types match or either side is `any`;
+the engine does not coerce.
 
 ## 14. Stages
 
@@ -274,3 +323,9 @@ iteration number. The registry exports every type as JSON
 - Agent tools = wired nodes exposed as tools.
 - Goal injection as shared context with per-node opt-out.
 - Concurrency and iteration caps and their defaults.
+- Dataflow readiness rule with held values and implicit-optional back-edges.
+- Parallel map as child runs of a sub-workflow, not per-instance scoping.
+- Tool edges as a distinct edge kind from a per-node `as tool` handle.
+- Config-derived ports via `ports(config)`.
+- Stage-1 runs are not resumable across backend restarts; interrupted instead.
+- "Run from here" creates a new run with `parent_run_id`.
