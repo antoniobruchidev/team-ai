@@ -1,0 +1,52 @@
+from __future__ import annotations
+
+from typing import AsyncIterator, Literal, Protocol
+
+from pydantic import BaseModel
+
+
+class Message(BaseModel):
+    role: Literal["system", "user", "assistant"]
+    content: str
+
+
+class ProviderRequest(BaseModel):
+    model: str
+    messages: list[Message]
+    max_tokens: int = 16000
+    temperature: float | None = None
+    effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
+    json_schema: dict | None = None
+
+
+class Usage(BaseModel):
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
+class TextDelta(BaseModel):
+    text: str
+
+
+class Done(BaseModel):
+    text: str
+    usage: Usage
+    stop_reason: str | None = None
+    model: str
+
+
+ProviderEvent = TextDelta | Done
+
+
+class ProviderError(Exception):
+    """A provider call failed; `status` is the HTTP status when there was one."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class Provider(Protocol):
+    name: str
+
+    def stream(self, req: ProviderRequest) -> AsyncIterator[ProviderEvent]: ...
