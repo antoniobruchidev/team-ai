@@ -62,6 +62,7 @@ interface FieldContext {
   variables: string[]
   defs: Record<string, Schema>
   emit: (v: unknown) => void
+  patch: (patch: Record<string, unknown>) => void
 }
 
 function renderField(ctx: FieldContext): ReactNode {
@@ -70,7 +71,7 @@ function renderField(ctx: FieldContext): ReactNode {
   const base = { id, value, nullable, onChange: emit }
   if (widget === 'prompt') return <PromptField {...base} variables={ctx.variables} />
   if (widget === 'model') return <ModelField {...base} provider={ctx.siblings.provider} />
-  if (widget === 'provider') return <ProviderField {...base} />
+  if (widget === 'provider') return <ProviderField {...base} model={ctx.siblings.model} onPatch={ctx.patch} />
   if (widget?.startsWith('code:')) {
     const language = widget.slice('code:'.length)
     if (language === 'json' && s.type !== 'string') return <JsonField {...base} editor />
@@ -109,6 +110,7 @@ export default function SchemaForm({ schema, value, widgets = {}, onChange, vari
         const control = renderField({
           id, name, field, widget, value: value[name], siblings: value, variables, defs,
           emit: (v) => onChange({ [name]: v }),
+          patch: onChange,
         })
         return (
           <div key={name} className={inline ? 'sf-field sf-inline' : 'sf-field'}>

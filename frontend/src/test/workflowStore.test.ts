@@ -162,10 +162,24 @@ describe('workflow store', () => {
       k: 5, opts: { a: 1 },
     })
     expect(useWorkflow.getState().dirty).toBe(true)
+    await vi.waitFor(() => expect(mocked.ports).toHaveBeenLastCalledWith('num', { k: 5, opts: { a: 1 } }))
     await flush()
-    expect(mocked.ports).toHaveBeenLastCalledWith('num', { k: 5, opts: { a: 1 } })
     expect(useWorkflow.getState().portsByNode[n1].inputs).toEqual([])
     expect(useWorkflow.getState().workflow!.edges).toHaveLength(0)
+  })
+
+  it('ports refresh is debounced per node', async () => {
+    vi.useFakeTimers()
+    await setup()
+    const n1 = useWorkflow.getState().addNode('num', { x: 0, y: 0 })
+    await vi.advanceTimersByTimeAsync(0)
+    mocked.ports.mockClear()
+    for (let k = 0; k < 5; k++) useWorkflow.getState().updateConfig(n1, { k })
+    await vi.advanceTimersByTimeAsync(299)
+    expect(mocked.ports).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mocked.ports).toHaveBeenCalledTimes(1)
+    expect(mocked.ports).toHaveBeenCalledWith('num', { k: 4, opts: { a: 1 } })
   })
 
   it('save is debounced to one PUT', async () => {

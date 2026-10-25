@@ -203,9 +203,18 @@ function CatalogSelect({ id, value, options, onChange }: FieldProps<unknown> & {
   )
 }
 
-export function ProviderField(props: FieldProps<unknown>) {
+/** Changing provider also resets a model that the new provider's catalog lacks. */
+export function ProviderField(
+  props: FieldProps<unknown> & { model: unknown; onPatch: (patch: Record<string, unknown>) => void },
+) {
+  const { model, onPatch, ...rest } = props
   const data = useCatalog()
-  return <CatalogSelect {...props} options={data?.providers.map((p) => p.name) ?? []} />
+  const onChange = (provider: unknown) => {
+    const ids = data?.models.filter((m) => m.provider === provider).map((m) => m.id) ?? []
+    if (typeof model === 'string' && ids.includes(model)) onPatch({ provider })
+    else onPatch({ provider, model: ids[0] ?? '' })
+  }
+  return <CatalogSelect {...rest} onChange={onChange} options={data?.providers.map((p) => p.name) ?? []} />
 }
 
 export function ModelField(props: FieldProps<unknown> & { provider: unknown }) {

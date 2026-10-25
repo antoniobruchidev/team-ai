@@ -1,5 +1,6 @@
 import Editor, { type Monaco, type OnMount } from '@monaco-editor/react'
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
+import './monacoSetup'
 
 export interface CodeEditorHandle {
   /** Inserts text at the cursor (or appends when the editor is not mounted yet). */

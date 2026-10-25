@@ -8,6 +8,8 @@ vi.mock('@monaco-editor/react', () => ({
   ),
 }))
 
+vi.mock('../components/monacoSetup', () => ({})) // keep real Monaco out of jsdom
+
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
   const model = (id: string, provider: string) => ({ id, provider, input_per_m: 0, output_per_m: 0, context: null })
@@ -91,10 +93,12 @@ describe('SchemaForm', () => {
     await screen.findByRole('option', { name: 'fake' })
     expect(options('Model')).toEqual(['claude-opus-5-5', 'claude-haiku-4-5'])
     await userEvent.selectOptions(screen.getByLabelText('Provider'), 'fake')
-    expect(onChange).toHaveBeenCalledWith({ provider: 'fake' })
+    expect(onChange).toHaveBeenLastCalledWith({ provider: 'fake', model: 'fake-echo' })
     rerender(
-      <SchemaForm schema={llm} value={{ provider: 'fake', model: 'claude-opus-5-5' }} widgets={{ model: 'model' }} onChange={onChange} />,
+      <SchemaForm schema={llm} value={{ provider: 'fake', model: 'fake-echo' }} widgets={{ model: 'model' }} onChange={onChange} />,
     )
-    expect(options('Model').filter((v) => v !== 'claude-opus-5-5')).toEqual(['fake-echo'])
+    expect(options('Model')).toEqual(['fake-echo'])
+    await userEvent.selectOptions(screen.getByLabelText('Provider'), 'anthropic')
+    expect(onChange).toHaveBeenLastCalledWith({ provider: 'anthropic', model: 'claude-opus-5-5' })
   })
 })

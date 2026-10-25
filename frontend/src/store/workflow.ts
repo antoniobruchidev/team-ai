@@ -42,6 +42,7 @@ export interface WorkflowState {
 }
 
 const SAVE_DEBOUNCE_MS = 500
+const PORTS_DEBOUNCE_MS = 300
 
 export function isBackEdge(edge: WfEdge, workflow: Workflow): boolean {
   if (edge.back) return true
@@ -82,6 +83,14 @@ let saveTimer: ReturnType<typeof setTimeout> | null = null
 let saveChain: Promise<void> = Promise.resolve() // serializes PUTs so they land in order
 let editSeq = 0 // bumps on every edit; lets save() know whether it saved the latest state
 const portsSeq: Record<string, number> = {} // latest ports request per node
+const portsTimers: Record<string, ReturnType<typeof setTimeout>> = {} // pending refresh per node
+
+function cancelPortsRefresh(id?: string) {
+  for (const key of id === undefined ? Object.keys(portsTimers) : [id]) {
+    clearTimeout(portsTimers[key])
+    delete portsTimers[key]
+  }
+}
 
 function cancelPendingSave() {
   if (saveTimer !== null) clearTimeout(saveTimer)
@@ -135,6 +144,16 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     if (kept.length !== wf.edges.length) edit((w) => ({ ...w, edges: kept }))
   }
 
+  // Trailing debounce per node: config edits arrive per keystroke.
+  const schedulePortsRefresh = (id: string) => {
+    cancelPortsRefresh(id)
+    portsTimers[id] = setTimeout(() => {
+      delete portsTimers[id]
+      const node = get().workflow?.nodes.find((n) => n.id === id)
+      if (node) void refreshPorts(node)
+    }, PORTS_DEBOUNCE_MS)
+  }
+
   const putWorkflow = async () => {
     const wf = get().workflow
     if (!wf) return
@@ -169,6 +188,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
 
     open: async (slug) => {
       cancelPendingSave()
+      cancelPortsRefresh()
       const { workflow, issues } = await api.workflow(slug)
       set({ workflow, issues, selectedId: null, dirty: false, saving: false, portsByNode: {} })
       await Promise.all(workflow.nodes.map(refreshPorts))
@@ -198,6 +218,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
         nodes: w.nodes.filter((n) => n.id !== id),
         edges: w.edges.filter((e) => e.source !== id && e.target !== id),
       }))
+      cancelPortsRefresh(id)
       const rest = { ...get().portsByNode }
       delete rest[id]
       set({ portsByNode: rest, selectedId: get().selectedId === id ? null : get().selectedId })
@@ -216,8 +237,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
         ...w,
         nodes: w.nodes.map((n) => (n.id === id ? { ...n, config: { ...n.config, ...patch } } : n)),
       }))
-      const node = get().workflow!.nodes.find((n) => n.id === id)!
-      void refreshPorts(node)
+      schedulePortsRefresh(id)
     },
 
     setTitle: (id, title) => patchNode(id, { title }),
