@@ -11,6 +11,7 @@ import {
   type NodeChange,
 } from '@xyflow/react'
 import { useCallback, useMemo, useState, type DragEvent, type MouseEvent } from 'react'
+import { useRun } from '../store/run'
 import { createFlowNodeMapper, toFlowEdges, type HarnessFlowNode, type Measured } from '../store/flow'
 import { useWorkflow, type Position } from '../store/workflow'
 import { LIBRARY_SEARCH_ID, NODE_DRAG_MIME } from './Library'
@@ -43,7 +44,23 @@ export default function Canvas() {
       ),
     [storeNodes, dragging],
   )
-  const edges = useMemo(() => toFlowEdges(workflow, selectedEdges), [workflow, selectedEdges])
+  // Comma-joined ids keep the selector's result a primitive, so unrelated run events don't re-render.
+  const runningKey = useRun((s) =>
+    Object.keys(s.nodes)
+      .filter((id) => s.nodes[id].status === 'running')
+      .sort()
+      .join(','),
+  )
+  const flowEdges = useMemo(() => toFlowEdges(workflow, selectedEdges), [workflow, selectedEdges])
+  const edges = useMemo(() => {
+    if (!runningKey) return flowEdges
+    const running = new Set(runningKey.split(','))
+    return flowEdges.map((e) =>
+      running.has(e.source)
+        ? { ...e, className: e.className ? `${e.className} edge-active` : 'edge-active' }
+        : e,
+    )
+  }, [flowEdges, runningKey])
 
   const onNodesChange = useCallback((changes: NodeChange<HarnessFlowNode>[]) => {
     const store = useWorkflow.getState()

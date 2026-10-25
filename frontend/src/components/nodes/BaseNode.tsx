@@ -2,6 +2,7 @@ import { Handle, Position, type NodeProps } from '@xyflow/react'
 import { memo } from 'react'
 import type { PortInfo } from '../../types'
 import type { HarnessFlowNode } from '../../store/flow'
+import { useRun } from '../../store/run'
 
 function summarize(config: Record<string, unknown>): string {
   if (typeof config.model === 'string' && config.model) return config.model
@@ -32,10 +33,17 @@ function BaseNode({ data, selected }: NodeProps<HarnessFlowNode>) {
   const { node, info, ports } = data
   const color = typeof info?.ui.color === 'string' ? info.ui.color : 'var(--mut)'
   const summary = summarize(node.config).split('\n')[0]
+  const run = useRun((s) => s.nodes[node.id])
+  const status = run && run.status !== 'idle' ? ` node-${run.status}` : ''
   return (
-    <div className={`hnode${selected ? ' selected' : ''}`}>
+    <div
+      className={`hnode${selected ? ' selected' : ''}${status}`}
+      title={run?.status === 'failed' ? run.error : undefined}
+    >
       <div className="hnode-head" style={{ background: color }}>
         <span className="hnode-title">{node.title || info?.title || node.type}</span>
+        {run && run.iteration > 1 && <span className="hnode-iter">iter {run.iteration}</span>}
+        {run?.status === 'done' && <span className="hnode-check" aria-label="done">✓</span>}
         <span className="hnode-type">{node.type}</span>
       </div>
       {summary && <div className="hnode-summary">{summary}</div>}
@@ -47,6 +55,7 @@ function BaseNode({ data, selected }: NodeProps<HarnessFlowNode>) {
           {ports.outputs.map((p) => renderPort(p, 'out'))}
         </div>
       </div>
+      {run?.preview && <div className="hnode-preview">{run.preview}</div>}
     </div>
   )
 }

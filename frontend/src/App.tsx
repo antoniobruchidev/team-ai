@@ -2,10 +2,21 @@ import { ReactFlowProvider } from '@xyflow/react'
 import { useEffect, useRef, useState } from 'react'
 import { api } from './api/client'
 import Canvas from './components/Canvas'
+import HumanInputDialog from './components/HumanInputDialog'
 import Inspector from './components/Inspector'
 import Library from './components/Library'
+import RunPanel from './components/RunPanel'
 import TopBar from './components/TopBar'
+import { isLive, useRun } from './store/run'
 import { useWorkflow } from './store/workflow'
+
+/** Loads the run list and re-attaches to a run still in progress (e.g. after a page reload). */
+async function restoreRuns(slug: string): Promise<void> {
+  const run = useRun.getState()
+  await run.loadRuns(slug)
+  const latest = useRun.getState().runs[0]
+  if (latest && isLive(latest.status)) await run.attach(latest.id)
+}
 
 async function resolveSlug(): Promise<string> {
   const params = new URLSearchParams(window.location.search)
@@ -29,9 +40,14 @@ export default function App() {
     const { loadRegistry, open } = useWorkflow.getState()
     loadRegistry()
       .then(resolveSlug)
-      .then(open)
+      .then(async (slug) => {
+        await open(slug)
+        await restoreRuns(slug).catch(() => {}) // run history is optional; the editor still works
+      })
       .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)))
   }, [])
+
+  useEffect(() => () => useRun.getState().detach(), [])
 
   return (
     <>
@@ -43,7 +59,8 @@ export default function App() {
         </ReactFlowProvider>
         <Inspector />
       </div>
-      <div className="runpanel">Run panel</div>
+      <RunPanel />
+      <HumanInputDialog />
     </>
   )
 }

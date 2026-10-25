@@ -1,22 +1,136 @@
+import { useEffect, useRef, useState } from 'react'
+import { isLive, useRun } from '../store/run'
 import { useWorkflow } from '../store/workflow'
+import { fmtElapsed, shortId } from './runpanel/format'
+
+/** Current time in seconds, ticking once a second while `active`. */
+function useNow(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now() / 1000)
+  useEffect(() => {
+    if (!active) return
+    const tick = () => setNow(Date.now() / 1000)
+    const first = setTimeout(tick, 0) // catch up right away after going live
+    const every = setInterval(tick, 1000)
+    return () => {
+      clearTimeout(first)
+      clearInterval(every)
+    }
+  }, [active])
+  return now
+}
+
+function RunChip() {
+  const run = useRun((s) => s.run)
+  const status = useRun((s) => s.status)
+  const done = useRun((s) => Object.values(s.nodes).filter((n) => n.status === 'done').length)
+  const total = useWorkflow((s) => s.workflow?.nodes.length ?? 0)
+  const live = isLive(status)
+  const now = useNow(live)
+  if (!run) return null
+  const end = live ? now : (run.finished_at ?? now)
+  const tone =
+    status === 'completed' ? 'ok' : status === 'failed' ? 'err' : live ? 'run' : 'muted'
+  return (
+    <span className={`chip chip-run-${tone}`} title={status ?? ''}>
+      run #{shortId(run.id)} · {status} · {fmtElapsed(end - run.started_at)} · {done}/{total} nodes
+    </span>
+  )
+}
+
+function RunsMenu({ slug }: { slug: string }) {
+  const [open, setOpen] = useState(false)
+  const runs = useRun((s) => s.runs)
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [open])
+
+  const toggle = () => {
+    if (!open) void useRun.getState().loadRuns(slug).catch(() => {})
+    setOpen((o) => !o)
+  }
+
+  return (
+    <div className="runs-menu" ref={ref}>
+      <button type="button" onClick={toggle} aria-haspopup="menu" aria-expanded={open}>
+        Runs ▾
+      </button>
+      {open && (
+        <div className="runs-list" role="menu">
+          {runs.length === 0 && <div className="runs-empty">No runs yet</div>}
+          {runs.map((r) => (
+            <button
+              key={r.id}
+              type="button"
+              role="menuitem"
+              className="runs-item"
+              onClick={() => {
+                setOpen(false)
+                void useRun.getState().attach(r.id).catch(() => {}) // keeps the current view
+              }}
+            >
+              <span className="runs-id">#{shortId(r.id)}</span>
+              <span className={`pill pill-${r.status}`}>{r.status}</span>
+              <span className="runs-when">{new Date(r.started_at * 1000).toLocaleString()}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
 
 export default function TopBar() {
   const name = useWorkflow((s) => s.workflow?.name ?? '')
+  const slug = useWorkflow((s) => s.workflow?.slug ?? '')
   const saving = useWorkflow((s) => s.saving)
   const dirty = useWorkflow((s) => s.dirty)
   const invalid = useWorkflow((s) => s.issues.some((i) => i.level === 'error'))
+  const runStatus = useRun((s) => s.status)
+  const live = isLive(runStatus)
+  const [error, setError] = useState<string | null>(null)
 
   const status = saving ? 'saving…' : invalid ? 'invalid' : dirty ? 'unsaved' : 'saved'
   const chipClass = saving ? 'saving' : invalid ? 'invalid' : dirty ? 'unsaved' : 'saved'
+
+  const act = (fn: () => Promise<void>) => async () => {
+    setError(null)
+    try {
+      if (!live && useWorkflow.getState().dirty) await useWorkflow.getState().save() // run what is on screen
+      await fn()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+  const run = useRun.getState()
 
   return (
     <div className="topbar">
       <span className="topbar-name">{name || 'Harness Canvas'}</span>
       {name && <span className={`chip chip-${chipClass}`}>{status}</span>}
+      <RunChip />
+      {error && <span className="topbar-error" title={error}>{error}</span>}
       <div className="topbar-actions">
-        <button type="button" disabled>Run</button>
-        <button type="button" disabled>Step</button>
-        <button type="button" disabled>Stop</button>
+        <button type="button" disabled={!slug || live || invalid} onClick={act(() => run.start(slug))}>
+          ▶ Run
+        </button>
+        <button
+          type="button"
+          disabled={!slug || (!live && invalid)}
+          onClick={act(() => (live ? run.step() : run.start(slug, { step: true })))}
+        >
+          Step
+        </button>
+        <button type="button" disabled={!live} onClick={act(() => run.stop())}>
+          ■ Stop
+        </button>
+        {slug && <RunsMenu slug={slug} />}
       </div>
     </div>
   )

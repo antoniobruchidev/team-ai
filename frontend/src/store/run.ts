@@ -1,0 +1,367 @@
+import { create } from 'zustand'
+import { api } from '../api/client'
+import { connectRun, type RunConnection } from '../api/ws'
+import type { RunEvent, RunRecord, RunStatus, StartRunOptions } from '../types'
+import { useWorkflow } from './workflow'
+
+export type NodeRunStatus = 'idle' | 'running' | 'done' | 'failed' | 'waiting'
+
+export interface NodeRunState {
+  status: NodeRunStatus
+  iteration: number
+  preview?: string
+  chunks: string
+  error?: string
+  durationMs?: number
+  /** Event ts (seconds) of the current iteration's node_started. */
+  startedAt?: number
+  /** Cost and tokens (in + out) accrued by the current iteration, copied onto its timeline row. */
+  cost?: number
+  tokens?: number
+}
+
+export interface TimelineRow {
+  nodeId: string
+  title: string
+  iteration: number
+  status: 'done' | 'failed'
+  durationMs: number
+  cost?: number
+  tokens?: number
+  note?: string
+}
+
+export interface LogLine {
+  ts: number
+  level: string
+  nodeId: string | null
+  message: string
+}
+
+export interface PendingInput {
+  nodeId: string
+  prompt: string
+  schema: Record<string, unknown>
+}
+
+/** The part of the run state derived from events; what `applyEvent` reduces over. */
+export interface RunData {
+  run: RunRecord | null
+  status: RunStatus | null
+  nodes: Record<string, NodeRunState>
+  timeline: TimelineRow[]
+  log: LogLine[]
+  outputs: Record<string, Record<number, Record<string, unknown>>>
+  cost: number
+  tokensIn: number
+  tokensOut: number
+  pendingInput: PendingInput | null
+}
+
+export interface RunState extends RunData {
+  runs: RunRecord[]
+  start: (slug: string, opts?: StartRunOptions) => Promise<void>
+  stop: () => Promise<void>
+  step: () => Promise<void>
+  provideInput: (value: unknown) => Promise<void>
+  attach: (runId: string, titleFor?: (nodeId: string) => string) => Promise<void>
+  detach: () => void
+  loadRuns: (slug: string) => Promise<void>
+}
+
+export const LIVE_STATUSES: readonly RunStatus[] = ['running', 'waiting', 'paused']
+export const isLive = (s: RunStatus | null | undefined): boolean => !!s && LIVE_STATUSES.includes(s)
+
+const PREVIEW_CHARS = 160
+const LOG_CAP = 2000
+
+export function initialRunData(): RunData {
+  return {
+    run: null,
+    status: null,
+    nodes: {},
+    timeline: [],
+    log: [],
+    outputs: {},
+    cost: 0,
+    tokensIn: 0,
+    tokensOut: 0,
+    pendingInput: null,
+  }
+}
+
+const tail = (s: string) => (s.length > PREVIEW_CHARS ? s.slice(-PREVIEW_CHARS) : s)
+
+/** Short display string for a node's first output (a blob ref shows its preview). */
+export function previewOf(outputs: Record<string, unknown> | undefined): string | undefined {
+  const first = outputs ? Object.values(outputs)[0] : undefined
+  if (first === undefined) return undefined
+  if (first && typeof first === 'object' && '$blob' in first) {
+    return String((first as { preview?: unknown }).preview ?? '')
+  }
+  const text = typeof first === 'string' ? first : JSON.stringify(first)
+  return text.length > PREVIEW_CHARS ? `${text.slice(0, PREVIEW_CHARS)}…` : text
+}
+
+const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+
+/** Pure reducer: folds one run event into the run state. */
+export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (nodeId: string) => string): S {
+  const id = e.node_id
+  const p = e.payload ?? {}
+  const node = id ? state.nodes[id] : undefined
+  const putNode = (patch: Partial<NodeRunState>): S => {
+    if (!id) return state
+    const base: NodeRunState = node ?? { status: 'idle', iteration: e.iteration ?? 1, chunks: '' }
+    return { ...state, nodes: { ...state.nodes, [id]: { ...base, ...patch } } }
+  }
+
+  switch (e.type) {
+    case 'run_started':
+      return { ...state, status: 'running' }
+
+    case 'node_started':
+      return putNode({
+        status: 'running',
+        iteration: e.iteration ?? 1,
+        chunks: '',
+        preview: undefined,
+        error: undefined,
+        durationMs: undefined,
+        startedAt: e.ts,
+        cost: undefined,
+        tokens: undefined,
+      })
+
+    case 'node_chunk': {
+      const prev = p.reset === true ? '' : (node?.chunks ?? '')
+      const chunks = prev + (typeof p.text === 'string' ? p.text : '')
+      return putNode({ chunks, preview: chunks ? tail(chunks) : undefined })
+    }
+
+    case 'node_finished':
+    case 'node_failed': {
+      if (!id) return state
+      const iteration = e.iteration ?? node?.iteration ?? 1
+      const durationMs = node?.startedAt !== undefined ? Math.round((e.ts - node.startedAt) * 1000) : 0
+      const failed = e.type === 'node_failed'
+      const error = failed ? String(p.error ?? 'failed') : undefined
+      const outputs = failed ? undefined : ((p.outputs ?? {}) as Record<string, unknown>)
+      const row: TimelineRow = {
+        nodeId: id,
+        title: titleFor(id),
+        iteration,
+        status: failed ? 'failed' : 'done',
+        durationMs,
+        ...(node?.cost !== undefined && { cost: node.cost }),
+        ...(node?.tokens !== undefined && { tokens: node.tokens }),
+        ...(error !== undefined && { note: error }),
+      }
+      const next = putNode({
+        status: failed ? 'failed' : 'done',
+        iteration,
+        durationMs,
+        error,
+        preview: failed ? node?.preview : (previewOf(outputs) ?? node?.preview),
+      })
+      return {
+        ...next,
+        timeline: [...state.timeline, row],
+        outputs: outputs ? { ...state.outputs, [id]: { ...state.outputs[id], [iteration]: outputs } } : state.outputs,
+      }
+    }
+
+    case 'node_waiting_input': {
+      if (!id) return state
+      const next = putNode({ status: 'waiting' })
+      return {
+        ...next,
+        status: state.status === 'running' ? 'waiting' : state.status,
+        pendingInput: {
+          nodeId: id,
+          prompt: typeof p.prompt === 'string' ? p.prompt : '',
+          schema: (p.schema ?? { type: 'string' }) as Record<string, unknown>,
+        },
+      }
+    }
+
+    case 'node_input_received': {
+      const next = putNode({ status: 'running' })
+      return {
+        ...next,
+        status: state.status === 'waiting' ? 'running' : state.status,
+        pendingInput: state.pendingInput?.nodeId === id ? null : state.pendingInput,
+      }
+    }
+
+    case 'usage': {
+      const cost = num(p.cost)
+      const tokens = num(p.tokens_in) + num(p.tokens_out)
+      const next = {
+        ...state,
+        cost: state.cost + cost,
+        tokensIn: state.tokensIn + num(p.tokens_in),
+        tokensOut: state.tokensOut + num(p.tokens_out),
+      }
+      if (!id) return next
+      const rowIdx = state.timeline.findLastIndex((r) => r.nodeId === id && r.iteration === e.iteration)
+      if (rowIdx >= 0) {
+        const timeline = [...state.timeline]
+        const row = timeline[rowIdx]
+        timeline[rowIdx] = { ...row, cost: (row.cost ?? 0) + cost, tokens: (row.tokens ?? 0) + tokens }
+        return { ...next, timeline }
+      }
+      if (node && node.iteration === e.iteration) {
+        const acc = { ...node, cost: (node.cost ?? 0) + cost, tokens: (node.tokens ?? 0) + tokens }
+        return { ...next, nodes: { ...state.nodes, [id]: acc } }
+      }
+      return next
+    }
+
+    case 'log': {
+      const line: LogLine = { ts: e.ts, level: String(p.level ?? 'info'), nodeId: id, message: String(p.message ?? '') }
+      const log = state.log.length >= LOG_CAP ? [...state.log.slice(-(LOG_CAP - 1)), line] : [...state.log, line]
+      return { ...state, log }
+    }
+
+    case 'run_finished': {
+      const status = (typeof p.status === 'string' ? p.status : 'completed') as RunStatus
+      const leftover: NodeRunStatus = status === 'failed' ? 'failed' : 'idle'
+      const nodes: Record<string, NodeRunState> = {}
+      for (const [nid, n] of Object.entries(state.nodes)) {
+        nodes[nid] = n.status === 'running' || n.status === 'waiting' ? { ...n, status: leftover } : n
+      }
+      return { ...state, status, nodes, pendingInput: null }
+    }
+
+    default:
+      return state
+  }
+}
+
+function workflowTitle(nodeId: string): string {
+  const { workflow, registry } = useWorkflow.getState()
+  const node = workflow?.nodes.find((n) => n.id === nodeId)
+  if (!node) return nodeId
+  return node.title || registry.find((t) => t.name === node.type)?.title || node.type
+}
+
+let conn: RunConnection | null = null
+let attachToken = 0 // bumps per attach; stale async results compare against it
+let stepping = false // the attached run is in step mode (pauses between launches)
+let startInStepMode = false // set by start({step}) for the attach that follows
+let statusTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearStatusTimer() {
+  if (statusTimer !== null) clearTimeout(statusTimer)
+  statusTimer = null
+}
+
+export const useRun = create<RunState>()((set, get) => {
+  /** Refetches the run record; adopts its status only while the run is still live. */
+  const refresh = async (token: number) => {
+    const id = get().run?.id
+    if (!id) return
+    try {
+      const { run } = await api.run(id)
+      if (token !== attachToken) return
+      set((s) => ({ run, status: isLive(s.status) && isLive(run.status) ? run.status : s.status }))
+    } catch {
+      // transient: the next event or refresh will catch up
+    }
+  }
+
+  // In step mode the scheduler pauses between launches without emitting an event.
+  const refreshSoon = (token: number) => {
+    clearStatusTimer()
+    statusTimer = setTimeout(() => {
+      statusTimer = null
+      void refresh(token)
+    }, 300)
+  }
+
+  return {
+    ...initialRunData(),
+    runs: [],
+
+    start: async (slug, opts = {}) => {
+      const run = await api.startRun(slug, opts)
+      startInStepMode = !!opts.step
+      set((s) => ({ runs: [run, ...s.runs.filter((r) => r.id !== run.id)] }))
+      await get().attach(run.id)
+    },
+
+    stop: async () => {
+      const id = get().run?.id
+      if (id) await api.stopRun(id)
+    },
+
+    step: async () => {
+      const id = get().run?.id
+      if (!id) return
+      stepping = true
+      await api.stepRun(id)
+      set((s) => ({ status: s.status === 'paused' ? 'running' : s.status }))
+      refreshSoon(attachToken)
+    },
+
+    provideInput: async (value) => {
+      const { run, pendingInput } = get()
+      if (!run || !pendingInput) return
+      await api.provideInput(run.id, pendingInput.nodeId, value)
+      set((s) => (s.pendingInput?.nodeId === pendingInput.nodeId ? { pendingInput: null } : {}))
+    },
+
+    attach: async (runId, titleFor) => {
+      get().detach()
+      const token = attachToken
+      const { run, events } = await api.run(runId)
+      if (token !== attachToken) return
+      stepping = startInStepMode || run.status === 'paused'
+      startInStepMode = false
+      const snapshotTitle = (nodeId: string) => {
+        const t = workflowTitle(nodeId)
+        if (t !== nodeId) return t
+        const n = run.workflow_snapshot?.nodes?.find((x) => x.id === nodeId)
+        return n?.title || n?.type || nodeId
+      }
+      const title = titleFor ?? snapshotTitle
+      let data: RunData = { ...initialRunData(), run, status: run.status }
+      for (const e of events) data = applyEvent(data, e, title)
+      // The record's status is authoritative (it overlays paused/waiting); totals come from events.
+      set({ ...data, status: run.status })
+      if (!isLive(run.status)) return
+      if (stepping) refreshSoon(token)
+      const lastSeq = events.length ? events[events.length - 1].seq : -1
+      conn = connectRun(
+        runId,
+        lastSeq,
+        (e) => {
+          if (token !== attachToken) return
+          set((s) => applyEvent(s, e, title))
+          if (e.type === 'run_finished') {
+            clearStatusTimer()
+            void refresh(token)
+          } else if (stepping && (e.type === 'node_finished' || e.type === 'node_failed')) {
+            refreshSoon(token)
+          }
+        },
+        () => {
+          if (token === attachToken) conn = null
+        },
+      )
+    },
+
+    detach: () => {
+      attachToken += 1
+      clearStatusTimer()
+      conn?.close()
+      conn = null
+    },
+
+    loadRuns: async (slug) => {
+      const runs = await api.runs(slug)
+      set({ runs })
+    },
+  }
+})
