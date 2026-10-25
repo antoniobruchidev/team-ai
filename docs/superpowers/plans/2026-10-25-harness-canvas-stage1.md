@@ -14,7 +14,7 @@
 
 - Tests are run **only** through `scripts/test.sh` (backend) and `scripts/test-web.sh` (frontend). Both cap memory at **3 GB** and workers at **4**. Never run `pytest` or `vitest` bare. The owner's machine crashed on an uncapped suite.
 - Python interpreter: `~/.pyenv/versions/3.13.13/bin/python`; venv at `backend/.venv`. Node via `source ~/.nvm/nvm.sh`.
-- Backend port **7440**; Vite dev port **5173** proxying `/api` and `/ws` to 7440. Port 8000 is taken on the owner's machine.
+- Backend port **7440**; Vite dev port **7441** proxying `/api` and `/ws` to 7440. Port 8000 is taken on the owner's machine.
 - Default Anthropic model `claude-opus-5-5`. Anthropic requests never send `temperature`; depth is `output_config.effort` (default `medium`). Catalog prices (USD per 1M in/out): `claude-opus-5-5` 4.00/20.00, `claude-sonnet-5-5` 2.00/10.00, `claude-haiku-5-5` 0.10/0.50.
 - API keys only from `.env` at repo root (gitignored): `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEEPINFRA_API_KEY`, `TOGETHER_API_KEY`, `OPENROUTER_API_KEY`.
 - Code nodes run directly on the machine (no sandbox) but in a **subprocess**, so Stop can kill them.
@@ -510,7 +510,7 @@ Example workflow (provider `fake` so it runs with no keys): `goal` ("Write a two
 - [ ] **Step 2: Run** → FAIL. **Step 3: Write the workflow JSON and static mount.** **Step 4: Run full backend + frontend suites** → PASS; `npm run build` then `uvicorn app.main:app --port 7440` serves the UI at `http://localhost:7440`.
 - [ ] **Step 5: README** with: prerequisites, `.env` keys, `scripts/dev.sh`, the two test scripts and the 3 GB / 4 worker rule, how to add a node type (one file + `register_builtin`).
 - [ ] **Step 6: Commit** `feat: example loop workflow, static serving, README`
-- [ ] **Step 7: Propose eyeball services** to the owner in chat (do not write `.eyeball/services.json` without a yes): service `api` cwd `backend` start `.venv/bin/uvicorn app.main:app --port 7440`, health `http://localhost:7440/healthz`; service `web` cwd `frontend` start `bash -lc 'source ~/.nvm/nvm.sh && npm run dev'`, url `http://localhost:5173`.
+- [ ] **Step 7: Propose eyeball services** to the owner in chat (do not write `.eyeball/services.json` without a yes): service `api` cwd `backend` start `.venv/bin/uvicorn app.main:app --port 7440`, health `http://localhost:7440/healthz`; service `web` cwd `frontend` start `bash -lc 'source ~/.nvm/nvm.sh && npm run dev'`, url `http://localhost:7441`.
 - [ ] **Step 8: Re-file or reopen** the eyeball tasks from Tasks 14–16 with path `/?workflow=example-loop` where they were filed against `/`.
 
 ---

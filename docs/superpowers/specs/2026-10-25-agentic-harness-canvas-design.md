@@ -223,7 +223,7 @@ docs/
 - The backend serves the built frontend in production; in dev, Vite proxies
   `/api` and `/ws` to the backend.
 - Backend port: 7440 (port 8000 is taken on the owner's machine). Vite dev
-  port: 5173.
+  port: 7441.
 - Python env: a venv on pyenv 3.13.13, dependencies in `pyproject.toml`.
   The local transformers provider needs the ROCm torch wheel; it is an
   optional extra, not a base dependency, so the app runs without it.

@@ -1,6 +1,6 @@
 # Harness Canvas
 
-A ComfyUI-style canvas for building agentic workflows: wire goal, text, LLM, Python, loop and human-input nodes into a graph and watch runs execute live. A FastAPI backend (port 7440) runs the graph; a Vite/React frontend (port 5173 in dev) edits and observes it.
+A ComfyUI-style canvas for building agentic workflows: wire goal, text, LLM, Python, loop and human-input nodes into a graph and watch runs execute live. A FastAPI backend (port 7440) runs the graph; a Vite/React frontend (port 7441 in dev) edits and observes it.
 
 ## Prerequisites
 
@@ -20,13 +20,13 @@ Copy `.env.example` to `.env` and fill in the provider keys you need (all option
 
 ## Run
 
-Development (backend with reload on 7440, Vite on 5173):
+Development (backend with reload on 7440, Vite on 7441):
 
 ```bash
 scripts/dev.sh
 ```
 
-Open `http://localhost:5173/?workflow=example-loop`. `dev.sh` exports `HARNESS_DATA_DIR=<repo>/data`.
+Open `http://localhost:7441/?workflow=example-loop`. `dev.sh` exports `HARNESS_DATA_DIR=<repo>/data`.
 
 Production (backend serves the built UI):
 
