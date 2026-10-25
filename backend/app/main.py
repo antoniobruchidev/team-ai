@@ -2,7 +2,9 @@ import os
 from contextlib import asynccontextmanager
 
 from dotenv import dotenv_values
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.api import models, nodes, runs, workflows, ws
 from app.config import Settings, get_settings
@@ -45,6 +47,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/healthz")
     def healthz() -> dict[str, bool]:
         return {"ok": True}
+
+    dist = app.state.settings.frontend_dist.resolve()
+    index = dist / "index.html"
+    if index.is_file():
+        if (dist / "assets").is_dir():
+            app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
+
+        @app.get("/{path:path}", include_in_schema=False)
+        def spa(path: str) -> FileResponse:
+            if path.split("/", 1)[0] in ("api", "ws"):
+                raise HTTPException(status_code=404)
+            candidate = (dist / path).resolve()
+            if path and candidate.is_file() and candidate.is_relative_to(dist):
+                return FileResponse(candidate)
+            return FileResponse(index)
 
     return app
 

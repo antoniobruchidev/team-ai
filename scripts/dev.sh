@@ -2,6 +2,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # Relies on non-interactive mode: with no job control, setsid execs in place so $! is the child's PID (== its process group id).
+export HARNESS_DATA_DIR="$ROOT/data"
 setsid bash -c "cd '$ROOT/backend' && exec .venv/bin/uvicorn app.main:app --port 7440 --reload" &
 BACK=$!
 setsid bash -lc "source ~/.nvm/nvm.sh && cd '$ROOT/frontend' && exec npm run dev" &

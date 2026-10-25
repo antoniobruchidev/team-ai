@@ -1,0 +1,73 @@
+# Harness Canvas
+
+A ComfyUI-style canvas for building agentic workflows: wire goal, text, LLM, Python, loop and human-input nodes into a graph and watch runs execute live. A FastAPI backend (port 7440) runs the graph; a Vite/React frontend (port 5173 in dev) edits and observes it.
+
+## Prerequisites
+
+- Python 3.13.13 (pyenv)
+- Node 24 via nvm (`source ~/.nvm/nvm.sh`)
+
+## Setup
+
+```bash
+python -m venv backend/.venv
+backend/.venv/bin/pip install -e "backend[dev]"
+cd frontend && source ~/.nvm/nvm.sh && npm ci
+```
+
+Copy `.env.example` to `.env` and fill in the provider keys you need (all optional; the `fake` provider needs none):
+`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEEPINFRA_API_KEY`, `TOGETHER_API_KEY`, `OPENROUTER_API_KEY`.
+
+## Run
+
+Development (backend with reload on 7440, Vite on 5173):
+
+```bash
+scripts/dev.sh
+```
+
+Open `http://localhost:5173/?workflow=example-loop`. `dev.sh` exports `HARNESS_DATA_DIR=<repo>/data`.
+
+Production (backend serves the built UI):
+
+```bash
+cd frontend && source ~/.nvm/nvm.sh && npm run build
+cd ../backend && HARNESS_DATA_DIR=../data .venv/bin/uvicorn app.main:app --port 7440
+```
+
+Open `http://localhost:7440/?workflow=example-loop`. When `frontend/dist/index.html` exists the backend serves it, with SPA fallback for non-API paths.
+
+## Tests
+
+```bash
+scripts/test.sh                  # backend (pytest), or e.g. scripts/test.sh tests/test_health.py
+scripts/test-web.sh              # frontend (vitest)
+```
+
+Never run `pytest` or `vitest` bare. The scripts cap memory at 3 GB and workers at 4, because the machine crashed on an uncapped suite.
+
+## Example workflow: `example-loop`
+
+"Example: draft until approved" (`workflows/example-loop.json`) uses the `fake` provider, which echoes the last user message, so it runs with no keys.
+
+- **goal**: objective "Write a two-sentence product blurb", criteria "mentions the price" and "under 60 words". Receives the final result.
+- **Brief** (text): a product description that does not mention a price.
+- **Draft** (llm_call): prompt is the brief plus, when present, `Feedback: ...`. Echoes it back.
+- **Score** (python_code): score 9 if the draft contains "price", else 6 with critique "mention the price"; also passes the draft through as `value`.
+- **Until score >= 8** (loop, max 3): done when score >= 8, else retries by sending its critique back to Draft's `feedback` (a back-edge).
+- **Approve?** (human_input): pauses the run; type any text (e.g. `ok`) in the run panel.
+- **Save** (python_code): writes the draft to `$HARNESS_DATA_DIR/out/blurb.md` (fallback `data/out/blurb.md`).
+
+Expected: iteration 1 echoes the brief (no "price") and scores 6, so the loop retries with feedback; iteration 2 echoes the feedback (contains "price"), scores 9, loop finishes, the run waits for approval, saves the file and sets the goal result.
+
+## Adding a node type
+
+Create one file under `backend/app/nodes/builtin/`, subclass `NodeType` (set `family`, `name`, `title`, `inputs`/`outputs` as `Port`s, a pydantic `Config`, and `async run(self, ctx, inputs, config)`), then append the class to `BUILTIN_NODES` in `backend/app/nodes/builtin/__init__.py`. The inspector renders the form from the `Config` JSON schema; use `ui = {"widgets": {"field": "code:python"}}` and similar `ui.widgets` hints to pick editors. Override `ports(config)` for config-dependent ports.
+
+## Stage 2 / follow-ups
+
+- Agent node with tools
+- classify / rank / evaluate nodes
+- OpenAI native provider
+- Local ROCm provider
+- Sandboxing for the Python node

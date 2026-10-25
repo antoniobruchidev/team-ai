@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     data_dir: Path = REPO / "data"
     models_yaml: Path = REPO / "config" / "models.yaml"
     env_file: Path = REPO / ".env"
+    frontend_dist: Path = REPO / "frontend" / "dist"
 
 
 @lru_cache
