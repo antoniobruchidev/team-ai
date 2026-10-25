@@ -207,3 +207,30 @@ def test_scheduler_crash_finalizes_failed_with_run_finished(client, monkeypatch)
     assert body["run"]["status"] == "failed"
     assert body["events"][-1]["type"] == "run_finished"
     assert body["events"][-1]["payload"] == {"status": "failed", "error": "scheduler broke"}
+
+
+def test_concurrent_node_finish_does_not_reorder_sibling_ctx_events(client):
+    """llm_call streams chunks and records usage while a python_code loop branch finishes
+    repeatedly; each node's ctx events must precede its own node_finished."""
+    save(
+        client,
+        "Order",
+        [
+            {"id": "txt", "type": "text", "config": {"text": "a reply long enough to stream"}},
+            {"id": "llm", "type": "llm_call", "config": {"provider": "fake", "model": "fake-echo"}},
+            {"id": "py", "type": "python_code",
+             "config": {"code": "print('tick'); result = (inputs['input'] or '') + '.'"}},
+            {"id": "lp", "type": "loop", "config": {"until": "iteration >= 3", "max": 5}},
+        ],
+        [edge(1, "txt", "text", "llm", "input"), edge(2, "txt", "text", "py", "input"),
+         edge(3, "py", "result", "lp", "value"), edge(4, "lp", "retry", "py", "input")],
+    )
+    run = start(client, "order")
+    events = wait_status(client, run["id"], "completed", "failed")["events"]
+    assert events[-1]["payload"] == {"status": "completed"}
+    finished = {(e["node_id"], e["iteration"]): e["seq"] for e in events if e["type"] == "node_finished"}
+    ctx_events = [e for e in events if e["type"] in ("node_chunk", "usage", "log")]
+    assert {e["node_id"] for e in ctx_events} >= {"llm", "py"}
+    assert len([e for e in ctx_events if e["node_id"] == "py"]) == 3
+    for e in ctx_events:
+        assert e["seq"] < finished[(e["node_id"], e["iteration"])], e

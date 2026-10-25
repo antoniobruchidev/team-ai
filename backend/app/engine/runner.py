@@ -49,7 +49,13 @@ class NodeContext:
     def _spawn(self, coro) -> None:
         task = asyncio.get_running_loop().create_task(coro)
         self._live.pending.add(task)
-        task.add_done_callback(self._live.pending.discard)
+        task.add_done_callback(self._done)
+
+    def _done(self, task: asyncio.Task) -> None:
+        # The only place a task leaves pending, and where its failure is logged exactly once.
+        self._live.pending.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            log.error("run %s: context event failed", self.run_id, exc_info=task.exception())
 
     def _emit(self, type_: EventType, payload: dict) -> None:
         self._spawn(self._m._emit(self._live, type_, payload, self.node_id, self.iteration))
@@ -177,16 +183,14 @@ class RunManager:
                     q.put_nowait(None)
 
     async def _flush(self, live: _LiveRun) -> None:
-        """Await the ctx tasks (chunks, logs, usage) scheduled so far, logging their failures."""
-        while live.pending:
-            # Take the batch out first: done tasks leave the set only via call_soon callbacks,
-            # and awaiting an all-done gather does not yield, so re-reading the set would spin.
-            batch = list(live.pending)
-            live.pending.difference_update(batch)
-            results = await asyncio.gather(*batch, return_exceptions=True)
-            for r in results:
-                if isinstance(r, BaseException) and not isinstance(r, asyncio.CancelledError):
-                    log.error("run %s: context event failed", live.run_id, exc_info=r)
+        """Wait until every ctx task (chunks, logs, usage) scheduled so far is done.
+
+        Never removes tasks from pending (a concurrent flusher would then skip them), and
+        gathers only not-done tasks so each pass yields; tasks added meanwhile are caught by
+        the next pass. Failures are logged by the tasks' done-callback.
+        """
+        while todo := [t for t in live.pending if not t.done()]:
+            await asyncio.gather(*todo, return_exceptions=True)
 
     def _goal(self, workflow: Workflow) -> dict | None:
         node = next((n for n in workflow.nodes if n.type == "goal"), None)
