@@ -4,11 +4,12 @@ from app.nodes.builtin.condition import Condition
 from app.nodes.builtin.goal import Goal
 from app.nodes.builtin.human_input import HumanInput
 from app.nodes.builtin.loop import Loop
+from app.nodes.builtin.python_code import PythonCode
 from app.nodes.builtin.text import Text
 from app.nodes.registry import Registry
 
 # Later tasks append their node classes here.
-BUILTIN_NODES: list[type] = [Goal, Text, Condition, Loop, HumanInput]
+BUILTIN_NODES: list[type] = [Goal, Text, Condition, Loop, HumanInput, PythonCode]
 
 
 def register_builtin(registry: Registry) -> None:

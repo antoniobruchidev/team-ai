@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from collections.abc import Callable
+
+from app.nodes.base import NodeError
+
+BOOTSTRAP = r'''
+import json, sys, traceback
+
+class _LogWriter:
+    def __init__(self, real):
+        self._real = real
+        self._buf = ""
+
+    def write(self, s):
+        self._buf += s
+        while "\n" in self._buf:
+            line, self._buf = self._buf.split("\n", 1)
+            self._real.write("LOG " + line + "\n")
+            self._real.flush()
+        return len(s)
+
+    def flush(self):
+        pass
+
+    def finish(self):
+        if self._buf:
+            self._real.write("LOG " + self._buf + "\n")
+            self._real.flush()
+            self._buf = ""
+
+payload = json.loads(sys.stdin.read())
+outputs = payload["outputs"]
+ns = {"inputs": payload["inputs"], "goal": payload.get("goal"), "__name__": "__harness__"}
+real = sys.stdout
+writer = _LogWriter(real)
+sys.stdout = writer
+try:
+    exec(payload["code"], ns)
+except BaseException:
+    writer.finish()
+    sys.stdout = real
+    traceback.print_exc()
+    sys.exit(1)
+writer.finish()
+sys.stdout = real
+for name in outputs:
+    if name not in ns:
+        sys.stderr.write("ERROR missing output: " + name + "\n")
+        sys.exit(3)
+real.write("RESULT " + json.dumps({n: ns.get(n) for n in outputs}, default=str) + "\n")
+real.flush()
+'''
+
+
+async def _kill(proc: asyncio.subprocess.Process) -> None:
+    if proc.returncode is not None:
+        return
+    try:
+        proc.terminate()
+        try:
+            await asyncio.wait_for(proc.wait(), 1)
+        except asyncio.TimeoutError:
+            proc.kill()
+    except ProcessLookupError:
+        pass
+
+
+async def run_python(
+    code: str,
+    inputs: dict,
+    outputs: list[str],
+    timeout_s: int,
+    on_log: Callable[[str], None],
+    cancelled: Callable[[], bool],
+    *,
+    goal: dict | None = None,
+) -> dict:
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-I", "-c", BOOTSTRAP,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    result: dict | None = None
+
+    async def read_stdout() -> None:
+        nonlocal result
+        assert proc.stdout is not None
+        async for raw in proc.stdout:
+            line = raw.decode(errors="replace").rstrip("\n")
+            if line.startswith("LOG "):
+                on_log(line[4:])
+            elif line.startswith("RESULT "):
+                result = json.loads(line[7:])
+
+    async def feed_stdin() -> None:
+        assert proc.stdin is not None
+        try:
+            payload = json.dumps(
+                {"code": code, "inputs": inputs, "outputs": outputs, "goal": goal}, default=str
+            )
+            proc.stdin.write(payload.encode())
+            await proc.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            proc.stdin.close()
+
+    async def watch_cancel() -> None:
+        while not cancelled():
+            await asyncio.sleep(0.1)
+
+    stdout_task = asyncio.create_task(read_stdout())
+    stderr_task = asyncio.create_task(proc.stderr.read())  # type: ignore[union-attr]
+    stdin_task = asyncio.create_task(feed_stdin())
+    cancel_task = asyncio.create_task(watch_cancel())
+    work = asyncio.gather(stdout_task, stdin_task, proc.wait())
+    failure: str | None = None
+    try:
+        done, _ = await asyncio.wait(
+            {asyncio.ensure_future(work), cancel_task},
+            timeout=timeout_s,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if cancel_task in done:
+            failure = "cancelled"
+        elif not done:
+            failure = f"timed out after {timeout_s}s"
+    finally:
+        cancel_task.cancel()
+        if failure is not None or not work.done():
+            await _kill(proc)
+            work.cancel()
+        await asyncio.gather(work, cancel_task, return_exceptions=True)
+        await proc.wait()
+        for t in (stdout_task, stdin_task):
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(stdout_task, stdin_task, return_exceptions=True)
+    stderr = (await stderr_task).decode(errors="replace").strip()
+    if failure:
+        raise NodeError(failure)
+    if proc.returncode != 0:
+        raise NodeError(stderr or f"process exited with code {proc.returncode}")
+    if result is None:
+        raise NodeError(stderr or "no result produced")
+    return result
