@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+import re
+from typing import Literal
+
+from pydantic import BaseModel, ValidationError
+
+from app.nodes.base import Port
+from app.nodes.registry import Registry
+
+
+class Position(BaseModel):
+    x: float
+    y: float
+
+
+class Node(BaseModel):
+    id: str
+    type: str
+    title: str = ""
+    position: Position = Position(x=0, y=0)
+    config: dict = {}
+
+
+class Edge(BaseModel):
+    id: str
+    source: str
+    source_port: str
+    target: str
+    target_port: str
+    kind: Literal["data", "tool"] = "data"
+    back: bool = False
+
+
+class RunSettings(BaseModel):
+    concurrency: int = 4
+    max_iterations_per_node: int = 20
+
+
+class Workflow(BaseModel):
+    version: int = 1
+    name: str
+    slug: str
+    nodes: list[Node]
+    edges: list[Edge]
+    settings: RunSettings = RunSettings()
+
+
+class ValidationIssue(BaseModel):
+    level: Literal["error", "warning"]
+    message: str
+    node_id: str | None = None
+    edge_id: str | None = None
+
+
+def slugify(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+def goal_node(wf: Workflow) -> Node:
+    goals = [n for n in wf.nodes if n.type == "goal"]
+    if len(goals) != 1:
+        raise ValueError(f"expected exactly one goal node, found {len(goals)}")
+    return goals[0]
+
+
+def _is_back_edge(edge: Edge, nodes: dict[str, Node]) -> bool:
+    if edge.back:
+        return True
+    src = nodes.get(edge.source)
+    return src is not None and src.type == "loop" and edge.source_port == "retry"
+
+
+def back_edge_ports(wf: Workflow, registry: Registry) -> set[tuple[str, str]]:
+    """(target_node, target_port) pairs fed only by back-edges."""
+    nodes = {n.id: n for n in wf.nodes}
+    incoming: dict[tuple[str, str], list[bool]] = {}
+    for e in wf.edges:
+        incoming.setdefault((e.target, e.target_port), []).append(_is_back_edge(e, nodes))
+    return {key for key, flags in incoming.items() if all(flags)}
+
+
+def validate(wf: Workflow, registry: Registry) -> tuple[Workflow, list[ValidationIssue]]:
+    issues: list[ValidationIssue] = []
+    ports: dict[str, tuple[list[Port], list[Port]]] = {}
+    seen: set[str] = set()
+    nodes: dict[str, Node] = {}
+
+    for n in wf.nodes:
+        if n.id in seen:
+            issues.append(ValidationIssue(level="error", message="duplicate node id", node_id=n.id))
+            continue
+        seen.add(n.id)
+        nodes[n.id] = n
+        try:
+            registry.get(n.type)
+        except KeyError:
+            issues.append(
+                ValidationIssue(level="error", message=f"unknown node type: {n.type}", node_id=n.id)
+            )
+            continue
+        try:
+            ports[n.id] = registry.ports_for(n.type, n.config)
+        except ValidationError as exc:
+            issues.append(
+                ValidationIssue(
+                    level="error", message=f"invalid config: {exc.error_count()} error(s)", node_id=n.id
+                )
+            )
+
+    goals = sum(1 for n in wf.nodes if n.type == "goal")
+    if goals != 1:
+        issues.append(
+            ValidationIssue(level="error", message=f"expected exactly one goal node, found {goals}")
+        )
+
+    kept: list[Edge] = []
+    target_counts: dict[tuple[str, str], int] = {}
+    for e in wf.edges:
+        if e.source not in nodes or e.target not in nodes:
+            missing = e.source if e.source not in nodes else e.target
+            issues.append(
+                ValidationIssue(
+                    level="error", message=f"edge references missing node: {missing}", edge_id=e.id
+                )
+            )
+            continue
+        if e.source not in ports or e.target not in ports:
+            kept.append(e)  # endpoint already reported as an error; ports unknowable
+            continue
+        src_port = next((p for p in ports[e.source][1] if p.name == e.source_port), None)
+        tgt_port = next((p for p in ports[e.target][0] if p.name == e.target_port), None)
+        if src_port is None or tgt_port is None:
+            issues.append(
+                ValidationIssue(
+                    level="warning",
+                    message="edge references a port that does not exist; edge removed",
+                    edge_id=e.id,
+                )
+            )
+            continue
+        kept.append(e)
+        if src_port.type != tgt_port.type and "any" not in (src_port.type, tgt_port.type):
+            issues.append(
+                ValidationIssue(
+                    level="error",
+                    message=f"type mismatch: {src_port.type} -> {tgt_port.type}",
+                    edge_id=e.id,
+                )
+            )
+        key = (e.target, e.target_port)
+        target_counts[key] = target_counts.get(key, 0) + 1
+        if target_counts[key] == 2 and not tgt_port.many:
+            issues.append(
+                ValidationIssue(
+                    level="error",
+                    message="port already connected",
+                    node_id=e.target,
+                    edge_id=e.id,
+                )
+            )
+
+    return wf.model_copy(update={"edges": kept}), issues
