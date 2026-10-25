@@ -42,7 +42,7 @@
       },
       "config": {
         "provider": "fake",
-        "model": "fake-echo",
+        "model": "fake-slow",
         "inputs": [
           "brief",
           "feedback"

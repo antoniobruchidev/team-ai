@@ -68,13 +68,15 @@ function newId(type: string, taken: Set<string>): string {
   return id
 }
 
-/** The edge's endpoint port that no longer exists, or null when both are live (or unknowable). */
-function vanishedPort(e: WfEdge, ports: (id: string) => NodePorts | undefined): string | null {
-  const src = ports(e.source)
-  const tgt = ports(e.target)
-  if (!src || !tgt) return null // unknown node type: leave it to backend validation
-  if (!tgt.inputs.some((p) => p.name === e.target_port)) return e.target_port
-  if (!src.outputs.some((p) => p.name === e.source_port)) return e.source_port
+/**
+ * The edge's port on `nodeId` that `ports` no longer has, or null when the edge is fine or does
+ * not touch that node. Only the refreshed node's own side is judged: the other endpoint's ports may
+ * still be the static registry defaults (config-derived ports arrive per node, asynchronously), and
+ * that node prunes its own edges when its refresh lands.
+ */
+function vanishedPort(e: WfEdge, nodeId: string, ports: NodePorts): string | null {
+  if (e.target === nodeId && !ports.inputs.some((p) => p.name === e.target_port)) return e.target_port
+  if (e.source === nodeId && !ports.outputs.some((p) => p.name === e.source_port)) return e.source_port
   return null
 }
 
@@ -143,7 +145,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     set({ portsByNode: { ...get().portsByNode, [node.id]: ports } })
     const pruned: ValidationIssue[] = []
     const kept = wf.edges.filter((e) => {
-      const port = vanishedPort(e, portsOf)
+      const port = vanishedPort(e, node.id, ports)
       if (port === null) return true
       pruned.push({
         level: 'warning',

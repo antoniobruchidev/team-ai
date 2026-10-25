@@ -44,3 +44,5 @@ models:
     output_per_m: 0  # fill in
   - id: fake-echo
     provider: fake
+  - id: fake-slow
+    provider: fake

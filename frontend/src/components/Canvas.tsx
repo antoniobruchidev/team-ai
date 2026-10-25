@@ -15,9 +15,11 @@ import { useRun } from '../store/run'
 import { createFlowNodeMapper, toFlowEdges, type HarnessFlowNode, type Measured } from '../store/flow'
 import { useWorkflow, type Position } from '../store/workflow'
 import { LIBRARY_SEARCH_ID, NODE_DRAG_MIME } from './Library'
+import HarnessEdge from './edges/HarnessEdge'
 import BaseNode from './nodes/BaseNode'
 
 const nodeTypes = { harness: BaseNode }
+const edgeTypes = { harness: HarnessEdge }
 
 const isEditable = (t: EventTarget | null) =>
   t instanceof HTMLElement &&
@@ -207,6 +209,7 @@ export default function Canvas() {
           nodes={nodes}
           edges={edges}
           nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onEdgesDelete={onEdgesDelete}

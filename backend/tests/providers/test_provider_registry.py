@@ -63,3 +63,26 @@ def test_unknown_kind_raises(catalog):
     catalog.providers["weird"] = ProviderConfig.model_construct(name="weird", kind="bogus", base_url=None, api_key_env=None)
     with pytest.raises(ProviderError, match="unknown provider kind: bogus"):
         registry.get_provider("weird", catalog, {})
+
+
+async def test_fake_slow_model_pauses_before_each_chunk(monkeypatch):
+    import asyncio
+    from app.providers import fake as fake_mod
+
+    pauses: list[float] = []
+
+    async def fake_sleep(s: float) -> None:
+        pauses.append(s)
+
+    monkeypatch.setattr(fake_mod.asyncio, "sleep", fake_sleep)
+    p = FakeProvider()
+    req = ProviderRequest(model=fake_mod.SLOW_MODEL, messages=[Message(role="user", content="abcdef")])
+    events = [ev async for ev in p.stream(req)]
+    assert [ev.text for ev in events if isinstance(ev, TextDelta)] == ["ab", "cd", "ef"]
+    assert pauses == [fake_mod.CHUNK_DELAY_S] * 3
+    assert fake_mod.CHUNK_DELAY_S * 3 >= 1.0  # one call is long enough to be stopped by hand
+
+    pauses.clear()
+    fast = ProviderRequest(model="fake-echo", messages=[Message(role="user", content="abcdef")])
+    _ = [ev async for ev in p.stream(fast)]
+    assert pauses == []

@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 from typing import AsyncIterator, Callable
 
 from app.providers.base import Done, ProviderEvent, ProviderRequest, TextDelta, Usage
+
+
+# A fake model that streams slowly, so a run is long enough to watch and to stop by hand.
+SLOW_MODEL = "fake-slow"
+CHUNK_DELAY_S = 0.5
 
 
 class FakeProvider:
@@ -22,5 +28,7 @@ class FakeProvider:
         text = self._text(req)
         size = -(-len(text) // 3)  # ceil
         for i in range(3):
+            if req.model == SLOW_MODEL:
+                await asyncio.sleep(CHUNK_DELAY_S)
             yield TextDelta(text=text[i * size:(i + 1) * size])
         yield Done(text=text, usage=Usage(input_tokens=10, output_tokens=5), stop_reason="end_turn", model=req.model)

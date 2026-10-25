@@ -83,10 +83,35 @@ export function createFlowNodeMapper() {
     (prev = toFlowNodes(workflow, registry, portsByNode, selectedId, measured, prev))
 }
 
+/**
+ * Lane per edge that will be drawn as a loop (its target node is not right of its source node).
+ * Loops whose horizontal spans overlap would share the corridor under the cards, and only the
+ * topmost would be clickable, so they are assigned distinct lanes with a greedy interval colouring.
+ */
+export function loopLanes(workflow: Workflow): Record<string, number> {
+  const x = new Map(workflow.nodes.map((n) => [n.id, n.position.x]))
+  const spans = workflow.edges
+    .filter((e) => x.has(e.source) && x.has(e.target) && x.get(e.target)! <= x.get(e.source)!)
+    .map((e) => ({ id: e.id, from: x.get(e.target)!, to: x.get(e.source)! }))
+    .sort((a, b) => a.from - b.from || a.to - b.to || a.id.localeCompare(b.id))
+  const laneEnd: number[] = [] // rightmost x occupied per lane
+  const lanes: Record<string, number> = {}
+  for (const s of spans) {
+    let lane = laneEnd.findIndex((end) => end < s.from)
+    if (lane === -1) lane = laneEnd.length
+    laneEnd[lane] = s.to
+    lanes[s.id] = lane
+  }
+  return lanes
+}
+
 export function toFlowEdges(workflow: Workflow | null, selectedEdges: Set<string> = new Set()): Edge[] {
   if (!workflow) return []
+  const lanes = loopLanes(workflow)
   return workflow.edges.map((e) => ({
     id: e.id,
+    type: 'harness',
+    data: { lane: lanes[e.id] ?? 0 },
     source: e.source,
     sourceHandle: e.source_port,
     target: e.target,

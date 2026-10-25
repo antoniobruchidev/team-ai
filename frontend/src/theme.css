@@ -131,6 +131,9 @@ body {
   stroke: var(--run);
   stroke-dasharray: 6 4;
 }
+/* A selected edge must look selected: thicker, and accent-coloured unless it is a back-edge. */
+.react-flow__edge.selected .react-flow__edge-path { stroke-width: 2.5px; }
+.react-flow__edge.selected:not(.edge-back) .react-flow__edge-path { stroke: var(--acc); }
 
 /* --- node card --- */
 .hnode {
