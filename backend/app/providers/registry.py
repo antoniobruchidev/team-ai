@@ -30,7 +30,9 @@ def get_provider(name: str, catalog: Catalog, env: Mapping[str, str]) -> Provide
         if not cfg.base_url:
             raise ProviderError(f"provider {name} has no base_url")
         provider = OpenAICompatProvider(name, cfg.base_url, api_key)
-    else:
+    elif cfg.kind == "fake":
         provider = FakeProvider()
+    else:
+        raise ProviderError(f"unknown provider kind: {cfg.kind}")
     _cache[name] = provider
     return provider

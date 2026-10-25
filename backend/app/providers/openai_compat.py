@@ -45,7 +45,14 @@ class OpenAICompatProvider:
                     data = line[len("data:"):].strip()
                     if data == "[DONE]":
                         break
-                    chunk = json.loads(data)
+                    try:
+                        chunk = json.loads(data)
+                    except ValueError:
+                        raise ProviderError(f"malformed stream chunk: {data[:200]}", status=None) from None
+                    if chunk.get("error"):
+                        err = chunk["error"]
+                        msg = err.get("message") if isinstance(err, dict) else None
+                        raise ProviderError(str(msg or err), status=None)
                     if chunk.get("usage"):
                         usage = Usage(
                             input_tokens=chunk["usage"].get("prompt_tokens") or 0,

@@ -94,3 +94,30 @@ async def test_transport_error_raises_provider_error_without_status():
         async for _ in _provider(handler).stream(_req()):
             pass
     assert ei.value.status is None
+
+
+async def test_malformed_sse_line_raises_provider_error():
+    def handler(request):
+        return httpx.Response(200, content=b"data: <html>Bad Gateway</html>\n\n")
+
+    with pytest.raises(ProviderError, match="malformed stream chunk: <html>Bad Gateway") as ei:
+        async for _ in _provider(handler).stream(_req()):
+            pass
+    assert ei.value.status is None
+
+
+async def test_in_band_error_chunk_raises_provider_error():
+    body = _sse(
+        {"choices": [{"index": 0, "delta": {"content": "par"}, "finish_reason": None}]},
+        {"error": {"message": "model overloaded", "code": 503}},
+    )
+
+    def handler(request):
+        return httpx.Response(200, content=body)
+
+    events = []
+    with pytest.raises(ProviderError, match="^model overloaded$") as ei:
+        async for e in _provider(handler).stream(_req()):
+            events.append(e)
+    assert ei.value.status is None
+    assert events == [TextDelta(text="par")]

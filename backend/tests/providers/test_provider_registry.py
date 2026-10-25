@@ -52,7 +52,14 @@ async def test_fake_provider_reply_callable():
     assert events[-1].text == "model=m"
 
 
-def test_openai_compat_built_with_key(catalog):
+def test_openai_compat_built_without_key_for_local(catalog):
     p = registry.get_provider("local", catalog, {})
     assert isinstance(p, OpenAICompatProvider)
     assert p.name == "local"
+
+
+def test_unknown_kind_raises(catalog):
+    from app.providers.catalog import ProviderConfig
+    catalog.providers["weird"] = ProviderConfig.model_construct(name="weird", kind="bogus", base_url=None, api_key_env=None)
+    with pytest.raises(ProviderError, match="unknown provider kind: bogus"):
+        registry.get_provider("weird", catalog, {})
