@@ -148,6 +148,8 @@ def validate(wf: Workflow, registry: Registry) -> tuple[Workflow, list[Validatio
                     edge_id=e.id,
                 )
             )
+        if _is_back_edge(e, nodes):
+            continue  # back-edges never count toward fan-in
         key = (e.target, e.target_port)
         target_counts[key] = target_counts.get(key, 0) + 1
         if target_counts[key] == 2 and not tgt_port.many:

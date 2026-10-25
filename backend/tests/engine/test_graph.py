@@ -149,3 +149,19 @@ def test_back_edge_ports_detects_loop_retry(registry):
 
 def test_slugify():
     assert slugify("My Flow!") == "my-flow"
+
+
+def test_back_edge_does_not_count_toward_fan_in(registry):
+    w = wf(
+        [("g", "goal"), ("s", "src"), ("l", "loop"), ("k", "sink")],
+        [("s", "text", "k", "text"), ("l", "retry", "k", "text")],
+    )
+    _, issues = validate(w, registry)
+    assert [i for i in issues if i.level == "error"] == []
+    w.edges[0].back = False
+    w2 = wf(
+        [("g", "goal"), ("a", "src"), ("b", "src"), ("l", "loop"), ("k", "sink")],
+        [("a", "text", "k", "text"), ("b", "text", "k", "text"), ("l", "retry", "k", "text")],
+    )
+    _, issues = validate(w2, registry)
+    assert [i.message for i in issues if i.level == "error"] == ["port already connected"]
