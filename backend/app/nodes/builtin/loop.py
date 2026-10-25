@@ -41,6 +41,6 @@ class Loop(NodeType):
             "iteration": iteration,
             "goal": ctx.goal,
         }
-        if eval_expr(config.until, variables) or iteration >= config.max:
+        if iteration >= config.max or eval_expr(config.until, variables):
             return {"done": value, "iteration": iteration}
         return {"retry": value, "feedback": critique or "", "iteration": iteration}

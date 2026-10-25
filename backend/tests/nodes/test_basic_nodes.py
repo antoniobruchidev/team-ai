@@ -100,3 +100,12 @@ def test_register_builtin_registers_all_names():
     register_builtin(reg)
     names = {item["name"] for item in reg.export()}
     assert {"goal", "text", "condition", "loop", "human_input"} <= names
+
+
+async def test_loop_done_at_max_even_if_until_errors():
+    node = Loop()
+    out = await node.run(
+        make_ctx(3), {"value": "v", "score": None, "critique": None},
+        node.Config(until="score >= 8", max=3),
+    )
+    assert out == {"done": "v", "iteration": 3}

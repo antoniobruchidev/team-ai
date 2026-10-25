@@ -12,5 +12,5 @@ _env = jinja2.Environment(
 def render(template: str, variables: dict) -> str:
     try:
         return _env.from_string(template).render(**variables)
-    except jinja2.TemplateError as e:
+    except Exception as e:
         raise NodeError(f"template error: {e}") from e
