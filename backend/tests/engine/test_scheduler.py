@@ -353,3 +353,19 @@ async def test_only_node_stops_after_start_node(h):
     assert status == "completed"
     assert [c[0] for c in h.calls] == ["b"]
     assert h.events[-1] == ("run_finished", {"status": "completed"}, None, None)
+
+
+async def test_large_output_delivered_downstream_unreffed(h):
+    big = "x" * 50
+
+    async def store_value(nid, iteration, port, value):
+        return {"$blob": f"{nid}/{port}"} if isinstance(value, str) and len(value) > 10 else value
+
+    h.add("big", outputs=[Port("text", "text")], fn=const(text=big))
+    s = h.scheduler([("g", "goal"), ("a", "big"), ("b", "echo")], [("a", "text", "b", "text")],
+                    store_value=store_value)
+    assert await s.run() == "completed"
+    assert h.fired("b") == [("b", 1, {"text": big})]
+    assert ("node_finished", {"outputs": {"text": {"$blob": "a/text"}}}, "a", 1) in h.events
+    assert ("node_started", {"inputs": {"text": {"$blob": "b/in:text"}}}, "b", 1) in h.events
+    assert ("node_finished", {"outputs": {"text": {"$blob": "b/text"}}}, "b", 1) in h.events

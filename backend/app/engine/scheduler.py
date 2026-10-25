@@ -238,10 +238,12 @@ class Scheduler:
     async def _fire(self, nid: str, iteration: int, inputs: dict[str, Any]) -> None:
         async with self._sem:
             try:
-                await self._emit("node_started", {"inputs": inputs}, nid, iteration)
+                # Events carry store_value'd (possibly blob-ref'd) values; nodes get real ones.
+                stored_in = await self._store(nid, iteration, inputs, prefix="in:")
+                await self._emit("node_started", {"inputs": stored_in}, nid, iteration)
                 ctx = self._make_ctx(nid, iteration)
-                outputs = await self._types[nid].run(ctx, inputs, self._configs[nid])
-                stored = await self._store(nid, iteration, outputs or {})
+                outputs = dict(await self._types[nid].run(ctx, inputs, self._configs[nid]) or {})
+                stored = await self._store(nid, iteration, outputs)
                 # Finish before delivering, so downstream node_started follows it.
                 await self._emit("node_finished", {"outputs": stored}, nid, iteration)
             except asyncio.CancelledError:
@@ -255,14 +257,16 @@ class Scheduler:
                 await self._emit("node_failed", {"error": str(exc)}, nid, iteration)
                 return
             if nid != self._only_node:
-                self._propagate(nid, stored)
+                self._propagate(nid, outputs)
 
-    async def _store(self, nid: str, iteration: int, outputs: dict[str, Any]) -> dict[str, Any]:
+    async def _store(
+        self, nid: str, iteration: int, values: dict[str, Any], prefix: str = ""
+    ) -> dict[str, Any]:
         if self._store_value is None:
-            return dict(outputs)
+            return dict(values)
         return {
-            port: await self._store_value(nid, iteration, port, value)
-            for port, value in outputs.items()
+            port: await self._store_value(nid, iteration, prefix + port, value)
+            for port, value in values.items()
         }
 
     def _propagate(self, nid: str, outputs: dict[str, Any]) -> None:

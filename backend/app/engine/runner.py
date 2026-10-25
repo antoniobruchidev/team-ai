@@ -13,7 +13,7 @@ from app.engine.scheduler import Scheduler
 from app.nodes.registry import Registry
 from app.providers.catalog import Catalog
 from app.providers.registry import get_provider
-from app.store.runs import RunRecord, RunStore
+from app.store.runs import RunRecord, RunStore, deref
 
 log = logging.getLogger(__name__)
 
@@ -157,17 +157,36 @@ class RunManager:
         status = "failed"
         try:
             status = await live.scheduler.run(seed, start_node, only_node=only_node)
-        except Exception:  # noqa: BLE001 - a broken run must still be finalized
+        except Exception as exc:  # noqa: BLE001 - a broken run must still be finalized
             log.exception("run %s crashed", live.run_id)
+            try:  # give WS clients and history a terminal event
+                await self._emit_flushed(
+                    live, "run_finished", {"status": "failed", "error": str(exc)}, None, None
+                )
+            except Exception:  # noqa: BLE001
+                log.exception("run %s: could not record run_finished", live.run_id)
         finally:
-            if live.pending:
-                await asyncio.gather(*list(live.pending), return_exceptions=True)
+            await self._flush(live)
             try:
                 await self.run_store.set_status(live.run_id, status, goal_result=live.scheduler.goal_result)
+            except Exception:  # noqa: BLE001
+                log.exception("run %s: could not persist final status %s", live.run_id, status)
             finally:
                 self._live.pop(live.run_id, None)
                 for q in self._subs.get(live.run_id, ()):
                     q.put_nowait(None)
+
+    async def _flush(self, live: _LiveRun) -> None:
+        """Await the ctx tasks (chunks, logs, usage) scheduled so far, logging their failures."""
+        while live.pending:
+            # Take the batch out first: done tasks leave the set only via call_soon callbacks,
+            # and awaiting an all-done gather does not yield, so re-reading the set would spin.
+            batch = list(live.pending)
+            live.pending.difference_update(batch)
+            results = await asyncio.gather(*batch, return_exceptions=True)
+            for r in results:
+                if isinstance(r, BaseException) and not isinstance(r, asyncio.CancelledError):
+                    log.error("run %s: context event failed", live.run_id, exc_info=r)
 
     def _goal(self, workflow: Workflow) -> dict | None:
         node = next((n for n in workflow.nodes if n.type == "goal"), None)
@@ -185,7 +204,10 @@ class RunManager:
         for node in workflow.nodes:
             inputs = await self.run_store.last_inputs(parent_run_id, node.id)
             if inputs is not None:
-                seed[node.id] = inputs
+                seed[node.id] = {
+                    port: await self.run_store.get_blob(v["$blob"]) if deref(v) else v
+                    for port, v in inputs.items()
+                }
         if from_node not in seed:
             raise ValueError(f"node {from_node} has no recorded inputs in run {parent_run_id}")
         goal_id = next((n.id for n in workflow.nodes if n.type == "goal"), None)
@@ -200,8 +222,7 @@ class RunManager:
         self, live: _LiveRun, type_: EventType, payload: dict, node_id: str | None, iteration: int | None
     ) -> None:
         """Scheduler events land after the chunks/logs/usage a node already produced."""
-        if live.pending:
-            await asyncio.gather(*list(live.pending), return_exceptions=True)
+        await self._flush(live)
         await self._emit(live, type_, payload, node_id, iteration)
 
     async def _emit(
@@ -210,6 +231,10 @@ class RunManager:
         event = RunEvent(seq=0, run_id=live.run_id, ts=time.time(), type=type_,
                          node_id=node_id, iteration=iteration, payload=payload)
         await self.run_store.append(event)
+        # Fan out right after append, with no await in between, so subscribers see seqs in
+        # order (the WS handler drops any seq not above the last one it sent).
+        for q in self._subs.get(live.run_id, ()):
+            q.put_nowait(event)
         key = (node_id, iteration)
         if type_ == "node_started":
             live.io[key] = {"inputs": payload.get("inputs", {}), "started_at": event.ts}
@@ -220,8 +245,6 @@ class RunManager:
                 "completed" if type_ == "node_finished" else "failed", payload.get("error"),
                 io.get("started_at"), event.ts, live.usage.get(key),
             )
-        for q in self._subs.get(live.run_id, ()):
-            q.put_nowait(event)
 
     def subscribe(self, run_id: str) -> asyncio.Queue[RunEvent | None]:
         q: asyncio.Queue[RunEvent | None] = asyncio.Queue()

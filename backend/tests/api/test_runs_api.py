@@ -2,9 +2,10 @@ import asyncio
 import time
 
 from fastapi.testclient import TestClient
-from runs_helpers import human_workflow, llm_workflow, loop_workflow, save, start, wait_status
+from runs_helpers import edge, human_workflow, llm_workflow, loop_workflow, save, start, wait_status
 
 from app.engine.graph import Node, Workflow
+from app.engine.scheduler import Scheduler
 from app.main import create_app
 from app.store.runs import RunStore
 
@@ -170,3 +171,39 @@ def test_two_concurrent_runs_isolated(client):
         assert chunks == body["run"]["goal_result"]
         usage = [e["payload"] for e in body["events"] if e["type"] == "usage"]
         assert usage == [{"tokens_in": 10, "tokens_out": 5, "model": "fake-echo", "cost": 0.0}]
+
+
+def test_large_llm_output_flows_to_next_node(client):
+    llm = {"id": "llm", "type": "llm_call",
+           "config": {"provider": "fake", "model": "fake-echo", "include_goal": False}}
+    py = {"id": "py", "type": "python_code",
+          "config": {"code": "result = len(inputs['text'])", "inputs": ["text"]}}
+    save(client, "Large",
+         [{"id": "txt", "type": "text", "config": {"text": "x" * 10240}}, llm, py],
+         [edge(1, "txt", "text", "llm", "input"), edge(2, "llm", "text", "py", "text"),
+          edge(3, "py", "result", "goal", "result")])
+    run = start(client, "large")
+    body = wait_status(client, run["id"], "completed", "failed")
+    assert body["run"]["status"] == "completed", body["events"][-3:]
+    assert body["run"]["goal_result"] == 10240
+    started = next(e for e in body["events"] if e["type"] == "node_started" and e["node_id"] == "py")
+    assert "$blob" in started["payload"]["inputs"]["text"]  # events never hold >4 KB inline
+    history = client.get("/api/workflows/large/nodes/py/history").json()
+    assert history[0]["outputs"] == {"result": 10240}
+
+    # run-from-here dereferences the parent's blob-ref'd inputs before seeding
+    child = start(client, "large", from_node="py", parent_run_id=run["id"])
+    assert wait_status(client, child["id"], "completed", "failed")["run"]["goal_result"] == 10240
+
+
+def test_scheduler_crash_finalizes_failed_with_run_finished(client, monkeypatch):
+    async def boom(self, *args, **kwargs):
+        raise RuntimeError("scheduler broke")
+
+    monkeypatch.setattr(Scheduler, "run", boom)
+    loop_workflow(client)
+    run = start(client, "loop")
+    body = wait_status(client, run["id"], "failed", "completed")
+    assert body["run"]["status"] == "failed"
+    assert body["events"][-1]["type"] == "run_finished"
+    assert body["events"][-1]["payload"] == {"status": "failed", "error": "scheduler broke"}
