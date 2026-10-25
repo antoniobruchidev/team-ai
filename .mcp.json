@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "eyeball": {
+      "command": "eyeball",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}
