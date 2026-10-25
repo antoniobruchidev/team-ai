@@ -15,7 +15,7 @@ GOAL = {"objective": "Ship it", "criteria": ["fast", "correct"], "context": "Q4 
 class Recorder:
     def __init__(self, provider, goal=GOAL):
         self.goal = goal
-        self.chunks, self.logs, self.usages = [], [], []
+        self.chunks, self.logs, self.usages, self.events = [], [], [], []
         self._provider = provider
 
     async def provider(self, name):
@@ -24,6 +24,11 @@ class Recorder:
 
     def chunk(self, t):
         self.chunks.append(t)
+        self.events.append("chunk")
+
+    def reset_chunks(self):
+        self.chunks.clear()
+        self.events.append("reset")
 
     def log(self, msg, level="info"):
         self.logs.append((level, msg))
@@ -79,9 +84,12 @@ async def test_prompt_rendered_with_inputs_and_goal_in_system():
 
 async def test_include_goal_false_omits_goal():
     p = Capture()
-    cfg = LlmCallConfig(include_goal=False, system="", prompt="x")
+    cfg = LlmCallConfig(include_goal=False, system="Be terse.", prompt="x")
     await LlmCall().run(Recorder(p), {"input": "a"}, cfg)
-    assert [m.role for m in p.reqs[0].messages] == ["user"]
+    msgs = p.reqs[0].messages
+    assert [m.role for m in msgs] == ["system", "user"]
+    assert msgs[0].content == "Be terse."
+    assert "Goal:" not in msgs[0].content
 
 
 async def test_streams_chunks():
@@ -153,3 +161,35 @@ def test_ports_follow_inputs_and_format():
     assert [p.name for p in ins] == ["a", "b"] and [p.name for p in outs] == ["text"]
     _, outs = n.ports(LlmCallConfig(output_format="json"))
     assert [(p.name, p.type) for p in outs] == [("text", "text"), ("json", "json")]
+
+
+async def test_none_input_renders_empty():
+    p = Capture()
+    cfg = LlmCallConfig(include_goal=False, prompt="{{brief}}|{{feedback}}", inputs=["brief", "feedback"])
+    await LlmCall().run(Recorder(p), {"brief": "x", "feedback": None}, cfg)
+    assert p.reqs[0].messages[-1].content == "x|"
+
+
+async def test_retry_resets_chunks_before_second_attempt(monkeypatch):
+    async def fake_sleep(s):
+        pass
+
+    monkeypatch.setattr(mod.asyncio, "sleep", fake_sleep)
+
+    class PartialThenOk:
+        calls = 0
+
+        async def stream(self, req):
+            self.calls += 1
+            if self.calls == 1:
+                yield TextDelta(text="par")
+                raise ProviderError("HTTP 503: boom", status=503)
+            yield TextDelta(text="full")
+            yield Done(text="full", usage=Usage(input_tokens=3, output_tokens=4), model=req.model)
+
+    ctx = Recorder(PartialThenOk())
+    out = await LlmCall().run(ctx, {"input": "x"}, LlmCallConfig())
+    assert ctx.events == ["chunk", "reset", "chunk"]
+    assert ctx.chunks == ["full"]
+    assert ctx.usages == [(3, 4, "claude-opus-5-5")]
+    assert out == {"text": "full"}

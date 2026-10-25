@@ -67,7 +67,8 @@ class LlmCall(NodeType):
         return done
 
     async def run(self, ctx, inputs, config):
-        variables = {**inputs, "goal": ctx.goal}
+        variables = {k: ("" if v is None else v) for k, v in inputs.items()}
+        variables["goal"] = ctx.goal
         parts = []
         if config.include_goal and ctx.goal:
             parts.append(_goal_block(ctx.goal))
@@ -91,6 +92,8 @@ class LlmCall(NodeType):
         provider = await ctx.provider(config.provider)
         attempt = 0
         while True:
+            if attempt:
+                ctx.reset_chunks()
             try:
                 done = await self._call(ctx, provider, req)
                 break
