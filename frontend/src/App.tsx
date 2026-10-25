@@ -2,6 +2,7 @@ import { ReactFlowProvider } from '@xyflow/react'
 import { useEffect, useRef, useState } from 'react'
 import { api } from './api/client'
 import Canvas from './components/Canvas'
+import Inspector from './components/Inspector'
 import Library from './components/Library'
 import TopBar from './components/TopBar'
 import { useWorkflow } from './store/workflow'
@@ -40,7 +41,7 @@ export default function App() {
         <ReactFlowProvider>
           {error ? <div className="canvas canvas-error">Failed to load: {error}</div> : <Canvas />}
         </ReactFlowProvider>
-        <div className="inspector">Inspector</div>
+        <Inspector />
       </div>
       <div className="runpanel">Run panel</div>
     </>

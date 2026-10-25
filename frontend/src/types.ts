@@ -24,6 +24,7 @@ export interface WfNode {
   title: string
   position: { x: number; y: number }
   config: Record<string, unknown>
+  notes?: string
 }
 
 export interface WfEdge {

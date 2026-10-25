@@ -165,3 +165,9 @@ def test_back_edge_does_not_count_toward_fan_in(registry):
     )
     _, issues = validate(w2, registry)
     assert [i.message for i in issues if i.level == "error"] == ["port already connected"]
+
+
+def test_node_notes_roundtrip():
+    node = Node(id="a", type="t", notes="remember to tune the prompt")
+    assert Node.model_validate(node.model_dump()).notes == "remember to tune the prompt"
+    assert Node(id="b", type="t").notes == ""

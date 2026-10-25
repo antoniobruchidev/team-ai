@@ -20,6 +20,7 @@ class Node(BaseModel):
     title: str = ""
     position: Position = Position(x=0, y=0)
     config: dict = {}
+    notes: str = ""
 
 
 class Edge(BaseModel):

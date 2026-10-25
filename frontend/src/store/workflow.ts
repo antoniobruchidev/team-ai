@@ -33,6 +33,8 @@ export interface WorkflowState {
   removeNode: (id: string) => void
   moveNode: (id: string, position: Position) => void
   updateConfig: (id: string, patch: Record<string, unknown>) => void
+  setTitle: (id: string, title: string) => void
+  setNotes: (id: string, notes: string) => void
   connect: (edge: EdgeRequest) => boolean
   removeEdge: (id: string) => void
   select: (id: string | null) => void
@@ -109,6 +111,12 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     editSeq++
     set({ workflow: fn(wf), dirty: true })
     scheduleSave()
+  }
+
+  const patchNode = (id: string, patch: Partial<Pick<WfNode, 'title' | 'notes'>>) => {
+    const node = get().workflow?.nodes.find((n) => n.id === id)
+    if (!node || Object.entries(patch).every(([k, v]) => node[k as keyof WfNode] === v)) return
+    edit((w) => ({ ...w, nodes: w.nodes.map((n) => (n.id === id ? { ...n, ...patch } : n)) }))
   }
 
   const refreshPorts = async (node: WfNode) => {
@@ -211,6 +219,10 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
       const node = get().workflow!.nodes.find((n) => n.id === id)!
       void refreshPorts(node)
     },
+
+    setTitle: (id, title) => patchNode(id, { title }),
+
+    setNotes: (id, notes) => patchNode(id, { notes }),
 
     connect: (req) => {
       const wf = get().workflow
