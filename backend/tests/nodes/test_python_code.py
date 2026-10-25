@@ -110,3 +110,36 @@ async def test_reader_error_does_not_hang():
     assert time.monotonic() - start < 3
     left = subprocess.run(["pgrep", "-P", str(os.getpid())], capture_output=True)
     assert left.returncode == 1
+
+
+async def test_double_cancel_still_kills_sigterm_ignoring_child():
+    pids = []
+
+    def on_log(m):
+        if m.startswith("pid "):
+            pids.append(int(m.split()[1]))
+
+    code = (
+        "import os, signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "print('pid', os.getpid(), flush=True)\ntime.sleep(30)\n"
+    )
+    task = asyncio.create_task(run_python(code, {}, [], 20, on_log, never))
+    deadline = time.monotonic() + 5
+    while not pids:
+        assert time.monotonic() < deadline
+        await asyncio.sleep(0.02)
+    task.cancel()
+    await asyncio.sleep(0.1)  # task is now waiting on terminate inside its cleanup
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            os.kill(pids[0], 0)
+        except ProcessLookupError:
+            break
+        if time.monotonic() > deadline:
+            os.kill(pids[0], 9)
+            pytest.fail("SIGTERM-ignoring child survived a double cancel")
+        await asyncio.sleep(0.05)

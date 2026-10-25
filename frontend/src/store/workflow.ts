@@ -37,6 +37,7 @@ export interface WorkflowState {
   setNotes: (id: string, notes: string) => void
   connect: (edge: EdgeRequest) => boolean
   removeEdge: (id: string) => void
+  toggleBack: (id: string) => void
   select: (id: string | null) => void
   save: () => Promise<void>
 }
@@ -67,18 +68,18 @@ function newId(type: string, taken: Set<string>): string {
   return id
 }
 
-function edgesWithLivePorts(wf: Workflow, ports: (id: string) => NodePorts | undefined): WfEdge[] {
-  return wf.edges.filter((e) => {
-    const src = ports(e.source)
-    const tgt = ports(e.target)
-    if (!src || !tgt) return true // unknown node type: leave it to backend validation
-    return (
-      src.outputs.some((p) => p.name === e.source_port) &&
-      tgt.inputs.some((p) => p.name === e.target_port)
-    )
-  })
+/** The edge's endpoint port that no longer exists, or null when both are live (or unknowable). */
+function vanishedPort(e: WfEdge, ports: (id: string) => NodePorts | undefined): string | null {
+  const src = ports(e.source)
+  const tgt = ports(e.target)
+  if (!src || !tgt) return null // unknown node type: leave it to backend validation
+  if (!tgt.inputs.some((p) => p.name === e.target_port)) return e.target_port
+  if (!src.outputs.some((p) => p.name === e.source_port)) return e.source_port
+  return null
 }
 
+// Client-side warnings (spec section 13: pruned edges) kept across saves until the next open.
+let localIssues: ValidationIssue[] = []
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 let saveChain: Promise<void> = Promise.resolve() // serializes PUTs so they land in order
 let editSeq = 0 // bumps on every edit; lets save() know whether it saved the latest state
@@ -140,8 +141,23 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     const wf = get().workflow
     if (!wf || !wf.nodes.some((n) => n.id === node.id)) return
     set({ portsByNode: { ...get().portsByNode, [node.id]: ports } })
-    const kept = edgesWithLivePorts(wf, portsOf)
-    if (kept.length !== wf.edges.length) edit((w) => ({ ...w, edges: kept }))
+    const pruned: ValidationIssue[] = []
+    const kept = wf.edges.filter((e) => {
+      const port = vanishedPort(e, portsOf)
+      if (port === null) return true
+      pruned.push({
+        level: 'warning',
+        message: `removed edge ${e.id}: port ${port} no longer exists`,
+        node_id: null,
+        edge_id: e.id,
+      })
+      return false
+    })
+    if (pruned.length) {
+      localIssues = [...localIssues, ...pruned]
+      set({ issues: [...get().issues, ...pruned] })
+      edit((w) => ({ ...w, edges: kept }))
+    }
   }
 
   // Trailing debounce per node: config edits arrive per keystroke.
@@ -161,11 +177,11 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     set({ saving: true })
     try {
       const res = await api.saveWorkflow(wf)
-      set({ issues: res.issues, dirty: editSeq !== seq })
+      set({ issues: [...res.issues, ...localIssues], dirty: editSeq !== seq })
     } catch (err) {
       if (err instanceof ApiError && err.status === 400) {
         const detail = err.detail as { issues?: ValidationIssue[] } | null
-        set({ issues: detail?.issues ?? [] })
+        set({ issues: [...(detail?.issues ?? []), ...localIssues] })
       }
       set({ dirty: true })
     } finally {
@@ -189,6 +205,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     open: async (slug) => {
       cancelPendingSave()
       cancelPortsRefresh()
+      localIssues = []
       const { workflow, issues } = await api.workflow(slug)
       set({ workflow, issues, selectedId: null, dirty: false, saving: false, portsByNode: {} })
       await Promise.all(workflow.nodes.map(refreshPorts))
@@ -251,11 +268,14 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
       const tgt = portsOf(req.target)?.inputs.find((p) => p.name === req.target_port)
       if (!src || !tgt) return false
       if (src.type !== tgt.type && src.type !== 'any' && tgt.type !== 'any') return false
-      const taken = wf.edges.some((e) => e.target === req.target && e.target_port === req.target_port)
-      if (taken && !tgt.many) return false
       const id = `${req.source}:${req.source_port}->${req.target}:${req.target_port}`
       if (wf.edges.some((e) => e.id === id)) return false
       const edge: WfEdge = { id, ...req, kind: 'data', back: false }
+      // Like the backend (graph.validate), back-edges never count toward fan-in.
+      const forwardTaken = wf.edges.some(
+        (e) => e.target === req.target && e.target_port === req.target_port && !isBackEdge(e, wf),
+      )
+      if (forwardTaken && !tgt.many && !isBackEdge(edge, wf)) return false
       edit((w) => ({ ...w, edges: [...w.edges, edge] }))
       return true
     },
@@ -263,6 +283,11 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     removeEdge: (id) => {
       if (!get().workflow?.edges.some((e) => e.id === id)) return
       edit((w) => ({ ...w, edges: w.edges.filter((e) => e.id !== id) }))
+    },
+
+    toggleBack: (id) => {
+      if (!get().workflow?.edges.some((e) => e.id === id)) return
+      edit((w) => ({ ...w, edges: w.edges.map((e) => (e.id === id ? { ...e, back: !e.back } : e)) }))
     },
 
     select: (id) => set({ selectedId: id }),

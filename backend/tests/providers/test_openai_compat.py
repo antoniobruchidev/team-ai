@@ -106,6 +106,16 @@ async def test_malformed_sse_line_raises_provider_error():
     assert ei.value.status is None
 
 
+async def test_non_object_sse_chunk_raises_provider_error():
+    def handler(request):
+        return httpx.Response(200, content=b"data: 42\n\n")
+
+    with pytest.raises(ProviderError, match="malformed stream chunk: 42") as ei:
+        async for _ in _provider(handler).stream(_req()):
+            pass
+    assert ei.value.status is None
+
+
 async def test_in_band_error_chunk_raises_provider_error():
     body = _sse(
         {"choices": [{"index": 0, "delta": {"content": "par"}, "finish_reason": None}]},

@@ -305,6 +305,51 @@ body {
 .topbar-actions button:not(:disabled) { cursor: pointer; }
 .topbar-actions button:not(:disabled):hover { border-color: var(--acc); }
 .runs-menu { position: relative; }
+.issues { position: relative; }
+.chip-issues { background: none; cursor: pointer; font: inherit; font-size: 11px; }
+.issues-list {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  min-width: 360px;
+  max-width: 560px;
+  max-height: 360px;
+  overflow-y: auto;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  padding: 6px 8px;
+  font-size: 12px;
+}
+.issue { padding: 3px 0; border-bottom: 1px solid var(--panel2); }
+.issue:last-child { border-bottom: none; }
+.issue-error .issue-level { color: var(--err); }
+.issue-warning .issue-level { color: var(--run); }
+.issue-where { color: var(--mut); font-family: ui-monospace, monospace; }
+.edge-menu {
+  position: fixed;
+  z-index: 30;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  padding: 4px;
+}
+.edge-menu button {
+  display: block;
+  width: 100%;
+  background: none;
+  border: none;
+  color: var(--txt);
+  padding: 5px 10px;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+.edge-menu button:hover { background: var(--panel2); }
 .runs-list {
   position: absolute;
   right: 0;
@@ -405,6 +450,17 @@ body {
   cursor: pointer;
 }
 .rp-tab.active { color: var(--txt); border-bottom-color: var(--acc); }
+.rp-result {
+  min-width: 0;
+  flex: 1;
+  margin-right: 12px;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rp-result-block { margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.rp-result-block .out-pre { max-height: 160px; overflow-y: auto; }
 .rp-summary { margin-left: auto; color: var(--mut); font-size: 12px; font-family: ui-monospace, monospace; }
 .rp-chevron {
   background: none;

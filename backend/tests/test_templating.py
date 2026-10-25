@@ -30,6 +30,11 @@ def test_eval_expr_has_no_import_builtin():
         eval_expr("__import__('os')", {})
 
 
+def test_eval_expr_variable_cannot_override_builtins_whitelist():
+    with pytest.raises(NodeError, match="expression error"):
+        eval_expr("__import__('os')", {"__builtins__": __builtins__})
+
+
 def test_eval_expr_undefined_name():
     with pytest.raises(NodeError):
         eval_expr("nope + 1", {})

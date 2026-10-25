@@ -60,6 +60,10 @@ Never run `pytest` or `vitest` bare. The scripts cap memory at 3 GB and workers 
 
 Expected: iteration 1 echoes the brief (no "price") and scores 6, so the loop retries with feedback; iteration 2 echoes the feedback (contains "price"), scores 9, loop finishes, the run waits for approval, saves the file and sets the goal result.
 
+## Security
+
+The Python node runs its code in an unsandboxed, killable subprocess with your user's permissions; only run workflows you trust. Condition and Loop expressions are evaluated with Python `eval` behind a builtin whitelist and are NOT sandboxed, so they carry the same trust level as the Python node.
+
 ## Adding a node type
 
 Create one file under `backend/app/nodes/builtin/`, subclass `NodeType` (set `family`, `name`, `title`, `inputs`/`outputs` as `Port`s, a pydantic `Config`, and `async run(self, ctx, inputs, config)`), then append the class to `BUILTIN_NODES` in `backend/app/nodes/builtin/__init__.py`. The inspector renders the form from the `Config` JSON schema; use `ui = {"widgets": {"field": "code:python"}}` and similar `ui.widgets` hints to pick editors. Override `ports(config)` for config-dependent ports.

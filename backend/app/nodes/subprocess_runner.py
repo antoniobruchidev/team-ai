@@ -135,16 +135,34 @@ async def run_python(
         elif work.done() and not work.cancelled() and work.exception() is not None:
             reader_error = work.exception()
     finally:
-        cancel_task.cancel()
-        if proc.returncode is None:
-            await _kill(proc)
-        work.cancel()
-        await asyncio.gather(work, cancel_task, return_exceptions=True)
-        await proc.wait()
-        for t in (stdout_task, stdin_task):
-            if not t.done():
-                t.cancel()
-        await asyncio.gather(stdout_task, stdin_task, return_exceptions=True)
+        # Cleanup runs as its own task so a second cancel (e.g. Stop pressed twice)
+        # cannot abort it between terminate() and the SIGKILL fallback.
+        async def cleanup() -> None:
+            cancel_task.cancel()
+            if proc.returncode is None:
+                await _kill(proc)
+            work.cancel()
+            await asyncio.gather(work, cancel_task, return_exceptions=True)
+            await proc.wait()
+            for t in (stdout_task, stdin_task):
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(stdout_task, stdin_task, return_exceptions=True)
+            if work.done() and not work.cancelled():
+                work.exception()  # retrieved, so it is never logged as unhandled
+
+        cleanup_task = asyncio.ensure_future(cleanup())
+        interrupted = False
+        while not cleanup_task.done():
+            try:
+                await asyncio.shield(cleanup_task)
+            except asyncio.CancelledError:
+                interrupted = True
+        cleanup_task.result()
+        if interrupted:
+            stderr_task.cancel()
+            await asyncio.gather(stderr_task, return_exceptions=True)
+            raise asyncio.CancelledError
     try:
         stderr = (await asyncio.wait_for(stderr_task, timeout=2)).decode(errors="replace").strip()
     except asyncio.TimeoutError:

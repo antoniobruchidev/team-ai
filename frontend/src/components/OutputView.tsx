@@ -1,18 +1,9 @@
 import { useState } from 'react'
 import { api } from '../api/client'
-
-interface BlobRef {
-  $blob: string
-  preview?: string
-  size?: number
-}
-
-const isBlob = (v: unknown): v is BlobRef => !!v && typeof v === 'object' && '$blob' in v
-
-const pretty = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2))
+import { isBlob, pretty } from './runpanel/format'
 
 /** One output port value; a blob reference shows its preview and loads the full value on demand. */
-function PortValue({ runId, value }: { runId: string; value: unknown }) {
+export function PortValue({ runId, value }: { runId: string; value: unknown }) {
   const [loaded, setLoaded] = useState<{ value: unknown } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)

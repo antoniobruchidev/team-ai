@@ -329,3 +329,5 @@ the engine does not coerce.
 - Config-derived ports via `ports(config)`.
 - Stage-1 runs are not resumable across backend restarts; interrupted instead.
 - "Run from here" creates a new run with `parent_run_id`.
+- React 19 (not 18) is what the scaffold resolved; kept.
+- 'Run this node' re-runs a single node (`continue_downstream: false`); a 'run from here and continue' control is a follow-up.

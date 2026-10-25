@@ -49,6 +49,8 @@ class OpenAICompatProvider:
                         chunk = json.loads(data)
                     except ValueError:
                         raise ProviderError(f"malformed stream chunk: {data[:200]}", status=None) from None
+                    if not isinstance(chunk, dict):
+                        raise ProviderError(f"malformed stream chunk: {data[:200]}", status=None)
                     if chunk.get("error"):
                         err = chunk["error"]
                         msg = err.get("message") if isinstance(err, dict) else None

@@ -255,4 +255,67 @@ describe('workflow store', () => {
     expect(isBackEdge(edge('llm1', 'text', true), wf)).toBe(true)
     expect(isBackEdge(edge('llm1', 'text'), wf)).toBe(false)
   })
+
+  it('pruning an edge records a warning issue', async () => {
+    await setup()
+    const s = useWorkflow.getState()
+    const t1 = s.addNode('text', { x: 0, y: 0 })
+    const n1 = s.addNode('num', { x: 0, y: 0 })
+    await flush()
+    expect(s.connect({ source: t1, source_port: 'text', target: n1, target_port: 'text' })).toBe(true)
+    const edgeId = useWorkflow.getState().workflow!.edges[0].id
+    mocked.ports.mockImplementation(async (type) =>
+      type === 'num' ? { inputs: [], outputs: [port('n', 'number')] } : staticPorts(type),
+    )
+    useWorkflow.getState().updateConfig(n1, { k: 5 })
+    await vi.waitFor(() => expect(useWorkflow.getState().workflow!.edges).toHaveLength(0))
+    const expected = {
+      level: 'warning', message: `removed edge ${edgeId}: port text no longer exists`,
+      node_id: null, edge_id: edgeId,
+    }
+    expect(useWorkflow.getState().issues).toContainEqual(expected)
+    // the warning survives the save that persists the pruned workflow
+    await useWorkflow.getState().save()
+    expect(useWorkflow.getState().issues).toContainEqual(expected)
+  })
+
+  it('toggleBack flips the flag and marks dirty', async () => {
+    vi.useFakeTimers()
+    await setup()
+    const s = useWorkflow.getState()
+    const t1 = s.addNode('text', { x: 0, y: 0 })
+    const n1 = s.addNode('num', { x: 0, y: 0 })
+    await vi.advanceTimersByTimeAsync(600)
+    expect(s.connect({ source: t1, source_port: 'text', target: n1, target_port: 'text' })).toBe(true)
+    await vi.advanceTimersByTimeAsync(600)
+    mocked.saveWorkflow.mockClear()
+    expect(useWorkflow.getState().dirty).toBe(false)
+    const id = useWorkflow.getState().workflow!.edges[0].id
+    useWorkflow.getState().toggleBack(id)
+    expect(useWorkflow.getState().workflow!.edges[0].back).toBe(true)
+    expect(useWorkflow.getState().dirty).toBe(true)
+    useWorkflow.getState().toggleBack(id)
+    expect(useWorkflow.getState().workflow!.edges[0].back).toBe(false)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(mocked.saveWorkflow).toHaveBeenCalledTimes(1)
+    useWorkflow.getState().toggleBack('nope') // unknown edge: no-op
+    expect(useWorkflow.getState().dirty).toBe(false)
+  })
+
+  it('connect allows a forward edge beside an existing back-edge', async () => {
+    await setup()
+    const s = useWorkflow.getState()
+    const t1 = s.addNode('text', { x: 0, y: 0 })
+    const t2 = s.addNode('text', { x: 0, y: 0 })
+    const t3 = s.addNode('text', { x: 0, y: 0 })
+    const n1 = s.addNode('num', { x: 0, y: 0 })
+    await flush()
+    expect(s.connect({ source: t1, source_port: 'text', target: n1, target_port: 'text' })).toBe(true)
+    s.toggleBack(useWorkflow.getState().workflow!.edges[0].id)
+    // the port's only edge is a back-edge, so a forward edge may join it...
+    expect(s.connect({ source: t2, source_port: 'text', target: n1, target_port: 'text' })).toBe(true)
+    // ...but only one forward edge on a many=false port
+    expect(s.connect({ source: t3, source_port: 'text', target: n1, target_port: 'text' })).toBe(false)
+    expect(useWorkflow.getState().workflow!.edges.map((e) => e.back)).toEqual([true, false])
+  })
 })

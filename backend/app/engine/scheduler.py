@@ -93,6 +93,8 @@ class Scheduler:
         return "paused" if self._paused else "running"
 
     def stop(self) -> None:
+        if self._stopped:
+            return  # idempotent: a second cancel would abort run_python's kill path
         self._stopped = True
         for t in self._tasks:
             t.cancel()
@@ -288,7 +290,7 @@ class Scheduler:
     async def _cancel_all(self) -> None:
         tasks = list(self._tasks)
         for t in tasks:
-            if t not in self._failing:
+            if t not in self._failing and not t.cancelling():
                 t.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)

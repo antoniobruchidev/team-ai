@@ -234,3 +234,32 @@ def test_concurrent_node_finish_does_not_reorder_sibling_ctx_events(client):
     assert len([e for e in ctx_events if e["node_id"] == "py"]) == 3
     for e in ctx_events:
         assert e["seq"] < finished[(e["node_id"], e["iteration"])], e
+
+
+def test_stop_with_two_inflight_python_nodes_kills_both(client):
+    import os
+    import subprocess
+
+    code = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)"
+    save(client, "Stubborn", [
+        {"id": "a", "type": "python_code", "config": {"code": code, "inputs": []}},
+        {"id": "b", "type": "python_code", "config": {"code": code, "inputs": []}},
+    ], [])
+    run = start(client, "stubborn")
+    deadline = time.monotonic() + 5
+    while len([e for e in client.get(f"/api/runs/{run['id']}").json()["events"]
+               if e["type"] == "node_started"]) < 2:
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    time.sleep(0.2)  # let both children install their SIGTERM handler
+    t0 = time.monotonic()
+    assert client.post(f"/api/runs/{run['id']}/stop").status_code == 202
+    time.sleep(0.1)
+    client.post(f"/api/runs/{run['id']}/stop")  # second press: 202 or 404, never a crash
+    body = wait_status(client, run["id"], "stopped", "failed", "completed", timeout=3)
+    assert body["run"]["status"] == "stopped"
+    assert time.monotonic() - t0 < 3
+    deadline = time.monotonic() + 2
+    while subprocess.run(["pgrep", "-P", str(os.getpid())], capture_output=True).returncode != 1:
+        assert time.monotonic() < deadline, "python children survived stop"
+        time.sleep(0.05)

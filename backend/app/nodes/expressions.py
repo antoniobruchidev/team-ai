@@ -11,6 +11,6 @@ _ALLOWED = {
 
 def eval_expr(expr: str, variables: dict) -> Any:
     try:
-        return eval(expr, {"__builtins__": dict(_ALLOWED), **variables})  # noqa: S307
+        return eval(expr, {**variables, "__builtins__": dict(_ALLOWED)})  # noqa: S307
     except Exception as e:
         raise NodeError(f"expression error: {e}") from e

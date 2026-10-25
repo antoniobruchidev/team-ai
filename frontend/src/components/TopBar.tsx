@@ -39,6 +39,54 @@ function RunChip() {
   )
 }
 
+/** Error/warning counts from validation; click to list `level · message · (node/edge id)`. */
+function IssuesBadge() {
+  const issues = useWorkflow((s) => s.issues)
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [open])
+
+  if (!issues.length) return null
+  const errors = issues.filter((i) => i.level === 'error').length
+  const warnings = issues.length - errors
+  const plural = (n: number, word: string) => `${n} ${word}${n > 1 ? 's' : ''}`
+  const parts = [errors && plural(errors, 'error'), warnings && plural(warnings, 'warning')]
+  return (
+    <div className="issues" ref={ref}>
+      <button
+        type="button"
+        className={`chip chip-issues ${errors ? 'chip-invalid' : 'chip-unsaved'}`}
+        onClick={() => setOpen((o) => !o)}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+      >
+        {errors ? '⨯' : '⚠'} {parts.filter(Boolean).join(' · ')}
+      </button>
+      {open && (
+        <div className="issues-list" role="dialog" aria-label="Validation issues">
+          {issues.map((i, k) => {
+            const where = i.node_id ?? i.edge_id
+            return (
+              <div key={k} className={`issue issue-${i.level}`}>
+                <span className="issue-level">{i.level}</span> · {i.message}
+                {where && <span className="issue-where"> ({where})</span>}
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
 function RunsMenu({ slug, onError }: { slug: string; onError: (message: string) => void }) {
@@ -137,6 +185,7 @@ export default function TopBar() {
     <div className="topbar">
       <span className="topbar-name">{name || 'Harness Canvas'}</span>
       {name && <span className={`chip chip-${chipClass}`}>{status}</span>}
+      <IssuesBadge />
       <RunChip />
       {shownError && (
         <span className="topbar-error" title={shownError}>

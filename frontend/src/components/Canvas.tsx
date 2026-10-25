@@ -10,7 +10,7 @@ import {
   type EdgeChange,
   type NodeChange,
 } from '@xyflow/react'
-import { useCallback, useMemo, useState, type DragEvent, type MouseEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react'
 import { useRun } from '../store/run'
 import { createFlowNodeMapper, toFlowEdges, type HarnessFlowNode, type Measured } from '../store/flow'
 import { useWorkflow, type Position } from '../store/workflow'
@@ -18,6 +18,43 @@ import { LIBRARY_SEARCH_ID, NODE_DRAG_MIME } from './Library'
 import BaseNode from './nodes/BaseNode'
 
 const nodeTypes = { harness: BaseNode }
+
+const isEditable = (t: EventTarget | null) =>
+  t instanceof HTMLElement &&
+  (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) || !!t.closest('.monaco-editor'))
+
+/** Right-click menu for one edge. */
+function EdgeMenu({ x, y, edgeId, onClose }: { x: number; y: number; edgeId: string; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const onDown = (e: globalThis.MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) onClose()
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [onClose])
+  return (
+    <div className="edge-menu" role="menu" ref={ref} style={{ left: x, top: y }}>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          useWorkflow.getState().toggleBack(edgeId)
+          onClose()
+        }}
+      >
+        Toggle back-edge <kbd>B</kbd>
+      </button>
+    </div>
+  )
+}
 
 export default function Canvas() {
   const workflow = useWorkflow((s) => s.workflow)
@@ -32,6 +69,21 @@ export default function Canvas() {
   // Positions of nodes mid-drag; written to the store only when the drag ends.
   const [dragging, setDragging] = useState<Record<string, Position>>({})
   const [mapNodes] = useState(createFlowNodeMapper)
+  const [edgeMenu, setEdgeMenu] = useState<{ x: number; y: number; edgeId: string } | null>(null)
+  const closeEdgeMenu = useCallback(() => setEdgeMenu(null), [])
+
+  // B toggles the back-edge flag of every selected edge.
+  useEffect(() => {
+    if (!selectedEdges.size) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'b' && e.key !== 'B') return
+      if (e.ctrlKey || e.metaKey || e.altKey || isEditable(e.target)) return
+      e.preventDefault()
+      for (const id of selectedEdges) useWorkflow.getState().toggleBack(id)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [selectedEdges])
 
   const storeNodes = useMemo(
     () => mapNodes(workflow, registry, portsByNode, selectedId, measured),
@@ -110,6 +162,11 @@ export default function Canvas() {
     for (const e of deleted) useWorkflow.getState().removeEdge(e.id)
   }, [])
 
+  const onEdgeContextMenu = useCallback((e: MouseEvent, edge: Edge) => {
+    e.preventDefault()
+    setEdgeMenu({ x: e.clientX, y: e.clientY, edgeId: edge.id })
+  }, [])
+
   const onConnect = useCallback((c: Connection) => {
     if (!c.sourceHandle || !c.targetHandle) return
     useWorkflow.getState().connect({
@@ -153,6 +210,7 @@ export default function Canvas() {
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onEdgesDelete={onEdgesDelete}
+          onEdgeContextMenu={onEdgeContextMenu}
           onConnect={onConnect}
           deleteKeyCode={['Delete', 'Backspace']}
           snapToGrid
@@ -167,6 +225,7 @@ export default function Canvas() {
           <Controls />
         </ReactFlow>
       )}
+      {edgeMenu && <EdgeMenu {...edgeMenu} onClose={closeEdgeMenu} />}
     </div>
   )
 }
