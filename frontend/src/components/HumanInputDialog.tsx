@@ -76,7 +76,7 @@ export default function HumanInputDialog() {
       <div className="hid-dialog" role="dialog" aria-modal="true" aria-label="Human input">
         <div className="hid-head">Input needed · {title}</div>
         <div className="hid-prompt">{pending.prompt}</div>
-        <InputForm key={pending.nodeId} pending={pending} />
+        <InputForm key={`${pending.nodeId}:${pending.iteration}`} pending={pending} />
       </div>
     </div>
   )

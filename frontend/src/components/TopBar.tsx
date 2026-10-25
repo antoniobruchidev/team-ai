@@ -24,7 +24,8 @@ function RunChip() {
   const status = useRun((s) => s.status)
   const done = useRun((s) => Object.values(s.nodes).filter((n) => n.status === 'done').length)
   const total = useWorkflow((s) => s.workflow?.nodes.length ?? 0)
-  const live = isLive(status)
+  const stale = useRun((s) => s.connection === 'stale')
+  const live = isLive(status) && !stale
   const now = useNow(live)
   if (!run) return null
   const end = live ? now : (run.finished_at ?? now)
@@ -32,13 +33,17 @@ function RunChip() {
     status === 'completed' ? 'ok' : status === 'failed' ? 'err' : live ? 'run' : 'muted'
   return (
     <span className={`chip chip-run-${tone}`} title={status ?? ''}>
-      run #{shortId(run.id)} · {status} · {fmtElapsed(end - run.started_at)} · {done}/{total} nodes
+      run #{shortId(run.id)} · {status}
+      {stale ? ' (stale)' : ''} · {fmtElapsed(end - run.started_at)} · {done}/{total} nodes
     </span>
   )
 }
 
-function RunsMenu({ slug }: { slug: string }) {
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
+
+function RunsMenu({ slug, onError }: { slug: string; onError: (message: string) => void }) {
   const [open, setOpen] = useState(false)
+  const [loadFailed, setLoadFailed] = useState(false)
   const runs = useRun((s) => s.runs)
   const ref = useRef<HTMLDivElement>(null)
 
@@ -52,7 +57,16 @@ function RunsMenu({ slug }: { slug: string }) {
   }, [open])
 
   const toggle = () => {
-    if (!open) void useRun.getState().loadRuns(slug).catch(() => {})
+    if (!open) {
+      setLoadFailed(false)
+      useRun
+        .getState()
+        .loadRuns(slug)
+        .catch((err: unknown) => {
+          setLoadFailed(true)
+          onError(`Failed to load runs: ${message(err)}`)
+        })
+    }
     setOpen((o) => !o)
   }
 
@@ -63,7 +77,11 @@ function RunsMenu({ slug }: { slug: string }) {
       </button>
       {open && (
         <div className="runs-list" role="menu">
-          {runs.length === 0 && <div className="runs-empty">No runs yet</div>}
+          {loadFailed ? (
+            <div className="runs-empty runs-failed">Failed to load runs</div>
+          ) : (
+            runs.length === 0 && <div className="runs-empty">No runs yet</div>
+          )}
           {runs.map((r) => (
             <button
               key={r.id}
@@ -72,7 +90,10 @@ function RunsMenu({ slug }: { slug: string }) {
               className="runs-item"
               onClick={() => {
                 setOpen(false)
-                void useRun.getState().attach(r.id).catch(() => {}) // keeps the current view
+                useRun
+                  .getState()
+                  .attach(r.id)
+                  .catch((err: unknown) => onError(`Failed to open run #${shortId(r.id)}: ${message(err)}`))
               }}
             >
               <span className="runs-id">#{shortId(r.id)}</span>
@@ -95,6 +116,8 @@ export default function TopBar() {
   const runStatus = useRun((s) => s.status)
   const live = isLive(runStatus)
   const [error, setError] = useState<string | null>(null)
+  const runError = useRun((s) => s.error)
+  const shownError = error ?? runError
 
   const status = saving ? 'saving…' : invalid ? 'invalid' : dirty ? 'unsaved' : 'saved'
   const chipClass = saving ? 'saving' : invalid ? 'invalid' : dirty ? 'unsaved' : 'saved'
@@ -105,7 +128,7 @@ export default function TopBar() {
       if (!live && useWorkflow.getState().dirty) await useWorkflow.getState().save() // run what is on screen
       await fn()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(message(err))
     }
   }
   const run = useRun.getState()
@@ -115,7 +138,11 @@ export default function TopBar() {
       <span className="topbar-name">{name || 'Harness Canvas'}</span>
       {name && <span className={`chip chip-${chipClass}`}>{status}</span>}
       <RunChip />
-      {error && <span className="topbar-error" title={error}>{error}</span>}
+      {shownError && (
+        <span className="topbar-error" title={shownError}>
+          {shownError}
+        </span>
+      )}
       <div className="topbar-actions">
         <button type="button" disabled={!slug || live || invalid} onClick={act(() => run.start(slug))}>
           ▶ Run
@@ -130,7 +157,7 @@ export default function TopBar() {
         <button type="button" disabled={!live} onClick={act(() => run.stop())}>
           ■ Stop
         </button>
-        {slug && <RunsMenu slug={slug} />}
+        {slug && <RunsMenu slug={slug} onError={setError} />}
       </div>
     </div>
   )

@@ -1,12 +1,15 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
-  return { ...actual, api: {} }
+  return { ...actual, api: { run: vi.fn(), provideInput: vi.fn() } }
 })
+vi.mock('../api/ws', () => ({ connectRun: vi.fn(() => ({ close: vi.fn() })) }))
 
-import { applyEvent, initialRunData, type RunData } from '../store/run'
-import type { EventType, RunEvent } from '../types'
+import { api } from '../api/client'
+import { connectRun, type CloseReason } from '../api/ws'
+import { applyEvent, initialRunData, useRun, type RunData } from '../store/run'
+import type { EventType, RunEvent, RunRecord, RunStatus } from '../types'
 
 const titleFor = (id: string) => ({ draft: 'Draft', ask: 'Human input' })[id] ?? id
 
@@ -76,7 +79,7 @@ describe('applyEvent', () => {
     const schema = { type: 'string' }
     const waiting = play(ev('node_started', 'ask', 1), ev('node_waiting_input', 'ask', 1, { prompt: 'Approve?', schema }))
     expect(waiting.nodes.ask.status).toBe('waiting')
-    expect(waiting.pendingInput).toEqual({ nodeId: 'ask', prompt: 'Approve?', schema })
+    expect(waiting.pendingInput).toEqual({ nodeId: 'ask', iteration: 1, prompt: 'Approve?', schema })
     const resumed = applyEvent(waiting, ev('node_input_received', 'ask', 1, { value: 'ok' }), titleFor)
     expect(resumed.pendingInput).toBeNull()
     expect(resumed.nodes.ask.status).toBe('running')
@@ -116,5 +119,66 @@ describe('applyEvent', () => {
     expect(stopped.pendingInput).toBeNull()
     const failed = play(ev('node_started', 'draft', 1), ev('run_finished', null, null, { status: 'failed', error: 'x' }))
     expect(failed.nodes.draft.status).toBe('failed')
+  })
+})
+
+function record(status: RunStatus): RunRecord {
+  return {
+    id: 'run-abc123', workflow_slug: 'w', parent_run_id: null, status, started_at: T0, finished_at: null,
+    goal_result: null, cost: 0, tokens_in: 0, tokens_out: 0,
+    workflow_snapshot: { version: 1, name: 'W', slug: 'w', nodes: [], edges: [], settings: { concurrency: 1, max_iterations_per_node: 5 } },
+  }
+}
+
+describe('useRun store', () => {
+  afterEach(() => {
+    useRun.getState().detach()
+    vi.clearAllMocks()
+  })
+
+  it('onClose gave_up marks connection stale and refreshes', async () => {
+    const run = vi.mocked(api.run)
+    run.mockResolvedValueOnce({ run: record('running'), events: [ev('run_started', null, null), ev('node_started', 'draft', 1)] })
+    await useRun.getState().attach('run-abc123', titleFor)
+    expect(useRun.getState().connection).toBe('live')
+    expect(useRun.getState().nodes.draft.status).toBe('running')
+
+    run.mockResolvedValueOnce({ run: record('interrupted'), events: [] })
+    const onClose = vi.mocked(connectRun).mock.calls[0][3] as (r: CloseReason) => void
+    onClose('gave_up')
+    await vi.waitFor(() => expect(useRun.getState().status).toBe('interrupted'))
+
+    const s = useRun.getState()
+    expect(s.connection).toBe('stale')
+    expect(s.error).toMatch(/lost connection/i)
+    expect(s.nodes.draft.status).toBe('idle')
+    expect(run).toHaveBeenCalledTimes(2)
+  })
+
+  it('late provideInput success does not clear a newer pendingInput', async () => {
+    let resolve!: (v: Record<string, never>) => void
+    vi.mocked(api.provideInput).mockReturnValueOnce(new Promise((r) => (resolve = r)))
+    const first = play(
+      ev('run_started', null, null),
+      ev('node_started', 'ask', 1),
+      ev('node_waiting_input', 'ask', 1, { prompt: 'Round 1?', schema: { type: 'string' } }),
+    )
+    useRun.setState({ ...first, run: record('waiting') })
+
+    const submit = useRun.getState().provideInput('ok')
+    // Before the POST returns, the node accepts the value, loops, and asks again.
+    for (const e of [
+      ev('node_input_received', 'ask', 1, { value: 'ok' }),
+      ev('node_finished', 'ask', 1, { outputs: { value: 'ok' } }),
+      ev('node_started', 'ask', 2),
+      ev('node_waiting_input', 'ask', 2, { prompt: 'Round 2?', schema: { type: 'string' } }),
+    ]) {
+      useRun.setState((s) => applyEvent(s, e, titleFor))
+    }
+    resolve({})
+    await submit
+
+    expect(api.provideInput).toHaveBeenCalledWith('run-abc123', 'ask', 'ok')
+    expect(useRun.getState().pendingInput).toMatchObject({ nodeId: 'ask', iteration: 2, prompt: 'Round 2?' })
   })
 })

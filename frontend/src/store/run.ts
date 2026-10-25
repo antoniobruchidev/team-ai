@@ -40,6 +40,7 @@ export interface LogLine {
 
 export interface PendingInput {
   nodeId: string
+  iteration: number
   prompt: string
   schema: Record<string, unknown>
 }
@@ -58,8 +59,13 @@ export interface RunData {
   pendingInput: PendingInput | null
 }
 
+export type RunConnectionState = 'live' | 'stale' | 'closed'
+
 export interface RunState extends RunData {
   runs: RunRecord[]
+  /** `stale`: the event stream was lost mid-run; the view shows the last known state. */
+  connection: RunConnectionState
+  error: string | null
   start: (slug: string, opts?: StartRunOptions) => Promise<void>
   stop: () => Promise<void>
   step: () => Promise<void>
@@ -101,6 +107,16 @@ export function previewOf(outputs: Record<string, unknown> | undefined): string 
   }
   const text = typeof first === 'string' ? first : JSON.stringify(first)
   return text.length > PREVIEW_CHARS ? `${text.slice(0, PREVIEW_CHARS)}…` : text
+}
+
+/** Ends a run in the view: adopts `status` and idles (or fails) nodes still running or waiting. */
+export function settle<S extends RunData>(state: S, status: RunStatus): S {
+  const leftover: NodeRunStatus = status === 'failed' ? 'failed' : 'idle'
+  const nodes: Record<string, NodeRunState> = {}
+  for (const [nid, n] of Object.entries(state.nodes)) {
+    nodes[nid] = n.status === 'running' || n.status === 'waiting' ? { ...n, status: leftover } : n
+  }
+  return { ...state, status, nodes, pendingInput: null }
 }
 
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
@@ -179,6 +195,7 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
         status: state.status === 'running' ? 'waiting' : state.status,
         pendingInput: {
           nodeId: id,
+          iteration: e.iteration ?? 1,
           prompt: typeof p.prompt === 'string' ? p.prompt : '',
           schema: (p.schema ?? { type: 'string' }) as Record<string, unknown>,
         },
@@ -226,12 +243,7 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
 
     case 'run_finished': {
       const status = (typeof p.status === 'string' ? p.status : 'completed') as RunStatus
-      const leftover: NodeRunStatus = status === 'failed' ? 'failed' : 'idle'
-      const nodes: Record<string, NodeRunState> = {}
-      for (const [nid, n] of Object.entries(state.nodes)) {
-        nodes[nid] = n.status === 'running' || n.status === 'waiting' ? { ...n, status: leftover } : n
-      }
-      return { ...state, status, nodes, pendingInput: null }
+      return settle(state, status)
     }
 
     default:
@@ -258,14 +270,21 @@ function clearStatusTimer() {
 }
 
 export const useRun = create<RunState>()((set, get) => {
-  /** Refetches the run record; adopts its status only while the run is still live. */
-  const refresh = async (token: number) => {
+  /**
+   * Refetches the run record. Its status is adopted while the view is live; a terminal status
+   * only with `adoptTerminal` (the stream is gone, so no run_finished will arrive).
+   */
+  const refresh = async (token: number, adoptTerminal = false) => {
     const id = get().run?.id
     if (!id) return
     try {
       const { run } = await api.run(id)
       if (token !== attachToken) return
-      set((s) => ({ run, status: isLive(s.status) && isLive(run.status) ? run.status : s.status }))
+      set((s) => {
+        if (!isLive(s.status)) return { run }
+        if (isLive(run.status)) return { run, status: run.status }
+        return adoptTerminal ? { ...settle(s, run.status), run } : { run }
+      })
     } catch {
       // transient: the next event or refresh will catch up
     }
@@ -283,6 +302,8 @@ export const useRun = create<RunState>()((set, get) => {
   return {
     ...initialRunData(),
     runs: [],
+    connection: 'closed',
+    error: null,
 
     start: async (slug, opts = {}) => {
       const run = await api.startRun(slug, opts)
@@ -309,7 +330,8 @@ export const useRun = create<RunState>()((set, get) => {
       const { run, pendingInput } = get()
       if (!run || !pendingInput) return
       await api.provideInput(run.id, pendingInput.nodeId, value)
-      set((s) => (s.pendingInput?.nodeId === pendingInput.nodeId ? { pendingInput: null } : {}))
+      // Identity, not nodeId: a looping node may already be asking again (a newer request).
+      set((s) => (s.pendingInput === pendingInput ? { pendingInput: null } : {}))
     },
 
     attach: async (runId, titleFor) => {
@@ -329,7 +351,9 @@ export const useRun = create<RunState>()((set, get) => {
       let data: RunData = { ...initialRunData(), run, status: run.status }
       for (const e of events) data = applyEvent(data, e, title)
       // The record's status is authoritative (it overlays paused/waiting); totals come from events.
-      set({ ...data, status: run.status })
+      // A terminal record without a run_finished event (e.g. interrupted) still settles its nodes.
+      data = isLive(run.status) ? { ...data, status: run.status } : settle(data, run.status)
+      set({ ...data, connection: isLive(run.status) ? 'live' : 'closed', error: null })
       if (!isLive(run.status)) return
       if (stepping) refreshSoon(token)
       const lastSeq = events.length ? events[events.length - 1].seq : -1
@@ -346,8 +370,16 @@ export const useRun = create<RunState>()((set, get) => {
             refreshSoon(token)
           }
         },
-        () => {
-          if (token === attachToken) conn = null
+        (reason) => {
+          if (token !== attachToken) return
+          conn = null
+          if (reason === 'eof') {
+            set({ connection: 'closed' })
+            return
+          }
+          clearStatusTimer()
+          set({ connection: 'stale', error: 'Lost connection to the run; showing last known state' })
+          void refresh(token, true)
         },
       )
     },

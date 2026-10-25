@@ -1,6 +1,7 @@
 import type { RunEvent } from '../types'
 
-export type CloseReason = 'eof' | 'closed' | 'gave_up'
+/** `eof`: the server finished the stream; `gave_up`: reconnecting failed too many times. */
+export type CloseReason = 'eof' | 'gave_up'
 
 export interface RunConnection {
   close(): void

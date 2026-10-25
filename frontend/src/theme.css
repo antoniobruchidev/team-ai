@@ -495,3 +495,4 @@ body {
   cursor: pointer;
 }
 .hid-actions button:disabled { opacity: 0.45; cursor: default; }
+.runs-failed { color: var(--err); }
