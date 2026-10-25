@@ -11,8 +11,8 @@ import {
   type NodeChange,
 } from '@xyflow/react'
 import { useCallback, useMemo, useState, type DragEvent, type MouseEvent } from 'react'
-import { toFlowEdges, toFlowNodes, type HarnessFlowNode, type Measured } from '../store/flow'
-import { useWorkflow } from '../store/workflow'
+import { createFlowNodeMapper, toFlowEdges, type HarnessFlowNode, type Measured } from '../store/flow'
+import { useWorkflow, type Position } from '../store/workflow'
 import { LIBRARY_SEARCH_ID, NODE_DRAG_MIME } from './Library'
 import BaseNode from './nodes/BaseNode'
 
@@ -28,20 +28,37 @@ export default function Canvas() {
   // View-only state React Flow needs back on every render; not part of the workflow.
   const [measured, setMeasured] = useState<Measured>({})
   const [selectedEdges, setSelectedEdges] = useState<Set<string>>(new Set())
+  // Positions of nodes mid-drag; written to the store only when the drag ends.
+  const [dragging, setDragging] = useState<Record<string, Position>>({})
+  const [mapNodes] = useState(createFlowNodeMapper)
 
+  const storeNodes = useMemo(
+    () => mapNodes(workflow, registry, portsByNode, selectedId, measured),
+    [mapNodes, workflow, registry, portsByNode, selectedId, measured],
+  )
   const nodes = useMemo(
-    () => toFlowNodes(workflow, registry, portsByNode, selectedId, measured),
-    [workflow, registry, portsByNode, selectedId, measured],
+    () =>
+      storeNodes.map((n) =>
+        dragging[n.id] ? { ...n, position: dragging[n.id], dragging: true } : n,
+      ),
+    [storeNodes, dragging],
   )
   const edges = useMemo(() => toFlowEdges(workflow, selectedEdges), [workflow, selectedEdges])
 
   const onNodesChange = useCallback((changes: NodeChange<HarnessFlowNode>[]) => {
     const store = useWorkflow.getState()
     const sizes: Measured = {}
+    const moving: Record<string, Position> = {}
+    const dropped: string[] = []
     let selected: string | null | undefined
     for (const c of changes) {
-      if (c.type === 'position' && c.position) store.moveNode(c.id, c.position)
-      else if (c.type === 'dimensions' && c.dimensions) sizes[c.id] = c.dimensions
+      if (c.type === 'position') {
+        if (c.dragging && c.position) moving[c.id] = c.position
+        else {
+          if (c.position) store.moveNode(c.id, c.position)
+          dropped.push(c.id)
+        }
+      } else if (c.type === 'dimensions' && c.dimensions) sizes[c.id] = c.dimensions
       else if (c.type === 'remove') store.removeNode(c.id)
       else if (c.type === 'select') {
         if (c.selected) selected = c.id
@@ -50,6 +67,13 @@ export default function Canvas() {
     }
     if (selected !== undefined) store.select(selected)
     if (Object.keys(sizes).length) setMeasured((m) => ({ ...m, ...sizes }))
+    if (Object.keys(moving).length || dropped.length) {
+      setDragging((d) => {
+        const next = { ...d, ...moving }
+        for (const id of dropped) delete next[id]
+        return next
+      })
+    }
   }, [])
 
   const onEdgesChange = useCallback((changes: EdgeChange[]) => {

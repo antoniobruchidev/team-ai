@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { NodeTypeInfo, PortInfo, Workflow } from '../types'
+import type { NodeTypeInfo, PortInfo, WfEdge, Workflow, WorkflowResult } from '../types'
 
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
@@ -14,8 +14,8 @@ vi.mock('../api/client', async (importOriginal) => {
   }
 })
 
-import { api } from '../api/client'
-import { useWorkflow } from '../store/workflow'
+import { ApiError, api } from '../api/client'
+import { isBackEdge, useWorkflow } from '../store/workflow'
 
 const port = (name: string, type: string, required = true, many = false): PortInfo => ({
   name, type, required, many,
@@ -102,7 +102,7 @@ describe('workflow store', () => {
     expect(useWorkflow.getState().portsByNode[a]).toEqual(staticPorts('num'))
   })
 
-  it('connect rejects text→number', async () => {
+  it('connect rejects number→text', async () => {
     await setup()
     const s = useWorkflow.getState()
     const n1 = s.addNode('num', { x: 0, y: 0 })
@@ -183,5 +183,62 @@ describe('workflow store', () => {
     expect(mocked.saveWorkflow).toHaveBeenCalledTimes(1)
     expect(useWorkflow.getState().dirty).toBe(false)
     expect(useWorkflow.getState().saving).toBe(false)
+  })
+
+  it('edit during in-flight save keeps dirty and issues a second PUT', async () => {
+    vi.useFakeTimers()
+    await setup()
+    let resolveFirst!: (r: WorkflowResult) => void
+    mocked.saveWorkflow.mockImplementationOnce(
+      () => new Promise<WorkflowResult>((resolve) => (resolveFirst = resolve)),
+    )
+    const n1 = useWorkflow.getState().addNode('num', { x: 0, y: 0 })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(mocked.saveWorkflow).toHaveBeenCalledTimes(1)
+    expect(useWorkflow.getState().saving).toBe(true)
+
+    useWorkflow.getState().updateConfig(n1, { k: 9 })
+    const first = mocked.saveWorkflow.mock.calls[0][0]
+    resolveFirst({ workflow: first, issues: [] })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useWorkflow.getState().dirty).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(500)
+    expect(mocked.saveWorkflow).toHaveBeenCalledTimes(2)
+    const second = mocked.saveWorkflow.mock.calls[1][0]
+    expect(second.nodes.find((n) => n.id === n1)!.config.k).toBe(9)
+    expect(useWorkflow.getState().dirty).toBe(false)
+  })
+
+  it('save 400 keeps dirty and stores detail.issues', async () => {
+    await setup()
+    const issues = [{ level: 'error' as const, message: 'type mismatch', node_id: null, edge_id: 'e1' }]
+    mocked.saveWorkflow.mockRejectedValueOnce(new ApiError(400, { issues }))
+    useWorkflow.getState().addNode('num', { x: 0, y: 0 })
+    await useWorkflow.getState().save()
+    const s = useWorkflow.getState()
+    expect(s.dirty).toBe(true)
+    expect(s.saving).toBe(false)
+    expect(s.issues).toEqual(issues)
+  })
+
+  it('isBackEdge detects loop retry and explicit back flag', () => {
+    const wf: Workflow = {
+      ...baseWorkflow(),
+      nodes: [
+        ...baseWorkflow().nodes,
+        { id: 'loop1', type: 'loop', title: '', position: { x: 0, y: 0 }, config: {} },
+        { id: 'llm1', type: 'llm_call', title: '', position: { x: 0, y: 0 }, config: {} },
+      ],
+    }
+    const edge = (source: string, source_port: string, back = false): WfEdge => ({
+      id: `${source}:${source_port}`, source, source_port, target: 'llm1', target_port: 'input',
+      kind: 'data', back,
+    })
+    expect(isBackEdge(edge('loop1', 'retry'), wf)).toBe(true)
+    expect(isBackEdge(edge('loop1', 'done'), wf)).toBe(false)
+    expect(isBackEdge(edge('llm1', 'retry'), wf)).toBe(false)
+    expect(isBackEdge(edge('llm1', 'text', true), wf)).toBe(true)
+    expect(isBackEdge(edge('llm1', 'text'), wf)).toBe(false)
   })
 })

@@ -1,4 +1,5 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react'
+import { memo } from 'react'
 import type { PortInfo } from '../../types'
 import type { HarnessFlowNode } from '../../store/flow'
 
@@ -27,7 +28,7 @@ function renderPort(port: PortInfo, side: 'in' | 'out') {
   )
 }
 
-export default function BaseNode({ data, selected }: NodeProps<HarnessFlowNode>) {
+function BaseNode({ data, selected }: NodeProps<HarnessFlowNode>) {
   const { node, info, ports } = data
   const color = typeof info?.ui.color === 'string' ? info.ui.color : 'var(--mut)'
   const summary = summarize(node.config).split('\n')[0]
@@ -49,3 +50,5 @@ export default function BaseNode({ data, selected }: NodeProps<HarnessFlowNode>)
     </div>
   )
 }
+
+export default memo(BaseNode)
