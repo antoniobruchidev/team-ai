@@ -1,20 +1,46 @@
+import os
+from contextlib import asynccontextmanager
+
+from dotenv import dotenv_values
 from fastapi import FastAPI
 
-from app.api import models, nodes, workflows
+from app.api import models, nodes, runs, workflows, ws
 from app.config import Settings, get_settings
+from app.engine.runner import RunManager
+from app.nodes.builtin import register_builtin
 from app.nodes.registry import Registry
 from app.providers.catalog import Catalog
+from app.store.runs import RunStore
 from app.store.workflows import WorkflowStore
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = app.state.settings
+    run_store = RunStore(settings.data_dir / "runs.sqlite")
+    await run_store.open()
+    try:
+        await run_store.mark_interrupted()
+        register_builtin(app.state.registry)
+        file_env = dotenv_values(settings.env_file) if settings.env_file.is_file() else {}
+        env = {**{k: v for k, v in file_env.items() if v is not None}, **os.environ}
+        app.state.run_store = run_store
+        app.state.run_manager = RunManager(app.state.registry, run_store, app.state.catalog, env)
+        yield
+        await app.state.run_manager.shutdown()
+    finally:
+        await run_store.close()
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
-    app = FastAPI(title="Harness Canvas")
+    app = FastAPI(title="Harness Canvas", lifespan=lifespan)
     app.state.settings = settings or get_settings()
     app.state.registry = Registry()
     app.state.workflow_store = WorkflowStore(app.state.settings.workflows_dir)
     app.state.catalog = Catalog(app.state.settings.models_yaml)
-    for module in (workflows, nodes, models):
+    for module in (workflows, nodes, models, runs):
         app.include_router(module.router, prefix="/api")
+    app.include_router(ws.router)
 
     @app.get("/healthz")
     def healthz() -> dict[str, bool]:

@@ -330,3 +330,26 @@ async def test_node_finished_precedes_downstream_node_started(h):
     seq = [(e[0], e[2]) for e in h.events]
     for up, down in [("a", "b"), ("b", "c")]:
         assert seq.index(("node_finished", up)) < seq.index(("node_started", down))
+
+
+async def test_start_node_seed_not_dirty_only_start_fires_first(h):
+    s = h.scheduler(
+        [("g", "goal"), ("a", "src"), ("b", "echo"), ("c", "echo")],
+        [("a", "text", "b", "text"), ("b", "text", "c", "text")],
+    )
+    seed = {"b": {"text": "seeded"}, "c": {"text": "stale"}}
+    assert await s.run(seed=seed, start_node="b") == "completed"
+    assert [c[0] for c in h.calls] == ["b", "c"]
+    assert h.fired("c") == [("c", 1, {"text": "seeded"})]
+    assert ("node_started", {"inputs": {"text": "seeded"}}, "b", 1) in h.events
+
+
+async def test_only_node_stops_after_start_node(h):
+    s = h.scheduler(
+        [("g", "goal"), ("a", "src"), ("b", "echo"), ("c", "echo")],
+        [("a", "text", "b", "text"), ("b", "text", "c", "text")],
+    )
+    status = await s.run(seed={"b": {"text": "seeded"}}, start_node="b", only_node=True)
+    assert status == "completed"
+    assert [c[0] for c in h.calls] == ["b"]
+    assert h.events[-1] == ("run_finished", {"status": "completed"}, None, None)

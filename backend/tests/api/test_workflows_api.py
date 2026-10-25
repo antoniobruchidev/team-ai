@@ -2,7 +2,6 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
-from app.config import Settings
 from app.main import create_app
 from app.nodes.base import NodeType, Port
 
@@ -27,13 +26,12 @@ def _node_type(name, inputs=(), outputs=()):
 
 
 @pytest.fixture
-def api(tmp_path):
-    app = create_app(Settings(workflows_dir=tmp_path / "wf", data_dir=tmp_path / "data"))
-    app.state.registry.register(_node_type("goal", outputs=[Port("goal", "text")]))
-    app.state.registry.register(
-        _node_type("sink", inputs=[Port("in", "text")], outputs=[Port("out", "text")])
-    )
-    with TestClient(app) as c:
+def api(settings):
+    app = create_app(settings)
+    with TestClient(app) as c:  # lifespan registers the builtin nodes, including goal
+        app.state.registry.register(
+            _node_type("sink", inputs=[Port("in", "text")], outputs=[Port("out", "text")])
+        )
         yield c
 
 
@@ -45,7 +43,7 @@ def _wf(api, name="Flow"):
 
 def test_get_nodes_lists_registered_types(api):
     names = {t["name"] for t in api.get("/api/nodes").json()}
-    assert names == {"goal", "sink"}
+    assert {"goal", "sink", "text", "llm_call"} <= names
 
 
 def test_ports_endpoint_422_on_bad_config(api):

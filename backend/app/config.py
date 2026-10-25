@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     workflows_dir: Path = REPO / "workflows"
     data_dir: Path = REPO / "data"
     models_yaml: Path = REPO / "config" / "models.yaml"
+    env_file: Path = REPO / ".env"
 
 
 @lru_cache

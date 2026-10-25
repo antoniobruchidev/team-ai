@@ -1,3 +1,5 @@
+import asyncio
+import functools
 import json
 import time
 import uuid
@@ -87,10 +89,23 @@ def _record(row: aiosqlite.Row) -> RunRecord:
     )
 
 
+def _serialized(fn):
+    """One statement-plus-commit at a time: a shared aiosqlite connection cannot commit
+    while another coroutine's cursor is still open."""
+
+    @functools.wraps(fn)
+    async def wrapper(self, *args, **kwargs):
+        async with self._lock:
+            return await fn(self, *args, **kwargs)
+
+    return wrapper
+
+
 class RunStore:
     def __init__(self, path: Path):
         self.path = Path(path)
         self._db: aiosqlite.Connection | None = None
+        self._lock = asyncio.Lock()
 
     @property
     def db(self) -> aiosqlite.Connection:
@@ -111,6 +126,7 @@ class RunStore:
             await self._db.close()
             self._db = None
 
+    @_serialized
     async def create_run(self, workflow: Workflow, parent_run_id: str | None = None) -> RunRecord:
         run_id = uuid.uuid4().hex[:12]
         snapshot = workflow.model_dump()
@@ -121,15 +137,20 @@ class RunStore:
             (run_id, workflow.slug, parent_run_id, started, json.dumps(snapshot)),
         )
         await self.db.commit()
-        return await self.get_run(run_id)
+        return await self._get_run(run_id)
 
+    @_serialized
     async def get_run(self, run_id: str) -> RunRecord:
+        return await self._get_run(run_id)
+
+    async def _get_run(self, run_id: str) -> RunRecord:
         async with self.db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)) as cur:
             row = await cur.fetchone()
         if row is None:
             raise KeyError(run_id)
         return _record(row)
 
+    @_serialized
     async def list_runs(self, workflow_slug: str | None = None) -> list[RunRecord]:
         sql, args = "SELECT * FROM runs", ()
         if workflow_slug is not None:
@@ -137,6 +158,7 @@ class RunStore:
         async with self.db.execute(sql + " ORDER BY started_at DESC, rowid DESC", args) as cur:
             return [_record(r) for r in await cur.fetchall()]
 
+    @_serialized
     async def append(self, event: RunEvent) -> None:
         # Single connection + one commit: seq allocation and insert are atomic.
         async with self.db.execute(
@@ -150,6 +172,7 @@ class RunStore:
         await self.db.commit()
         event.seq = row["seq"]
 
+    @_serialized
     async def events(self, run_id: str, after_seq: int = -1) -> list[RunEvent]:
         async with self.db.execute(
             "SELECT * FROM events WHERE run_id = ? AND seq > ? ORDER BY seq", (run_id, after_seq)
@@ -164,6 +187,7 @@ class RunStore:
             for r in rows
         ]
 
+    @_serialized
     async def set_status(self, run_id: str, status: RunStatus, goal_result: Any = None) -> None:
         sets, args = ["status = ?"], [status]
         if status in _TERMINAL:
@@ -175,6 +199,7 @@ class RunStore:
         await self.db.execute(f"UPDATE runs SET {', '.join(sets)} WHERE id = ?", (*args, run_id))
         await self.db.commit()
 
+    @_serialized
     async def add_usage(self, run_id: str, tokens_in: int, tokens_out: int, cost: float) -> None:
         await self.db.execute(
             "UPDATE runs SET tokens_in = tokens_in + ?, tokens_out = tokens_out + ?, cost = cost + ?"
@@ -183,6 +208,7 @@ class RunStore:
         )
         await self.db.commit()
 
+    @_serialized
     async def put_blob(self, run_id: str, node_id: str, iteration: int, port: str, value: Any) -> dict:
         text = json.dumps(value)
         if len(text) <= BLOB_THRESHOLD:
@@ -197,6 +223,7 @@ class RunStore:
         await self.db.commit()
         return {"$blob": blob_id, "preview": text[:PREVIEW_CHARS], "size": size}
 
+    @_serialized
     async def get_blob(self, blob_id: str) -> Any:
         async with self.db.execute("SELECT content FROM blobs WHERE id = ?", (blob_id,)) as cur:
             row = await cur.fetchone()
@@ -204,6 +231,7 @@ class RunStore:
             raise KeyError(blob_id)
         return json.loads(row["content"])
 
+    @_serialized
     async def record_node_io(
         self, run_id: str, node_id: str, iteration: int, inputs: dict, outputs: dict | None,
         status: str, error: str | None, started_at: float | None, finished_at: float | None,
@@ -220,6 +248,7 @@ class RunStore:
         )
         await self.db.commit()
 
+    @_serialized
     async def node_history(self, workflow_slug: str, node_id: str) -> list[dict]:
         async with self.db.execute(
             "SELECT n.* FROM node_io n JOIN runs r ON r.id = n.run_id"
@@ -237,6 +266,7 @@ class RunStore:
             for r in rows
         ]
 
+    @_serialized
     async def last_inputs(self, run_id: str, node_id: str) -> dict | None:
         async with self.db.execute(
             "SELECT inputs_json FROM node_io WHERE run_id = ? AND node_id = ?"
@@ -246,6 +276,7 @@ class RunStore:
             row = await cur.fetchone()
         return None if row is None else _loads(row["inputs_json"])
 
+    @_serialized
     async def mark_interrupted(self) -> int:
         marks = ",".join("?" * len(_LIVE))
         cur = await self.db.execute(
@@ -255,6 +286,7 @@ class RunStore:
         await self.db.commit()
         return cur.rowcount
 
+    @_serialized
     async def memory_get(self, workflow_slug: str, key: str) -> Any:
         async with self.db.execute(
             "SELECT value_json FROM memory WHERE workflow_slug = ? AND key = ?", (workflow_slug, key)
@@ -262,6 +294,7 @@ class RunStore:
             row = await cur.fetchone()
         return None if row is None else json.loads(row["value_json"])
 
+    @_serialized
     async def memory_set(self, workflow_slug: str, key: str, value: Any) -> None:
         await self.db.execute(
             "INSERT OR REPLACE INTO memory (workflow_slug, key, value_json) VALUES (?, ?, ?)",

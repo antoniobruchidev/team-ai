@@ -1,0 +1,271 @@
+"""RunManager: drives scheduler runs in the background, persists their events, fans them out."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from typing import Any, Mapping
+
+from app.engine.events import EventType, RunEvent
+from app.engine.graph import Workflow
+from app.engine.scheduler import Scheduler
+from app.nodes.registry import Registry
+from app.providers.catalog import Catalog
+from app.providers.registry import get_provider
+from app.store.runs import RunRecord, RunStore
+
+log = logging.getLogger(__name__)
+
+
+class RunNotLive(Exception):
+    """The run is unknown or already finished."""
+
+
+class _LiveRun:
+    def __init__(self, run_id: str, workflow: Workflow, goal: dict | None) -> None:
+        self.run_id = run_id
+        self.slug = workflow.slug
+        self.goal = goal
+        self.scheduler: Scheduler  # set right after construction
+        self.stopped = False
+        self.step_mode = False
+        self.pending: set[asyncio.Task] = set()  # usage writes scheduled from sync ctx.usage
+        self.io: dict[tuple[str, int], dict] = {}  # node_started inputs/time per (node, iteration)
+        self.usage: dict[tuple[str, int], dict] = {}
+
+
+class NodeContext:
+    """The real RunContext handed to node types."""
+
+    def __init__(self, manager: RunManager, live: _LiveRun, node_id: str, iteration: int) -> None:
+        self._m = manager
+        self._live = live
+        self.run_id = live.run_id
+        self.node_id = node_id
+        self.iteration = iteration
+        self.goal = live.goal
+
+    def _spawn(self, coro) -> None:
+        task = asyncio.get_running_loop().create_task(coro)
+        self._live.pending.add(task)
+        task.add_done_callback(self._live.pending.discard)
+
+    def _emit(self, type_: EventType, payload: dict) -> None:
+        self._spawn(self._m._emit(self._live, type_, payload, self.node_id, self.iteration))
+
+    def log(self, msg: str, level: str = "info") -> None:
+        self._emit("log", {"level": level, "message": msg})
+
+    def chunk(self, text: str) -> None:
+        self._emit("node_chunk", {"text": text})
+
+    def reset_chunks(self) -> None:
+        self._emit("node_chunk", {"text": "", "reset": True})
+
+    def usage(self, tokens_in: int, tokens_out: int, model: str) -> None:
+        cost = self._m.catalog.cost(model, tokens_in, tokens_out)
+        acc = self._live.usage.setdefault(
+            (self.node_id, self.iteration), {"tokens_in": 0, "tokens_out": 0, "cost": 0.0}
+        )
+        acc["tokens_in"] += tokens_in
+        acc["tokens_out"] += tokens_out
+        acc["cost"] += cost
+        self._spawn(self._record_usage(tokens_in, tokens_out, model, cost))
+
+    async def _record_usage(self, tokens_in: int, tokens_out: int, model: str, cost: float) -> None:
+        await self._m.run_store.add_usage(self.run_id, tokens_in, tokens_out, cost)
+        payload = {"tokens_in": tokens_in, "tokens_out": tokens_out, "model": model, "cost": cost}
+        await self._m._emit(self._live, "usage", payload, self.node_id, self.iteration)
+
+    async def provider(self, name: str) -> Any:
+        return get_provider(name, self._m.catalog, self._m.env)
+
+    async def wait_input(self, prompt: str, schema: dict | None) -> Any:
+        return await self._live.scheduler.wait_input(self.node_id, prompt, schema)
+
+    def cancelled(self) -> bool:
+        return self._live.stopped
+
+    async def memory_get(self, key: str) -> Any:
+        return await self._m.run_store.memory_get(self._live.slug, key)
+
+    async def memory_set(self, key: str, value: Any) -> None:
+        await self._m.run_store.memory_set(self._live.slug, key, value)
+
+
+class RunManager:
+    def __init__(
+        self, registry: Registry, run_store: RunStore, catalog: Catalog, env: Mapping[str, str]
+    ) -> None:
+        self.registry = registry
+        self.run_store = run_store
+        self.catalog = catalog
+        self.env = env
+        self._live: dict[str, _LiveRun] = {}
+        self._subs: dict[str, set[asyncio.Queue]] = {}
+        self._drivers: set[asyncio.Task] = set()
+
+    # --- lifecycle ---------------------------------------------------------
+
+    async def start(
+        self,
+        workflow: Workflow,
+        *,
+        step: bool = False,
+        from_node: str | None = None,
+        continue_downstream: bool = True,
+        parent_run_id: str | None = None,
+    ) -> RunRecord:
+        """Raises ValueError when from_node has no recorded inputs in parent_run_id."""
+        goal = self._goal(workflow)
+        seed = None
+        if from_node is not None:
+            seed = await self._seed(workflow, from_node, parent_run_id, goal)
+        record = await self.run_store.create_run(workflow, parent_run_id)
+        snapshot = Workflow.model_validate(record.workflow_snapshot)
+        live = _LiveRun(record.id, snapshot, goal)
+        live.scheduler = Scheduler(
+            snapshot,
+            self.registry,
+            lambda node_id, iteration: NodeContext(self, live, node_id, iteration),
+            lambda t, p, n, i: self._emit_flushed(live, t, p, n, i),
+            concurrency=snapshot.settings.concurrency,
+            max_iterations_per_node=snapshot.settings.max_iterations_per_node,
+            store_value=lambda n, i, port, v: self.run_store.put_blob(live.run_id, n, i, port, v),
+        )
+        if step:
+            live.step_mode = True
+            live.scheduler.set_step_mode(True)
+            live.scheduler.step()  # "Step" means: run until the next node finishes
+        self._live[record.id] = live
+        task = asyncio.create_task(
+            self._drive(live, seed, from_node, only_node=from_node is not None and not continue_downstream)
+        )
+        self._drivers.add(task)
+        task.add_done_callback(self._drivers.discard)
+        return record
+
+    async def shutdown(self) -> None:
+        """Stop every live run and wait for its driver to persist the final status."""
+        for run_id in list(self._live):
+            await self.stop(run_id)
+        if self._drivers:
+            await asyncio.gather(*self._drivers, return_exceptions=True)
+
+    async def _drive(self, live: _LiveRun, seed, start_node, *, only_node: bool) -> None:
+        status = "failed"
+        try:
+            status = await live.scheduler.run(seed, start_node, only_node=only_node)
+        except Exception:  # noqa: BLE001 - a broken run must still be finalized
+            log.exception("run %s crashed", live.run_id)
+        finally:
+            if live.pending:
+                await asyncio.gather(*list(live.pending), return_exceptions=True)
+            try:
+                await self.run_store.set_status(live.run_id, status, goal_result=live.scheduler.goal_result)
+            finally:
+                self._live.pop(live.run_id, None)
+                for q in self._subs.get(live.run_id, ()):
+                    q.put_nowait(None)
+
+    def _goal(self, workflow: Workflow) -> dict | None:
+        node = next((n for n in workflow.nodes if n.type == "goal"), None)
+        if node is None or not node.config:
+            return None
+        cfg = self.registry.parse_config("goal", node.config)
+        return {"objective": cfg.objective, "criteria": list(cfg.criteria), "context": cfg.context}
+
+    async def _seed(
+        self, workflow: Workflow, from_node: str, parent_run_id: str | None, goal: dict | None
+    ) -> dict[str, dict[str, Any]]:
+        if parent_run_id is None:
+            raise ValueError("from_node requires parent_run_id")
+        seed: dict[str, dict[str, Any]] = {}
+        for node in workflow.nodes:
+            inputs = await self.run_store.last_inputs(parent_run_id, node.id)
+            if inputs is not None:
+                seed[node.id] = inputs
+        if from_node not in seed:
+            raise ValueError(f"node {from_node} has no recorded inputs in run {parent_run_id}")
+        goal_id = next((n.id for n in workflow.nodes if n.type == "goal"), None)
+        for e in workflow.edges:
+            if e.kind == "data" and e.source == goal_id and e.source_port == "goal":
+                seed.setdefault(e.target, {})[e.target_port] = goal
+        return seed
+
+    # --- events ------------------------------------------------------------
+
+    async def _emit_flushed(
+        self, live: _LiveRun, type_: EventType, payload: dict, node_id: str | None, iteration: int | None
+    ) -> None:
+        """Scheduler events land after the chunks/logs/usage a node already produced."""
+        if live.pending:
+            await asyncio.gather(*list(live.pending), return_exceptions=True)
+        await self._emit(live, type_, payload, node_id, iteration)
+
+    async def _emit(
+        self, live: _LiveRun, type_: EventType, payload: dict, node_id: str | None, iteration: int | None
+    ) -> None:
+        event = RunEvent(seq=0, run_id=live.run_id, ts=time.time(), type=type_,
+                         node_id=node_id, iteration=iteration, payload=payload)
+        await self.run_store.append(event)
+        key = (node_id, iteration)
+        if type_ == "node_started":
+            live.io[key] = {"inputs": payload.get("inputs", {}), "started_at": event.ts}
+        elif type_ in ("node_finished", "node_failed"):
+            io = live.io.pop(key, {})
+            await self.run_store.record_node_io(
+                live.run_id, node_id, iteration, io.get("inputs", {}), payload.get("outputs"),
+                "completed" if type_ == "node_finished" else "failed", payload.get("error"),
+                io.get("started_at"), event.ts, live.usage.get(key),
+            )
+        for q in self._subs.get(live.run_id, ()):
+            q.put_nowait(event)
+
+    def subscribe(self, run_id: str) -> asyncio.Queue[RunEvent | None]:
+        q: asyncio.Queue[RunEvent | None] = asyncio.Queue()
+        self._subs.setdefault(run_id, set()).add(q)
+        return q
+
+    def unsubscribe(self, run_id: str, q: asyncio.Queue) -> None:
+        subs = self._subs.get(run_id)
+        if subs is not None:
+            subs.discard(q)
+            if not subs:
+                del self._subs[run_id]
+
+    # --- control -----------------------------------------------------------
+
+    def is_live(self, run_id: str) -> bool:
+        return run_id in self._live
+
+    def _get(self, run_id: str) -> _LiveRun:
+        try:
+            return self._live[run_id]
+        except KeyError:
+            raise RunNotLive(run_id) from None
+
+    def overlay(self, record: RunRecord) -> RunRecord:
+        """Overlay the scheduler's live status (waiting, paused) on a stored record.
+        A terminal status is only reported once persisted, together with finished_at."""
+        live = self._live.get(record.id)
+        if live is not None and live.scheduler.status in ("running", "waiting", "paused"):
+            record.status = live.scheduler.status
+        return record
+
+    async def stop(self, run_id: str) -> None:
+        live = self._get(run_id)
+        live.stopped = True
+        live.scheduler.stop()
+
+    async def step(self, run_id: str) -> None:
+        live = self._get(run_id)
+        if not live.step_mode:
+            live.step_mode = True
+            live.scheduler.set_step_mode(True)
+        live.scheduler.step()
+
+    async def provide_input(self, run_id: str, node_id: str, value: Any) -> None:
+        """Raises RunNotLive, or KeyError when nothing is waiting on node_id."""
+        self._get(run_id).scheduler.provide_input(node_id, value)

@@ -1,0 +1,172 @@
+import asyncio
+import time
+
+from fastapi.testclient import TestClient
+from runs_helpers import human_workflow, llm_workflow, loop_workflow, save, start, wait_status
+
+from app.engine.graph import Node, Workflow
+from app.main import create_app
+from app.store.runs import RunStore
+
+
+def test_start_run_completes_and_persists_events(client):
+    loop_workflow(client)
+    run = start(client, "loop")
+    assert run["status"] == "running" and run["workflow_slug"] == "loop"
+    body = wait_status(client, run["id"], "completed", "failed")
+    assert body["run"]["status"] == "completed"
+    assert body["run"]["goal_result"] == "shout!!"
+    events = body["events"]
+    assert [e["seq"] for e in events] == list(range(len(events)))
+    assert events[0]["type"] == "run_started"
+    assert events[-1] == {**events[-1], "type": "run_finished", "payload": {"status": "completed"}}
+    py = [(e["iteration"], e["payload"]) for e in events
+          if e["type"] == "node_finished" and e["node_id"] == "py"]
+    assert py == [(1, {"outputs": {"result": "shout!"}}), (2, {"outputs": {"result": "shout!!"}})]
+    started = next(e for e in events if e["type"] == "node_started" and e["node_id"] == "py")
+    assert started["payload"] == {"inputs": {"input": "shout"}}
+
+    assert [r["id"] for r in client.get("/api/runs", params={"workflow": "loop"}).json()] == [run["id"]]
+    assert client.get("/api/runs", params={"workflow": "other"}).json() == []
+    history = client.get("/api/workflows/loop/nodes/py/history").json()
+    assert [(h["iteration"], h["status"], h["outputs"]) for h in history] == [
+        (2, "completed", {"result": "shout!!"}),
+        (1, "completed", {"result": "shout!"}),
+    ]
+    assert client.get("/api/runs/nope").status_code == 404
+
+
+def test_large_output_is_a_blob_fetchable_by_id(client):
+    save(client, "Big", [{"id": "py", "type": "python_code",
+                          "config": {"code": "result = 'x' * 5000", "inputs": []}}], [])
+    run = start(client, "big")
+    events = wait_status(client, run["id"], "completed", "failed")["events"]
+    ref = next(e for e in events if e["type"] == "node_finished" and e["node_id"] == "py")["payload"]["outputs"]["result"]
+    assert ref["size"] == 5002
+    assert client.get(f"/api/runs/{run['id']}/blobs/{ref['$blob']}").json() == {"value": "x" * 5000}
+    assert client.get(f"/api/runs/{run['id']}/blobs/nope").status_code == 404
+
+
+def test_start_rejects_invalid_or_missing_workflow(client):
+    assert client.post("/api/workflows/missing/runs", json={}).status_code == 404
+    client.post("/api/workflows", json={"name": "Empty"})  # goal only: valid, runs trivially
+    run = start(client, "empty")
+    assert wait_status(client, run["id"], "completed")["run"]["status"] == "completed"
+
+
+def test_stop_endpoint_marks_stopped(client):
+    save(client, "Sleepy", [{"id": "py", "type": "python_code",
+                             "config": {"code": "import time; time.sleep(30)", "inputs": []}}], [])
+    run = start(client, "sleepy")
+    deadline = time.monotonic() + 5
+    while not any(e["type"] == "node_started" for e in client.get(f"/api/runs/{run['id']}").json()["events"]):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    t0 = time.monotonic()
+    assert client.post(f"/api/runs/{run['id']}/stop").status_code == 202
+    body = wait_status(client, run["id"], "stopped", "failed", "completed", timeout=3)
+    assert body["run"]["status"] == "stopped"
+    assert time.monotonic() - t0 < 3
+    assert body["run"]["finished_at"] is not None
+    assert client.post(f"/api/runs/{run['id']}/stop").status_code == 404
+
+
+def test_human_input_roundtrip_via_api(client):
+    human_workflow(client)
+    run = start(client, "human")
+    body = wait_status(client, run["id"], "waiting")
+    waiting = [e for e in body["events"] if e["type"] == "node_waiting_input"]
+    assert waiting[0]["node_id"] == "ask" and waiting[0]["payload"]["prompt"] == "Approve?"
+    bad = client.post(f"/api/runs/{run['id']}/input", json={"node_id": "py", "value": "x"})
+    assert bad.status_code == 409
+    r = client.post(f"/api/runs/{run['id']}/input", json={"node_id": "ask", "value": "yes"})
+    assert r.status_code == 202
+    body = wait_status(client, run["id"], "completed", "failed")
+    assert body["run"]["status"] == "completed" and body["run"]["goal_result"] == "old:yes"
+    gone = client.post(f"/api/runs/{run['id']}/input", json={"node_id": "ask", "value": "y"})
+    assert gone.status_code == 404
+
+
+def test_step_mode_pauses_between_nodes(client):
+    loop_workflow(client)
+    run = start(client, "loop", step=True)
+    body = wait_status(client, run["id"], "paused")
+    finished = [e for e in body["events"] if e["type"] == "node_finished"]
+    assert [e["node_id"] for e in finished] == ["goal"]  # the initial step released goal only
+    assert client.post(f"/api/runs/{run['id']}/step").status_code == 202
+    deadline = time.monotonic() + 5
+    while len([e for e in client.get(f"/api/runs/{run['id']}").json()["events"]
+               if e["type"] == "node_finished"]) < 2:
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    assert client.post(f"/api/runs/{run['id']}/stop").status_code == 202
+    assert wait_status(client, run["id"], "stopped")["run"]["status"] == "stopped"
+
+
+def test_run_from_here_creates_child_run_with_parent_id(client):
+    loop_workflow(client)
+    parent = start(client, "loop")
+    wait_status(client, parent["id"], "completed")
+
+    child = start(client, "loop", from_node="py", parent_run_id=parent["id"])
+    assert child["parent_run_id"] == parent["id"]
+    body = wait_status(client, child["id"], "completed", "failed")
+    assert body["run"]["status"] == "completed"
+    started = [e["node_id"] for e in body["events"] if e["type"] == "node_started"]
+    assert started[0] == "py" and "txt" not in started and "goal" not in started
+    # py's last recorded input in the parent was "shout!" (the loop retry): one more "!" each pass
+    assert body["run"]["goal_result"] == "shout!!!"
+
+    only = start(client, "loop", from_node="py", parent_run_id=parent["id"],
+                 continue_downstream=False)
+    body = wait_status(client, only["id"], "completed", "failed")
+    assert body["run"]["status"] == "completed"
+    assert [e["node_id"] for e in body["events"] if e["type"] == "node_started"] == ["py"]
+
+    r = client.post("/api/workflows/loop/runs", json={"from_node": "py", "parent_run_id": "nope"})
+    assert r.status_code == 400
+
+
+def test_workflow_save_during_run_does_not_change_snapshot(client):
+    wf = human_workflow(client)
+    run = start(client, "human")
+    wait_status(client, run["id"], "waiting")
+    wf["nodes"][2]["config"]["code"] = "result = 'new:' + inputs['input']"
+    assert client.put("/api/workflows/human", json=wf).status_code == 200
+    client.post(f"/api/runs/{run['id']}/input", json={"node_id": "ask", "value": "yes"})
+    body = wait_status(client, run["id"], "completed", "failed")
+    assert body["run"]["goal_result"] == "old:yes"
+    code = {n["id"]: n["config"] for n in body["run"]["workflow_snapshot"]["nodes"]}["py"]["code"]
+    assert code.startswith("result = 'old:'")
+
+
+def test_startup_marks_stale_runs_interrupted(settings):
+    async def seed() -> str:
+        store = RunStore(settings.data_dir / "runs.sqlite")
+        await store.open()
+        try:
+            wf = Workflow(name="S", slug="s", nodes=[Node(id="goal", type="goal")], edges=[])
+            return (await store.create_run(wf)).id
+        finally:
+            await store.close()
+
+    run_id = asyncio.run(seed())
+    with TestClient(create_app(settings)) as c:
+        run = c.get(f"/api/runs/{run_id}").json()["run"]
+    assert run["status"] == "interrupted" and run["finished_at"] is not None
+
+
+def test_two_concurrent_runs_isolated(client):
+    llm_workflow(client, "One", "alpha")
+    llm_workflow(client, "Two", "beta")
+    a, b = start(client, "one"), start(client, "two")
+    ra = wait_status(client, a["id"], "completed", "failed")
+    rb = wait_status(client, b["id"], "completed", "failed")
+    assert (ra["run"]["goal_result"], rb["run"]["goal_result"]) == ("alpha", "beta")
+    for body in (ra, rb):
+        assert {e["run_id"] for e in body["events"]} == {body["run"]["id"]}
+        assert (body["run"]["tokens_in"], body["run"]["tokens_out"]) == (10, 5)
+        chunks = "".join(e["payload"]["text"] for e in body["events"] if e["type"] == "node_chunk")
+        assert chunks == body["run"]["goal_result"]
+        usage = [e["payload"] for e in body["events"] if e["type"] == "usage"]
+        assert usage == [{"tokens_in": 10, "tokens_out": 5, "model": "fake-echo", "cost": 0.0}]

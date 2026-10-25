@@ -80,6 +80,7 @@ class Scheduler:
         self._waiting: dict[str, asyncio.Future] = {}
         self._final: RunStatus | None = None
         self.goal_result: Any = None
+        self._only_node: str | None = None
 
     # --- control -----------------------------------------------------------
 
@@ -132,13 +133,21 @@ class Scheduler:
     # --- run loop ----------------------------------------------------------
 
     async def run(
-        self, seed: dict[str, dict[str, Any]] | None = None, start_node: str | None = None
+        self,
+        seed: dict[str, dict[str, Any]] | None = None,
+        start_node: str | None = None,
+        *,
+        only_node: bool = False,
     ) -> RunStatus:
+        """Run to completion. With start_node, seeded values are held but not dirty, so
+        only start_node fires first; only_node stops the run once it finishes."""
+        self._only_node = start_node if only_node else None
         await self._emit("run_started", {}, None, None)
         for nid, ports in (seed or {}).items():
             for port, value in ports.items():
                 self._values[(nid, port)] = value
-                self._dirty[nid].add(port)
+                if start_node is None:
+                    self._dirty[nid].add(port)
 
         if start_node is not None:
             phases = deque([[start_node]])
@@ -229,7 +238,7 @@ class Scheduler:
     async def _fire(self, nid: str, iteration: int, inputs: dict[str, Any]) -> None:
         async with self._sem:
             try:
-                await self._emit("node_started", {}, nid, iteration)
+                await self._emit("node_started", {"inputs": inputs}, nid, iteration)
                 ctx = self._make_ctx(nid, iteration)
                 outputs = await self._types[nid].run(ctx, inputs, self._configs[nid])
                 stored = await self._store(nid, iteration, outputs or {})
@@ -245,7 +254,8 @@ class Scheduler:
                 self._failing.add(asyncio.current_task())
                 await self._emit("node_failed", {"error": str(exc)}, nid, iteration)
                 return
-            self._propagate(nid, stored)
+            if nid != self._only_node:
+                self._propagate(nid, stored)
 
     async def _store(self, nid: str, iteration: int, outputs: dict[str, Any]) -> dict[str, Any]:
         if self._store_value is None:

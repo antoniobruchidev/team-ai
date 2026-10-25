@@ -6,7 +6,7 @@ from app.nodes.base import NodeType, Port
 
 
 class GoalConfig(BaseModel):
-    objective: str
+    objective: str = ""
     criteria: list[str] = []
     context: str = ""
 
