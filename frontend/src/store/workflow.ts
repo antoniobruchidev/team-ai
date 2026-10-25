@@ -1,0 +1,244 @@
+import { create } from 'zustand'
+import { ApiError, api } from '../api/client'
+import type { NodeTypeInfo, PortInfo, ValidationIssue, WfEdge, WfNode, Workflow } from '../types'
+
+export interface NodePorts {
+  inputs: PortInfo[]
+  outputs: PortInfo[]
+}
+
+export interface Position {
+  x: number
+  y: number
+}
+
+export interface EdgeRequest {
+  source: string
+  source_port: string
+  target: string
+  target_port: string
+}
+
+export interface WorkflowState {
+  registry: NodeTypeInfo[]
+  workflow: Workflow | null
+  issues: ValidationIssue[]
+  selectedId: string | null
+  dirty: boolean
+  saving: boolean
+  portsByNode: Record<string, NodePorts>
+  loadRegistry: () => Promise<void>
+  open: (slug: string) => Promise<void>
+  addNode: (type: string, position: Position) => string
+  removeNode: (id: string) => void
+  moveNode: (id: string, position: Position) => void
+  updateConfig: (id: string, patch: Record<string, unknown>) => void
+  connect: (edge: EdgeRequest) => boolean
+  removeEdge: (id: string) => void
+  select: (id: string | null) => void
+  save: () => Promise<void>
+}
+
+const SAVE_DEBOUNCE_MS = 500
+
+export function isBackEdge(edge: WfEdge, workflow: Workflow): boolean {
+  if (edge.back) return true
+  const src = workflow.nodes.find((n) => n.id === edge.source)
+  return src?.type === 'loop' && edge.source_port === 'retry'
+}
+
+function schemaDefaults(info: NodeTypeInfo | undefined): Record<string, unknown> {
+  const props = (info?.config_schema.properties ?? {}) as Record<string, { default?: unknown }>
+  const config: Record<string, unknown> = {}
+  for (const [key, prop] of Object.entries(props)) {
+    if (prop && 'default' in prop) config[key] = structuredClone(prop.default)
+  }
+  return config
+}
+
+function newId(type: string, taken: Set<string>): string {
+  let id: string
+  do {
+    id = `${type}-${Math.random().toString(36).slice(2, 7)}`
+  } while (taken.has(id))
+  return id
+}
+
+function edgesWithLivePorts(wf: Workflow, ports: (id: string) => NodePorts | undefined): WfEdge[] {
+  return wf.edges.filter((e) => {
+    const src = ports(e.source)
+    const tgt = ports(e.target)
+    if (!src || !tgt) return true // unknown node type: leave it to backend validation
+    return (
+      src.outputs.some((p) => p.name === e.source_port) &&
+      tgt.inputs.some((p) => p.name === e.target_port)
+    )
+  })
+}
+
+let saveTimer: ReturnType<typeof setTimeout> | null = null
+let saveChain: Promise<void> = Promise.resolve() // serializes PUTs so they land in order
+let editSeq = 0 // bumps on every edit; lets save() know whether it saved the latest state
+const portsSeq: Record<string, number> = {} // latest ports request per node
+
+function cancelPendingSave() {
+  if (saveTimer !== null) clearTimeout(saveTimer)
+  saveTimer = null
+}
+
+export const useWorkflow = create<WorkflowState>()((set, get) => {
+  const portsOf = (id: string): NodePorts | undefined => {
+    const known = get().portsByNode[id]
+    if (known) return known
+    const node = get().workflow?.nodes.find((n) => n.id === id)
+    const info = node && get().registry.find((t) => t.name === node.type)
+    return info ? { inputs: info.inputs, outputs: info.outputs } : undefined
+  }
+
+  const scheduleSave = () => {
+    cancelPendingSave()
+    saveTimer = setTimeout(() => {
+      saveTimer = null
+      void get().save()
+    }, SAVE_DEBOUNCE_MS)
+  }
+
+  const edit = (fn: (wf: Workflow) => Workflow) => {
+    const wf = get().workflow
+    if (!wf) return
+    editSeq++
+    set({ workflow: fn(wf), dirty: true })
+    scheduleSave()
+  }
+
+  const refreshPorts = async (node: WfNode) => {
+    const seq = (portsSeq[node.id] = (portsSeq[node.id] ?? 0) + 1)
+    let ports: NodePorts
+    try {
+      ports = await api.ports(node.type, node.config)
+    } catch {
+      return // invalid config or unknown type: keep the previous ports
+    }
+    if (portsSeq[node.id] !== seq) return // a newer request superseded this one
+    const wf = get().workflow
+    if (!wf || !wf.nodes.some((n) => n.id === node.id)) return
+    set({ portsByNode: { ...get().portsByNode, [node.id]: ports } })
+    const kept = edgesWithLivePorts(wf, portsOf)
+    if (kept.length !== wf.edges.length) edit((w) => ({ ...w, edges: kept }))
+  }
+
+  const putWorkflow = async () => {
+    const wf = get().workflow
+    if (!wf) return
+    const seq = editSeq
+    set({ saving: true })
+    try {
+      const res = await api.saveWorkflow(wf)
+      set({ issues: res.issues, dirty: editSeq !== seq })
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 400) {
+        const detail = err.detail as { issues?: ValidationIssue[] } | null
+        set({ issues: detail?.issues ?? [] })
+      }
+      set({ dirty: true })
+    } finally {
+      set({ saving: false })
+    }
+  }
+
+  return {
+    registry: [],
+    workflow: null,
+    issues: [],
+    selectedId: null,
+    dirty: false,
+    saving: false,
+    portsByNode: {},
+
+    loadRegistry: async () => {
+      set({ registry: await api.nodes() })
+    },
+
+    open: async (slug) => {
+      cancelPendingSave()
+      const { workflow, issues } = await api.workflow(slug)
+      set({ workflow, issues, selectedId: null, dirty: false, saving: false, portsByNode: {} })
+      await Promise.all(workflow.nodes.map(refreshPorts))
+    },
+
+    addNode: (type, position) => {
+      const wf = get().workflow
+      if (!wf) throw new Error('no workflow open')
+      const id = newId(type, new Set(wf.nodes.map((n) => n.id)))
+      const node: WfNode = {
+        id,
+        type,
+        title: '',
+        position: { x: position.x, y: position.y },
+        config: schemaDefaults(get().registry.find((t) => t.name === type)),
+      }
+      edit((w) => ({ ...w, nodes: [...w.nodes, node] }))
+      void refreshPorts(node)
+      return id
+    },
+
+    removeNode: (id) => {
+      const node = get().workflow?.nodes.find((n) => n.id === id)
+      if (!node || node.type === 'goal') return
+      edit((w) => ({
+        ...w,
+        nodes: w.nodes.filter((n) => n.id !== id),
+        edges: w.edges.filter((e) => e.source !== id && e.target !== id),
+      }))
+      const rest = { ...get().portsByNode }
+      delete rest[id]
+      set({ portsByNode: rest, selectedId: get().selectedId === id ? null : get().selectedId })
+    },
+
+    moveNode: (id, position) => {
+      edit((w) => ({
+        ...w,
+        nodes: w.nodes.map((n) => (n.id === id ? { ...n, position: { x: position.x, y: position.y } } : n)),
+      }))
+    },
+
+    updateConfig: (id, patch) => {
+      if (!get().workflow?.nodes.some((n) => n.id === id)) return
+      edit((w) => ({
+        ...w,
+        nodes: w.nodes.map((n) => (n.id === id ? { ...n, config: { ...n.config, ...patch } } : n)),
+      }))
+      const node = get().workflow!.nodes.find((n) => n.id === id)!
+      void refreshPorts(node)
+    },
+
+    connect: (req) => {
+      const wf = get().workflow
+      if (!wf) return false
+      const src = portsOf(req.source)?.outputs.find((p) => p.name === req.source_port)
+      const tgt = portsOf(req.target)?.inputs.find((p) => p.name === req.target_port)
+      if (!src || !tgt) return false
+      if (src.type !== tgt.type && src.type !== 'any' && tgt.type !== 'any') return false
+      const taken = wf.edges.some((e) => e.target === req.target && e.target_port === req.target_port)
+      if (taken && !tgt.many) return false
+      const id = `${req.source}:${req.source_port}->${req.target}:${req.target_port}`
+      if (wf.edges.some((e) => e.id === id)) return false
+      const edge: WfEdge = { id, ...req, kind: 'data', back: false }
+      edit((w) => ({ ...w, edges: [...w.edges, edge] }))
+      return true
+    },
+
+    removeEdge: (id) => {
+      if (!get().workflow?.edges.some((e) => e.id === id)) return
+      edit((w) => ({ ...w, edges: w.edges.filter((e) => e.id !== id) }))
+    },
+
+    select: (id) => set({ selectedId: id }),
+
+    save: () => {
+      cancelPendingSave()
+      saveChain = saveChain.then(putWorkflow)
+      return saveChain
+    },
+  }
+})

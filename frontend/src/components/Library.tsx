@@ -1,0 +1,69 @@
+import { useMemo, useState } from 'react'
+import { useWorkflow } from '../store/workflow'
+import type { NodeTypeInfo } from '../types'
+
+export const LIBRARY_SEARCH_ID = 'library-search'
+export const NODE_DRAG_MIME = 'application/harness-node'
+
+const FAMILY_ORDER = ['goal', 'context', 'inference', 'classify', 'code', 'external', 'control', 'evaluate']
+
+function familyRank(family: string): number {
+  const i = FAMILY_ORDER.indexOf(family)
+  return i === -1 ? FAMILY_ORDER.length : i
+}
+
+export default function Library() {
+  const registry = useWorkflow((s) => s.registry)
+  const [query, setQuery] = useState('')
+
+  const groups = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const visible = registry.filter(
+      (t) =>
+        t.name !== 'goal' &&
+        (!q || t.title.toLowerCase().includes(q) || t.name.toLowerCase().includes(q)),
+    )
+    const byFamily = new Map<string, NodeTypeInfo[]>()
+    for (const t of visible) byFamily.set(t.family, [...(byFamily.get(t.family) ?? []), t])
+    return [...byFamily.entries()].sort(
+      ([a], [b]) => familyRank(a) - familyRank(b) || a.localeCompare(b),
+    )
+  }, [registry, query])
+
+  return (
+    <div className="library">
+      <input
+        id={LIBRARY_SEARCH_ID}
+        className="library-search"
+        type="search"
+        placeholder="Search nodes…"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+      />
+      {groups.map(([family, types]) => (
+        <div key={family} className="library-group">
+          <div className="library-family">{family}</div>
+          {types.map((t) => (
+            <div
+              key={t.name}
+              className="library-item"
+              draggable
+              title={t.description}
+              onDragStart={(e) => {
+                e.dataTransfer.setData(NODE_DRAG_MIME, t.name)
+                e.dataTransfer.effectAllowed = 'move'
+              }}
+            >
+              <span
+                className="library-swatch"
+                style={{ background: typeof t.ui.color === 'string' ? t.ui.color : 'var(--mut)' }}
+              />
+              {t.title}
+            </div>
+          ))}
+        </div>
+      ))}
+      {groups.length === 0 && <div className="library-empty">No matching nodes</div>}
+    </div>
+  )
+}

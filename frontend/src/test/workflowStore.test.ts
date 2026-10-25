@@ -1,0 +1,187 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { NodeTypeInfo, PortInfo, Workflow } from '../types'
+
+vi.mock('../api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/client')>()
+  return {
+    ...actual,
+    api: {
+      nodes: vi.fn(),
+      ports: vi.fn(),
+      workflow: vi.fn(),
+      saveWorkflow: vi.fn(),
+    },
+  }
+})
+
+import { api } from '../api/client'
+import { useWorkflow } from '../store/workflow'
+
+const port = (name: string, type: string, required = true, many = false): PortInfo => ({
+  name, type, required, many,
+})
+
+const REGISTRY: NodeTypeInfo[] = [
+  {
+    name: 'goal', family: 'goal', title: 'Goal', description: '',
+    inputs: [port('result', 'any', false)], outputs: [port('goal', 'json')],
+    config_schema: { properties: { objective: { type: 'string', default: '' } } },
+    ui: { color: '#ffffff' },
+  },
+  {
+    name: 'text', family: 'context', title: 'Text', description: '',
+    inputs: [], outputs: [port('text', 'text')],
+    config_schema: { properties: { text: { type: 'string', default: 'hello' } } },
+    ui: { color: '#7c9cff' },
+  },
+  {
+    name: 'num', family: 'code', title: 'Num', description: '',
+    inputs: [port('text', 'text')], outputs: [port('n', 'number')],
+    config_schema: {
+      properties: {
+        k: { type: 'integer', default: 3 },
+        opts: { type: 'object', default: { a: 1 } },
+        nodefault: { type: 'string' },
+      },
+    },
+    ui: { color: '#4cc38a' },
+  },
+]
+
+const mocked = vi.mocked(api)
+
+function staticPorts(type: string) {
+  const t = REGISTRY.find((r) => r.name === type)!
+  return { inputs: t.inputs, outputs: t.outputs }
+}
+
+function baseWorkflow(): Workflow {
+  return {
+    version: 1, name: 'W', slug: 'w',
+    nodes: [{ id: 'goal', type: 'goal', title: '', position: { x: 0, y: 0 }, config: {} }],
+    edges: [],
+    settings: { concurrency: 4, max_iterations_per_node: 20 },
+  }
+}
+
+async function setup(wf: Workflow = baseWorkflow()) {
+  mocked.nodes.mockResolvedValue(REGISTRY)
+  mocked.workflow.mockResolvedValue({ workflow: wf, issues: [] })
+  await useWorkflow.getState().loadRegistry()
+  await useWorkflow.getState().open(wf.slug)
+}
+
+const flush = () => new Promise<void>((r) => setTimeout(r, 0))
+
+beforeEach(() => {
+  useWorkflow.setState(useWorkflow.getInitialState(), true)
+  mocked.ports.mockImplementation(async (type) => staticPorts(type))
+  mocked.saveWorkflow.mockImplementation(async (wf) => ({ workflow: wf, issues: [] }))
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.clearAllMocks()
+})
+
+describe('workflow store', () => {
+  it('addNode assigns unique id and default config from schema defaults', async () => {
+    await setup()
+    const a = useWorkflow.getState().addNode('num', { x: 10, y: 20 })
+    const b = useWorkflow.getState().addNode('num', { x: 30, y: 40 })
+    expect(a).not.toBe(b)
+    expect(a.startsWith('num-')).toBe(true)
+    const nodes = useWorkflow.getState().workflow!.nodes
+    expect(new Set(nodes.map((n) => n.id)).size).toBe(nodes.length)
+    const node = nodes.find((n) => n.id === a)!
+    expect(node.config).toEqual({ k: 3, opts: { a: 1 } })
+    expect(node.position).toEqual({ x: 10, y: 20 })
+    expect(useWorkflow.getState().dirty).toBe(true)
+    await flush()
+    expect(mocked.ports).toHaveBeenCalledWith('num', { k: 3, opts: { a: 1 } })
+    expect(useWorkflow.getState().portsByNode[a]).toEqual(staticPorts('num'))
+  })
+
+  it('connect rejects text→number', async () => {
+    await setup()
+    const s = useWorkflow.getState()
+    const n1 = s.addNode('num', { x: 0, y: 0 })
+    const n2 = s.addNode('num', { x: 0, y: 0 })
+    const t1 = s.addNode('text', { x: 0, y: 0 })
+    // number output into a text input: mismatch
+    expect(s.connect({ source: n1, source_port: 'n', target: n2, target_port: 'text' })).toBe(false)
+    // unknown port
+    expect(s.connect({ source: t1, source_port: 'text', target: n2, target_port: 'nope' })).toBe(false)
+    expect(useWorkflow.getState().workflow!.edges).toHaveLength(0)
+    // matching types are accepted, but only once on a non-many port
+    expect(s.connect({ source: t1, source_port: 'text', target: n2, target_port: 'text' })).toBe(true)
+    const t2 = s.addNode('text', { x: 0, y: 0 })
+    expect(s.connect({ source: t2, source_port: 'text', target: n2, target_port: 'text' })).toBe(false)
+    const edges = useWorkflow.getState().workflow!.edges
+    expect(edges).toEqual([
+      {
+        id: `${t1}:text->${n2}:text`, source: t1, source_port: 'text',
+        target: n2, target_port: 'text', kind: 'data', back: false,
+      },
+    ])
+  })
+
+  it('connect allows any', async () => {
+    await setup()
+    const s = useWorkflow.getState()
+    const n1 = s.addNode('num', { x: 0, y: 0 })
+    expect(s.connect({ source: n1, source_port: 'n', target: 'goal', target_port: 'result' })).toBe(true)
+    expect(useWorkflow.getState().workflow!.edges.map((e) => e.id)).toEqual([`${n1}:n->goal:result`])
+  })
+
+  it('removeNode refuses goal', async () => {
+    await setup()
+    const s = useWorkflow.getState()
+    const n1 = s.addNode('num', { x: 0, y: 0 })
+    s.connect({ source: n1, source_port: 'n', target: 'goal', target_port: 'result' })
+    s.removeNode('goal')
+    expect(useWorkflow.getState().workflow!.nodes.map((n) => n.id)).toContain('goal')
+    expect(useWorkflow.getState().workflow!.edges).toHaveLength(1)
+    s.removeNode(n1)
+    expect(useWorkflow.getState().workflow!.nodes.map((n) => n.id)).toEqual(['goal'])
+    expect(useWorkflow.getState().workflow!.edges).toHaveLength(0)
+  })
+
+  it('updateConfig prunes edge when port disappears', async () => {
+    await setup()
+    const s = useWorkflow.getState()
+    const t1 = s.addNode('text', { x: 0, y: 0 })
+    const n1 = s.addNode('num', { x: 0, y: 0 })
+    await flush()
+    expect(s.connect({ source: t1, source_port: 'text', target: n1, target_port: 'text' })).toBe(true)
+    mocked.ports.mockImplementation(async (type) =>
+      type === 'num' ? { inputs: [], outputs: [port('n', 'number')] } : staticPorts(type),
+    )
+    useWorkflow.getState().updateConfig(n1, { k: 5 })
+    expect(useWorkflow.getState().workflow!.nodes.find((n) => n.id === n1)!.config).toEqual({
+      k: 5, opts: { a: 1 },
+    })
+    expect(useWorkflow.getState().dirty).toBe(true)
+    await flush()
+    expect(mocked.ports).toHaveBeenLastCalledWith('num', { k: 5, opts: { a: 1 } })
+    expect(useWorkflow.getState().portsByNode[n1].inputs).toEqual([])
+    expect(useWorkflow.getState().workflow!.edges).toHaveLength(0)
+  })
+
+  it('save is debounced to one PUT', async () => {
+    vi.useFakeTimers()
+    await setup()
+    const n1 = useWorkflow.getState().addNode('num', { x: 0, y: 0 })
+    for (let k = 0; k < 5; k++) useWorkflow.getState().updateConfig(n1, { k })
+    await vi.advanceTimersByTimeAsync(499)
+    expect(mocked.saveWorkflow).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mocked.saveWorkflow).toHaveBeenCalledTimes(1)
+    const sent = mocked.saveWorkflow.mock.calls[0][0]
+    expect(sent.nodes.find((n) => n.id === n1)!.config.k).toBe(4)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(mocked.saveWorkflow).toHaveBeenCalledTimes(1)
+    expect(useWorkflow.getState().dirty).toBe(false)
+    expect(useWorkflow.getState().saving).toBe(false)
+  })
+})
