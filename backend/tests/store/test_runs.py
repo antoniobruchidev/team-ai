@@ -1,0 +1,112 @@
+import json
+
+import pytest
+
+from app.engine.events import RunEvent
+from app.engine.graph import Workflow
+from app.store.runs import RunStore, deref
+
+
+@pytest.fixture
+async def store(tmp_path):
+    s = RunStore(tmp_path / "runs.sqlite")
+    await s.open()
+    yield s
+    await s.close()
+
+
+def wf(slug="flow"):
+    return Workflow(name=slug, slug=slug, nodes=[], edges=[])
+
+
+def ev(run_id, type="log", **kw):
+    return RunEvent(seq=0, run_id=run_id, ts=1.0, type=type, **kw)
+
+
+async def test_create_and_get_run_snapshot(store):
+    w = wf()
+    r = await store.create_run(w)
+    assert len(r.id) == 12 and r.status == "running" and r.parent_run_id is None
+    got = await store.get_run(r.id)
+    assert got == r
+    assert got.workflow_snapshot == w.model_dump()
+    assert got.workflow_slug == "flow"
+    assert [x.id for x in await store.list_runs("flow")] == [r.id]
+    assert await store.list_runs("other") == []
+
+
+async def test_append_assigns_increasing_seq_and_events_after(store):
+    r = await store.create_run(wf())
+    r2 = await store.create_run(wf())
+    evs = [ev(r.id, payload={"i": i}) for i in range(3)]
+    for e in evs:
+        await store.append(e)
+    other = ev(r2.id)
+    await store.append(other)
+    assert [e.seq for e in evs] == [0, 1, 2]
+    assert other.seq == 0
+    got = await store.events(r.id)
+    assert [e.seq for e in got] == [0, 1, 2]
+    assert got[1].payload == {"i": 1}
+    assert [e.seq for e in await store.events(r.id, after_seq=0)] == [1, 2]
+
+
+async def test_put_blob_over_threshold_returns_ref_and_get_blob_roundtrip(store):
+    r = await store.create_run(wf())
+    small = {"a": "x"}
+    assert await store.put_blob(r.id, "n", 0, "out", small) == small
+    big = {"text": "y" * 5000}
+    ref = await store.put_blob(r.id, "n", 0, "out", big)
+    assert deref(ref) and not deref(small) and not deref("s")
+    assert ref["size"] == len(json.dumps(big).encode())
+    assert ref["preview"] == json.dumps(big)[:200]
+    assert await store.get_blob(ref["$blob"]) == big
+
+
+async def test_mark_interrupted_only_touches_live_runs(store):
+    ids = {}
+    for st in ["running", "waiting", "paused", "completed", "failed", "stopped"]:
+        r = await store.create_run(wf())
+        await store.set_status(r.id, st)
+        ids[st] = r.id
+    assert await store.mark_interrupted() == 3
+    for st, rid in ids.items():
+        expect = "interrupted" if st in ("running", "waiting", "paused") else st
+        assert (await store.get_run(rid)).status == expect
+    assert (await store.get_run(ids["completed"])).finished_at is not None
+    assert (await store.get_run(ids["running"])).finished_at is not None
+
+
+async def test_node_history_across_runs(store):
+    r1 = await store.create_run(wf("a"))
+    r2 = await store.create_run(wf("a"))
+    r3 = await store.create_run(wf("b"))
+    await store.record_node_io(r1.id, "n", 0, {"x": 1}, {"y": 1}, "ok", None, 1.0, 2.0, {"t": 1})
+    await store.record_node_io(r2.id, "n", 0, {"x": 2}, None, "error", "boom", 3.0, 4.0, None)
+    await store.record_node_io(r2.id, "n", 1, {"x": 3}, {"y": 3}, "ok", None, 5.0, 6.0, None)
+    await store.record_node_io(r3.id, "n", 0, {"x": 9}, {}, "ok", None, 7.0, 8.0, None)
+    h = await store.node_history("a", "n")
+    assert [(d["run_id"], d["iteration"]) for d in h] == [(r2.id, 1), (r2.id, 0), (r1.id, 0)]
+    assert h[1]["error"] == "boom" and h[1]["outputs"] is None
+    assert h[2]["usage"] == {"t": 1} and h[2]["outputs"] == {"y": 1}
+    assert await store.last_inputs(r2.id, "n") == {"x": 3}
+    assert await store.last_inputs(r2.id, "zzz") is None
+
+
+async def test_usage_accumulates(store):
+    r = await store.create_run(wf())
+    await store.add_usage(r.id, 10, 5, 0.5)
+    await store.add_usage(r.id, 1, 2, 0.25)
+    got = await store.get_run(r.id)
+    assert (got.tokens_in, got.tokens_out, got.cost) == (11, 7, 0.75)
+
+
+async def test_memory_and_goal_result(store):
+    assert await store.memory_get("flow", "k") is None
+    await store.memory_set("flow", "k", {"v": 1})
+    await store.memory_set("flow", "k", [2])
+    assert await store.memory_get("flow", "k") == [2]
+    r = await store.create_run(wf())
+    await store.set_status(r.id, "completed", {"answer": 42})
+    got = await store.get_run(r.id)
+    assert got.goal_result == {"answer": 42} and got.finished_at is not None

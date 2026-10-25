@@ -1,0 +1,270 @@
+import json
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Literal
+
+import aiosqlite
+from pydantic import BaseModel
+
+from app.engine.events import RunEvent
+from app.engine.graph import Workflow
+
+RunStatus = Literal["running", "waiting", "paused", "completed", "failed", "stopped", "interrupted"]
+
+BLOB_THRESHOLD = 4096
+PREVIEW_CHARS = 200
+_TERMINAL = ("completed", "failed", "stopped", "interrupted")
+_LIVE = ("running", "waiting", "paused")
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs (
+    id TEXT PRIMARY KEY, workflow_slug TEXT NOT NULL, parent_run_id TEXT,
+    status TEXT NOT NULL, started_at REAL NOT NULL, finished_at REAL,
+    goal_result TEXT, cost REAL NOT NULL DEFAULT 0,
+    tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0,
+    workflow_snapshot TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS runs_slug ON runs(workflow_slug, started_at);
+CREATE TABLE IF NOT EXISTS events (
+    run_id TEXT NOT NULL, seq INTEGER NOT NULL, ts REAL NOT NULL, type TEXT NOT NULL,
+    node_id TEXT, iteration INTEGER, payload_json TEXT NOT NULL,
+    PRIMARY KEY (run_id, seq)
+);
+CREATE TABLE IF NOT EXISTS blobs (
+    id TEXT PRIMARY KEY, run_id TEXT NOT NULL, node_id TEXT NOT NULL,
+    iteration INTEGER NOT NULL, port TEXT NOT NULL, content TEXT NOT NULL, size INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS node_io (
+    run_id TEXT NOT NULL, node_id TEXT NOT NULL, iteration INTEGER NOT NULL,
+    inputs_json TEXT, outputs_json TEXT, status TEXT, error TEXT,
+    started_at REAL, finished_at REAL, usage_json TEXT,
+    PRIMARY KEY (run_id, node_id, iteration)
+);
+CREATE TABLE IF NOT EXISTS memory (
+    workflow_slug TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT NOT NULL,
+    PRIMARY KEY (workflow_slug, key)
+);
+"""
+
+
+class RunRecord(BaseModel):
+    id: str
+    workflow_slug: str
+    parent_run_id: str | None
+    status: RunStatus
+    started_at: float
+    finished_at: float | None
+    goal_result: Any = None
+    cost: float = 0
+    tokens_in: int = 0
+    tokens_out: int = 0
+    workflow_snapshot: dict
+
+
+def deref(value: Any) -> bool:
+    """True when value is a blob reference dict."""
+    return isinstance(value, dict) and "$blob" in value
+
+
+def _loads(text: str | None) -> Any:
+    return None if text is None else json.loads(text)
+
+
+def _record(row: aiosqlite.Row) -> RunRecord:
+    return RunRecord(
+        id=row["id"],
+        workflow_slug=row["workflow_slug"],
+        parent_run_id=row["parent_run_id"],
+        status=row["status"],
+        started_at=row["started_at"],
+        finished_at=row["finished_at"],
+        goal_result=_loads(row["goal_result"]),
+        cost=row["cost"],
+        tokens_in=row["tokens_in"],
+        tokens_out=row["tokens_out"],
+        workflow_snapshot=json.loads(row["workflow_snapshot"]),
+    )
+
+
+class RunStore:
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self._db: aiosqlite.Connection | None = None
+
+    @property
+    def db(self) -> aiosqlite.Connection:
+        if self._db is None:
+            raise RuntimeError("RunStore is not open")
+        return self._db
+
+    async def open(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._db = await aiosqlite.connect(self.path)
+        self._db.row_factory = aiosqlite.Row
+        await self._db.execute("PRAGMA journal_mode=WAL")
+        await self._db.executescript(_SCHEMA)
+        await self._db.commit()
+
+    async def close(self) -> None:
+        if self._db is not None:
+            await self._db.close()
+            self._db = None
+
+    async def create_run(self, workflow: Workflow, parent_run_id: str | None = None) -> RunRecord:
+        run_id = uuid.uuid4().hex[:12]
+        snapshot = workflow.model_dump()
+        started = time.time()
+        await self.db.execute(
+            "INSERT INTO runs (id, workflow_slug, parent_run_id, status, started_at, workflow_snapshot)"
+            " VALUES (?, ?, ?, 'running', ?, ?)",
+            (run_id, workflow.slug, parent_run_id, started, json.dumps(snapshot)),
+        )
+        await self.db.commit()
+        return await self.get_run(run_id)
+
+    async def get_run(self, run_id: str) -> RunRecord:
+        async with self.db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            raise KeyError(run_id)
+        return _record(row)
+
+    async def list_runs(self, workflow_slug: str | None = None) -> list[RunRecord]:
+        sql, args = "SELECT * FROM runs", ()
+        if workflow_slug is not None:
+            sql, args = sql + " WHERE workflow_slug = ?", (workflow_slug,)
+        async with self.db.execute(sql + " ORDER BY started_at DESC, rowid DESC", args) as cur:
+            return [_record(r) for r in await cur.fetchall()]
+
+    async def append(self, event: RunEvent) -> None:
+        # Single connection + one commit: seq allocation and insert are atomic.
+        async with self.db.execute(
+            "INSERT INTO events (run_id, seq, ts, type, node_id, iteration, payload_json)"
+            " SELECT ?, COALESCE(MAX(seq), -1) + 1, ?, ?, ?, ?, ? FROM events WHERE run_id = ?"
+            " RETURNING seq",
+            (event.run_id, event.ts, event.type, event.node_id, event.iteration,
+             json.dumps(event.payload), event.run_id),
+        ) as cur:
+            row = await cur.fetchone()
+        await self.db.commit()
+        event.seq = row["seq"]
+
+    async def events(self, run_id: str, after_seq: int = -1) -> list[RunEvent]:
+        async with self.db.execute(
+            "SELECT * FROM events WHERE run_id = ? AND seq > ? ORDER BY seq", (run_id, after_seq)
+        ) as cur:
+            rows = await cur.fetchall()
+        return [
+            RunEvent(
+                seq=r["seq"], run_id=r["run_id"], ts=r["ts"], type=r["type"],
+                node_id=r["node_id"], iteration=r["iteration"],
+                payload=json.loads(r["payload_json"]),
+            )
+            for r in rows
+        ]
+
+    async def set_status(self, run_id: str, status: RunStatus, goal_result: Any = None) -> None:
+        sets, args = ["status = ?"], [status]
+        if status in _TERMINAL:
+            sets.append("finished_at = ?")
+            args.append(time.time())
+        if goal_result is not None:
+            sets.append("goal_result = ?")
+            args.append(json.dumps(goal_result))
+        await self.db.execute(f"UPDATE runs SET {', '.join(sets)} WHERE id = ?", (*args, run_id))
+        await self.db.commit()
+
+    async def add_usage(self, run_id: str, tokens_in: int, tokens_out: int, cost: float) -> None:
+        await self.db.execute(
+            "UPDATE runs SET tokens_in = tokens_in + ?, tokens_out = tokens_out + ?, cost = cost + ?"
+            " WHERE id = ?",
+            (tokens_in, tokens_out, cost, run_id),
+        )
+        await self.db.commit()
+
+    async def put_blob(self, run_id: str, node_id: str, iteration: int, port: str, value: Any) -> dict:
+        text = json.dumps(value)
+        if len(text) <= BLOB_THRESHOLD:
+            return value
+        blob_id = uuid.uuid4().hex
+        size = len(text.encode())
+        await self.db.execute(
+            "INSERT INTO blobs (id, run_id, node_id, iteration, port, content, size)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (blob_id, run_id, node_id, iteration, port, text, size),
+        )
+        await self.db.commit()
+        return {"$blob": blob_id, "preview": text[:PREVIEW_CHARS], "size": size}
+
+    async def get_blob(self, blob_id: str) -> Any:
+        async with self.db.execute("SELECT content FROM blobs WHERE id = ?", (blob_id,)) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            raise KeyError(blob_id)
+        return json.loads(row["content"])
+
+    async def record_node_io(
+        self, run_id: str, node_id: str, iteration: int, inputs: dict, outputs: dict | None,
+        status: str, error: str | None, started_at: float | None, finished_at: float | None,
+        usage: dict | None,
+    ) -> None:
+        def dumps(v: Any) -> str | None:
+            return None if v is None else json.dumps(v)
+
+        await self.db.execute(
+            "INSERT OR REPLACE INTO node_io (run_id, node_id, iteration, inputs_json, outputs_json,"
+            " status, error, started_at, finished_at, usage_json) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (run_id, node_id, iteration, dumps(inputs), dumps(outputs), status, error,
+             started_at, finished_at, dumps(usage)),
+        )
+        await self.db.commit()
+
+    async def node_history(self, workflow_slug: str, node_id: str) -> list[dict]:
+        async with self.db.execute(
+            "SELECT n.* FROM node_io n JOIN runs r ON r.id = n.run_id"
+            " WHERE r.workflow_slug = ? AND n.node_id = ?"
+            " ORDER BY r.started_at DESC, r.rowid DESC, n.iteration DESC",
+            (workflow_slug, node_id),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [
+            {
+                "run_id": r["run_id"], "iteration": r["iteration"], "status": r["status"],
+                "error": r["error"], "started_at": r["started_at"], "finished_at": r["finished_at"],
+                "usage": _loads(r["usage_json"]), "outputs": _loads(r["outputs_json"]),
+            }
+            for r in rows
+        ]
+
+    async def last_inputs(self, run_id: str, node_id: str) -> dict | None:
+        async with self.db.execute(
+            "SELECT inputs_json FROM node_io WHERE run_id = ? AND node_id = ?"
+            " ORDER BY iteration DESC LIMIT 1",
+            (run_id, node_id),
+        ) as cur:
+            row = await cur.fetchone()
+        return None if row is None else _loads(row["inputs_json"])
+
+    async def mark_interrupted(self) -> int:
+        marks = ",".join("?" * len(_LIVE))
+        cur = await self.db.execute(
+            f"UPDATE runs SET status = 'interrupted', finished_at = ? WHERE status IN ({marks})",
+            (time.time(), *_LIVE),
+        )
+        await self.db.commit()
+        return cur.rowcount
+
+    async def memory_get(self, workflow_slug: str, key: str) -> Any:
+        async with self.db.execute(
+            "SELECT value_json FROM memory WHERE workflow_slug = ? AND key = ?", (workflow_slug, key)
+        ) as cur:
+            row = await cur.fetchone()
+        return None if row is None else json.loads(row["value_json"])
+
+    async def memory_set(self, workflow_slug: str, key: str, value: Any) -> None:
+        await self.db.execute(
+            "INSERT OR REPLACE INTO memory (workflow_slug, key, value_json) VALUES (?, ?, ?)",
+            (workflow_slug, key, json.dumps(value)),
+        )
+        await self.db.commit()
