@@ -84,6 +84,7 @@ async def run_python(
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        limit=64 * 1024 * 1024,
     )
     result: dict | None = None
 
@@ -120,6 +121,7 @@ async def run_python(
     cancel_task = asyncio.create_task(watch_cancel())
     work = asyncio.gather(stdout_task, stdin_task, proc.wait())
     failure: str | None = None
+    reader_error: BaseException | None = None
     try:
         done, _ = await asyncio.wait(
             {asyncio.ensure_future(work), cancel_task},
@@ -130,20 +132,27 @@ async def run_python(
             failure = "cancelled"
         elif not done:
             failure = f"timed out after {timeout_s}s"
+        elif work.done() and not work.cancelled() and work.exception() is not None:
+            reader_error = work.exception()
     finally:
         cancel_task.cancel()
-        if failure is not None or not work.done():
+        if proc.returncode is None:
             await _kill(proc)
-            work.cancel()
+        work.cancel()
         await asyncio.gather(work, cancel_task, return_exceptions=True)
         await proc.wait()
         for t in (stdout_task, stdin_task):
             if not t.done():
                 t.cancel()
         await asyncio.gather(stdout_task, stdin_task, return_exceptions=True)
-    stderr = (await stderr_task).decode(errors="replace").strip()
+    try:
+        stderr = (await asyncio.wait_for(stderr_task, timeout=2)).decode(errors="replace").strip()
+    except asyncio.TimeoutError:
+        stderr = ""
     if failure:
         raise NodeError(failure)
+    if reader_error is not None:
+        raise NodeError(f"failed reading process output: {reader_error!r}")
     if proc.returncode != 0:
         raise NodeError(stderr or f"process exited with code {proc.returncode}")
     if result is None:

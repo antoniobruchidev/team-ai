@@ -1,4 +1,5 @@
 import asyncio
+import os
 import time
 from types import SimpleNamespace
 
@@ -88,3 +89,24 @@ async def test_node_run():
     ctx = SimpleNamespace(goal=None, log=lambda *a, **k: None, cancelled=never)
     out = await node.run(ctx, {"input": 3}, node.Config(code="result = inputs['input'] + 1"))
     assert out == {"result": 4}
+
+
+async def test_large_result_line_round_trips():
+    start = time.monotonic()
+    out = await run("result = 'x' * (1024 * 1024)", timeout_s=20)
+    assert out == {"result": "x" * (1024 * 1024)}
+    assert time.monotonic() - start < 10
+
+
+async def test_reader_error_does_not_hang():
+    import subprocess
+
+    start = time.monotonic()
+    with pytest.raises(NodeError):
+        await run(
+            "import os, time\nos.write(1, b'RESULT {not json\\n')\ntime.sleep(30)",
+            timeout_s=20,
+        )
+    assert time.monotonic() - start < 3
+    left = subprocess.run(["pgrep", "-P", str(os.getpid())], capture_output=True)
+    assert left.returncode == 1
