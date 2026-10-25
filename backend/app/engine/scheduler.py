@@ -75,23 +75,59 @@ class Scheduler:
         self._failed = False
         self._stopped = False
         self._step_mode = False
+        self._paused = False
+        self._resume = asyncio.Event()  # step credit; also set by stop/failure to wake
+        self._waiting: dict[str, asyncio.Future] = {}
+        self._final: RunStatus | None = None
         self.goal_result: Any = None
 
     # --- control -----------------------------------------------------------
+
+    @property
+    def status(self) -> RunStatus:
+        if self._final is not None:
+            return self._final
+        if self._waiting:
+            return "waiting"
+        return "paused" if self._paused else "running"
 
     def stop(self) -> None:
         self._stopped = True
         for t in self._tasks:
             t.cancel()
+        for fut in self._waiting.values():
+            fut.cancel()
+        self._resume.set()
 
     def set_step_mode(self, on: bool) -> None:
-        self._step_mode = on  # Task 7
+        self._step_mode = on
+        if on:
+            self._resume.clear()
+        else:
+            self._resume.set()  # release a paused loop
 
     def step(self) -> None:
-        pass  # Task 7
+        """Release one launch cycle while in step mode."""
+        self._resume.set()
+
+    async def wait_input(self, node_id: str, prompt: str, schema: dict | None) -> Any:
+        """Block a node until provide_input(node_id, value); called from node contexts."""
+        iteration = self._iterations.get(node_id)
+        fut = asyncio.get_running_loop().create_future()
+        self._waiting[node_id] = fut
+        try:
+            await self._emit("node_waiting_input", {"prompt": prompt, "schema": schema}, node_id, iteration)
+            value = await fut
+        finally:
+            if self._waiting.get(node_id) is fut:
+                del self._waiting[node_id]
+        await self._emit("node_input_received", {"value": value}, node_id, iteration)
+        return value
 
     def provide_input(self, node_id: str, value: Any) -> None:
-        raise NotImplementedError  # Task 7
+        fut = self._waiting[node_id]  # KeyError if nothing is waiting on node_id
+        if not fut.done():
+            fut.set_result(value)
 
     # --- run loop ----------------------------------------------------------
 
@@ -111,19 +147,25 @@ class Scheduler:
                 nid for nid in self._order if nid != self._goal and not self._connected[nid]
             ]
             phases = deque([[self._goal]] if self._goal else [])
-            phases.append(sources)
+            if sources:
+                phases.append(sources)
 
         try:
             while not self._halted():
-                if not self._tasks and phases:
-                    for nid in phases.popleft():
+                if (not self._tasks and phases) or self._ready():
+                    if self._step_mode:
+                        await self._await_step()
+                        if self._halted():
+                            break
+                    if not self._tasks and phases:
+                        for nid in phases.popleft():
+                            await self._launch(nid)
+                    for nid in self._ready():
+                        if self._halted():
+                            break
                         await self._launch(nid)
-                for nid in self._ready():
                     if self._halted():
                         break
-                    await self._launch(nid)
-                if self._halted():
-                    break
                 if not self._tasks:
                     if phases:
                         continue
@@ -133,11 +175,21 @@ class Scheduler:
             await self._cancel_all()
 
         status: RunStatus = "stopped" if self._stopped else "failed" if self._failed else "completed"
+        self._final = status
         await self._emit("run_finished", {"status": status}, None, None)
         return status
 
     def _halted(self) -> bool:
         return self._stopped or self._failed
+
+    async def _await_step(self) -> None:
+        self._paused = True
+        try:
+            await self._resume.wait()
+        finally:
+            self._paused = False
+        if self._step_mode:
+            self._resume.clear()  # consume the step credit
 
     def _ready(self) -> list[str]:
         return [
@@ -170,6 +222,7 @@ class Scheduler:
             self._failing.discard(t)
             if not t.cancelled() and t.exception() is not None:
                 self._failed = True  # e.g. emit raised while reporting node_failed
+                self._resume.set()
 
         task.add_done_callback(_done)
 
@@ -188,6 +241,7 @@ class Scheduler:
                 # Halt new launches, but keep this task out of _cancel_all so
                 # its own node_failed event is not cancelled mid-emit.
                 self._failed = True
+                self._resume.set()  # wake a loop paused in step mode
                 self._failing.add(asyncio.current_task())
                 await self._emit("node_failed", {"error": str(exc)}, nid, iteration)
                 return
