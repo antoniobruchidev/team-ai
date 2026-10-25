@@ -1,0 +1,46 @@
+providers:
+  anthropic:
+    kind: anthropic
+    api_key_env: ANTHROPIC_API_KEY
+  openai:
+    kind: openai_compat
+    base_url: https://api.openai.com/v1
+    api_key_env: OPENAI_API_KEY
+  deepinfra:
+    kind: openai_compat
+    base_url: https://api.deepinfra.com/v1/openai
+    api_key_env: DEEPINFRA_API_KEY
+  together:
+    kind: openai_compat
+    base_url: https://api.together.xyz/v1
+    api_key_env: TOGETHER_API_KEY
+  openrouter:
+    kind: openai_compat
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+  local:
+    kind: openai_compat
+    base_url: http://localhost:8001/v1
+  fake:
+    kind: fake
+
+# Prices are USD per 1M tokens.
+models:
+  - id: claude-opus-5-5
+    provider: anthropic
+    input_per_m: 4.00
+    output_per_m: 20.00
+  - id: claude-sonnet-5-5
+    provider: anthropic
+    input_per_m: 2.00
+    output_per_m: 10.00
+  - id: claude-haiku-5-5
+    provider: anthropic
+    input_per_m: 0.10
+    output_per_m: 0.50
+  - id: gpt-5.5
+    provider: openai
+    input_per_m: 0  # fill in
+    output_per_m: 0  # fill in
+  - id: fake-echo
+    provider: fake
