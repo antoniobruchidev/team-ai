@@ -1,0 +1,72 @@
+:root {
+  --bg: #15171c;
+  --panel: #1d2026;
+  --panel2: #23272f;
+  --line: #2e333d;
+  --txt: #e6e8ee;
+  --mut: #8b93a3;
+  --acc: #5aa9ff;
+  --ok: #4cc38a;
+  --run: #f5b942;
+  --err: #f26d6d;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--txt);
+  font: 13px/1.4 system-ui, sans-serif;
+}
+
+#root {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.topbar {
+  height: 44px;
+  flex: none;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+}
+
+.workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.library {
+  width: 210px;
+  flex: none;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+}
+
+.canvas {
+  flex: 1;
+  min-width: 0;
+  background-color: #191b21;
+  background-image:
+    linear-gradient(#20232a 1px, transparent 1px),
+    linear-gradient(90deg, #20232a 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+.inspector {
+  width: 360px;
+  flex: none;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+}
+
+.runpanel {
+  height: 220px;
+  flex: none;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+}

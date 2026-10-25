@@ -1,0 +1,151 @@
+// Mirrors backend shapes (snake_case as sent by the API).
+
+export interface PortInfo {
+  name: string
+  type: string
+  required: boolean
+  many: boolean
+}
+
+export interface NodeTypeInfo {
+  name: string
+  family: string
+  title: string
+  description: string
+  inputs: PortInfo[]
+  outputs: PortInfo[]
+  config_schema: Record<string, unknown>
+  ui: Record<string, unknown>
+}
+
+export interface WfNode {
+  id: string
+  type: string
+  title: string
+  position: { x: number; y: number }
+  config: Record<string, unknown>
+}
+
+export interface WfEdge {
+  id: string
+  source: string
+  source_port: string
+  target: string
+  target_port: string
+  kind: 'data' | 'tool'
+  back: boolean
+}
+
+export interface RunSettings {
+  concurrency: number
+  max_iterations_per_node: number
+}
+
+export interface Workflow {
+  version: number
+  name: string
+  slug: string
+  nodes: WfNode[]
+  edges: WfEdge[]
+  settings: RunSettings
+}
+
+export interface ValidationIssue {
+  level: 'error' | 'warning'
+  message: string
+  node_id: string | null
+  edge_id: string | null
+}
+
+export type RunStatus =
+  | 'running'
+  | 'waiting'
+  | 'paused'
+  | 'completed'
+  | 'failed'
+  | 'stopped'
+  | 'interrupted'
+
+export interface RunRecord {
+  id: string
+  workflow_slug: string
+  parent_run_id: string | null
+  status: RunStatus
+  started_at: number
+  finished_at: number | null
+  goal_result: unknown
+  cost: number
+  tokens_in: number
+  tokens_out: number
+  workflow_snapshot: Workflow
+}
+
+export type EventType =
+  | 'run_started'
+  | 'run_finished'
+  | 'node_started'
+  | 'node_chunk'
+  | 'node_finished'
+  | 'node_failed'
+  | 'node_waiting_input'
+  | 'node_input_received'
+  | 'log'
+  | 'usage'
+
+export interface RunEvent {
+  seq: number
+  run_id: string
+  ts: number
+  type: EventType
+  node_id: string | null
+  iteration: number | null
+  payload: Record<string, unknown>
+}
+
+export interface ProviderInfo {
+  name: string
+  kind: 'anthropic' | 'openai_compat' | 'fake'
+  base_url: string | null
+  api_key_env: string | null
+}
+
+export interface ModelInfo {
+  id: string
+  provider: string
+  input_per_m: number
+  output_per_m: number
+  context: number | null
+}
+
+export interface ModelsResponse {
+  providers: ProviderInfo[]
+  models: ModelInfo[]
+}
+
+export interface WorkflowResult {
+  workflow: Workflow
+  issues: ValidationIssue[]
+}
+
+export interface RunDetail {
+  run: RunRecord
+  events: RunEvent[]
+}
+
+export interface StartRunOptions {
+  step?: boolean
+  from_node?: string | null
+  continue_downstream?: boolean
+  parent_run_id?: string | null
+}
+
+export interface NodeHistoryEntry {
+  run_id: string
+  iteration: number
+  status: string | null
+  error: string | null
+  started_at: number | null
+  finished_at: number | null
+  usage: Record<string, unknown> | null
+  outputs: Record<string, unknown> | null
+}

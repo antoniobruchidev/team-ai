@@ -1,0 +1,67 @@
+import type {
+  ModelsResponse,
+  NodeHistoryEntry,
+  NodeTypeInfo,
+  PortInfo,
+  RunDetail,
+  RunRecord,
+  StartRunOptions,
+  Workflow,
+  WorkflowResult,
+} from '../types'
+
+export class ApiError extends Error {
+  status: number
+  detail: unknown
+  constructor(status: number, detail: unknown) {
+    super(typeof detail === 'string' ? detail : `HTTP ${status}`)
+    this.status = status
+    this.detail = detail
+    this.name = 'ApiError'
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const text = await res.text()
+  if (!res.ok) {
+    let detail: unknown = text
+    try {
+      const parsed = JSON.parse(text)
+      detail = parsed && typeof parsed === 'object' && 'detail' in parsed ? parsed.detail : text
+    } catch {
+      // non-JSON body: keep raw text
+    }
+    throw new ApiError(res.status, detail)
+  }
+  return (text ? JSON.parse(text) : undefined) as T
+}
+
+const enc = encodeURIComponent
+
+export const api = {
+  nodes: () => request<NodeTypeInfo[]>('GET', '/api/nodes'),
+  ports: (type: string, config: Record<string, unknown>) =>
+    request<{ inputs: PortInfo[]; outputs: PortInfo[] }>('POST', `/api/nodes/${enc(type)}/ports`, { config }),
+  models: () => request<ModelsResponse>('GET', '/api/models'),
+  workflows: () => request<Record<string, unknown>[]>('GET', '/api/workflows'),
+  workflow: (slug: string) => request<WorkflowResult>('GET', `/api/workflows/${enc(slug)}`),
+  createWorkflow: (name: string) => request<Workflow>('POST', '/api/workflows', { name }),
+  saveWorkflow: (wf: Workflow) => request<WorkflowResult>('PUT', `/api/workflows/${enc(wf.slug)}`, wf),
+  startRun: (slug: string, opts: StartRunOptions = {}) =>
+    request<RunRecord>('POST', `/api/workflows/${enc(slug)}/runs`, opts),
+  run: (id: string) => request<RunDetail>('GET', `/api/runs/${enc(id)}`),
+  runs: (slug: string) => request<RunRecord[]>('GET', `/api/runs?workflow=${enc(slug)}`),
+  stopRun: (id: string) => request<Record<string, never>>('POST', `/api/runs/${enc(id)}/stop`),
+  stepRun: (id: string) => request<Record<string, never>>('POST', `/api/runs/${enc(id)}/step`),
+  provideInput: (id: string, nodeId: string, value: unknown) =>
+    request<Record<string, never>>('POST', `/api/runs/${enc(id)}/input`, { node_id: nodeId, value }),
+  blob: (runId: string, blobId: string) =>
+    request<{ value: unknown }>('GET', `/api/runs/${enc(runId)}/blobs/${enc(blobId)}`),
+  nodeHistory: (slug: string, nodeId: string) =>
+    request<NodeHistoryEntry[]>('GET', `/api/workflows/${enc(slug)}/nodes/${enc(nodeId)}/history`),
+}
