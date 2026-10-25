@@ -70,6 +70,7 @@ class Scheduler:
         self._iterations: dict[str, int] = {nid: 0 for nid in self._order}
         self._running: set[str] = set()
         self._tasks: set[asyncio.Task] = set()
+        self._failing: set[asyncio.Task] = set()
         self._goal_values: dict[str, Any] = {}
         self._failed = False
         self._stopped = False
@@ -166,30 +167,42 @@ class Scheduler:
         def _done(t: asyncio.Task) -> None:
             self._tasks.discard(t)
             self._running.discard(nid)
+            self._failing.discard(t)
+            if not t.cancelled() and t.exception() is not None:
+                self._failed = True  # e.g. emit raised while reporting node_failed
 
         task.add_done_callback(_done)
 
     async def _fire(self, nid: str, iteration: int, inputs: dict[str, Any]) -> None:
         async with self._sem:
-            await self._emit("node_started", {}, nid, iteration)
             try:
+                await self._emit("node_started", {}, nid, iteration)
                 ctx = self._make_ctx(nid, iteration)
                 outputs = await self._types[nid].run(ctx, inputs, self._configs[nid])
-                delivered = await self._deliver(nid, iteration, outputs or {})
+                stored = await self._store(nid, iteration, outputs or {})
+                # Finish before delivering, so downstream node_started follows it.
+                await self._emit("node_finished", {"outputs": stored}, nid, iteration)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - any node error fails the run
+                # Halt new launches, but keep this task out of _cancel_all so
+                # its own node_failed event is not cancelled mid-emit.
                 self._failed = True
+                self._failing.add(asyncio.current_task())
                 await self._emit("node_failed", {"error": str(exc)}, nid, iteration)
                 return
-            await self._emit("node_finished", {"outputs": delivered}, nid, iteration)
+            self._propagate(nid, stored)
 
-    async def _deliver(self, nid: str, iteration: int, outputs: dict[str, Any]) -> dict[str, Any]:
-        delivered: dict[str, Any] = {}
+    async def _store(self, nid: str, iteration: int, outputs: dict[str, Any]) -> dict[str, Any]:
+        if self._store_value is None:
+            return dict(outputs)
+        return {
+            port: await self._store_value(nid, iteration, port, value)
+            for port, value in outputs.items()
+        }
+
+    def _propagate(self, nid: str, outputs: dict[str, Any]) -> None:
         for port, value in outputs.items():
-            if self._store_value is not None:
-                value = await self._store_value(nid, iteration, port, value)
-            delivered[port] = value
             for target, target_port in self._downstream.get((nid, port), []):
                 if target == self._goal:
                     self._goal_values[target_port] = value
@@ -197,7 +210,6 @@ class Scheduler:
                 else:
                     self._values[(target, target_port)] = value
                     self._dirty[target].add(target_port)
-        return delivered
 
     def _update_goal_result(self) -> None:
         if len(self._connected[self._goal]) == 1:
@@ -208,6 +220,7 @@ class Scheduler:
     async def _cancel_all(self) -> None:
         tasks = list(self._tasks)
         for t in tasks:
-            t.cancel()
+            if t not in self._failing:
+                t.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)

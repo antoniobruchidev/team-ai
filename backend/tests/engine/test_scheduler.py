@@ -257,3 +257,76 @@ async def test_seed_and_start_node_skip_sources(h):
     assert [c[0] for c in h.calls] == ["b", "c"]
     assert h.fired("b") == [("b", 1, {"text": "seeded"})]
     assert h.fired("c") == [("c", 1, {"text": "seeded"})]
+
+
+async def test_emit_exception_in_node_finished_fails_run(h):
+    async def emit(type_, payload, node_id, iteration):
+        await asyncio.sleep(0)
+        if type_ == "node_finished" and node_id == "a":
+            raise RuntimeError("emit broke")
+        h.events.append((type_, payload, node_id, iteration))
+
+    h.emit = emit
+    s = h.scheduler([("g", "goal"), ("a", "src"), ("b", "echo")], [("a", "text", "b", "text")])
+    assert await s.run() == "failed"
+    assert h.of_type("node_failed") == [("node_failed", {"error": "emit broke"}, "a", 1)]
+    assert h.fired("b") == []
+
+
+async def test_node_failed_event_is_delivered_when_other_tasks_complete_concurrently(h):
+    failing = asyncio.Event()
+    other_finished = asyncio.Event()
+
+    async def emit(type_, payload, node_id, iteration):
+        await asyncio.sleep(0)
+        if type_ == "node_failed":
+            failing.set()
+            await other_finished.wait()
+            for _ in range(5):  # let the other task complete and the loop wake
+                await asyncio.sleep(0)
+        h.events.append((type_, payload, node_id, iteration))
+        if type_ == "node_finished" and node_id == "y":
+            other_finished.set()
+
+    async def boom(ctx, inputs):
+        raise NodeError("boom")
+
+    async def waits(ctx, inputs):
+        await failing.wait()
+        return {}
+
+    h.emit = emit
+    h.add("boom", outputs=[], fn=boom)
+    h.add("waits", outputs=[], fn=waits)
+    s = h.scheduler([("g", "goal"), ("x", "boom"), ("y", "waits")], [])
+    assert await s.run() == "failed"
+    assert h.of_type("node_failed") == [("node_failed", {"error": "boom"}, "x", 1)]
+
+
+async def test_node_finished_precedes_downstream_node_started(h):
+    a_finishing = asyncio.Event()
+    z_done = asyncio.Event()
+
+    async def emit(type_, payload, node_id, iteration):
+        await asyncio.sleep(0)
+        if type_ == "node_finished" and node_id == "a":
+            a_finishing.set()
+            await z_done.wait()
+            for _ in range(5):  # let z's task complete and the loop wake
+                await asyncio.sleep(0)
+        h.events.append((type_, payload, node_id, iteration))
+        if type_ == "node_finished" and node_id == "z":
+            z_done.set()
+
+    async def waits(ctx, inputs):
+        await a_finishing.wait()
+        return {}
+
+    h.emit = emit
+    h.add("waits", outputs=[], fn=waits)
+    s = h.scheduler([("g", "goal"), ("a", "src"), ("z", "waits"), ("b", "echo"), ("c", "echo")],
+                    [("a", "text", "b", "text"), ("b", "text", "c", "text")])
+    assert await s.run() == "completed"
+    seq = [(e[0], e[2]) for e in h.events]
+    for up, down in [("a", "b"), ("b", "c")]:
+        assert seq.index(("node_finished", up)) < seq.index(("node_started", down))
