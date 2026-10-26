@@ -151,7 +151,7 @@ class OperatorService:
         out = {
             "mode": wf["operator_mode"], "wake_on_run_end": wf["wake_on_run_end"],
             "state": "stopped", "pid": None, "session_id": None, "started_at": None,
-            "pending_wakes": 0,
+            "pending_wakes": await self.run_store.wakes_pending_count(slug),
         }
         s = self._live(slug)
         if s is None:

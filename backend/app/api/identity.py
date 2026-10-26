@@ -98,10 +98,19 @@ async def _run_slug(request: Request, run_id: str) -> str:
         raise HTTPException(404, "run not found")
 
 
+def _note_run_call(request: Request, p: Principal, slug: str, run_id: str) -> None:
+    """An operator call naming a run acknowledges that run's delivered wakes."""
+    if p.kind == "operator":
+        request.app.state.wake.note_run_call(slug, run_id)
+
+
 def require_same_slug_for_run(run_param: str = "run_id"):
     async def dep(request: Request, p: Principal = Depends(principal)) -> Principal:
         if p.kind == "operator":
-            _forbid_other_slug(p, await _run_slug(request, request.path_params[run_param]))
+            run_id = request.path_params[run_param]
+            slug = await _run_slug(request, run_id)
+            _forbid_other_slug(p, slug)
+            _note_run_call(request, p, slug, run_id)
         return p
 
     return dep
@@ -109,8 +118,10 @@ def require_same_slug_for_run(run_param: str = "run_id"):
 
 def require_write_for_run(run_param: str = "run_id"):
     async def dep(request: Request, p: Principal = Depends(principal)) -> Principal:
-        slug = await _run_slug(request, request.path_params[run_param])
+        run_id = request.path_params[run_param]
+        slug = await _run_slug(request, run_id)
         _forbid_other_slug(p, slug)
+        _note_run_call(request, p, slug, run_id)  # a refused call still shows the wake was read
         await _refuse_in_monitor(request, p, slug)
         return p
 

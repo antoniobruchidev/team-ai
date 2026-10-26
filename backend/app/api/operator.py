@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSo
 from pydantic import BaseModel
 
 from app.api.identity import Principal, principal_ws, require_owner, require_same_slug
+from app.operator.wake import bus_key as wake_bus_key
 
 router = APIRouter()
 ws_router = APIRouter()
@@ -90,3 +91,59 @@ async def terminal(ws: WebSocket, slug: str) -> None:
         receiver.cancel()
         await asyncio.gather(receiver, return_exceptions=True)
         service.terminal_bus.unsubscribe(slug, queue)
+
+
+async def _channel_acks(ws: WebSocket, wake) -> None:
+    """Client text frames: `{"type": "delivered", "id": n}` and `{"type": "seen_run", "run_id": ...}`.
+    Runs until disconnect; malformed frames are ignored."""
+    slug = ws.path_params["slug"]
+    while True:
+        msg = await ws.receive()
+        if msg["type"] == "websocket.disconnect":
+            return
+        try:
+            frame = json.loads(msg.get("text") or "")
+            if frame["type"] == "delivered":
+                await wake.mark_delivered(int(frame["id"]))
+            elif frame["type"] == "seen_run":
+                wake.note_run_call(slug, str(frame["run_id"]))
+        except (ValueError, KeyError, TypeError):
+            continue
+
+
+@ws_router.websocket("/ws/operator/{slug}/channel")
+async def channel(ws: WebSocket, slug: str) -> None:
+    """The harness MCP server's feed of wakes: the open ones on connect, then each new one."""
+    await ws.accept()
+    who = await principal_ws(ws)
+    if who is None:
+        await ws.close(code=4401)
+        return
+    if who.kind != "operator" or who.slug != slug:
+        await ws.close(code=4403)
+        return
+    wake = ws.app.state.wake
+    queue = wake.bus.subscribe(wake_bus_key(slug))  # before the replay, so nothing is missed
+    receiver = asyncio.create_task(_channel_acks(ws, wake))
+    try:
+        replay = await wake.replay(slug)
+        for msg in replay:
+            await ws.send_json(msg)
+        replayed = {m["id"] for m in replay}
+        while not queue.empty():  # published while the replay was read: skip the doubles
+            msg = queue.get_nowait()
+            if msg["id"] not in replayed:
+                await ws.send_json(msg)
+        while True:
+            getter = asyncio.create_task(queue.get())
+            await asyncio.wait({getter, receiver}, return_when=asyncio.FIRST_COMPLETED)
+            if not getter.done():  # client went away
+                getter.cancel()
+                return
+            await ws.send_json(getter.result())
+    except WebSocketDisconnect:
+        pass
+    finally:
+        receiver.cancel()
+        await asyncio.gather(receiver, return_exceptions=True)
+        wake.bus.unsubscribe(wake_bus_key(slug), queue)

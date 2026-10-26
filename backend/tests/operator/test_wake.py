@@ -1,0 +1,144 @@
+import asyncio
+
+import pytest
+
+from app.operator.wake import WakeService
+from app.store.bus import Bus
+from app.store.runs import RunStore
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+async def store(tmp_path):
+    s = RunStore(tmp_path / "runs.sqlite")
+    await s.open()
+    yield s
+    await s.close()
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def bus():
+    return Bus()
+
+
+@pytest.fixture
+def wake(store, bus, clock):
+    return WakeService(store, bus, resend_s=60.0, clock=clock)
+
+
+def _drain(q: asyncio.Queue) -> list[dict]:
+    out = []
+    while not q.empty():
+        out.append(q.get_nowait())
+    return out
+
+
+async def test_enqueue_publishes_exact_content(wake, bus, store):
+    q = bus.subscribe("wake:flow")
+    wid = await wake.enqueue("flow", "r1", "brief", 1, {"a": 1}, "edit")
+    [msg] = _drain(q)
+    assert msg == {
+        "type": "wake",
+        "id": wid,
+        "content": (
+            "Wake: workflow flow, run r1, port brief, iteration 1. Mode: edit. 0 more queued.\n"
+            'Value: {"a": 1}\n'
+            "Answer with the harness tools: emit(run_id, port, value) or done(run_id)."
+        ),
+        "meta": {"wake_id": wid, "run_id": "r1", "port": "brief", "iteration": 1, "mode": "edit"},
+    }
+    [row] = await store.wakes_open("flow")
+    assert row["id"] == wid and row["run_id"] == "r1" and row["delivered"] is None
+    assert await store.wakes_pending_count("flow") == 1
+
+
+async def test_more_queued_counts_other_open_wakes(wake, bus):
+    await wake.enqueue("flow", "r1", "brief", 1, 1, "edit")
+    q = bus.subscribe("wake:flow")
+    await wake.enqueue("flow", "r1", "brief", 2, 2, "monitor")
+    [msg] = _drain(q)
+    assert "Mode: monitor. 1 more queued." in msg["content"]
+    assert _drain(bus.subscribe("wake:other")) == []
+
+
+async def test_replay_undelivered_first_then_delivered(wake):
+    first = await wake.enqueue("flow", "r1", "brief", 1, "a", "edit")
+    second = await wake.enqueue("flow", "r1", "brief", 2, "b", "edit")
+    await wake.mark_delivered(first)
+    replay = await wake.replay("flow")
+    assert [m["id"] for m in replay] == [second, first]
+    assert all(m["type"] == "wake" and m["meta"]["wake_id"] == m["id"] for m in replay)
+    assert await wake.replay("other") == []
+
+
+async def test_delivered_then_closed_is_gone(wake, store):
+    wid = await wake.enqueue("flow", "r1", "brief", 1, "a", "edit")
+    await wake.mark_delivered(wid)
+    [row] = await store.wakes_open("flow")
+    assert row["delivered"] is not None
+    await wake.close_run("r1", "operator_done")
+    assert await store.wakes_open("flow") == []
+    assert await store.wakes_pending_count("flow") == 0
+
+
+async def test_close_run_up_to_iteration_keeps_newer_wake(wake, store):
+    await wake.enqueue("flow", "r1", "brief", 1, "a", "edit")
+    newer = await wake.enqueue("flow", "r1", "brief", 2, "b", "edit")
+    await wake.enqueue("flow", "r2", "brief", 1, "c", "edit")
+    await wake.close_run("r1", "operator_emitted", up_to_iteration=1)
+    assert [(r["run_id"], r["iteration"]) for r in await store.wakes_open("flow")] == [("r1", 2), ("r2", 1)]
+    await wake.close_run("r1", "run_finished")
+    assert [r["run_id"] for r in await store.wakes_open("flow")] == ["r2"]
+    assert newer not in [r["id"] for r in await store.wakes_open("flow")]
+
+
+async def test_resend_after_timeout_until_a_run_call(wake, bus, clock):
+    wid = await wake.enqueue("flow", "r1", "brief", 1, "a", "edit")
+    await wake.mark_delivered(wid)
+    q = bus.subscribe("wake:flow")
+    clock.now += 30
+    await wake.resend_pass()
+    assert _drain(q) == []  # not yet due
+    clock.now += 31
+    await wake.resend_pass()
+    [again] = _drain(q)
+    assert again["id"] == wid and again["type"] == "wake"
+    await wake.mark_delivered(wid)  # the channel acknowledges the re-send
+    wake.note_run_call("flow", "r1")
+    clock.now += 61
+    await wake.resend_pass()
+    assert _drain(q) == []
+
+
+async def test_undelivered_wake_is_not_resent(wake, bus, clock):
+    await wake.enqueue("flow", "r1", "brief", 1, "a", "edit")
+    q = bus.subscribe("wake:flow")
+    clock.now += 120
+    await wake.resend_pass()
+    assert _drain(q) == []
+
+
+async def test_resend_loop_runs_passes(store, bus):
+    wake = WakeService(store, bus, resend_s=0.04)
+    wid = await wake.enqueue("flow", "r1", "brief", 1, "a", "edit")
+    await wake.mark_delivered(wid)
+    q = bus.subscribe("wake:flow")
+    task = asyncio.create_task(wake.run_resend_loop())
+    try:
+        msg = await asyncio.wait_for(q.get(), timeout=5)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert msg["id"] == wid

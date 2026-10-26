@@ -58,6 +58,12 @@ CREATE TABLE IF NOT EXISTS operator_sessions (
     session_id TEXT, mode TEXT NOT NULL, started_at REAL NOT NULL, stopped_at REAL,
     started_by TEXT
 );
+CREATE TABLE IF NOT EXISTS wake_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL, run_id TEXT NOT NULL,
+    port TEXT NOT NULL, iteration INTEGER, value_json TEXT, created REAL NOT NULL,
+    delivered REAL, closed REAL, closed_by TEXT
+);
+CREATE INDEX IF NOT EXISTS wake_queue_open ON wake_queue(workflow_slug, closed);
 """
 
 
@@ -212,6 +218,55 @@ class RunStore:
         ) as cur:
             row = await cur.fetchone()
         return dict(row) if row is not None else None
+
+    @_serialized
+    async def wake_add(self, slug: str, run_id: str, port: str, iteration: int | None, value: Any) -> int:
+        cur = await self.db.execute(
+            "INSERT INTO wake_queue (workflow_slug, run_id, port, iteration, value_json, created)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (slug, run_id, port, iteration, json.dumps(value), time.time()),
+        )
+        await self.db.commit()
+        return cur.lastrowid
+
+    @_serialized
+    async def wakes_open(self, slug: str) -> list[dict]:
+        """Open wakes of a workflow, oldest first."""
+        async with self.db.execute(
+            "SELECT * FROM wake_queue WHERE workflow_slug = ? AND closed IS NULL ORDER BY id", (slug,)
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def wake_slugs_open(self) -> list[str]:
+        async with self.db.execute(
+            "SELECT DISTINCT workflow_slug FROM wake_queue WHERE closed IS NULL ORDER BY workflow_slug"
+        ) as cur:
+            return [r["workflow_slug"] for r in await cur.fetchall()]
+
+    @_serialized
+    async def wake_mark_delivered(self, id: int) -> None:
+        await self.db.execute("UPDATE wake_queue SET delivered = ? WHERE id = ?", (time.time(), id))
+        await self.db.commit()
+
+    @_serialized
+    async def wakes_close(self, run_id: str, by: str, up_to_iteration: int | None = None) -> int:
+        """Close a run's open wakes; with up_to_iteration, only those it answers
+        (a wake with no iteration, such as run_end, is closed only without it)."""
+        sql = "UPDATE wake_queue SET closed = ?, closed_by = ? WHERE run_id = ? AND closed IS NULL"
+        args: tuple = (time.time(), by, run_id)
+        if up_to_iteration is not None:
+            sql, args = sql + " AND iteration <= ?", (*args, up_to_iteration)
+        cur = await self.db.execute(sql, args)
+        await self.db.commit()
+        return cur.rowcount
+
+    @_serialized
+    async def wakes_pending_count(self, slug: str) -> int:
+        async with self.db.execute(
+            "SELECT COUNT(*) AS n FROM wake_queue WHERE workflow_slug = ? AND closed IS NULL", (slug,)
+        ) as cur:
+            return (await cur.fetchone())["n"]
 
     @_serialized
     async def get_run(self, run_id: str) -> RunRecord:

@@ -12,6 +12,8 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.main import create_app
 from conftest import OperatorClient
+from runs_helpers import edge, save, start, wait_status
+from test_ws import _recv
 
 # Prints its argv once, then echoes stdin lines: stands in for `claude` in a PTY.
 FAKE_CLAUDE = (
@@ -243,3 +245,162 @@ def test_terminal_ws_refuses_operator_and_nobody(client, operator):
         assert _close_code(ws) == 4403
     with TestClient(client.app).websocket_connect("/ws/operator/flow/terminal") as ws:
         assert _close_code(ws) == 4401
+
+
+# --- wake queue and channel ------------------------------------------------
+
+CHANNEL = "/ws/operator/flow/channel"
+
+
+def _flow(client, **operator_config):
+    save(
+        client,
+        "Flow",
+        [{"id": "txt", "type": "text", "config": {"text": "brief me"}}],
+        [edge(1, "txt", "text", "operator", "brief"), edge(2, "operator", "answer", "goal", "result")],
+        operator_config={"inputs": ["brief"], "outputs": ["answer"], **operator_config},
+    )
+
+
+def _open_wakes(client):
+    return client.portal.call(client.app.state.run_store.wakes_open, "flow")
+
+
+def _all_wakes(client, run_id):
+    async def rows():
+        db = client.app.state.run_store.db
+        async with db.execute("SELECT * FROM wake_queue WHERE run_id = ? ORDER BY id", (run_id,)) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+    return client.portal.call(rows)
+
+
+def _waiting_run(client):
+    run = start(client, "flow")
+    wait_status(client, run["id"], "waiting")
+    [row] = _wait(lambda: _open_wakes(client))
+    assert row["run_id"] == run["id"] and row["port"] == "brief" and row["iteration"] == 1
+    return run, row
+
+
+def _close_code_text(ws):
+    try:
+        _recv(ws)
+    except Exception as exc:  # starlette WebSocketDisconnect
+        return getattr(exc, "code", None)
+    raise AssertionError("expected close")
+
+
+def test_wake_row_reaches_channel_and_done_closes_it(client):
+    _flow(client, wake_on_run_end=False)
+    run, row = _waiting_run(client)
+    assert _status(client)["pending_wakes"] == 1
+    operator = OperatorClient(client, "flow")
+    with operator.websocket_connect(CHANNEL) as ws:
+        msg = json.loads(_recv(ws))
+        assert msg["type"] == "wake" and msg["id"] == row["id"]
+        assert msg["content"].startswith(f"Wake: workflow flow, run {run['id']}, port brief, iteration 1. Mode: edit.")
+        assert 'Value: "brief me"' in msg["content"]
+        assert msg["meta"] == {"wake_id": row["id"], "run_id": run["id"], "port": "brief",
+                               "iteration": 1, "mode": "edit"}
+        ws.send_text(json.dumps({"type": "delivered", "id": row["id"]}))
+        _wait(lambda: (rows := _open_wakes(client)) and rows[0]["delivered"] is not None)
+    assert operator.post(f"/api/runs/{run['id']}/done").status_code == 202
+    wait_status(client, run["id"], "completed")
+    _wait(lambda: _open_wakes(client) == [])
+    assert [r["closed_by"] for r in _all_wakes(client, run["id"])] == ["operator_done"]
+    assert _status(client)["pending_wakes"] == 0
+
+
+def test_channel_live_wake_after_connect(client):
+    _flow(client, wake_on_run_end=False)
+    with OperatorClient(client, "flow").websocket_connect(CHANNEL) as ws:
+        run = start(client, "flow")
+        msg = json.loads(_recv(ws))
+        assert msg["type"] == "wake" and msg["meta"]["run_id"] == run["id"]
+    client.post(f"/api/runs/{run['id']}/stop")
+    wait_status(client, run["id"], "stopped")
+
+
+def test_channel_refuses_owner_nobody_and_other_slug(client):
+    with client.websocket_connect(CHANNEL) as ws:
+        assert _close_code_text(ws) == 4403
+    with TestClient(client.app).websocket_connect(CHANNEL) as ws:
+        assert _close_code_text(ws) == 4401
+    with OperatorClient(client, "other").websocket_connect(CHANNEL) as ws:
+        assert _close_code_text(ws) == 4403
+
+
+def test_emit_closes_the_wake(client):
+    _flow(client, wake_on_run_end=False)
+    run, row = _waiting_run(client)
+    r = client.post(f"/api/runs/{run['id']}/emit", json={"port": "answer", "value": "x"})
+    assert r.status_code == 202
+    wait_status(client, run["id"], "completed")
+    assert [r["closed_by"] for r in _all_wakes(client, run["id"])] == ["operator_emitted"]
+
+
+def test_stop_while_waiting_ends_stopped_and_closes_the_wake(client):
+    _flow(client, wake_on_run_end=False)
+    run, row = _waiting_run(client)
+    assert client.post(f"/api/runs/{run['id']}/stop").status_code == 202
+    body = wait_status(client, run["id"], "stopped", "completed", "failed")
+    assert body["run"]["status"] == "stopped"
+    _wait(lambda: _open_wakes(client) == [])
+    [closed] = _all_wakes(client, run["id"])
+    assert closed["id"] == row["id"] and closed["closed"] is not None and closed["closed_by"] == "run_finished"
+
+
+def test_run_end_wake_and_done_after_finish_closes_it(client):
+    _flow(client)
+    run, row = _waiting_run(client)
+    client.post(f"/api/runs/{run['id']}/done")
+    wait_status(client, run["id"], "completed")
+    [end] = _wait(lambda: _open_wakes(client))
+    assert end["port"] == "run_end" and json.loads(end["value_json"]) == {"status": "completed"}
+    assert client.post(f"/api/runs/{run['id']}/done").status_code == 404  # run is not live...
+    assert _open_wakes(client) == []  # ...but its run_end wake is answered
+
+
+def test_operator_run_call_stops_the_resend(client):
+    _flow(client, wake_on_run_end=False)
+    run, row = _waiting_run(client)
+    wake = client.app.state.wake
+    client.portal.call(wake.mark_delivered, row["id"])
+    q = wake.bus.subscribe("wake:flow")
+    base = time.monotonic()
+    wake.clock = lambda: base + 61
+    client.portal.call(wake.resend_pass)
+    assert [m["id"] for m in _drain_q(q)] == [row["id"]]
+    client.portal.call(wake.mark_delivered, row["id"])
+    assert OperatorClient(client, "flow").get(f"/api/runs/{run['id']}").status_code == 200
+    wake.clock = lambda: base + 200
+    client.portal.call(wake.resend_pass)
+    assert _drain_q(q) == []
+    wake.bus.unsubscribe("wake:flow", q)
+    client.post(f"/api/runs/{run['id']}/stop")
+    wait_status(client, run["id"], "stopped")
+
+
+def _drain_q(q):
+    out = []
+    while not q.empty():
+        out.append(q.get_nowait())
+    return out
+
+
+def test_operator_dying_keeps_wakes_and_next_channel_replays_them(client):
+    _flow(client, wake_on_run_end=False)
+    pid = _start(client)["pid"]
+    run, row = _waiting_run(client)
+    os.kill(pid, signal.SIGKILL)
+    _wait(lambda: _status(client)["state"] == "stopped")
+    assert [r["id"] for r in _open_wakes(client)] == [row["id"]]
+    assert _status(client)["pending_wakes"] == 1
+    _start(client)
+    with OperatorClient(client, "flow").websocket_connect(CHANNEL) as ws:
+        msg = json.loads(_recv(ws))
+        assert msg["type"] == "wake" and msg["id"] == row["id"]
+    client.post("/api/workflows/flow/operator/stop")
+    client.post(f"/api/runs/{run['id']}/stop")
+    wait_status(client, run["id"], "stopped")

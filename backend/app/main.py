@@ -1,3 +1,4 @@
+import asyncio
 import os
 from contextlib import asynccontextmanager
 
@@ -14,6 +15,7 @@ from app.nodes.builtin import register_builtin
 from app.nodes.registry import Registry
 from app.operator.launcher import Launcher
 from app.operator.service import OperatorService
+from app.operator.wake import WakeService
 from app.providers.catalog import Catalog
 from app.store.bus import Bus
 from app.store.runs import RunStore
@@ -32,12 +34,23 @@ async def lifespan(app: FastAPI):
         file_env = dotenv_values(settings.env_file) if settings.env_file.is_file() else {}
         env = {**{k: v for k, v in file_env.items() if v is not None}, **os.environ}
         app.state.run_store = run_store
-        app.state.run_manager = RunManager(app.state.registry, run_store, app.state.catalog, env)
+        manager = RunManager(app.state.registry, run_store, app.state.catalog, env)
+        wake = WakeService(run_store, Bus())
+        manager.on_operator_woken = wake.on_operator_woken
+        manager.on_operator_answered = wake.on_operator_answered
+        manager.on_run_finished = wake.on_run_finished
+        app.state.run_manager = manager
+        app.state.wake = wake
         app.state.operator = OperatorService(settings, app.state.tokens, run_store, Launcher())
-        yield
-        await app.state.operator.shutdown()
-        app.state.workflow_bus.publish_all({"type": "eof"})
-        await app.state.run_manager.shutdown()
+        resend = asyncio.create_task(wake.run_resend_loop())
+        try:
+            yield
+            await app.state.operator.shutdown()
+            app.state.workflow_bus.publish_all({"type": "eof"})
+            await app.state.run_manager.shutdown()
+        finally:
+            resend.cancel()
+            await asyncio.gather(resend, return_exceptions=True)
     finally:
         await run_store.close()
 

@@ -1,0 +1,135 @@
+"""The persisted wake queue: enqueue, channel delivery, closure and re-send."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from typing import TYPE_CHECKING, Any, Callable
+
+from app.store.bus import Bus
+from app.store.runs import RunStore
+
+if TYPE_CHECKING:
+    from app.engine.events import RunEvent
+    from app.engine.runner import _LiveRun
+
+log = logging.getLogger(__name__)
+
+
+def bus_key(slug: str) -> str:
+    return f"wake:{slug}"
+
+
+def _message(row: dict, mode: str, more: int) -> dict:
+    slug, run_id, port, n = row["workflow_slug"], row["run_id"], row["port"], row["iteration"]
+    content = (
+        f"Wake: workflow {slug}, run {run_id}, port {port}, iteration {n}. Mode: {mode}. {more} more queued.\n"
+        f"Value: {row['value_json']}\n"
+        "Answer with the harness tools: emit(run_id, port, value) or done(run_id)."
+    )
+    meta = {"wake_id": row["id"], "run_id": run_id, "port": port, "iteration": n, "mode": mode}
+    return {"type": "wake", "id": row["id"], "content": content, "meta": meta}
+
+
+class WakeService:
+    def __init__(
+        self, run_store: RunStore, bus: Bus, *, resend_s: float = 60.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.run_store = run_store
+        self.bus = bus  # keyed by bus_key(slug); payloads are wake messages
+        self.resend_s = resend_s
+        self.clock = clock
+        self._delivered_at: dict[int, float] = {}  # wake id -> clock() of the last delivery
+        self._run_call_at: dict[str, float] = {}  # run id -> clock() of the last tool call
+
+    async def _mode(self, slug: str) -> str:
+        return (await self.run_store.get_workflow_settings(slug))["operator_mode"]
+
+    async def enqueue(self, slug: str, run_id: str, port: str, iteration: int | None, value: Any,
+                      mode: str) -> int:
+        more = await self.run_store.wakes_pending_count(slug)
+        wake_id = await self.run_store.wake_add(slug, run_id, port, iteration, value)
+        row = {"id": wake_id, "workflow_slug": slug, "run_id": run_id, "port": port,
+               "iteration": iteration, "value_json": json.dumps(value)}
+        self.bus.publish(bus_key(slug), _message(row, mode, more))
+        return wake_id
+
+    async def replay(self, slug: str) -> list[dict]:
+        """What a freshly connected channel receives: open wakes, undelivered first."""
+        rows = await self.run_store.wakes_open(slug)
+        if not rows:
+            return []
+        mode = await self._mode(slug)
+        rows.sort(key=lambda r: (r["delivered"] is not None, r["id"]))
+        return [_message(r, mode, len(rows) - 1) for r in rows]
+
+    async def mark_delivered(self, id: int) -> None:
+        await self.run_store.wake_mark_delivered(id)
+        self._delivered_at[id] = self.clock()
+
+    def note_run_call(self, slug: str, run_id: str) -> None:
+        """The operator made a tool call naming run_id: its delivered wakes are seen."""
+        self._run_call_at[run_id] = self.clock()
+
+    async def close_run(self, run_id: str, by: str, up_to_iteration: int | None = None) -> None:
+        await self.run_store.wakes_close(run_id, by, up_to_iteration)
+
+    async def resend_pass(self) -> None:
+        """Re-publish each open wake delivered more than resend_s ago whose run has seen no
+        tool call since that delivery."""
+        now = self.clock()
+        open_ids: set[int] = set()
+        open_runs: set[str] = set()
+        for slug in await self.run_store.wake_slugs_open():
+            rows = await self.run_store.wakes_open(slug)
+            open_ids.update(r["id"] for r in rows)
+            open_runs.update(r["run_id"] for r in rows)
+            mode = None
+            for row in rows:
+                if row["delivered"] is None:
+                    continue
+                # Delivered before this process started: count from the first pass.
+                at = self._delivered_at.setdefault(row["id"], now)
+                if now - at <= self.resend_s or self._run_call_at.get(row["run_id"], float("-inf")) >= at:
+                    continue
+                mode = mode or await self._mode(slug)
+                self._delivered_at[row["id"]] = now  # the next re-send is one interval later
+                self.bus.publish(bus_key(slug), _message(row, mode, len(rows) - 1))
+        # Closed wakes and their runs need no more tracking.
+        self._delivered_at = {k: v for k, v in self._delivered_at.items() if k in open_ids}
+        self._run_call_at = {k: v for k, v in self._run_call_at.items() if k in open_runs}
+
+    async def run_resend_loop(self) -> None:
+        while True:
+            await asyncio.sleep(self.resend_s / 4)
+            try:
+                await self.resend_pass()
+            except Exception:  # noqa: BLE001 - one bad pass must not end the re-sends
+                log.exception("wake re-send pass failed")
+
+    # --- RunManager hooks ----------------------------------------------------
+
+    async def on_operator_woken(self, live: _LiveRun, event: RunEvent) -> None:
+        mode = await self._mode(live.slug)
+        await self.enqueue(live.slug, live.run_id, event.payload["port"], event.iteration,
+                           event.payload["value"], mode)
+
+    async def on_operator_answered(self, live: _LiveRun, event: RunEvent) -> None:
+        """operator_emitted / operator_done close the wakes that answer covers."""
+        await self.close_run(live.run_id, event.type, up_to_iteration=event.iteration)
+
+    async def on_run_finished(self, live: _LiveRun, event: RunEvent) -> None:
+        await self.close_run(live.run_id, "run_finished")
+        if await self._wake_on_run_end(live):
+            await self.enqueue(live.slug, live.run_id, "run_end", None,
+                               {"status": event.payload.get("status")}, await self._mode(live.slug))
+
+    async def _wake_on_run_end(self, live: _LiveRun) -> bool:
+        if not (await self.run_store.get_workflow_settings(live.slug))["wake_on_run_end"]:
+            return False
+        snapshot = (await self.run_store.get_run(live.run_id)).workflow_snapshot
+        op = next((n for n in snapshot.get("nodes", []) if n.get("type") == "operator"), None)
+        return op is not None and bool((op.get("config") or {}).get("wake_on_run_end", True))

@@ -116,6 +116,7 @@ class RunManager:
         self._drivers: set[asyncio.Task] = set()
         # Awaited from _emit for these event types; a failing hook is logged, never raised.
         self.on_operator_woken: Hook | None = None
+        self.on_operator_answered: Hook | None = None  # operator_emitted and operator_done
         self.on_run_finished: Hook | None = None
 
     # --- lifecycle ---------------------------------------------------------
@@ -245,7 +246,12 @@ class RunManager:
         # order (the WS handler drops any seq not above the last one it sent).
         for q in self._subs.get(live.run_id, ()):
             q.put_nowait(event)
-        hook = {"operator_woken": self.on_operator_woken, "run_finished": self.on_run_finished}.get(type_)
+        hook = {
+            "operator_woken": self.on_operator_woken,
+            "operator_emitted": self.on_operator_answered,
+            "operator_done": self.on_operator_answered,
+            "run_finished": self.on_run_finished,
+        }.get(type_)
         if hook is not None:
             try:
                 await hook(live, event)
