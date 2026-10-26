@@ -19,6 +19,11 @@ log = logging.getLogger(__name__)
 
 
 RUN_END = "run_end"  # the port of the informational wake sent when a run finishes
+GUARD = "guard"
+TELEGRAM = "telegram"
+WAITING_INPUT = "waiting_input"
+# Informational wakes: nothing to answer, so delivery closes them and the end of their run does not.
+INFO_PORTS = frozenset({RUN_END, GUARD, TELEGRAM, WAITING_INPUT})
 
 
 def bus_key(slug: str) -> str:
@@ -32,6 +37,14 @@ def _message(row: dict, mode: str, more: int) -> dict:
             f"Run ended: workflow {slug}, run {run_id}. Mode: {mode}. {more} more queued.\n"
             f"Value: {row['value_json']}\n"
             "The run is finished: there is nothing to emit or mark done for it."
+        )
+    elif port == GUARD:
+        value = json.loads(row["value_json"])
+        content = (
+            f"Guard tripped: workflow {slug}, run {run_id}: {value.get('message')}. Mode: {mode}. "
+            f"The run is stopped and the owner is being paged. {more} more queued.\n"
+            f"Value: {row['value_json']}\n"
+            "Informational: there is nothing to emit or mark done for it."
         )
     else:
         content = (
@@ -81,12 +94,12 @@ class WakeService:
 
     async def mark_delivered(self, id: int, slug: str | None = None) -> bool:
         """The channel delivered wake id. With slug, a wake of another workflow is ignored.
-        A run_end wake is informational: delivery closes it. False when nothing was done."""
+        An informational wake (INFO_PORTS) is closed by delivery. False when nothing was done."""
         row = await self.run_store.wake_get(id)
         if row is None or (slug is not None and row["workflow_slug"] != slug):
             return False
         await self.run_store.wake_mark_delivered(id)
-        if row["port"] == RUN_END:
+        if row["port"] in INFO_PORTS:
             await self.run_store.wake_close(id, "delivered")
         else:
             self._delivered_at[id] = self.clock()
@@ -107,7 +120,7 @@ class WakeService:
         return True
 
     async def close_run(self, run_id: str, by: str, iteration: int | None = None) -> None:
-        await self.run_store.wakes_close(run_id, by, iteration)
+        await self.run_store.wakes_close(run_id, by, iteration, keep_ports=tuple(INFO_PORTS))
 
     async def resend_pass(self) -> None:
         """Re-publish each open wake delivered more than resend_s ago whose run has seen no
@@ -152,6 +165,9 @@ class WakeService:
     async def on_operator_answered(self, live: _LiveRun, event: RunEvent) -> None:
         """operator_emitted / operator_done close exactly the wake that answer names."""
         await self.close_run(live.run_id, event.type, iteration=event.iteration)
+
+    async def on_guard_tripped(self, live: _LiveRun, event: RunEvent) -> None:
+        await self.enqueue(live.slug, live.run_id, GUARD, None, event.payload, await self._mode(live.slug))
 
     async def on_run_finished(self, live: _LiveRun, event: RunEvent) -> None:
         await self.close_run(live.run_id, "run_finished")

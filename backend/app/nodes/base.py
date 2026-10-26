@@ -5,6 +5,8 @@ from typing import Any, ClassVar, Literal, Protocol
 
 from pydantic import BaseModel
 
+from app.engine.events import EventType
+
 PortType = Literal["text", "json", "list", "documents", "messages", "number", "boolean", "any"]
 
 
@@ -47,6 +49,18 @@ class RunContext(Protocol):
     async def memory_get(self, key: str) -> Any: ...
 
     async def memory_set(self, key: str, value: Any) -> None: ...
+
+    def stop_run(self, reason: str) -> None:
+        """Stop the whole run; the reason rides on run_finished. Idempotent."""
+        ...
+
+    def run_state(self) -> dict:
+        """One dict per node per run, gone when the run ends."""
+        ...
+
+    async def event(self, type_: EventType, payload: dict) -> None:
+        """Record an event for this node; returns once it is stored and its hook has run."""
+        ...
 
 
 class NodeType:

@@ -297,3 +297,27 @@ def test_stop_with_two_inflight_python_nodes_kills_both(client):
     while subprocess.run(["pgrep", "-P", str(os.getpid())], capture_output=True).returncode != 1:
         assert time.monotonic() < deadline, "python children survived stop"
         time.sleep(0.05)
+
+
+def test_guard_stops_the_run_and_leaves_a_guard_wake(client):
+    save(
+        client,
+        "Guarded",
+        [
+            {"id": "txt", "type": "text", "config": {"text": "trip"}},
+            {"id": "g", "type": "guard", "config": {
+                "inputs": ["value"], "rules": [{"expression": "value == 'trip'", "message": "tripped"}]}},
+        ],
+        [edge(1, "txt", "text", "g", "value")],
+        operator_config={"wake_on_run_end": False},
+    )
+    run = start(client, "guarded")
+    body = wait_status(client, run["id"], "stopped", "completed", "failed")
+    assert body["run"]["status"] == "stopped"
+    events = body["events"]
+    assert events[-1]["type"] == "run_finished"
+    assert events[-1]["payload"] == {"status": "stopped", "reason": "guard:tripped"}
+    [tripped] = [e for e in events if e["type"] == "guard_tripped"]
+    assert tripped["node_id"] == "g" and tripped["payload"]["values"] == {"value": "trip"}
+    open_wakes = client.portal.call(client.app.state.run_store.wakes_open, "guarded")
+    assert [(w["run_id"], w["port"]) for w in open_wakes] == [(run["id"], "guard")]

@@ -33,6 +33,7 @@ class _LiveRun:
         self.pending: set[asyncio.Task] = set()  # usage writes scheduled from sync ctx.usage
         self.io: dict[tuple[str, int], dict] = {}  # node_started inputs/time per (node, iteration)
         self.usage: dict[tuple[str, int], dict] = {}
+        self.node_state: dict[str, dict] = {}  # per node, for the length of the run
 
 
 class NodeContext:
@@ -99,6 +100,16 @@ class NodeContext:
     async def memory_set(self, key: str, value: Any) -> None:
         await self._m.run_store.memory_set(self._live.slug, key, value)
 
+    def stop_run(self, reason: str) -> None:
+        self._live.stopped = True
+        self._live.scheduler.stop(reason)
+
+    def run_state(self) -> dict:
+        return self._live.node_state.setdefault(self.node_id, {})
+
+    async def event(self, type_: EventType, payload: dict) -> None:
+        await self._m._emit_flushed(self._live, type_, payload, self.node_id, self.iteration)
+
 
 Hook = Callable[[_LiveRun, RunEvent], Awaitable[None]]
 
@@ -118,6 +129,7 @@ class RunManager:
         self.on_operator_woken: Hook | None = None
         self.on_operator_answered: Hook | None = None  # operator_emitted and operator_done
         self.on_run_finished: Hook | None = None
+        self.on_guard_tripped: Hook | None = None
 
     # --- lifecycle ---------------------------------------------------------
 
@@ -251,6 +263,7 @@ class RunManager:
             "operator_emitted": self.on_operator_answered,
             "operator_done": self.on_operator_answered,
             "run_finished": self.on_run_finished,
+            "guard_tripped": self.on_guard_tripped,
         }.get(type_)
         if hook is not None:
             try:
@@ -299,10 +312,21 @@ class RunManager:
             record.status = live.scheduler.status
         return record
 
-    async def stop(self, run_id: str) -> None:
+    async def stop(self, run_id: str, reason: str | None = None) -> None:
         live = self._get(run_id)
         live.stopped = True
-        live.scheduler.stop()
+        live.scheduler.stop(reason)
+
+    async def record_event(self, run_id: str, type_: EventType, payload: dict) -> None:
+        """Emit through the live run when there is one (subscribers and hooks see it),
+        otherwise append to the stored run."""
+        live = self._live.get(run_id)
+        if live is not None:
+            await self._emit_flushed(live, type_, payload, None, None)
+            return
+        await self.run_store.append(
+            RunEvent(seq=0, run_id=run_id, ts=time.time(), type=type_, payload=payload)
+        )
 
     async def step(self, run_id: str) -> None:
         live = self._get(run_id)

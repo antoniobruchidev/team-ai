@@ -69,6 +69,7 @@ class Scheduler:
         self._goal_values: dict[str, Any] = {}
         self._failed = False
         self._stopped = False
+        self._stop_reason: str | None = None
         self._step_mode = False
         self._paused = False
         self._resume = asyncio.Event()  # step credit; also set by stop/failure to wake
@@ -156,10 +157,11 @@ class Scheduler:
             return "waiting"
         return "paused" if self._paused else "running"
 
-    def stop(self) -> None:
+    def stop(self, reason: str | None = None) -> None:
         if self._stopped:
             return  # idempotent: a second cancel would abort run_python's kill path
         self._stopped = True
+        self._stop_reason = reason  # the first reason wins; it rides on run_finished
         for t in self._tasks:
             t.cancel()
         for fut in self._waiting.values():
@@ -309,7 +311,10 @@ class Scheduler:
 
         status: RunStatus = "stopped" if self._stopped else "failed" if self._failed else "completed"
         self._final = status
-        await self._emit("run_finished", {"status": status}, None, None)
+        payload: dict = {"status": status}
+        if status == "stopped" and self._stop_reason is not None:
+            payload["reason"] = self._stop_reason
+        await self._emit("run_finished", payload, None, None)
         return status
 
     async def _wait_tasks(self) -> None:

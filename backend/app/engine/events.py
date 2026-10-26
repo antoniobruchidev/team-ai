@@ -17,6 +17,9 @@ EventType = Literal[
     "operator_emitted",
     "operator_done",
     "workflow_applied",
+    "guard_tripped",
+    "notified",
+    "acknowledged",
 ]
 
 

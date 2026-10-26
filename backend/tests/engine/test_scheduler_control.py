@@ -166,3 +166,13 @@ async def test_stop_while_paused_returns_stopped(h):
     assert await run == "stopped"
     assert h.of_type("node_started") == []
     assert h.events[-1] == ("run_finished", {"status": "stopped"}, None, None)
+
+
+async def test_stop_reason_reaches_run_finished(h):
+    s = h.scheduler([("q", "ask"), ("e", "echo")], [("q", "text", "e", "text")])
+    run = asyncio.create_task(s.run())
+    await h.until(lambda: h.of_type("node_waiting_input"))
+    s.stop("guard:x")
+    s.stop("later")  # the first reason wins
+    assert await run == "stopped"
+    assert h.events[-1] == ("run_finished", {"status": "stopped", "reason": "guard:x"}, None, None)

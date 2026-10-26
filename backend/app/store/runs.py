@@ -264,13 +264,18 @@ class RunStore:
         await self.db.commit()
 
     @_serialized
-    async def wakes_close(self, run_id: str, by: str, iteration: int | None = None) -> int:
+    async def wakes_close(
+        self, run_id: str, by: str, iteration: int | None = None, keep_ports: tuple[str, ...] = ()
+    ) -> int:
         """Close a run's open wakes; with iteration, only that one wake (a wake with no
-        iteration, such as run_end, is closed only without it)."""
+        iteration, such as run_end, is closed only without it). Wakes on keep_ports stay open."""
         sql = "UPDATE wake_queue SET closed = ?, closed_by = ? WHERE run_id = ? AND closed IS NULL"
         args: tuple = (time.time(), by, run_id)
         if iteration is not None:
             sql, args = sql + " AND iteration = ?", (*args, iteration)
+        if keep_ports:
+            sql += f" AND port NOT IN ({','.join('?' * len(keep_ports))})"
+            args = (*args, *keep_ports)
         cur = await self.db.execute(sql, args)
         await self.db.commit()
         return cur.rowcount

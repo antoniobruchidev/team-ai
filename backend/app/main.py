@@ -39,6 +39,7 @@ async def lifespan(app: FastAPI):
         manager.on_operator_woken = wake.on_operator_woken
         manager.on_operator_answered = wake.on_operator_answered
         manager.on_run_finished = wake.on_run_finished
+        manager.on_guard_tripped = wake.on_guard_tripped
         app.state.run_manager = manager
         app.state.wake = wake
         app.state.operator = OperatorService(settings, app.state.tokens, run_store, Launcher())

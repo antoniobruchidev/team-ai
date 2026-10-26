@@ -190,3 +190,28 @@ async def test_acks_bound_to_a_slug_ignore_other_workflows(wake, store):
     [row] = await store.wakes_open("other")
     assert row["delivered"] is None
     assert await wake.mark_delivered(other, slug="other") is True
+
+
+async def test_info_wakes_survive_run_end_and_close_on_delivery(wake, store):
+    ids = {}
+    for port in ("guard", "telegram", "waiting_input", "run_end"):
+        ids[port] = await wake.enqueue("flow", "r1", port, None, {"a": 1}, "monitor")
+    work = await wake.enqueue("flow", "r1", "brief", 1, "x", "monitor")
+    await wake.close_run("r1", "run_finished")
+    assert sorted(r["port"] for r in await store.wakes_open("flow")) == ["guard", "run_end", "telegram", "waiting_input"]
+    assert (await store.wake_get(work))["closed"] is not None
+    for port in ("guard", "telegram", "waiting_input", "run_end"):
+        assert await wake.mark_delivered(ids[port]) is True
+    assert await store.wakes_open("flow") == []
+
+
+async def test_guard_wake_text(wake, bus):
+    q = bus.subscribe("wake:flow")
+    await wake.enqueue("flow", "r1", "guard", None, {"message": "stop-loss"}, "edit")
+    [msg] = _drain(q)
+    assert msg["content"] == (
+        "Guard tripped: workflow flow, run r1: stop-loss. Mode: edit. "
+        "The run is stopped and the owner is being paged. 0 more queued.\n"
+        'Value: {"message": "stop-loss"}\n'
+        "Informational: there is nothing to emit or mark done for it."
+    )
