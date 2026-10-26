@@ -47,8 +47,8 @@ async def lifespan(app: FastAPI):
         app.state.operator.clear_leftovers()
         resend = asyncio.create_task(wake.run_resend_loop())
         app.state.telegram = TelegramService(settings, run_store)
-        await app.state.telegram.start()
         try:
+            await app.state.telegram.start()
             yield
             await app.state.operator.shutdown()
             app.state.workflow_bus.publish_all({"type": "eof"})

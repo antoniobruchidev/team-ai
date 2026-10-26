@@ -17,6 +17,7 @@ log = logging.getLogger(__name__)
 # httpx logs every request URL at INFO, and the bot token is part of the URL.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
+MAX_WRONG_PAIRS = 10
 PAIRED_REPLY = "Paired with Harness. Messages here reach your workflows' operators."
 
 
@@ -36,6 +37,8 @@ class TelegramApi:
     async def _call(self, method: str, payload: dict, timeout_s: float = 15.0) -> object:
         try:
             r = await self._client.post(self._url + method, json=payload, timeout=timeout_s)
+        except RuntimeError:  # the client was closed under us (stop/forget racing a send)
+            raise TelegramError("telegram client closed") from None
         except httpx.HTTPError as e:
             # Never format the exception itself: some carry the request URL, which holds the token.
             raise TelegramError(f"telegram unreachable ({type(e).__name__})") from None
@@ -55,7 +58,10 @@ class TelegramApi:
         payload: dict = {"timeout": timeout_s, "allowed_updates": ["message", "callback_query"]}
         if offset is not None:
             payload["offset"] = offset
-        return await self._call("getUpdates", payload, timeout_s + 10)  # type: ignore[return-value]
+        result = await self._call("getUpdates", payload, timeout_s + 10)
+        if not isinstance(result, list):
+            raise TelegramError("malformed getUpdates result")
+        return result
 
     async def send_message(self, chat_id: int, text: str, *, reply_markup: dict | None = None) -> int:
         payload: dict = {"chat_id": chat_id, "text": text}
@@ -85,6 +91,7 @@ class TelegramService:
         self._api: TelegramApi | None = None
         self._task: asyncio.Task | None = None
         self._error: str | None = None
+        self._wrong_pairs = 0
         # status() is synchronous, so the keys it shows are mirrored in memory.
         self._state: dict[str, str | None] = dict.fromkeys(("chat_id", "chat_label", "bot", "pairing_code"))
         self.on_message: Callable[[dict], Awaitable[object]] | None = None
@@ -157,6 +164,7 @@ class TelegramService:
         await self._set("bot", bot)
         await self._set("pairing_code", f"{secrets.randbelow(10**6):06d}")
         self._error = None
+        self._wrong_pairs = 0
         if self._autostart:
             self._task = asyncio.create_task(self.run_poller())
         return self.status()
@@ -201,16 +209,25 @@ class TelegramService:
             self._error = str(e)
             return 0
         for update in updates:
+            uid = update.get("update_id") if isinstance(update, dict) else None
+            if not isinstance(uid, int):
+                continue
             try:
                 await self._handle(update)
-            except Exception:
-                log.exception("telegram update %s failed", update.get("update_id"))
-            await self._store.tg_state_set("offset", str(update["update_id"] + 1))
+            except Exception as e:
+                log.error("telegram update %s failed (%s)", uid, type(e).__name__)
+            await self._store.tg_state_set("offset", str(uid + 1))
         return len(updates)
 
     async def run_poller(self) -> None:
         while True:
-            if await self.poll_once() == 0 and self._error is not None:
+            try:
+                handled = await self.poll_once()
+            except Exception as e:  # never let the loop die; cancellation is not an Exception
+                self._error = f"unexpected poll failure ({type(e).__name__})"
+                log.error("telegram poll failed (%s)", type(e).__name__)
+                handled = 0
+            if handled == 0 and self._error is not None:
                 await asyncio.sleep(self._backoff_s)
 
     async def _handle(self, update: dict) -> None:
@@ -223,7 +240,13 @@ class TelegramService:
                 return
             if chat is None:
                 code = await self._store.tg_state_get("pairing_code")
-                if code is None or not hmac.compare_digest(text.encode(), f"/pair {code}".encode()):
+                if code is None or (msg.get("chat") or {}).get("type") != "private":
+                    return
+                if not hmac.compare_digest(text.encode(), f"/pair {code}".encode()):
+                    if text.startswith("/pair "):
+                        self._wrong_pairs += 1
+                        if self._wrong_pairs >= MAX_WRONG_PAIRS:  # guessing: close the window
+                            await self._set("pairing_code", None)
                     return
                 sender = msg.get("from") or {}
                 label = sender.get("username") or sender.get("first_name") or str(msg_chat)
@@ -244,6 +267,9 @@ class TelegramService:
             cb_chat = ((cb.get("message") or {}).get("chat") or {}).get("id")
             if chat is None or cb_chat != int(chat):
                 return
-            await api.answer_callback(cb["id"], "Acknowledged")
             if self.on_callback is not None and isinstance(cb.get("data"), str):
                 await self.on_callback(cb["data"])
+            try:  # best effort: Telegram refuses answers to queries older than ~15 s
+                await api.answer_callback(cb["id"], "Acknowledged")
+            except TelegramError as e:
+                log.warning("telegram callback answer failed (%s)", e)

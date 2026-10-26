@@ -16,6 +16,7 @@ class FakeTelegram:
         self.offsets: list[int | None] = []
         self.fail_next: list[tuple[int, dict]] = []  # (status, body) served before normal replies
         self.me: dict | None = {"id": 1, "username": "harness_bot"}  # None: getMe is rejected
+        self.fail_answer = False
         self._next_id = 1
         self._next_msg = 100
 
@@ -33,10 +34,11 @@ class FakeTelegram:
         self.updates.append(update)
         return update["update_id"]
 
-    def push_message(self, chat_id: int, text: str, username: str | None = "owner", reply_to: int | None = None) -> int:
+    def push_message(self, chat_id: int, text: str, username: str | None = "owner", reply_to: int | None = None,
+                     chat_type: str = "private") -> int:
         self._next_msg += 1
         msg = {
-            "message_id": self._next_msg, "chat": {"id": chat_id}, "text": text,
+            "message_id": self._next_msg, "chat": {"id": chat_id, "type": chat_type}, "text": text,
             "from": {"id": chat_id, "first_name": "Owner", **({"username": username} if username else {})},
         }
         if reply_to is not None:
@@ -64,7 +66,8 @@ class FakeTelegram:
         if method == "getUpdates":
             offset = body.get("offset")
             self.offsets.append(offset)
-            due = [u for u in self.updates if offset is None or u["update_id"] >= offset]
+            due = [u for u in self.updates if offset is None or u.get("update_id", offset) >= offset]
+            self.updates[:] = [u for u in self.updates if "update_id" in u]  # id-less ones are served once
             if not due:
                 await asyncio.sleep(0.005)  # a long poll that found nothing
             return httpx.Response(200, json={"ok": True, "result": due})
@@ -74,6 +77,8 @@ class FakeTelegram:
             self._next_msg += 1
             return httpx.Response(200, json={"ok": True, "result": {"message_id": self._next_msg}})
         if method == "answerCallbackQuery":
+            if self.fail_answer:
+                return httpx.Response(400, json={"ok": False, "description": "query is too old"})
             self.answered.append((body["callback_query_id"], body["text"]))
             return httpx.Response(200, json={"ok": True, "result": True})
         return httpx.Response(404, json={"ok": False, "description": "no such method"})

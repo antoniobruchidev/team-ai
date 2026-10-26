@@ -220,3 +220,82 @@ async def test_callback_is_answered_and_handed_on(svc, fake):
     fake.push_callback(chat_id=42, data="ack:7", callback_id="cbq")
     await fake.drain(svc)
     assert fake.answered == [("cbq", "Acknowledged")] and got == ["ack:7"]
+
+
+async def test_callback_data_survives_a_failed_answer(svc, fake):
+    got = []
+
+    async def on_callback(data):
+        got.append(data)
+
+    svc.on_callback = on_callback
+    await pair(svc, fake)
+    fake.fail_answer = True
+    fake.push_callback(chat_id=42, data="ack:7")
+    await fake.drain(svc)
+    assert got == ["ack:7"]
+
+
+async def test_run_poller_survives_an_unexpected_exception(svc, fake):
+    await pair(svc, fake)
+    calls = {"n": 0}
+    real = svc.poll_once
+
+    async def flaky():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("disk went away")
+        return await real()
+
+    svc.poll_once = flaky
+    task = asyncio.create_task(svc.run_poller())
+    try:
+        for _ in range(500):
+            if calls["n"] >= 3:
+                break
+            await asyncio.sleep(0.002)
+        assert calls["n"] >= 3 and not task.done()
+        assert svc.status()["error"] is None
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_malformed_updates_do_not_stall_the_poller(svc, fake):
+    await pair(svc, fake)
+    fake.updates.append({"message": {"text": "no id"}})
+    fake.push_message(chat_id=42, text="after")
+    await fake.drain(svc)
+    assert svc.status()["error"] is None
+
+
+async def test_only_a_private_chat_can_pair(svc, fake):
+    await svc.configure("123:abc")
+    fake.push_message(chat_id=-5, text=f"/pair {svc.status()['pairing_code']}", chat_type="group")
+    await fake.drain(svc)
+    assert not svc.status()["paired"] and fake.sent == []
+
+
+async def test_ten_wrong_codes_close_the_pairing_window(svc, fake):
+    await svc.configure("123:abc")
+    code = svc.status()["pairing_code"]
+    wrong = "000000" if code != "000000" else "111111"
+    for _ in range(10):
+        fake.push_message(chat_id=42, text=f"/pair {wrong}")
+    await fake.drain(svc)
+    assert svc.status()["pairing_code"] is None
+    fake.push_message(chat_id=42, text=f"/pair {code}")
+    await fake.drain(svc)
+    assert not svc.status()["paired"] and fake.sent == []
+    await svc.configure("123:abc")  # a fresh code reopens it
+    assert svc.status()["pairing_code"] is not None
+
+
+async def test_send_racing_a_stop_raises_only_telegram_error(svc, fake):
+    from app.operator.telegram import TelegramError
+
+    await pair(svc, fake)
+    api = svc._current_api()
+    await api.aclose()
+    with pytest.raises(TelegramError):
+        await svc.send("late")
