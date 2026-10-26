@@ -1,0 +1,14 @@
+import { render, screen, within } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+import LoginNeeded from '../components/LoginNeeded'
+
+describe('LoginNeeded', () => {
+  it('renders the heading and instruction inside the panel', () => {
+    render(<LoginNeeded />)
+    const panel = screen.getByTestId('login-panel')
+    expect(within(panel).getByRole('heading', { name: 'Not signed in' })).toBeTruthy()
+    expect(
+      within(panel).getByText('Run scripts/login.sh in the repo and open the URL it prints.'),
+    ).toBeTruthy()
+  })
+})

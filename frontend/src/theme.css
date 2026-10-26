@@ -555,3 +555,20 @@ body {
 }
 .hid-actions button:disabled { opacity: 0.45; cursor: default; }
 .runs-failed { color: var(--err); }
+
+/* --- sign-in panel --- */
+.login-needed {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.login-panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 24px 32px;
+  max-width: 420px;
+  text-align: center;
+}
+.login-panel h2 { margin: 0 0 8px; }
+.login-panel p { margin: 0; color: var(--mut); }
