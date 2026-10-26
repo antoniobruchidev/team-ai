@@ -159,3 +159,51 @@ async def test_emit_is_not_held_back_by_a_running_node(h):
     await until(lambda: h.fired("b"))  # b runs while z is still blocked
     gate.set()
     assert await asyncio.wait_for(run, 2) == "completed"
+
+
+async def test_wake_arriving_during_an_emit_stays_open(h):
+    slow_gate, store_gate = asyncio.Event(), asyncio.Event()
+
+    async def slow(ctx, inputs):
+        await slow_gate.wait()
+        return {"text": "late"}
+
+    async def store_value(nid, iteration, port, value):
+        if port == "answer":
+            await store_gate.wait()
+        return value
+
+    h.add("slow", outputs=[Port("text", "text")], fn=slow)
+    s = h.scheduler(
+        [("g", "goal"), ("a", "src"), ("z", "slow"), ("op", "operator")],
+        [("a", "text", "op", "brief"), ("z", "text", "op", "brief")],
+        configs=OP,
+        store_value=store_value,
+    )
+    run = asyncio.create_task(s.run())
+    await until(lambda: len(h.of_type("operator_woken")) == 1)
+    emitting = asyncio.create_task(s.emit_output("answer", "x"))
+    await asyncio.sleep(0)
+    slow_gate.set()
+    await until(lambda: len(h.of_type("operator_woken")) == 2)  # wake 2 lands mid-emit
+    store_gate.set()
+    await emitting
+    await asyncio.sleep(0.01)
+    assert s.status == "waiting"  # wake 2 is still open: not lost
+    assert not run.done()
+    s.operator_done()
+    assert await asyncio.wait_for(run, 2) == "completed"
+
+
+async def test_failure_while_waking_the_operator_is_explained(h):
+    async def store_value(nid, iteration, port, value):
+        if nid == "op":
+            raise OSError("disk full")
+        return value
+
+    s = h.scheduler([("g", "goal"), ("a", "src"), ("op", "operator")], [("a", "text", "op", "brief")],
+                    configs=OP, store_value=store_value)
+    assert await asyncio.wait_for(s.run(), 2) == "failed"
+    failed = h.of_type("node_failed")
+    assert [(e[2], e[3]) for e in failed] == [("op", 1)]
+    assert "disk full" in failed[0][1]["error"]

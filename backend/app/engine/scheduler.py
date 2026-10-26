@@ -26,9 +26,9 @@ from app.nodes.registry import Registry
 from app.store.runs import RunStatus
 
 Emit = Callable[[EventType, dict, "str | None", "int | None"], Awaitable[None]]
-log = logging.getLogger(__name__)
-
 StoreValue = Callable[[str, int, str, Any], Awaitable[Any]]
+
+log = logging.getLogger(__name__)
 
 
 class Scheduler:
@@ -152,7 +152,8 @@ class Scheduler:
             fut.set_result(value)
 
     async def emit_output(self, port: str, value: Any) -> None:
-        """The operator puts a value on one of its outputs; this closes the open wake."""
+        """The operator puts a value on one of its outputs; this closes the open wake,
+        unless a new wake arrived meanwhile (that one stays open)."""
         if port not in self._operator_outputs:
             raise KeyError(port)
         if self._final is not None:
@@ -162,13 +163,18 @@ class Scheduler:
         stored = await self._store(op, iteration, {port: value})
         await self._emit("operator_emitted", {"port": port, "value": stored[port]}, op, iteration)
         await self._propagate(op, {port: value})
-        self._open_wake = False
+        # Close only after _propagate (so the loop sees the dirty downstream) and only the
+        # wake this emit answered: another node may have woken the operator meanwhile.
+        if self._iterations[op] == iteration:
+            self._open_wake = False
         self._operator_event.set()
 
     def operator_done(self) -> None:
         """The operator closes the open wake without emitting anything."""
         if self._final is not None or self._operator is None:
             return
+        # No await before closing, so no newer wake can slip in between: the current one
+        # is the one being answered.
         self._open_wake = False
         op = self._operator
         task = asyncio.get_running_loop().create_task(
@@ -363,8 +369,19 @@ class Scheduler:
         self._iterations[op] += 1
         iteration = self._iterations[op]
         self._open_wake = True
-        stored = await self._store(op, iteration, {port: value}, prefix="in:")
-        await self._emit("operator_woken", {"port": port, "value": stored[port]}, op, iteration)
+        try:
+            stored = await self._store(op, iteration, {port: value}, prefix="in:")
+            await self._emit("operator_woken", {"port": port, "value": stored[port]}, op, iteration)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - explain the failure, as _fire does for nodes
+            self._failed = True
+            self._resume.set()
+            self._operator_event.set()
+            task = asyncio.current_task()
+            if task in self._tasks:
+                self._failing.add(task)  # keep _cancel_all off this node_failed emit
+            await self._emit("node_failed", {"error": f"waking the operator: {exc}"}, op, iteration)
 
     def _update_goal_result(self) -> None:
         if len(self._connected[self._goal]) == 1:
