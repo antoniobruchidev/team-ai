@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { isLive, useRun } from '../store/run'
 import { useWorkflow } from '../store/workflow'
+import TelegramDialog from './TelegramDialog'
 import { fmtElapsed, shortId } from './runpanel/format'
 
 /** Current time in seconds, ticking once a second while `active`. */
@@ -164,6 +165,7 @@ export default function TopBar() {
   const runStatus = useRun((s) => s.status)
   const live = isLive(runStatus)
   const [error, setError] = useState<string | null>(null)
+  const [telegramOpen, setTelegramOpen] = useState(false)
   const runError = useRun((s) => s.error)
   const shownError = error ?? runError
 
@@ -207,7 +209,11 @@ export default function TopBar() {
           ■ Stop
         </button>
         {slug && <RunsMenu slug={slug} onError={setError} />}
+        <button type="button" onClick={() => setTelegramOpen(true)} aria-haspopup="dialog">
+          Telegram
+        </button>
       </div>
+      {telegramOpen && <TelegramDialog onClose={() => setTelegramOpen(false)} />}
     </div>
   )
 }

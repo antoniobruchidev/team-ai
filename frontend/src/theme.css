@@ -668,3 +668,6 @@ body {
   touch-action: none;
   background: linear-gradient(135deg, transparent 50%, var(--line) 50%);
 }
+
+/* --- telegram dialog --- */
+.tg-field { display: flex; flex-direction: column; gap: 4px; }

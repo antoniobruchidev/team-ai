@@ -8,6 +8,7 @@ import type {
   RunDetail,
   RunRecord,
   StartRunOptions,
+  TelegramStatus,
   Workflow,
   WorkflowResult,
 } from '../types'
@@ -73,6 +74,10 @@ export const api = {
     request<OperatorStatus>('POST', `/api/workflows/${enc(slug)}/operator/stop`),
   setOperatorMode: (slug: string, mode: OperatorMode) =>
     request<OperatorStatus>('PUT', `/api/workflows/${enc(slug)}/operator/mode`, { mode }),
+  telegram: () => request<TelegramStatus>('GET', '/api/telegram'),
+  configureTelegram: (botToken: string) =>
+    request<TelegramStatus>('PUT', '/api/telegram', { bot_token: botToken }),
+  forgetTelegram: () => request<void>('DELETE', '/api/telegram'),
   applyToRun: (runId: string) =>
     request<{ revision: number }>('POST', `/api/runs/${enc(runId)}/apply`),
   emit: (runId: string, port: string, value: unknown, iteration?: number) =>

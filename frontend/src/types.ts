@@ -168,6 +168,15 @@ export interface OperatorStatus {
   pending_wakes: number
 }
 
+export interface TelegramStatus {
+  configured: boolean
+  paired: boolean
+  bot: string | null
+  chat: string | null
+  pairing_code: string | null
+  error: string | null
+}
+
 export interface WorkflowChanged {
   type: 'workflow_changed'
   revision: number
