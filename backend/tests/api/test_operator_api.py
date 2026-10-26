@@ -671,20 +671,21 @@ def os_user_client(settings, tmp_path):
     s = settings.model_copy(update={
         "operator_os_user": "harness-operator", "operator_sudo": [sys.executable, FAKE_SUDO],
         "operator_claude": claude, "operator_python": Path("/opt/mcp-venv/bin/python"),
+        "operator_dir": tmp_path / "opfiles",
     })
     with TestClient(create_app(s)) as c:
         c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
         yield c
 
 
-def test_an_os_user_session_runs_through_sudo_and_records_the_user(os_user_client, settings):
+def test_an_os_user_session_runs_through_sudo_and_records_the_user(os_user_client, tmp_path):
     client = os_user_client
     body = _start(client)
     assert body["os_user"] == "harness-operator"
     assert _last_session(client)["os_user"] == "harness-operator"
     argv = _wait(lambda: b"argv:" in _scrollback(client) and _scrollback(client))
     assert b"--mcp-config" in argv and b"fake_sudo" not in argv
-    mcp = _mcp_config(settings)
+    mcp = tmp_path / "opfiles" / "flow" / "mcp.json"
     assert mcp.stat().st_mode & 0o777 == 0o640
     assert json.loads(mcp.read_text())["mcpServers"]["harness"]["command"] == "/opt/mcp-venv/bin/python"
     client.post("/api/workflows/flow/operator/stop")  # no report: the 2a path ends it
@@ -758,8 +759,20 @@ def test_os_user_stop_when_the_kill_fails_is_bounded(os_user_client, monkeypatch
             pass
 
 
-def test_start_with_a_missing_os_user_is_a_clear_409(settings):
+def test_start_with_an_os_user_and_no_operator_dir_is_a_clear_409(settings):
     s = settings.model_copy(update={"operator_os_user": "no-such-harness-user"})
+    with TestClient(create_app(s)) as c:
+        c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+        r = c.post("/api/workflows/flow/operator/start")
+        assert r.status_code == 409
+        assert r.json() == {"detail": "operator_dir must be set when operator_os_user is set:"
+                                      " see scripts/setup-operator-user.sh"}
+        assert _status(c)["state"] == "stopped"
+
+
+def test_start_with_a_missing_os_user_is_a_clear_409(settings, tmp_path):
+    s = settings.model_copy(update={"operator_os_user": "no-such-harness-user",
+                                    "operator_dir": tmp_path / "opfiles"})
     with TestClient(create_app(s)) as c:
         c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
         r = c.post("/api/workflows/flow/operator/start")

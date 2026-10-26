@@ -71,6 +71,7 @@ class EscalationService:
         if not won:
             return
         error = None
+        unpaired = False
         try:
             await self.telegram.send(
                 escalation_text(row["workflow_slug"], row["text"], row["run_id"], row["sends"] + 1),
@@ -83,8 +84,12 @@ class EscalationService:
             if not isinstance(exc, (TelegramError, NotPaired)):
                 log.exception("escalation %s: send failed", row["id"])
             error = str(exc) or type(exc).__name__
+            unpaired = isinstance(exc, NotPaired)
+        # Nobody to page yet: keep the gap, so the first page after pairing goes out within one
+        # interval instead of an ever-doubling one (the slot still moves on, so no hot loop).
         await self.run_store.esc_sent(
-            row["id"], next_send=self.clock() + interval, interval_s=min(interval * 2, cap),
+            row["id"], next_send=self.clock() + interval,
+            interval_s=interval if unpaired else min(interval * 2, cap),
             sends=row["sends"] + (error is None), error=error,
         )
 
@@ -94,6 +99,14 @@ class EscalationService:
                 await self._send(row)
             except Exception:  # noqa: BLE001 - one bad row must not starve the others
                 log.exception("escalation %s: tick failed", row["id"])
+
+    async def on_paired(self) -> None:
+        """The bot was just paired: page every open escalation that never landed, now."""
+        now = self.clock()
+        for row in await self.run_store.esc_open():
+            if row["sends"] == 0 and row["next_send"] > now:
+                await self.run_store.esc_claim(row["id"], row["next_send"], now, row["interval_s"])
+        await self.tick()
 
     async def run_loop(self) -> None:
         while True:

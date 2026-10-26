@@ -1,3 +1,4 @@
+import json
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -127,15 +128,46 @@ async def _answer(request: Request, run_id: str, node_id: str, value: Any, **pro
         raise HTTPException(409, f"node {node_id} is not waiting for input")
 
 
+_TRUE = {"yes", "true"}
+_FALSE = {"no", "false"}
+
+
+def _convert(text: str, input_type: str) -> Any:
+    """An owner's message as an answer of the Human input's type; ValueError when it is not one."""
+    if input_type == "boolean":
+        word = text.strip().lower()
+        if word in _TRUE:
+            return True
+        if word in _FALSE:
+            return False
+        raise ValueError(input_type)
+    if input_type == "json":
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            raise ValueError(input_type)
+    return text
+
+
 @router.post("/runs/{run_id}/relay", status_code=202, dependencies=[Depends(require_same_slug_for_run())])
 async def relay(run_id: str, body: RelayRequest, request: Request) -> dict:
-    """Answer a waiting Human input with an owner message of this run's workflow, verbatim."""
+    """Answer a waiting Human input with an owner message of this run's workflow, converted
+    to the input's type: yes/no/true/false for a boolean, parsed for json, verbatim for text."""
     store = request.app.state.run_store
+    try:
+        run = await store.get_run(run_id)
+    except KeyError:
+        raise HTTPException(404, "run not found")
     row = await store.tg_get(body.message_id)
-    slug = (await store.get_run(run_id)).workflow_slug  # the dependency already found the run
-    if row is None or row["direction"] != "in" or row["workflow_slug"] != slug:
+    if row is None or row["direction"] != "in" or row["workflow_slug"] != run.workflow_slug:
         raise HTTPException(404, "no such owner message for this workflow")
-    await _answer(request, run_id, body.node_id, row["text"], by="telegram", message_id=row["id"])
+    node = next((n for n in run.workflow_snapshot.get("nodes", []) if n.get("id") == body.node_id), None)
+    input_type = (node or {}).get("config", {}).get("input_type", "text")
+    try:
+        value = _convert(row["text"], input_type)
+    except ValueError:
+        raise HTTPException(422, f"cannot use this message as a {input_type} answer")
+    await _answer(request, run_id, body.node_id, value, by="telegram", message_id=row["id"])
     return {}
 
 

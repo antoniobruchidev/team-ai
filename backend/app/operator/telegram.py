@@ -96,6 +96,7 @@ class TelegramService:
         self._state: dict[str, str | None] = dict.fromkeys(("chat_id", "chat_label", "bot", "pairing_code"))
         self.on_message: Callable[[dict], Awaitable[object]] | None = None
         self.on_callback: Callable[[str], Awaitable[object]] | None = None
+        self.on_paired: Callable[[], Awaitable[object]] | None = None
 
     @property
     def _token_file(self):
@@ -254,6 +255,11 @@ class TelegramService:
                 await self._set("chat_label", label)
                 await self._set("pairing_code", None)
                 await api.send_message(msg_chat, PAIRED_REPLY)
+                if self.on_paired is not None:
+                    try:
+                        await self.on_paired()
+                    except Exception:  # noqa: BLE001 - pairing stands even if the first page fails
+                        log.exception("telegram on_paired hook failed")
                 return
             if msg_chat != int(chat):
                 return

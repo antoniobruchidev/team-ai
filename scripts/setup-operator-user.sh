@@ -56,9 +56,14 @@ sudo -u "$OP_USER" -H "$OP_HOME/mcp-venv/bin/pip" install --quiet httpx==0.28.1 
 # 5. The operator files directory: the owner writes, the group reads, new files keep the group.
 install -d -o "$OWNER" -g "$OP_USER" -m 2750 "$OP_FILES"
 
-# 6. Close the workflows, the data and the .env to other users (data/ appears at first run).
+# 6. Close the workflows, the data and the .env to other users (data/ is made here, closed,
+#    when the backend has not run yet, so it is never created open).
 chmod o-rwx "$REPO/workflows"
-if [ -d "$REPO/data" ]; then chmod o-rwx "$REPO/data"; fi
+if [ -d "$REPO/data" ]; then
+  chmod o-rwx "$REPO/data"
+else
+  install -d -o "$OWNER" -g "$(id -gn "$OWNER")" -m 750 "$REPO/data"
+fi
 if [ -e "$REPO/.env" ]; then chmod o-rw "$REPO/.env"; fi
 
 # 7. The operator can read the MCP server's code and cannot read the workflows or the owner token.

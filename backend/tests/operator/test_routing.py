@@ -94,6 +94,16 @@ async def test_a_reply_to_a_message_without_an_escalation_routes_by_slug_only(ro
     assert w["run_id"] == "" and json.loads(w["value_json"])["escalation_id"] is None
 
 
+async def test_a_reply_to_a_run_message_without_an_escalation_keeps_its_run(router, store):
+    await store.tg_add("out", "[flow] run finished", tg_message_id=11, slug="flow", run_id="r9")
+    row = await inbound(store, "start another", reply_to_tg=11)
+    assert await router.route(row) == "flow"
+    routed = await store.tg_get(row["id"])
+    assert (routed["workflow_slug"], routed["escalation_id"], routed["run_id"]) == ("flow", None, "r9")
+    [w] = await store.wakes_open("flow")
+    assert w["run_id"] == "r9"
+
+
 async def test_a_bare_message_goes_to_the_newest_open_escalation(router, store, esc):
     await open_esc(store, "other", "r2")
     newest = await open_esc(store, "flow", "r1")

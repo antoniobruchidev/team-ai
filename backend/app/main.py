@@ -26,6 +26,12 @@ from app.store.workflows import WorkflowStore
 from app.tokens import TokenStore
 
 
+async def _cancel(task: asyncio.Task | None) -> None:
+    if task is not None:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = app.state.settings
@@ -47,11 +53,11 @@ async def lifespan(app: FastAPI):
         app.state.wake = wake
         app.state.operator = OperatorService(settings, app.state.tokens, run_store, Launcher())
         app.state.operator.clear_leftovers()
-        resend = asyncio.create_task(wake.run_resend_loop())
         app.state.telegram = TelegramService(settings, run_store)
         escalations = EscalationService(run_store, app.state.telegram, app.state.workflow_store, manager.record_event)
         app.state.escalations = escalations
         app.state.telegram.on_callback = escalations.on_callback
+        app.state.telegram.on_paired = escalations.on_paired
         app.state.telegram.on_message = Router(
             run_store, app.state.telegram, escalations, wake, app.state.workflow_store
         ).route
@@ -63,19 +69,22 @@ async def lifespan(app: FastAPI):
                 await escalations.on_guard_tripped(live, event)
 
         manager.on_guard_tripped = on_guard_tripped
-        timer = asyncio.create_task(escalations.run_loop())
+        resend: asyncio.Task | None = None
+        timer: asyncio.Task | None = None
         try:
+            resend = asyncio.create_task(wake.run_resend_loop())
+            timer = asyncio.create_task(escalations.run_loop())
             await app.state.telegram.start()
             yield
             await app.state.operator.shutdown()
             app.state.workflow_bus.publish_all({"type": "eof"})
             await app.state.run_manager.shutdown()
         finally:
-            await app.state.telegram.stop()
+            # The pager first (its timer and in-flight first sends use the bot), then the bot.
+            await _cancel(timer)
             await escalations.close()
-            for task in (resend, timer):
-                task.cancel()
-            await asyncio.gather(resend, timer, return_exceptions=True)
+            await app.state.telegram.stop()
+            await _cancel(resend)
     finally:
         await run_store.close()
 

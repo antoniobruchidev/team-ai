@@ -29,11 +29,10 @@ class Router:
 
     async def route(self, row: dict) -> str | None:
         """Pick the workflow for a stored inbound message; None (with a reply) when there is none."""
-        slug, escalation = await self._target(row)
+        slug, escalation, run_id = await self._target(row)
         if slug is None:
             await self._reply(NO_ROUTE)
             return None
-        run_id = escalation["run_id"] if escalation else None
         await self.run_store.tg_route(row["id"], slug, escalation["id"] if escalation else None, run_id)
         if escalation is not None and escalation["acked_at"] is None:
             await self.escalations.ack(escalation["id"], "telegram")
@@ -46,21 +45,23 @@ class Router:
         )
         return slug
 
-    async def _target(self, row: dict) -> tuple[str | None, dict | None]:
+    async def _target(self, row: dict) -> tuple[str | None, dict | None, str | None]:
+        """(workflow, escalation, run) the message is about."""
         if row.get("reply_to_tg") is not None:
             out = await self.run_store.tg_out_by_tg_id(row["reply_to_tg"])
             if out is not None and out["workflow_slug"]:
                 esc = await self.run_store.esc_get(out["escalation_id"]) if out["escalation_id"] else None
-                return out["workflow_slug"], esc
+                return out["workflow_slug"], esc, esc["run_id"] if esc else out["run_id"]
         if open_escalations := await self.run_store.esc_open():
-            return open_escalations[0]["workflow_slug"], open_escalations[0]
+            newest = open_escalations[0]
+            return newest["workflow_slug"], newest, newest["run_id"]
         if (selected := await self.run_store.tg_state_get("last_selected")) is not None:
             try:
                 self.workflow_store.load(selected)
             except FileNotFoundError:
-                return None, None
-            return selected, None
-        return None, None
+                return None, None, None
+            return selected, None, None
+        return None, None, None
 
     async def _reply(self, text: str, slug: str | None = None) -> None:
         try:

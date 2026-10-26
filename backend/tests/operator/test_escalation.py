@@ -121,8 +121,8 @@ async def test_ack_workflow_acks_only_that_workflow(esc):
     assert [r["workflow_slug"] for r in await esc.run_store.esc_open()] == ["other"]
 
 
-@pytest.mark.parametrize("error", [TelegramError("boom"), NotPaired("not paired")])
-async def test_a_failed_send_keeps_the_schedule_and_records_the_error(esc, tg, clock, error):
+async def test_a_failed_send_keeps_the_schedule_and_records_the_error(esc, tg, clock):
+    error = TelegramError("boom")
     tg.fail = error
     await esc.open("flow", "x")  # does not raise
     row = await esc.run_store.esc_get(1)
@@ -260,3 +260,31 @@ async def test_one_bad_row_does_not_starve_the_others(esc, tg, clock):
     await esc.tick()
     assert [m["escalation_id"] for m in tg.sent] == [1, 2, 2]
     assert (await esc.run_store.esc_get(1))["next_send"] == 900
+
+
+async def test_not_paired_keeps_the_gap_so_the_first_page_after_pairing_is_prompt(esc, tg, clock):
+    tg.fail = NotPaired("not paired")
+    await esc.open("flow", "x")
+    for t in (0, 300, 600, 900):
+        clock.t = t
+        await esc.tick()
+        row = await esc.run_store.esc_get(1)
+        assert row["interval_s"] == 300, t  # no doubling while nobody can be paged
+        assert row["next_send"] == t + 300 and row["last_error"] == "not paired"
+    tg.fail = None
+    clock.t = 1200
+    await esc.tick()
+    assert len(tg.sent) == 1
+    assert (await esc.run_store.esc_get(1))["interval_s"] == 600  # a real send backs off again
+
+
+async def test_pairing_pages_the_undelivered_escalations_at_once(esc, tg, clock):
+    tg.fail = NotPaired("not paired")
+    await esc.open("flow", "x", "r1")
+    tg.fail = None
+    await esc.open("flow", "delivered")  # landed: keeps its own schedule
+    clock.t = 120
+    await esc.on_paired()
+    assert [m["text"].split("\n")[0] for m in tg.sent] == ["[flow] delivered", "[flow] x"]
+    row = await esc.run_store.esc_get(1)
+    assert row["sends"] == 1 and row["next_send"] == 420

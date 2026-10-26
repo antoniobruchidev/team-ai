@@ -299,3 +299,14 @@ async def test_send_racing_a_stop_raises_only_telegram_error(svc, fake):
     await api.aclose()
     with pytest.raises(TelegramError):
         await svc.send("late")
+
+
+async def test_pairing_calls_the_on_paired_hook(svc, fake):
+    got = []
+
+    async def hook():
+        got.append(svc.status()["paired"])
+
+    svc.on_paired = hook
+    await pair(svc, fake)
+    assert got == [True]

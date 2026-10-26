@@ -412,3 +412,76 @@ def test_a_remote_read_records_the_last_selected_workflow(client):
     remote = {"Authorization": f"Bearer {client.app.state.tokens.remote_token()}"}
     assert client.get("/api/workflows/flow", headers=remote).status_code == 200
     assert state() == "flow"
+
+
+def _typed_human(client, name, input_type):
+    save(client, name, [{"id": "ask", "type": "human_input",
+                         "config": {"prompt": "Approve?", "input_type": input_type}}],
+         [edge(1, "ask", "value", "goal", "result")])
+    client.put(f"/api/workflows/{name.lower()}/operator/mode", json={"mode": "monitor"})
+    run = start(client, name.lower())
+    wait_status(client, run["id"], "waiting")
+    return run
+
+
+def _relayed_value(client, operator, run, slug, text):
+    mid = _owner_message(client, slug, text)
+    r = operator.post(f"/api/runs/{run['id']}/relay", json={"node_id": "ask", "message_id": mid})
+    return r
+
+
+def test_relay_converts_yes_and_no_for_a_boolean_input(client, operator):
+    run = _typed_human(client, "Flow", "boolean")
+    for text, want in ((" No ", False), ("YES", True), ("true", True), ("False", False)):
+        if run is None:
+            run = start(client, "flow")
+            wait_status(client, run["id"], "waiting")
+        assert _relayed_value(client, operator, run, "flow", text).status_code == 202
+        events = wait_status(client, run["id"], "completed")["events"]
+        got = next(e for e in events if e["type"] == "node_input_received")
+        assert got["payload"]["value"] is want, text
+        run = None
+
+
+def test_relay_refuses_a_message_that_is_not_a_boolean_and_keeps_waiting(client, operator):
+    run = _typed_human(client, "Flow", "boolean")
+    r = _relayed_value(client, operator, run, "flow", "maybe")
+    assert r.status_code == 422
+    assert r.json() == {"detail": "cannot use this message as a boolean answer"}
+    body = client.get(f"/api/runs/{run['id']}").json()
+    assert body["run"]["status"] == "waiting"
+    assert not [e for e in body["events"] if e["type"] == "node_input_received"]
+
+
+def test_relay_parses_json_for_a_json_input(client, operator):
+    run = _typed_human(client, "Flow", "json")
+    bad = _relayed_value(client, operator, run, "flow", "{not json")
+    assert bad.status_code == 422
+    assert bad.json() == {"detail": "cannot use this message as a json answer"}
+    assert client.get(f"/api/runs/{run['id']}").json()["run"]["status"] == "waiting"
+    assert _relayed_value(client, operator, run, "flow", '{"ok": [1, 2]}').status_code == 202
+    events = wait_status(client, run["id"], "completed")["events"]
+    got = next(e for e in events if e["type"] == "node_input_received")
+    assert got["payload"]["value"] == {"ok": [1, 2]}
+
+
+def test_owner_relay_to_an_unknown_run_is_a_404(client):
+    mid = _owner_message(client, "flow", "approved")
+    r = client.post("/api/runs/nope/relay", json={"node_id": "ask", "message_id": mid})
+    assert r.status_code == 404
+    assert r.json() == {"detail": "run not found"}
+
+
+def test_record_event_on_a_finished_run_appends_to_its_events(client):
+    save(client, "Done", [{"id": "txt", "type": "text", "config": {"text": "hi"}}],
+         [edge(1, "txt", "text", "goal", "result")])
+    run = start(client, "done")
+    before = wait_status(client, run["id"], "completed")["events"]
+    manager = client.app.state.run_manager
+    assert not manager.is_live(run["id"])
+    client.portal.call(manager.record_event, run["id"], "acknowledged", {"escalation_id": 3, "via": "canvas"})
+    events = client.get(f"/api/runs/{run['id']}").json()["events"]
+    assert len(events) == len(before) + 1
+    assert events[-1]["type"] == "acknowledged"
+    assert events[-1]["payload"] == {"escalation_id": 3, "via": "canvas"}
+    assert events[-1]["seq"] > before[-1]["seq"]

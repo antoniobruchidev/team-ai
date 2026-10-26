@@ -114,6 +114,11 @@ class OperatorService:
     async def _start(self, slug: str, by: str) -> None:
         if self._live(slug):
             raise RuntimeError("already running")
+        if self.settings.operator_os_user and self.settings.operator_dir is None:
+            # The default (under the owner's tokens dir) is closed to another OS user.
+            raise RuntimeError(
+                "operator_dir must be set when operator_os_user is set: see scripts/setup-operator-user.sh"
+            )
         await self._reap(slug)  # a session that ended on its own may still be cleaning up
         mode = (await self.run_store.get_workflow_settings(slug))["operator_mode"]
         last = await self.run_store.last_operator_session(slug)
