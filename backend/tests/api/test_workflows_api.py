@@ -29,6 +29,7 @@ def _node_type(name, inputs=(), outputs=()):
 def api(settings):
     app = create_app(settings)
     with TestClient(app) as c:  # lifespan registers the builtin nodes, including goal
+        c.headers["Authorization"] = f"Bearer {app.state.tokens.owner_token()}"
         app.state.registry.register(
             _node_type("sink", inputs=[Port("in", "text")], outputs=[Port("out", "text")])
         )

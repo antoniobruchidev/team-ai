@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     models_yaml: Path = REPO / "config" / "models.yaml"
     env_file: Path = REPO / ".env"
     frontend_dist: Path = REPO / "frontend" / "dist"
+    tokens_dir: Path = Path.home() / ".config" / "harness"
 
 
 @lru_cache

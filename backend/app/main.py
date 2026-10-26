@@ -2,11 +2,12 @@ import os
 from contextlib import asynccontextmanager
 
 from dotenv import dotenv_values
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import models, nodes, runs, workflows, ws
+from app.api import login, models, nodes, runs, workflows, ws
+from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.runner import RunManager
 from app.nodes.builtin import register_builtin
@@ -14,6 +15,7 @@ from app.nodes.registry import Registry
 from app.providers.catalog import Catalog
 from app.store.runs import RunStore
 from app.store.workflows import WorkflowStore
+from app.tokens import TokenStore
 
 
 @asynccontextmanager
@@ -40,9 +42,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.registry = Registry()
     app.state.workflow_store = WorkflowStore(app.state.settings.workflows_dir)
     app.state.catalog = Catalog(app.state.settings.models_yaml)
+    app.state.tokens = TokenStore(app.state.settings.tokens_dir)
     for module in (workflows, nodes, models, runs):
-        app.include_router(module.router, prefix="/api")
+        app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(ws.router)
+    app.include_router(login.router)
 
     @app.get("/healthz")
     def healthz() -> dict[str, bool]:

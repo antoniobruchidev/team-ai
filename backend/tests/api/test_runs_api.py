@@ -153,6 +153,7 @@ def test_startup_marks_stale_runs_interrupted(settings):
 
     run_id = asyncio.run(seed())
     with TestClient(create_app(settings)) as c:
+        c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
         run = c.get(f"/api/runs/{run_id}").json()["run"]
     assert run["status"] == "interrupted" and run["finished_at"] is not None
 

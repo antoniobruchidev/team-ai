@@ -9,6 +9,7 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       '/api': 'http://localhost:7440',
+      '/login': 'http://localhost:7440',
       '/ws': { target: 'ws://localhost:7440', ws: true },
     },
   },

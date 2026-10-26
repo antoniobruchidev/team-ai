@@ -2,6 +2,8 @@ import asyncio
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from app.api.identity import principal_ws
+
 router = APIRouter()
 
 
@@ -16,6 +18,9 @@ async def _answer_pings(ws: WebSocket, lock: asyncio.Lock) -> None:
 @router.websocket("/ws/runs/{run_id}")
 async def run_events(ws: WebSocket, run_id: str, after: int = -1) -> None:
     await ws.accept()
+    if await principal_ws(ws) is None:
+        await ws.close(code=4401)
+        return
     manager = ws.app.state.run_manager
     # Subscribe before replaying so nothing emitted in between is lost; dedupe by seq.
     queue = manager.subscribe(run_id) if manager.is_live(run_id) else None
