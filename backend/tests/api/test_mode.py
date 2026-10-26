@@ -1,5 +1,6 @@
 import pytest
-from runs_helpers import human_workflow, save, start
+from test_ws import _recv
+from runs_helpers import human_workflow, save, start, wait_status
 
 WRITES = [
     ("PUT", "/api/workflows/flow", lambda c: c.get("/api/workflows/flow").json()["workflow"]),
@@ -89,7 +90,7 @@ def test_owner_sets_mode(client):
 
 def _close_code(ws):
     try:
-        ws.receive_text()
+        _recv(ws)
     except Exception as exc:  # starlette WebSocketDisconnect
         return getattr(exc, "code", None)
     raise AssertionError("expected close")
@@ -106,3 +107,16 @@ def test_ws_runs_of_other_workflow_closes_4403_for_operator(client, operator):
     other_run = start(client, "other")["id"]
     with operator.websocket_connect(f"/ws/runs/{other_run}") as ws:
         assert _close_code(ws) == 4403
+
+
+def test_operator_cannot_read_other_workflows_blob_via_own_run(client, operator):
+    save(client, "other", [{"id": "py", "type": "python_code",
+                            "config": {"code": "result = 'x' * 5000", "inputs": []}}], [])
+    other = start(client, "other")
+    events = wait_status(client, other["id"], "completed", "failed")["events"]
+    ref = next(e for e in events if e["type"] == "node_finished" and e["node_id"] == "py")["payload"]["outputs"]["result"]
+    human_workflow(client, "flow")
+    own = start(client, "flow")["id"]
+    assert client.get(f"/api/runs/{other['id']}/blobs/{ref['$blob']}").status_code == 200
+    assert operator.get(f"/api/runs/{own}/blobs/{ref['$blob']}").status_code == 404
+    assert operator.get(f"/api/runs/{other['id']}/blobs/{ref['$blob']}").status_code == 403

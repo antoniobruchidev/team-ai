@@ -60,7 +60,10 @@ async def test_put_blob_over_threshold_returns_ref_and_get_blob_roundtrip(store)
     assert deref(ref) and not deref(small) and not deref("s")
     assert ref["size"] == len(json.dumps(big).encode())
     assert ref["preview"] == json.dumps(big)[:200]
-    assert await store.get_blob(ref["$blob"]) == big
+    assert await store.get_blob(r.id, ref["$blob"]) == big
+    other = await store.create_run(wf())
+    with pytest.raises(KeyError):
+        await store.get_blob(other.id, ref["$blob"])
 
 
 async def test_mark_interrupted_only_touches_live_runs(store):

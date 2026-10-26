@@ -102,7 +102,7 @@ async def provide_input(run_id: str, body: InputRequest, request: Request) -> di
 @router.get("/runs/{run_id}/blobs/{blob_id}", dependencies=[Depends(require_same_slug_for_run())])
 async def get_blob(run_id: str, blob_id: str, request: Request) -> dict:
     try:
-        return {"value": await request.app.state.run_store.get_blob(blob_id)}
+        return {"value": await request.app.state.run_store.get_blob(run_id, blob_id)}
     except KeyError:
         raise HTTPException(404, "blob not found")
 

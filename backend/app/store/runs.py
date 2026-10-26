@@ -254,8 +254,10 @@ class RunStore:
         return {"$blob": blob_id, "preview": text[:PREVIEW_CHARS], "size": size}
 
     @_serialized
-    async def get_blob(self, blob_id: str) -> Any:
-        async with self.db.execute("SELECT content FROM blobs WHERE id = ?", (blob_id,)) as cur:
+    async def get_blob(self, run_id: str, blob_id: str) -> Any:
+        async with self.db.execute(
+            "SELECT content FROM blobs WHERE id = ? AND run_id = ?", (blob_id, run_id)
+        ) as cur:
             row = await cur.fetchone()
         if row is None:
             raise KeyError(blob_id)

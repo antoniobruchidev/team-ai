@@ -209,7 +209,7 @@ class RunManager:
             inputs = await self.run_store.last_inputs(parent_run_id, node.id)
             if inputs is not None:
                 seed[node.id] = {
-                    port: await self.run_store.get_blob(v["$blob"]) if deref(v) else v
+                    port: await self.run_store.get_blob(parent_run_id, v["$blob"]) if deref(v) else v
                     for port, v in inputs.items()
                 }
         if from_node not in seed:
