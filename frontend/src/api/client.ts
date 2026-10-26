@@ -2,6 +2,8 @@ import type {
   ModelsResponse,
   NodeHistoryEntry,
   NodeTypeInfo,
+  OperatorMode,
+  OperatorStatus,
   PortInfo,
   RunDetail,
   RunRecord,
@@ -64,4 +66,16 @@ export const api = {
     request<{ value: unknown }>('GET', `/api/runs/${enc(runId)}/blobs/${enc(blobId)}`),
   nodeHistory: (slug: string, nodeId: string) =>
     request<NodeHistoryEntry[]>('GET', `/api/workflows/${enc(slug)}/nodes/${enc(nodeId)}/history`),
+  operator: (slug: string) => request<OperatorStatus>('GET', `/api/workflows/${enc(slug)}/operator`),
+  startOperator: (slug: string) =>
+    request<OperatorStatus>('POST', `/api/workflows/${enc(slug)}/operator/start`),
+  stopOperator: (slug: string) =>
+    request<OperatorStatus>('POST', `/api/workflows/${enc(slug)}/operator/stop`),
+  setOperatorMode: (slug: string, mode: OperatorMode) =>
+    request<OperatorStatus>('PUT', `/api/workflows/${enc(slug)}/operator/mode`, { mode }),
+  applyToRun: (runId: string) =>
+    request<{ revision: number }>('POST', `/api/runs/${enc(runId)}/apply`),
+  emit: (runId: string, port: string, value: unknown) =>
+    request<Record<string, never>>('POST', `/api/runs/${enc(runId)}/emit`, { port, value }),
+  done: (runId: string) => request<Record<string, never>>('POST', `/api/runs/${enc(runId)}/done`),
 }

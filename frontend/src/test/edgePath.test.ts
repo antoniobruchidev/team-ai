@@ -33,7 +33,7 @@ describe('edge routing', () => {
         { id: 'e1', source: 'a', source_port: 'text', target: 'b', target_port: 'input', kind: 'data', back: false },
         { id: 'e2', source: 'b', source_port: 'text', target: 'b', target_port: 'input', kind: 'data', back: true },
       ],
-      settings: { concurrency: 4, max_iterations_per_node: 20 },
+      settings: { concurrency: 4, max_iterations_per_node: 20 }, revision: 0,
     }
     const edges = toFlowEdges(wf)
     expect(edges.map((e) => e.type)).toEqual(['harness', 'harness'])
@@ -62,7 +62,7 @@ describe('edge routing', () => {
         edge('e10', 'until', 'goal'), // spans 40..900, overlaps e6
         edge('e11', 'far2', 'far'), // spans 1500..1800, clear of both: reuses lane 0
       ],
-      settings: { concurrency: 4, max_iterations_per_node: 20 },
+      settings: { concurrency: 4, max_iterations_per_node: 20 }, revision: 0,
     }
     const lanes = loopLanes(wf)
     expect(lanes.fwd).toBeUndefined()

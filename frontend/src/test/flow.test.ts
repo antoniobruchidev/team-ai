@@ -17,7 +17,7 @@ const WF: Workflow = {
     { id: 'b', type: 'text', title: '', position: { x: 10, y: 0 }, config: { text: 'b' } },
   ],
   edges: [],
-  settings: { concurrency: 4, max_iterations_per_node: 20 },
+  settings: { concurrency: 4, max_iterations_per_node: 20 }, revision: 0,
 }
 
 describe('flow mapping', () => {

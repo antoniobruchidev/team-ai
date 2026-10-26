@@ -1,10 +1,11 @@
 import { ReactFlowProvider } from '@xyflow/react'
 import { useEffect, useRef, useState } from 'react'
-import { api } from './api/client'
+import { ApiError, api } from './api/client'
 import Canvas from './components/Canvas'
 import HumanInputDialog from './components/HumanInputDialog'
 import Inspector from './components/Inspector'
 import Library from './components/Library'
+import LoginNeeded from './components/LoginNeeded'
 import RunPanel from './components/RunPanel'
 import TopBar from './components/TopBar'
 import { isLive, useRun } from './store/run'
@@ -33,6 +34,7 @@ async function resolveSlug(): Promise<string> {
 export default function App() {
   const booted = useRef(false)
   const [error, setError] = useState<string | null>(null)
+  const [needsLogin, setNeedsLogin] = useState(false)
 
   useEffect(() => {
     if (booted.current) return // StrictMode re-runs effects; boot exactly once
@@ -44,7 +46,10 @@ export default function App() {
         await open(slug)
         await restoreRuns(slug).catch(() => {}) // run history is optional; the editor still works
       })
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)))
+      .catch((err: unknown) => {
+        if (err instanceof ApiError && err.status === 401) setNeedsLogin(true)
+        else setError(err instanceof Error ? err.message : String(err))
+      })
   }, [])
 
   useEffect(() => () => useRun.getState().detach(), [])
@@ -55,7 +60,13 @@ export default function App() {
       <div className="workspace">
         <Library />
         <ReactFlowProvider>
-          {error ? <div className="canvas canvas-error">Failed to load: {error}</div> : <Canvas />}
+          {needsLogin ? (
+            <LoginNeeded />
+          ) : error ? (
+            <div className="canvas canvas-error">Failed to load: {error}</div>
+          ) : (
+            <Canvas />
+          )}
         </ReactFlowProvider>
         <Inspector />
       </div>

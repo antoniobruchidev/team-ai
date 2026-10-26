@@ -48,7 +48,7 @@ const WF: Workflow = {
   edges: [
     { id: 'e1', source: 't1', source_port: 'text', target: 'd1', target_port: 'brief', kind: 'data', back: false },
   ],
-  settings: { concurrency: 4, max_iterations_per_node: 20 },
+  settings: { concurrency: 4, max_iterations_per_node: 20 }, revision: 0,
 }
 
 beforeEach(() => {

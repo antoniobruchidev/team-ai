@@ -126,7 +126,7 @@ function record(status: RunStatus): RunRecord {
   return {
     id: 'run-abc123', workflow_slug: 'w', parent_run_id: null, status, started_at: T0, finished_at: null,
     goal_result: null, cost: 0, tokens_in: 0, tokens_out: 0,
-    workflow_snapshot: { version: 1, name: 'W', slug: 'w', nodes: [], edges: [], settings: { concurrency: 1, max_iterations_per_node: 5 } },
+    workflow_snapshot: { version: 1, name: 'W', slug: 'w', nodes: [], edges: [], settings: { concurrency: 1, max_iterations_per_node: 5 }, revision: 0 },
   }
 }
 

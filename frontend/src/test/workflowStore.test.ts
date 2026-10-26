@@ -60,7 +60,7 @@ function baseWorkflow(): Workflow {
     version: 1, name: 'W', slug: 'w',
     nodes: [{ id: 'goal', type: 'goal', title: '', position: { x: 0, y: 0 }, config: {} }],
     edges: [],
-    settings: { concurrency: 4, max_iterations_per_node: 20 },
+    settings: { concurrency: 4, max_iterations_per_node: 20 }, revision: 0,
   }
 }
 

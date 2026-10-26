@@ -49,6 +49,7 @@ export interface Workflow {
   nodes: WfNode[]
   edges: WfEdge[]
   settings: RunSettings
+  revision: number
 }
 
 export interface ValidationIssue {
@@ -92,6 +93,10 @@ export type EventType =
   | 'node_input_received'
   | 'log'
   | 'usage'
+  | 'operator_woken'
+  | 'operator_emitted'
+  | 'operator_done'
+  | 'workflow_applied'
 
 export interface RunEvent {
   seq: number
@@ -149,4 +154,23 @@ export interface NodeHistoryEntry {
   finished_at: number | null
   usage: Record<string, unknown> | null
   outputs: Record<string, unknown> | null
+}
+
+export type OperatorMode = 'edit' | 'monitor'
+
+export interface OperatorStatus {
+  mode: OperatorMode
+  wake_on_run_end: boolean
+  state: 'stopped' | 'starting' | 'idle' | 'busy'
+  pid: number | null
+  session_id: string | null
+  started_at: number | null
+  pending_wakes: number
+}
+
+export interface WorkflowChanged {
+  type: 'workflow_changed'
+  revision: number
+  by: 'owner' | 'operator'
+  workflow: Workflow
 }
