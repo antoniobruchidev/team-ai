@@ -22,7 +22,7 @@ vi.mock('@xterm/xterm', () => ({
 }))
 vi.mock('@xterm/addon-fit', () => ({
   FitAddon: function FitAddon() {
-    return { fit: vi.fn() }
+    return { fit: () => {} }
   },
 }))
 vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
@@ -59,6 +59,36 @@ beforeEach(() => {
 })
 
 describe('TerminalPane', () => {
+  it('sends a resize text frame on open and cleans up on unmount', () => {
+    const { unmount } = render(<TerminalPane slug="example-loop" popout={false} />)
+    const sock = FakeSocket.instances[0]!
+    sock.onopen?.()
+    expect(sock.send).toHaveBeenCalledWith(JSON.stringify({ resize: [100, 30] }))
+    unmount()
+    expect(sock.close).toHaveBeenCalled()
+    expect(term.dispose).toHaveBeenCalled()
+  })
+
+  it('writes a notice when the socket closes', () => {
+    render(<TerminalPane slug="example-loop" popout={false} />)
+    FakeSocket.instances[0]!.onclose?.()
+    expect(term.write).toHaveBeenCalledWith('\r\n[disconnected]\r\n')
+  })
+
+  it('pop-out loads and polls status, shows the mode, has no buttons', () => {
+    const load = vi.fn()
+    const startPolling = vi.fn()
+    const stopPolling = vi.fn()
+    useOperator.setState({ load, startPolling, stopPolling })
+    const { unmount } = render(<TerminalPane slug="example-loop" popout />)
+    expect(load).toHaveBeenCalledWith('example-loop')
+    expect(startPolling).toHaveBeenCalledWith('example-loop')
+    expect(screen.getByText('Operator · example-loop · edit')).toBeTruthy()
+    expect(screen.queryByRole('button')).toBeNull()
+    unmount()
+    expect(stopPolling).toHaveBeenCalled()
+  })
+
   it('opens the terminal socket and shows the title', () => {
     render(<TerminalPane slug="example-loop" popout={false} />)
     expect(FakeSocket.instances).toHaveLength(1)

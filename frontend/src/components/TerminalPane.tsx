@@ -26,7 +26,14 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
   // null x/y: not moved yet, pinned to the bottom-right of the canvas
   const [box, setBox] = useState<Box | null>(null)
   const [size, setSize] = useState({ w: DEFAULT_W, h: DEFAULT_H })
-  const fitRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    if (!popout) return
+    const { load, startPolling, stopPolling } = useOperator.getState()
+    void load(slug)
+    startPolling(slug)
+    return stopPolling
+  }, [slug, popout])
 
   useEffect(() => {
     const body = bodyRef.current
@@ -50,9 +57,9 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
       }
       sendSize()
     }
-    fitRef.current = doFit
 
     ws.onopen = doFit
+    ws.onclose = () => term.write('\r\n[disconnected]\r\n')
     ws.onmessage = (m) => {
       if (m.data instanceof ArrayBuffer) term.write(new Uint8Array(m.data))
     }
@@ -64,8 +71,8 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
     observer?.observe(body)
 
     return () => {
-      fitRef.current = null
       observer?.disconnect()
+      ws.onclose = null
       ws.close()
       term.dispose()
     }
@@ -99,6 +106,7 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
     const root = rootRef.current
     if (!root) return
     const start = { ...size }
+    if (!box && root.offsetParent) setBox({ x: root.offsetLeft, y: root.offsetTop, ...size })
     const sx = e.clientX
     const sy = e.clientY
     const grip = e.currentTarget
