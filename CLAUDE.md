@@ -24,7 +24,7 @@ same skill.
 
 ## Cloud sessions
 
-Setup script field: `bash scripts/cloud-setup.sh --force`; the SessionStart hook in `.claude/settings.json` runs the same script inside the session and finishes whatever the setup step could not (it is a no-op outside the cloud). Eyeball and the operator's live
+Setup script field: paste the contents of `scripts/cloud-setup-field.sh` (it does not depend on the working directory); the SessionStart hook in `.claude/settings.json` runs the same script inside the session and finishes whatever the setup step could not (it is a no-op outside the cloud). Eyeball and the operator's live
 Claude Code session exist only on the owner's machine, so in a cloud session:
 file no eyeball tasks (list the claims in the commit body instead), skip
 manual smoke steps that spawn `claude`, and leave Tasks 10 and 16 of the
