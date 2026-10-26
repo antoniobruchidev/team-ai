@@ -4,6 +4,21 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.main import create_app
 
+# Tests never read the developer's real .env (it may set HARNESS_OPERATOR_OS_USER and friends).
+Settings.model_config["env_file"] = None
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_real_tokens_dir(tmp_path_factory):
+    """An app booted on the default tokens_dir revokes the live operators' tokens in ~/.config/harness."""
+    field = Settings.model_fields["tokens_dir"]
+    real = field.default
+    field.default = tmp_path_factory.mktemp("default-tokens")
+    Settings.model_rebuild(force=True)
+    yield
+    field.default = real
+    Settings.model_rebuild(force=True)
+
 
 @pytest.fixture
 def settings(tmp_path):

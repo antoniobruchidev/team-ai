@@ -15,7 +15,7 @@ def test_spa_fallback_serves_index_when_dist_present(tmp_path):
     (dist / "assets" / "a.js").write_text("console.log(1)")
     (dist / "favicon.svg").write_text("<svg/>")
     s = Settings(workflows_dir=tmp_path / "wf", data_dir=tmp_path / "d",
-                 env_file=tmp_path / ".env", frontend_dist=dist)
+                 env_file=tmp_path / ".env", tokens_dir=tmp_path / "tokens", frontend_dist=dist)
     with TestClient(create_app(s)) as c:
         assert "APP" in c.get("/").text
         assert "APP" in c.get("/some/route").text
@@ -34,6 +34,6 @@ def test_no_spa_when_dist_missing(tmp_path):
     from app.main import create_app
 
     s = Settings(workflows_dir=tmp_path / "wf", data_dir=tmp_path / "d",
-                 env_file=tmp_path / ".env", frontend_dist=tmp_path / "none")
+                 env_file=tmp_path / ".env", tokens_dir=tmp_path / "tokens", frontend_dist=tmp_path / "none")
     with TestClient(create_app(s)) as c:
         assert c.get("/").status_code == 404
