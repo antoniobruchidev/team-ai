@@ -6,7 +6,7 @@ vi.mock('../api/client', async (importOriginal) => {
 })
 vi.mock('../api/ws', () => ({ connectRun: vi.fn(() => ({ close: vi.fn() })) }))
 
-import { api } from '../api/client'
+import { ApiError, api } from '../api/client'
 import { connectRun, type CloseReason } from '../api/ws'
 import { applyEvent, initialRunData, useRun, type RunData } from '../store/run'
 import type { EventType, RunEvent, RunRecord, RunStatus } from '../types'
@@ -205,6 +205,19 @@ describe('operator events', () => {
     expect(s.timeline.at(-1)?.note).toBe('emitted answer')
   })
 
+  it('an answer clears only the wakes up to its iteration', () => {
+    let s = play(
+      ev('operator_woken', 'operator', 1, { port: 'q', value: 1 }),
+      ev('operator_woken', 'operator', 2, { port: 'q', value: 2 }),
+      ev('operator_emitted', 'operator', 1, { port: 'answer', value: 'x' }),
+    )
+    expect(s.openWakes).toEqual([{ port: 'q', iteration: 2, value: 2 }])
+    expect(s.nodes.operator.status).toBe('waiting')
+    s = applyEvent(s, ev('operator_done', 'operator', 2), titleFor)
+    expect(s.openWakes).toEqual([])
+    expect(s.nodes.operator.status).toBe('idle')
+  })
+
   it('run_finished clears open wakes', () => {
     const s = play(ev('operator_woken', 'operator', 1, { port: 'q', value: 1 }), ev('run_finished', null, null, { status: 'stopped' }))
     expect(s.openWakes).toEqual([])
@@ -242,6 +255,25 @@ describe('operator events', () => {
     useRun.setState({ run: { id: 'run-abc123' } as RunRecord, error: null })
     await useRun.getState().apply()
     expect(useRun.getState().error).toBe('graph has errors')
+  })
+
+  it('a refused apply names the validation errors', async () => {
+    const issue = (level: string, message: string) => ({ level, message, node_id: null, edge_id: null })
+    vi.mocked(api.applyToRun).mockRejectedValue(
+      new ApiError(400, { issues: [issue('warning', 'w'), issue('error', 'node x has no input'), issue('error', 'cycle')] }),
+    )
+    useRun.setState({ run: { id: 'run-abc123' } as RunRecord, error: null })
+    await useRun.getState().apply()
+    expect(useRun.getState().error).toBe('node x has no input; cycle')
+  })
+
+  it('an error body with a hint reads as words', async () => {
+    vi.mocked(api.emit).mockRejectedValue(
+      new ApiError(403, { error: 'monitor_mode', mode: 'monitor', hint: 'only the owner can switch the mode, from the canvas' }),
+    )
+    useRun.setState({ run: { id: 'run-abc123' } as RunRecord, error: null })
+    await useRun.getState().emit('answer', 'x')
+    expect(useRun.getState().error).toBe('monitor_mode: only the owner can switch the mode, from the canvas')
   })
 
   it('emit puts a failure in error and reports it', async () => {

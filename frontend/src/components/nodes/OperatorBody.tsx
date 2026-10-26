@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useOperator } from '../../store/operator'
+import { MODE_LIMIT_2A, useOperator } from '../../store/operator'
 import { useRun } from '../../store/run'
 import { useWorkflow } from '../../store/workflow'
 import type { OperatorMode, PortInfo } from '../../types'
@@ -57,6 +57,7 @@ export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
         ))}
       </div>
       <div className="opnode-note">{MODE_NOTE[mode]}</div>
+      <div className="opnode-note opnode-limit">{MODE_LIMIT_2A}</div>
       {error && <div className="opnode-error">{error}</div>}
       {!!status?.pending_wakes && <div className="opnode-note">pending wakes: {status.pending_wakes}</div>}
       {openWakes.length > 0 && (

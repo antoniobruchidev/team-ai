@@ -617,6 +617,7 @@ body {
 .opnode-mode { flex: 1; }
 .opnode-mode.on { background: var(--acc); color: #fff; }
 .opnode-note { color: var(--mut); font-size: 11px; }
+.opnode-limit { font-style: italic; }
 .opnode-error { color: var(--err); font-size: 11px; }
 .opnode-wakes { display: flex; flex-direction: column; gap: 4px; }
 .opnode-wake { font: 11px ui-monospace, monospace; color: var(--acc); }
@@ -649,6 +650,13 @@ body {
   touch-action: none;
 }
 .termpane-title span { flex: 1; font-size: 12px; }
+.termpane-caption {
+  padding: 2px 8px;
+  font-size: 11px;
+  color: var(--mut);
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
 .termpane-body { flex: 1; min-height: 0; padding: 4px; }
 .termpane-grip {
   position: absolute;

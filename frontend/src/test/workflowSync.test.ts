@@ -146,6 +146,29 @@ describe('revision-aware saves', () => {
     expect(useWorkflow.getState().workflow!.nodes.find((n) => n.id === 't1')!.config).toEqual({ text: 'mine' })
     expect(toastTexts()).toContain('Could not save: the graph changed again')
   })
+
+  it('after a second 409 schedules another save, so the merged edit reaches the server', async () => {
+    await setup()
+    vi.useFakeTimers()
+    try {
+      mocked.saveWorkflow
+        .mockRejectedValueOnce(new ApiError(409, { revision: 7, workflow: withRemoteNode(base(), 7) }))
+        .mockRejectedValueOnce(new ApiError(409, { revision: 8, workflow: withRemoteNode(base(), 8) }))
+      useWorkflow.getState().updateConfig('t1', { text: 'mine' })
+      await useWorkflow.getState().save()
+      expect(mocked.saveWorkflow).toHaveBeenCalledTimes(2)
+      expect(toastTexts()).toContain('Could not save: the graph changed again')
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(mocked.saveWorkflow).toHaveBeenCalledTimes(3)
+      const retry = mocked.saveWorkflow.mock.calls[2][0]
+      expect(retry.revision).toBe(8)
+      expect(retry.nodes.find((n) => n.id === 't1')!.config).toEqual({ text: 'mine' })
+      expect(retry.nodes.some((n) => n.id === 'summarise')).toBe(true)
+      expect(useWorkflow.getState().dirty).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
   it('ignores a 409 body older than a change that already arrived, and retries on the current revision', async () => {
     await setup()
     let reject!: () => void

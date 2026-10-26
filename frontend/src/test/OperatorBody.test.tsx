@@ -55,6 +55,15 @@ describe('OperatorBody', () => {
     expect(setMode).toHaveBeenCalledWith('wf', 'monitor')
   })
 
+  it('states in one sentence how hard the mode switch is in 2a', () => {
+    render(<OperatorBody outputs={outputs} />)
+    expect(
+      screen.getByText(
+        'In 2a the operator runs as your OS user: a session that deliberately reads the owner token past its deny rules becomes the owner.',
+      ),
+    ).toBeTruthy()
+  })
+
   it('describes monitor mode and shows pending wakes', () => {
     useOperator.setState({ status: status({ mode: 'monitor', pending_wakes: 2 }) })
     render(<OperatorBody outputs={outputs} />)

@@ -4,6 +4,11 @@ import type { OperatorMode, OperatorStatus } from '../types'
 
 const POLL_MS = 3000
 
+/** Spec §9.5: the hole in the mode switch until the operator has its own OS user (2b). Shown on
+ * the operator node and in the terminal pane. */
+export const MODE_LIMIT_2A =
+  'In 2a the operator runs as your OS user: a session that deliberately reads the owner token past its deny rules becomes the owner.'
+
 export interface OperatorState {
   status: OperatorStatus | null
   error: string | null

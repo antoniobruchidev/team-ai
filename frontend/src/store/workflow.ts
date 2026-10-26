@@ -57,6 +57,7 @@ export interface WorkflowState {
 }
 
 const SAVE_DEBOUNCE_MS = 500
+const CONFLICT_RETRY_MS = 2000 // after two 409s in a row: back off, then save the merge again
 const PORTS_DEBOUNCE_MS = 300
 
 export function isBackEdge(edge: WfEdge, workflow: Workflow): boolean {
@@ -164,12 +165,12 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     return info ? { inputs: info.inputs, outputs: info.outputs } : undefined
   }
 
-  const scheduleSave = () => {
+  const scheduleSave = (delayMs = SAVE_DEBOUNCE_MS) => {
     cancelPendingSave()
     saveTimer = setTimeout(() => {
       saveTimer = null
       void get().save()
-    }, SAVE_DEBOUNCE_MS)
+    }, delayMs)
   }
 
   const edit = (fn: (wf: Workflow) => Workflow) => {
@@ -302,6 +303,9 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     try {
       if ((await sendOnce()) === 'conflict' && (await sendOnce()) === 'conflict') {
         useToasts.getState().push('Could not save: the graph changed again')
+        // The merged document is only in memory: keep trying, or a reload would lose it.
+        // An edit meanwhile reschedules sooner; open() cancels it.
+        if (saveTimer === null) scheduleSave(CONFLICT_RETRY_MS)
       }
     } finally {
       set({ saving: false })

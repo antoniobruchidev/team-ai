@@ -97,6 +97,11 @@ describe('TerminalPane', () => {
     expect(screen.getByText('Operator · example-loop · edit')).toBeTruthy()
   })
 
+  it('states under the title how hard the mode switch is in 2a', () => {
+    render(<TerminalPane slug="example-loop" popout={false} />)
+    expect(screen.getByText(/^In 2a the operator runs as your OS user: .* becomes the owner\.$/)).toBeTruthy()
+  })
+
   it('writes incoming binary frames to the terminal', () => {
     render(<TerminalPane slug="example-loop" popout={false} />)
     const buf = new Uint8Array([104, 105]).buffer

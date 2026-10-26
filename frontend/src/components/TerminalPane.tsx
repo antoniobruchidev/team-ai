@@ -3,7 +3,7 @@ import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
 import { terminalSocketUrl } from '../api/ws'
-import { useOperator } from '../store/operator'
+import { MODE_LIMIT_2A, useOperator } from '../store/operator'
 
 interface Box {
   x: number
@@ -150,6 +150,7 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
         )}
         {!popout && <button onClick={togglePane}>Close</button>}
       </div>
+      <div className="termpane-caption">{MODE_LIMIT_2A}</div>
       <div className="termpane-body" ref={bodyRef} />
       {!popout && <div className="termpane-grip" onPointerDown={resize} />}
     </div>

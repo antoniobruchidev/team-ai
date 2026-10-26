@@ -1,7 +1,7 @@
 import { create } from 'zustand'
-import { api } from '../api/client'
+import { ApiError, api } from '../api/client'
 import { connectRun, type RunConnection } from '../api/ws'
-import type { RunEvent, RunRecord, RunStatus, StartRunOptions } from '../types'
+import type { RunEvent, RunRecord, RunStatus, StartRunOptions, ValidationIssue } from '../types'
 import { useWorkflow } from './workflow'
 
 export type NodeRunStatus = 'idle' | 'running' | 'done' | 'failed' | 'waiting'
@@ -285,14 +285,14 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
             : state.run
         return { ...state, run, timeline: [...state.timeline, row] }
       }
-      const next = putNode({ status: woken ? 'waiting' : 'idle' })
-      return {
-        ...next,
-        timeline: [...state.timeline, row],
-        openWakes: woken
-          ? [...state.openWakes, { port, iteration: e.iteration ?? 0, value: p.value }]
-          : [],
-      }
+      // An answer closes the wakes up to its iteration; one that arrived meanwhile stays open
+      // (the backend keeps it too).
+      const answered = e.iteration ?? Number.POSITIVE_INFINITY
+      const openWakes = woken
+        ? [...state.openWakes, { port, iteration: e.iteration ?? 0, value: p.value }]
+        : state.openWakes.filter((w) => w.iteration > answered)
+      const next = putNode({ status: openWakes.length > 0 ? 'waiting' : 'idle' })
+      return { ...next, timeline: [...state.timeline, row], openWakes }
     }
 
     case 'run_finished': {
@@ -321,6 +321,20 @@ let statusTimer: ReturnType<typeof setTimeout> | null = null
 function clearStatusTimer() {
   if (statusTimer !== null) clearTimeout(statusTimer)
   statusTimer = null
+}
+
+/** A readable message for a failed call: the error-level issues of a refused graph, or an
+ * `{error, hint}` body, instead of a bare "HTTP 400". */
+export function describeError(e: unknown): string {
+  if (e instanceof ApiError && e.detail && typeof e.detail === 'object') {
+    const d = e.detail as { issues?: ValidationIssue[]; error?: unknown; hint?: unknown }
+    if (Array.isArray(d.issues)) {
+      const errors = d.issues.filter((i) => i.level === 'error').map((i) => i.message)
+      if (errors.length > 0) return errors.join('; ')
+    }
+    if (typeof d.error === 'string') return typeof d.hint === 'string' ? `${d.error}: ${d.hint}` : d.error
+  }
+  return e instanceof Error ? e.message : String(e)
 }
 
 export const useRun = create<RunState>()((set, get) => {
@@ -360,7 +374,7 @@ export const useRun = create<RunState>()((set, get) => {
       set({ error: null })
       return true
     } catch (e) {
-      set({ error: e instanceof Error ? e.message : String(e) })
+      set({ error: describeError(e) })
       return false
     }
   }
