@@ -466,6 +466,8 @@ body {
 .rp-result-block { margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
 .rp-result-block .out-pre { max-height: 160px; overflow-y: auto; }
 .rp-summary { margin-left: auto; color: var(--mut); font-size: 12px; font-family: ui-monospace, monospace; }
+.rp-apply { margin-left: 12px; font-size: 12px; }
+.rp-note { color: var(--mut); font-size: 12px; }
 .rp-chevron {
   background: none;
   border: none;

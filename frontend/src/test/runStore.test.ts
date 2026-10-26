@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
-  return { ...actual, api: { run: vi.fn(), provideInput: vi.fn(), emit: vi.fn(), done: vi.fn() } }
+  return { ...actual, api: { run: vi.fn(), provideInput: vi.fn(), emit: vi.fn(), done: vi.fn(), applyToRun: vi.fn() } }
 })
 vi.mock('../api/ws', () => ({ connectRun: vi.fn(() => ({ close: vi.fn() })) }))
 
@@ -221,5 +221,40 @@ describe('operator events', () => {
     expect(api.emit).toHaveBeenCalledWith('run-abc123', 'answer', 'yes')
     await useRun.getState().done()
     expect(api.done).toHaveBeenCalledWith('run-abc123')
+  })
+
+  it('workflow_applied updates the run snapshot revision', () => {
+    const run = { id: 'run-abc123', workflow_snapshot: { revision: 1 } } as RunRecord
+    const s = applyEvent({ ...initialRunData(), run }, ev('workflow_applied', null, null, { revision: 4, by: 'operator' }), titleFor)
+    expect(s.run?.workflow_snapshot.revision).toBe(4)
+  })
+
+  it('apply calls the api with the run id', async () => {
+    vi.mocked(api.applyToRun).mockResolvedValue({ revision: 3 })
+    useRun.setState({ run: { id: 'run-abc123' } as RunRecord, error: null })
+    await useRun.getState().apply()
+    expect(api.applyToRun).toHaveBeenCalledWith('run-abc123')
+    expect(useRun.getState().error).toBeNull()
+  })
+
+  it('apply puts a failure in error', async () => {
+    vi.mocked(api.applyToRun).mockRejectedValue(new Error('graph has errors'))
+    useRun.setState({ run: { id: 'run-abc123' } as RunRecord, error: null })
+    await useRun.getState().apply()
+    expect(useRun.getState().error).toBe('graph has errors')
+  })
+
+  it('emit puts a failure in error and reports it', async () => {
+    vi.mocked(api.emit).mockRejectedValue(new Error('no open wake'))
+    useRun.setState({ run: { id: 'run-abc123' } as RunRecord, error: null })
+    await expect(useRun.getState().emit('answer', 'x')).resolves.toBe(false)
+    expect(useRun.getState().error).toBe('no open wake')
+  })
+
+  it('done puts a failure in error and reports it', async () => {
+    vi.mocked(api.done).mockRejectedValue(new Error('run not live'))
+    useRun.setState({ run: { id: 'run-abc123' } as RunRecord, error: null })
+    await expect(useRun.getState().done()).resolves.toBe(false)
+    expect(useRun.getState().error).toBe('run not live')
   })
 })

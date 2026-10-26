@@ -75,9 +75,10 @@ export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
               />
               <button
                 aria-label={`Emit ${o.name}`}
-                onClick={() => {
-                  void emit(o.name, drafts[o.name] ?? '')
-                  setDrafts({ ...drafts, [o.name]: '' })
+                onClick={async () => {
+                  if (await emit(o.name, drafts[o.name] ?? '')) {
+                    setDrafts((d) => ({ ...d, [o.name]: '' }))
+                  }
                 }}
               >
                 Emit

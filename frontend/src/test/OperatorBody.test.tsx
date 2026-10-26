@@ -21,11 +21,12 @@ const outputs = [{ name: 'answer', type: 'any', required: false, many: false }]
 
 const setMode = vi.fn()
 const start = vi.fn()
-const emit = vi.fn()
-const done = vi.fn()
+const emit = vi.fn().mockResolvedValue(true)
+const done = vi.fn().mockResolvedValue(true)
 
 beforeEach(() => {
   vi.clearAllMocks()
+  emit.mockResolvedValue(true)
   useWorkflow.setState({ workflow: { slug: 'wf' } as Workflow })
   useOperator.setState({ status: status(), error: null, paneOpen: false, setMode, start, stop: vi.fn() })
   useRun.setState({ ...initialRunData(), emit, done })
@@ -76,6 +77,23 @@ describe('OperatorBody', () => {
     expect(emit).toHaveBeenCalledWith('answer', 'yes')
     await userEvent.click(screen.getByRole('button', { name: 'Done' }))
     expect(done).toHaveBeenCalled()
+  })
+
+  it('keeps the draft when the emit fails', async () => {
+    emit.mockResolvedValue(false)
+    useRun.setState({ openWakes: [{ port: 'question', iteration: 1, value: 'ok?' }] })
+    render(<OperatorBody outputs={outputs} />)
+    await userEvent.type(screen.getByLabelText('answer'), 'yes')
+    await userEvent.click(screen.getByRole('button', { name: 'Emit answer' }))
+    expect((screen.getByLabelText('answer') as HTMLInputElement).value).toBe('yes')
+  })
+
+  it('clears the draft after a successful emit', async () => {
+    useRun.setState({ openWakes: [{ port: 'question', iteration: 1, value: 'ok?' }] })
+    render(<OperatorBody outputs={outputs} />)
+    await userEvent.type(screen.getByLabelText('answer'), 'yes')
+    await userEvent.click(screen.getByRole('button', { name: 'Emit answer' }))
+    expect((screen.getByLabelText('answer') as HTMLInputElement).value).toBe('')
   })
 
   it('keeps inputs in monitor mode with an owner caption', () => {

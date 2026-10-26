@@ -56,6 +56,7 @@ export default function TimelineTab() {
               <td>{r.iteration}</td>
               <td>
                 <span className={`pill pill-${r.status}`}>{r.status}</span>
+                {r.note && r.status === 'done' && <span className="rp-note"> {r.note}</span>}
               </td>
               <td>{fmtDuration(r.durationMs)}</td>
               <td>{r.cost !== undefined ? fmtCost(r.cost) : '–'}</td>

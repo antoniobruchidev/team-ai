@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { isLive, useRun } from '../store/run'
+import { useWorkflow } from '../store/workflow'
 import CostTab from './runpanel/CostTab'
 import { fmtCost, isBlob, pretty, shortId } from './runpanel/format'
 import LogTab from './runpanel/LogTab'
@@ -22,6 +23,12 @@ export default function RunPanel() {
   const status = useRun((s) => s.status)
   const cost = useRun((s) => s.cost)
   const result = useRun((s) => (s.run && !isLive(s.status) ? (s.run.goal_result ?? null) : null))
+
+  const apply = useRun((s) => s.apply)
+  const canApply = useRun((s) => isLive(s.status) && !!s.run)
+  const snapshotRev = useRun((s) => s.run?.workflow_snapshot?.revision ?? 0)
+  const revision = useWorkflow((s) => s.revision)
+  const stale = canApply && revision > snapshotRev
 
   const summary = runId ? `run #${shortId(runId)} · ${status ?? '…'} · ${fmtCost(cost)}` : 'no run yet'
   const chevron = (
@@ -66,6 +73,14 @@ export default function RunPanel() {
             </button>
           ))}
         </div>
+        <button
+          type="button"
+          className="rp-apply"
+          disabled={!stale}
+          onClick={() => void apply()}
+        >
+          Apply current graph to this run
+        </button>
         <span className="rp-summary">{summary}</span>
         {chevron}
       </div>

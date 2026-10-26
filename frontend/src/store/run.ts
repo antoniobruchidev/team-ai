@@ -78,8 +78,11 @@ export interface RunState extends RunData {
   stop: () => Promise<void>
   step: () => Promise<void>
   provideInput: (value: unknown) => Promise<void>
-  emit: (port: string, value: unknown) => Promise<void>
-  done: () => Promise<void>
+  /** Resolves true on success; on failure the message goes to `error` and it resolves false. */
+  emit: (port: string, value: unknown) => Promise<boolean>
+  done: () => Promise<boolean>
+  /** Applies the current graph to the live run; failures go to `error`. */
+  apply: () => Promise<void>
   attach: (runId: string, titleFor?: (nodeId: string) => string) => Promise<void>
   detach: () => void
   loadRuns: (slug: string) => Promise<void>
@@ -274,7 +277,14 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
         durationMs: 0,
         note,
       }
-      if (applied) return { ...state, timeline: [...state.timeline, row] }
+      if (applied) {
+        const revision = p.revision
+        const run =
+          state.run && typeof revision === 'number'
+            ? { ...state.run, workflow_snapshot: { ...state.run.workflow_snapshot, revision } }
+            : state.run
+        return { ...state, run, timeline: [...state.timeline, row] }
+      }
       const next = putNode({ status: woken ? 'waiting' : 'idle' })
       return {
         ...next,
@@ -343,6 +353,18 @@ export const useRun = create<RunState>()((set, get) => {
     }, 300)
   }
 
+  /** Runs an api call; a failure lands in `error` instead of rejecting. */
+  const attempt = async (call: () => Promise<unknown>): Promise<boolean> => {
+    try {
+      await call()
+      set({ error: null })
+      return true
+    } catch (e) {
+      set({ error: e instanceof Error ? e.message : String(e) })
+      return false
+    }
+  }
+
   return {
     ...initialRunData(),
     runs: [],
@@ -380,12 +402,19 @@ export const useRun = create<RunState>()((set, get) => {
 
     emit: async (port, value) => {
       const id = get().run?.id
-      if (id) await api.emit(id, port, value)
+      if (!id) return false
+      return attempt(() => api.emit(id, port, value))
     },
 
     done: async () => {
       const id = get().run?.id
-      if (id) await api.done(id)
+      if (!id) return false
+      return attempt(() => api.done(id))
+    },
+
+    apply: async () => {
+      const id = get().run?.id
+      if (id) await attempt(() => api.applyToRun(id))
     },
 
     attach: async (runId, titleFor) => {
