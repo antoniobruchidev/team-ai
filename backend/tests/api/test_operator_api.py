@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import queue
@@ -655,7 +656,8 @@ FAKE_SUDO = os.path.join(os.path.dirname(__file__), "..", "operator", "fake_sudo
 # Stands in for the harness-operator's claude: prints its argv, notes and survives the
 # hang-up, ignores SIGTERM (the backend may not signal another user's process), waits.
 STUBBORN_CLAUDE = (
-    "import pathlib, signal, sys, time\n"
+    "import os, pathlib, signal, sys, time\n"
+    "with open(__file__ + '.pids', 'a') as f: f.write(f'{os.getpid()}\\n')\n"
     "signal.signal(signal.SIGHUP, lambda *_: pathlib.Path(__file__ + '.hup').touch())\n"
     "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
     "print('argv:' + ' '.join(sys.argv[1:]), flush=True)\n"
@@ -676,6 +678,11 @@ def os_user_client(settings, tmp_path):
     with TestClient(create_app(s)) as c:
         c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
         yield c
+    # A stop before any report cannot kill it (that needs the reported pid): reap it here.
+    pids = tmp_path / "claude.pids"
+    for pid in pids.read_text().split() if pids.exists() else []:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(int(pid), signal.SIGKILL)
 
 
 def test_an_os_user_session_runs_through_sudo_and_records_the_user(os_user_client, tmp_path):
@@ -778,3 +785,55 @@ def test_start_with_a_missing_os_user_is_a_clear_409(settings, tmp_path):
         r = c.post("/api/workflows/flow/operator/start")
         assert r.status_code == 409
         assert "OS user no-such-harness-user does not exist" in r.text
+
+
+def _seed_session(client, *, os_user, session_id, resumable):
+    store = client.app.state.run_store
+    row = client.portal.call(lambda: store.operator_session_start("flow", 1, "edit", "owner", os_user=os_user))
+    client.portal.call(store.operator_session_set_session_id, row, session_id)
+    client.portal.call(store.operator_session_set_resumable, row, resumable)
+    client.portal.call(store.operator_session_stop, row)
+
+
+def _owner_transcript(settings, session_id):
+    path = settings.claude_projects_dir / "proj" / f"{session_id}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}\n")
+
+
+def test_a_session_run_as_another_os_user_is_not_resumed(os_user_client, settings):
+    """The owner's own conversation lives in the owner's ~/.claude: harness-operator has no
+    such id, and --resume on it aborts the CLI with 'No conversation found'."""
+    _seed_session(os_user_client, os_user=None, session_id=S9, resumable=True)
+    _owner_transcript(settings, S9)
+    _start(os_user_client)
+    argv = _wait(lambda: b"argv:" in _scrollback(os_user_client) and _scrollback(os_user_client))
+    assert b"--resume" not in argv
+    os_user_client.post("/api/workflows/flow/operator/stop")
+
+
+def test_with_an_os_user_the_owners_transcripts_do_not_make_a_session_resumable(os_user_client, settings):
+    _seed_session(os_user_client, os_user="harness-operator", session_id=S9, resumable=False)
+    _owner_transcript(settings, S9)
+    _start(os_user_client)
+    argv = _wait(lambda: b"argv:" in _scrollback(os_user_client) and _scrollback(os_user_client))
+    assert b"--resume" not in argv
+    os_user_client.post("/api/workflows/flow/operator/stop")
+
+
+def test_a_resume_that_exits_before_reporting_is_not_tried_again(settings):
+    """A claude that aborts on --resume exits on its own before its MCP server reports:
+    that id is not resumable, so the next Start begins a fresh conversation."""
+    s = settings.model_copy(update={
+        "claude_command": [sys.executable, "-c", "import sys; print('argv:' + ' '.join(sys.argv[1:]), flush=True)"],
+    })
+    with TestClient(create_app(s)) as c:
+        c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+        _seed_session(c, os_user=None, session_id=S9, resumable=True)
+        _start(c)
+        _wait(lambda: _status(c)["state"] == "stopped")
+        _wait(lambda: _last_session(c)["stopped_at"] is not None)
+        assert _last_session(c)["resumable"] == 0
+        _start(c)
+        argv = _wait(lambda: b"argv:" in _scrollback(c) and _scrollback(c))
+        assert b"--resume" not in argv

@@ -38,6 +38,7 @@ class _Session:
     reader: asyncio.Task | None = None
     report: dict | None = None  # the latest session frame from the operator's MCP server
     abandoned: bool = False  # survived its stop: counted as stopped, its pid left behind
+    stopping: bool = False  # Stop was asked for; an exit without it is the session ending itself
 
 
 # The CLI paints this prompt by positioning words with cursor moves, so spaces between words
@@ -89,6 +90,8 @@ class OperatorService:
         with session ID'."""
         if recorded:
             return True
+        if self.settings.operator_os_user:
+            return False  # that user's transcripts are not the owner's; only its report counts
         try:
             return any(self.settings.claude_projects_dir.glob(f"*/{session_id}.jsonl"))
         except OSError:
@@ -122,7 +125,9 @@ class OperatorService:
         await self._reap(slug)  # a session that ended on its own may still be cleaning up
         mode = (await self.run_store.get_workflow_settings(slug))["operator_mode"]
         last = await self.run_store.last_operator_session(slug)
-        resume = last["session_id"] if last else None
+        # A conversation belongs to the OS user that held it: another user's id aborts --resume.
+        same_user = last is not None and last["os_user"] == self.settings.operator_os_user
+        resume = last["session_id"] if same_user else None
         if resume and not self._resumable(resume, bool(last["resumable"])):
             resume = None  # no persisted transcript: --resume would abort the CLI
         work = self._work_dir(slug)
@@ -176,6 +181,10 @@ class OperatorService:
         if self._sessions.get(slug) is session:
             self.tokens.revoke_operator(slug)
             session.mcp_config.unlink(missing_ok=True)
+        if session.report is None and not session.stopping:
+            # Ended on its own before its MCP server reported (a failed --resume does this):
+            # never resume into it again.
+            await self.run_store.operator_session_set_resumable(session.row_id, False)
         await self.run_store.operator_session_stop(session.row_id)
 
     async def _reap(self, slug: str) -> None:
@@ -191,6 +200,7 @@ class OperatorService:
         s = self._sessions.get(slug)
         if s is None:
             return
+        s.stopping = True
         # Another OS user's session is never signalled directly (its group is led by sudo, as
         # root): it is hung up, then killed through the sudo rule when it reported its pid.
         await s.proc.terminate(STOP_GRACE_S, kill=self._killer(s), hang_up=bool(s.os_user),
