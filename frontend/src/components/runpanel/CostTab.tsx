@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { useRun } from '../../store/run'
+import { costByNode, useRun } from '../../store/run'
 import { fmtCost } from './format'
 
 export default function CostTab() {
@@ -7,17 +7,7 @@ export default function CostTab() {
   const tokensIn = useRun((s) => s.tokensIn)
   const tokensOut = useRun((s) => s.tokensOut)
   const timeline = useRun((s) => s.timeline)
-  const perNode = useMemo(() => {
-    const acc = new Map<string, { title: string; runs: number; cost: number; tokens: number }>()
-    for (const r of timeline) {
-      const row = acc.get(r.nodeId) ?? { title: r.title, runs: 0, cost: 0, tokens: 0 }
-      row.runs += 1
-      row.cost += r.cost ?? 0
-      row.tokens += r.tokens ?? 0
-      acc.set(r.nodeId, row)
-    }
-    return [...acc.entries()]
-  }, [timeline])
+  const perNode = useMemo(() => costByNode(timeline), [timeline])
   return (
     <div className="rp-cost">
       <div className="rp-totals">

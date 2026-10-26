@@ -10,6 +10,7 @@ vi.mock('../api/client', async (importOriginal) => {
 
 import { api } from '../api/client'
 import { MODE_LIMIT_2A, modeLimit, useOperator } from '../store/operator'
+import { useRun } from '../store/run'
 import type { OperatorStatus } from '../types'
 
 const status = (patch: Partial<OperatorStatus> = {}): OperatorStatus => ({
@@ -44,9 +45,40 @@ describe('useOperator', () => {
     expect(useOperator.getState().status?.open_escalations).toBe(0)
   })
 
+  it('acknowledge reloads the selected run once, so the acknowledgement shows', async () => {
+    const reload = vi.fn().mockResolvedValue(undefined)
+    useRun.setState({ reload })
+    vi.mocked(api.operator).mockResolvedValue(status({ open_escalations: 0 }))
+    useOperator.setState({ status: status({ open_escalations: 1 }) })
+    await useOperator.getState().acknowledge('wf')
+    expect(reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('acknowledge reloads the run even when the status did not show the escalation', async () => {
+    const reload = vi.fn().mockResolvedValue(undefined)
+    useRun.setState({ reload })
+    await useOperator.getState().acknowledge('wf')
+    expect(reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('a poll that sees open escalations drop reloads the selected run', async () => {
+    const reload = vi.fn().mockResolvedValue(undefined)
+    useRun.setState({ reload })
+    useOperator.setState({ status: status({ open_escalations: 2 }) })
+    vi.mocked(api.operator).mockResolvedValueOnce(status({ open_escalations: 2 }))
+    await useOperator.getState().load('wf')
+    expect(reload).not.toHaveBeenCalled()
+    vi.mocked(api.operator).mockResolvedValueOnce(status({ open_escalations: 1 }))
+    await useOperator.getState().load('wf')
+    expect(reload).toHaveBeenCalledTimes(1)
+    vi.mocked(api.operator).mockResolvedValueOnce(status({ open_escalations: 3 }))
+    await useOperator.getState().load('wf')
+    expect(reload).toHaveBeenCalledTimes(1)
+  })
+
   it('modeLimit names the OS user, else the 2a sentence', () => {
     expect(modeLimit(status({ os_user: 'harness-operator' }))).toBe(
-      'Runs as harness-operator: it cannot read your token files or the workflows directory.',
+      'Runs as harness-operator: it cannot read your token files or the workflows directory. In edit it can still run code nodes, which run as you.',
     )
     expect(modeLimit(status())).toBe(MODE_LIMIT_2A)
     expect(modeLimit(null)).toBe(MODE_LIMIT_2A)

@@ -29,6 +29,9 @@ export interface TimelineRow {
   cost?: number
   tokens?: number
   note?: string
+  /** A note about the run (who answered, a page, an acknowledgement), not a node execution:
+   * left out of the cost tab and the inspector even when it carries a real node id. */
+  kind?: 'note'
 }
 
 export interface LogLine {
@@ -84,6 +87,9 @@ export interface RunState extends RunData {
   /** Applies the current graph to the live run; failures go to `error`. */
   apply: () => Promise<void>
   attach: (runId: string, titleFor?: (nodeId: string) => string) => Promise<void>
+  /** Refetches the selected run when it has no stream (it finished): events stored after its
+   * end, such as an acknowledgement, show up. A live run gets them from its stream. */
+  reload: () => Promise<void>
   detach: () => void
   loadRuns: (slug: string) => Promise<void>
 }
@@ -145,7 +151,26 @@ const noteRow = (nodeId: string, title: string, iteration: number | null, note: 
   status: 'done',
   durationMs: 0,
   note,
+  kind: 'note',
 })
+
+/** Per-node runs, tokens and cost for the cost tab; note rows are not executions. */
+export function costByNode(timeline: TimelineRow[]): [string, { title: string; runs: number; cost: number; tokens: number }][] {
+  const acc = new Map<string, { title: string; runs: number; cost: number; tokens: number }>()
+  for (const r of timeline) {
+    if (r.kind === 'note') continue
+    const row = acc.get(r.nodeId) ?? { title: r.title, runs: 0, cost: 0, tokens: 0 }
+    row.runs += 1
+    row.cost += r.cost ?? 0
+    row.tokens += r.tokens ?? 0
+    acc.set(r.nodeId, row)
+  }
+  return [...acc.entries()]
+}
+
+/** The node's latest execution row, for the inspector's footer. */
+export const lastNodeRow = (timeline: TimelineRow[], nodeId: string): TimelineRow | undefined =>
+  timeline.findLast((r) => r.nodeId === nodeId && r.kind !== 'note')
 
 /** Pure reducer: folds one run event into the run state. */
 export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (nodeId: string) => string): S {
@@ -257,7 +282,7 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
         tokensOut: state.tokensOut + num(p.tokens_out),
       }
       if (!id) return next
-      const rowIdx = state.timeline.findLastIndex((r) => r.nodeId === id && r.iteration === e.iteration)
+      const rowIdx = state.timeline.findLastIndex((r) => r.nodeId === id && r.iteration === e.iteration && r.kind !== 'note')
       if (rowIdx >= 0) {
         const timeline = [...state.timeline]
         const row = timeline[rowIdx]
@@ -517,6 +542,11 @@ export const useRun = create<RunState>()((set, get) => {
           void refresh(token, true)
         },
       )
+    },
+
+    reload: async () => {
+      const { run, status } = get()
+      if (run && !isLive(status)) await get().attach(run.id)
     },
 
     detach: () => {

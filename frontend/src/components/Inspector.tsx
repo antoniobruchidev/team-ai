@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api/client'
-import { isLive, useRun } from '../store/run'
+import { isLive, lastNodeRow, useRun } from '../store/run'
 import { useWorkflow } from '../store/workflow'
 import type { NodeHistoryEntry, NodeTypeInfo, WfNode } from '../types'
 import OutputView from './OutputView'
@@ -96,7 +96,7 @@ function History({ slug, nodeId }: { slug: string; nodeId: string }) {
 }
 
 function FootStats({ nodeId }: { nodeId: string }) {
-  const row = useRun((s) => s.timeline.findLast((r) => r.nodeId === nodeId))
+  const row = useRun((s) => lastNodeRow(s.timeline, nodeId))
   if (!row) return <span className="insp-muted">no runs yet</span>
   return (
     <span className="insp-muted">

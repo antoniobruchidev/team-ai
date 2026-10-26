@@ -81,7 +81,7 @@ describe('OperatorBody', () => {
   it('shows the OS-user sentence when the operator has its own user', () => {
     useOperator.setState({ status: status({ os_user: 'harness-operator' }) })
     render(<OperatorBody outputs={outputs} />)
-    expect(screen.getByText('Runs as harness-operator: it cannot read your token files or the workflows directory.')).toBeTruthy()
+    expect(screen.getByText('Runs as harness-operator: it cannot read your token files or the workflows directory. In edit it can still run code nodes, which run as you.')).toBeTruthy()
   })
 
   it('offers Start operator when stopped', async () => {

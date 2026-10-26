@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { api } from '../api/client'
 import type { OperatorMode, OperatorStatus } from '../types'
+import { useRun } from './run'
 
 const POLL_MS = 3000
 
@@ -12,7 +13,7 @@ export const MODE_LIMIT_2A =
 /** What bounds the operator: its own OS user when there is one, else the 2a hole. */
 export const modeLimit = (status: OperatorStatus | null): string =>
   status?.os_user
-    ? `Runs as ${status.os_user}: it cannot read your token files or the workflows directory.`
+    ? `Runs as ${status.os_user}: it cannot read your token files or the workflows directory. In edit it can still run code nodes, which run as you.`
     : MODE_LIMIT_2A
 
 export interface OperatorState {
@@ -51,7 +52,11 @@ export const useOperator = create<OperatorState>()((set, get) => {
 
     load: async (slug) => {
       try {
-        set({ status: await api.operator(slug), error: null })
+        const before = get().status?.open_escalations ?? 0
+        const status = await api.operator(slug)
+        set({ status, error: null })
+        // An acknowledgement after a run ended is stored without a stream to carry it.
+        if (status.open_escalations < before) await useRun.getState().reload()
       } catch (e) {
         set({ error: message(e) })
       }
@@ -62,7 +67,12 @@ export const useOperator = create<OperatorState>()((set, get) => {
       if (!get().error) set({ paneOpen: true }) // show the terminal as it boots
     },
     stop: (slug) => act(() => api.stopOperator(slug), slug),
-    acknowledge: (slug) => act(async () => void (await api.acknowledge(slug)), slug),
+    acknowledge: async (slug) => {
+      const before = get().status?.open_escalations ?? 0
+      await act(async () => void (await api.acknowledge(slug)), slug)
+      // The reload above already ran when the status showed the drop.
+      if (!get().error && (get().status?.open_escalations ?? 0) >= before) await useRun.getState().reload()
+    },
 
     setMode: async (slug, mode) => {
       try {

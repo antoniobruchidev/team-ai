@@ -8,7 +8,7 @@ vi.mock('../api/ws', () => ({ connectRun: vi.fn(() => ({ close: vi.fn() })) }))
 
 import { ApiError, api } from '../api/client'
 import { connectRun, type CloseReason } from '../api/ws'
-import { applyEvent, initialRunData, useRun, type RunData } from '../store/run'
+import { applyEvent, costByNode, initialRunData, lastNodeRow, useRun, type RunData } from '../store/run'
 import type { EventType, RunEvent, RunRecord, RunStatus } from '../types'
 
 const titleFor = (id: string) => ({ draft: 'Draft', ask: 'Human input' })[id] ?? id
@@ -139,6 +139,31 @@ describe('applyEvent', () => {
     for (const r of notes) expect(r.nodeId).not.toBe('operator')
   })
 
+  it('note rows are marked and left out of the cost tab and the inspector', () => {
+    const s = play(
+      ev('node_started', 'ask', 1),
+      ev('node_finished', 'ask', 1, { outputs: { value: 'x' } }),
+      ev('node_waiting_input', 'ask', 2, { prompt: 'p' }),
+      ev('node_input_received', 'ask', 2, { value: 'y', by: 'telegram', message_id: 4 }),
+      ev('notified', null, null, { escalate: true }),
+      ev('run_finished', null, null, { status: 'stopped', reason: 'guard:x' }),
+    )
+    expect(s.timeline.map((r) => r.kind)).toEqual([undefined, 'note', 'note', 'note'])
+    // The note row carries the real Human input id; the inspector still shows the node's own row.
+    expect(s.timeline[1].nodeId).toBe('ask')
+    expect(lastNodeRow(s.timeline, 'ask')).toBe(s.timeline[0])
+    expect(costByNode(s.timeline)).toEqual([['ask', { title: 'Human input', runs: 1, cost: 0, tokens: 0 }]])
+  })
+
+  it('usage never lands on a note row', () => {
+    const s = play(
+      ev('node_waiting_input', 'ask', 1, { prompt: 'p' }),
+      ev('node_input_received', 'ask', 1, { value: 'y', by: 'operator' }),
+      ev('usage', 'ask', 1, { cost: 0.5, tokens_in: 1, tokens_out: 1 }),
+    )
+    expect(s.timeline[0]).not.toHaveProperty('cost')
+  })
+
   it('run_finished with a reason adds a row showing it', () => {
     const s = play(ev('run_finished', null, null, { status: 'stopped', reason: 'guard:stop-loss' }))
     expect(s.status).toBe('stopped')
@@ -193,6 +218,27 @@ describe('useRun store', () => {
     expect(s.error).toMatch(/lost connection/i)
     expect(s.nodes.draft.status).toBe('idle')
     expect(run).toHaveBeenCalledTimes(2)
+  })
+
+  it('reload refetches a finished run so events stored after its end show up', async () => {
+    const run = vi.mocked(api.run)
+    run.mockResolvedValueOnce({ run: record('stopped'), events: [ev('run_finished', null, null, { status: 'stopped', reason: 'guard:x' })] })
+    await useRun.getState().attach('run-abc123', titleFor)
+    run.mockResolvedValueOnce({
+      run: record('stopped'),
+      events: [ev('run_finished', null, null, { status: 'stopped', reason: 'guard:x' }), ev('acknowledged', null, null, { via: 'canvas' })],
+    })
+    await useRun.getState().reload()
+    expect(run).toHaveBeenLastCalledWith('run-abc123')
+    expect(useRun.getState().timeline.at(-1)?.note).toBe('Owner acknowledged via canvas')
+  })
+
+  it('reload leaves a live run to its stream', async () => {
+    const run = vi.mocked(api.run)
+    run.mockResolvedValueOnce({ run: record('running'), events: [ev('run_started', null, null)] })
+    await useRun.getState().attach('run-abc123', titleFor)
+    await useRun.getState().reload()
+    expect(run).toHaveBeenCalledTimes(1)
   })
 
   it('late provideInput success does not clear a newer pendingInput', async () => {

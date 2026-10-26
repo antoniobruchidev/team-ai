@@ -20,6 +20,7 @@ export default function TelegramDialog({ onClose }: { onClose: () => void }) {
   const refresh = useCallback(async () => {
     try {
       setStatus(await api.telegram())
+      setError(null)
     } catch (err) {
       setError(errorMessage(err))
     }
@@ -91,18 +92,18 @@ export default function TelegramDialog({ onClose }: { onClose: () => void }) {
         )}
         {status?.configured && !status.paired && (
           <div>
-            Send /pair {status.pairing_code} to {status.bot} in Telegram.
+            {status.pairing_code
+              ? `Send /pair ${status.pairing_code} to ${status.bot} in Telegram.`
+              : 'Pairing closed after too many wrong codes. Forget and save the token again to get a new code.'}
           </div>
         )}
-        {status?.paired && (
-          <>
-            <div>Paired with {status.chat}.</div>
-            <div className="hid-actions">
-              <button type="button" disabled={busy} onClick={() => void forget()}>
-                Forget
-              </button>
-            </div>
-          </>
+        {status?.paired && <div>Paired with {status.chat}.</div>}
+        {status?.configured && (
+          <div className="hid-actions">
+            <button type="button" disabled={busy} onClick={() => void forget()}>
+              Forget
+            </button>
+          </div>
         )}
         {shownError && <div className="sf-error">{shownError}</div>}
         <div className="hid-actions">

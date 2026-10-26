@@ -120,4 +120,44 @@ describe('TelegramDialog', () => {
     })
     expect(api.telegram).toHaveBeenCalledTimes(2)
   })
+
+  it('configured but unpaired offers Forget, which goes back to the token field', async () => {
+    vi.mocked(api.telegram).mockResolvedValue(status({ configured: true, bot: '@b', pairing_code: '9' }))
+    render(<TelegramDialog onClose={() => {}} />)
+    await screen.findByText('Send /pair 9 to @b in Telegram.')
+    vi.mocked(api.telegram).mockResolvedValue(status())
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Forget' }))
+    })
+    expect(api.forgetTelegram).toHaveBeenCalled()
+    expect(await screen.findByLabelText('Bot token')).toBeTruthy()
+  })
+
+  it('a closed pairing window says so instead of /pair null', async () => {
+    vi.mocked(api.telegram).mockResolvedValue(status({ configured: true, bot: '@b', pairing_code: null }))
+    render(<TelegramDialog onClose={() => {}} />)
+    expect(
+      await screen.findByText('Pairing closed after too many wrong codes. Forget and save the token again to get a new code.'),
+    ).toBeTruthy()
+    expect(screen.queryByText(/\/pair/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Forget' })).toBeTruthy()
+  })
+
+  it('a successful refresh clears an earlier refresh error', async () => {
+    vi.useFakeTimers()
+    vi.mocked(api.telegram)
+      .mockResolvedValueOnce(status({ configured: true, bot: '@b', pairing_code: '9' }))
+      .mockRejectedValueOnce(new Error('backend unreachable'))
+      .mockResolvedValue(status({ configured: true, bot: '@b', pairing_code: '9' }))
+    render(<TelegramDialog onClose={() => {}} />)
+    await act(async () => {})
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000)
+    })
+    expect(screen.getByText('backend unreachable')).toBeTruthy()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000)
+    })
+    expect(screen.queryByText('backend unreachable')).toBeNull()
+  })
 })
