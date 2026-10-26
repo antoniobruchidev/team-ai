@@ -104,7 +104,7 @@ frontend/src/test/{merge,workflowSync,operatorStore,OperatorBody,TerminalPane}.t
 - `GET /login?token=<t>`: owner token → `Set-Cookie harness_owner=<t>; HttpOnly; SameSite=Lax; Path=/` and `303` to `/`; anything else `403`. Registered in `create_app` before the SPA catch-all.
 - `python -m app.tokens url [--port N]` prints `http://localhost:<N>/login?token=<owner token>`; default port is `settings.port`.
 
-- [ ] **Step 1: Write the failing tests** in `backend/tests/api/test_identity.py`
+- [x] **Step 1: Write the failing tests** in `backend/tests/api/test_identity.py`
 
 ```python
 def test_untokened_request_is_nobody(settings):
@@ -143,12 +143,12 @@ def test_tokens_url_prints_login_url(settings, capsys):
     assert capsys.readouterr().out.strip().startswith("http://localhost:7441/login?token=")
 ```
 
-- [ ] **Step 2: Run to verify they fail**: `scripts/test.sh tests/api/test_identity.py -q` → import errors.
-- [ ] **Step 3: Implement** `identity.py`, `login.py`, `tokens.py` (`def main(argv: list[str], settings: Settings | None = None) -> None`), `Settings.tokens_dir`, and in `main.py`: `app.state.tokens = TokenStore(settings.tokens_dir)`; include every `/api` router with `dependencies=[Depends(principal)]`; include `login.router` before the SPA mount. In `ws.py` call `principal_ws` first and `await ws.close(code=4401)` when it returns None (accept first, then close, so TestClient sees the code).
-- [ ] **Step 4: Update the test fixtures**: in `conftest.py`, the `client` fixture sets `c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"` after entering the context, and `settings` adds `tokens_dir=tmp_path / "tokens"`. In `test_ws.py` pass `headers=client.headers` to each `websocket_connect` if Starlette does not forward client headers (check by running the file).
-- [ ] **Step 5: Run the whole backend suite**: `scripts/test.sh -q` → all pass (previous 138 plus new).
-- [ ] **Step 6: Vite proxy**: add `'/login': 'http://localhost:7440'` to `frontend/vite.config.ts`.
-- [ ] **Step 7: Commit**: `git commit -m "feat(identity): owner token, login route, nobody on loopback"`
+- [x] **Step 2: Run to verify they fail**: `scripts/test.sh tests/api/test_identity.py -q` → import errors.
+- [x] **Step 3: Implement** `identity.py`, `login.py`, `tokens.py` (`def main(argv: list[str], settings: Settings | None = None) -> None`), `Settings.tokens_dir`, and in `main.py`: `app.state.tokens = TokenStore(settings.tokens_dir)`; include every `/api` router with `dependencies=[Depends(principal)]`; include `login.router` before the SPA mount. In `ws.py` call `principal_ws` first and `await ws.close(code=4401)` when it returns None (accept first, then close, so TestClient sees the code).
+- [x] **Step 4: Update the test fixtures**: in `conftest.py`, the `client` fixture sets `c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"` after entering the context, and `settings` adds `tokens_dir=tmp_path / "tokens"`. In `test_ws.py` pass `headers=client.headers` to each `websocket_connect` if Starlette does not forward client headers (check by running the file).
+- [x] **Step 5: Run the whole backend suite**: `scripts/test.sh -q` → all pass (previous 138 plus new).
+- [x] **Step 6: Vite proxy**: add `'/login': 'http://localhost:7440'` to `frontend/vite.config.ts`.
+- [x] **Step 7: Commit**: `git commit -m "feat(identity): owner token, login route, nobody on loopback"`
 
 ### Task 2: Workflow revision, 409 on stale save, workflow change broadcast
 
@@ -162,7 +162,7 @@ def test_tokens_url_prints_login_url(settings, capsys):
 - `PUT /api/workflows/{slug}`: body `revision` must equal the stored one, else `409` as in Global Constraints; on success the saved document has `revision = stored + 1`, the response is `_result(wf, issues)`, and `workflow_bus.publish(slug, {"type": "workflow_changed", "revision": n, "by": principal.kind, "workflow": doc})`.
 - `WS /ws/workflows/{slug}`: identity required; sends each published payload as JSON; answers text `ping` with `pong`; closes with `{"type": "eof"}` only on server shutdown.
 
-- [ ] **Step 1: Failing tests**
+- [x] **Step 1: Failing tests**
 
 ```python
 def test_put_increments_revision_and_stale_put_gets_409(client):
@@ -187,10 +187,10 @@ def test_ws_workflows_receives_change_with_by_owner(client):
         assert msg["revision"] == wf["revision"] + 1 and msg["workflow"]["name"] == "renamed"
 ```
 
-- [ ] **Step 2: Run to verify they fail.**
-- [ ] **Step 3: Implement** `revision` on the model, the check and bump in `put_workflow` (compare against `store.load(slug).revision`), `Bus`, the WS route (reuse `_answer_pings` from `ws.py`), and `app.state.workflow_bus`.
-- [ ] **Step 4: Run `scripts/test.sh -q`** → pass. Note `tests/api/runs_helpers.py::save` must now send the revision it got from create (`0`).
-- [ ] **Step 5: Commit**: `git commit -m "feat(workflows): revision with 409 on stale save, workflow change websocket"`
+- [x] **Step 2: Run to verify they fail.**
+- [x] **Step 3: Implement** `revision` on the model, the check and bump in `put_workflow` (compare against `store.load(slug).revision`), `Bus`, the WS route (reuse `_answer_pings` from `ws.py`), and `app.state.workflow_bus`.
+- [x] **Step 4: Run `scripts/test.sh -q`** → pass. Note `tests/api/runs_helpers.py::save` must now send the revision it got from create (`0`).
+- [x] **Step 5: Commit**: `git commit -m "feat(workflows): revision with 409 on stale save, workflow change websocket"`
 
 ### Task 3: Operator mode: storage, routes, write guard, 403 table
 
@@ -204,7 +204,7 @@ def test_ws_workflows_receives_change_with_by_owner(client):
 - Routes: `GET /api/workflows/{slug}/operator` → `{"mode": ..., "wake_on_run_end": ...}` (extended in Task 7); `PUT /api/workflows/{slug}/operator/mode` body `{"mode": "edit"|"monitor"}`, owner only, returns the settings dict.
 - Guards applied: `PUT`/`DELETE /api/workflows/{slug}`, `POST /api/workflows/{slug}/runs`, `POST /api/runs/{id}/stop|step|input`, mode route (owner only), and `POST /api/workflows` (owner only).
 
-- [ ] **Step 1: Failing tests**: in `test_runs_operator.py` the store round-trip (`get` defaults to `edit`, `set` then `get`). In `test_mode.py` a parametrized table:
+- [x] **Step 1: Failing tests**: in `test_runs_operator.py` the store round-trip (`get` defaults to `edit`, `set` then `get`). In `test_mode.py` a parametrized table:
 
 ```python
 WRITES = [
@@ -226,10 +226,10 @@ def test_owner_sets_mode(client): ...
 
 The `operator` fixture (in `conftest.py`) returns a TestClient-like wrapper whose headers carry `client.app.state.tokens.issue_operator("flow")`.
 
-- [ ] **Step 2: Run to verify they fail.**
-- [ ] **Step 3: Implement** the table, methods, dependencies, routes, and attach the guards. Read routes for the operator stay open only for its own slug (apply the slug binding in `principal`-level check for paths containing `/workflows/{slug}`: implement as `require_same_slug` used by the read routes of `workflows.py` and `runs.py`).
-- [ ] **Step 4: Run `scripts/test.sh -q`** → pass.
-- [ ] **Step 5: Commit**: `git commit -m "feat(operator): mode storage and routes, write guard with 403 table"`
+- [x] **Step 2: Run to verify they fail.**
+- [x] **Step 3: Implement** the table, methods, dependencies, routes, and attach the guards. Read routes for the operator stay open only for its own slug (apply the slug binding in `principal`-level check for paths containing `/workflows/{slug}`: implement as `require_same_slug` used by the read routes of `workflows.py` and `runs.py`).
+- [x] **Step 4: Run `scripts/test.sh -q`** → pass.
+- [x] **Step 5: Commit**: `git commit -m "feat(operator): mode storage and routes, write guard with 403 table"`
 
 ### Task 4: Operator node type, auto-insertion, validation
 
@@ -243,11 +243,11 @@ The `operator` fixture (in `conftest.py`) returns a TestClient-like wrapper whos
 - `def ensure_operator(wf: Workflow) -> Workflow` in `workflows.py`: adds `Node(id="operator", type="operator", title="Operator", position=Position(x=40, y=140))` when no node of type `operator` exists; `load()` and `create()` apply it.
 - `validate()` adds error `expected exactly one operator node, found {n}` (node_id None).
 
-- [ ] **Step 1: Failing tests**: ports from config; `run` raises; registry export contains `operator` with family `operator`; `WorkflowStore.load` of a file without the node returns one with id `operator`; `create` includes it; `validate` errors on zero and on two operator nodes.
-- [ ] **Step 2: Run to verify they fail.**
-- [ ] **Step 3: Implement**; append `Operator` to `BUILTIN_NODES`; add the node to `workflows/example-loop.json` by hand (position `{"x": 40, "y": 140}`, empty inputs/outputs).
-- [ ] **Step 4: Run `scripts/test.sh -q`** → pass (including `test_example_workflow.py`).
-- [ ] **Step 5: Commit**: `git commit -m "feat(nodes): operator node type, auto-inserted and validated once per workflow"`
+- [x] **Step 1: Failing tests**: ports from config; `run` raises; registry export contains `operator` with family `operator`; `WorkflowStore.load` of a file without the node returns one with id `operator`; `create` includes it; `validate` errors on zero and on two operator nodes.
+- [x] **Step 2: Run to verify they fail.**
+- [x] **Step 3: Implement**; append `Operator` to `BUILTIN_NODES`; add the node to `workflows/example-loop.json` by hand (position `{"x": 40, "y": 140}`, empty inputs/outputs).
+- [x] **Step 4: Run `scripts/test.sh -q`** → pass (including `test_example_workflow.py`).
+- [x] **Step 5: Commit**: `git commit -m "feat(nodes): operator node type, auto-inserted and validated once per workflow"`
 
 ### Task 5: Scheduler: operator wakes, waiting on the operator, emit and done
 
@@ -267,7 +267,7 @@ The `operator` fixture (in `conftest.py`) returns a TestClient-like wrapper whos
 - RunManager: `async emit(run_id, port, value)`, `async done(run_id)` (both raise `RunNotLive`, `emit` re-raises `KeyError`); `on_operator_woken: Callable[[_LiveRun, RunEvent], Awaitable[None]] | None = None` and `on_run_finished` hooks called from `_emit` (Task 8 sets them).
 - Routes: `POST /api/runs/{id}/emit` body `{"port": str, "value": Any}` → `202 {}` (`409` on unknown port); `POST /api/runs/{id}/done` → `202 {}`. Both behind `require_write_for_run`.
 
-- [ ] **Step 1: Failing tests** (Harness from `test_scheduler.py`, plus an `operator` type registered with config-derived ports):
+- [x] **Step 1: Failing tests** (Harness from `test_scheduler.py`, plus an `operator` type registered with config-derived ports):
 
 ```python
 async def test_arrival_wakes_operator_and_run_waits(h):
@@ -289,10 +289,10 @@ async def test_two_arrivals_are_two_wakes(h): ...               # iterations 1 a
 async def test_stop_while_waiting_on_operator_ends_stopped(h): ...
 ```
 
-- [ ] **Step 2: Run to verify they fail.**
-- [ ] **Step 3: Implement** scheduler changes, manager methods, routes, and the API test `test_emit_and_done_routes` in `test_runs_api.py` (operator workflow via `runs_helpers.save`, wait for `waiting`, emit, wait for `completed`).
-- [ ] **Step 4: Run `scripts/test.sh -q`** → pass.
-- [ ] **Step 5: Commit**: `git commit -m "feat(engine): operator wakes keep the run open; emit and done"`
+- [x] **Step 2: Run to verify they fail.**
+- [x] **Step 3: Implement** scheduler changes, manager methods, routes, and the API test `test_emit_and_done_routes` in `test_runs_api.py` (operator workflow via `runs_helpers.save`, wait for `waiting`, emit, wait for `completed`).
+- [x] **Step 4: Run `scripts/test.sh -q`** → pass.
+- [x] **Step 5: Commit**: `git commit -m "feat(engine): operator wakes keep the run open; emit and done"`
 
 ### Task 6: Apply the current graph to a live run
 
@@ -306,7 +306,7 @@ async def test_stop_while_waiting_on_operator_ends_stopped(h): ...
 - RunManager: `async apply(run_id: str, workflow: Workflow, by: str) -> None` → `scheduler.apply`, `update_snapshot`, emit `workflow_applied {"revision": wf.revision, "by": by}`.
 - Route: `POST /api/runs/{run_id}/apply` → loads the current workflow from the store, `validate`, `400` with issues on errors, `404` when the run is not live, `202 {"revision": n}`. Behind `require_write_for_run`.
 
-- [ ] **Step 1: Failing tests**:
+- [x] **Step 1: Failing tests**:
 
 ```python
 async def test_apply_changes_config_at_next_firing(h):
@@ -317,10 +317,10 @@ def test_apply_route_rejects_invalid_graph_and_leaves_run_untouched(client): ...
 def test_apply_route_records_event_and_snapshot(client): ...                     # events contain workflow_applied; GET run's workflow_snapshot has the new revision
 ```
 
-- [ ] **Step 2: Run to verify they fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run `scripts/test.sh -q`** → pass.
-- [ ] **Step 5: Commit**: `git commit -m "feat(engine): apply the current graph to a live run on request"`
+- [x] **Step 2: Run to verify they fail.**
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run `scripts/test.sh -q`** → pass.
+- [x] **Step 5: Commit**: `git commit -m "feat(engine): apply the current graph to a live run on request"`
 
 ### Task 7: Launcher, operator sessions, start/stop/status, terminal WebSocket
 
@@ -353,14 +353,14 @@ def test_apply_route_records_event_and_snapshot(client): ...                    
 - `app.state.operator: OperatorService`; `lifespan` shutdown stops every running operator.
 - Restart behaviour in 2a (Claude's call, narrower than spec §7.1): the operator is a child of the backend, so a backend restart ends the process; `start()` passes `--resume <last session_id>` so the next Start continues the same conversation. Hosting the session under `claude --bg` so it outlives the backend is left to 2b, where the OS-user launcher is rewritten anyway. The operator node's help text says "Restarting the backend stops the operator; Start resumes it."
 
-- [ ] **Step 1: Failing tests**:
+- [x] **Step 1: Failing tests**:
   - `test_launcher.py`: spawn `["python3", "-c", "import sys\nfor line in sys.stdin: sys.stdout.write('echo:' + line); sys.stdout.flush()"]`; `write(b"hi\n")` → a read containing `b"echo:hi"`; `resize(100, 40)` does not raise; `terminate()` → `alive()` False within 6 s; EOF read returns `b""`.
   - `test_files.py`: `system_prompt` exact string; settings for `monitor` contains `"Bash"` in deny and `edit` does not; both contain `Read(<tokens_dir>/**)`; mcp.json env has the three keys; `argv` with and without `session_id`.
   - `test_operator_api.py` with `Settings(claude_command=[python3 echo loop])`: start → status `state` in (`starting`, `idle`) and a session row; start twice → `409`; terminal WS echoes bytes; stop → `state == "stopped"`; killing the pid externally → status `stopped` and queued state unaffected (queue arrives in Task 8); operator token cannot start/stop (`403`); `PUT mode` while running restarts with a new pid.
-- [ ] **Step 2: Run to verify they fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run `scripts/test.sh -q`** → pass. Note the fake claude never writes a session file, so `state` is `starting` while alive; test for `idle` by writing `<claude_sessions_dir>/<pid>.json` with `{"sessionId": "s1", "status": "idle"}` by hand and asserting the status and the recorded `session_id`.
-- [ ] **Step 5: Commit**: `git commit -m "feat(operator): PTY launcher, session records, start/stop/status, terminal websocket"`
+- [x] **Step 2: Run to verify they fail.**
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run `scripts/test.sh -q`** → pass. Note the fake claude never writes a session file, so `state` is `starting` while alive; test for `idle` by writing `<claude_sessions_dir>/<pid>.json` with `{"sessionId": "s1", "status": "idle"}` by hand and asserting the status and the recorded `session_id`.
+- [x] **Step 5: Commit**: `git commit -m "feat(operator): PTY launcher, session records, start/stop/status, terminal websocket"`
 
 ### Task 8: Wake queue, channel WebSocket, delivery and re-send
 
@@ -380,16 +380,16 @@ def test_apply_route_records_event_and_snapshot(client): ...                    
 - `WS /ws/operator/{slug}/channel` (operator token only, bound to slug): on connect sends `replay`; then every published wake; client text frames `{"type": "delivered", "id": n}` → `mark_delivered`; `{"type": "seen_run", "run_id": ...}` → `note_run_call`. The MCP server also calls `note_run_call` implicitly: the API records a tool call for a run when any `/api/runs/{id}` route is hit with an operator token (middleware-free: do it in `require_same_slug`/`require_write_for_run`).
 - `status()["pending_wakes"]` from `wakes_pending_count`.
 
-- [ ] **Step 1: Failing tests** (`test_wake.py` with a `RunStore` on tmp and a `Bus`; `clock` injectable):
+- [x] **Step 1: Failing tests** (`test_wake.py` with a `RunStore` on tmp and a `Bus`; `clock` injectable):
   - enqueue publishes to a subscriber with the exact `content` for value `{"a": 1}` and `k = 0`;
   - replay on reconnect returns the undelivered wake, delivered ones after;
   - `mark_delivered` then `close_run` → `wakes_open` empty and `pending_count` 0;
   - resend: delivered wake, advance clock 61 s, one loop pass → published again; after `note_run_call`, not again;
   - API: operator workflow (`inputs: ["brief"]`), start run → wake row; channel WS as operator receives it; owner cannot open the channel (`4403`); after `POST /done` the row is closed; stop during waiting closes it (Review Focus 3); killing the operator process keeps the row open and a new channel connection replays it (Review Focus 4).
-- [ ] **Step 2: Run to verify they fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run `scripts/test.sh -q`** → pass.
-- [ ] **Step 5: Commit**: `git commit -m "feat(operator): persisted wake queue, channel websocket, delivery and re-send"`
+- [x] **Step 2: Run to verify they fail.**
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run `scripts/test.sh -q`** → pass.
+- [x] **Step 5: Commit**: `git commit -m "feat(operator): persisted wake queue, channel websocket, delivery and re-send"`
 
 ### Task 9: The harness MCP server (tools + channel) over stdio
 
@@ -425,17 +425,17 @@ def test_apply_route_records_event_and_snapshot(client): ...                    
   Write tools retry once on `409` by re-reading the document. `notify`/`relay` are 2b.
 - `python -m app.operator.mcp_server` reads `HARNESS_API`, `HARNESS_OPERATOR_TOKEN`, `HARNESS_SLUG`; builds `httpx.AsyncClient(base_url=HARNESS_API, headers=Bearer)`, a channel that connects with `websockets` to `HARNESS_API` turned into `ws://.../ws/operator/{slug}/channel` with the Bearer header and reconnects every 2 s, and serves stdin/stdout.
 
-- [ ] **Step 1: Failing tests** (in-process: `httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(settings)), base_url="http://t")` with the operator token; stdio via `os.pipe()` pairs wrapped in StreamReader/Writer; a fake channel yielding one wake dict):
+- [x] **Step 1: Failing tests** (in-process: `httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(settings)), base_url="http://t")` with the operator token; stdio via `os.pipe()` pairs wrapped in StreamReader/Writer; a fake channel yielding one wake dict):
   - initialize returns the capability and server name; `tools/list` in `edit` has `emit`, in `monitor` does not;
   - `add_node` then `get_workflow` shows the node and revision bumped;
   - `connect` with a bad port returns `isError` with the 400 issues;
   - `emit` in `monitor` → `isError` and `error == "monitor_mode"`;
   - the fake wake is written out as a `notifications/claude/channel` line with the content and meta, and `delivered(id)` is called;
   - a `409` on `update_node` (simulated by a concurrent PUT between GET and PUT using a hook) is retried once and succeeds.
-- [ ] **Step 2: Run to verify they fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run `scripts/test.sh -q`** → pass. Then a manual smoke, in a shell: start the backend, `echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}' | HARNESS_API=http://127.0.0.1:7440 HARNESS_OPERATOR_TOKEN=<t> HARNESS_SLUG=example-loop backend/.venv/bin/python -m app.operator.mcp_server` prints the initialize result.
-- [ ] **Step 5: Commit**: `git commit -m "feat(operator): harness MCP server with tools and channel over stdio"`
+- [x] **Step 2: Run to verify they fail.**
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run `scripts/test.sh -q`** → pass. Then a manual smoke, in a shell: start the backend, `echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}' | HARNESS_API=http://127.0.0.1:7440 HARNESS_OPERATOR_TOKEN=<t> HARNESS_SLUG=example-loop backend/.venv/bin/python -m app.operator.mcp_server` prints the initialize result.
+- [x] **Step 5: Commit**: `git commit -m "feat(operator): harness MCP server with tools and channel over stdio"`
 
 ### Task 10: The operator skill and the first live session
 
@@ -447,9 +447,9 @@ def test_apply_route_records_event_and_snapshot(client): ...                    
 - `SKILL.md` frontmatter `name: operator`, `description: Use when you are the operator of a Harness canvas workflow: how wakes arrive, how to answer them, what the tools do, and what monitor mode forbids.` Sections, in this order, each one page at most: *Who you are* (one workflow, you own its graph, every other node is your workforce); *The node contract* (ports, config, edges, back-edges, Goal, revision); *Tools* (the Task 9 table with one line each); *Wakes* (the exact `content` format from Task 8, how to read it, answer with `emit` or `done`, one answer per wake, never ignore one); *Live runs* (`apply_to_run` is how an edit reaches a running run); *Modes* (`edit` vs `monitor`; in `monitor` you read and talk to the owner in the pane and nothing else; the refusal text means the owner has to flip the switch; never try another path); *Talking to the owner* (the pane; be brief; say what you changed).
 - `scripts/login.sh`: `cd backend && .venv/bin/python -m app.tokens url --port 7441`. `scripts/dev.sh` prints the same URL after starting the servers. README gains a "Signing in" and an "Operator" section (start from the node, pane, modes, what 2a does not yet enforce: the §9.5 sentence).
 
-- [ ] **Step 1: Write the skill, scripts and README.**
-- [ ] **Step 2: Manual verification** (not automatable; record the transcript in the task's commit message body): run `scripts/dev.sh`, sign in with the printed URL, `curl -X POST -H "Authorization: Bearer $(cat ~/.config/harness/owner_token)" localhost:7440/api/workflows/example-loop/operator/start`, then `python3 - <<'EOF'` connecting a `websockets` client to the terminal WS and printing 2 KiB of output: the Claude Code banner appears and the session loads the skill (the pane shows "operator" skill loaded or the session's first message names the workflow). Then `curl ... /api/workflows/example-loop/runs` after setting the operator node `inputs: ["brief"]` and wiring `brief.text → operator.brief`: within 10 s the terminal output contains `<channel source="harness"`. Stop the operator.
-- [ ] **Step 3: Commit**: `git commit -m "feat(operator): operator skill, login script, README"`
+- [x] **Step 1: Write the skill, scripts and README.**
+- [x] **Step 2: Manual verification** (not automatable; record the transcript in the task's commit message body): run `scripts/dev.sh`, sign in with the printed URL, `curl -X POST -H "Authorization: Bearer $(cat ~/.config/harness/owner_token)" localhost:7440/api/workflows/example-loop/operator/start`, then `python3 - <<'EOF'` connecting a `websockets` client to the terminal WS and printing 2 KiB of output: the Claude Code banner appears and the session loads the skill (the pane shows "operator" skill loaded or the session's first message names the workflow). Then `curl ... /api/workflows/example-loop/runs` after setting the operator node `inputs: ["brief"]` and wiring `brief.text → operator.brief`: within 10 s the terminal output contains `<channel source="harness"`. Stop the operator.
+- [x] **Step 3: Commit**: `git commit -m "feat(operator): operator skill, login script, README"`
 
 ### Task 11: Frontend: sign-in handling, types, API calls
 
@@ -462,11 +462,11 @@ def test_apply_route_records_event_and_snapshot(client): ...                    
 - api: `operator(slug) => OperatorStatus`, `startOperator(slug)`, `stopOperator(slug)`, `setOperatorMode(slug, mode)`, `applyToRun(runId) => {revision}`, `emit(runId, port, value)`, `done(runId)`; `saveWorkflow` unchanged (body carries `revision`).
 - `App.tsx`: when boot fails with `ApiError.status === 401` render `<LoginNeeded/>` instead of the error text: a centred panel with the heading `Not signed in` and the sentence `Run scripts/login.sh in the repo and open the URL it prints.` (exact copy).
 
-- [ ] **Step 1: Failing tests**: `client.test.ts`: a 401 response produces `ApiError` with `status 401`; `api.emit` posts `{port, value}` to `/api/runs/<id>/emit`; `api.setOperatorMode` puts `{mode}`.
-- [ ] **Step 2: Run** `scripts/test-web.sh src/test/client.test.ts` → fail.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run `scripts/test-web.sh`** → pass; `npx tsc -b --noEmit` clean.
-- [ ] **Step 5: Commit**: `git commit -m "feat(web): sign-in panel, operator API calls, new types"`
+- [x] **Step 1: Failing tests**: `client.test.ts`: a 401 response produces `ApiError` with `status 401`; `api.emit` posts `{port, value}` to `/api/runs/<id>/emit`; `api.setOperatorMode` puts `{mode}`.
+- [x] **Step 2: Run** `scripts/test-web.sh src/test/client.test.ts` → fail.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run `scripts/test-web.sh`** → pass; `npx tsc -b --noEmit` clean.
+- [x] **Step 5: Commit**: `git commit -m "feat(web): sign-in panel, operator API calls, new types"`
 
 ### Task 12: Frontend: revision, three-way merge on 409, remote changes, toasts
 
@@ -484,14 +484,14 @@ def test_apply_route_records_event_and_snapshot(client): ...                    
   - `applyRemote(m: WorkflowChanged)`: ignore when `m.revision <= revision`; otherwise `workflow = mergeWorkflows(baseline, local-if-dirty-else-remote, m.workflow)`, `baseline = m.workflow`, `revision = m.revision`, keep `selectedId` if it still exists, refresh ports for nodes whose config changed, and push a toast `{by} {verb} {what}` computed from the diff (`added LLM call "x"`, `removed node "x"`, `changed node "x"`, `connected a → b`, `disconnected a → b`, or `changed the graph` when more than three changes).
   - `open(slug)` subscribes with `connectWorkflow`; `applyRemote` is wired as `onChange`. A `gave_up` close pushes toast `Lost live sync with the graph; reload to resync`.
 
-- [ ] **Step 1: Failing tests**:
+- [x] **Step 1: Failing tests**:
   - `merge.test.ts`: local edits node A's config while remote adds node B → both present; local removes A while remote changes A → A absent; both change A → local wins; remote removes a node that a local new edge targets → edge dropped; result revision is remote's.
   - `workflowSync.test.ts` (store with mocked api and a mocked `connectWorkflow`): PUT returns 409 with a remote that added a node → store holds both the local change and the new node and a second PUT is sent with the server revision; a `workflow_changed` message with higher revision from `operator` applies and pushes a toast containing `operator added`; a message with equal revision is ignored; our own save does not toast.
-- [ ] **Step 2: Run to verify they fail.**
-- [ ] **Step 3: Implement**; mount `<Toasts/>` in `App.tsx`; CSS `.toast` (panel background, 1px line border, 6px radius, fade).
-- [ ] **Step 4: Run `scripts/test-web.sh`** → pass; tsc and lint clean.
-- [ ] **Step 5: Commit**: `git commit -m "feat(web): revision-aware saves with three-way merge, live graph sync, toasts"`
-- [ ] **Step 6: File eyeball tasks** (feature `operator-2a`, path `/?workflow=example-loop`): "A node added by the operator appears on the canvas with a toast naming it" (steps: start the operator, ask it in the pane to add a Text node; expected: node card appears without reload and a toast reads `operator added Text "…"`).
+- [x] **Step 2: Run to verify they fail.**
+- [x] **Step 3: Implement**; mount `<Toasts/>` in `App.tsx`; CSS `.toast` (panel background, 1px line border, 6px radius, fade).
+- [x] **Step 4: Run `scripts/test-web.sh`** → pass; tsc and lint clean.
+- [x] **Step 5: Commit**: `git commit -m "feat(web): revision-aware saves with three-way merge, live graph sync, toasts"`
+- [x] **Step 6: File eyeball tasks** (feature `operator-2a`, path `/?workflow=example-loop`): "A node added by the operator appears on the canvas with a toast naming it" (steps: start the operator, ask it in the pane to add a Text node; expected: node card appears without reload and a toast reads `operator added Text "…"`).
 
 ### Task 13: Frontend: the operator node body, mode switch, wakes
 
@@ -505,12 +505,12 @@ def test_apply_route_records_event_and_snapshot(client): ...                    
 - `OperatorBody` (rendered by `BaseNode` below the ports when `node.type === 'operator'`): a state pill (`stopped`/`starting`/`idle`/`busy`), `Start operator` / `Stop operator` button, `Open terminal` button (toggles the pane), the mode switch as two toggle buttons `edit` | `monitor` with the current one pressed and the sentence under it `Operator may change and run the graph.` or `Operator may only watch and report.`; `pending wakes: n` when > 0; while a run has `openWakes`: one row per open wake (`port · iteration`), one input per output port with an `Emit` button, and a `Done` button; in `monitor` the inputs are still shown (the owner answers), with the caption `Answering as owner`.
 - `flow.ts`: `deletable: node.type !== 'goal' && node.type !== 'operator'`.
 
-- [ ] **Step 1: Failing tests**: store: `start` calls the api and reloads status; `setMode` to `monitor` updates `status.mode`; polling calls `api.operator` on an interval (fake timers). Component: renders `Start operator` when `stopped`; clicking `monitor` calls `setMode(slug,'monitor')`; with one open wake and output `answer`, typing `yes` and clicking `Emit` calls `emit('answer','yes')`; `Done` calls `done()`. Run store: `operator_woken` adds to `openWakes` and sets the node `waiting`; `operator_done` clears.
-- [ ] **Step 2: Run to verify they fail.**
-- [ ] **Step 3: Implement**; CSS `.opnode-*` classes; `node-waiting` pulse already exists.
-- [ ] **Step 4: Run `scripts/test-web.sh`** → pass; tsc and lint clean.
-- [ ] **Step 5: Commit**: `git commit -m "feat(web): operator node body with state, mode switch, start/stop and wake answers"`
-- [ ] **Step 6: File eyeball tasks** (feature `operator-2a`, one page each, path `/?workflow=example-loop`): "Operator node cannot be deleted with the Delete key"; "Mode switch shows monitor after clicking it and the pane's title bar agrees"; "A wired input shows an open wake on the operator node and the run chip reads waiting"; "Emit from the node's input completes the run".
+- [x] **Step 1: Failing tests**: store: `start` calls the api and reloads status; `setMode` to `monitor` updates `status.mode`; polling calls `api.operator` on an interval (fake timers). Component: renders `Start operator` when `stopped`; clicking `monitor` calls `setMode(slug,'monitor')`; with one open wake and output `answer`, typing `yes` and clicking `Emit` calls `emit('answer','yes')`; `Done` calls `done()`. Run store: `operator_woken` adds to `openWakes` and sets the node `waiting`; `operator_done` clears.
+- [x] **Step 2: Run to verify they fail.**
+- [x] **Step 3: Implement**; CSS `.opnode-*` classes; `node-waiting` pulse already exists.
+- [x] **Step 4: Run `scripts/test-web.sh`** → pass; tsc and lint clean.
+- [x] **Step 5: Commit**: `git commit -m "feat(web): operator node body with state, mode switch, start/stop and wake answers"`
+- [x] **Step 6: File eyeball tasks** (feature `operator-2a`, one page each, path `/?workflow=example-loop`): "Operator node cannot be deleted with the Delete key"; "Mode switch shows monitor after clicking it and the pane's title bar agrees"; "A wired input shows an open wake on the operator node and the run chip reads waiting"; "Emit from the node's input completes the run".
 
 ### Task 14: Frontend: terminal pane
 
@@ -523,12 +523,12 @@ def test_apply_route_records_event_and_snapshot(client): ...                    
 - `TerminalPane({ slug, popout }: { slug: string; popout: boolean })`: a `.termpane` floating window (default 720×420 at the bottom-right of `.canvas`, draggable by its title bar with pointer events, resizable by a bottom-right grip), title bar text `Operator · {slug} · {mode}` with buttons `Pop out` (opens `/?workflow={slug}&pane=terminal` in a new tab) and `Close` (toggles `paneOpen`); body is an xterm `Terminal({ convertEol: false, fontSize: 12, theme: { background: '#15171c' } })` with `FitAddon`; binary WS frames → `term.write(new Uint8Array(data))`; `term.onData` → WS binary; `fit()` on mount and on resize → sends `{"resize": [cols, rows]}`; keyboard events inside the pane do not reach the canvas (`stopPropagation` on `keydown` at the pane root, and `isEditable` in `Canvas.tsx` treats `.termpane` as editable).
 - `App.tsx`: when `pane=terminal` is in the URL, render only `<TerminalPane slug popout/>` filling the viewport.
 
-- [ ] **Step 1: Failing test** (xterm mocked with `vi.mock('@xterm/xterm', …)` to a stub recording `write`/`onData`; WebSocket mocked): mount opens a socket to `/ws/operator/example-loop/terminal`; an incoming binary frame is written to the terminal; typing (the stub's `onData` callback) sends a binary frame; `Close` calls `togglePane`.
-- [ ] **Step 2: Run to verify it fails.**
-- [ ] **Step 3: Implement** (`npm i @xterm/xterm@5.5.0 @xterm/addon-fit@0.10.0`).
-- [ ] **Step 4: Run `scripts/test-web.sh`** → pass; tsc and lint clean; `npm run build` succeeds.
-- [ ] **Step 5: Commit**: `git commit -m "feat(web): floating terminal pane for the operator session"`
-- [ ] **Step 6: File eyeball tasks** (feature `operator-2a`): "Operator terminal pane shows the Claude Code session and accepts typing"; "Pop out opens the terminal alone in a new tab"; "Typing in the pane does not trigger canvas shortcuts (Delete, B)".
+- [x] **Step 1: Failing test** (xterm mocked with `vi.mock('@xterm/xterm', …)` to a stub recording `write`/`onData`; WebSocket mocked): mount opens a socket to `/ws/operator/example-loop/terminal`; an incoming binary frame is written to the terminal; typing (the stub's `onData` callback) sends a binary frame; `Close` calls `togglePane`.
+- [x] **Step 2: Run to verify it fails.**
+- [x] **Step 3: Implement** (`npm i @xterm/xterm@5.5.0 @xterm/addon-fit@0.10.0`).
+- [x] **Step 4: Run `scripts/test-web.sh`** → pass; tsc and lint clean; `npm run build` succeeds.
+- [x] **Step 5: Commit**: `git commit -m "feat(web): floating terminal pane for the operator session"`
+- [x] **Step 6: File eyeball tasks** (feature `operator-2a`): "Operator terminal pane shows the Claude Code session and accepts typing"; "Pop out opens the terminal alone in a new tab"; "Typing in the pane does not trigger canvas shortcuts (Delete, B)".
 
 ### Task 15: Frontend: apply-to-run button and operator rows in the run panel
 
@@ -540,20 +540,20 @@ def test_apply_route_records_event_and_snapshot(client): ...                    
 - RunPanel head gains the button `Apply current graph to this run`, enabled only when the run is live and the workflow `revision` is greater than `run.workflow_snapshot.revision`; after a `workflow_applied` event the snapshot revision in state is updated so the button disables.
 - TimelineTab renders the Task 13 operator rows with their `note` in the Status column.
 
-- [ ] **Step 1: Failing tests**: `workflow_applied` updates `run.workflow_snapshot.revision`; `apply` calls the api with the run id.
-- [ ] **Step 2: Run to verify they fail.** **Step 3: Implement.** **Step 4: Run `scripts/test-web.sh`** → pass.
-- [ ] **Step 5: Commit**: `git commit -m "feat(web): apply current graph to a live run; operator rows in the timeline"`
-- [ ] **Step 6: File eyeball task**: "Apply button enables after editing a prompt during a run and the next iteration uses the new prompt" (steps on the example loop with the operator removed from the path; expected outcome in bold).
+- [x] **Step 1: Failing tests**: `workflow_applied` updates `run.workflow_snapshot.revision`; `apply` calls the api with the run id.
+- [x] **Step 2: Run to verify they fail.** **Step 3: Implement.** **Step 4: Run `scripts/test-web.sh`** → pass.
+- [x] **Step 5: Commit**: `git commit -m "feat(web): apply current graph to a live run; operator rows in the timeline"`
+- [x] **Step 6: File eyeball task**: "Apply button enables after editing a prompt during a run and the next iteration uses the new prompt" (steps on the example loop with the operator removed from the path; expected outcome in bold).
 
 ### Task 16: End-to-end pass, docs, and the 2a acceptance
 
 **Files:**
 - Modify: `README.md`, `.eyeball/services.json` only if a command changed (it has not), `docs/superpowers/plans/2026-10-26-harness-canvas-stage2a-operator-core.md` (tick boxes)
 
-- [ ] **Step 1: Full suites**: `scripts/test.sh -q` and `scripts/test-web.sh` pass; `npx tsc -b --noEmit`, `npx oxlint src`, `npm run build` clean.
-- [ ] **Step 2: Spec §17 item 1 walk-through by the implementer**, recorded as a numbered transcript in the commit body: sign in with the printed URL; start the operator from the node; in the pane ask it to add a Text node titled `hello` and connect it to the operator's `brief` input (after setting `inputs: ["brief"]` through the inspector); the node appears with a toast; click Run; the run chip shows `waiting`; the operator pane receives the wake; the operator calls `done`; the run completes. Switch to `monitor`; ask the operator to remove the node; it reports the refusal text verbatim.
-- [ ] **Step 3: File the acceptance eyeball task** (feature `operator-2a`): "First session: operator adds a node, a wired value wakes it, and the run waits until it answers", with the walk-through as steps and the final chip state in bold.
-- [ ] **Step 4: Commit**: `git commit -m "docs: stage 2a walk-through and README"`
+- [x] **Step 1: Full suites**: `scripts/test.sh -q` and `scripts/test-web.sh` pass; `npx tsc -b --noEmit`, `npx oxlint src`, `npm run build` clean.
+- [x] **Step 2: Spec §17 item 1 walk-through by the implementer**, recorded as a numbered transcript in the commit body: sign in with the printed URL; start the operator from the node; in the pane ask it to add a Text node titled `hello` and connect it to the operator's `brief` input (after setting `inputs: ["brief"]` through the inspector); the node appears with a toast; click Run; the run chip shows `waiting`; the operator pane receives the wake; the operator calls `done`; the run completes. Switch to `monitor`; ask the operator to remove the node; it reports the refusal text verbatim.
+- [x] **Step 3: File the acceptance eyeball task** (feature `operator-2a`): "First session: operator adds a node, a wired value wakes it, and the run waits until it answers", with the walk-through as steps and the final chip state in bold.
+- [x] **Step 4: Commit**: `git commit -m "docs: stage 2a walk-through and README"`
 
 ---
 
