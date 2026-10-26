@@ -1,4 +1,4 @@
-import type { RunEvent } from '../types'
+import type { RunEvent, WorkflowChanged } from '../types'
 
 /** `eof`: the server finished the stream; `gave_up`: reconnecting failed too many times. */
 export type CloseReason = 'eof' | 'gave_up'
@@ -71,6 +71,91 @@ export function connectRun(
       attempts = 0
       lastSeq = event.seq
       onEvent(event)
+    }
+    sock.onclose = () => {
+      if (ping !== null) clearInterval(ping)
+      ping = null
+      if (closed || ws !== sock) return
+      if (attempts >= MAX_RECONNECTS) {
+        finish('gave_up')
+        return
+      }
+      attempts += 1
+      retry = setTimeout(open, RECONNECT_MS)
+    }
+  }
+
+  open()
+
+  return {
+    close() {
+      if (closed) return
+      closed = true
+      clearTimers()
+      ws?.close()
+    },
+  }
+}
+
+export function workflowSocketUrl(slug: string): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  return `${proto}//${window.location.host}/ws/workflows/${encodeURIComponent(slug)}`
+}
+
+/**
+ * Streams `workflow_changed` messages for one workflow. Pings like `connectRun` and reconnects
+ * (without a cursor: the stream has no replay) when the socket drops; any message, `pong`
+ * included, proves the link healthy and resets the reconnect budget.
+ */
+export function connectWorkflow(
+  slug: string,
+  onChange: (m: WorkflowChanged) => void,
+  onClose: (reason: CloseReason) => void,
+): RunConnection {
+  let attempts = 0
+  let closed = false
+  let ws: WebSocket | null = null
+  let ping: ReturnType<typeof setInterval> | null = null
+  let retry: ReturnType<typeof setTimeout> | null = null
+
+  const clearTimers = () => {
+    if (ping !== null) clearInterval(ping)
+    if (retry !== null) clearTimeout(retry)
+    ping = retry = null
+  }
+
+  const finish = (reason: CloseReason) => {
+    if (closed) return
+    closed = true
+    clearTimers()
+    ws?.close()
+    onClose(reason)
+  }
+
+  const open = () => {
+    const sock = new WebSocket(workflowSocketUrl(slug))
+    ws = sock
+    sock.onopen = () => {
+      ping = setInterval(() => sock.readyState === WebSocket.OPEN && sock.send('ping'), PING_MS)
+    }
+    sock.onmessage = (msg) => {
+      attempts = 0
+      if (msg.data === 'pong') return
+      let data: unknown
+      try {
+        data = JSON.parse(String(msg.data))
+      } catch {
+        return
+      }
+      if (!data || typeof data !== 'object') return
+      const type = (data as { type?: string }).type
+      if (type === 'eof') {
+        finish('eof')
+        return
+      }
+      const m = data as WorkflowChanged
+      if (type !== 'workflow_changed' || typeof m.revision !== 'number' || !m.workflow) return
+      onChange(m)
     }
     sock.onclose = () => {
       if (ping !== null) clearInterval(ping)

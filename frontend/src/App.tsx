@@ -7,6 +7,7 @@ import Inspector from './components/Inspector'
 import Library from './components/Library'
 import LoginNeeded from './components/LoginNeeded'
 import RunPanel from './components/RunPanel'
+import Toasts from './components/Toasts'
 import TopBar from './components/TopBar'
 import { isLive, useRun } from './store/run'
 import { useWorkflow } from './store/workflow'
@@ -69,6 +70,7 @@ export default function App() {
           )}
         </ReactFlowProvider>
         <Inspector />
+        <Toasts />
       </div>
       <RunPanel />
       <HumanInputDialog />

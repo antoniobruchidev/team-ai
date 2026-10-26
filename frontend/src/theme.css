@@ -38,6 +38,7 @@ body {
   flex: 1;
   min-height: 0;
   display: flex;
+  position: relative;
 }
 
 .library {
@@ -572,3 +573,33 @@ body {
 }
 .login-panel h2 { margin: 0 0 8px; }
 .login-panel p { margin: 0; color: var(--mut); }
+
+/* --- toasts --- */
+.toasts {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 360px;
+  pointer-events: none;
+}
+.toast {
+  background: var(--panel);
+  color: var(--txt);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 12px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+  pointer-events: auto;
+  animation: toast-fade 4s ease forwards;
+}
+@keyframes toast-fade {
+  0% { opacity: 0; transform: translateY(4px); }
+  6% { opacity: 1; transform: none; }
+  88% { opacity: 1; }
+  100% { opacity: 0; }
+}

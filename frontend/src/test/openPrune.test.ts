@@ -9,6 +9,8 @@ vi.mock('../api/client', async (importOriginal) => {
   }
 })
 
+vi.mock('../api/ws', () => ({ connectWorkflow: vi.fn(() => ({ close: vi.fn() })) }))
+
 import { api } from '../api/client'
 import { useWorkflow } from '../store/workflow'
 

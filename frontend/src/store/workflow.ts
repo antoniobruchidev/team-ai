@@ -1,6 +1,17 @@
 import { create } from 'zustand'
 import { ApiError, api } from '../api/client'
-import type { NodeTypeInfo, PortInfo, ValidationIssue, WfEdge, WfNode, Workflow } from '../types'
+import { connectWorkflow, type RunConnection } from '../api/ws'
+import type {
+  NodeTypeInfo,
+  PortInfo,
+  ValidationIssue,
+  WfEdge,
+  WfNode,
+  Workflow,
+  WorkflowChanged,
+} from '../types'
+import { deepEqual, mergeWorkflows, nodeChanged } from './merge'
+import { useToasts } from './toasts'
 
 export interface NodePorts {
   inputs: PortInfo[]
@@ -22,6 +33,8 @@ export interface EdgeRequest {
 export interface WorkflowState {
   registry: NodeTypeInfo[]
   workflow: Workflow | null
+  /** Mirrors `workflow.revision`: the last server revision this canvas has merged. */
+  revision: number
   issues: ValidationIssue[]
   selectedId: string | null
   dirty: boolean
@@ -40,6 +53,7 @@ export interface WorkflowState {
   toggleBack: (id: string) => void
   select: (id: string | null) => void
   save: () => Promise<void>
+  applyRemote: (m: WorkflowChanged) => void
 }
 
 const SAVE_DEBOUNCE_MS = 500
@@ -58,6 +72,42 @@ function schemaDefaults(info: NodeTypeInfo | undefined): Record<string, unknown>
     if (prop && 'default' in prop) config[key] = structuredClone(prop.default)
   }
   return config
+}
+
+const label = (n: WfNode) => n.title || n.id
+
+/**
+ * One line naming what `after` changed relative to `before`, e.g. `added LLM call "x"`. Edges of
+ * added or removed nodes are implied by the node and not listed; more than three changes, or none
+ * that can be named, read `changed the graph`.
+ */
+export function describeChange(before: Workflow, after: Workflow, registry: NodeTypeInfo[]): string {
+  const was = new Map(before.nodes.map((n) => [n.id, n]))
+  const now = new Map(after.nodes.map((n) => [n.id, n]))
+  const nodeLabel = (id: string) => {
+    const n = now.get(id) ?? was.get(id)
+    return n ? label(n) : id
+  }
+  const parts: string[] = []
+  for (const n of after.nodes) {
+    const old = was.get(n.id)
+    if (!old) {
+      const typeTitle = registry.find((t) => t.name === n.type)?.title ?? n.type
+      parts.push(`added ${typeTitle} "${label(n)}"`)
+    } else if (nodeChanged(old, n)) parts.push(`changed node "${label(n)}"`)
+  }
+  for (const n of before.nodes) if (!now.has(n.id)) parts.push(`removed node "${label(n)}"`)
+  const steady = (e: WfEdge) =>
+    was.has(e.source) && was.has(e.target) && now.has(e.source) && now.has(e.target)
+  const oldEdges = new Set(before.edges.map((e) => e.id))
+  const newEdges = new Set(after.edges.map((e) => e.id))
+  for (const e of after.edges)
+    if (!oldEdges.has(e.id) && steady(e)) parts.push(`connected ${nodeLabel(e.source)} → ${nodeLabel(e.target)}`)
+  for (const e of before.edges)
+    if (!newEdges.has(e.id) && steady(e))
+      parts.push(`disconnected ${nodeLabel(e.source)} → ${nodeLabel(e.target)}`)
+  if (parts.length === 0 || parts.length > 3) return 'changed the graph'
+  return parts.join(', ')
 }
 
 function newId(type: string, taken: Set<string>): string {
@@ -87,6 +137,11 @@ let saveChain: Promise<void> = Promise.resolve() // serializes PUTs so they land
 let editSeq = 0 // bumps on every edit; lets save() know whether it saved the latest state
 const portsSeq: Record<string, number> = {} // latest ports request per node
 const portsTimers: Record<string, ReturnType<typeof setTimeout>> = {} // pending refresh per node
+// The last document the server acknowledged (open, a successful PUT, a 409 or a remote change):
+// the common ancestor for three-way merges.
+let baseline: Workflow | null = null
+let inFlight: Workflow | null = null // the document a PUT is carrying right now
+let liveSync: RunConnection | null = null
 
 function cancelPortsRefresh(id?: string) {
   for (const key of id === undefined ? Object.keys(portsTimers) : [id]) {
@@ -172,20 +227,81 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     }, PORTS_DEBOUNCE_MS)
   }
 
-  const putWorkflow = async () => {
+  /** Records a document the server saved: newer revisions only (a late PUT reply loses). */
+  const adoptSaved = (saved: Workflow) => {
     const wf = get().workflow
-    if (!wf) return
+    if (!wf || saved.revision <= get().revision) return
+    baseline = saved
+    set({ workflow: { ...wf, revision: saved.revision }, revision: saved.revision })
+  }
+
+  /**
+   * Merges a newer server document into `local` against the baseline and makes it current,
+   * keeping view state: the selection (if its node survived) and ports of untouched nodes.
+   */
+  const adoptRemote = (local: Workflow, remote: Workflow) => {
+    const prev = get().workflow
+    const merged = baseline ? mergeWorkflows(baseline, local, remote) : remote
+    baseline = remote
+    const kept = new Set(merged.nodes.map((n) => n.id))
+    const portsByNode = { ...get().portsByNode }
+    for (const id of Object.keys(portsByNode)) {
+      if (kept.has(id)) continue
+      delete portsByNode[id]
+      cancelPortsRefresh(id)
+    }
+    const selectedId = get().selectedId
+    set({
+      workflow: merged,
+      revision: merged.revision,
+      portsByNode,
+      selectedId: selectedId !== null && kept.has(selectedId) ? selectedId : null,
+    })
+    const old = new Map((prev?.nodes ?? []).map((n) => [n.id, n]))
+    for (const n of merged.nodes) {
+      const o = old.get(n.id)
+      if (!o || !deepEqual(o.config, n.config)) void refreshPorts(n)
+    }
+  }
+
+  /** One PUT of the current document. `conflict`: a 409 was merged and the save should retry. */
+  const sendOnce = async (): Promise<'ok' | 'conflict' | 'failed'> => {
+    const wf = get().workflow
+    if (!wf) return 'failed'
     const seq = editSeq
-    set({ saving: true })
+    inFlight = wf
     try {
       const res = await api.saveWorkflow(wf)
+      adoptSaved(res.workflow)
       set({ issues: [...res.issues, ...localIssues], dirty: editSeq !== seq })
+      return 'ok'
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        const remote = (err.detail as { workflow?: Workflow } | null)?.workflow
+        if (remote) {
+          adoptRemote(get().workflow ?? wf, remote)
+          set({ dirty: true })
+          return 'conflict'
+        }
+      }
       if (err instanceof ApiError && err.status === 400) {
         const detail = err.detail as { issues?: ValidationIssue[] } | null
         set({ issues: [...(detail?.issues ?? []), ...localIssues] })
       }
       set({ dirty: true })
+      return 'failed'
+    } finally {
+      inFlight = null
+    }
+  }
+
+  const putWorkflow = async () => {
+    if (!get().workflow) return
+    set({ saving: true })
+    try {
+      if ((await sendOnce()) === 'conflict' && (await sendOnce()) === 'conflict') {
+        useToasts.getState().push('Could not save: the graph changed again')
+      }
     } finally {
       set({ saving: false })
     }
@@ -194,6 +310,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
   return {
     registry: [],
     workflow: null,
+    revision: 0,
     issues: [],
     selectedId: null,
     dirty: false,
@@ -208,8 +325,27 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
       cancelPendingSave()
       cancelPortsRefresh()
       localIssues = []
+      liveSync?.close()
+      liveSync = null
       const { workflow, issues } = await api.workflow(slug)
-      set({ workflow, issues, selectedId: null, dirty: false, saving: false, portsByNode: {} })
+      baseline = workflow
+      inFlight = null
+      set({
+        workflow,
+        revision: workflow.revision,
+        issues,
+        selectedId: null,
+        dirty: false,
+        saving: false,
+        portsByNode: {},
+      })
+      liveSync = connectWorkflow(
+        slug,
+        (m) => get().applyRemote(m),
+        (reason) => {
+          if (reason === 'gave_up') useToasts.getState().push('Lost live sync with the graph; reload to resync')
+        },
+      )
       await Promise.all(workflow.nodes.map(refreshPorts))
     },
 
@@ -298,6 +434,20 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
       cancelPendingSave()
       saveChain = saveChain.then(putWorkflow)
       return saveChain
+    },
+
+    applyRemote: (m) => {
+      const wf = get().workflow
+      if (!wf || m.workflow.slug !== wf.slug || m.revision <= get().revision) return
+      // The server echoes our own save to us too, possibly before the PUT replies. Anything else at
+      // that revision would make our PUT fail with 409, whose merge then catches up.
+      if (inFlight && m.by === 'owner' && m.revision === inFlight.revision + 1) {
+        adoptSaved(m.workflow)
+        return
+      }
+      const before = baseline ?? wf
+      adoptRemote(get().dirty ? wf : m.workflow, m.workflow)
+      useToasts.getState().push(`${m.by} ${describeChange(before, m.workflow, get().registry)}`)
     },
   }
 })

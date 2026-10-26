@@ -14,6 +14,8 @@ vi.mock('../api/client', async (importOriginal) => {
   }
 })
 
+vi.mock('../api/ws', () => ({ connectWorkflow: vi.fn(() => ({ close: vi.fn() })) }))
+
 import { ApiError, api } from '../api/client'
 import { isBackEdge, useWorkflow } from '../store/workflow'
 
