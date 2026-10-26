@@ -35,11 +35,13 @@ def create_workflow(body: CreateRequest, request: Request) -> dict:
 
 
 @router.get("/workflows/{slug}", dependencies=[Depends(require_same_slug())])
-def get_workflow(slug: str, request: Request) -> dict:
+async def get_workflow(slug: str, request: Request, p: Principal = Depends(principal)) -> dict:
     try:
         wf = request.app.state.workflow_store.load(slug)
     except FileNotFoundError:
         raise HTTPException(404, "workflow not found")
+    if p.via == "remote":  # opening a workflow on the phone selects it for unrouted Telegram messages
+        await request.app.state.run_store.tg_state_set("last_selected", slug)
     return _result(*validate(wf, request.app.state.registry))
 
 

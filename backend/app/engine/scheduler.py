@@ -74,6 +74,7 @@ class Scheduler:
         self._paused = False
         self._resume = asyncio.Event()  # step credit; also set by stop/failure to wake
         self._waiting: dict[str, asyncio.Future] = {}
+        self._answered_by: dict[str, dict] = {}  # node id -> by / message_id of its pending answer
         self._final: RunStatus | None = None
         self.goal_result: Any = None
         self._only_node: str | None = None
@@ -192,12 +193,15 @@ class Scheduler:
         finally:
             if self._waiting.get(node_id) is fut:
                 del self._waiting[node_id]
-        await self._emit("node_input_received", {"value": value}, node_id, iteration)
+        await self._emit("node_input_received", {"value": value, **self._answered_by.pop(node_id, {"by": "owner"})},
+                         node_id, iteration)
         return value
 
-    def provide_input(self, node_id: str, value: Any) -> None:
+    def provide_input(self, node_id: str, value: Any, by: str = "owner", message_id: int | None = None) -> None:
+        """`by` and `message_id` are recorded on the node_input_received event."""
         fut = self._waiting[node_id]  # KeyError if nothing is waiting on node_id
         if not fut.done():
+            self._answered_by[node_id] = {"by": by, **({"message_id": message_id} if message_id is not None else {})}
             fut.set_result(value)
 
     def _answered(self, iteration: int | None) -> int | None:

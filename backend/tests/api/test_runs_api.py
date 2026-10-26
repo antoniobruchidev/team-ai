@@ -1,3 +1,4 @@
+import json
 import asyncio
 import time
 
@@ -320,3 +321,94 @@ def test_guard_stops_the_run_and_leaves_a_guard_wake(client):
     assert tripped["node_id"] == "g" and tripped["payload"]["values"] == {"value": "trip"}
     open_wakes = client.portal.call(client.app.state.run_store.wakes_open, "guarded")
     assert sorted((w["run_id"], w["port"]) for w in open_wakes) == [(run["id"], "guard"), (run["id"], "run_end")]
+
+
+def _owner_message(client, slug, text, direction="in"):
+    store = client.app.state.run_store
+    return client.portal.call(lambda: store.tg_add(direction, text, slug=slug, chat_id=7))
+
+
+def _waiting_human(client):
+    human_workflow(client, "flow")
+    client.put("/api/workflows/flow/operator/mode", json={"mode": "monitor"})
+    run = start(client, "flow")
+    wait_status(client, run["id"], "waiting")
+    return run
+
+
+def test_relay_answers_with_the_owner_text_and_provenance(client, operator):
+    run = _waiting_human(client)
+    mid = _owner_message(client, "flow", "approved")
+    assert operator.post(f"/api/runs/{run['id']}/relay", json={"node_id": "ask", "message_id": mid}).status_code == 202
+    events = wait_status(client, run["id"], "completed")["events"]
+    got = next(e for e in events if e["type"] == "node_input_received")
+    assert got["payload"] == {"value": "approved", "by": "telegram", "message_id": mid}
+
+
+def test_relay_refuses_out_unknown_and_foreign_messages(client, operator):
+    run = _waiting_human(client)
+    out = _owner_message(client, "flow", "from the bot", direction="out")
+    foreign = _owner_message(client, "other", "not yours")
+    unrouted = _owner_message(client, None, "nobody's")
+    for mid in (out, foreign, unrouted, 9999):
+        r = operator.post(f"/api/runs/{run['id']}/relay", json={"node_id": "ask", "message_id": mid})
+        assert r.status_code == 404, mid
+        assert r.json() == {"detail": "no such owner message for this workflow"}
+    body = client.get(f"/api/runs/{run['id']}").json()
+    assert body["run"]["status"] == "waiting"
+    assert not [e for e in body["events"] if e["type"] == "node_input_received"]
+    # the input still takes a real answer
+    assert client.post(f"/api/runs/{run['id']}/input", json={"node_id": "ask", "value": "yes"}).status_code == 202
+
+
+def test_relay_to_a_node_that_is_not_waiting_is_a_409(client, operator):
+    run = _waiting_human(client)
+    mid = _owner_message(client, "flow", "approved")
+    r = operator.post(f"/api/runs/{run['id']}/relay", json={"node_id": "py", "message_id": mid})
+    assert r.status_code == 409
+
+
+def test_input_records_who_answered(client, operator):
+    human_workflow(client, "flow")
+    for who, by in ((client, "owner"), (operator, "operator")):
+        run = start(client, "flow")
+        wait_status(client, run["id"], "waiting")
+        assert who.post(f"/api/runs/{run['id']}/input", json={"node_id": "ask", "value": "yes"}).status_code == 202
+        events = wait_status(client, run["id"], "completed")["events"]
+        got = next(e for e in events if e["type"] == "node_input_received")
+        assert got["payload"] == {"value": "yes", "by": by}
+
+
+def _waiting_input_wakes(client):
+    wakes = client.portal.call(client.app.state.run_store.wakes_open, "flow")
+    return [w for w in wakes if w["port"] == "waiting_input"]
+
+
+def test_waiting_input_wakes_the_operator(client):
+    human_workflow(client, "flow")
+    run = start(client, "flow")
+    wait_status(client, run["id"], "waiting")
+    [w] = _waiting_input_wakes(client)
+    assert w["run_id"] == run["id"]
+    assert json.loads(w["value_json"]) == {"node_id": "ask", "prompt": "Approve?"}
+    wake = client.app.state.wake
+    client.portal.call(wake.mark_delivered, w["id"])
+    assert _waiting_input_wakes(client) == []  # informational: delivery closes it
+
+
+def test_no_waiting_input_wake_when_the_operator_node_opts_out(client):
+    save(client, "Flow", [{"id": "ask", "type": "human_input", "config": {"prompt": "Approve?"}}],
+         [edge(1, "ask", "value", "goal", "result")], operator_config={"wake_on_waiting_input": False})
+    run = start(client, "flow")
+    wait_status(client, run["id"], "waiting")
+    assert _waiting_input_wakes(client) == []
+
+
+def test_a_remote_read_records_the_last_selected_workflow(client):
+    client.post("/api/workflows", json={"name": "Flow"})
+    state = lambda: client.portal.call(client.app.state.run_store.tg_state_get, "last_selected")  # noqa: E731
+    assert client.get("/api/workflows/flow").status_code == 200
+    assert state() is None  # the local owner does not select
+    remote = {"Authorization": f"Bearer {client.app.state.tokens.remote_token()}"}
+    assert client.get("/api/workflows/flow", headers=remote).status_code == 200
+    assert state() == "flow"

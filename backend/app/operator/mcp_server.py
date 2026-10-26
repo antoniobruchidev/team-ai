@@ -108,6 +108,11 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                "back-off until the owner acknowledges. Pass run_id to tie it to a run.",
                _schema({"text": _STR, "escalate": {"type": "boolean"}, "run_id": _STR}, ("text",)),
                False),
+    "relay": ("Answer a waiting Human input with an owner Telegram message verbatim; message_id is "
+              "from the Telegram wake.",
+              _schema({"run_id": _STR, "node_id": _STR, "message_id": _INT},
+                      ("run_id", "node_id", "message_id")),
+              False),
     "get_mode": ("The operator mode of this workflow: edit or monitor.", _schema(), False),
 }
 
@@ -433,6 +438,10 @@ class HarnessMcp:
     async def tool_notify(self, text: str, escalate: bool = False, run_id: str | None = None) -> dict:
         return await self._req("POST", f"{self._wf_path}/notify",
                                json={"text": text, "escalate": escalate, "run_id": run_id})
+
+    async def tool_relay(self, run_id: str, node_id: str, message_id: int) -> dict:
+        return await self._req("POST", f"/api/runs/{_p(run_id)}/relay",
+                               json={"node_id": node_id, "message_id": message_id})
 
     async def tool_get_mode(self) -> dict:
         return {"mode": await self._mode()}

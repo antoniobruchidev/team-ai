@@ -42,6 +42,26 @@ def _message(row: dict, mode: str, more: int) -> dict:
             f"Value: {row['value_json']}\n"
             "Informational: there is nothing to emit or mark done for it."
         )
+    elif port == TELEGRAM:
+        value = json.loads(row["value_json"])
+        where = "".join([
+            f", escalation {value['escalation_id']}" if value.get("escalation_id") is not None else "",
+            f", run {run_id}" if run_id else "",
+        ])
+        content = (
+            f"Owner message {value['message_id']} via Telegram, workflow {slug}{where}. Mode: {mode}. "
+            f"{more} more queued.\nText: {value['text']}\n"
+            f"To answer a waiting Human input with it verbatim: relay(run_id, node_id, {value['message_id']}). "
+            "To reply: notify(text). Informational: there is nothing to emit or mark done for it."
+        )
+    elif port == WAITING_INPUT:
+        value = json.loads(row["value_json"])
+        content = (
+            f"Human input waiting: workflow {slug}, run {run_id}, node {value['node_id']}. Mode: {mode}. "
+            f"{more} more queued.\nPrompt: {value['prompt']}\n"
+            "Do not answer it on your own initiative. If the owner is away (monitor), page them with "
+            "notify(text, escalate=true). Informational: there is nothing to emit or mark done for it."
+        )
     else:
         content = (
             f"Wake: workflow {slug}, run {run_id}, port {port}, iteration {n}. Mode: {mode}. {more} more queued.\n"
@@ -51,6 +71,10 @@ def _message(row: dict, mode: str, more: int) -> dict:
     # Claude Code validates the channel notification's meta as record<string, string>: a
     # number or a null fails it and the whole notification is dropped.
     raw = {"wake_id": row["id"], "run_id": run_id, "port": port, "iteration": n, "mode": mode}
+    if port == TELEGRAM:
+        raw["message_id"] = json.loads(row["value_json"])["message_id"]
+    elif port == WAITING_INPUT:
+        raw["node_id"] = json.loads(row["value_json"])["node_id"]
     meta = {k: str(v) for k, v in raw.items() if v is not None}
     return {"type": "wake", "id": row["id"], "content": content, "meta": meta}
 
@@ -165,6 +189,12 @@ class WakeService:
     async def on_guard_tripped(self, live: _LiveRun, event: RunEvent) -> None:
         await self.enqueue(live.slug, live.run_id, GUARD, None, event.payload, await self._mode(live.slug))
 
+    async def on_waiting_input(self, live: _LiveRun, event: RunEvent) -> None:
+        if await self._operator_flag(live, "wake_on_waiting_input"):
+            await self.enqueue(live.slug, live.run_id, WAITING_INPUT, None,
+                               {"node_id": event.node_id, "prompt": event.payload.get("prompt")},
+                               await self._mode(live.slug))
+
     async def on_run_finished(self, live: _LiveRun, event: RunEvent) -> None:
         await self.close_run(live.run_id, "run_finished")
         if await self._wake_on_run_end(live):
@@ -174,6 +204,10 @@ class WakeService:
     async def _wake_on_run_end(self, live: _LiveRun) -> bool:
         if not (await self.run_store.get_workflow_settings(live.slug))["wake_on_run_end"]:
             return False
+        return await self._operator_flag(live, "wake_on_run_end")
+
+    async def _operator_flag(self, live: _LiveRun, flag: str) -> bool:
+        """The run snapshot's operator node config for `flag` (true by default); false with no operator node."""
         snapshot = (await self.run_store.get_run(live.run_id)).workflow_snapshot
         op = next((n for n in snapshot.get("nodes", []) if n.get("type") == "operator"), None)
-        return op is not None and bool((op.get("config") or {}).get("wake_on_run_end", True))
+        return op is not None and bool((op.get("config") or {}).get(flag, True))

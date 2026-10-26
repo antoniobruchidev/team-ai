@@ -130,6 +130,7 @@ class RunManager:
         self.on_operator_answered: Hook | None = None  # operator_emitted and operator_done
         self.on_run_finished: Hook | None = None
         self.on_guard_tripped: Hook | None = None
+        self.on_waiting_input: Hook | None = None
 
     # --- lifecycle ---------------------------------------------------------
 
@@ -264,6 +265,7 @@ class RunManager:
             "operator_done": self.on_operator_answered,
             "run_finished": self.on_run_finished,
             "guard_tripped": self.on_guard_tripped,
+            "node_waiting_input": self.on_waiting_input,
         }.get(type_)
         if hook is not None:
             try:
@@ -335,9 +337,11 @@ class RunManager:
             live.scheduler.set_step_mode(True)
         live.scheduler.step()
 
-    async def provide_input(self, run_id: str, node_id: str, value: Any) -> None:
+    async def provide_input(
+        self, run_id: str, node_id: str, value: Any, *, by: str = "owner", message_id: int | None = None
+    ) -> None:
         """Raises RunNotLive, or KeyError when nothing is waiting on node_id."""
-        self._get(run_id).scheduler.provide_input(node_id, value)
+        self._get(run_id).scheduler.provide_input(node_id, value, by, message_id)
 
     async def emit(self, run_id: str, port: str, value: Any, iteration: int | None = None) -> None:
         """The operator emits on one of its outputs, answering the wake `iteration` (else the

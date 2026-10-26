@@ -16,6 +16,7 @@ from app.nodes.registry import Registry
 from app.operator.escalation import EscalationService
 from app.operator.launcher import Launcher
 from app.operator.service import OperatorService
+from app.operator.routing import Router
 from app.operator.telegram import TelegramService
 from app.operator.wake import WakeService
 from app.providers.catalog import Catalog
@@ -41,6 +42,7 @@ async def lifespan(app: FastAPI):
         manager.on_operator_woken = wake.on_operator_woken
         manager.on_operator_answered = wake.on_operator_answered
         manager.on_run_finished = wake.on_run_finished
+        manager.on_waiting_input = wake.on_waiting_input
         app.state.run_manager = manager
         app.state.wake = wake
         app.state.operator = OperatorService(settings, app.state.tokens, run_store, Launcher())
@@ -50,6 +52,9 @@ async def lifespan(app: FastAPI):
         escalations = EscalationService(run_store, app.state.telegram, app.state.workflow_store, manager.record_event)
         app.state.escalations = escalations
         app.state.telegram.on_callback = escalations.on_callback
+        app.state.telegram.on_message = Router(
+            run_store, app.state.telegram, escalations, wake, app.state.workflow_store
+        ).route
 
         async def on_guard_tripped(live, event):
             try:

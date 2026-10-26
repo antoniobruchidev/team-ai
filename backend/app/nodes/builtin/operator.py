@@ -17,6 +17,7 @@ class OperatorConfig(BaseModel):
     inputs: list[str] = []
     outputs: list[str] = []
     wake_on_run_end: bool = True
+    wake_on_waiting_input: bool = True
     escalation_interval_s: int = Field(300, gt=0)  # gap before the first reminder; doubles up to the cap
     escalation_cap_s: int = Field(1800, gt=0)
 

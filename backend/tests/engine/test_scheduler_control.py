@@ -112,7 +112,7 @@ async def test_wait_input_blocks_until_provided_and_emits_events(h):
     s.provide_input("q", "bob")
     assert await run == "completed"
     assert s.status == "completed"
-    assert h.of_type("node_input_received") == [("node_input_received", {"value": "bob"}, "q", 1)]
+    assert h.of_type("node_input_received") == [("node_input_received", {"value": "bob", "by": "owner"}, "q", 1)]
     assert ("node_finished", {"outputs": {"text": "bob"}}, "e", 1) in h.events
     with pytest.raises(KeyError):
         s.provide_input("q", "too late")

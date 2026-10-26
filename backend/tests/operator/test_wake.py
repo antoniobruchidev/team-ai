@@ -194,8 +194,10 @@ async def test_acks_bound_to_a_slug_ignore_other_workflows(wake, store):
 
 async def test_info_wakes_survive_run_end_and_close_on_delivery(wake, store):
     ids = {}
-    for port in ("guard", "telegram", "waiting_input", "run_end"):
-        ids[port] = await wake.enqueue("flow", "r1", port, None, {"a": 1}, "monitor")
+    values = {"guard": {"message": "m"}, "telegram": {"message_id": 1, "text": "t", "escalation_id": None},
+              "waiting_input": {"node_id": "ask", "prompt": "p"}, "run_end": {"status": "completed"}}
+    for port, value in values.items():
+        ids[port] = await wake.enqueue("flow", "r1", port, None, value, "monitor")
     work = await wake.enqueue("flow", "r1", "brief", 1, "x", "monitor")
     await wake.close_run("r1", "run_finished")
     assert sorted(r["port"] for r in await store.wakes_open("flow")) == ["guard", "run_end", "telegram", "waiting_input"]
@@ -215,3 +217,39 @@ async def test_guard_wake_text(wake, bus):
         'Value: {"message": "stop-loss"}\n'
         "Informational: there is nothing to emit or mark done for it."
     )
+
+
+async def test_telegram_wake_text_and_meta_are_exact(wake, bus):
+    q = bus.subscribe("wake:flow")
+    value = {"message_id": 5, "text": "go ahead", "escalation_id": 2}
+    wid = await wake.enqueue("flow", "r1", "telegram", None, value, "monitor")
+    [msg] = _drain(q)
+    assert msg["content"] == (
+        "Owner message 5 via Telegram, workflow flow, escalation 2, run r1. Mode: monitor. 0 more queued.\n"
+        "Text: go ahead\n"
+        "To answer a waiting Human input with it verbatim: relay(run_id, node_id, 5). "
+        "To reply: notify(text). Informational: there is nothing to emit or mark done for it."
+    )
+    assert msg["meta"] == {"wake_id": str(wid), "run_id": "r1", "port": "telegram", "mode": "monitor",
+                           "message_id": "5"}
+
+
+async def test_telegram_wake_text_without_escalation_or_run(wake, bus):
+    q = bus.subscribe("wake:flow")
+    await wake.enqueue("flow", "", "telegram", None, {"message_id": 6, "text": "x", "escalation_id": None}, "edit")
+    [msg] = _drain(q)
+    assert msg["content"].startswith("Owner message 6 via Telegram, workflow flow. Mode: edit. 0 more queued.\n")
+
+
+async def test_waiting_input_wake_text_and_meta_are_exact(wake, bus):
+    q = bus.subscribe("wake:flow")
+    wid = await wake.enqueue("flow", "r1", "waiting_input", None, {"node_id": "ask", "prompt": "Approve?"}, "edit")
+    [msg] = _drain(q)
+    assert msg["content"] == (
+        "Human input waiting: workflow flow, run r1, node ask. Mode: edit. 0 more queued.\n"
+        "Prompt: Approve?\n"
+        "Do not answer it on your own initiative. If the owner is away (monitor), page them with "
+        "notify(text, escalate=true). Informational: there is nothing to emit or mark done for it."
+    )
+    assert msg["meta"] == {"wake_id": str(wid), "run_id": "r1", "port": "waiting_input", "mode": "edit",
+                           "node_id": "ask"}

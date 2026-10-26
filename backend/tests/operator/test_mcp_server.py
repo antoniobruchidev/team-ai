@@ -351,3 +351,13 @@ async def test_notify_is_listed_in_monitor_and_posts_to_notify(api, owner, app, 
         assert _text(await s.call("notify", text="ping")) == {"message_id": 7}
         assert sent == [("ping", "flow")]
         assert _text(await s.call("notify", text="page me", escalate=True)) == {"escalation_id": 1}
+
+
+async def test_relay_is_listed_in_monitor_and_posts_to_relay(api, owner, app):
+    await _save(owner, [])
+    await _monitor(owner)
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        names = {t["name"] for t in (await s.request("tools/list"))["result"]["tools"]}
+        assert "relay" in names
+        res = await s.call("relay", run_id="nope", node_id="ask", message_id=1)
+        assert res["isError"] and "404" in json.dumps(res)  # an unknown run, but the call reached the API

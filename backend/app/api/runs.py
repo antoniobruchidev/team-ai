@@ -29,6 +29,11 @@ class InputRequest(BaseModel):
     value: Any = None
 
 
+class RelayRequest(BaseModel):
+    node_id: str
+    message_id: int
+
+
 class EmitRequest(BaseModel):
     port: str
     value: Any = None
@@ -88,9 +93,9 @@ async def get_run(run_id: str, request: Request) -> dict:
     return {"run": record.model_dump(), "events": [e.model_dump() for e in events]}
 
 
-async def _control(request: Request, action: str, run_id: str, *args) -> None:
+async def _control(request: Request, action: str, run_id: str, *args, **kwargs) -> None:
     try:
-        await getattr(_manager(request), action)(run_id, *args)
+        await getattr(_manager(request), action)(run_id, *args, **kwargs)
     except RunNotLive:
         raise HTTPException(404, "run is not live")
 
@@ -108,11 +113,29 @@ async def step_run(run_id: str, request: Request) -> dict:
 
 
 @router.post("/runs/{run_id}/input", status_code=202, dependencies=[Depends(require_write_for_run())])
-async def provide_input(run_id: str, body: InputRequest, request: Request) -> dict:
+async def provide_input(
+    run_id: str, body: InputRequest, request: Request, p: Principal = Depends(principal)
+) -> dict:
+    await _answer(request, run_id, body.node_id, body.value, by="operator" if p.kind == "operator" else "owner")
+    return {}
+
+
+async def _answer(request: Request, run_id: str, node_id: str, value: Any, **provenance) -> None:
     try:
-        await _control(request, "provide_input", run_id, body.node_id, body.value)
+        await _control(request, "provide_input", run_id, node_id, value, **provenance)
     except KeyError:
-        raise HTTPException(409, f"node {body.node_id} is not waiting for input")
+        raise HTTPException(409, f"node {node_id} is not waiting for input")
+
+
+@router.post("/runs/{run_id}/relay", status_code=202, dependencies=[Depends(require_same_slug_for_run())])
+async def relay(run_id: str, body: RelayRequest, request: Request) -> dict:
+    """Answer a waiting Human input with an owner message of this run's workflow, verbatim."""
+    store = request.app.state.run_store
+    row = await store.tg_get(body.message_id)
+    slug = (await store.get_run(run_id)).workflow_slug  # the dependency already found the run
+    if row is None or row["direction"] != "in" or row["workflow_slug"] != slug:
+        raise HTTPException(404, "no such owner message for this workflow")
+    await _answer(request, run_id, body.node_id, row["text"], by="telegram", message_id=row["id"])
     return {}
 
 
