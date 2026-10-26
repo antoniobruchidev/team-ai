@@ -57,7 +57,7 @@ async def test_enqueue_publishes_exact_content(wake, bus, store):
             'Value: {"a": 1}\n'
             "Answer with the harness tools: emit(run_id, port, value) or done(run_id)."
         ),
-        "meta": {"wake_id": wid, "run_id": "r1", "port": "brief", "iteration": 1, "mode": "edit"},
+        "meta": {"wake_id": str(wid), "run_id": "r1", "port": "brief", "iteration": "1", "mode": "edit"},
     }
     [row] = await store.wakes_open("flow")
     assert row["id"] == wid and row["run_id"] == "r1" and row["delivered"] is None
@@ -79,7 +79,7 @@ async def test_replay_undelivered_first_then_delivered(wake):
     await wake.mark_delivered(first)
     replay = await wake.replay("flow")
     assert [m["id"] for m in replay] == [second, first]
-    assert all(m["type"] == "wake" and m["meta"]["wake_id"] == m["id"] for m in replay)
+    assert all(m["type"] == "wake" and m["meta"]["wake_id"] == str(m["id"]) for m in replay)
     assert await wake.replay("other") == []
 
 
@@ -142,6 +142,30 @@ async def test_resend_loop_runs_passes(store, bus):
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
     assert msg["id"] == wid
+
+
+async def test_run_end_wake_has_its_own_wording_and_string_meta(wake, bus):
+    q = bus.subscribe("wake:flow")
+    wid = await wake.enqueue("flow", "r1", "run_end", None, {"status": "completed"}, "monitor")
+    [msg] = _drain(q)
+    assert msg["content"] == (
+        "Run ended: workflow flow, run r1. Mode: monitor. 0 more queued.\n"
+        'Value: {"status": "completed"}\n'
+        "The run is finished: there is nothing to emit or mark done for it."
+    )
+    # Claude Code's channel schema is meta: record<string, string>; a null is left out.
+    assert msg["meta"] == {"wake_id": str(wid), "run_id": "r1", "port": "run_end", "mode": "monitor"}
+
+
+async def test_every_meta_value_is_a_string(wake, bus):
+    q = bus.subscribe("wake:flow")
+    await wake.enqueue("flow", "r1", "brief", 3, {"a": 1}, "edit")
+    await wake.enqueue("flow", "r1", "brief", None, "x", "edit")
+    msgs = _drain(q) + await wake.replay("flow")
+    assert len(msgs) == 4
+    for m in msgs:
+        assert m["meta"] and all(isinstance(k, str) and isinstance(v, str) for k, v in m["meta"].items())
+    assert "iteration" not in msgs[1]["meta"]
 
 
 async def test_run_end_wake_closes_on_delivery_and_is_not_resent(wake, store, bus, clock):

@@ -7,6 +7,7 @@ from pathlib import Path
 from app.config import Settings
 
 BACKEND = Path(__file__).resolve().parents[2]
+SERVER_NAME = "harness"  # the MCP server's name in mcp.json, its tools' prefix and its channel
 
 _DENY = [
     "Edit(workflows/**)", "Write(workflows/**)", "NotebookEdit(workflows/**)",
@@ -52,13 +53,17 @@ def write_mcp_config(dir: Path, api_url: str, token: str, slug: str, python: Pat
         "cwd": str(BACKEND),
         "env": {"HARNESS_API": api_url, "HARNESS_OPERATOR_TOKEN": token, "HARNESS_SLUG": slug},
     }
-    return _write_private(dir / "mcp.json", {"mcpServers": {"harness": server}})
+    return _write_private(dir / "mcp.json", {"mcpServers": {SERVER_NAME: server}})
 
 
 def argv(settings: Settings, mcp_config: Path, settings_file: Path, prompt: str, session_id: str | None) -> list[str]:
     return [
         *settings.claude_command,
         "--mcp-config", str(mcp_config),
+        # Without this the CLI skips the harness server's wakes ("server harness not in
+        # --channels list for this session"); --channels takes only allowlisted plugins.
+        # The session shows a one-time confirmation for it at startup, in the terminal pane.
+        "--dangerously-load-development-channels", f"server:{SERVER_NAME}",
         "--settings", str(settings_file),
         "--append-system-prompt", prompt,
     ] + (["--resume", session_id] if session_id else [])

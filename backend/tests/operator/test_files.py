@@ -61,7 +61,11 @@ def test_mcp_config(tmp_path):
 
 def test_argv_with_and_without_session():
     s = Settings(claude_command=["claude", "--x"])
-    base = ["claude", "--x", "--mcp-config", "/m.json", "--settings", "/s.json", "--append-system-prompt", "P"]
+    # Claude Code 2.1.310 drops a non-plugin server's channel notifications unless the
+    # session names it as a development channel: `server:<name>`.
+    base = ["claude", "--x", "--mcp-config", "/m.json",
+            "--dangerously-load-development-channels", "server:harness",
+            "--settings", "/s.json", "--append-system-prompt", "P"]
     assert files.argv(s, Path("/m.json"), Path("/s.json"), "P", None) == base
     assert files.argv(s, Path("/m.json"), Path("/s.json"), "P", "abc") == [*base, "--resume", "abc"]
 

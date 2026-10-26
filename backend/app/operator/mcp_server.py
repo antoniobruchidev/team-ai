@@ -25,6 +25,10 @@ log = logging.getLogger(__name__)
 
 SERVER_INFO = {"name": "harness", "version": "0.1"}
 CHANNEL_METHOD = "notifications/claude/channel"
+# Claude Code drops a channel on a connection that negotiated a "modern" revision (one with no
+# unsolicited notification path). server/discover answers "method not found", which keeps the
+# connection legacy, and initialize answers a legacy revision: the client's, else the newest.
+LEGACY_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07")
 INSTRUCTIONS = (
     "This server makes you the operator of one Harness canvas workflow. Wakes arrive as "
     '<channel source="harness"> blocks naming the run, port and iteration of a value that '
@@ -124,12 +128,15 @@ class HarnessMcp:
         api: httpx.AsyncClient,
         slug: str,
         channel: Callable[[], AsyncIterator[dict]] | None,
+        channel_retry_s: float = 2.0,
     ) -> None:
         """`channel()` yields wake frames `{"id", "content", "meta"}`; the object also has
-        `delivered(id)` (sync or async), called once each wake has been written out."""
+        `delivered(id)` (sync or async), called once each wake has been written out. When the
+        feed fails, `channel()` is called again after `channel_retry_s`."""
         self.api = api
         self.slug = slug
         self.channel = channel
+        self.channel_retry_s = channel_retry_s
         self._writer: asyncio.StreamWriter | None = None
         self._write_lock = asyncio.Lock()
         self._channel_task: asyncio.Task | None = None
@@ -196,7 +203,11 @@ class HarnessMcp:
     async def _dispatch(self, method: str, params: dict) -> dict:
         if method == "initialize":
             return {
-                "protocolVersion": params.get("protocolVersion"),
+                "protocolVersion": (
+                    params.get("protocolVersion")
+                    if params.get("protocolVersion") in LEGACY_PROTOCOL_VERSIONS
+                    else LEGACY_PROTOCOL_VERSIONS[0]
+                ),
                 "capabilities": {"tools": {}, "experimental": {"claude/channel": {}}},
                 "serverInfo": SERVER_INFO,
                 "instructions": INSTRUCTIONS,
@@ -216,20 +227,29 @@ class HarnessMcp:
             self._channel_task = asyncio.create_task(self._pump_channel())
 
     async def _pump_channel(self) -> None:
-        try:
-            async for wake in self.channel():
-                await self._send({
-                    "jsonrpc": "2.0",
-                    "method": CHANNEL_METHOD,
-                    "params": {"content": wake["content"], "meta": wake.get("meta") or {}},
-                })
-                acked = self.channel.delivered(wake["id"])
-                if inspect.isawaitable(acked):
-                    await acked
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("harness mcp: the channel stopped")
+        """Writes each wake out as a channel notification, for as long as the session lasts:
+        a malformed wake is skipped and a failed feed is restarted after channel_retry_s."""
+        while True:
+            try:
+                async for wake in self.channel():
+                    if not isinstance(wake, dict) or not isinstance(wake.get("content"), str) \
+                            or "id" not in wake:
+                        log.warning("harness mcp: skipping a malformed wake: %r", wake)
+                        continue
+                    await self._send({
+                        "jsonrpc": "2.0",
+                        "method": CHANNEL_METHOD,
+                        "params": {"content": wake["content"], "meta": wake.get("meta") or {}},
+                    })
+                    acked = self.channel.delivered(wake["id"])
+                    if inspect.isawaitable(acked):
+                        await acked
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("harness mcp: the channel failed; restarting in %ss",
+                              self.channel_retry_s)
+            await asyncio.sleep(self.channel_retry_s)
 
     # -- tools -------------------------------------------------------------
 
@@ -496,6 +516,8 @@ class WsChannel:
                             yield msg
             except (OSError, WebSocketException) as exc:
                 log.warning("harness channel: %s; reconnecting in %ss", exc, self.retry_s)
+            except Exception:  # noqa: BLE001 - nothing may end the feed for good
+                log.exception("harness channel failed; reconnecting in %ss", self.retry_s)
             finally:
                 self._ws = None
             await asyncio.sleep(self.retry_s)

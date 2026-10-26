@@ -27,12 +27,22 @@ def bus_key(slug: str) -> str:
 
 def _message(row: dict, mode: str, more: int) -> dict:
     slug, run_id, port, n = row["workflow_slug"], row["run_id"], row["port"], row["iteration"]
-    content = (
-        f"Wake: workflow {slug}, run {run_id}, port {port}, iteration {n}. Mode: {mode}. {more} more queued.\n"
-        f"Value: {row['value_json']}\n"
-        "Answer with the harness tools: emit(run_id, port, value) or done(run_id)."
-    )
-    meta = {"wake_id": row["id"], "run_id": run_id, "port": port, "iteration": n, "mode": mode}
+    if port == RUN_END:
+        content = (
+            f"Run ended: workflow {slug}, run {run_id}. Mode: {mode}. {more} more queued.\n"
+            f"Value: {row['value_json']}\n"
+            "The run is finished: there is nothing to emit or mark done for it."
+        )
+    else:
+        content = (
+            f"Wake: workflow {slug}, run {run_id}, port {port}, iteration {n}. Mode: {mode}. {more} more queued.\n"
+            f"Value: {row['value_json']}\n"
+            "Answer with the harness tools: emit(run_id, port, value) or done(run_id)."
+        )
+    # Claude Code validates the channel notification's meta as record<string, string>: a
+    # number or a null fails it and the whole notification is dropped.
+    raw = {"wake_id": row["id"], "run_id": run_id, "port": port, "iteration": n, "mode": mode}
+    meta = {k: str(v) for k, v in raw.items() if v is not None}
     return {"type": "wake", "id": row["id"], "content": content, "meta": meta}
 
 

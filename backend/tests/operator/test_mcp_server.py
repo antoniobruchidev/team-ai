@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from app.main import create_app
-from app.operator.mcp_server import HarnessMcp, stdio_streams
+from app.operator.mcp_server import HarnessMcp, WsChannel, channel_url, stdio_streams
 
 GOAL = {"id": "goal", "type": "goal", "config": {"objective": "shout", "criteria": ["loud"]}}
 OPERATOR = {"id": "operator", "type": "operator"}
@@ -133,6 +133,19 @@ async def test_initialize_declares_channel_and_name(api, owner):
         assert (await s.request("ping"))["result"] == {}
 
 
+async def test_initialize_answers_a_revision_with_unsolicited_notifications(api, owner):
+    """Claude Code skips a channel whose connection negotiated a "modern" revision; the
+    server/discover probe must fail (legacy era) and initialize must answer a legacy revision."""
+    await _save(owner, [])
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        probe = await s.request("server/discover", {})
+        assert probe["error"]["code"] == -32601
+        msg = await s.request("initialize", {"protocolVersion": "2026-07-28", "capabilities": {}})
+        assert msg["result"]["protocolVersion"] == "2025-11-25"
+        msg = await s.request("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}})
+        assert msg["result"]["protocolVersion"] == "2025-03-26"
+
+
 async def test_tools_list_hides_writes_in_monitor(api, owner):
     await _save(owner, [])
     async with Session(HarnessMcp(api, "flow", None)) as s:
@@ -213,6 +226,89 @@ async def test_channel_wake_is_written_and_acknowledged(api, owner):
         }
         await asyncio.wait_for(channel.acked_event.wait(), 5)
         assert channel.acked == [7]
+
+
+class FlakyChannel:
+    """First iteration yields a malformed wake, then fails; the next one yields a good wake."""
+
+    def __init__(self, good):
+        self.good = good
+        self.calls = 0
+        self.acked: list[int] = []
+        self.acked_event = asyncio.Event()
+
+    async def _gen(self):
+        self.calls += 1
+        if self.calls == 1:
+            yield {"type": "wake", "id": 1}  # no content: skipped, not fatal
+            raise RuntimeError("boom")
+        yield self.good
+        await asyncio.Event().wait()
+
+    def __call__(self):
+        return self._gen()
+
+    def delivered(self, wake_id):
+        self.acked.append(wake_id)
+        self.acked_event.set()
+
+
+async def test_channel_pump_survives_malformed_wakes_and_errors(api, owner):
+    await _save(owner, [])
+    good = {"type": "wake", "id": 9, "content": "Wake: ...", "meta": {"wake_id": "9"}}
+    channel = FlakyChannel(good)
+    async with Session(HarnessMcp(api, "flow", channel, channel_retry_s=0.01)) as s:
+        await s.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})
+        await s.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        msg = await s.recv()
+        assert msg["params"] == {"content": "Wake: ...", "meta": {"wake_id": "9"}}
+        await asyncio.wait_for(channel.acked_event.wait(), 5)
+    assert channel.acked == [9] and channel.calls == 2
+
+
+def test_channel_url_maps_http_to_ws():
+    assert channel_url("http://127.0.0.1:7440", "flow") == "ws://127.0.0.1:7440/ws/operator/flow/channel"
+    assert channel_url("https://h.example/", "a b") == "wss://h.example/ws/operator/a%20b/channel"
+
+
+async def test_ws_channel_acks_delivery_and_reconnects():
+    from websockets.asyncio.server import serve
+
+    connections: list[str | None] = []
+    acks: asyncio.Queue = asyncio.Queue()
+
+    async def handler(ws):
+        connections.append(ws.request.headers.get("Authorization"))
+        n = len(connections)
+        await ws.send(b"binary is ignored")
+        await ws.send("not json")
+        await ws.send(json.dumps({"type": "other"}))
+        await ws.send(json.dumps({"type": "wake", "id": n, "content": f"w{n}", "meta": {}}))
+        try:
+            await acks.put(json.loads(await ws.recv()))
+        except Exception:  # noqa: BLE001 - the client went away
+            return
+        if n == 1:
+            await ws.close()  # the backend restarts: the channel must come back
+        else:
+            await ws.wait_closed()
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        channel = WsChannel(f"ws://127.0.0.1:{port}/ws", "tok", retry_s=0.01)
+        wakes = channel()
+        try:
+            first = await asyncio.wait_for(anext(wakes), 5)
+            assert first["id"] == 1 and first["content"] == "w1"
+            await channel.delivered(1)
+            assert await asyncio.wait_for(acks.get(), 5) == {"type": "delivered", "id": 1}
+            second = await asyncio.wait_for(anext(wakes), 5)
+            assert second["id"] == 2
+            await channel.delivered(2)
+            assert await asyncio.wait_for(acks.get(), 5) == {"type": "delivered", "id": 2}
+        finally:
+            await wakes.aclose()
+    assert connections == ["Bearer tok", "Bearer tok"]
 
 
 async def test_update_node_retries_once_on_conflict(app, api, owner):

@@ -301,8 +301,8 @@ def test_wake_row_reaches_channel_and_done_closes_it(client):
         assert msg["type"] == "wake" and msg["id"] == row["id"]
         assert msg["content"].startswith(f"Wake: workflow flow, run {run['id']}, port brief, iteration 1. Mode: edit.")
         assert 'Value: "brief me"' in msg["content"]
-        assert msg["meta"] == {"wake_id": row["id"], "run_id": run["id"], "port": "brief",
-                               "iteration": 1, "mode": "edit"}
+        assert msg["meta"] == {"wake_id": str(row["id"]), "run_id": run["id"], "port": "brief",
+                               "iteration": "1", "mode": "edit"}
         ws.send_text(json.dumps({"type": "delivered", "id": row["id"]}))
         _wait(lambda: (rows := _open_wakes(client)) and rows[0]["delivered"] is not None)
     assert operator.post(f"/api/runs/{run['id']}/done").status_code == 202
