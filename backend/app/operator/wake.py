@@ -18,6 +18,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
+RUN_END = "run_end"  # the port of the informational wake sent when a run finishes
+
+
 def bus_key(slug: str) -> str:
     return f"wake:{slug}"
 
@@ -66,13 +69,32 @@ class WakeService:
         rows.sort(key=lambda r: (r["delivered"] is not None, r["id"]))
         return [_message(r, mode, len(rows) - 1) for r in rows]
 
-    async def mark_delivered(self, id: int) -> None:
+    async def mark_delivered(self, id: int, slug: str | None = None) -> bool:
+        """The channel delivered wake id. With slug, a wake of another workflow is ignored.
+        A run_end wake is informational: delivery closes it. False when nothing was done."""
+        row = await self.run_store.wake_get(id)
+        if row is None or (slug is not None and row["workflow_slug"] != slug):
+            return False
         await self.run_store.wake_mark_delivered(id)
-        self._delivered_at[id] = self.clock()
+        if row["port"] == RUN_END:
+            await self.run_store.wake_close(id, "delivered")
+        else:
+            self._delivered_at[id] = self.clock()
+        return True
 
     def note_run_call(self, slug: str, run_id: str) -> None:
         """The operator made a tool call naming run_id: its delivered wakes are seen."""
         self._run_call_at[run_id] = self.clock()
+
+    async def seen_run(self, slug: str, run_id: str) -> bool:
+        """The channel reports a call naming run_id; a run of another workflow is ignored."""
+        try:
+            if (await self.run_store.get_run(run_id)).workflow_slug != slug:
+                return False
+        except KeyError:
+            return False
+        self.note_run_call(slug, run_id)
+        return True
 
     async def close_run(self, run_id: str, by: str, up_to_iteration: int | None = None) -> None:
         await self.run_store.wakes_close(run_id, by, up_to_iteration)
@@ -124,7 +146,7 @@ class WakeService:
     async def on_run_finished(self, live: _LiveRun, event: RunEvent) -> None:
         await self.close_run(live.run_id, "run_finished")
         if await self._wake_on_run_end(live):
-            await self.enqueue(live.slug, live.run_id, "run_end", None,
+            await self.enqueue(live.slug, live.run_id, RUN_END, None,
                                {"status": event.payload.get("status")}, await self._mode(live.slug))
 
     async def _wake_on_run_end(self, live: _LiveRun) -> bool:

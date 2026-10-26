@@ -115,10 +115,6 @@ async def operator_emit(run_id: str, body: EmitRequest, request: Request) -> dic
 
 @router.post("/runs/{run_id}/done", status_code=202, dependencies=[Depends(require_write_for_run())])
 async def operator_done(run_id: str, request: Request) -> dict:
-    """On a finished run there is nothing to answer, but done still closes the run's open
-    wakes (its run_end wake) before the 404."""
-    if not _manager(request).is_live(run_id):
-        await request.app.state.wake.close_run(run_id, "operator_done")
     await _control(request, "done", run_id)
     return {}
 

@@ -351,15 +351,39 @@ def test_stop_while_waiting_ends_stopped_and_closes_the_wake(client):
     assert closed["id"] == row["id"] and closed["closed"] is not None and closed["closed_by"] == "run_finished"
 
 
-def test_run_end_wake_and_done_after_finish_closes_it(client):
+def test_run_end_wake_closes_on_delivery_in_monitor_mode(client):
     _flow(client)
+    assert client.put("/api/workflows/flow/operator/mode", json={"mode": "monitor"}).status_code == 200
     run, row = _waiting_run(client)
-    client.post(f"/api/runs/{run['id']}/done")
+    assert client.post(f"/api/runs/{run['id']}/emit", json={"port": "answer", "value": "x"}).status_code == 202
     wait_status(client, run["id"], "completed")
     [end] = _wait(lambda: _open_wakes(client))
     assert end["port"] == "run_end" and json.loads(end["value_json"]) == {"status": "completed"}
-    assert client.post(f"/api/runs/{run['id']}/done").status_code == 404  # run is not live...
-    assert _open_wakes(client) == []  # ...but its run_end wake is answered
+    assert client.post(f"/api/runs/{run['id']}/done").status_code == 404
+    assert _open_wakes(client) == [end]  # done on a finished run touches nothing
+    assert _status(client)["pending_wakes"] == 1
+    with OperatorClient(client, "flow").websocket_connect(CHANNEL) as ws:
+        msg = json.loads(_recv(ws))
+        assert msg["id"] == end["id"] and "Mode: monitor." in msg["content"]
+        ws.send_text(json.dumps({"type": "delivered", "id": end["id"]}))
+        _wait(lambda: _open_wakes(client) == [])
+    assert _status(client)["pending_wakes"] == 0
+    assert [r["closed_by"] for r in _all_wakes(client, run["id"])] == ["operator_emitted", "delivered"]
+
+
+def test_channel_acks_ignore_another_workflows_wakes(client):
+    wake = client.app.state.wake
+    other = client.portal.call(wake.enqueue, "other", "r-other", "brief", 1, "a", "edit")
+    mine = client.portal.call(wake.enqueue, "flow", "r-mine", "brief", 1, "b", "edit")
+    with OperatorClient(client, "flow").websocket_connect(CHANNEL) as ws:
+        assert json.loads(_recv(ws))["id"] == mine
+        ws.send_text(json.dumps({"type": "delivered", "id": other}))
+        ws.send_text(json.dumps({"type": "seen_run", "run_id": "r-other"}))
+        ws.send_text(json.dumps({"type": "delivered", "id": mine}))  # acks are handled in order
+        _wait(lambda: _open_wakes(client)[0]["delivered"] is not None)
+    [row] = client.portal.call(client.app.state.run_store.wakes_open, "other")
+    assert row["id"] == other and row["delivered"] is None
+    assert "r-other" not in wake._run_call_at
 
 
 def test_operator_run_call_stops_the_resend(client):

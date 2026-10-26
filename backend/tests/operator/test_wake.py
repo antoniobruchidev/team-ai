@@ -142,3 +142,23 @@ async def test_resend_loop_runs_passes(store, bus):
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
     assert msg["id"] == wid
+
+
+async def test_run_end_wake_closes_on_delivery_and_is_not_resent(wake, store, bus, clock):
+    wid = await wake.enqueue("flow", "r1", "run_end", None, {"status": "completed"}, "monitor")
+    assert await wake.mark_delivered(wid) is True
+    assert await store.wakes_open("flow") == []
+    assert await store.wakes_pending_count("flow") == 0
+    q = bus.subscribe("wake:flow")
+    clock.now += 61
+    await wake.resend_pass()
+    assert _drain(q) == []
+
+
+async def test_acks_bound_to_a_slug_ignore_other_workflows(wake, store):
+    other = await wake.enqueue("other", "r9", "brief", 1, "a", "edit")
+    assert await wake.mark_delivered(other, slug="flow") is False
+    assert await wake.mark_delivered(10_000, slug="flow") is False
+    [row] = await store.wakes_open("other")
+    assert row["delivered"] is None
+    assert await wake.mark_delivered(other, slug="other") is True

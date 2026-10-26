@@ -245,6 +245,20 @@ class RunStore:
             return [r["workflow_slug"] for r in await cur.fetchall()]
 
     @_serialized
+    async def wake_get(self, id: int) -> dict | None:
+        async with self.db.execute("SELECT * FROM wake_queue WHERE id = ?", (id,)) as cur:
+            row = await cur.fetchone()
+        return dict(row) if row is not None else None
+
+    @_serialized
+    async def wake_close(self, id: int, by: str) -> None:
+        await self.db.execute(
+            "UPDATE wake_queue SET closed = ?, closed_by = ? WHERE id = ? AND closed IS NULL",
+            (time.time(), by, id),
+        )
+        await self.db.commit()
+
+    @_serialized
     async def wake_mark_delivered(self, id: int) -> None:
         await self.db.execute("UPDATE wake_queue SET delivered = ? WHERE id = ?", (time.time(), id))
         await self.db.commit()

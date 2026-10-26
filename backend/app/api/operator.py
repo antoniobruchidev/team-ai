@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -7,6 +8,8 @@ from pydantic import BaseModel
 
 from app.api.identity import Principal, principal_ws, require_owner, require_same_slug
 from app.operator.wake import bus_key as wake_bus_key
+
+log = logging.getLogger(__name__)
 
 router = APIRouter()
 ws_router = APIRouter()
@@ -94,8 +97,9 @@ async def terminal(ws: WebSocket, slug: str) -> None:
 
 
 async def _channel_acks(ws: WebSocket, wake) -> None:
-    """Client text frames: `{"type": "delivered", "id": n}` and `{"type": "seen_run", "run_id": ...}`.
-    Runs until disconnect; malformed frames are ignored."""
+    """Client text frames: `{"type": "delivered", "id": n}` and `{"type": "seen_run", "run_id": ...}`,
+    acting only on the bound workflow's wakes and runs. Runs until disconnect; malformed frames
+    and ids of another workflow are ignored."""
     slug = ws.path_params["slug"]
     while True:
         msg = await ws.receive()
@@ -104,11 +108,18 @@ async def _channel_acks(ws: WebSocket, wake) -> None:
         try:
             frame = json.loads(msg.get("text") or "")
             if frame["type"] == "delivered":
-                await wake.mark_delivered(int(frame["id"]))
+                ok = await wake.mark_delivered(int(frame["id"]), slug=slug)
             elif frame["type"] == "seen_run":
-                wake.note_run_call(slug, str(frame["run_id"]))
+                ok = await wake.seen_run(slug, str(frame["run_id"]))
+            else:
+                continue
         except (ValueError, KeyError, TypeError):
             continue
+        except Exception:
+            log.exception("channel %s: handling an ack failed", slug)
+            raise
+        if not ok:
+            log.warning("channel %s: ignored %s for another workflow or unknown id", slug, frame["type"])
 
 
 @ws_router.websocket("/ws/operator/{slug}/channel")
