@@ -1,5 +1,3 @@
-import hmac
-
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
@@ -10,7 +8,8 @@ router = APIRouter()
 
 @router.get("/login", include_in_schema=False)
 def login(request: Request, token: str = "") -> RedirectResponse:
-    if not token or not hmac.compare_digest(token.encode(), request.app.state.tokens.owner_token().encode()):
+    principal = request.app.state.tokens.resolve(token)
+    if principal is None or principal.kind != "owner":
         raise HTTPException(status_code=403, detail="bad token")
     response = RedirectResponse("/", status_code=303)
     response.set_cookie(OWNER_COOKIE, token, httponly=True, samesite="lax", path="/")

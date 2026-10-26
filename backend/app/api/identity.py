@@ -10,6 +10,7 @@ OWNER_COOKIE = "harness_owner"
 class Principal(BaseModel):
     kind: Identity
     slug: str | None = None  # operator principals carry their workflow slug
+    via: Literal["local", "remote"] = "local"  # "remote": the owner on the phone's token
 
 
 def token_from(conn: Request | WebSocket) -> str | None:
@@ -47,7 +48,23 @@ def origin_allowed(conn: Request | WebSocket) -> bool:
         return True
     if isinstance(conn, Request) and conn.method in SAFE_METHODS:
         return True
-    return origin.rstrip("/") in set(conn.app.state.settings.allowed_origins)
+    origin = origin.rstrip("/")
+    if origin in set(conn.app.state.settings.allowed_origins):
+        return True
+    # The page's own origin: behind `tailscale serve` the Host header is the tailnet name.
+    host = conn.headers.get("host")
+    return bool(host) and origin == f"{conn.url.scheme.replace('ws', 'http')}://{host}"
+
+
+FORWARDED_HEADERS = ("x-forwarded-for", "forwarded", "tailscale-user-login")
+
+
+def from_this_machine(conn: Request | WebSocket) -> bool:
+    """True for a direct connection from an allowed host: a proxy (tailscale serve) adds
+    forwarding headers and connects from loopback, so those are refused as well."""
+    if any(h in conn.headers for h in FORWARDED_HEADERS):
+        return False
+    return conn.client is not None and conn.client.host in conn.app.state.settings.operator_hosts
 
 
 def _resolve(conn: Request | WebSocket) -> Principal | None:
@@ -58,7 +75,10 @@ def _resolve(conn: Request | WebSocket) -> Principal | None:
         if isinstance(conn, Request):
             raise HTTPException(status_code=403, detail="origin not allowed")
         return None
-    return conn.app.state.tokens.resolve(token)
+    found = conn.app.state.tokens.resolve(token)
+    if found is not None and found.kind == "operator" and not from_this_machine(conn):
+        return None
+    return found
 
 
 async def principal(request: Request) -> Principal:

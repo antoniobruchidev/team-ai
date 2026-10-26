@@ -108,3 +108,63 @@ def test_cookie_writes_and_websockets_need_an_allowed_origin(settings):
         r = c.post("/api/workflows", json={"name": "Third"},
                    headers={"Origin": "http://localhost:9999", "Authorization": f"Bearer {token}"})
         assert r.status_code == 201
+
+
+def test_remote_token_is_the_owner_via_remote(client):
+    remote = client.app.state.tokens.remote_token()
+    assert client.get("/api/workflows", headers={"Authorization": f"Bearer {remote}"}).status_code == 200
+    assert client.app.state.tokens.resolve(remote) == Principal(kind="owner", via="remote")
+
+
+def test_operator_token_refused_from_another_host(settings):
+    with TestClient(create_app(settings), client=("100.64.0.7", 41000)) as c:
+        op = c.app.state.tokens.issue_operator("flow")
+        assert c.get("/api/workflows/flow/operator", headers={"Authorization": f"Bearer {op}"}).status_code == 401
+        owner = c.app.state.tokens.owner_token()
+        assert c.get("/api/workflows", headers={"Authorization": f"Bearer {owner}"}).status_code == 200
+
+
+@pytest.mark.parametrize("header", ["X-Forwarded-For", "Forwarded", "Tailscale-User-Login"])
+def test_operator_token_refused_when_forwarded(client, operator, header):
+    assert operator.get("/api/workflows/flow/operator", headers={header: "x"}).status_code == 401
+
+
+def test_login_accepts_the_remote_token(client):
+    remote = client.app.state.tokens.remote_token()
+    r = client.get(f"/login?token={remote}", follow_redirects=False)
+    assert r.status_code == 303
+    assert f"harness_owner={remote}" in r.headers["set-cookie"]
+
+
+def test_rotate_remote_invalidates_the_old_one(client):
+    store = client.app.state.tokens
+    old = store.remote_token()
+    new = store.rotate_remote()
+    assert new != old
+    assert store.resolve(old) is None
+    assert store.resolve(new) == Principal(kind="owner", via="remote")
+
+
+def test_same_origin_cookie_write_is_allowed(settings):
+    with TestClient(create_app(settings)) as c:
+        c.get(f"/login?token={c.app.state.tokens.remote_token()}", follow_redirects=False)
+        c.headers.pop("Authorization", None)
+        same = c.post("/api/workflows/nope/operator/stop", headers={"Origin": "http://testserver"})
+        assert same.status_code != 403
+        evil = c.post("/api/workflows/nope/operator/stop", headers={"Origin": "http://evil.example"})
+        assert evil.status_code == 403
+
+
+def test_operator_channel_ws_refused_from_another_host(settings):
+    with TestClient(create_app(settings), client=("100.64.0.7", 41000)) as c:
+        op = c.app.state.tokens.issue_operator("flow")
+        with pytest.raises(WebSocketDisconnect) as exc:
+            with c.websocket_connect("/ws/operator/flow/channel", headers={"Authorization": f"Bearer {op}"}) as ws:
+                ws.receive_text()
+        assert exc.value.code == 4401
+
+
+def test_cli_prints_the_remote_url(settings, capsys):
+    main(["url", "--remote", "--base", "https://b.ts.net"], settings)
+    token = TokenStore(settings.tokens_dir).remote_token()
+    assert capsys.readouterr().out.strip() == f"https://b.ts.net/login?token={token}"

@@ -20,6 +20,8 @@ class Settings(BaseSettings):
         "http://localhost:7440", "http://localhost:7441",
         "http://127.0.0.1:7440", "http://127.0.0.1:7441",
     ]
+    # Client hosts an operator token is accepted from (never through a proxy).
+    operator_hosts: list[str] = ["127.0.0.1", "::1"]
     tokens_dir: Path = Path.home() / ".config" / "harness"
     claude_command: list[str] = ["claude"]
     claude_sessions_dir: Path = Path.home() / ".claude" / "sessions"

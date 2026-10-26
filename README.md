@@ -39,6 +39,18 @@ scripts/login.sh 7440       # production UI served by the backend
 
 For scripts, send it as `Authorization: Bearer $(cat ~/.config/harness/owner_token)`.
 
+## Phone access
+
+The phone signs in with a separate remote token (`~/.config/harness/remote_token`): it is the owner, but operator tokens never work from it. Serve the built UI through Tailscale:
+
+```bash
+(cd frontend && npm run build)
+tailscale serve --bg 7440
+scripts/login.sh --remote --base https://<machine>.<tailnet>.ts.net
+```
+
+Open the printed URL on the phone. If the phone is lost, run `python -m app.tokens rotate-remote` (from `backend/`, with the venv) and sign in again.
+
 ## Operator
 
 Every workflow has one **Operator** node: a resident Claude Code session that owns the graph. Start it from the node; a terminal pane opens on the canvas (pop it out for a phone). Wire values into the operator's input ports and the session wakes on them; the run shows `waiting` until the operator answers with `emit` or `done`. The operator changes the graph through the `harness` MCP tools and the canvas follows live. Its skill is `.claude/skills/operator/SKILL.md`.

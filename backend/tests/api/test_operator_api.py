@@ -27,7 +27,7 @@ FAKE_CLAUDE = (
 def settings(tmp_path):
     return Settings(
         workflows_dir=tmp_path / "wf", data_dir=tmp_path / "data", env_file=tmp_path / ".env",
-        tokens_dir=tmp_path / "tokens",
+        tokens_dir=tmp_path / "tokens", operator_hosts=["127.0.0.1", "::1", "testclient"],
         claude_sessions_dir=tmp_path / "sessions", claude_projects_dir=tmp_path / "projects",
         claude_command=[sys.executable, "-c", FAKE_CLAUDE],
     )

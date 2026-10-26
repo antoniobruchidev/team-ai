@@ -23,6 +23,7 @@ class TokenStore:
     def __init__(self, tokens_dir: Path):
         self.dir = tokens_dir
         self._owner_file = tokens_dir / "owner_token"
+        self._remote_file = tokens_dir / "remote_token"
         self._operators = tokens_dir / "operators"
 
     def owner_token(self) -> str:
@@ -32,6 +33,19 @@ class TokenStore:
                 return token
         token = secrets.token_hex(32)
         _write_secret(self._owner_file, token)
+        return token
+
+    def remote_token(self) -> str:
+        """The owner's token for the phone; separate so it can be rotated alone."""
+        if self._remote_file.is_file():
+            token = self._remote_file.read_text().strip()
+            if token:
+                return token
+        return self.rotate_remote()
+
+    def rotate_remote(self) -> str:
+        token = secrets.token_hex(32)
+        _write_secret(self._remote_file, token)
         return token
 
     def _operator_file(self, slug: str) -> Path:
@@ -59,6 +73,8 @@ class TokenStore:
             return None
         if hmac.compare_digest(token.encode(), self.owner_token().encode()):
             return Principal(kind="owner")
+        if hmac.compare_digest(token.encode(), self.remote_token().encode()):
+            return Principal(kind="owner", via="remote")
         if self._operators.is_dir():
             for f in self._operators.iterdir():
                 if f.is_file() and hmac.compare_digest(token.encode(), f.read_text().strip().encode()):
@@ -71,11 +87,19 @@ def main(argv: list[str], settings: Settings | None = None) -> None:
     sub = parser.add_subparsers(dest="cmd", required=True)
     url = sub.add_parser("url", help="print the owner login URL")
     url.add_argument("--port", type=int, default=None)
+    url.add_argument("--remote", action="store_true", help="use the phone's remote token")
+    url.add_argument("--base", default=None, help="replaces http://localhost:<port>")
+    sub.add_parser("rotate-remote", help="replace the remote token; the old one stops working")
     args = parser.parse_args(argv)
     settings = settings or get_settings()
     if args.cmd == "url":
-        port = args.port or settings.port
-        print(f"http://localhost:{port}/login?token={TokenStore(settings.tokens_dir).owner_token()}")
+        store = TokenStore(settings.tokens_dir)
+        token = store.remote_token() if args.remote else store.owner_token()
+        base = (args.base or f"http://localhost:{args.port or settings.port}").rstrip("/")
+        print(f"{base}/login?token={token}")
+    elif args.cmd == "rotate-remote":
+        TokenStore(settings.tokens_dir).rotate_remote()
+        print("remote token rotated; sign the phone in again with: scripts/login.sh --remote --base <url>")
 
 
 if __name__ == "__main__":
