@@ -35,3 +35,19 @@ def test_registry_export_contains_operator():
 
 def test_help_text_names_restart_behaviour():
     assert "Restarting the backend stops the operator; Start resumes it." in Operator.description
+
+
+@pytest.mark.parametrize("name", ["guard", "telegram", "waiting_input", "run_end"])
+def test_reserved_wake_port_names_are_rejected_as_inputs(name):
+    with pytest.raises(ValueError, match="reserved"):
+        OperatorConfig(inputs=["ok", name])
+
+
+def test_graph_with_a_reserved_operator_input_has_an_invalid_config_issue():
+    from app.engine.graph import Node, Workflow, validate
+
+    reg = Registry()
+    register_builtin(reg)
+    wf = Workflow(name="W", slug="w", nodes=[Node(id="op", type="operator", config={"inputs": ["telegram"]})], edges=[])
+    _, issues = validate(wf, reg)
+    assert any(i.node_id == "op" and i.message.startswith("invalid config") for i in issues)

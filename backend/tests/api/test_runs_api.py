@@ -309,7 +309,6 @@ def test_guard_stops_the_run_and_leaves_a_guard_wake(client):
                 "inputs": ["value"], "rules": [{"expression": "value == 'trip'", "message": "tripped"}]}},
         ],
         [edge(1, "txt", "text", "g", "value")],
-        operator_config={"wake_on_run_end": False},
     )
     run = start(client, "guarded")
     body = wait_status(client, run["id"], "stopped", "completed", "failed")
@@ -320,4 +319,4 @@ def test_guard_stops_the_run_and_leaves_a_guard_wake(client):
     [tripped] = [e for e in events if e["type"] == "guard_tripped"]
     assert tripped["node_id"] == "g" and tripped["payload"]["values"] == {"value": "trip"}
     open_wakes = client.portal.call(client.app.state.run_store.wakes_open, "guarded")
-    assert [(w["run_id"], w["port"]) for w in open_wakes] == [(run["id"], "guard")]
+    assert sorted((w["run_id"], w["port"]) for w in open_wakes) == [(run["id"], "guard"), (run["id"], "run_end")]

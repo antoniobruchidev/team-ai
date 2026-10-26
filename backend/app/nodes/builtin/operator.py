@@ -1,14 +1,31 @@
 from __future__ import annotations
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from app.nodes.base import NodeError, NodeType, Port
+
+
+RUN_END = "run_end"  # the port of the informational wake sent when a run finishes
+GUARD = "guard"
+TELEGRAM = "telegram"
+WAITING_INPUT = "waiting_input"
+# Informational wakes: nothing to answer, so delivery closes them and the end of their run does not.
+INFO_PORTS = frozenset({RUN_END, GUARD, TELEGRAM, WAITING_INPUT})
 
 
 class OperatorConfig(BaseModel):
     inputs: list[str] = []
     outputs: list[str] = []
     wake_on_run_end: bool = True
+
+    @field_validator("inputs")
+    @classmethod
+    def _no_reserved_inputs(cls, names):
+        if clash := sorted(set(names) & INFO_PORTS):
+            raise ValueError(
+                f"input names {clash} are reserved for informational wakes ({', '.join(sorted(INFO_PORTS))})"
+            )
+        return names
 
 
 class Operator(NodeType):

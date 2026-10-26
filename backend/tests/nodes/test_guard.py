@@ -121,3 +121,11 @@ def test_window_needs_count():
         GuardRule(expression="True", message="x", count=0, window_s=10)
     with pytest.raises(ValidationError):
         GuardRule(expression="True", message="x", count=1, window_s=0)
+
+
+async def test_string_compared_with_a_number_does_not_trip(ctx):
+    cfg = GuardConfig(inputs=["pnl"], rules=[GuardRule(expression="pnl <= -200", message="x")])
+    assert await Guard().run(ctx, {"pnl": "abc"}, cfg) == {}
+    assert ctx.events == [] and ctx.stopped is None
+    [(level, msg)] = ctx.logs
+    assert level == "warning" and msg.startswith("rule 0 not evaluated: ")

@@ -8,6 +8,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
+from app.nodes.builtin.operator import GUARD, INFO_PORTS, RUN_END, TELEGRAM, WAITING_INPUT  # noqa: F401
 from app.store.bus import Bus
 from app.store.runs import RunStore
 
@@ -18,12 +19,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-RUN_END = "run_end"  # the port of the informational wake sent when a run finishes
-GUARD = "guard"
-TELEGRAM = "telegram"
-WAITING_INPUT = "waiting_input"
-# Informational wakes: nothing to answer, so delivery closes them and the end of their run does not.
-INFO_PORTS = frozenset({RUN_END, GUARD, TELEGRAM, WAITING_INPUT})
+# Port names live with the Operator node, which reserves them (re-exported here).
 
 
 def bus_key(slug: str) -> str:
