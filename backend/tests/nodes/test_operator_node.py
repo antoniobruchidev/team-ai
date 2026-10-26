@@ -31,3 +31,7 @@ def test_registry_export_contains_operator():
     assert item["family"] == "operator"
     assert item["title"] == "Operator"
     assert item["ui"] == {"color": "#e06c9f"}
+
+
+def test_help_text_names_restart_behaviour():
+    assert "Restarting the backend stops the operator; Start resumes it." in Operator.description

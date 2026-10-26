@@ -53,6 +53,11 @@ CREATE TABLE IF NOT EXISTS workflow_settings (
     wake_on_run_end INTEGER NOT NULL DEFAULT 1,
     updated_at REAL, updated_by TEXT
 );
+CREATE TABLE IF NOT EXISTS operator_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL, pid INTEGER,
+    session_id TEXT, mode TEXT NOT NULL, started_at REAL NOT NULL, stopped_at REAL,
+    started_by TEXT
+);
 """
 
 
@@ -176,6 +181,37 @@ class RunStore:
             (slug, mode, time.time(), by),
         )
         await self.db.commit()
+
+    @_serialized
+    async def operator_session_start(self, slug: str, pid: int, mode: str, by: str) -> int:
+        cur = await self.db.execute(
+            "INSERT INTO operator_sessions (workflow_slug, pid, mode, started_at, started_by)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (slug, pid, mode, time.time(), by),
+        )
+        await self.db.commit()
+        return cur.lastrowid
+
+    @_serialized
+    async def operator_session_set_session_id(self, id: int, session_id: str) -> None:
+        await self.db.execute("UPDATE operator_sessions SET session_id = ? WHERE id = ?", (session_id, id))
+        await self.db.commit()
+
+    @_serialized
+    async def operator_session_stop(self, id: int) -> None:
+        await self.db.execute(
+            "UPDATE operator_sessions SET stopped_at = ? WHERE id = ? AND stopped_at IS NULL",
+            (time.time(), id),
+        )
+        await self.db.commit()
+
+    @_serialized
+    async def last_operator_session(self, slug: str) -> dict | None:
+        async with self.db.execute(
+            "SELECT * FROM operator_sessions WHERE workflow_slug = ? ORDER BY id DESC LIMIT 1", (slug,)
+        ) as cur:
+            row = await cur.fetchone()
+        return dict(row) if row is not None else None
 
     @_serialized
     async def get_run(self, run_id: str) -> RunRecord:

@@ -1,0 +1,113 @@
+"""Spawns the operator under a PTY. 2a runs it as the owner's user; 2b swaps the launcher."""
+
+import asyncio
+import fcntl
+import os
+import pty
+import signal
+import struct
+import subprocess
+import termios
+from dataclasses import dataclass
+from pathlib import Path
+
+_CHUNK = 65536
+
+
+@dataclass
+class SpawnSpec:
+    slug: str
+    cwd: Path
+    env: dict[str, str]
+    argv: list[str]  # complete; files.argv builds it
+
+
+class PtyProcess:
+    def __init__(self, proc: subprocess.Popen, master: int):
+        self._proc = proc
+        self._master: int | None = master
+        self._chunks: asyncio.Queue[bytes] = asyncio.Queue()
+        self._loop = asyncio.get_running_loop()
+        self._loop.add_reader(master, self._on_readable)
+
+    @property
+    def pid(self) -> int:
+        return self._proc.pid
+
+    @property
+    def returncode(self) -> int | None:
+        return self._proc.poll()
+
+    def _on_readable(self) -> None:
+        try:
+            data = os.read(self._master, _CHUNK)
+        except OSError:  # EIO once every slave fd is closed
+            data = b""
+        if data:
+            self._chunks.put_nowait(data)
+        else:
+            self._close_master()
+
+    def _close_master(self) -> None:
+        if self._master is None:
+            return
+        self._loop.remove_reader(self._master)
+        os.close(self._master)
+        self._master = None
+        self._chunks.put_nowait(b"")
+
+    async def read(self) -> bytes:
+        """The next chunk of output; b"" at EOF, and on every call after it."""
+        if self._master is None and self._chunks.empty():
+            return b""
+        return await self._chunks.get()
+
+    def write(self, data: bytes) -> None:
+        if self._master is not None:
+            os.write(self._master, data)
+
+    def resize(self, cols: int, rows: int) -> None:
+        if self._master is not None:
+            fcntl.ioctl(self._master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+    def alive(self) -> bool:
+        return self._proc.poll() is None
+
+    def _signal_group(self, sig: int) -> None:
+        try:
+            os.killpg(self._proc.pid, sig)
+        except ProcessLookupError:
+            pass
+
+    async def terminate(self, grace_s: float = 5.0) -> None:
+        """SIGTERM to the process group, SIGKILL after the grace period."""
+        if self.alive():
+            self._signal_group(signal.SIGTERM)
+            deadline = self._loop.time() + grace_s
+            while self.alive() and self._loop.time() < deadline:
+                await asyncio.sleep(0.05)
+            if self.alive():
+                self._signal_group(signal.SIGKILL)
+                while self.alive():
+                    await asyncio.sleep(0.05)
+
+
+class Launcher:
+    def spawn(self, spec: SpawnSpec) -> PtyProcess:
+        master, slave = pty.openpty()
+        try:
+            proc = subprocess.Popen(
+                spec.argv,
+                cwd=spec.cwd,
+                env=spec.env,
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                preexec_fn=lambda: (os.setsid(), fcntl.ioctl(slave, termios.TIOCSCTTY, 0)),
+            )
+        except BaseException:
+            os.close(master)
+            raise
+        finally:
+            os.close(slave)
+        return PtyProcess(proc, master)

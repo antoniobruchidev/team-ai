@@ -12,6 +12,8 @@ from app.config import Settings, get_settings
 from app.engine.runner import RunManager
 from app.nodes.builtin import register_builtin
 from app.nodes.registry import Registry
+from app.operator.launcher import Launcher
+from app.operator.service import OperatorService
 from app.providers.catalog import Catalog
 from app.store.bus import Bus
 from app.store.runs import RunStore
@@ -31,7 +33,9 @@ async def lifespan(app: FastAPI):
         env = {**{k: v for k, v in file_env.items() if v is not None}, **os.environ}
         app.state.run_store = run_store
         app.state.run_manager = RunManager(app.state.registry, run_store, app.state.catalog, env)
+        app.state.operator = OperatorService(settings, app.state.tokens, run_store, Launcher())
         yield
+        await app.state.operator.shutdown()
         app.state.workflow_bus.publish_all({"type": "eof"})
         await app.state.run_manager.shutdown()
     finally:
@@ -49,6 +53,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     for module in (workflows, nodes, models, runs, operator):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(ws.router)
+    app.include_router(operator.ws_router)
     app.include_router(login.router)
 
     @app.get("/healthz")

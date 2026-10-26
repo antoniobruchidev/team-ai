@@ -15,7 +15,10 @@ class Operator(NodeType):
     family = "operator"
     name = "operator"
     title = "Operator"
-    description = "The live Claude Code session that operates this workflow"
+    description = (
+        "The live Claude Code session that operates this workflow. "
+        "Restarting the backend stops the operator; Start resumes it."
+    )
     Config = OperatorConfig
     ui = {"color": "#e06c9f"}
 

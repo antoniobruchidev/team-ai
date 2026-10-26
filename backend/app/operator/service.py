@@ -1,0 +1,163 @@
+"""One resident operator per workflow: start, stop, status, terminal fan-out."""
+
+import asyncio
+import json
+import os
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from app.config import REPO, Settings
+from app.operator import files
+from app.operator.launcher import Launcher, PtyProcess, SpawnSpec
+from app.store.bus import Bus
+from app.store.runs import RunStore
+from app.tokens import TokenStore
+
+SCROLLBACK_BYTES = 64 * 1024
+
+
+@dataclass
+class _Session:
+    row_id: int
+    proc: PtyProcess
+    started_at: float
+    session_id: str | None
+    scrollback: bytearray = field(default_factory=bytearray)
+    reader: asyncio.Task | None = None
+
+
+class OperatorService:
+    def __init__(self, settings: Settings, tokens: TokenStore, run_store: RunStore, launcher: Launcher):
+        self.settings = settings
+        self.tokens = tokens
+        self.run_store = run_store
+        self.launcher = launcher
+        self.terminal_bus = Bus()  # keyed by slug; payloads {"data": bytes}
+        self._sessions: dict[str, _Session] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    def _lock(self, slug: str) -> asyncio.Lock:
+        return self._locks.setdefault(slug, asyncio.Lock())
+
+    def _live(self, slug: str) -> _Session | None:
+        s = self._sessions.get(slug)
+        return s if s is not None and s.proc.alive() else None
+
+    def process(self, slug: str) -> PtyProcess | None:
+        s = self._live(slug)
+        return s.proc if s else None
+
+    def scrollback(self, slug: str) -> bytes:
+        s = self._sessions.get(slug)
+        return bytes(s.scrollback) if s else b""
+
+    async def start(self, slug: str, by: str) -> dict:
+        async with self._lock(slug):
+            await self._start(slug, by)
+        return await self.status(slug)
+
+    async def _start(self, slug: str, by: str) -> None:
+        if self._live(slug):
+            raise RuntimeError("already running")
+        await self._reap(slug)  # a session that ended on its own may still be cleaning up
+        mode = (await self.run_store.get_workflow_settings(slug))["operator_mode"]
+        last = await self.run_store.last_operator_session(slug)
+        resume = last["session_id"] if last else None
+        work = self.settings.operator_dir / slug
+        token = self.tokens.issue_operator(slug)
+        try:
+            mcp = files.write_mcp_config(
+                work, f"http://127.0.0.1:{self.settings.port}", token, slug, Path(sys.executable)
+            )
+            sf = files.write_settings(work, mode, self.settings.tokens_dir)
+            prompt = files.system_prompt(slug, REPO, mode)
+            env = {**os.environ, "TERM": "xterm-256color"}
+            spec = SpawnSpec(slug=slug, cwd=REPO, env=env, argv=files.argv(self.settings, mcp, sf, prompt, resume))
+            proc = self.launcher.spawn(spec)
+        except BaseException:
+            self.tokens.revoke_operator(slug)
+            raise
+        row_id = await self.run_store.operator_session_start(slug, proc.pid, mode, by)
+        if resume:  # carried forward until Claude Code's session file names the id it resumed into
+            await self.run_store.operator_session_set_session_id(row_id, resume)
+        session = _Session(row_id=row_id, proc=proc, started_at=time.time(), session_id=resume)
+        self._sessions[slug] = session
+        session.reader = asyncio.create_task(self._pump(slug, session))
+
+    async def _pump(self, slug: str, session: _Session) -> None:
+        """Drains the PTY into the scrollback and the terminal subscribers; closes the session at EOF."""
+        try:
+            while chunk := await session.proc.read():
+                session.scrollback += chunk
+                if len(session.scrollback) > SCROLLBACK_BYTES:
+                    del session.scrollback[: len(session.scrollback) - SCROLLBACK_BYTES]
+                self.terminal_bus.publish(slug, {"data": chunk})
+            while session.proc.alive():  # EOF can precede the exit by a moment
+                await asyncio.sleep(0.05)
+        finally:
+            await self._close(slug, session)
+
+    async def _close(self, slug: str, session: _Session) -> None:
+        if self._sessions.get(slug) is session:
+            self.tokens.revoke_operator(slug)
+        await self.run_store.operator_session_stop(session.row_id)
+
+    async def _reap(self, slug: str) -> None:
+        s = self._sessions.get(slug)
+        if s is not None and s.reader is not None:
+            await asyncio.gather(s.reader, return_exceptions=True)
+
+    async def stop(self, slug: str) -> None:
+        async with self._lock(slug):
+            await self._stop(slug)
+
+    async def _stop(self, slug: str) -> None:
+        s = self._sessions.get(slug)
+        if s is None:
+            return
+        await s.proc.terminate()
+        await self._reap(slug)
+
+    async def shutdown(self) -> None:
+        for slug in list(self._sessions):
+            await self.stop(slug)
+
+    async def set_mode(self, slug: str, mode: str, by: str) -> dict:
+        async with self._lock(slug):
+            await self.run_store.set_operator_mode(slug, mode, by)
+            if self._live(slug):
+                await self._stop(slug)
+                await self._start(slug, by)  # --resume keeps the conversation
+        return await self.status(slug)
+
+    def _session_file(self, pid: int) -> dict | None:
+        try:
+            return json.loads((self.settings.claude_sessions_dir / f"{pid}.json").read_text())
+        except (OSError, ValueError):
+            return None
+
+    async def status(self, slug: str) -> dict:
+        wf = await self.run_store.get_workflow_settings(slug)
+        out = {
+            "mode": wf["operator_mode"], "wake_on_run_end": wf["wake_on_run_end"],
+            "state": "stopped", "pid": None, "session_id": None, "started_at": None,
+            "pending_wakes": 0,
+        }
+        s = self._live(slug)
+        if s is None:
+            last = await self.run_store.last_operator_session(slug)
+            out["session_id"] = last["session_id"] if last else None
+            return out
+        state = "starting"
+        info = self._session_file(s.proc.pid)
+        if isinstance(info, dict):
+            if info.get("status") in ("idle", "busy"):
+                state = info["status"]
+            sid = info.get("sessionId")
+            if isinstance(sid, str) and sid and sid != s.session_id:
+                s.session_id = sid
+                await self.run_store.operator_session_set_session_id(s.row_id, sid)
+        out.update(state=state, pid=s.proc.pid, session_id=s.session_id, started_at=s.started_at)
+        return out

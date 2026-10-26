@@ -1,0 +1,211 @@
+import json
+import os
+import queue
+import signal
+import sys
+import threading
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.main import create_app
+from conftest import OperatorClient
+
+# Prints its argv once, then echoes stdin lines: stands in for `claude` in a PTY.
+FAKE_CLAUDE = (
+    "import sys\nprint('argv:' + ' '.join(sys.argv[1:]), flush=True)\n"
+    "for line in sys.stdin: sys.stdout.write('echo:' + line); sys.stdout.flush()"
+)
+
+
+@pytest.fixture
+def settings(tmp_path):
+    return Settings(
+        workflows_dir=tmp_path / "wf", data_dir=tmp_path / "data", env_file=tmp_path / ".env",
+        tokens_dir=tmp_path / "tokens", operator_dir=tmp_path / "operator",
+        claude_sessions_dir=tmp_path / "sessions", claude_command=[sys.executable, "-c", FAKE_CLAUDE],
+    )
+
+
+@pytest.fixture
+def client(settings):
+    with TestClient(create_app(settings)) as c:
+        c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+        yield c
+
+
+@pytest.fixture
+def operator(client):
+    return OperatorClient(client, "flow")
+
+
+def _status(client):
+    r = client.get("/api/workflows/flow/operator")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _wait(pred, timeout=8.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = pred()
+        if value:
+            return value
+        time.sleep(0.05)
+    raise AssertionError("condition not met in time")
+
+
+def _scrollback(client):
+    return client.app.state.operator.scrollback("flow")
+
+
+def _last_session(client):
+    return client.portal.call(client.app.state.run_store.last_operator_session, "flow")
+
+
+def _start(client):
+    r = client.post("/api/workflows/flow/operator/start")
+    assert r.status_code == 202, r.text
+    return r.json()
+
+
+def test_status_when_never_started(client):
+    assert _status(client) == {
+        "mode": "edit", "wake_on_run_end": True, "state": "stopped", "pid": None,
+        "session_id": None, "started_at": None, "pending_wakes": 0,
+    }
+
+
+def test_start_stop_records_session(client, settings):
+    body = _start(client)
+    assert body["state"] in ("starting", "idle")
+    assert body["pid"] and body["mode"] == "edit" and body["started_at"]
+    row = _last_session(client)
+    assert row["pid"] == body["pid"] and row["mode"] == "edit" and row["started_by"] == "owner"
+    assert row["stopped_at"] is None
+    argv = _wait(lambda: b"argv:" in _scrollback(client) and _scrollback(client))
+    assert b"--mcp-config" in argv and b"--settings" in argv and b"--append-system-prompt" in argv
+    assert b"--resume" not in argv
+    assert (settings.tokens_dir / "operators" / "flow").is_file()
+    assert client.post("/api/workflows/flow/operator/stop").status_code == 202
+    assert _status(client)["state"] == "stopped"
+    assert _last_session(client)["stopped_at"] is not None
+    assert not (settings.tokens_dir / "operators" / "flow").exists()
+
+
+def test_start_twice_conflicts(client):
+    _start(client)
+    assert client.post("/api/workflows/flow/operator/start").status_code == 409
+    client.post("/api/workflows/flow/operator/stop")
+
+
+def test_session_file_drives_idle_and_resume(client, settings):
+    pid = _start(client)["pid"]
+    assert _status(client)["state"] == "starting"
+    settings.claude_sessions_dir.mkdir(parents=True)
+    (settings.claude_sessions_dir / f"{pid}.json").write_text(json.dumps({"sessionId": "s1", "status": "idle"}))
+    status = _status(client)
+    assert status["state"] == "idle" and status["session_id"] == "s1"
+    assert _last_session(client)["session_id"] == "s1"
+    (settings.claude_sessions_dir / f"{pid}.json").write_text(json.dumps({"sessionId": "s1", "status": "busy"}))
+    assert _status(client)["state"] == "busy"
+    client.post("/api/workflows/flow/operator/stop")
+    _start(client)
+    argv = _wait(lambda: b"argv:" in _scrollback(client) and _scrollback(client))
+    assert b"--resume s1" in argv
+    client.post("/api/workflows/flow/operator/stop")
+
+
+def test_process_dying_on_its_own_leaves_stopped(client, settings):
+    pid = _start(client)["pid"]
+    os.kill(pid, signal.SIGKILL)
+    status = _wait(lambda: (s := _status(client))["state"] == "stopped" and s)
+    assert status["pid"] is None and status["pending_wakes"] == 0
+    _wait(lambda: _last_session(client)["stopped_at"] is not None)
+    assert not (settings.tokens_dir / "operators" / "flow").exists()
+    assert _start(client)["pid"] != pid  # Start works again
+    client.post("/api/workflows/flow/operator/stop")
+
+
+def test_operator_token_cannot_start_or_stop(client, operator):
+    assert operator.get("/api/workflows/flow/operator").status_code == 200
+    r = operator.post("/api/workflows/flow/operator/start")
+    assert r.status_code == 403 and r.json() == {"detail": "owner only"}
+    _start(client)
+    session_operator = OperatorClient(client, "flow")  # Start issued a fresh token for the session
+    r = session_operator.post("/api/workflows/flow/operator/stop")
+    assert r.status_code == 403 and r.json() == {"detail": "owner only"}
+    assert _status(client)["state"] != "stopped"
+    client.post("/api/workflows/flow/operator/stop")
+
+
+def test_put_mode_while_running_restarts(client):
+    first = _start(client)["pid"]
+    r = client.put("/api/workflows/flow/operator/mode", json={"mode": "monitor"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["mode"] == "monitor" and body["pid"] and body["pid"] != first
+    assert body["state"] != "stopped"
+    assert _last_session(client)["mode"] == "monitor"
+    client.post("/api/workflows/flow/operator/stop")
+
+
+def test_put_mode_while_stopped_does_not_start(client):
+    r = client.put("/api/workflows/flow/operator/mode", json={"mode": "monitor"})
+    assert r.json()["mode"] == "monitor" and r.json()["state"] == "stopped"
+
+
+def _recv_bytes(ws, timeout=10.0) -> bytes:
+    box: queue.Queue = queue.Queue()
+
+    def worker():
+        try:
+            box.put((True, ws.receive_bytes()))
+        except BaseException as exc:  # noqa: BLE001 - re-raised in the test thread
+            box.put((False, exc))
+
+    threading.Thread(target=worker, daemon=True).start()
+    try:
+        ok, value = box.get(timeout=timeout)
+    except queue.Empty:
+        raise AssertionError(f"no websocket frame within {timeout} s") from None
+    if not ok:
+        raise value
+    return value
+
+
+def _recv_until(ws, needle: bytes) -> bytes:
+    seen = b""
+    for _ in range(200):
+        seen += _recv_bytes(ws)
+        if needle in seen:
+            return seen
+    raise AssertionError(f"{needle!r} never arrived; got {seen!r}")
+
+
+def test_terminal_ws_scrollback_and_echo(client):
+    _start(client)
+    _wait(lambda: b"argv:" in _scrollback(client))
+    with client.websocket_connect("/ws/operator/flow/terminal") as ws:
+        assert b"argv:" in _recv_bytes(ws)  # scrollback, one frame
+        ws.send_text(json.dumps({"resize": [100, 40]}))
+        ws.send_bytes(b"hi\n")
+        assert b"echo:hi" in _recv_until(ws, b"echo:hi")
+    client.post("/api/workflows/flow/operator/stop")
+
+
+def _close_code(ws):
+    try:
+        _recv_bytes(ws)
+    except Exception as exc:  # starlette WebSocketDisconnect
+        return getattr(exc, "code", None)
+    raise AssertionError("expected close")
+
+
+def test_terminal_ws_refuses_operator_and_nobody(client, operator):
+    with operator.websocket_connect("/ws/operator/flow/terminal") as ws:
+        assert _close_code(ws) == 4403
+    with TestClient(client.app).websocket_connect("/ws/operator/flow/terminal") as ws:
+        assert _close_code(ws) == 4401

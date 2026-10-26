@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     env_file: Path = REPO / ".env"
     frontend_dist: Path = REPO / "frontend" / "dist"
     tokens_dir: Path = Path.home() / ".config" / "harness"
+    claude_command: list[str] = ["claude"]
+    claude_sessions_dir: Path = Path.home() / ".claude" / "sessions"
+    operator_dir: Path = REPO / "data" / "operator"
 
 
 @lru_cache
