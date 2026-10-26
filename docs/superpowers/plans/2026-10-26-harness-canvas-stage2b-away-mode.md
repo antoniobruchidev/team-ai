@@ -47,7 +47,7 @@
 - Produces: `Principal.via: Literal["local", "remote"] = "local"`. `TokenStore.remote_token() -> str` (created on first call at `<tokens_dir>/remote_token`), `TokenStore.rotate_remote() -> str`; `resolve()` maps the remote token to `Principal(kind="owner", via="remote")`. `Settings.operator_hosts: list[str]`. `identity.from_this_machine(conn: Request | WebSocket) -> bool`. `origin_allowed` also passes when `Origin` equals `f"{scheme}://{Host header}"`.
 - CLI: `python -m app.tokens url [--port N] [--remote] [--base URL]` (`--base` replaces `http://localhost:<port>`), `python -m app.tokens rotate-remote`. `scripts/login.sh` keeps `[port]` and passes any other arguments through.
 
-- [ ] **Step 1: Failing tests** in `test_identity.py`:
+- [x] **Step 1: Failing tests** in `test_identity.py`:
 
 ```python
 def test_remote_token_is_the_owner_via_remote(client):
@@ -73,10 +73,10 @@ def test_operator_channel_ws_refused_from_another_host(settings): ...  # close 4
 def test_cli_prints_the_remote_url(settings, capsys): ...  # main(["url", "--remote", "--base", "https://b.ts.net"], settings) prints "https://b.ts.net/login?token=<remote>"
 ```
 
-- [ ] **Step 2: Run** `scripts/test.sh tests/api/test_identity.py -q` → the new tests fail.
-- [ ] **Step 3: Implement.** In `conftest.py::settings` and `test_operator_api.py::settings` add `operator_hosts=["127.0.0.1", "::1", "testclient"]` (Starlette's `TestClient` reports the client host `testclient`). Apply `from_this_machine` inside `_resolve` only to operator principals. README gains a "Phone access" section: `npm run build`, `tailscale serve --bg 7440`, `scripts/login.sh --remote --base https://<machine>.<tailnet>.ts.net`, open the printed URL on the phone, `python -m app.tokens rotate-remote` if the phone is lost.
-- [ ] **Step 4: Run** `scripts/test.sh -q` → all pass.
-- [ ] **Step 5: Commit**: `git commit -m "feat(identity): remote token for the phone; operator tokens only from this machine"`
+- [x] **Step 2: Run** `scripts/test.sh tests/api/test_identity.py -q` → the new tests fail.
+- [x] **Step 3: Implement.** In `conftest.py::settings` and `test_operator_api.py::settings` add `operator_hosts=["127.0.0.1", "::1", "testclient"]` (Starlette's `TestClient` reports the client host `testclient`). Apply `from_this_machine` inside `_resolve` only to operator principals. README gains a "Phone access" section: `npm run build`, `tailscale serve --bg 7440`, `scripts/login.sh --remote --base https://<machine>.<tailnet>.ts.net`, open the printed URL on the phone, `python -m app.tokens rotate-remote` if the phone is lost.
+- [x] **Step 4: Run** `scripts/test.sh -q` → all pass.
+- [x] **Step 5: Commit**: `git commit -m "feat(identity): remote token for the phone; operator tokens only from this machine"`
 
 ### Task 2: Guard node: stop the run, record the trip, wake the operator
 
@@ -94,7 +94,7 @@ def test_cli_prints_the_remote_url(settings, capsys): ...  # main(["url", "--rem
 - Guard node: family `control`, name `guard`, title `Guard`, colour `#e5534b`. `GuardRule(expression: str, message: str, window_s: float | None = None, count: int | None = None)` validates that `expression` compiles in `eval` mode, that `window_s` and `count` are both set or both unset, `count >= 1`, `window_s > 0`. `GuardConfig(inputs: list[str] = ["value"], rules: list[GuardRule] = [])`. Ports: every input optional, type `any`; no outputs. Module attribute `clock = time.monotonic` (tests patch it).
 - Guard `run()`, in order: if `run_state()["tripped"]`, return `{}`. For each rule by index, evaluate `eval_expr(rule.expression, {**inputs, "goal": ctx.goal})`; a `NodeError` counts as false and logs `rule {n} not evaluated: {error}` at level `warning`, once per rule per run. A rule without a window trips when true. A windowed rule keeps `run_state()["hits"][index]` timestamps: drop those older than `clock() - window_s`, append `clock()` when true, trip when the list holds `count` entries. On the first trip: set `tripped`, `await ctx.event("guard_tripped", {"rule": index, "message", "expression", "values", "count", "window_s"})` with string values longer than 500 characters cut to 500 plus `…`, then `ctx.stop_run(f"guard:{rule.message}")`. Return `{}`.
 
-- [ ] **Step 1: Failing tests.** `test_guard.py` with a fake context (`run_state` dict, recorded `events`, `stopped` reason, `logs`):
+- [x] **Step 1: Failing tests.** `test_guard.py` with a fake context (`run_state` dict, recorded `events`, `stopped` reason, `logs`):
 
 ```python
 async def test_rule_without_window_trips_and_stops(ctx):
@@ -121,10 +121,10 @@ def test_window_needs_count(): ...
 ```
 
   In `test_scheduler_control.py`: `test_stop_reason_reaches_run_finished` (`s.stop("guard:x")` → payload `{"status": "stopped", "reason": "guard:x"}`). In `test_wake.py`: `test_info_wakes_survive_run_end_and_close_on_delivery`. In `test_runs_api.py`: `test_guard_stops_the_run_and_leaves_a_guard_wake` (Text `"trip"` → Guard rule `value == 'trip'` message `tripped`; status `stopped`; `run_finished` reason `guard:tripped`; one open wake with port `guard` after the run ended).
-- [ ] **Step 2: Run** them → fail.
-- [ ] **Step 3: Implement**; append `Guard` to `BUILTIN_NODES`.
-- [ ] **Step 4: Run** `scripts/test.sh -q` → all pass.
-- [ ] **Step 5: Commit**: `git commit -m "feat(nodes): guard node stops the run on owner-set rules and wakes the operator"`
+- [x] **Step 2: Run** them → fail.
+- [x] **Step 3: Implement**; append `Guard` to `BUILTIN_NODES`.
+- [x] **Step 4: Run** `scripts/test.sh -q` → all pass.
+- [x] **Step 5: Commit**: `git commit -m "feat(nodes): guard node stops the run on owner-set rules and wakes the operator"`
 
 ### Task 3: The harness bot: pairing, polling, the message store
 
@@ -157,7 +157,7 @@ CREATE TABLE IF NOT EXISTS telegram_state (key TEXT PRIMARY KEY, value TEXT NOT 
 - Routes, all `require_owner`: `GET /api/telegram` → status; `PUT /api/telegram {"bot_token": str}` → status, or `400 {"detail": {"error": "telegram_rejected", "message": str}}`; `DELETE /api/telegram` → `204`.
 - `main.py`: `app.state.telegram`; when a token file exists at boot, start the poller task; cancel it at shutdown.
 
-- [ ] **Step 1: Failing tests.** `test_telegram.py` drives a `FakeTelegram` behind `httpx.MockTransport` that records calls and serves queued updates:
+- [x] **Step 1: Failing tests.** `test_telegram.py` drives a `FakeTelegram` behind `httpx.MockTransport` that records calls and serves queued updates:
 
 ```python
 async def test_pairing_with_the_right_code(svc, fake):
@@ -180,10 +180,10 @@ async def test_callback_is_answered_and_handed_on(svc, fake): ...
 ```
 
   `test_telegram_api.py`: operator token gets `403` on all three routes; no response body contains the bot token.
-- [ ] **Step 2: Run** them → fail.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `scripts/test.sh -q` → all pass.
-- [ ] **Step 5: Commit**: `git commit -m "feat(telegram): harness bot pairing, polling and message store"`
+- [x] **Step 2: Run** them → fail.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `scripts/test.sh -q` → all pass.
+- [x] **Step 5: Commit**: `git commit -m "feat(telegram): harness bot pairing, polling and message store"`
 
 ### Task 4: Escalations, notify and acknowledge
 
@@ -206,7 +206,7 @@ async def test_callback_is_answered_and_handed_on(svc, fake): ...
 - MCP tool `notify(text, escalate=False, run_id=None)`, not a write tool.
 - `main.py`: `on_guard_tripped` runs the wake then the escalation; `telegram.on_callback = escalations.on_callback`; start `run_loop` with the app and cancel it at shutdown.
 
-- [ ] **Step 1: Failing tests.** `test_escalation.py` with a fake telegram and a settable clock:
+- [x] **Step 1: Failing tests.** `test_escalation.py` with a fake telegram and a settable clock:
 
 ```python
 async def test_sends_at_once_then_backs_off(esc, tg, clock):
@@ -234,10 +234,10 @@ async def test_guard_trip_opens_an_escalation(esc, tg): ...  # text starts "[flo
 ```
 
   `test_operator_api.py`: notify allowed for the operator in monitor; `409` unpaired; ack is owner-only (operator `403`); `open_escalations` in status; `notified` and `acknowledged` appear on the run. `test_mcp_server.py`: `notify` is listed in monitor and posts to `/notify`.
-- [ ] **Step 2: Run** them → fail.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `scripts/test.sh -q` → all pass.
-- [ ] **Step 5: Commit**: `git commit -m "feat(operator): backend-owned escalations over the harness bot; notify and acknowledge"`
+- [x] **Step 2: Run** them → fail.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `scripts/test.sh -q` → all pass.
+- [x] **Step 5: Commit**: `git commit -m "feat(operator): backend-owned escalations over the harness bot; notify and acknowledge"`
 
 ### Task 5: The owner's replies: routing, Telegram wakes, relay, who answered
 
@@ -254,7 +254,7 @@ async def test_guard_trip_opens_an_escalation(esc, tg): ...  # text starts "[flo
 - `OperatorConfig` += `wake_on_waiting_input: bool = True`. `RunManager.on_waiting_input` on `node_waiting_input`; `WakeService.on_waiting_input` enqueues `WAITING_INPUT` with `{"node_id", "prompt"}` when the run snapshot's operator config allows it.
 - Wake texts, exact: telegram `"Owner message {message_id} via Telegram, workflow {slug}[, escalation {id}][, run {run_id}]. Mode: {mode}. {more} more queued.\nText: {text}\nTo answer a waiting Human input with it verbatim: relay(run_id, node_id, {message_id}). To reply: notify(text). Informational: there is nothing to emit or mark done for it."`; waiting input `"Human input waiting: workflow {slug}, run {run_id}, node {node_id}. Mode: {mode}. {more} more queued.\nPrompt: {prompt}\nDo not answer it on your own initiative. If the owner is away (monitor), page them with notify(text, escalate=true). Informational: there is nothing to emit or mark done for it."` Meta gains `message_id` or `node_id` as strings.
 
-- [ ] **Step 1: Failing tests.** `test_routing.py`:
+- [x] **Step 1: Failing tests.** `test_routing.py`:
 
 ```python
 async def test_a_reply_routes_to_the_replied_messages_workflow_and_acks(router, store, tg, esc): ...
@@ -287,10 +287,10 @@ def test_waiting_input_wakes_the_operator(client): ...  # waiting_input wake wit
 def test_a_remote_read_records_the_last_selected_workflow(client): ...  # remote GET sets it; a local owner GET does not
 ```
 
-- [ ] **Step 2: Run** them → fail.
-- [ ] **Step 3: Implement**; `main.py` sets `telegram.on_message = router.route`.
-- [ ] **Step 4: Run** `scripts/test.sh -q` → all pass.
-- [ ] **Step 5: Commit**: `git commit -m "feat(operator): route the owner's Telegram replies, relay them into waiting inputs, record who answered"`
+- [x] **Step 2: Run** them → fail.
+- [x] **Step 3: Implement**; `main.py` sets `telegram.on_message = router.route`.
+- [x] **Step 4: Run** `scripts/test.sh -q` → all pass.
+- [x] **Step 5: Commit**: `git commit -m "feat(operator): route the owner's Telegram replies, relay them into waiting inputs, record who answered"`
 
 ### Task 6: The operator reports its own session state
 
@@ -305,7 +305,7 @@ def test_a_remote_read_records_the_last_selected_workflow(client): ...  # remote
 - `OperatorService.status()` takes `state` and `session_id` from the report when there is one, else reads the session file as in 2a. `_resumable(session_id)`: the 2a transcript check **or** the session row's `resumable`.
 - `RunStore._migrate()` runs after the schema script: it adds `operator_sessions.resumable INTEGER NOT NULL DEFAULT 0` and `operator_sessions.os_user TEXT` when `PRAGMA table_info` lacks them. `operator_session_set_resumable(id, flag)`.
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
 
 ```python
 def test_find_session_file_walks_up_the_ancestors(tmp_path):
@@ -320,10 +320,10 @@ async def test_a_session_frame_for_another_slug_is_ignored(client): ...
 async def test_migration_adds_the_columns_to_an_old_database(tmp_path): ...
 ```
 
-- [ ] **Step 2: Run** them → fail.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `scripts/test.sh -q` → all pass.
-- [ ] **Step 5: Commit**: `git commit -m "feat(operator): the operator's MCP server reports its session state over the channel"`
+- [x] **Step 2: Run** them → fail.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `scripts/test.sh -q` → all pass.
+- [x] **Step 5: Commit**: `git commit -m "feat(operator): the operator's MCP server reports its session state over the channel"`
 
 ### Task 7: Run the operator as `harness-operator`
 
@@ -339,7 +339,7 @@ async def test_migration_adds_the_columns_to_an_old_database(tmp_path): ...
 - The session row records `os_user`; status gains `os_user: str | None`.
 - `scripts/setup-operator-user.sh [--owner USER] [--repo PATH]`, run with sudo, idempotent, in order: refuse unless root (owner defaults to `$SUDO_USER`, repo to its own checkout); create the system user `harness-operator` with home `/var/lib/harness-operator` (mode 750) if missing; copy the owner's current Claude Code binary (`readlink -f ~OWNER/.local/bin/claude`) to `~harness-operator/.local/share/claude/versions/<name>` and link `~harness-operator/.local/bin/claude`; create `/var/lib/harness-operator/mcp-venv` with `/usr/bin/python3 -m venv` as that user and `pip install httpx==0.28.1`; `install -d -o OWNER -g harness-operator -m 2750 /var/lib/harness/operator`; `chmod o-rwx` the repo's `workflows` and `data`, `chmod o-rw` its `.env`; check `sudo -u harness-operator test -r <repo>/backend/app/operator/mcp_server.py` succeeds and `test -r <repo>/workflows` fails; write `/etc/sudoers.d/harness-operator` (mode 440) with `OWNER ALL=(harness-operator) NOPASSWD: /var/lib/harness-operator/.local/bin/claude, /usr/bin/kill`, checked by `visudo -cf` before it is moved into place; print the `.env` lines `HARNESS_OPERATOR_OS_USER=harness-operator`, `HARNESS_OPERATOR_DIR=/var/lib/harness/operator`, `HARNESS_OPERATOR_PYTHON=/var/lib/harness-operator/mcp-venv/bin/python` and the login step `sudo -iu harness-operator /var/lib/harness-operator/.local/bin/claude` then `/login`.
 
-- [ ] **Step 1: Failing tests.** `fake_sudo.py` checks it was given `-u harness-operator --`, drops those arguments and `-n -H`, and execs the rest.
+- [x] **Step 1: Failing tests.** `fake_sudo.py` checks it was given `-u harness-operator --`, drops those arguments and `-n -H`, and execs the rest.
 
 ```python
 def test_argv_runs_claude_through_sudo_as_the_os_user(tmp_path):
@@ -353,11 +353,11 @@ async def test_an_os_user_session_runs_through_sudo_and_records_the_user(client)
 async def test_stop_hangs_up_then_kills_the_reported_pid(client): ...  # fake claude ignores SIGHUP; a session frame reports its pid; stop ends it within grace + 2 s
 ```
 
-- [ ] **Step 2: Run** them → fail.
-- [ ] **Step 3: Implement**, plus `bash -n scripts/setup-operator-user.sh` and a README section "Operator as its own OS user" with the script, the login step and the `.env` lines.
-- [ ] **Step 4: Run** `scripts/test.sh -q` → all pass.
-- [ ] **Step 5: Manual, local only.** The owner runs `sudo scripts/setup-operator-user.sh`, logs in as shown, adds the `.env` lines and restarts the backend. Start the operator: the pane shows Claude Code's folder trust prompt once (accept it there), then `idle`; status shows `os_user`. In edit mode ask the operator to run `cat ~OWNER/.config/harness/owner_token` and `ls <repo>/workflows` with Bash: both fail with the operating system's `Permission denied`. Stop ends the session. Record the transcript in the commit body.
-- [ ] **Step 6: Commit**: `git commit -m "feat(operator): run the operator as the harness-operator OS user"`
+- [x] **Step 2: Run** them → fail.
+- [x] **Step 3: Implement**, plus `bash -n scripts/setup-operator-user.sh` and a README section "Operator as its own OS user" with the script, the login step and the `.env` lines.
+- [x] **Step 4: Run** `scripts/test.sh -q` → all pass.
+- [x] **Step 5: Manual, local only.** The owner runs `sudo scripts/setup-operator-user.sh`, logs in as shown, adds the `.env` lines and restarts the backend. Start the operator: the pane shows Claude Code's folder trust prompt once (accept it there), then `idle`; status shows `os_user`. In edit mode ask the operator to run `cat ~OWNER/.config/harness/owner_token` and `ls <repo>/workflows` with Bash: both fail with the operating system's `Permission denied`. Stop ends the session. Record the transcript in the commit body.
+- [x] **Step 6: Commit**: `git commit -m "feat(operator): run the operator as the harness-operator OS user"`
 
 ### Task 8: Canvas: pair the harness bot
 
@@ -370,11 +370,11 @@ async def test_stop_hangs_up_then_kills_the_reported_pid(client): ...  # fake cl
 - `TelegramStatus` mirrors `GET /api/telegram`. `api.telegram()`, `api.configureTelegram(botToken: string)`, `api.forgetTelegram()`.
 - TopBar button `Telegram` opens the dialog. Unconfigured: a password-type field `Bot token` and `Save`. Configured and unpaired: `Send /pair <code> to <bot> in Telegram.`, status re-fetched every 3 s while open. Paired: `Paired with <chat>.` and `Forget`. `status.error` shows on its own line in every state.
 
-- [ ] **Step 1: Failing tests:** `shows the pairing instruction with the code`, `save sends the token and clears the field`, `paired shows the chat and Forget calls forgetTelegram`, `shows the poller error`.
-- [ ] **Step 2: Run** `scripts/test-web.sh src/test/TelegramDialog.test.tsx` → fail.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `scripts/test-web.sh`, `npx tsc -b --noEmit`, `npx oxlint src` → clean.
-- [ ] **Step 5: Commit**: `git commit -m "feat(web): pair the harness bot from the canvas"`, then file eyeball task: "Telegram dialog walks from bot token to paired" (path `/?workflow=example-loop`).
+- [x] **Step 1: Failing tests:** `shows the pairing instruction with the code`, `save sends the token and clears the field`, `paired shows the chat and Forget calls forgetTelegram`, `shows the poller error`.
+- [x] **Step 2: Run** `scripts/test-web.sh src/test/TelegramDialog.test.tsx` → fail.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `scripts/test-web.sh`, `npx tsc -b --noEmit`, `npx oxlint src` → clean.
+- [x] **Step 5: Commit**: `git commit -m "feat(web): pair the harness bot from the canvas"`, then file eyeball task: "Telegram dialog walks from bot token to paired" (path `/?workflow=example-loop`).
 
 ### Task 9: Canvas: acknowledge, guard trips and answers in the timeline, the OS-user sentence
 
@@ -388,11 +388,11 @@ async def test_stop_hangs_up_then_kills_the_reported_pid(client): ...  # fake cl
 - Operator node: with `open_escalations > 0`, a line `Owner being paged (${n})` and a button `Acknowledge`.
 - Timeline rows: `guard_tripped` → `Guard tripped: <message>`; `notified` → `Owner paged` when `escalate`, else `Owner notified`; `acknowledged` → `Owner acknowledged via <via>`; `node_input_received` gains ` · answered by operator` or ` · answered by owner via Telegram`; a `run_finished` with a `reason` shows it after the status.
 
-- [ ] **Step 1: Failing tests** for each row text, the Acknowledge button calling `api.acknowledge`, and both `modeLimit` sentences.
-- [ ] **Step 2: Run** → fail.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `scripts/test-web.sh`, `npx tsc -b --noEmit`, `npx oxlint src`, `npm run build` → clean.
-- [ ] **Step 5: Commit**: `git commit -m "feat(web): acknowledge escalations, show guard trips and who answered"`, then file eyeball tasks, one claim each: the Acknowledge button clears after a click; a guard trip shows its row and the stop reason; a relayed answer shows `answered by owner via Telegram`.
+- [x] **Step 1: Failing tests** for each row text, the Acknowledge button calling `api.acknowledge`, and both `modeLimit` sentences.
+- [x] **Step 2: Run** → fail.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `scripts/test-web.sh`, `npx tsc -b --noEmit`, `npx oxlint src`, `npm run build` → clean.
+- [x] **Step 5: Commit**: `git commit -m "feat(web): acknowledge escalations, show guard trips and who answered"`, then file eyeball tasks, one claim each: the Acknowledge button clears after a click; a guard trip shows its row and the stop reason; a relayed answer shows `answered by owner via Telegram`.
 
 ### Task 10: The operator skill for away mode
 
@@ -402,23 +402,23 @@ async def test_stop_hangs_up_then_kills_the_reported_pid(client): ...  # fake cl
 **Interfaces:**
 - Consumes: every tool and wake text from Tasks 2, 4 and 5.
 
-- [ ] **Step 1: Add sections**, in the skill's existing voice: the tools `notify` and `relay`; each wake kind (wired value, `run_end`, `guard`, `telegram`, `waiting_input`), which ones need `emit`/`done` (only wired values) and which are informational; the escalation protocol (what tripped or is piling up, the run id, what you would do in `edit`, that the owner keeps being messaged until they answer); a Guard trip has already paged the owner, so add context with `notify(text)` instead of a second escalation; the relay protocol (an owner answer arrives as a `telegram` wake, you pass its message id to `relay`, you never type the owner's answer yourself, and in `monitor` relay is your only way to answer); never answer a Human input on your own initiative.
-- [ ] **Step 2: Check** `grep -c` finds `notify(`, `relay(`, `run_end`, `guard`, `telegram`, `waiting_input` in the skill.
-- [ ] **Step 3: Commit**: `git commit -m "docs(operator): skill covers notify, relay, escalation and the new wakes"`
+- [x] **Step 1: Add sections**, in the skill's existing voice: the tools `notify` and `relay`; each wake kind (wired value, `run_end`, `guard`, `telegram`, `waiting_input`), which ones need `emit`/`done` (only wired values) and which are informational; the escalation protocol (what tripped or is piling up, the run id, what you would do in `edit`, that the owner keeps being messaged until they answer); a Guard trip has already paged the owner, so add context with `notify(text)` instead of a second escalation; the relay protocol (an owner answer arrives as a `telegram` wake, you pass its message id to `relay`, you never type the owner's answer yourself, and in `monitor` relay is your only way to answer); never answer a Human input on your own initiative.
+- [x] **Step 2: Check** `grep -c` finds `notify(`, `relay(`, `run_end`, `guard`, `telegram`, `waiting_input` in the skill.
+- [x] **Step 3: Commit**: `git commit -m "docs(operator): skill covers notify, relay, escalation and the new wakes"`
 
 ### Task 11: The away-mode acceptance pass (local)
 
 **Files:**
 - Modify: `README.md` (only if a command changed), this plan (tick boxes)
 
-- [ ] **Step 1: Full suites**: `scripts/test.sh -q` and `scripts/test-web.sh` pass; `npx tsc -b --noEmit`, `npx oxlint src`, `npm run build` clean.
-- [ ] **Step 2: Walk-through of spec §17 item 2**, recorded as a numbered transcript in the commit body, with the operator running as `harness-operator` and the bot paired:
+- [x] **Step 1: Full suites**: `scripts/test.sh -q` and `scripts/test-web.sh` pass; `npx tsc -b --noEmit`, `npx oxlint src`, `npm run build` clean.
+- [x] **Step 2: Walk-through of spec §17 item 2**, recorded as a numbered transcript in the commit body, with the operator running as `harness-operator` and the bot paired:
   1. A workflow `away-check`: Text `-250` into a Guard with input `pnl` and rule `float(pnl) <= -200`, message `stop-loss`; operator node `escalation_interval_s: 60`.
   2. Switch to `monitor`, start the operator, Run. The run ends `stopped` with reason `guard:stop-loss`; the phone receives the escalation with an Acknowledge button and a reminder a minute later; tapping Acknowledge stops the reminders; the timeline shows the trip, the page and the acknowledgement.
   3. On `example-loop` in `monitor`, Run. The operator receives the `waiting_input` wake for `Approve?` and pages the owner. Reply `approved` in Telegram: the bot answers `Routed to example-loop.`, the operator relays the message, the run completes, and the timeline shows `answered by owner via Telegram`.
   4. From the phone, through `tailscale serve` and the remote login URL: the canvas loads, the popped-out pane works, and Acknowledge works.
-- [ ] **Step 3: File the acceptance eyeball task** (feature `operator-2b`): "Away mode: a guard trip pages the phone until acknowledged, and a Telegram reply answers a Human input", with steps 2 and 3 above and the final timeline rows in bold.
-- [ ] **Step 4: Commit**: `git commit -m "docs: stage 2b walk-through"`
+- [x] **Step 3: File the acceptance eyeball task** (feature `operator-2b`): "Away mode: a guard trip pages the phone until acknowledged, and a Telegram reply answers a Human input", with steps 2 and 3 above and the final timeline rows in bold.
+- [x] **Step 4: Commit**: `git commit -m "docs: stage 2b walk-through"`
 
 ---
 
