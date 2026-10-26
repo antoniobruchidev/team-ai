@@ -146,6 +146,14 @@ class RunStore:
         return await self._get_run(run_id)
 
     @_serialized
+    async def update_snapshot(self, run_id: str, workflow: Workflow) -> None:
+        await self.db.execute(
+            "UPDATE runs SET workflow_snapshot = ? WHERE id = ?",
+            (json.dumps(workflow.model_dump()), run_id),
+        )
+        await self.db.commit()
+
+    @_serialized
     async def get_workflow_settings(self, slug: str) -> dict:
         async with self.db.execute(
             "SELECT operator_mode, wake_on_run_end FROM workflow_settings WHERE workflow_slug = ?",

@@ -320,3 +320,17 @@ class RunManager:
     async def done(self, run_id: str) -> None:
         """The operator closes its open wake. Raises RunNotLive."""
         self._get(run_id).scheduler.operator_done()
+
+    async def apply(self, run_id: str, workflow: Workflow, by: str) -> None:
+        """The live run adopts workflow (already validated) at its next launch cycle.
+        Raises RunNotLive."""
+        live = self._get(run_id)
+        try:
+            live.scheduler.apply(workflow)
+        except RuntimeError:  # finished between the lookup and the apply
+            raise RunNotLive(run_id) from None
+        live.goal = self._goal(workflow)
+        await self.run_store.update_snapshot(run_id, workflow)
+        await self._emit_flushed(
+            live, "workflow_applied", {"revision": workflow.revision, "by": by}, None, None
+        )

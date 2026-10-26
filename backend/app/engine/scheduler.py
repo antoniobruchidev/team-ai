@@ -10,6 +10,9 @@ The node of type `operator` is never fired. A value arriving at one of its input
 wakes it instead (`operator_woken`); while a wake is open the run stays alive and
 reports `waiting`. The operator answers with emit_output (values on its outputs,
 which closes the wake) or operator_done (closes the wake with no output).
+
+apply() hands a live run a new graph; the loop rebuilds its structure at the next
+launch cycle, keeping the state of nodes still present.
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ from typing import Any, Awaitable, Callable
 
 from app.engine.events import EventType
 from app.engine.graph import Workflow, back_edge_ports
-from app.nodes.base import RunContext
+from app.nodes.base import NodeType, RunContext
 from app.nodes.registry import Registry
 from app.store.runs import RunStatus
 
@@ -49,38 +52,12 @@ class Scheduler:
         self._store_value = store_value
         self._sem = asyncio.Semaphore(concurrency)
 
-        self._order = [n.id for n in workflow.nodes]
-        self._types = {n.id: registry.get(n.type) for n in workflow.nodes}
-        self._configs = {n.id: registry.parse_config(n.type, n.config) for n in workflow.nodes}
-        self._inputs: dict[str, list[str]] = {}
-        required: dict[str, set[str]] = {}
-        for n in workflow.nodes:
-            ins, _ = self._types[n.id].ports(self._configs[n.id])
-            self._inputs[n.id] = [p.name for p in ins]
-            required[n.id] = {p.name for p in ins if p.required}
-        self._goal = next((n.id for n in workflow.nodes if n.type == "goal"), None)
-        # The operator node is engine-driven: never a source, never fired.
-        self._operator = next((n.id for n in workflow.nodes if n.type == "operator"), None)
-        self._operator_outputs: set[str] = set()
-        if self._operator is not None:
-            _, outs = self._types[self._operator].ports(self._configs[self._operator])
-            self._operator_outputs = {p.name for p in outs}
+        self._registry = registry
         self._open_wake = False
-        self._operator_event = asyncio.Event()  # set on emit, done and stop
+        self._operator_event = asyncio.Event()  # set on emit, done, stop and apply
         self._side_emits: set[asyncio.Task] = set()  # events emitted from sync calls
-
-        data_edges = [e for e in workflow.edges if e.kind == "data"]
-        self._downstream: dict[tuple[str, str], list[tuple[str, str]]] = {}
-        connected: dict[str, set[str]] = {nid: set() for nid in self._order}
-        for e in data_edges:
-            self._downstream.setdefault((e.source, e.source_port), []).append((e.target, e.target_port))
-            connected[e.target].add(e.target_port)
-        back = back_edge_ports(workflow, registry)
-        self._connected = connected
-        self._required = {
-            nid: {p for p in connected[nid] & required[nid] if (nid, p) not in back}
-            for nid in self._order
-        }
+        self._pending_apply: Workflow | None = None
+        self._build(workflow)
 
         self._values: dict[tuple[str, str], Any] = {}
         self._dirty: dict[str, set[str]] = {nid: set() for nid in self._order}
@@ -99,7 +76,74 @@ class Scheduler:
         self.goal_result: Any = None
         self._only_node: str | None = None
 
+    def _build(self, workflow: Workflow) -> None:
+        """(Re)build the graph structure; run state (values, iterations) is kept apart."""
+        registry = self._registry
+        self._order = [n.id for n in workflow.nodes]
+        self._types = {n.id: registry.get(n.type) for n in workflow.nodes}
+        self._configs = {n.id: registry.parse_config(n.type, n.config) for n in workflow.nodes}
+        self._inputs: dict[str, list[str]] = {}
+        required: dict[str, set[str]] = {}
+        for n in workflow.nodes:
+            ins, _ = self._types[n.id].ports(self._configs[n.id])
+            self._inputs[n.id] = [p.name for p in ins]
+            required[n.id] = {p.name for p in ins if p.required}
+        self._goal = next((n.id for n in workflow.nodes if n.type == "goal"), None)
+        # The operator node is engine-driven: never a source, never fired.
+        self._operator = next((n.id for n in workflow.nodes if n.type == "operator"), None)
+        self._operator_outputs: set[str] = set()
+        if self._operator is not None:
+            _, outs = self._types[self._operator].ports(self._configs[self._operator])
+            self._operator_outputs = {p.name for p in outs}
+
+        data_edges = [e for e in workflow.edges if e.kind == "data"]
+        self._downstream: dict[tuple[str, str], list[tuple[str, str]]] = {}
+        connected: dict[str, set[str]] = {nid: set() for nid in self._order}
+        for e in data_edges:
+            self._downstream.setdefault((e.source, e.source_port), []).append((e.target, e.target_port))
+            connected[e.target].add(e.target_port)
+        back = back_edge_ports(workflow, registry)
+        self._connected = connected
+        self._required = {
+            nid: {p for p in connected[nid] & required[nid] if (nid, p) not in back}
+            for nid in self._order
+        }
+
+    def _sources(self, ids: list[str]) -> list[str]:
+        return [
+            nid for nid in ids
+            if nid != self._goal and nid != self._operator and not self._connected[nid]
+        ]
+
+    def _rebuild(self, phases: deque[list[str]]) -> None:
+        """Adopt the pending workflow: state is kept for ids still present, new ids start
+        at zero, removed ids are dropped (a running removed node finishes, its outputs go
+        nowhere), and new sources are queued to fire once."""
+        workflow, self._pending_apply = self._pending_apply, None
+        old = set(self._order)
+        self._build(workflow)
+        ids = set(self._order)
+        self._values = {k: v for k, v in self._values.items() if k[0] in ids}
+        self._dirty = {nid: self._dirty.get(nid, set()) for nid in self._order}
+        self._iterations = {nid: self._iterations.get(nid, 0) for nid in self._order}
+        kept = [[nid for nid in phase if nid in ids] for phase in phases]
+        phases.clear()
+        phases.extend(phase for phase in kept if phase)
+        if new_sources := self._sources([nid for nid in self._order if nid not in old]):
+            phases.append(new_sources)
+
     # --- control -----------------------------------------------------------
+
+    def apply(self, workflow: Workflow) -> None:
+        """Adopt workflow at the next launch cycle. The caller validates it first."""
+        if self._final is not None:
+            raise RuntimeError("run finished")
+        self._pending_apply = workflow
+        # Release a loop paused in step mode so it rebuilds (and pauses again). Only while
+        # paused: set at any other time, it would be a step credit nobody asked for.
+        if self._paused:
+            self._resume.set()
+        self._operator_event.set()  # wake a loop waiting on tasks or on the operator
 
     @property
     def status(self) -> RunStatus:
@@ -211,11 +255,7 @@ class Scheduler:
         if start_node is not None:
             phases = deque([[start_node]])
         else:
-            sources = [
-                nid
-                for nid in self._order
-                if nid != self._goal and nid != self._operator and not self._connected[nid]
-            ]
+            sources = self._sources(self._order)
             phases = deque([[self._goal]] if self._goal else [])
             if sources:
                 phases.append(sources)
@@ -225,11 +265,15 @@ class Scheduler:
                 # Cleared before looking at state, so an emit/done/stop after this point
                 # leaves it set and the wait below returns at once.
                 self._operator_event.clear()
+                if self._pending_apply is not None:
+                    self._rebuild(phases)
                 if (not self._tasks and phases) or self._ready():
                     if self._step_mode:
                         await self._await_step()
                         if self._halted():
                             break
+                        if self._pending_apply is not None:
+                            continue  # rebuild first, then wait for a real step
                     if not self._tasks and phases:
                         for nid in phases.popleft():
                             await self._launch(nid)
@@ -258,11 +302,8 @@ class Scheduler:
         return status
 
     async def _wait_tasks(self) -> None:
-        """Wait for a task to finish, or for the operator to emit (its downstream must not
-        wait for unrelated nodes still running)."""
-        if self._operator is None:
-            await asyncio.wait(self._tasks, return_when=asyncio.FIRST_COMPLETED)
-            return
+        """Wait for a task to finish, for the operator to emit (its downstream must not
+        wait for unrelated nodes still running), or for an apply (rebuilt while nodes run)."""
         woken = asyncio.ensure_future(self._operator_event.wait())
         try:
             await asyncio.wait({*self._tasks, woken}, return_when=asyncio.FIRST_COMPLETED)
@@ -304,7 +345,10 @@ class Scheduler:
         inputs = {p: self._values.get((nid, p)) for p in self._inputs[nid]}
         self._dirty[nid].clear()
         self._running.add(nid)
-        task = asyncio.create_task(self._fire(nid, iteration, inputs))
+        # Type and config are bound now: an apply may rebuild before the task runs.
+        task = asyncio.create_task(
+            self._fire(nid, iteration, inputs, self._types[nid], self._configs[nid])
+        )
         self._tasks.add(task)
 
         def _done(t: asyncio.Task) -> None:
@@ -317,14 +361,16 @@ class Scheduler:
 
         task.add_done_callback(_done)
 
-    async def _fire(self, nid: str, iteration: int, inputs: dict[str, Any]) -> None:
+    async def _fire(
+        self, nid: str, iteration: int, inputs: dict[str, Any], node_type: NodeType, config: Any
+    ) -> None:
         async with self._sem:
             try:
                 # Events carry store_value'd (possibly blob-ref'd) values; nodes get real ones.
                 stored_in = await self._store(nid, iteration, inputs, prefix="in:")
                 await self._emit("node_started", {"inputs": stored_in}, nid, iteration)
                 ctx = self._make_ctx(nid, iteration)
-                outputs = dict(await self._types[nid].run(ctx, inputs, self._configs[nid]) or {})
+                outputs = dict(await node_type.run(ctx, inputs, config) or {})
                 stored = await self._store(nid, iteration, outputs)
                 # Finish before delivering, so downstream node_started follows it.
                 await self._emit("node_finished", {"outputs": stored}, nid, iteration)
@@ -354,6 +400,8 @@ class Scheduler:
     async def _propagate(self, nid: str, outputs: dict[str, Any]) -> None:
         for port, value in outputs.items():
             for target, target_port in self._downstream.get((nid, port), []):
+                if target not in self._dirty:
+                    continue  # removed by an apply
                 if target == self._operator:
                     await self._wake_operator(target_port, value)
                 elif target == self._goal:

@@ -10,6 +10,7 @@ WRITES = [
     ("POST", "/api/runs/{run}/input", lambda c: {"node_id": "ask", "value": "x"}),
     ("POST", "/api/runs/{run}/emit", lambda c: {"port": "answer", "value": "x"}),
     ("POST", "/api/runs/{run}/done", None),
+    ("POST", "/api/runs/{run}/apply", None),
     ("DELETE", "/api/workflows/flow", None),
 ]
 

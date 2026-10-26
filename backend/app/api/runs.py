@@ -119,6 +119,26 @@ async def operator_done(run_id: str, request: Request) -> dict:
     return {}
 
 
+@router.post("/runs/{run_id}/apply", status_code=202)
+async def apply_to_run(
+    run_id: str, request: Request, p: Principal = Depends(require_write_for_run())
+) -> dict:
+    """The live run adopts the current saved revision of its workflow; an invalid graph
+    is refused with 400 and the run keeps its graph."""
+    if not _manager(request).is_live(run_id):
+        raise HTTPException(404, "run is not live")
+    slug = (await request.app.state.run_store.get_run(run_id)).workflow_slug
+    try:
+        wf = request.app.state.workflow_store.load(slug)
+    except FileNotFoundError:
+        raise HTTPException(404, "workflow not found")
+    wf, issues = validate(wf, request.app.state.registry)
+    if any(i.level == "error" for i in issues):
+        raise HTTPException(400, {"issues": [i.model_dump() for i in issues]})
+    await _control(request, "apply", run_id, wf, p.kind)
+    return {"revision": wf.revision}
+
+
 @router.get("/runs/{run_id}/blobs/{blob_id}", dependencies=[Depends(require_same_slug_for_run())])
 async def get_blob(run_id: str, blob_id: str, request: Request) -> dict:
     try:
