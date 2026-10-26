@@ -57,3 +57,34 @@ async def run_events(ws: WebSocket, run_id: str, after: int = -1) -> None:
             await asyncio.gather(receiver, return_exceptions=True)
         if queue is not None:
             manager.unsubscribe(run_id, queue)
+
+
+@router.websocket("/ws/workflows/{slug}")
+async def workflow_events(ws: WebSocket, slug: str) -> None:
+    await ws.accept()
+    if await principal_ws(ws) is None:
+        await ws.close(code=4401)
+        return
+    bus = ws.app.state.workflow_bus
+    queue = bus.subscribe(slug)
+    lock = asyncio.Lock()
+    receiver = asyncio.create_task(_answer_pings(ws, lock))
+    try:
+        while True:
+            getter = asyncio.create_task(queue.get())
+            await asyncio.wait({getter, receiver}, return_when=asyncio.FIRST_COMPLETED)
+            if not getter.done():  # client went away
+                getter.cancel()
+                return
+            payload = getter.result()
+            async with lock:
+                await ws.send_json(payload)
+            if payload.get("type") == "eof":
+                await ws.close()
+                return
+    except WebSocketDisconnect:
+        pass
+    finally:
+        receiver.cancel()
+        await asyncio.gather(receiver, return_exceptions=True)
+        bus.unsubscribe(slug, queue)

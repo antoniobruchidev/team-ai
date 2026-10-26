@@ -1,6 +1,7 @@
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ValidationError
 
+from app.api.identity import Principal, principal
 from app.engine.graph import Workflow, validate
 
 router = APIRouter()
@@ -40,7 +41,9 @@ def get_workflow(slug: str, request: Request) -> dict:
 
 
 @router.put("/workflows/{slug}")
-async def put_workflow(slug: str, request: Request) -> dict:
+async def put_workflow(
+    slug: str, request: Request, p: Principal = Depends(principal)
+) -> dict:
     try:
         wf = Workflow.model_validate(await request.json())
     except (ValidationError, ValueError) as exc:
@@ -48,13 +51,24 @@ async def put_workflow(slug: str, request: Request) -> dict:
     wf = wf.model_copy(update={"slug": slug})
     store = request.app.state.workflow_store
     try:
-        store.load(slug)
+        stored = store.load(slug)
     except FileNotFoundError:
         raise HTTPException(404, "workflow not found")
+    if wf.revision != stored.revision:
+        raise HTTPException(
+            409,
+            {"revision": stored.revision, "workflow": stored.model_dump(mode="json")},
+        )
     wf, issues = validate(wf, request.app.state.registry)
     if any(i.level == "error" for i in issues):
         raise HTTPException(400, {"issues": [i.model_dump() for i in issues]})
+    wf = wf.model_copy(update={"revision": stored.revision + 1})
     store.save(wf)
+    doc = wf.model_dump(mode="json")
+    request.app.state.workflow_bus.publish(
+        slug,
+        {"type": "workflow_changed", "revision": wf.revision, "by": p.kind, "workflow": doc},
+    )
     return _result(wf, issues)
 
 

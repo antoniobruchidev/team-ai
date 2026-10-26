@@ -45,6 +45,7 @@ class Workflow(BaseModel):
     nodes: list[Node]
     edges: list[Edge]
     settings: RunSettings = RunSettings()
+    revision: int = 0
 
 
 class ValidationIssue(BaseModel):
