@@ -620,3 +620,41 @@ body {
 .opnode-wake { font: 11px ui-monospace, monospace; color: var(--acc); }
 .opnode-emit { display: flex; gap: 4px; }
 .opnode-emit input { flex: 1; min-width: 0; font-size: 11px; }
+
+/* --- operator terminal pane --- */
+.canvas-wrap { flex: 1; min-width: 0; position: relative; display: flex; }
+.termpane {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  background: #15171c;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  z-index: 20;
+  overflow: hidden;
+}
+.termpane.popout { position: fixed; inset: 0; width: auto; height: auto; border: 0; border-radius: 0; }
+.termpane-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  cursor: move;
+  user-select: none;
+  touch-action: none;
+}
+.termpane-title span { flex: 1; font-size: 12px; }
+.termpane-body { flex: 1; min-height: 0; padding: 4px; }
+.termpane-grip {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+  touch-action: none;
+  background: linear-gradient(135deg, transparent 50%, var(--line) 50%);
+}

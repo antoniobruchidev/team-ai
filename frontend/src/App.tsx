@@ -8,7 +8,9 @@ import Library from './components/Library'
 import LoginNeeded from './components/LoginNeeded'
 import RunPanel from './components/RunPanel'
 import Toasts from './components/Toasts'
+import TerminalPane from './components/TerminalPane'
 import TopBar from './components/TopBar'
+import { useOperator } from './store/operator'
 import { isLive, useRun } from './store/run'
 import { useWorkflow } from './store/workflow'
 
@@ -36,6 +38,12 @@ export default function App() {
   const booted = useRef(false)
   const [error, setError] = useState<string | null>(null)
   const [needsLogin, setNeedsLogin] = useState(false)
+  const paneOpen = useOperator((s) => s.paneOpen)
+  const slug = useWorkflow((s) => s.workflow?.slug)
+  const popoutSlug =
+    new URLSearchParams(window.location.search).get('pane') === 'terminal'
+      ? new URLSearchParams(window.location.search).get('workflow')
+      : null
 
   useEffect(() => {
     if (booted.current) return // StrictMode re-runs effects; boot exactly once
@@ -55,20 +63,25 @@ export default function App() {
 
   useEffect(() => () => useRun.getState().detach(), [])
 
+  if (popoutSlug) return <TerminalPane slug={popoutSlug} popout />
+
   return (
     <>
       <TopBar />
       <div className="workspace">
         <Library />
-        <ReactFlowProvider>
-          {needsLogin ? (
+        <div className="canvas-wrap">
+          <ReactFlowProvider>
+            {needsLogin ? (
             <LoginNeeded />
           ) : error ? (
             <div className="canvas canvas-error">Failed to load: {error}</div>
           ) : (
             <Canvas />
-          )}
-        </ReactFlowProvider>
+            )}
+          </ReactFlowProvider>
+          {paneOpen && slug && <TerminalPane slug={slug} popout={false} />}
+        </div>
         <Inspector />
         <Toasts />
       </div>

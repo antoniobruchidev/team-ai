@@ -24,6 +24,10 @@ export function workflowSocketUrl(slug: string): string {
   return `${wsBase()}/ws/workflows/${encodeURIComponent(slug)}`
 }
 
+export function terminalSocketUrl(slug: string): string {
+  return `${wsBase()}/ws/operator/${encodeURIComponent(slug)}/terminal`
+}
+
 interface SocketOptions {
   /** Called on each (re)connect, so the URL can carry a resume cursor. */
   url: () => string

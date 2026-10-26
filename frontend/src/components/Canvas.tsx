@@ -23,7 +23,7 @@ const edgeTypes = { harness: HarnessEdge }
 
 const isEditable = (t: EventTarget | null) =>
   t instanceof HTMLElement &&
-  (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) || !!t.closest('.monaco-editor'))
+  (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) || !!t.closest('.monaco-editor') || !!t.closest('.termpane'))
 
 /** Right-click menu for one edge. */
 function EdgeMenu({ x, y, edgeId, onClose }: { x: number; y: number; edgeId: string; onClose: () => void }) {
