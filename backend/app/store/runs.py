@@ -70,6 +70,12 @@ CREATE TABLE IF NOT EXISTS telegram_messages (
     workflow_slug TEXT, escalation_id INTEGER, run_id TEXT, created REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS telegram_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS escalations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL, run_id TEXT,
+    text TEXT NOT NULL, created REAL NOT NULL, next_send REAL NOT NULL, interval_s REAL NOT NULL,
+    cap_s REAL NOT NULL, sends INTEGER NOT NULL DEFAULT 0, acked_at REAL, acked_via TEXT,
+    last_error TEXT
+);
 """
 
 
@@ -518,3 +524,53 @@ class RunStore:
         else:
             await self.db.execute("INSERT OR REPLACE INTO telegram_state (key, value) VALUES (?, ?)", (key, value))
         await self.db.commit()
+
+    @_serialized
+    async def esc_add(self, slug: str, run_id: str | None, text: str, interval_s: float, cap_s: float,
+                      now: float) -> int:
+        cur = await self.db.execute(
+            "INSERT INTO escalations (workflow_slug, run_id, text, created, next_send, interval_s, cap_s)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (slug, run_id, text, now, now, interval_s, cap_s),
+        )
+        await self.db.commit()
+        return cur.lastrowid
+
+    @_serialized
+    async def esc_get(self, id: int) -> dict | None:
+        async with self.db.execute("SELECT * FROM escalations WHERE id = ?", (id,)) as cur:
+            row = await cur.fetchone()
+        return dict(row) if row is not None else None
+
+    @_serialized
+    async def esc_open(self, slug: str | None = None) -> list[dict]:
+        sql, args = "SELECT * FROM escalations WHERE acked_at IS NULL", ()
+        if slug is not None:
+            sql, args = sql + " AND workflow_slug = ?", (slug,)
+        async with self.db.execute(sql + " ORDER BY id DESC", args) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def esc_due(self, now: float) -> list[dict]:
+        async with self.db.execute(
+            "SELECT * FROM escalations WHERE acked_at IS NULL AND next_send <= ? ORDER BY id", (now,)
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def esc_sent(self, id: int, *, next_send: float, interval_s: float, sends: int,
+                       error: str | None) -> None:
+        await self.db.execute(
+            "UPDATE escalations SET next_send = ?, interval_s = ?, sends = ?, last_error = ? WHERE id = ?",
+            (next_send, interval_s, sends, error, id),
+        )
+        await self.db.commit()
+
+    @_serialized
+    async def esc_ack(self, id: int, at: float, via: str) -> bool:
+        cur = await self.db.execute(
+            "UPDATE escalations SET acked_at = ?, acked_via = ? WHERE id = ? AND acked_at IS NULL",
+            (at, via, id),
+        )
+        await self.db.commit()
+        return cur.rowcount == 1

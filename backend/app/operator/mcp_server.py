@@ -104,6 +104,10 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
              "the oldest open one; the run finishes once every wake is answered and nothing "
              "else is pending.",
              _schema({"run_id": _STR, "iteration": _INT}, ("run_id",)), True),
+    "notify": ("Message the owner on the harness Telegram bot; escalate=true keeps re-sending with "
+               "back-off until the owner acknowledges. Pass run_id to tie it to a run.",
+               _schema({"text": _STR, "escalate": {"type": "boolean"}, "run_id": _STR}, ("text",)),
+               False),
     "get_mode": ("The operator mode of this workflow: edit or monitor.", _schema(), False),
 }
 
@@ -425,6 +429,10 @@ class HarnessMcp:
 
     async def tool_done(self, run_id: str, iteration: int | None = None) -> dict:
         return await self._req("POST", f"/api/runs/{_p(run_id)}/done", json={"iteration": iteration})
+
+    async def tool_notify(self, text: str, escalate: bool = False, run_id: str | None = None) -> dict:
+        return await self._req("POST", f"{self._wf_path}/notify",
+                               json={"text": text, "escalate": escalate, "run_id": run_id})
 
     async def tool_get_mode(self) -> dict:
         return {"mode": await self._mode()}

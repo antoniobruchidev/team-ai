@@ -332,3 +332,22 @@ async def test_update_node_retries_once_on_conflict(app, api, owner):
     assert wf["name"] == "Renamed"  # the owner's change survived
     [txt] = [n for n in wf["nodes"] if n["id"] == "txt"]
     assert txt["title"] == "Shout" and txt["config"] == {"text": "y"}
+
+
+async def test_notify_is_listed_in_monitor_and_posts_to_notify(api, owner, app, monkeypatch):
+    await _save(owner, [])
+    await _monitor(owner)
+    sent = []
+
+    async def send(text, **kw):
+        sent.append((text, kw["slug"]))
+        return 7
+
+    monkeypatch.setattr(app.state.telegram, "send", send)
+    monkeypatch.setattr(app.state.telegram, "status", lambda: {"paired": True})
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        names = {t["name"] for t in (await s.request("tools/list"))["result"]["tools"]}
+        assert "notify" in names
+        assert _text(await s.call("notify", text="ping")) == {"message_id": 7}
+        assert sent == [("ping", "flow")]
+        assert _text(await s.call("notify", text="page me", escalate=True)) == {"escalation_id": 1}

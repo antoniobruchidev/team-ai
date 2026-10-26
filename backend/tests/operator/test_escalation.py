@@ -1,0 +1,184 @@
+import pytest
+
+from app.engine.graph import Node, Workflow
+from app.operator.escalation import EscalationService, escalation_text
+from app.operator.telegram import NotPaired, TelegramError
+from app.store.runs import RunStore
+from app.store.workflows import WorkflowStore
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+class FakeTg:
+    def __init__(self):
+        self.sent = []
+        self.fail: Exception | None = None
+
+    async def send(self, text, *, slug=None, escalation_id=None, run_id=None, buttons=None):
+        if self.fail is not None:
+            raise self.fail
+        self.sent.append({"text": text, "slug": slug, "escalation_id": escalation_id, "run_id": run_id,
+                          "buttons": buttons})
+        return len(self.sent)
+
+
+async def noop_event(run_id, type_, payload):
+    pass
+
+
+@pytest.fixture
+async def run_store(tmp_path):
+    s = RunStore(tmp_path / "runs.sqlite")
+    await s.open()
+    yield s
+    await s.close()
+
+
+@pytest.fixture
+def wf_store(tmp_path):
+    return WorkflowStore(tmp_path / "wf")
+
+
+@pytest.fixture
+def tg():
+    return FakeTg()
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def events():
+    return []
+
+
+@pytest.fixture
+def esc(run_store, tg, wf_store, clock, events):
+    async def record(run_id, type_, payload):
+        events.append((run_id, type_, payload))
+
+    return EscalationService(run_store, tg, wf_store, record, clock=clock)
+
+
+def test_text_is_exact():
+    assert escalation_text("flow", "boom", "r1", 1) == (
+        "[flow] boom\nRun r1.\nI will keep messaging until you reply or tap Acknowledge.")
+    assert escalation_text("flow", "boom", None, 3) == (
+        "[flow] boom\nReminder 3: I will keep messaging until you acknowledge.")
+
+
+async def test_sends_at_once_then_backs_off(esc, tg, clock):
+    await esc.open("flow", "losses piling up", "r1")
+    assert tg.sent[0]["buttons"] == [("Acknowledge", "ack:1")]
+    assert tg.sent[0]["text"].startswith("[flow] losses piling up\nRun r1.")
+    for t, expected in [(299, 1), (300, 2), (899, 2), (900, 3), (2100, 4), (3900, 5), (5700, 6)]:
+        clock.t = t
+        await esc.tick()
+        assert len(tg.sent) == expected, t
+    assert tg.sent[1]["text"].endswith("Reminder 2: I will keep messaging until you acknowledge.")
+
+
+async def test_restart_resumes_the_stored_schedule(run_store, tg, clock, wf_store):
+    first = EscalationService(run_store, tg, wf_store, noop_event, clock=clock)
+    await first.open("flow", "x")  # send 1 at t=0, next at 300, gap then 600
+    clock.t = 10_000  # overdue when the backend comes back
+    second = EscalationService(run_store, tg, wf_store, noop_event, clock=clock)
+    await second.tick()
+    assert len(tg.sent) == 2
+    row = await run_store.esc_get(1)
+    assert row["next_send"] == 10_600  # the back-off continued, it did not restart at 300
+
+
+async def test_ack_stops_the_resends(esc, tg, clock, events):
+    await esc.open("flow", "x", "r1")
+    assert await esc.ack(1, "canvas") is True
+    assert await esc.ack(1, "canvas") is False
+    clock.t = 5000
+    await esc.tick()
+    assert len(tg.sent) == 1
+    assert (await esc.run_store.esc_open()) == []
+    assert (await esc.run_store.esc_get(1))["acked_via"] == "canvas"
+    assert events[-1] == ("r1", "acknowledged", {"escalation_id": 1, "via": "canvas"})
+    assert events[0] == ("r1", "notified", {"escalation_id": 1, "text": "x", "escalate": True})
+
+
+async def test_ack_workflow_acks_only_that_workflow(esc):
+    await esc.open("flow", "a")
+    await esc.open("flow", "b")
+    await esc.open("other", "c")
+    assert await esc.ack_workflow("flow", "remote") == 2
+    assert [r["workflow_slug"] for r in await esc.run_store.esc_open()] == ["other"]
+
+
+@pytest.mark.parametrize("error", [TelegramError("boom"), NotPaired("not paired")])
+async def test_a_failed_send_keeps_the_schedule_and_records_the_error(esc, tg, clock, error):
+    tg.fail = error
+    await esc.open("flow", "x")  # does not raise
+    row = await esc.run_store.esc_get(1)
+    assert row["last_error"] == str(error) and row["sends"] == 0
+    assert row["next_send"] == 300 and row["interval_s"] == 600 and row["acked_at"] is None
+    clock.t = 300
+    await esc.tick()  # still failing, still does not raise
+    assert (await esc.run_store.esc_get(1))["next_send"] == 900
+    tg.fail = None
+    clock.t = 900
+    await esc.tick()
+    row = await esc.run_store.esc_get(1)
+    assert row["sends"] == 1 and row["last_error"] is None and len(tg.sent) == 1
+    assert tg.sent[0]["text"].endswith("tap Acknowledge.")  # still the first message that landed
+
+
+async def test_interval_and_cap_come_from_the_operator_node(esc, tg, clock, wf_store):
+    wf_store.save(Workflow(name="Flow", slug="flow", nodes=[Node(
+        id="operator", type="operator", config={"escalation_interval_s": 10, "escalation_cap_s": 25})], edges=[]))
+    await esc.open("flow", "x")
+    for t, expected in [(9, 1), (10, 2), (29, 2), (30, 3), (54, 3), (55, 4), (80, 5)]:
+        clock.t = t
+        await esc.tick()
+        assert len(tg.sent) == expected, t
+
+
+async def test_callback_acks(esc):
+    await esc.open("flow", "x")
+    await esc.on_callback("ack:x")
+    await esc.on_callback("other:1")
+    assert len(await esc.run_store.esc_open()) == 1
+    await esc.on_callback("ack:1")
+    assert (await esc.run_store.esc_get(1))["acked_via"] == "telegram"
+
+
+async def test_guard_trip_opens_an_escalation(esc, tg):
+    class Live:
+        slug, run_id = "flow", "r1"
+
+    class Event:
+        payload = {"message": "stop-loss"}
+
+    await esc.on_guard_tripped(Live, Event)
+    assert tg.sent[0]["text"].startswith("[flow] Guard tripped: stop-loss\nRun r1.")
+
+
+async def test_run_loop_survives_a_failing_tick(esc, monkeypatch):
+    import asyncio
+
+    calls = []
+
+    async def tick():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("db hiccup")
+
+    esc.tick = tick
+    esc.tick_s = 0.001
+    task = asyncio.create_task(esc.run_loop())
+    while len(calls) < 3:
+        await asyncio.sleep(0.001)
+    task.cancel()

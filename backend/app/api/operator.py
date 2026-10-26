@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSo
 from pydantic import BaseModel
 
 from app.api.identity import Principal, principal_ws, require_owner, require_same_slug
+from app.operator.telegram import TelegramError
 from app.operator.wake import bus_key as wake_bus_key
 
 log = logging.getLogger(__name__)
@@ -19,9 +20,48 @@ class ModeRequest(BaseModel):
     mode: Literal["edit", "monitor"]
 
 
+class NotifyRequest(BaseModel):
+    text: str
+    escalate: bool = False
+    run_id: str | None = None
+
+
 @router.get("/workflows/{slug}/operator", dependencies=[Depends(require_same_slug())])
 async def get_operator(slug: str, request: Request) -> dict:
-    return await request.app.state.operator.status(slug)
+    out = await request.app.state.operator.status(slug)
+    out["open_escalations"] = len(await request.app.state.run_store.esc_open(slug))
+    return out
+
+
+@router.post("/workflows/{slug}/notify", status_code=202, dependencies=[Depends(require_same_slug())])
+async def notify(slug: str, body: NotifyRequest, request: Request) -> dict:
+    state = request.app.state
+    if body.run_id is not None:
+        try:
+            run = await state.run_store.get_run(body.run_id)
+        except KeyError:
+            run = None
+        if run is None or run.workflow_slug != slug:
+            raise HTTPException(404, "run not found")
+    if not state.telegram.status()["paired"]:
+        raise HTTPException(409, {"error": "telegram_not_paired"})
+    if body.escalate:
+        return {"escalation_id": await state.escalations.open(slug, body.text, body.run_id)}
+    try:
+        message_id = await state.telegram.send(body.text, slug=slug, run_id=body.run_id)
+    except TelegramError as exc:
+        raise HTTPException(502, {"error": "telegram_unreachable", "message": str(exc)})
+    if body.run_id is not None:
+        await state.run_manager.record_event(
+            body.run_id, "notified", {"message_id": message_id, "text": body.text, "escalate": False}
+        )
+    return {"message_id": message_id}
+
+
+@router.post("/workflows/{slug}/escalations/ack")
+async def ack_escalations(slug: str, request: Request, p: Principal = Depends(require_owner)) -> dict:
+    via = "remote" if p.via == "remote" else "canvas"
+    return {"acked": await request.app.state.escalations.ack_workflow(slug, via)}
 
 
 @router.post("/workflows/{slug}/operator/start", status_code=202)

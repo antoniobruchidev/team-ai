@@ -13,6 +13,7 @@ from app.config import Settings, get_settings
 from app.engine.runner import RunManager
 from app.nodes.builtin import register_builtin
 from app.nodes.registry import Registry
+from app.operator.escalation import EscalationService
 from app.operator.launcher import Launcher
 from app.operator.service import OperatorService
 from app.operator.telegram import TelegramService
@@ -40,13 +41,24 @@ async def lifespan(app: FastAPI):
         manager.on_operator_woken = wake.on_operator_woken
         manager.on_operator_answered = wake.on_operator_answered
         manager.on_run_finished = wake.on_run_finished
-        manager.on_guard_tripped = wake.on_guard_tripped
         app.state.run_manager = manager
         app.state.wake = wake
         app.state.operator = OperatorService(settings, app.state.tokens, run_store, Launcher())
         app.state.operator.clear_leftovers()
         resend = asyncio.create_task(wake.run_resend_loop())
         app.state.telegram = TelegramService(settings, run_store)
+        escalations = EscalationService(run_store, app.state.telegram, app.state.workflow_store, manager.record_event)
+        app.state.escalations = escalations
+        app.state.telegram.on_callback = escalations.on_callback
+
+        async def on_guard_tripped(live, event):
+            try:
+                await wake.on_guard_tripped(live, event)
+            finally:
+                await escalations.on_guard_tripped(live, event)
+
+        manager.on_guard_tripped = on_guard_tripped
+        timer = asyncio.create_task(escalations.run_loop())
         try:
             await app.state.telegram.start()
             yield
@@ -55,8 +67,9 @@ async def lifespan(app: FastAPI):
             await app.state.run_manager.shutdown()
         finally:
             await app.state.telegram.stop()
-            resend.cancel()
-            await asyncio.gather(resend, return_exceptions=True)
+            for task in (resend, timer):
+                task.cancel()
+            await asyncio.gather(resend, timer, return_exceptions=True)
     finally:
         await run_store.close()
 

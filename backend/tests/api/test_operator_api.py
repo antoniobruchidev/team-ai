@@ -94,7 +94,7 @@ def _start(client):
 def test_status_when_never_started(client):
     assert _status(client) == {
         "mode": "edit", "wake_on_run_end": True, "state": "stopped", "pid": None,
-        "session_id": None, "started_at": None, "pending_wakes": 0,
+        "session_id": None, "started_at": None, "pending_wakes": 0, "open_escalations": 0,
     }
 
 
@@ -463,3 +463,91 @@ def test_operator_dying_keeps_wakes_and_next_channel_replays_them(client):
     client.post("/api/workflows/flow/operator/stop")
     client.post(f"/api/runs/{run['id']}/stop")
     wait_status(client, run["id"], "stopped")
+
+
+@pytest.fixture
+def tg(client, monkeypatch):
+    """The real service with a recording send and a paired chat."""
+    svc = client.app.state.telegram
+    sent = []
+
+    async def send(text, *, slug=None, escalation_id=None, run_id=None, buttons=None):
+        sent.append((text, slug, escalation_id, run_id))
+        return len(sent)
+
+    monkeypatch.setattr(svc, "send", send)
+    monkeypatch.setattr(svc, "status", lambda: {"paired": True})
+    return sent
+
+
+def _event_types(client, run_id):
+    return [e["type"] for e in client.get(f"/api/runs/{run_id}").json()["events"]]
+
+
+def test_operator_notifies_in_monitor_and_the_run_records_it(client, operator, tg):
+    save(client, "Flow", [], [])
+    run = start(client, "flow")
+    wait_status(client, run["id"], "completed", "failed", "stopped")
+    assert client.put("/api/workflows/flow/operator/mode", json={"mode": "monitor"}).status_code == 200
+    r = operator.post("/api/workflows/flow/notify", json={"text": "hello", "run_id": run["id"]})
+    assert r.status_code == 202 and r.json() == {"message_id": 1}
+    assert tg == [("hello", "flow", None, run["id"])]
+    [ev] = [e for e in client.get(f"/api/runs/{run['id']}").json()["events"] if e["type"] == "notified"]
+    assert ev["payload"] == {"message_id": 1, "text": "hello", "escalate": False}
+
+
+def test_notify_unpaired_is_409_and_opens_nothing(client, operator):
+    save(client, "Flow", [], [])
+    for escalate in (False, True):
+        r = operator.post("/api/workflows/flow/notify", json={"text": "x", "escalate": escalate})
+        assert r.status_code == 409 and r.json()["detail"] == {"error": "telegram_not_paired"}
+    assert client.get("/api/workflows/flow/operator").json()["open_escalations"] == 0
+
+
+def test_notify_with_a_foreign_run_is_404(client, operator, tg):
+    save(client, "Flow", [], [])
+    save(client, "Other", [], [])
+    run = start(client, "other")
+    assert operator.post("/api/workflows/flow/notify", json={"text": "x", "run_id": run["id"]}).status_code == 404
+    assert operator.post("/api/workflows/flow/notify", json={"text": "x", "run_id": "nope"}).status_code == 404
+    assert tg == []
+
+
+def test_escalate_then_owner_acks_and_the_operator_cannot(client, operator, tg):
+    save(client, "Flow", [], [])
+    run = start(client, "flow")
+    wait_status(client, run["id"], "completed", "failed", "stopped")
+    r = operator.post("/api/workflows/flow/notify", json={"text": "help", "escalate": True, "run_id": run["id"]})
+    assert r.status_code == 202 and r.json() == {"escalation_id": 1}
+    assert tg[0][0].startswith("[flow] help\nRun ") and tg[0][2] == 1
+    assert client.get("/api/workflows/flow/operator").json()["open_escalations"] == 1
+    assert operator.post("/api/workflows/flow/escalations/ack").status_code == 403
+    assert client.get("/api/workflows/flow/operator").json()["open_escalations"] == 1
+    remote = client.app.state.tokens.remote_token()
+    r = client.post("/api/workflows/flow/escalations/ack", headers={"Authorization": f"Bearer {remote}"})
+    assert r.status_code == 200 and r.json() == {"acked": 1}
+    assert client.get("/api/workflows/flow/operator").json()["open_escalations"] == 0
+    types = _event_types(client, run["id"])
+    assert "notified" in types and "acknowledged" in types
+    row = client.portal.call(client.app.state.run_store.esc_get, 1)
+    assert row["acked_via"] == "remote"
+
+
+def test_owner_ack_from_the_canvas_is_via_canvas(client, operator, tg):
+    save(client, "Flow", [], [])
+    operator.post("/api/workflows/flow/notify", json={"text": "help", "escalate": True})
+    assert client.post("/api/workflows/flow/escalations/ack").json() == {"acked": 1}
+    assert client.portal.call(client.app.state.run_store.esc_get, 1)["acked_via"] == "canvas"
+
+
+def test_a_guard_trip_opens_an_escalation_even_when_unpaired(client):
+    save(client, "Guarded", [
+        {"id": "txt", "type": "text", "config": {"text": "trip"}},
+        {"id": "g", "type": "guard", "config": {
+            "inputs": ["value"], "rules": [{"expression": "value == 'trip'", "message": "tripped"}]}},
+    ], [edge(1, "txt", "text", "g", "value")])
+    run = start(client, "guarded")
+    wait_status(client, run["id"], "stopped")
+    assert client.get("/api/workflows/guarded/operator").json()["open_escalations"] == 1
+    row = client.portal.call(client.app.state.run_store.esc_get, 1)
+    assert row["text"] == "Guard tripped: tripped" and row["last_error"] is not None
