@@ -50,7 +50,10 @@ export const useOperator = create<OperatorState>()((set, get) => {
       }
     },
 
-    start: (slug) => act(() => api.startOperator(slug), slug),
+    start: async (slug) => {
+      await act(() => api.startOperator(slug), slug)
+      if (!get().error) set({ paneOpen: true }) // show the terminal as it boots
+    },
     stop: (slug) => act(() => api.stopOperator(slug), slug),
 
     setMode: async (slug, mode) => {

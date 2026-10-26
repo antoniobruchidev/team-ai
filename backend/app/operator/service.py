@@ -71,6 +71,15 @@ class OperatorService:
     def _lock(self, slug: str) -> asyncio.Lock:
         return self._locks.setdefault(slug, asyncio.Lock())
 
+    def _resumable(self, session_id: str) -> bool:
+        """True when Claude Code has a persisted transcript for this id. A session that
+        booted to idle with no turn leaves none, and `--resume` on it aborts the CLI with
+        'No conversation found with session ID'."""
+        try:
+            return any(self.settings.claude_projects_dir.glob(f"*/{session_id}.jsonl"))
+        except OSError:
+            return False
+
     def _live(self, slug: str) -> _Session | None:
         s = self._sessions.get(slug)
         return s if s is not None and s.proc.alive() else None
@@ -95,6 +104,8 @@ class OperatorService:
         mode = (await self.run_store.get_workflow_settings(slug))["operator_mode"]
         last = await self.run_store.last_operator_session(slug)
         resume = last["session_id"] if last else None
+        if resume and not self._resumable(resume):
+            resume = None  # no persisted transcript: --resume would abort the CLI
         work = self._work_dir(slug)
         token = self.tokens.issue_operator(slug)
         try:

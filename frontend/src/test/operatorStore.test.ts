@@ -40,6 +40,14 @@ describe('useOperator', () => {
     expect(api.startOperator).toHaveBeenCalledWith('wf')
     expect(api.operator).toHaveBeenCalledWith('wf')
     expect(useOperator.getState().status?.state).toBe('idle')
+    expect(useOperator.getState().paneOpen).toBe(true) // start opens the terminal
+  })
+
+  it('start does not open the pane when the api fails', async () => {
+    vi.mocked(api.startOperator).mockRejectedValue(new Error('boom'))
+    await useOperator.getState().start('wf')
+    expect(useOperator.getState().paneOpen).toBe(false)
+    expect(useOperator.getState().error).toBe('boom')
   })
 
   it('setMode to monitor updates status.mode', async () => {

@@ -28,7 +28,8 @@ def settings(tmp_path):
     return Settings(
         workflows_dir=tmp_path / "wf", data_dir=tmp_path / "data", env_file=tmp_path / ".env",
         tokens_dir=tmp_path / "tokens",
-        claude_sessions_dir=tmp_path / "sessions", claude_command=[sys.executable, "-c", FAKE_CLAUDE],
+        claude_sessions_dir=tmp_path / "sessions", claude_projects_dir=tmp_path / "projects",
+        claude_command=[sys.executable, "-c", FAKE_CLAUDE],
     )
 
 
@@ -164,9 +165,27 @@ def test_session_file_drives_idle_and_resume(client, settings):
     (settings.claude_sessions_dir / f"{pid}.json").write_text(json.dumps({"sessionId": "s1", "status": "busy"}))
     assert _status(client)["state"] == "busy"
     client.post("/api/workflows/flow/operator/stop")
+    # Claude Code has a persisted transcript for s1, so the restart resumes it.
+    (settings.claude_projects_dir / "proj").mkdir(parents=True, exist_ok=True)
+    (settings.claude_projects_dir / "proj" / "s1.jsonl").write_text("{}\n")
     _start(client)
     argv = _wait(lambda: b"argv:" in _scrollback(client) and _scrollback(client))
     assert b"--resume s1" in argv
+    client.post("/api/workflows/flow/operator/stop")
+
+
+def test_restart_without_a_transcript_starts_fresh(client, settings):
+    """A recorded session id whose conversation Claude never persisted (a session that
+    booted to idle with no turn) must not be resumed: --resume on it aborts the CLI with
+    'No conversation found with session ID'."""
+    pid = _start(client)["pid"]
+    settings.claude_sessions_dir.mkdir(parents=True, exist_ok=True)
+    (settings.claude_sessions_dir / f"{pid}.json").write_text(json.dumps({"sessionId": "ghost", "status": "idle"}))
+    assert _status(client)["session_id"] == "ghost"
+    client.post("/api/workflows/flow/operator/stop")
+    _start(client)  # no projects/*/ghost.jsonl exists
+    argv = _wait(lambda: b"argv:" in _scrollback(client) and _scrollback(client))
+    assert b"--resume" not in argv
     client.post("/api/workflows/flow/operator/stop")
 
 

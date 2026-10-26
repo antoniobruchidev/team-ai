@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     tokens_dir: Path = Path.home() / ".config" / "harness"
     claude_command: list[str] = ["claude"]
     claude_sessions_dir: Path = Path.home() / ".claude" / "sessions"
+    # Where Claude Code persists conversation transcripts (projects/<dir>/<session>.jsonl).
+    # A recorded session id with no transcript here is not resumable; --resume aborts on it.
+    claude_projects_dir: Path = Path.home() / ".claude" / "projects"
     # Per-slug operator files (mcp.json carries the operator token): None means
     # tokens_dir / "operator", outside the repo and Read-denied to the operator.
     operator_dir: Path | None = None
