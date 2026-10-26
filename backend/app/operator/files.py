@@ -75,8 +75,10 @@ def write_mcp_config(dir: Path, api_url: str, token: str, slug: str, python: Pat
     server = {
         "command": str(python),
         "args": ["-m", "app.operator.mcp_server"],
-        "cwd": str(BACKEND),
-        "env": {"HARNESS_API": api_url, "HARNESS_OPERATOR_TOKEN": token, "HARNESS_SLUG": slug},
+        # Claude Code ignores "cwd" here (the server starts in the session's cwd, the repo), and
+        # the operator's venv has no editable install of the backend: PYTHONPATH finds the package.
+        "env": {"HARNESS_API": api_url, "HARNESS_OPERATOR_TOKEN": token, "HARNESS_SLUG": slug,
+                "PYTHONPATH": str(BACKEND)},
     }
     return _write_private(dir / "mcp.json", {"mcpServers": {SERVER_NAME: server}}, perm)
 

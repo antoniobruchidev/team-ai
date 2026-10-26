@@ -53,9 +53,12 @@ def test_mcp_config(tmp_path):
     server = json.loads(path.read_text())["mcpServers"]["harness"]
     assert server["command"] == sys.executable
     assert server["args"] == ["-m", "app.operator.mcp_server"]
-    assert Path(server["cwd"]) == BACKEND
+    # Claude Code ignores a server's "cwd": the backend reaches the package through PYTHONPATH,
+    # which the operator's venv needs since it has no editable install of it.
+    assert "cwd" not in server
     assert server["env"] == {
         "HARNESS_API": "http://127.0.0.1:7440", "HARNESS_OPERATOR_TOKEN": "tok", "HARNESS_SLUG": "flow",
+        "PYTHONPATH": str(BACKEND),
     }
     assert path.stat().st_mode & 0o077 == 0  # carries the operator token
 
