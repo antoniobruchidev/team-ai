@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "eyeball digest",
+            "command": "command -v eyeball >/dev/null 2>&1 && eyeball digest || true",
             "timeout": 5
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "eyeball reply",
+            "command": "command -v eyeball >/dev/null 2>&1 && eyeball reply || true",
             "async": true
           }
         ]
@@ -25,7 +25,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "eyeball handoffs",
+            "command": "command -v eyeball >/dev/null 2>&1 && eyeball handoffs || true",
             "async": true
           }
         ]
@@ -37,7 +37,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "eyeball notify",
+            "command": "command -v eyeball >/dev/null 2>&1 && eyeball notify || true",
             "async": true
           }
         ]
@@ -48,7 +48,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "eyeball handoffs",
+            "command": "command -v eyeball >/dev/null 2>&1 && eyeball handoffs || true",
             "timeout": 5
           }
         ]
@@ -59,7 +59,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "eyeball handoffs",
+            "command": "command -v eyeball >/dev/null 2>&1 && eyeball handoffs || true",
             "timeout": 5
           }
         ]
@@ -70,7 +70,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "eyeball handoffs",
+            "command": "command -v eyeball >/dev/null 2>&1 && eyeball handoffs || true",
             "timeout": 5
           }
         ]

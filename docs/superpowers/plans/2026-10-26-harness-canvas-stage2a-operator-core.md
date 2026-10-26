@@ -12,6 +12,7 @@
 
 ## Global Constraints
 
+- In a cloud session the superpowers skills are vendored under `.claude/skills/` without the `superpowers:` prefix; `superpowers:<name>` in this plan means that skill. Cloud sessions cannot reach eyeball or spawn the owner's logged-in `claude`: they skip eyeball filing (listing the claims in the commit body) and the manual steps of Tasks 9, 10 and 16, which a local session completes.
 - Tests are run **only** through `scripts/test.sh` (backend) and `scripts/test-web.sh` (frontend). Both cap memory at **3 GB** and workers at **4**. Never run `pytest` or `vitest` bare. The owner's machine crashed on an uncapped suite.
 - Python: `backend/.venv` on pyenv 3.13.13. Node via `source ~/.nvm/nvm.sh`. Claude Code CLI 2.1.310 at `claude` on PATH.
 - Backend port **7440**; Vite dev port **7441** proxying `/api`, `/ws` and now `/login` to 7440.

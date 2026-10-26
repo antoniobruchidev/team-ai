@@ -1,0 +1,36 @@
+# Harness canvas
+
+A ComfyUI-style canvas for agentic workflows: FastAPI + asyncio dataflow engine
+in `backend/`, React + React Flow in `frontend/`, workflows as JSON in
+`workflows/`. Design and plans live in `docs/superpowers/`.
+
+## Rules for every session
+
+- Run tests **only** through `scripts/test.sh` (backend) and
+  `scripts/test-web.sh` (frontend). They cap memory at 3 GB and workers at 4.
+  Never run `pytest` or `vitest` bare.
+- Ports: backend 7440, Vite 7441. Port 8000 is taken on the owner's machine.
+- Commit after every plan task with the message the task gives.
+- UI claims are verified by a human through eyeball tasks, filed after the
+  commit. Never state that a UI change works because a task was filed.
+
+## Skills
+
+The `superpowers` workflow skills are vendored under `.claude/skills/`
+(see `.claude/skills/VENDORED.md`) so they exist in cloud sessions too. Use
+them by their bare names (`subagent-driven-development`,
+`test-driven-development`, ...). A plan that says `superpowers:<name>` means the
+same skill.
+
+## Cloud sessions
+
+Setup script: `bash scripts/cloud-setup.sh`. Eyeball and the operator's live
+Claude Code session exist only on the owner's machine, so in a cloud session:
+file no eyeball tasks (list the claims in the commit body instead), skip
+manual smoke steps that spawn `claude`, and leave Tasks 10 and 16 of the
+Stage 2a plan to a local session.
+
+## Current work
+
+Stage 2a plan: `docs/superpowers/plans/2026-10-26-harness-canvas-stage2a-operator-core.md`
+against spec `docs/superpowers/specs/2026-10-26-harness-canvas-stage2-operator-design.md`.

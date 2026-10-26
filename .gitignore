@@ -7,3 +7,4 @@ frontend/dist/
 __pycache__/
 *.egg-info/
 .pytest_cache/
+.claude/settings.local.json
