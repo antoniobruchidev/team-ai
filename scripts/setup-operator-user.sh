@@ -47,8 +47,15 @@ ln -sfn "$VERSIONS/$(basename "$SRC")" "$OP_HOME/.local/bin/claude"
 chown -h "$OP_USER:$OP_USER" "$OP_HOME/.local/bin/claude"
 
 # 4. A venv for the harness MCP server, which runs from the repo as this user.
-if [ ! -x "$OP_HOME/mcp-venv/bin/python" ]; then
-  sudo -u "$OP_USER" -H /usr/bin/python3 -m venv "$OP_HOME/mcp-venv"
+# Ubuntu ships venv without ensurepip unless python3.X-venv is installed.
+if ! /usr/bin/python3 -c 'import ensurepip' 2>/dev/null; then
+  PYV="$(/usr/bin/python3 -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')"
+  echo "python3 cannot create a venv with pip: run 'apt install python${PYV}-venv' and re-run this script" >&2
+  exit 1
+fi
+# Checked by pip, not python: a venv left half-made by a failed run has python but no pip.
+if [ ! -x "$OP_HOME/mcp-venv/bin/pip" ]; then
+  sudo -u "$OP_USER" -H /usr/bin/python3 -m venv --clear "$OP_HOME/mcp-venv"
 fi
 # httpx for the API; websockets for the channel (mcp_server.py imports it when it connects).
 sudo -u "$OP_USER" -H "$OP_HOME/mcp-venv/bin/pip" install --quiet httpx==0.28.1 websockets==17.3
