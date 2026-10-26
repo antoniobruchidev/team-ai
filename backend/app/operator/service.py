@@ -21,6 +21,7 @@ SCROLLBACK_BYTES = 64 * 1024
 @dataclass
 class _Session:
     row_id: int
+    mcp_config: Path
     proc: PtyProcess
     started_at: float
     session_id: str | None
@@ -37,6 +38,9 @@ class OperatorService:
         self.terminal_bus = Bus()  # keyed by slug; payloads {"data": bytes}
         self._sessions: dict[str, _Session] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+
+    def _work_dir(self, slug: str) -> Path:
+        return (self.settings.operator_dir or self.settings.tokens_dir / "operator") / slug
 
     def _lock(self, slug: str) -> asyncio.Lock:
         return self._locks.setdefault(slug, asyncio.Lock())
@@ -65,7 +69,7 @@ class OperatorService:
         mode = (await self.run_store.get_workflow_settings(slug))["operator_mode"]
         last = await self.run_store.last_operator_session(slug)
         resume = last["session_id"] if last else None
-        work = self.settings.operator_dir / slug
+        work = self._work_dir(slug)
         token = self.tokens.issue_operator(slug)
         try:
             mcp = files.write_mcp_config(
@@ -73,16 +77,19 @@ class OperatorService:
             )
             sf = files.write_settings(work, mode, self.settings.tokens_dir)
             prompt = files.system_prompt(slug, REPO, mode)
-            env = {**os.environ, "TERM": "xterm-256color"}
+            # The harness variables claude needs are set in mcp.json; none of the backend's leak.
+            env = {k: v for k, v in os.environ.items() if not k.startswith("HARNESS_")}
+            env["TERM"] = "xterm-256color"
             spec = SpawnSpec(slug=slug, cwd=REPO, env=env, argv=files.argv(self.settings, mcp, sf, prompt, resume))
             proc = self.launcher.spawn(spec)
         except BaseException:
             self.tokens.revoke_operator(slug)
+            (work / "mcp.json").unlink(missing_ok=True)
             raise
         row_id = await self.run_store.operator_session_start(slug, proc.pid, mode, by)
         if resume:  # carried forward until Claude Code's session file names the id it resumed into
             await self.run_store.operator_session_set_session_id(row_id, resume)
-        session = _Session(row_id=row_id, proc=proc, started_at=time.time(), session_id=resume)
+        session = _Session(row_id=row_id, mcp_config=mcp, proc=proc, started_at=time.time(), session_id=resume)
         self._sessions[slug] = session
         session.reader = asyncio.create_task(self._pump(slug, session))
 
@@ -102,6 +109,7 @@ class OperatorService:
     async def _close(self, slug: str, session: _Session) -> None:
         if self._sessions.get(slug) is session:
             self.tokens.revoke_operator(slug)
+            session.mcp_config.unlink(missing_ok=True)
         await self.run_store.operator_session_stop(session.row_id)
 
     async def _reap(self, slug: str) -> None:

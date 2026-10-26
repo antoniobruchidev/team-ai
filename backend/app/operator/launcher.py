@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _CHUNK = 65536
+MAX_PENDING_INPUT = 4 * 1024 * 1024  # input beyond this, unread by the child, is dropped
+EOF_GRACE_S = 1.0  # after the child exits, how long a surviving grandchild may hold the PTY
 
 
 @dataclass
@@ -27,8 +29,12 @@ class PtyProcess:
         self._proc = proc
         self._master: int | None = master
         self._chunks: asyncio.Queue[bytes] = asyncio.Queue()
+        self._pending = bytearray()
+        self._writing = False
+        os.set_blocking(master, False)
         self._loop = asyncio.get_running_loop()
         self._loop.add_reader(master, self._on_readable)
+        self._watcher = self._loop.create_task(self._close_after_exit())
 
     @property
     def pid(self) -> int:
@@ -41,6 +47,8 @@ class PtyProcess:
     def _on_readable(self) -> None:
         try:
             data = os.read(self._master, _CHUNK)
+        except BlockingIOError:
+            return
         except OSError:  # EIO once every slave fd is closed
             data = b""
         if data:
@@ -52,9 +60,25 @@ class PtyProcess:
         if self._master is None:
             return
         self._loop.remove_reader(self._master)
+        if self._writing:
+            self._loop.remove_writer(self._master)
+            self._writing = False
+        self._pending.clear()
         os.close(self._master)
         self._master = None
         self._chunks.put_nowait(b"")
+        if self._watcher is not asyncio.current_task():
+            self._watcher.cancel()
+
+    async def _close_after_exit(self) -> None:
+        """EOF normally follows the exit; a grandchild that survives holding the slave would
+        keep it away for ever, so kill what is left of the group and close the master."""
+        while self.alive():
+            await asyncio.sleep(0.1)
+        await asyncio.sleep(EOF_GRACE_S)
+        if self._master is not None:
+            self._signal_group(signal.SIGKILL)
+            self._close_master()
 
     async def read(self) -> bytes:
         """The next chunk of output; b"" at EOF, and on every call after it."""
@@ -63,8 +87,32 @@ class PtyProcess:
         return await self._chunks.get()
 
     def write(self, data: bytes) -> None:
-        if self._master is not None:
-            os.write(self._master, data)
+        """Never blocks: what the PTY will not take now is queued and flushed when writable.
+        Input after EOF, or beyond MAX_PENDING_INPUT, is dropped."""
+        if self._master is None:
+            return
+        room = MAX_PENDING_INPUT - len(self._pending)
+        self._pending += data[: max(room, 0)]
+        if not self._writing:
+            self._flush()
+
+    def _flush(self) -> None:
+        if self._master is None:
+            return
+        try:
+            while self._pending:
+                n = os.write(self._master, self._pending)
+                del self._pending[:n]
+        except BlockingIOError:
+            pass
+        except OSError:  # EIO: the child side is gone
+            self._pending.clear()
+        if self._pending and not self._writing:
+            self._loop.add_writer(self._master, self._flush)
+            self._writing = True
+        elif not self._pending and self._writing:
+            self._loop.remove_writer(self._master)
+            self._writing = False
 
     def resize(self, cols: int, rows: int) -> None:
         if self._master is not None:

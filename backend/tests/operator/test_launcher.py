@@ -53,3 +53,61 @@ async def test_terminate_kills_after_grace(tmp_path):
     await proc.terminate(grace_s=0.3)
     assert not proc.alive()
     assert time.monotonic() - started < 5
+
+
+async def test_large_write_to_a_child_not_reading_does_not_block_the_loop(tmp_path):
+    # Raw mode, as claude's TUI runs: the input queue fills and the master stops taking writes.
+    idle = "import sys, time, tty\ntty.setraw(0)\nprint('ready', flush=True)\ntime.sleep(60)"
+    proc = Launcher().spawn(SpawnSpec(slug="flow", cwd=tmp_path, env={}, argv=[sys.executable, "-c", idle]))
+    await _read_until(proc, b"ready")
+    started = time.monotonic()
+    proc.write(b"x" * 4 * 1024 * 1024)  # far beyond the tty input buffer
+    proc.write(b"y" * 1024)
+    assert time.monotonic() - started < 1
+    ticks = 0
+    for _ in range(5):
+        await asyncio.wait_for(asyncio.sleep(0.01), 1)
+        ticks += 1
+    assert ticks == 5
+    await proc.terminate(grace_s=1)
+
+
+async def test_write_after_exit_is_dropped(tmp_path):
+    proc = Launcher().spawn(SpawnSpec(slug="flow", cwd=tmp_path, env={}, argv=[sys.executable, "-c", "pass"]))
+    while await asyncio.wait_for(proc.read(), 5) != b"":
+        pass
+    proc.write(b"late\n")  # must not raise
+    proc.resize(80, 24)
+
+
+def _gone(pid: int) -> bool:
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] == "Z"
+    except FileNotFoundError:
+        return True
+
+
+async def test_eof_arrives_when_a_grandchild_keeps_the_pty(tmp_path):
+    leaver = (
+        "import subprocess, sys\n"
+        "p = subprocess.Popen([sys.executable, '-c',"
+        " 'import signal, time; signal.signal(signal.SIGHUP, signal.SIG_IGN); time.sleep(60)'])\n"
+        "import time; time.sleep(0.5)\n"
+        "print('grandchild', p.pid, flush=True)\n"
+    )
+    proc = Launcher().spawn(SpawnSpec(slug="flow", cwd=tmp_path, env={}, argv=[sys.executable, "-c", leaver]))
+    seen = await _read_until(proc, b"\n", timeout=5)
+    while b"grandchild" not in seen or not seen.rstrip().split()[-1].isdigit():
+        seen += await asyncio.wait_for(proc.read(), 5)
+    grandchild = int(seen.split(b"grandchild", 1)[1].split()[0])
+    for _ in range(100):
+        if await asyncio.wait_for(proc.read(), 8) == b"":
+            break
+    else:
+        raise AssertionError("no EOF")
+    assert not proc.alive()
+    deadline = time.monotonic() + 5
+    while not _gone(grandchild) and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    assert _gone(grandchild)

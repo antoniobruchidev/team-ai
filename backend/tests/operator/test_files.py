@@ -70,4 +70,4 @@ def test_settings_defaults():
     s = Settings()
     assert s.claude_command == ["claude"]
     assert s.claude_sessions_dir == Path.home() / ".claude" / "sessions"
-    assert s.operator_dir.parts[-2:] == ("data", "operator")
+    assert s.operator_dir is None  # resolved to tokens_dir / "operator", outside the repo

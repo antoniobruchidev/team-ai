@@ -15,7 +15,8 @@ from conftest import OperatorClient
 
 # Prints its argv once, then echoes stdin lines: stands in for `claude` in a PTY.
 FAKE_CLAUDE = (
-    "import sys\nprint('argv:' + ' '.join(sys.argv[1:]), flush=True)\n"
+    "import os, sys\nprint('argv:' + ' '.join(sys.argv[1:]), flush=True)\n"
+    "print('env:' + ','.join(sorted(k for k in os.environ if k.startswith('HARNESS_'))) + ':end', flush=True)\n"
     "for line in sys.stdin: sys.stdout.write('echo:' + line); sys.stdout.flush()"
 )
 
@@ -24,7 +25,7 @@ FAKE_CLAUDE = (
 def settings(tmp_path):
     return Settings(
         workflows_dir=tmp_path / "wf", data_dir=tmp_path / "data", env_file=tmp_path / ".env",
-        tokens_dir=tmp_path / "tokens", operator_dir=tmp_path / "operator",
+        tokens_dir=tmp_path / "tokens",
         claude_sessions_dir=tmp_path / "sessions", claude_command=[sys.executable, "-c", FAKE_CLAUDE],
     )
 
@@ -93,6 +94,39 @@ def test_start_stop_records_session(client, settings):
     assert _status(client)["state"] == "stopped"
     assert _last_session(client)["stopped_at"] is not None
     assert not (settings.tokens_dir / "operators" / "flow").exists()
+
+
+def _mcp_config(settings):
+    return settings.tokens_dir / "operator" / "flow" / "mcp.json"
+
+
+def test_operator_files_live_outside_the_repo_and_go_with_the_session(client, settings):
+    from app.config import REPO
+
+    _start(client)
+    argv = _wait(lambda: b"argv:" in _scrollback(client) and _scrollback(client)).decode()
+    mcp = _mcp_config(settings)
+    assert mcp.is_file() and f"--mcp-config {mcp}" in argv
+    assert not mcp.resolve().is_relative_to(REPO)
+    assert client.app.state.tokens.resolve(json.loads(mcp.read_text())["mcpServers"]["harness"]["env"]["HARNESS_OPERATOR_TOKEN"])
+    client.post("/api/workflows/flow/operator/stop")
+    assert not mcp.exists()
+
+
+def test_mcp_config_removed_when_process_exits_on_its_own(client, settings):
+    pid = _start(client)["pid"]
+    assert _mcp_config(settings).is_file()
+    os.kill(pid, signal.SIGKILL)
+    _wait(lambda: not _mcp_config(settings).exists())
+
+
+def test_harness_variables_are_not_passed_to_claude(client, monkeypatch):
+    monkeypatch.setenv("HARNESS_SECRET_THING", "x")
+    monkeypatch.setenv("OTHER_THING_FOR_CLAUDE", "y")
+    _start(client)
+    out = _wait(lambda: b":end" in _scrollback(client) and _scrollback(client))
+    assert b"env::end" in out
+    client.post("/api/workflows/flow/operator/stop")
 
 
 def test_start_twice_conflicts(client):

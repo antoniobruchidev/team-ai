@@ -18,7 +18,9 @@ class Settings(BaseSettings):
     tokens_dir: Path = Path.home() / ".config" / "harness"
     claude_command: list[str] = ["claude"]
     claude_sessions_dir: Path = Path.home() / ".claude" / "sessions"
-    operator_dir: Path = REPO / "data" / "operator"
+    # Per-slug operator files (mcp.json carries the operator token): None means
+    # tokens_dir / "operator", outside the repo and Read-denied to the operator.
+    operator_dir: Path | None = None
 
 
 @lru_cache
