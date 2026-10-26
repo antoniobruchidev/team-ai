@@ -135,6 +135,9 @@ export function settle<S extends RunData>(state: S, status: RunStatus): S {
 
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
 
+/** Row key for note-only rows; no real node id can contain a colon-prefixed namespace like this, so
+ * they never merge with a node's rows in the cost tab or the inspector. */
+const NOTICE_ID = 'harness:notice'
 const noteRow = (nodeId: string, title: string, iteration: number | null, note: string): TimelineRow => ({
   nodeId,
   title,
@@ -234,7 +237,7 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
             ? ' · answered by owner via Telegram'
             : ''
       const rows = answered
-        ? [...state.timeline, noteRow(id ?? 'operator', id ? titleFor(id) : 'Operator', e.iteration, `input received${answered}`)]
+        ? [...state.timeline, noteRow(id ?? NOTICE_ID, id ? titleFor(id) : 'Operator', e.iteration, `input received${answered}`)]
         : state.timeline
       return {
         ...next,
@@ -325,14 +328,14 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
               ? 'Owner paged'
               : 'Owner notified'
             : `Owner acknowledged via ${String(p.via ?? '?')}`
-      return { ...state, timeline: [...state.timeline, noteRow('operator', 'Operator', e.iteration, note)] }
+      return { ...state, timeline: [...state.timeline, noteRow(NOTICE_ID, 'Operator', e.iteration, note)] }
     }
 
     case 'run_finished': {
       const status = (typeof p.status === 'string' ? p.status : 'completed') as RunStatus
       const settled = settle(state, status)
       if (typeof p.reason !== 'string' || !p.reason) return settled
-      return { ...settled, timeline: [...settled.timeline, noteRow('run', 'Run', e.iteration, `${status} · ${p.reason}`)] }
+      return { ...settled, timeline: [...settled.timeline, noteRow(NOTICE_ID, 'Run', e.iteration, `${status} · ${p.reason}`)] }
     }
 
     default:

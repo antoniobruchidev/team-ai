@@ -1,6 +1,7 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { api } from '../api/client'
 import OperatorBody from '../components/nodes/OperatorBody'
 import { useOperator } from '../store/operator'
 import { initialRunData, useRun } from '../store/run'
@@ -21,6 +22,11 @@ const status = (patch: Partial<OperatorStatus> = {}): OperatorStatus => ({
 })
 const outputs = [{ name: 'answer', type: 'any', required: false, many: false }]
 
+vi.mock('../api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/client')>()
+  return { ...actual, api: { operator: vi.fn(), acknowledge: vi.fn() } }
+})
+const realAcknowledge = useOperator.getState().acknowledge
 const setMode = vi.fn()
 const start = vi.fn()
 const emit = vi.fn().mockResolvedValue(true)
@@ -28,6 +34,7 @@ const done = vi.fn().mockResolvedValue(true)
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(api.operator).mockImplementation(async () => useOperator.getState().status as OperatorStatus)
   emit.mockResolvedValue(true)
   useWorkflow.setState({ workflow: { slug: 'wf' } as Workflow })
   useOperator.setState({ status: status(), error: null, paneOpen: false, setMode, start, stop: vi.fn() })
@@ -47,6 +54,28 @@ describe('OperatorBody', () => {
     render(<OperatorBody outputs={outputs} />)
     expect(screen.queryByText(/Owner being paged/)).toBeNull()
     expect(screen.queryByRole('button', { name: 'Acknowledge' })).toBeNull()
+  })
+
+  it('disables Acknowledge while the request is in flight', async () => {
+    let resolve!: () => void
+    const acknowledge = vi.fn(() => new Promise<void>((r) => (resolve = r)))
+    useOperator.setState({ status: status({ open_escalations: 1 }), acknowledge })
+    render(<OperatorBody outputs={outputs} />)
+    const btn = screen.getByRole('button', { name: 'Acknowledge' })
+    await userEvent.click(btn)
+    expect((btn as HTMLButtonElement).disabled).toBe(true)
+    await userEvent.click(btn)
+    expect(acknowledge).toHaveBeenCalledTimes(1)
+    await act(async () => resolve())
+    expect((btn as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('shows the store error when acknowledging fails', async () => {
+    vi.mocked(api.acknowledge).mockRejectedValue(new Error('nope'))
+    useOperator.setState({ status: status({ open_escalations: 1 }), acknowledge: realAcknowledge })
+    render(<OperatorBody outputs={outputs} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Acknowledge' }))
+    expect(await screen.findByText('nope')).toBeTruthy()
   })
 
   it('shows the OS-user sentence when the operator has its own user', () => {

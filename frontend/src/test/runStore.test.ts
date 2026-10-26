@@ -128,6 +128,17 @@ describe('applyEvent', () => {
     expect(by({ by: 'owner' }).timeline).toEqual([])
   })
 
+  it('note rows never share a key with a real node named operator', () => {
+    const s = play(
+      ev('operator_woken', 'operator', 1, { port: 'q' }),
+      ev('notified', null, null, { escalate: true }),
+      ev('run_finished', null, null, { status: 'stopped', reason: 'guard:x' }),
+    )
+    const notes = s.timeline.filter((r) => r.note === 'Owner paged' || r.note === 'stopped · guard:x')
+    expect(notes).toHaveLength(2)
+    for (const r of notes) expect(r.nodeId).not.toBe('operator')
+  })
+
   it('run_finished with a reason adds a row showing it', () => {
     const s = play(ev('run_finished', null, null, { status: 'stopped', reason: 'guard:stop-loss' }))
     expect(s.status).toBe('stopped')

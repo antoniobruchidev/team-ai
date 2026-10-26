@@ -19,6 +19,7 @@ export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
   const openWakes = useRun((s) => s.openWakes)
   const emit = useRun((s) => s.emit)
   const done = useRun((s) => s.done)
+  const [acking, setAcking] = useState(false)
   const [drafts, setDrafts] = useState<Record<string, string>>({})
 
   useEffect(() => {
@@ -61,7 +62,19 @@ export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
       {!!status?.open_escalations && (
         <div className="opnode-row">
           <span className="opnode-note">Owner being paged ({status.open_escalations})</span>
-          <button onClick={() => void acknowledge(slug)}>Acknowledge</button>
+          <button
+            disabled={acking}
+            onClick={async () => {
+              setAcking(true)
+              try {
+                await acknowledge(slug)
+              } finally {
+                setAcking(false)
+              }
+            }}
+          >
+            Acknowledge
+          </button>
         </div>
       )}
       {error && <div className="opnode-error">{error}</div>}
