@@ -138,8 +138,8 @@ async def terminal(ws: WebSocket, slug: str) -> None:
         service.terminal_bus.unsubscribe(slug, queue)
 
 
-async def _channel_acks(ws: WebSocket, wake) -> None:
-    """Client text frames: `{"type": "delivered", "id": n}` and `{"type": "seen_run", "run_id": ...}`,
+async def _channel_acks(ws: WebSocket, wake, service) -> None:
+    """Client text frames: `{"type": "delivered", "id": n}` and `{"type": "seen_run", "run_id": ...}`, and the session report `{"type": "session", ...}`,
     acting only on the bound workflow's wakes and runs. Runs until disconnect; malformed frames
     and ids of another workflow are ignored."""
     slug = ws.path_params["slug"]
@@ -153,6 +153,9 @@ async def _channel_acks(ws: WebSocket, wake) -> None:
                 ok = await wake.mark_delivered(int(frame["id"]), slug=slug)
             elif frame["type"] == "seen_run":
                 ok = await wake.seen_run(slug, str(frame["run_id"]))
+            elif frame["type"] == "session":
+                await service.report(slug, frame)
+                continue
             else:
                 continue
         except (ValueError, KeyError, TypeError):
@@ -177,7 +180,7 @@ async def channel(ws: WebSocket, slug: str) -> None:
         return
     wake = ws.app.state.wake
     queue = wake.bus.subscribe(wake_bus_key(slug))  # before the replay, so nothing is missed
-    receiver = asyncio.create_task(_channel_acks(ws, wake))
+    receiver = asyncio.create_task(_channel_acks(ws, wake, ws.app.state.operator))
     try:
         replay = await wake.replay(slug)
         for msg in replay:

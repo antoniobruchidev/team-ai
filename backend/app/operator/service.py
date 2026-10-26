@@ -28,6 +28,7 @@ class _Session:
     session_id: str | None
     scrollback: bytearray = field(default_factory=bytearray)
     reader: asyncio.Task | None = None
+    report: dict | None = None  # the latest session frame from the operator's MCP server
 
 
 # The CLI paints this prompt by positioning words with cursor moves, so spaces between words
@@ -71,10 +72,13 @@ class OperatorService:
     def _lock(self, slug: str) -> asyncio.Lock:
         return self._locks.setdefault(slug, asyncio.Lock())
 
-    def _resumable(self, session_id: str) -> bool:
-        """True when Claude Code has a persisted transcript for this id. A session that
-        booted to idle with no turn leaves none, and `--resume` on it aborts the CLI with
-        'No conversation found with session ID'."""
+    def _resumable(self, session_id: str, recorded: bool = False) -> bool:
+        """True when the session reported it is resumable (`recorded`, from its row) or Claude
+        Code has a persisted transcript for this id. A session that booted to idle with no
+        turn leaves none, and `--resume` on it aborts the CLI with 'No conversation found
+        with session ID'."""
+        if recorded:
+            return True
         try:
             return any(self.settings.claude_projects_dir.glob(f"*/{session_id}.jsonl"))
         except OSError:
@@ -104,7 +108,7 @@ class OperatorService:
         mode = (await self.run_store.get_workflow_settings(slug))["operator_mode"]
         last = await self.run_store.last_operator_session(slug)
         resume = last["session_id"] if last else None
-        if resume and not self._resumable(resume):
+        if resume and not self._resumable(resume, bool(last["resumable"])):
             resume = None  # no persisted transcript: --resume would abort the CLI
         work = self._work_dir(slug)
         token = self.tokens.issue_operator(slug)
@@ -183,6 +187,23 @@ class OperatorService:
                 await self._start(slug, by)  # --resume keeps the conversation
         return await self.status(slug)
 
+    async def report(self, slug: str, frame: dict) -> None:
+        """The operator's own account of its session (the MCP server reads Claude's files where
+        the backend may not). Ignored when no session of this workflow is live or the frame is
+        malformed; the latest one replaces the file read in `status`."""
+        s = self._live(slug)
+        if s is None:
+            return
+        sid, state, resumable = frame.get("session_id"), frame.get("status"), frame.get("resumable")
+        if not (isinstance(sid, str) and sid) or not isinstance(state, str) \
+                or not isinstance(resumable, bool):
+            return
+        s.report = {"pid": frame.get("pid"), "session_id": sid, "status": state, "resumable": resumable}
+        if sid != s.session_id:
+            s.session_id = sid
+            await self.run_store.operator_session_set_session_id(s.row_id, sid)
+        await self.run_store.operator_session_set_resumable(s.row_id, resumable)
+
     def _session_file(self, pid: int) -> dict | None:
         try:
             return json.loads((self.settings.claude_sessions_dir / f"{pid}.json").read_text())
@@ -202,8 +223,11 @@ class OperatorService:
             out["session_id"] = last["session_id"] if last else None
             return out
         state = "starting"
-        info = self._session_file(s.proc.pid)
-        if isinstance(info, dict):
+        info = self._session_file(s.proc.pid) if s.report is None else None
+        if s.report is not None:
+            if s.report["status"] in ("idle", "busy"):
+                state = s.report["status"]
+        elif isinstance(info, dict):
             if info.get("status") in ("idle", "busy"):
                 state = info["status"]
             sid = info.get("sessionId")

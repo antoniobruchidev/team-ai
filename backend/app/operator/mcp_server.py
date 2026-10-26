@@ -16,6 +16,7 @@ import stat
 import sys
 import threading
 from collections.abc import AsyncIterator, Callable
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -506,14 +507,73 @@ def _relayed(fd: int, into_pipe: bool) -> int:
 _OUTPUT_RELAYS: list[threading.Thread] = []  # joined before exit so no output is lost
 
 
-class WsChannel:
-    """The backend's wake feed over /ws/operator/{slug}/channel, reconnecting every `retry_s`."""
+def proc_parent(pid: int) -> int | None:
+    """The parent of `pid`: field 4 of /proc/<pid>/stat, which follows the parenthesised name."""
+    try:
+        return int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
 
-    def __init__(self, url: str, token: str, retry_s: float = 2.0) -> None:
+
+def find_session_file(claude_dir: Path, start_pid: int,
+                      parent_of: Callable[[int], int | None] = proc_parent,
+                      depth: int = 6) -> Path | None:
+    """Claude Code's session file for the claude process that is `start_pid` or its nearest
+    ancestor within `depth` steps (the MCP server is claude's child, perhaps via a wrapper)."""
+    pid: int | None = start_pid
+    for _ in range(depth):
+        if not pid or pid <= 1:
+            return None
+        path = claude_dir / "sessions" / f"{pid}.json"
+        if path.is_file():
+            return path
+        pid = parent_of(pid)
+    return None
+
+
+def session_report(claude_dir: Path, start_pid: int) -> dict | None:
+    """The session frame for the backend, or None while Claude has not written its file."""
+    path = find_session_file(claude_dir, start_pid)
+    if path is None:
+        return None
+    try:
+        info = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    sid = info.get("sessionId") if isinstance(info, dict) else None
+    if not isinstance(sid, str) or not sid:
+        return None
+    status = info.get("status")
+    return {
+        "type": "session", "pid": int(path.stem), "session_id": sid,
+        "status": status if isinstance(status, str) else "",
+        "resumable": any(claude_dir.glob(f"projects/*/{sid}.jsonl")),
+    }
+
+
+class WsChannel:
+    """The backend's wake feed over /ws/operator/{slug}/channel, reconnecting every `retry_s`.
+    While connected it also sends the session report on open and whenever it changes,
+    checking every `report_s`."""
+
+    def __init__(self, url: str, token: str, retry_s: float = 2.0, *, claude_dir: Path | None = None,
+                 start_pid: int | None = None, report_s: float = 2.0) -> None:
         self.url = url
         self.token = token
         self.retry_s = retry_s
+        self.claude_dir = claude_dir
+        self.start_pid = start_pid
+        self.report_s = report_s
         self._ws = None
+
+    async def _report_loop(self, ws) -> None:
+        last = None
+        while True:
+            report = await asyncio.to_thread(session_report, self.claude_dir, self.start_pid)
+            if report is not None and report != last:
+                await ws.send(json.dumps(report))
+                last = report
+            await asyncio.sleep(self.report_s)
 
     def __call__(self) -> AsyncIterator[dict]:
         return self._wakes()
@@ -527,15 +587,15 @@ class WsChannel:
             try:
                 async with connect(self.url, additional_headers=headers) as ws:
                     self._ws = ws
-                    async for frame in ws:
-                        if not isinstance(frame, str):
-                            continue
-                        try:
-                            msg = json.loads(frame)
-                        except ValueError:
-                            continue
-                        if isinstance(msg, dict) and msg.get("type") == "wake":
-                            yield msg
+                    reporter = (asyncio.create_task(self._report_loop(ws))
+                                if self.claude_dir is not None and self.start_pid is not None else None)
+                    try:
+                        async for frame in self._frames(ws):
+                            yield frame
+                    finally:
+                        if reporter is not None:
+                            reporter.cancel()
+                            await asyncio.gather(reporter, return_exceptions=True)
             except (OSError, WebSocketException) as exc:
                 log.warning("harness channel: %s; reconnecting in %ss", exc, self.retry_s)
             except Exception:  # noqa: BLE001 - nothing may end the feed for good
@@ -543,6 +603,18 @@ class WsChannel:
             finally:
                 self._ws = None
             await asyncio.sleep(self.retry_s)
+
+    @staticmethod
+    async def _frames(ws) -> AsyncIterator[dict]:
+        async for frame in ws:
+            if not isinstance(frame, str):
+                continue
+            try:
+                msg = json.loads(frame)
+            except ValueError:
+                continue
+            if isinstance(msg, dict) and msg.get("type") == "wake":
+                yield msg
 
     async def delivered(self, wake_id: int) -> None:
         """Tell the backend the wake was written to the session; when the socket is down the
@@ -576,9 +648,10 @@ async def _main() -> None:
     headers = {"Authorization": f"Bearer {token}"}
     async with httpx.AsyncClient(base_url=api_base, headers=headers, timeout=30.0) as api:
         reader, writer = await stdio_streams(sys.stdin.fileno(), sys.stdout.fileno())
-        await HarnessMcp(api, slug, WsChannel(channel_url(api_base, slug), token)).serve(
-            reader, writer
-        )
+        claude_dir = Path(os.environ.get("HARNESS_CLAUDE_DIR", Path.home() / ".claude"))
+        channel = WsChannel(channel_url(api_base, slug), token, claude_dir=claude_dir,
+                            start_pid=os.getppid())
+        await HarnessMcp(api, slug, channel).serve(reader, writer)
     for thread in _OUTPUT_RELAYS:
         thread.join(timeout=5)
 

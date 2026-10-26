@@ -566,3 +566,42 @@ def test_notify_losing_the_pairing_race_is_409(client, operator, monkeypatch):
     monkeypatch.setattr(svc, "status", lambda: {"paired": True})
     r = operator.post("/api/workflows/flow/notify", json={"text": "x"})
     assert r.status_code == 409 and r.json()["detail"] == {"error": "telegram_not_paired"}
+
+
+def _report(client, slug, **frame):
+    with OperatorClient(client, slug).websocket_connect(f"/ws/operator/{slug}/channel") as ws:
+        ws.send_text(json.dumps({"type": "session", "pid": 1, **frame}))
+        time.sleep(0.3)
+
+
+def test_a_session_frame_drives_status_and_resume(client):
+    _start(client)
+    assert _status(client)["state"] == "starting"
+    _report(client, "flow", session_id="s9", status="idle", resumable=True)
+    status = _status(client)
+    assert status["state"] == "idle" and status["session_id"] == "s9"
+    row = _last_session(client)
+    assert row["session_id"] == "s9" and row["resumable"] == 1
+    client.post("/api/workflows/flow/operator/stop")
+    assert _status(client)["session_id"] == "s9"
+    _start(client)  # no transcript exists anywhere: the report alone says it is resumable
+    argv = _wait(lambda: b"argv:" in _scrollback(client) and _scrollback(client))
+    assert b"--resume s9" in argv
+    client.post("/api/workflows/flow/operator/stop")
+
+
+def test_a_session_frame_for_another_slug_is_ignored(client):
+    _start(client)
+    _report(client, "other", session_id="evil", status="idle", resumable=True)
+    status = _status(client)
+    assert status["state"] == "starting" and status["session_id"] is None
+    assert _last_session(client)["session_id"] is None
+    client.post("/api/workflows/flow/operator/stop")
+
+
+def test_a_malformed_session_frame_is_ignored(client):
+    _start(client)
+    _report(client, "flow", session_id=7, status=["idle"], resumable="yes")
+    status = _status(client)
+    assert status["state"] == "starting" and status["session_id"] is None
+    client.post("/api/workflows/flow/operator/stop")

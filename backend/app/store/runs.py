@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS workflow_settings (
 CREATE TABLE IF NOT EXISTS operator_sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL, pid INTEGER,
     session_id TEXT, mode TEXT NOT NULL, started_at REAL NOT NULL, stopped_at REAL,
-    started_by TEXT
+    started_by TEXT, resumable INTEGER NOT NULL DEFAULT 0, os_user TEXT
 );
 CREATE TABLE IF NOT EXISTS wake_queue (
     id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL, run_id TEXT NOT NULL,
@@ -148,7 +148,16 @@ class RunStore:
         self._db.row_factory = aiosqlite.Row
         await self._db.execute("PRAGMA journal_mode=WAL")
         await self._db.executescript(_SCHEMA)
+        await self._migrate()
         await self._db.commit()
+
+    async def _migrate(self) -> None:
+        """Columns added after the first release, for databases created before them."""
+        async with self._db.execute("PRAGMA table_info(operator_sessions)") as cur:
+            have = {row["name"] for row in await cur.fetchall()}
+        for column, ddl in (("resumable", "INTEGER NOT NULL DEFAULT 0"), ("os_user", "TEXT")):
+            if column not in have:
+                await self._db.execute(f"ALTER TABLE operator_sessions ADD COLUMN {column} {ddl}")
 
     async def close(self) -> None:
         if self._db is not None:
@@ -213,6 +222,11 @@ class RunStore:
     @_serialized
     async def operator_session_set_session_id(self, id: int, session_id: str) -> None:
         await self.db.execute("UPDATE operator_sessions SET session_id = ? WHERE id = ?", (session_id, id))
+        await self.db.commit()
+
+    @_serialized
+    async def operator_session_set_resumable(self, id: int, flag: bool) -> None:
+        await self.db.execute("UPDATE operator_sessions SET resumable = ? WHERE id = ?", (int(flag), id))
         await self.db.commit()
 
     @_serialized

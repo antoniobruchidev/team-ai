@@ -6,7 +6,9 @@ import httpx
 import pytest
 
 from app.main import create_app
-from app.operator.mcp_server import HarnessMcp, WsChannel, channel_url, stdio_streams
+from app.operator.mcp_server import (
+    HarnessMcp, WsChannel, channel_url, find_session_file, session_report, stdio_streams,
+)
 
 GOAL = {"id": "goal", "type": "goal", "config": {"objective": "shout", "criteria": ["loud"]}}
 OPERATOR = {"id": "operator", "type": "operator"}
@@ -361,3 +363,57 @@ async def test_relay_is_listed_in_monitor_and_posts_to_relay(api, owner, app):
         assert "relay" in names
         res = await s.call("relay", run_id="nope", node_id="ask", message_id=1)
         assert res["isError"] and "404" in json.dumps(res)  # an unknown run, but the call reached the API
+
+
+def test_find_session_file_walks_up_the_ancestors(tmp_path):
+    (tmp_path / "sessions").mkdir()
+    (tmp_path / "sessions" / "10.json").write_text("{}")
+    chain = {30: 20, 20: 10, 10: 1}
+    assert find_session_file(tmp_path, 30, parent_of=chain.get) == tmp_path / "sessions" / "10.json"
+    assert find_session_file(tmp_path, 30, parent_of=chain.get, depth=2) is None
+    assert find_session_file(tmp_path, 99, parent_of=chain.get) is None
+
+
+def test_report_is_resumable_only_with_a_transcript(tmp_path):
+    (tmp_path / "sessions").mkdir()
+    (tmp_path / "sessions" / "10.json").write_text(json.dumps({"sessionId": "s1", "status": "idle"}))
+    assert session_report(tmp_path, 10) == {
+        "type": "session", "pid": 10, "session_id": "s1", "status": "idle", "resumable": False,
+    }
+    (tmp_path / "projects" / "proj").mkdir(parents=True)
+    (tmp_path / "projects" / "proj" / "s1.jsonl").write_text("{}\n")
+    assert session_report(tmp_path, 10)["resumable"] is True
+    (tmp_path / "sessions" / "10.json").write_text("not json")
+    assert session_report(tmp_path, 10) is None
+
+
+async def test_ws_channel_reports_on_connect_and_on_change(tmp_path):
+    from websockets.asyncio.server import serve
+
+    (tmp_path / "sessions").mkdir()
+    session = tmp_path / "sessions" / "10.json"
+    session.write_text(json.dumps({"sessionId": "s1", "status": "idle"}))
+    frames: asyncio.Queue = asyncio.Queue()
+
+    async def handler(ws):
+        async for frame in ws:
+            await frames.put(json.loads(frame))
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        channel = WsChannel(f"ws://127.0.0.1:{port}/ws", "tok", retry_s=0.01,
+                            claude_dir=tmp_path, start_pid=10, report_s=0.02)
+        wakes = channel()
+        pump = asyncio.create_task(anext(wakes))
+        try:
+            first = await asyncio.wait_for(frames.get(), 5)
+            assert first == {"type": "session", "pid": 10, "session_id": "s1", "status": "idle",
+                             "resumable": False}
+            await asyncio.sleep(0.15)
+            assert frames.empty()  # unchanged: not repeated
+            session.write_text(json.dumps({"sessionId": "s1", "status": "busy"}))
+            assert (await asyncio.wait_for(frames.get(), 5))["status"] == "busy"
+        finally:
+            pump.cancel()
+            await asyncio.gather(pump, return_exceptions=True)
+            await wakes.aclose()
