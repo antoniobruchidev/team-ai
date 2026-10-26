@@ -111,3 +111,74 @@ async def test_eof_arrives_when_a_grandchild_keeps_the_pty(tmp_path):
     while not _gone(grandchild) and time.monotonic() < deadline:
         await asyncio.sleep(0.05)
     assert _gone(grandchild)
+
+
+DEAF = (
+    "import signal, time\nfor s in (signal.SIGHUP, signal.SIGTERM): signal.signal(s, signal.SIG_IGN)\n"
+    "print('ready', flush=True)\nwhile True: time.sleep(1)"
+)
+
+
+def _reap_stray(pid: int) -> None:
+    import os, signal
+    try:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+    except (ProcessLookupError, ChildProcessError):
+        pass
+
+
+async def test_a_refused_killpg_does_not_raise_or_hang(tmp_path, monkeypatch, caplog):
+    import app.operator.launcher as launcher
+
+    proc = Launcher().spawn(SpawnSpec(slug="flow", cwd=tmp_path, env={}, argv=[sys.executable, "-c", DEAF]))
+    await _read_until(proc, b"ready")
+
+    def refuse(pid, sig):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(launcher.os, "killpg", refuse)
+    started = time.monotonic()
+    try:
+        await proc.terminate(grace_s=0.2, kill_wait_s=0.2)
+        assert time.monotonic() - started < 2
+        assert proc.alive()
+        assert "not permitted" in caplog.text and str(proc.pid) in caplog.text
+    finally:
+        monkeypatch.undo()
+        _reap_stray(proc.pid)
+
+
+async def test_a_kill_that_does_nothing_is_bounded(tmp_path, caplog):
+    proc = Launcher().spawn(SpawnSpec(slug="flow", cwd=tmp_path, env={}, argv=[sys.executable, "-c", DEAF]))
+    await _read_until(proc, b"ready")
+    calls = []
+
+    async def noop():
+        calls.append(1)
+
+    started = time.monotonic()
+    try:
+        await proc.terminate(grace_s=0.3, kill=noop, hang_up=True, kill_wait_s=0.3)
+        assert time.monotonic() - started < 0.3 + 0.3 + 1.5
+        assert calls == [1] and proc.alive()
+        assert "still alive" in caplog.text and str(proc.pid) in caplog.text
+        assert await asyncio.wait_for(proc.read(), 1) == b""  # hung up
+    finally:
+        _reap_stray(proc.pid)
+
+
+async def test_hang_up_without_kill_ends_a_process_that_exits_on_sighup(tmp_path):
+    proc = Launcher().spawn(SpawnSpec(slug="flow", cwd=tmp_path, env={},
+                                      argv=[sys.executable, "-c", "import time\nprint('ready', flush=True)\ntime.sleep(60)"]))
+    await _read_until(proc, b"ready")
+    with_killpg = []
+    import app.operator.launcher as launcher
+    real = launcher.os.killpg
+    launcher.os.killpg = lambda *a: with_killpg.append(a)
+    try:
+        await proc.terminate(grace_s=3, hang_up=True)
+    finally:
+        launcher.os.killpg = real
+        _reap_stray(proc.pid)
+    assert not proc.alive() and with_killpg == []

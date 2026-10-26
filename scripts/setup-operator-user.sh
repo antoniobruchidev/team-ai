@@ -56,16 +56,25 @@ sudo -u "$OP_USER" -H "$OP_HOME/mcp-venv/bin/pip" install --quiet httpx==0.28.1 
 # 5. The operator files directory: the owner writes, the group reads, new files keep the group.
 install -d -o "$OWNER" -g "$OP_USER" -m 2750 "$OP_FILES"
 
-# 6. Close the workflows, the data and the .env to other users.
-chmod o-rwx "$REPO/workflows" "$REPO/data"
+# 6. Close the workflows, the data and the .env to other users (data/ appears at first run).
+chmod o-rwx "$REPO/workflows"
+if [ -d "$REPO/data" ]; then chmod o-rwx "$REPO/data"; fi
 if [ -e "$REPO/.env" ]; then chmod o-rw "$REPO/.env"; fi
 
-# 7. The operator can read the MCP server's code and cannot read the workflows.
+# 7. The operator can read the MCP server's code and cannot read the workflows or the owner token.
 if ! sudo -u "$OP_USER" test -r "$REPO/backend/app/operator/mcp_server.py"; then
   echo "$OP_USER cannot read $REPO/backend/app/operator/mcp_server.py" >&2; exit 1
 fi
 if sudo -u "$OP_USER" test -r "$REPO/workflows"; then
   echo "$OP_USER can still read $REPO/workflows" >&2; exit 1
+fi
+OWNER_TOKEN="$OWNER_HOME/.config/harness/owner_token"
+if [ -e "$OWNER_TOKEN" ]; then
+  if sudo -u "$OP_USER" test -r "$OWNER_TOKEN"; then
+    echo "$OP_USER can read $OWNER_TOKEN" >&2; exit 1
+  fi
+else
+  echo "note: $OWNER_TOKEN does not exist yet (the backend creates it); not checked"
 fi
 
 # 8. The one sudo rule, validated before it is moved into place (sudo skips dot files, so the

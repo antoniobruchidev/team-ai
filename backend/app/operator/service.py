@@ -21,6 +21,8 @@ from app.tokens import TokenStore
 log = logging.getLogger(__name__)
 
 SCROLLBACK_BYTES = 64 * 1024
+STOP_GRACE_S = 5.0  # between the hang-up (or SIGTERM) and the kill
+KILL_WAIT_S = 5.0  # after the kill; a session still alive then is abandoned, never waited on
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
@@ -35,6 +37,7 @@ class _Session:
     scrollback: bytearray = field(default_factory=bytearray)
     reader: asyncio.Task | None = None
     report: dict | None = None  # the latest session frame from the operator's MCP server
+    abandoned: bool = False  # survived its stop: counted as stopped, its pid left behind
 
 
 # The CLI paints this prompt by positioning words with cursor moves, so spaces between words
@@ -93,7 +96,7 @@ class OperatorService:
 
     def _live(self, slug: str) -> _Session | None:
         s = self._sessions.get(slug)
-        return s if s is not None and s.proc.alive() else None
+        return s if s is not None and not s.abandoned and s.proc.alive() else None
 
     def process(self, slug: str) -> PtyProcess | None:
         s = self._live(slug)
@@ -183,7 +186,14 @@ class OperatorService:
         s = self._sessions.get(slug)
         if s is None:
             return
-        await s.proc.terminate(kill=self._killer(s))
+        # Another OS user's session is never signalled directly (its group is led by sudo, as
+        # root): it is hung up, then killed through the sudo rule when it reported its pid.
+        await s.proc.terminate(STOP_GRACE_S, kill=self._killer(s), hang_up=bool(s.os_user),
+                               kill_wait_s=KILL_WAIT_S)
+        if s.proc.alive():
+            s.abandoned = True
+            if s.reader is not None:
+                s.reader.cancel()  # its finally still records the stop
         await self._reap(slug)
 
     def _killer(self, s: _Session):

@@ -2,6 +2,7 @@
 
 import asyncio
 import fcntl
+import logging
 import os
 import pty
 import signal
@@ -11,6 +12,8 @@ import termios
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 _CHUNK = 65536
 MAX_PENDING_INPUT = 4 * 1024 * 1024  # input beyond this, unread by the child, is dropped
@@ -127,32 +130,36 @@ class PtyProcess:
             os.killpg(self._proc.pid, sig)
         except ProcessLookupError:
             pass
+        except PermissionError:  # another user's process (sudo runs as root)
+            log.warning("operator pid %s: signal %s not permitted", self._proc.pid, sig)
 
     async def _wait_exit(self, grace_s: float | None = None) -> None:
         deadline = None if grace_s is None else self._loop.time() + grace_s
         while self.alive() and (deadline is None or self._loop.time() < deadline):
             await asyncio.sleep(0.05)
 
-    async def terminate(self, grace_s: float = 5.0, kill: Callable[[], Awaitable[None]] | None = None) -> None:
-        """SIGTERM to the process group, SIGKILL after the grace period. With `kill` (a process
-        of another OS user, which this one may not signal): hang up the PTY, then `kill()`
-        after the grace period."""
-        if kill is not None:
+    async def terminate(self, grace_s: float = 5.0, kill: Callable[[], Awaitable[None]] | None = None,
+                        hang_up: bool = False, kill_wait_s: float = 5.0) -> None:
+        """SIGTERM to the process group, SIGKILL after the grace period. With `hang_up` or `kill`
+        (a process of another OS user, which this one may not signal): hang up the PTY, then
+        `kill()`, if given, after the grace period. Never waits more than `kill_wait_s` after
+        the kill: a process still alive then is logged and left."""
+        if not self.alive():
+            return
+        if hang_up or kill is not None:
             self._close_master()
             await self._wait_exit(grace_s)
-            if self.alive():
+            if self.alive() and kill is not None:
                 await kill()
-                await self._wait_exit()
-            return
-        if self.alive():
+                await self._wait_exit(kill_wait_s)
+        else:
             self._signal_group(signal.SIGTERM)
-            deadline = self._loop.time() + grace_s
-            while self.alive() and self._loop.time() < deadline:
-                await asyncio.sleep(0.05)
+            await self._wait_exit(grace_s)
             if self.alive():
                 self._signal_group(signal.SIGKILL)
-                while self.alive():
-                    await asyncio.sleep(0.05)
+                await self._wait_exit(kill_wait_s)
+        if self.alive():
+            log.error("operator pid %s still alive after stop; leaving it", self._proc.pid)
 
 
 class Launcher:

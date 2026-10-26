@@ -710,3 +710,58 @@ def test_stop_hangs_up_then_kills_the_reported_pid(os_user_client, tmp_path):
     assert (tmp_path / "claude.hup").exists()
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+HUP_EXITS_CLAUDE = "import sys, time\nprint('argv:' + ' '.join(sys.argv[1:]), flush=True)\ntime.sleep(60)\n"
+
+
+def test_os_user_stop_before_any_report_hangs_up_and_never_signals_sudo(os_user_client, tmp_path, monkeypatch):
+    import app.operator.launcher as launcher
+
+    (tmp_path / "claude").write_text(f"#!{sys.executable}\n{HUP_EXITS_CLAUDE}")
+    client = os_user_client
+    _start(client)
+    _wait(lambda: b"argv:" in _scrollback(client))
+
+    def refuse(pid, sig):  # what real sudo, running as root, answers
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(launcher.os, "killpg", refuse)
+    started = time.monotonic()
+    assert client.post("/api/workflows/flow/operator/stop").status_code == 202
+    assert time.monotonic() - started < 3
+    assert _status(client)["state"] == "stopped"
+    assert _last_session(client)["stopped_at"] is not None
+
+
+def test_os_user_stop_when_the_kill_fails_is_bounded(os_user_client, monkeypatch, caplog):
+    import app.operator.service as service
+
+    monkeypatch.setattr(service, "STOP_GRACE_S", 0.3)
+    monkeypatch.setattr(service, "KILL_WAIT_S", 0.3)
+    client = os_user_client
+    client.app.state.operator.settings.operator_kill = "/bin/true"  # the kill does nothing
+    pid = _start(client)["pid"]
+    _wait(lambda: b"argv:" in _scrollback(client))
+    _report(client, "flow", pid=pid, session_id=S9, status="idle", resumable=True)
+    try:
+        started = time.monotonic()
+        assert client.post("/api/workflows/flow/operator/stop").status_code == 202
+        assert time.monotonic() - started < 0.3 + 0.3 + 2
+        assert _status(client)["state"] == "stopped"
+        assert _last_session(client)["stopped_at"] is not None
+        assert f"{pid} still alive" in caplog.text
+    finally:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def test_start_with_a_missing_os_user_is_a_clear_409(settings):
+    s = settings.model_copy(update={"operator_os_user": "no-such-harness-user"})
+    with TestClient(create_app(s)) as c:
+        c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+        r = c.post("/api/workflows/flow/operator/start")
+        assert r.status_code == 409
+        assert "OS user no-such-harness-user does not exist" in r.text

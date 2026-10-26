@@ -2,6 +2,7 @@
 
 import json
 import os
+import pwd
 import sys
 from pathlib import Path
 
@@ -40,7 +41,13 @@ def command(settings: Settings) -> list[str]:
     user = settings.operator_os_user
     if not user:
         return list(settings.claude_command)
-    claude = settings.operator_claude or Path(os.path.expanduser(f"~{user}")) / ".local" / "bin" / "claude"
+    claude = settings.operator_claude
+    if claude is None:
+        try:
+            home = pwd.getpwnam(user).pw_dir
+        except KeyError:
+            raise RuntimeError(f"OS user {user} does not exist: run scripts/setup-operator-user.sh") from None
+        claude = Path(home) / ".local" / "bin" / "claude"
     return [*settings.operator_sudo, "-u", user, "--", str(claude)]
 
 

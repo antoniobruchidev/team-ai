@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -109,3 +110,17 @@ def test_os_user_settings_defaults():
     s = Settings()
     assert s.operator_os_user is None and s.operator_claude is None and s.operator_python is None
     assert s.operator_sudo == ["sudo", "-n", "-H"] and s.operator_kill == "/usr/bin/kill"
+
+
+def test_an_os_user_that_does_not_exist_is_a_clear_error():
+    import pytest
+
+    with pytest.raises(RuntimeError, match="OS user no-such-harness-user does not exist: run scripts/setup-operator-user.sh"):
+        files.command(Settings(operator_os_user="no-such-harness-user"))
+
+
+def test_the_os_user_claude_defaults_to_its_home():
+    import pwd
+
+    me = pwd.getpwuid(os.getuid())
+    assert files.command(Settings(operator_os_user=me.pw_name))[-1] == f"{me.pw_dir}/.local/bin/claude"
