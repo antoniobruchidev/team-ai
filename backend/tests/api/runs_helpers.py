@@ -10,9 +10,10 @@ def edge(i, s, sp, t, tp, **kw):
     return {"id": f"e{i}", "source": s, "source_port": sp, "target": t, "target_port": tp, **kw}
 
 
-def save(client, name, nodes, edges):
+def save(client, name, nodes, edges, operator_config=None):
     wf = client.post("/api/workflows", json={"name": name}).json()
-    wf["nodes"], wf["edges"] = [GOAL, OPERATOR, *nodes], edges
+    operator = {**OPERATOR, "config": operator_config} if operator_config else OPERATOR
+    wf["nodes"], wf["edges"] = [GOAL, operator, *nodes], edges
     r = client.put(f"/api/workflows/{wf['slug']}", json=wf)
     assert r.status_code == 200, r.text
     return r.json()["workflow"]

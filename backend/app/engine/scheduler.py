@@ -5,11 +5,17 @@ required connected inputs hold a value and at least one connected input is
 dirty (received a value since the node last fired). Ports fed only by
 back-edges are optional until they receive a value, which lets loops re-fire
 upstream nodes.
+
+The node of type `operator` is never fired. A value arriving at one of its inputs
+wakes it instead (`operator_woken`); while a wake is open the run stays alive and
+reports `waiting`. The operator answers with emit_output (values on its outputs,
+which closes the wake) or operator_done (closes the wake with no output).
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections import deque
 from typing import Any, Awaitable, Callable
 
@@ -20,6 +26,8 @@ from app.nodes.registry import Registry
 from app.store.runs import RunStatus
 
 Emit = Callable[[EventType, dict, "str | None", "int | None"], Awaitable[None]]
+log = logging.getLogger(__name__)
+
 StoreValue = Callable[[str, int, str, Any], Awaitable[Any]]
 
 
@@ -51,8 +59,15 @@ class Scheduler:
             self._inputs[n.id] = [p.name for p in ins]
             required[n.id] = {p.name for p in ins if p.required}
         self._goal = next((n.id for n in workflow.nodes if n.type == "goal"), None)
-        # The operator node is never a run-start source (Task 5 makes it engine-driven).
-        self._operators = {n.id for n in workflow.nodes if n.type == "operator"}
+        # The operator node is engine-driven: never a source, never fired.
+        self._operator = next((n.id for n in workflow.nodes if n.type == "operator"), None)
+        self._operator_outputs: set[str] = set()
+        if self._operator is not None:
+            _, outs = self._types[self._operator].ports(self._configs[self._operator])
+            self._operator_outputs = {p.name for p in outs}
+        self._open_wake = False
+        self._operator_event = asyncio.Event()  # set on emit, done and stop
+        self._side_emits: set[asyncio.Task] = set()  # events emitted from sync calls
 
         data_edges = [e for e in workflow.edges if e.kind == "data"]
         self._downstream: dict[tuple[str, str], list[tuple[str, str]]] = {}
@@ -90,7 +105,7 @@ class Scheduler:
     def status(self) -> RunStatus:
         if self._final is not None:
             return self._final
-        if self._waiting:
+        if self._waiting or self._open_wake:
             return "waiting"
         return "paused" if self._paused else "running"
 
@@ -102,6 +117,8 @@ class Scheduler:
             t.cancel()
         for fut in self._waiting.values():
             fut.cancel()
+        self._open_wake = False
+        self._operator_event.set()
         self._resume.set()
 
     def set_step_mode(self, on: bool) -> None:
@@ -134,6 +151,38 @@ class Scheduler:
         if not fut.done():
             fut.set_result(value)
 
+    async def emit_output(self, port: str, value: Any) -> None:
+        """The operator puts a value on one of its outputs; this closes the open wake."""
+        if port not in self._operator_outputs:
+            raise KeyError(port)
+        if self._final is not None:
+            raise RuntimeError("run finished")
+        op = self._operator
+        iteration = self._iterations[op]
+        stored = await self._store(op, iteration, {port: value})
+        await self._emit("operator_emitted", {"port": port, "value": stored[port]}, op, iteration)
+        await self._propagate(op, {port: value})
+        self._open_wake = False
+        self._operator_event.set()
+
+    def operator_done(self) -> None:
+        """The operator closes the open wake without emitting anything."""
+        if self._final is not None or self._operator is None:
+            return
+        self._open_wake = False
+        op = self._operator
+        task = asyncio.get_running_loop().create_task(
+            self._emit("operator_done", {}, op, self._iterations[op])
+        )
+        self._side_emits.add(task)
+        task.add_done_callback(self._side_emit_done)
+        self._operator_event.set()
+
+    def _side_emit_done(self, task: asyncio.Task) -> None:
+        self._side_emits.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            log.error("operator_done event failed", exc_info=task.exception())
+
     # --- run loop ----------------------------------------------------------
 
     async def run(
@@ -159,7 +208,7 @@ class Scheduler:
             sources = [
                 nid
                 for nid in self._order
-                if nid != self._goal and nid not in self._operators and not self._connected[nid]
+                if nid != self._goal and nid != self._operator and not self._connected[nid]
             ]
             phases = deque([[self._goal]] if self._goal else [])
             if sources:
@@ -167,6 +216,9 @@ class Scheduler:
 
         try:
             while not self._halted():
+                # Cleared before looking at state, so an emit/done/stop after this point
+                # leaves it set and the wait below returns at once.
+                self._operator_event.clear()
                 if (not self._tasks and phases) or self._ready():
                     if self._step_mode:
                         await self._await_step()
@@ -184,15 +236,32 @@ class Scheduler:
                 if not self._tasks:
                     if phases:
                         continue
+                    if self._open_wake:
+                        await self._operator_event.wait()
+                        continue
                     break
-                await asyncio.wait(self._tasks, return_when=asyncio.FIRST_COMPLETED)
+                await self._wait_tasks()
         finally:
             await self._cancel_all()
+            if self._side_emits:
+                await asyncio.gather(*self._side_emits, return_exceptions=True)
 
         status: RunStatus = "stopped" if self._stopped else "failed" if self._failed else "completed"
         self._final = status
         await self._emit("run_finished", {"status": status}, None, None)
         return status
+
+    async def _wait_tasks(self) -> None:
+        """Wait for a task to finish, or for the operator to emit (its downstream must not
+        wait for unrelated nodes still running)."""
+        if self._operator is None:
+            await asyncio.wait(self._tasks, return_when=asyncio.FIRST_COMPLETED)
+            return
+        woken = asyncio.ensure_future(self._operator_event.wait())
+        try:
+            await asyncio.wait({*self._tasks, woken}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            woken.cancel()
 
     def _halted(self) -> bool:
         return self._stopped or self._failed
@@ -211,6 +280,7 @@ class Scheduler:
             nid
             for nid in self._order
             if nid != self._goal
+            and nid != self._operator
             and nid not in self._running
             and self._dirty[nid] & self._connected[nid]
             and all((nid, p) in self._values for p in self._required[nid])
@@ -263,7 +333,7 @@ class Scheduler:
                 await self._emit("node_failed", {"error": str(exc)}, nid, iteration)
                 return
             if nid != self._only_node:
-                self._propagate(nid, outputs)
+                await self._propagate(nid, outputs)
 
     async def _store(
         self, nid: str, iteration: int, values: dict[str, Any], prefix: str = ""
@@ -275,15 +345,26 @@ class Scheduler:
             for port, value in values.items()
         }
 
-    def _propagate(self, nid: str, outputs: dict[str, Any]) -> None:
+    async def _propagate(self, nid: str, outputs: dict[str, Any]) -> None:
         for port, value in outputs.items():
             for target, target_port in self._downstream.get((nid, port), []):
-                if target == self._goal:
+                if target == self._operator:
+                    await self._wake_operator(target_port, value)
+                elif target == self._goal:
                     self._goal_values[target_port] = value
                     self._update_goal_result()
                 else:
                     self._values[(target, target_port)] = value
                     self._dirty[target].add(target_port)
+
+    async def _wake_operator(self, port: str, value: Any) -> None:
+        op = self._operator
+        self._values[(op, port)] = value
+        self._iterations[op] += 1
+        iteration = self._iterations[op]
+        self._open_wake = True
+        stored = await self._store(op, iteration, {port: value}, prefix="in:")
+        await self._emit("operator_woken", {"port": port, "value": stored[port]}, op, iteration)
 
     def _update_goal_result(self) -> None:
         if len(self._connected[self._goal]) == 1:

@@ -13,6 +13,10 @@ EventType = Literal[
     "node_input_received",
     "log",
     "usage",
+    "operator_woken",
+    "operator_emitted",
+    "operator_done",
+    "workflow_applied",
 ]
 
 

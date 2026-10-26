@@ -88,6 +88,39 @@ def test_human_input_roundtrip_via_api(client):
     assert gone.status_code == 404
 
 
+def test_emit_and_done_routes(client):
+    save(
+        client,
+        "Ops",
+        [{"id": "txt", "type": "text", "config": {"text": "brief me"}}],
+        [edge(1, "txt", "text", "operator", "brief"), edge(2, "operator", "answer", "goal", "result")],
+        operator_config={"inputs": ["brief"], "outputs": ["answer"]},
+    )
+    run = start(client, "ops")
+    body = wait_status(client, run["id"], "waiting")
+    woken = [e for e in body["events"] if e["type"] == "operator_woken"]
+    assert [(w["node_id"], w["iteration"], w["payload"]) for w in woken] == [
+        ("operator", 1, {"port": "brief", "value": "brief me"})
+    ]
+    bad = client.post(f"/api/runs/{run['id']}/emit", json={"port": "nope", "value": 1})
+    assert bad.status_code == 409
+    r = client.post(f"/api/runs/{run['id']}/emit", json={"port": "answer", "value": "done it"})
+    assert r.status_code == 202 and r.json() == {}
+    body = wait_status(client, run["id"], "completed", "failed")
+    assert body["run"]["status"] == "completed" and body["run"]["goal_result"] == "done it"
+    assert any(e["type"] == "operator_emitted" for e in body["events"])
+    assert client.post(f"/api/runs/{run['id']}/emit", json={"port": "answer"}).status_code == 404
+    assert client.post(f"/api/runs/{run['id']}/done").status_code == 404
+
+    run = start(client, "ops")
+    wait_status(client, run["id"], "waiting")
+    r = client.post(f"/api/runs/{run['id']}/done")
+    assert r.status_code == 202 and r.json() == {}
+    body = wait_status(client, run["id"], "completed", "failed")
+    assert body["run"]["status"] == "completed"
+    assert any(e["type"] == "operator_done" for e in body["events"])
+
+
 def test_step_mode_pauses_between_nodes(client):
     loop_workflow(client)
     run = start(client, "loop", step=True)

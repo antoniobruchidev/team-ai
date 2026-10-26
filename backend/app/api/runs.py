@@ -29,6 +29,11 @@ class InputRequest(BaseModel):
     value: Any = None
 
 
+class EmitRequest(BaseModel):
+    port: str
+    value: Any = None
+
+
 def _manager(request: Request):
     return request.app.state.run_manager
 
@@ -96,6 +101,21 @@ async def provide_input(run_id: str, body: InputRequest, request: Request) -> di
         await _control(request, "provide_input", run_id, body.node_id, body.value)
     except KeyError:
         raise HTTPException(409, f"node {body.node_id} is not waiting for input")
+    return {}
+
+
+@router.post("/runs/{run_id}/emit", status_code=202, dependencies=[Depends(require_write_for_run())])
+async def operator_emit(run_id: str, body: EmitRequest, request: Request) -> dict:
+    try:
+        await _control(request, "emit", run_id, body.port, body.value)
+    except KeyError:
+        raise HTTPException(409, f"operator has no output port {body.port}")
+    return {}
+
+
+@router.post("/runs/{run_id}/done", status_code=202, dependencies=[Depends(require_write_for_run())])
+async def operator_done(run_id: str, request: Request) -> dict:
+    await _control(request, "done", run_id)
     return {}
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any, Mapping
+from typing import Any, Awaitable, Callable, Mapping
 
 from app.engine.events import EventType, RunEvent
 from app.engine.graph import Workflow
@@ -100,6 +100,9 @@ class NodeContext:
         await self._m.run_store.memory_set(self._live.slug, key, value)
 
 
+Hook = Callable[[_LiveRun, RunEvent], Awaitable[None]]
+
+
 class RunManager:
     def __init__(
         self, registry: Registry, run_store: RunStore, catalog: Catalog, env: Mapping[str, str]
@@ -111,6 +114,9 @@ class RunManager:
         self._live: dict[str, _LiveRun] = {}
         self._subs: dict[str, set[asyncio.Queue]] = {}
         self._drivers: set[asyncio.Task] = set()
+        # Awaited from _emit for these event types; a failing hook is logged, never raised.
+        self.on_operator_woken: Hook | None = None
+        self.on_run_finished: Hook | None = None
 
     # --- lifecycle ---------------------------------------------------------
 
@@ -239,6 +245,12 @@ class RunManager:
         # order (the WS handler drops any seq not above the last one it sent).
         for q in self._subs.get(live.run_id, ()):
             q.put_nowait(event)
+        hook = {"operator_woken": self.on_operator_woken, "run_finished": self.on_run_finished}.get(type_)
+        if hook is not None:
+            try:
+                await hook(live, event)
+            except Exception:  # noqa: BLE001 - a hook must not break the run
+                log.exception("run %s: %s hook failed", live.run_id, type_)
         key = (node_id, iteration)
         if type_ == "node_started":
             live.io[key] = {"inputs": payload.get("inputs", {}), "started_at": event.ts}
@@ -296,3 +308,15 @@ class RunManager:
     async def provide_input(self, run_id: str, node_id: str, value: Any) -> None:
         """Raises RunNotLive, or KeyError when nothing is waiting on node_id."""
         self._get(run_id).scheduler.provide_input(node_id, value)
+
+    async def emit(self, run_id: str, port: str, value: Any) -> None:
+        """The operator emits on one of its outputs. Raises RunNotLive, or KeyError for a
+        port that is not one of the operator's outputs."""
+        try:
+            await self._get(run_id).scheduler.emit_output(port, value)
+        except RuntimeError:  # finished between the lookup and the emit
+            raise RunNotLive(run_id) from None
+
+    async def done(self, run_id: str) -> None:
+        """The operator closes its open wake. Raises RunNotLive."""
+        self._get(run_id).scheduler.operator_done()
