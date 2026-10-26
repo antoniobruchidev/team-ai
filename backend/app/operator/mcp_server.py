@@ -1,0 +1,543 @@
+"""The harness MCP server: the operator session's tools and its channel of wakes.
+
+Speaks newline-delimited JSON-RPC 2.0 over a stream pair (stdio when run as
+`python -m app.operator.mcp_server`). Every tool is one or two calls to the
+harness HTTP API made with the operator token, so the API's checks (slug
+binding, monitor mode, validation, revisions) are the only enforcement.
+"""
+
+import asyncio
+import inspect
+import json
+import logging
+import os
+import secrets
+import stat
+import sys
+import threading
+from collections.abc import AsyncIterator, Callable
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+
+log = logging.getLogger(__name__)
+
+SERVER_INFO = {"name": "harness", "version": "0.1"}
+CHANNEL_METHOD = "notifications/claude/channel"
+INSTRUCTIONS = (
+    "This server makes you the operator of one Harness canvas workflow. Wakes arrive as "
+    '<channel source="harness"> blocks naming the run, port and iteration of a value that '
+    "reached the operator node; answer each one with emit(run_id, port, value) to put a value "
+    "on an operator output port, or done(run_id) when you have nothing to add. Graph edits "
+    "(add_node, update_node, remove_node, connect, disconnect) are saved through the same "
+    "revisioned path the canvas uses. In monitor mode only the read tools exist: report and "
+    "relay to the owner, and never work around a refused call, since only the owner can switch "
+    "the mode, from the canvas."
+)
+
+_STR = {"type": "string"}
+_ANY: dict = {}
+_POSITION = {
+    "type": "object",
+    "properties": {"x": {"type": "number"}, "y": {"type": "number"}},
+    "required": ["x", "y"],
+}
+
+
+def _schema(props: dict | None = None, required: tuple[str, ...] = ()) -> dict:
+    return {"type": "object", "properties": props or {}, "required": list(required)}
+
+
+# name -> (description, input schema, is a write tool)
+TOOLS: dict[str, tuple[str, dict, bool]] = {
+    "get_workflow": ("The workflow graph, its revision and validation issues.", _schema(), False),
+    "get_node_types": ("The node registry: types, ports and config schemas.", _schema(), False),
+    "add_node": (
+        "Add a node of a registered type; returns its new id.",
+        _schema({"type": _STR, "config": {"type": "object"}, "title": _STR,
+                 "position": _POSITION}, ("type",)),
+        True,
+    ),
+    "update_node": (
+        "Replace the given fields of a node (config is replaced whole).",
+        _schema({"id": _STR, "config": {"type": "object"}, "title": _STR, "notes": _STR,
+                 "position": _POSITION}, ("id",)),
+        True,
+    ),
+    "remove_node": ("Remove a node and every edge touching it.", _schema({"id": _STR}, ("id",)),
+                    True),
+    "connect": (
+        "Connect an output port to an input port; back=true marks a loop-back edge.",
+        _schema({"source": _STR, "source_port": _STR, "target": _STR, "target_port": _STR,
+                 "back": {"type": "boolean"}},
+                ("source", "source_port", "target", "target_port")),
+        True,
+    ),
+    "disconnect": ("Remove an edge by id.", _schema({"edge_id": _STR}, ("edge_id",)), True),
+    "start_run": ("Start a run of the saved workflow; step=true starts it paused for stepping.",
+                  _schema({"step": {"type": "boolean"}}), True),
+    "step_run": ("Advance a stepping run by one node.", _schema({"run_id": _STR}, ("run_id",)),
+                 True),
+    "stop_run": ("Stop a run.", _schema({"run_id": _STR}, ("run_id",)), True),
+    "apply_to_run": ("Make a live run adopt the current saved revision of the workflow.",
+                     _schema({"run_id": _STR}, ("run_id",)), True),
+    "get_run": ("A run's record and its events.", _schema({"run_id": _STR}, ("run_id",)), False),
+    "list_runs": ("The runs of this workflow.", _schema(), False),
+    "node_history": ("A node's recorded outputs across runs.",
+                     _schema({"node_id": _STR}, ("node_id",)), False),
+    "answer": ("Answer a waiting Human input node as the operator.",
+               _schema({"run_id": _STR, "node_id": _STR, "value": _ANY},
+                       ("run_id", "node_id", "value")),
+               True),
+    "emit": ("Produce a value on an operator output port in a run.",
+             _schema({"run_id": _STR, "port": _STR, "value": _ANY}, ("run_id", "port", "value")),
+             True),
+    "done": ("Nothing to add for this wake; lets the run finish if nothing else is pending.",
+             _schema({"run_id": _STR}, ("run_id",)), True),
+    "get_mode": ("The operator mode of this workflow: edit or monitor.", _schema(), False),
+}
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, body: Any) -> None:
+        super().__init__(f"HTTP {status}")
+        self.status = status
+        self.body = body
+
+
+class ToolError(Exception):
+    """A tool's own refusal, e.g. an unknown node id; `extra` goes into the error body."""
+
+    def __init__(self, error: str, extra: dict | None = None) -> None:
+        super().__init__(error)
+        self.extra = extra or {}
+
+
+def _p(segment: str) -> str:
+    return quote(str(segment), safe="")
+
+
+class HarnessMcp:
+    def __init__(
+        self,
+        api: httpx.AsyncClient,
+        slug: str,
+        channel: Callable[[], AsyncIterator[dict]] | None,
+    ) -> None:
+        """`channel()` yields wake frames `{"id", "content", "meta"}`; the object also has
+        `delivered(id)` (sync or async), called once each wake has been written out."""
+        self.api = api
+        self.slug = slug
+        self.channel = channel
+        self._writer: asyncio.StreamWriter | None = None
+        self._write_lock = asyncio.Lock()
+        self._channel_task: asyncio.Task | None = None
+
+    # -- transport ---------------------------------------------------------
+
+    async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        """Answer requests until EOF on `reader`; requests are handled concurrently."""
+        self._writer = writer
+        tasks: set[asyncio.Task] = set()
+        try:
+            while line := await reader.readline():
+                if not line.strip():
+                    continue
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    await self._send({"jsonrpc": "2.0", "id": None,
+                                      "error": {"code": -32700, "message": "parse error"}})
+                    continue
+                task = asyncio.create_task(self._handle(msg))
+                tasks.add(task)
+                task.add_done_callback(tasks.discard)
+            await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            pending = [t for t in (*tasks, self._channel_task) if t is not None]
+            for t in pending:
+                t.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except (OSError, RuntimeError):
+                pass
+
+    async def _send(self, msg: dict) -> None:
+        async with self._write_lock:
+            self._writer.write((json.dumps(msg) + "\n").encode())
+            await self._writer.drain()
+
+    async def _handle(self, msg: Any) -> None:
+        if not isinstance(msg, dict) or "method" not in msg:
+            if isinstance(msg, dict) and "id" in msg and ("result" in msg or "error" in msg):
+                return  # a response to a request we never send
+            await self._send({"jsonrpc": "2.0", "id": None,
+                              "error": {"code": -32600, "message": "invalid request"}})
+            return
+        method, params = msg["method"], msg.get("params") or {}
+        if "id" not in msg:  # a notification
+            if method == "notifications/initialized":
+                self._start_channel()
+            return
+        try:
+            result = await self._dispatch(method, params)
+        except _RpcError as exc:
+            reply = {"error": {"code": exc.code, "message": str(exc)}}
+        except Exception as exc:
+            log.exception("harness mcp: %s failed", method)
+            reply = {"error": {"code": -32603, "message": f"internal error: {exc}"}}
+        else:
+            reply = {"result": result}
+        await self._send({"jsonrpc": "2.0", "id": msg["id"], **reply})
+
+    async def _dispatch(self, method: str, params: dict) -> dict:
+        if method == "initialize":
+            return {
+                "protocolVersion": params.get("protocolVersion"),
+                "capabilities": {"tools": {}, "experimental": {"claude/channel": {}}},
+                "serverInfo": SERVER_INFO,
+                "instructions": INSTRUCTIONS,
+            }
+        if method == "ping":
+            return {}
+        if method == "tools/list":
+            return {"tools": await self._tool_list()}
+        if method == "tools/call":
+            return await self._call_tool(params.get("name"), params.get("arguments") or {})
+        raise _RpcError(-32601, f"method not found: {method}")
+
+    # -- channel -----------------------------------------------------------
+
+    def _start_channel(self) -> None:
+        if self.channel is not None and self._channel_task is None:
+            self._channel_task = asyncio.create_task(self._pump_channel())
+
+    async def _pump_channel(self) -> None:
+        try:
+            async for wake in self.channel():
+                await self._send({
+                    "jsonrpc": "2.0",
+                    "method": CHANNEL_METHOD,
+                    "params": {"content": wake["content"], "meta": wake.get("meta") or {}},
+                })
+                acked = self.channel.delivered(wake["id"])
+                if inspect.isawaitable(acked):
+                    await acked
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("harness mcp: the channel stopped")
+
+    # -- tools -------------------------------------------------------------
+
+    async def _tool_list(self) -> list[dict]:
+        try:
+            monitor = (await self._mode()) == "monitor"
+        except (ApiError, httpx.HTTPError):
+            monitor = False  # the API still refuses writes in monitor
+        return [
+            {"name": name, "description": desc, "inputSchema": schema}
+            for name, (desc, schema, write) in TOOLS.items()
+            if not (monitor and write)
+        ]
+
+    async def _call_tool(self, name: Any, arguments: dict) -> dict:
+        if name not in TOOLS:
+            raise _RpcError(-32602, f"unknown tool: {name}")
+        fn = getattr(self, f"tool_{name}")
+        try:
+            inspect.signature(fn).bind(**arguments)
+        except TypeError as exc:
+            return _error_result({"error": "bad_arguments", "message": str(exc)})
+        try:
+            return _ok_result(await fn(**arguments))
+        except ApiError as exc:
+            detail = exc.body.get("detail", exc.body) if isinstance(exc.body, dict) else exc.body
+            if exc.status == 403 and isinstance(detail, dict) and detail.get("error") == "monitor_mode":
+                return _error_result(detail)
+            return _error_result({"status": exc.status, "detail": detail})
+        except ToolError as exc:
+            return _error_result({"error": str(exc), **exc.extra})
+        except httpx.HTTPError as exc:
+            return _error_result({"error": "harness_unreachable", "message": str(exc)})
+
+    async def _req(self, method: str, path: str, **kw) -> Any:
+        resp = await self.api.request(method, path, **kw)
+        try:
+            body = resp.json() if resp.content else {}
+        except ValueError:
+            body = resp.text
+        if resp.status_code >= 400:
+            raise ApiError(resp.status_code, body)
+        return body
+
+    @property
+    def _wf_path(self) -> str:
+        return f"/api/workflows/{_p(self.slug)}"
+
+    async def _mode(self) -> str:
+        return (await self._req("GET", f"{self._wf_path}/operator"))["mode"]
+
+    async def _edit_graph(self, mutate: Callable[[dict], dict]) -> dict:
+        """GET, mutate, PUT with the read revision; a 409 re-reads and retries once."""
+        for attempt in (0, 1):
+            wf = (await self._req("GET", self._wf_path))["workflow"]
+            extra = mutate(wf)
+            try:
+                saved = await self._req("PUT", self._wf_path, json=wf)
+            except ApiError as exc:
+                if exc.status == 409 and attempt == 0:
+                    continue
+                raise
+            return {**extra, "revision": saved["workflow"]["revision"], "issues": saved["issues"]}
+        raise AssertionError("unreachable")
+
+    @staticmethod
+    def _node(wf: dict, node_id: str) -> dict:
+        for node in wf["nodes"]:
+            if node["id"] == node_id:
+                return node
+        raise ToolError(f"no node {node_id!r} in the workflow")
+
+    async def tool_get_workflow(self) -> dict:
+        return await self._req("GET", self._wf_path)
+
+    async def tool_get_node_types(self) -> Any:
+        return await self._req("GET", "/api/nodes")
+
+    async def tool_add_node(self, type: str, config: dict | None = None, title: str | None = None,
+                            position: dict | None = None) -> dict:
+        def mutate(wf: dict) -> dict:
+            node_id = f"{type}-{secrets.token_hex(3)}"
+            node: dict = {"id": node_id, "type": type, "config": config or {}}
+            if title is not None:
+                node["title"] = title
+            if position is not None:
+                node["position"] = position
+            wf["nodes"].append(node)
+            return {"id": node_id}
+
+        return await self._edit_graph(mutate)
+
+    async def tool_update_node(self, id: str, config: dict | None = None, title: str | None = None,
+                               notes: str | None = None, position: dict | None = None) -> dict:
+        fields = {"config": config, "title": title, "notes": notes, "position": position}
+
+        def mutate(wf: dict) -> dict:
+            node = self._node(wf, id)
+            node.update({k: v for k, v in fields.items() if v is not None})
+            return {"id": id}
+
+        return await self._edit_graph(mutate)
+
+    async def tool_remove_node(self, id: str) -> dict:
+        def mutate(wf: dict) -> dict:
+            self._node(wf, id)
+            wf["nodes"] = [n for n in wf["nodes"] if n["id"] != id]
+            wf["edges"] = [e for e in wf["edges"] if id not in (e["source"], e["target"])]
+            return {"id": id}
+
+        return await self._edit_graph(mutate)
+
+    async def tool_connect(self, source: str, source_port: str, target: str, target_port: str,
+                           back: bool = False) -> dict:
+        edge_id = f"{source}:{source_port}->{target}:{target_port}"
+
+        def mutate(wf: dict) -> dict:
+            wf["edges"] = [e for e in wf["edges"] if e["id"] != edge_id]
+            wf["edges"].append({"id": edge_id, "source": source, "source_port": source_port,
+                                "target": target, "target_port": target_port, "back": back})
+            return {"id": edge_id}
+
+        saved = await self._edit_graph(mutate)
+        own = [i for i in saved["issues"] if i.get("edge_id") == edge_id]
+        if any(i["level"] == "error" or "edge removed" in i["message"] for i in own):
+            # The validator drops an edge to a missing port with only a warning, so the save
+            # succeeds without the edge; report that as a refusal, not a success.
+            raise ToolError("edge_rejected", {"revision": saved["revision"], "issues": own})
+        return saved
+
+    async def tool_disconnect(self, edge_id: str) -> dict:
+        def mutate(wf: dict) -> dict:
+            if not any(e["id"] == edge_id for e in wf["edges"]):
+                raise ToolError(f"no edge {edge_id!r} in the workflow")
+            wf["edges"] = [e for e in wf["edges"] if e["id"] != edge_id]
+            return {"id": edge_id}
+
+        return await self._edit_graph(mutate)
+
+    async def tool_start_run(self, step: bool = False) -> dict:
+        return await self._req("POST", f"{self._wf_path}/runs", json={"step": step})
+
+    async def tool_step_run(self, run_id: str) -> dict:
+        return await self._req("POST", f"/api/runs/{_p(run_id)}/step")
+
+    async def tool_stop_run(self, run_id: str) -> dict:
+        return await self._req("POST", f"/api/runs/{_p(run_id)}/stop")
+
+    async def tool_apply_to_run(self, run_id: str) -> dict:
+        return await self._req("POST", f"/api/runs/{_p(run_id)}/apply")
+
+    async def tool_get_run(self, run_id: str) -> dict:
+        return await self._req("GET", f"/api/runs/{_p(run_id)}")
+
+    async def tool_list_runs(self) -> Any:
+        return await self._req("GET", "/api/runs", params={"workflow": self.slug})
+
+    async def tool_node_history(self, node_id: str) -> Any:
+        return await self._req("GET", f"{self._wf_path}/nodes/{_p(node_id)}/history")
+
+    async def tool_answer(self, run_id: str, node_id: str, value: Any) -> dict:
+        return await self._req("POST", f"/api/runs/{_p(run_id)}/input",
+                               json={"node_id": node_id, "value": value})
+
+    async def tool_emit(self, run_id: str, port: str, value: Any) -> dict:
+        return await self._req("POST", f"/api/runs/{_p(run_id)}/emit",
+                               json={"port": port, "value": value})
+
+    async def tool_done(self, run_id: str) -> dict:
+        return await self._req("POST", f"/api/runs/{_p(run_id)}/done")
+
+    async def tool_get_mode(self) -> dict:
+        return {"mode": await self._mode()}
+
+
+class _RpcError(Exception):
+    def __init__(self, code: int, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _ok_result(payload: Any) -> dict:
+    return {"content": [{"type": "text", "text": json.dumps(payload)}]}
+
+
+def _error_result(payload: Any) -> dict:
+    return {"content": [{"type": "text", "text": json.dumps(payload)}], "isError": True}
+
+
+async def stdio_streams(read_fd: int, write_fd: int) -> tuple[asyncio.StreamReader,
+                                                             asyncio.StreamWriter]:
+    """Wrap two file descriptors (stdin/stdout, or os.pipe() ends) as asyncio streams.
+    A regular file (a shell redirect) is relayed through a pipe, which asyncio requires."""
+    loop = asyncio.get_running_loop()
+    if _is_regular_file(read_fd):
+        read_fd = _relayed(read_fd, into_pipe=True)
+    if _is_regular_file(write_fd):
+        write_fd = _relayed(write_fd, into_pipe=False)
+    reader = asyncio.StreamReader(limit=16 * 1024 * 1024)
+    await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader),
+                                 os.fdopen(read_fd, "rb", 0))
+    transport, protocol = await loop.connect_write_pipe(asyncio.streams.FlowControlMixin,
+                                                        os.fdopen(write_fd, "wb", 0))
+    writer = asyncio.StreamWriter(transport, protocol, None, loop)
+    return reader, writer
+
+
+def _is_regular_file(fd: int) -> bool:
+    return stat.S_ISREG(os.fstat(fd).st_mode)
+
+
+def _relayed(fd: int, into_pipe: bool) -> int:
+    """A pipe end standing in for regular file `fd`, copied by a daemon thread: the file's
+    bytes into the pipe (`into_pipe`), or the pipe's bytes into the file."""
+    r, w = os.pipe()
+    src, dst, ours = (fd, w, r) if into_pipe else (r, fd, w)
+
+    def copy() -> None:
+        try:
+            while chunk := os.read(src, 65536):
+                os.write(dst, chunk)
+        finally:
+            os.close(w if into_pipe else r)
+
+    thread = threading.Thread(target=copy, daemon=True)
+    thread.start()
+    if not into_pipe:
+        _OUTPUT_RELAYS.append(thread)
+    return ours
+
+
+_OUTPUT_RELAYS: list[threading.Thread] = []  # joined before exit so no output is lost
+
+
+class WsChannel:
+    """The backend's wake feed over /ws/operator/{slug}/channel, reconnecting every `retry_s`."""
+
+    def __init__(self, url: str, token: str, retry_s: float = 2.0) -> None:
+        self.url = url
+        self.token = token
+        self.retry_s = retry_s
+        self._ws = None
+
+    def __call__(self) -> AsyncIterator[dict]:
+        return self._wakes()
+
+    async def _wakes(self) -> AsyncIterator[dict]:
+        from websockets.asyncio.client import connect
+        from websockets.exceptions import WebSocketException
+
+        headers = {"Authorization": f"Bearer {self.token}"}
+        while True:
+            try:
+                async with connect(self.url, additional_headers=headers) as ws:
+                    self._ws = ws
+                    async for frame in ws:
+                        if not isinstance(frame, str):
+                            continue
+                        try:
+                            msg = json.loads(frame)
+                        except ValueError:
+                            continue
+                        if isinstance(msg, dict) and msg.get("type") == "wake":
+                            yield msg
+            except (OSError, WebSocketException) as exc:
+                log.warning("harness channel: %s; reconnecting in %ss", exc, self.retry_s)
+            finally:
+                self._ws = None
+            await asyncio.sleep(self.retry_s)
+
+    async def delivered(self, wake_id: int) -> None:
+        """Tell the backend the wake was written to the session; when the socket is down the
+        backend replays the wake on the next connect instead."""
+        from websockets.exceptions import ConnectionClosed
+
+        ws = self._ws
+        if ws is None:
+            return
+        try:
+            await ws.send(json.dumps({"type": "delivered", "id": wake_id}))
+        except ConnectionClosed:
+            pass
+
+
+def channel_url(api_base: str, slug: str) -> str:
+    base = api_base.rstrip("/")
+    if base.startswith("https://"):
+        base = "wss://" + base[len("https://"):]
+    elif base.startswith("http://"):
+        base = "ws://" + base[len("http://"):]
+    return f"{base}/ws/operator/{_p(slug)}/channel"
+
+
+async def _main() -> None:
+    logging.basicConfig(stream=sys.stderr, level=logging.INFO)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    api_base = os.environ["HARNESS_API"]
+    token = os.environ["HARNESS_OPERATOR_TOKEN"]
+    slug = os.environ["HARNESS_SLUG"]
+    headers = {"Authorization": f"Bearer {token}"}
+    async with httpx.AsyncClient(base_url=api_base, headers=headers, timeout=30.0) as api:
+        reader, writer = await stdio_streams(sys.stdin.fileno(), sys.stdout.fileno())
+        await HarnessMcp(api, slug, WsChannel(channel_url(api_base, slug), token)).serve(
+            reader, writer
+        )
+    for thread in _OUTPUT_RELAYS:
+        thread.join(timeout=5)
+
+
+if __name__ == "__main__":
+    asyncio.run(_main())

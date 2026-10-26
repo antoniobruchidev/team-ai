@@ -1,0 +1,238 @@
+import asyncio
+import json
+import os
+
+import httpx
+import pytest
+
+from app.main import create_app
+from app.operator.mcp_server import HarnessMcp, stdio_streams
+
+GOAL = {"id": "goal", "type": "goal", "config": {"objective": "shout", "criteria": ["loud"]}}
+OPERATOR = {"id": "operator", "type": "operator"}
+ASK = {"id": "ask", "type": "human_input", "config": {"prompt": "Approve?"}}
+
+
+class FakeChannel:
+    """Yields the given wakes once, then stays open; records delivery acks."""
+
+    def __init__(self, wakes):
+        self.wakes = wakes
+        self.acked: list[int] = []
+        self.acked_event = asyncio.Event()
+
+    async def _gen(self):
+        for w in self.wakes:
+            yield w
+        await asyncio.Event().wait()
+
+    def __call__(self):
+        return self._gen()
+
+    async def delivered(self, wake_id):
+        self.acked.append(wake_id)
+        self.acked_event.set()
+
+
+class Session:
+    """A HarnessMcp served over a pair of os.pipe()s, driven as Claude Code would."""
+
+    def __init__(self, mcp):
+        self.mcp = mcp
+        self.next_id = 0
+
+    async def __aenter__(self):
+        to_srv_r, self._to_srv_w = os.pipe()
+        self._from_srv_r, from_srv_w = os.pipe()
+        srv_reader, srv_writer = await stdio_streams(to_srv_r, from_srv_w)
+        self.reader, self.writer = await stdio_streams(self._from_srv_r, self._to_srv_w)
+        self.task = asyncio.create_task(self.mcp.serve(srv_reader, srv_writer))
+        return self
+
+    async def __aexit__(self, *exc):
+        self.writer.close()  # EOF on the server's stdin
+        await asyncio.wait_for(self.task, 5)
+
+    async def send(self, msg):
+        self.writer.write((json.dumps(msg) + "\n").encode())
+        await self.writer.drain()
+
+    async def recv(self):
+        line = await asyncio.wait_for(self.reader.readline(), 5)
+        assert line, "server closed its stdout"
+        return json.loads(line)
+
+    async def request(self, method, params=None):
+        self.next_id += 1
+        await self.send({"jsonrpc": "2.0", "id": self.next_id, "method": method,
+                         "params": params or {}})
+        while True:
+            msg = await self.recv()
+            if msg.get("id") == self.next_id:
+                return msg
+
+    async def call(self, name, **arguments):
+        msg = await self.request("tools/call", {"name": name, "arguments": arguments})
+        return msg["result"]
+
+
+@pytest.fixture
+async def app(settings):
+    app = create_app(settings)
+    async with app.router.lifespan_context(app):
+        yield app
+
+
+def _client(app, token):
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://t",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+
+@pytest.fixture
+async def owner(app):
+    async with _client(app, app.state.tokens.owner_token()) as c:
+        yield c
+
+
+@pytest.fixture
+async def api(app):
+    async with _client(app, app.state.tokens.issue_operator("flow")) as c:
+        yield c
+
+
+async def _save(owner, nodes, edges=()):
+    wf = (await owner.post("/api/workflows", json={"name": "Flow"})).json()
+    wf["nodes"], wf["edges"] = [GOAL, OPERATOR, *nodes], list(edges)
+    r = await owner.put("/api/workflows/flow", json=wf)
+    assert r.status_code == 200, r.text
+    return r.json()["workflow"]
+
+
+async def _monitor(owner):
+    r = await owner.put("/api/workflows/flow/operator/mode", json={"mode": "monitor"})
+    assert r.status_code == 200, r.text
+
+
+def _text(result):
+    [item] = result["content"]
+    assert item["type"] == "text"
+    return json.loads(item["text"])
+
+
+async def test_initialize_declares_channel_and_name(api, owner):
+    await _save(owner, [])
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        msg = await s.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})
+        res = msg["result"]
+        assert res["protocolVersion"] == "2025-06-18"
+        assert res["capabilities"] == {"tools": {}, "experimental": {"claude/channel": {}}}
+        assert res["serverInfo"] == {"name": "harness", "version": "0.1"}
+        assert '<channel source="harness">' in res["instructions"]
+        assert (await s.request("ping"))["result"] == {}
+
+
+async def test_tools_list_hides_writes_in_monitor(api, owner):
+    await _save(owner, [])
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        names = {t["name"] for t in (await s.request("tools/list"))["result"]["tools"]}
+        assert {"emit", "done", "add_node", "get_workflow", "get_mode"} <= names
+        await _monitor(owner)
+        names = {t["name"] for t in (await s.request("tools/list"))["result"]["tools"]}
+        assert "emit" not in names and "add_node" not in names
+        assert {"get_workflow", "get_run", "list_runs", "get_mode"} <= names
+
+
+async def test_add_node_then_get_workflow(api, owner):
+    before = await _save(owner, [])
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        added = await s.call("add_node", type="text", config={"text": "hi"}, title="Hello")
+        assert not added.get("isError"), added
+        node_id = _text(added)["id"]
+        assert node_id.startswith("text-") and len(node_id) == len("text-") + 6
+        got = _text(await s.call("get_workflow"))
+        wf = got["workflow"]
+        assert wf["revision"] == before["revision"] + 1
+        [node] = [n for n in wf["nodes"] if n["id"] == node_id]
+        assert node["type"] == "text" and node["config"] == {"text": "hi"}
+        assert node["title"] == "Hello"
+
+
+async def test_connect_bad_port_returns_issues(api, owner):
+    await _save(owner, [{"id": "txt", "type": "text", "config": {"text": "x"}}])
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        res = await s.call("connect", source="txt", source_port="nope",
+                           target="goal", target_port="result")
+        assert res["isError"] is True
+        body = _text(res)
+        assert body["error"] == "edge_rejected"
+        [issue] = body["issues"]
+        assert issue["edge_id"] == "txt:nope->goal:result"
+        wf = (await owner.get("/api/workflows/flow")).json()["workflow"]
+        assert wf["edges"] == []
+
+
+async def test_connect_missing_node_returns_400_issues(api, owner):
+    await _save(owner, [])
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        res = await s.call("connect", source="ghost", source_port="text",
+                           target="goal", target_port="result")
+        assert res["isError"] is True
+        body = _text(res)
+        assert body["status"] == 400
+        [issue] = body["detail"]["issues"]
+        assert issue["edge_id"] == "ghost:text->goal:result" and issue["level"] == "error"
+
+
+async def test_emit_in_monitor_is_refused(api, owner):
+    await _save(owner, [ASK])
+    run = (await owner.post("/api/workflows/flow/runs", json={})).json()
+    await _monitor(owner)
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        res = await s.call("emit", run_id=run["id"], port="answer", value="x")
+        assert res["isError"] is True
+        body = _text(res)
+        assert body["error"] == "monitor_mode"
+        assert body["attempted"] == f"POST /api/runs/{run['id']}/emit"
+
+
+async def test_channel_wake_is_written_and_acknowledged(api, owner):
+    await _save(owner, [])
+    wake = {"type": "wake", "id": 7, "content": "Wake: workflow flow ...",
+            "meta": {"wake_id": 7, "run_id": "r1"}}
+    channel = FakeChannel([wake])
+    async with Session(HarnessMcp(api, "flow", channel)) as s:
+        await s.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})
+        await s.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        msg = await s.recv()
+        assert msg == {
+            "jsonrpc": "2.0",
+            "method": "notifications/claude/channel",
+            "params": {"content": wake["content"], "meta": wake["meta"]},
+        }
+        await asyncio.wait_for(channel.acked_event.wait(), 5)
+        assert channel.acked == [7]
+
+
+async def test_update_node_retries_once_on_conflict(app, api, owner):
+    await _save(owner, [{"id": "txt", "type": "text", "config": {"text": "x"}}])
+    puts = []
+
+    async def concurrent_put(request: httpx.Request):
+        if request.method == "PUT" and request.url.path == "/api/workflows/flow":
+            puts.append(request)
+            if len(puts) == 1:  # the owner saves between the tool's GET and its PUT
+                wf = (await owner.get("/api/workflows/flow")).json()["workflow"]
+                wf["name"] = "Renamed"
+                assert (await owner.put("/api/workflows/flow", json=wf)).status_code == 200
+
+    api.event_hooks["request"].append(concurrent_put)
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        res = await s.call("update_node", id="txt", title="Shout", config={"text": "y"})
+        assert not res.get("isError"), res
+    assert len(puts) == 2
+    wf = (await owner.get("/api/workflows/flow")).json()["workflow"]
+    assert wf["name"] == "Renamed"  # the owner's change survived
+    [txt] = [n for n in wf["nodes"] if n["id"] == "txt"]
+    assert txt["title"] == "Shout" and txt["config"] == {"text": "y"}
