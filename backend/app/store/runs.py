@@ -47,6 +47,12 @@ CREATE TABLE IF NOT EXISTS memory (
     workflow_slug TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT NOT NULL,
     PRIMARY KEY (workflow_slug, key)
 );
+CREATE TABLE IF NOT EXISTS workflow_settings (
+    workflow_slug TEXT PRIMARY KEY,
+    operator_mode TEXT NOT NULL DEFAULT 'edit',
+    wake_on_run_end INTEGER NOT NULL DEFAULT 1,
+    updated_at REAL, updated_by TEXT
+);
 """
 
 
@@ -138,6 +144,30 @@ class RunStore:
         )
         await self.db.commit()
         return await self._get_run(run_id)
+
+    @_serialized
+    async def get_workflow_settings(self, slug: str) -> dict:
+        async with self.db.execute(
+            "SELECT operator_mode, wake_on_run_end FROM workflow_settings WHERE workflow_slug = ?",
+            (slug,),
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            return {"operator_mode": "edit", "wake_on_run_end": True}
+        return {"operator_mode": row["operator_mode"], "wake_on_run_end": bool(row["wake_on_run_end"])}
+
+    @_serialized
+    async def set_operator_mode(self, slug: str, mode: str, by: str) -> None:
+        if mode not in ("edit", "monitor"):
+            raise ValueError(f"unknown operator mode {mode!r}")
+        await self.db.execute(
+            "INSERT INTO workflow_settings (workflow_slug, operator_mode, updated_at, updated_by)"
+            " VALUES (?, ?, ?, ?) ON CONFLICT(workflow_slug) DO UPDATE SET"
+            " operator_mode = excluded.operator_mode, updated_at = excluded.updated_at,"
+            " updated_by = excluded.updated_by",
+            (slug, mode, time.time(), by),
+        )
+        await self.db.commit()
 
     @_serialized
     async def get_run(self, run_id: str) -> RunRecord:

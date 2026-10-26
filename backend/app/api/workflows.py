@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ValidationError
 
-from app.api.identity import Principal, principal
+from app.api.identity import Principal, principal, require_owner, require_same_slug, require_write
 from app.engine.graph import Workflow, validate
 
 router = APIRouter()
@@ -20,7 +20,7 @@ def list_workflows(request: Request) -> list[dict]:
     return request.app.state.workflow_store.list()
 
 
-@router.post("/workflows", status_code=201)
+@router.post("/workflows", status_code=201, dependencies=[Depends(require_owner)])
 def create_workflow(body: CreateRequest, request: Request) -> dict:
     try:
         wf = request.app.state.workflow_store.create(body.name)
@@ -31,7 +31,7 @@ def create_workflow(body: CreateRequest, request: Request) -> dict:
     return wf.model_dump(mode="json")
 
 
-@router.get("/workflows/{slug}")
+@router.get("/workflows/{slug}", dependencies=[Depends(require_same_slug())])
 def get_workflow(slug: str, request: Request) -> dict:
     try:
         wf = request.app.state.workflow_store.load(slug)
@@ -40,7 +40,7 @@ def get_workflow(slug: str, request: Request) -> dict:
     return _result(*validate(wf, request.app.state.registry))
 
 
-@router.put("/workflows/{slug}")
+@router.put("/workflows/{slug}", dependencies=[Depends(require_write())])
 async def put_workflow(
     slug: str, request: Request, p: Principal = Depends(principal)
 ) -> dict:
@@ -72,7 +72,7 @@ async def put_workflow(
     return _result(wf, issues)
 
 
-@router.delete("/workflows/{slug}", status_code=204)
+@router.delete("/workflows/{slug}", status_code=204, dependencies=[Depends(require_write())])
 def delete_workflow(slug: str, request: Request) -> Response:
     try:
         request.app.state.workflow_store.delete(slug)

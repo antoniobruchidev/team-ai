@@ -18,9 +18,18 @@ async def _answer_pings(ws: WebSocket, lock: asyncio.Lock) -> None:
 @router.websocket("/ws/runs/{run_id}")
 async def run_events(ws: WebSocket, run_id: str, after: int = -1) -> None:
     await ws.accept()
-    if await principal_ws(ws) is None:
+    who = await principal_ws(ws)
+    if who is None:
         await ws.close(code=4401)
         return
+    if who.kind == "operator":
+        try:
+            run_slug = (await ws.app.state.run_store.get_run(run_id)).workflow_slug
+        except KeyError:
+            run_slug = None
+        if run_slug != who.slug:
+            await ws.close(code=4403)
+            return
     manager = ws.app.state.run_manager
     # Subscribe before replaying so nothing emitted in between is lost; dedupe by seq.
     queue = manager.subscribe(run_id) if manager.is_live(run_id) else None
@@ -62,8 +71,12 @@ async def run_events(ws: WebSocket, run_id: str, after: int = -1) -> None:
 @router.websocket("/ws/workflows/{slug}")
 async def workflow_events(ws: WebSocket, slug: str) -> None:
     await ws.accept()
-    if await principal_ws(ws) is None:
+    who = await principal_ws(ws)
+    if who is None:
         await ws.close(code=4401)
+        return
+    if who.kind == "operator" and who.slug != slug:
+        await ws.close(code=4403)
         return
     bus = ws.app.state.workflow_bus
     queue = bus.subscribe(slug)

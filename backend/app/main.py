@@ -6,7 +6,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import login, models, nodes, runs, workflows, ws
+from app.api import login, models, nodes, operator, runs, workflows, ws
 from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.runner import RunManager
@@ -46,7 +46,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.workflow_bus = Bus()
     app.state.catalog = Catalog(app.state.settings.models_yaml)
     app.state.tokens = TokenStore(app.state.settings.tokens_dir)
-    for module in (workflows, nodes, models, runs):
+    for module in (workflows, nodes, models, runs, operator):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(ws.router)
     app.include_router(login.router)

@@ -46,3 +46,72 @@ def require_owner(p: Principal = Depends(principal)) -> Principal:
     if p.kind != "owner":
         raise HTTPException(status_code=403, detail="owner only")
     return p
+
+
+def _forbid_other_slug(p: Principal, slug: str) -> None:
+    if p.kind == "operator" and p.slug != slug:
+        raise HTTPException(403, "operator token is bound to another workflow")
+
+
+def require_same_slug(slug_param: str = "slug"):
+    """Reads: an operator may only touch the workflow its token is bound to."""
+
+    def dep(request: Request, p: Principal = Depends(principal)) -> Principal:
+        _forbid_other_slug(p, request.path_params[slug_param])
+        return p
+
+    return dep
+
+
+async def _refuse_in_monitor(request: Request, p: Principal, slug: str) -> None:
+    if p.kind != "operator":
+        return
+    settings = await request.app.state.run_store.get_workflow_settings(slug)
+    if settings["operator_mode"] == "monitor":
+        raise HTTPException(
+            403,
+            {
+                "error": "monitor_mode",
+                "mode": "monitor",
+                "attempted": f"{request.method} {request.url.path}",
+                "hint": "only the owner can switch the mode, from the canvas",
+            },
+        )
+
+
+def require_write(slug_param: str = "slug"):
+    """Mutations: owner always; operator only on its own slug and not in monitor mode."""
+
+    async def dep(request: Request, p: Principal = Depends(principal)) -> Principal:
+        slug = request.path_params[slug_param]
+        _forbid_other_slug(p, slug)
+        await _refuse_in_monitor(request, p, slug)
+        return p
+
+    return dep
+
+
+async def _run_slug(request: Request, run_id: str) -> str:
+    try:
+        return (await request.app.state.run_store.get_run(run_id)).workflow_slug
+    except KeyError:
+        raise HTTPException(404, "run not found")
+
+
+def require_same_slug_for_run(run_param: str = "run_id"):
+    async def dep(request: Request, p: Principal = Depends(principal)) -> Principal:
+        if p.kind == "operator":
+            _forbid_other_slug(p, await _run_slug(request, request.path_params[run_param]))
+        return p
+
+    return dep
+
+
+def require_write_for_run(run_param: str = "run_id"):
+    async def dep(request: Request, p: Principal = Depends(principal)) -> Principal:
+        slug = await _run_slug(request, request.path_params[run_param])
+        _forbid_other_slug(p, slug)
+        await _refuse_in_monitor(request, p, slug)
+        return p
+
+    return dep

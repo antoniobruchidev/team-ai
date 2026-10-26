@@ -18,3 +18,35 @@ def client(settings):
     with TestClient(create_app(settings)) as c:
         c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
         yield c
+
+
+class OperatorClient:
+    """Calls the same app with an operator token bound to one workflow."""
+
+    def __init__(self, client, slug):
+        self._client = client
+        self.headers = {"Authorization": f"Bearer {client.app.state.tokens.issue_operator(slug)}"}
+
+    def request(self, method, url, **kw):
+        kw["headers"] = {**self.headers, **kw.get("headers", {})}
+        return self._client.request(method, url, **kw)
+
+    def get(self, url, **kw):
+        return self.request("GET", url, **kw)
+
+    def put(self, url, **kw):
+        return self.request("PUT", url, **kw)
+
+    def post(self, url, **kw):
+        return self.request("POST", url, **kw)
+
+    def delete(self, url, **kw):
+        return self.request("DELETE", url, **kw)
+
+    def websocket_connect(self, url, **kw):
+        return self._client.websocket_connect(url, headers=self.headers, **kw)
+
+
+@pytest.fixture
+def operator(client):
+    return OperatorClient(client, "flow")

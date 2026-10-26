@@ -1,8 +1,16 @@
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
+from app.api.identity import (
+    Principal,
+    principal,
+    require_same_slug,
+    require_same_slug_for_run,
+    require_write,
+    require_write_for_run,
+)
 from app.engine.graph import validate
 from app.engine.runner import RunNotLive
 
@@ -25,7 +33,7 @@ def _manager(request: Request):
     return request.app.state.run_manager
 
 
-@router.post("/workflows/{slug}/runs", status_code=201)
+@router.post("/workflows/{slug}/runs", status_code=201, dependencies=[Depends(require_write())])
 async def start_run(slug: str, body: StartRequest, request: Request) -> dict:
     try:
         wf = request.app.state.workflow_store.load(slug)
@@ -42,12 +50,18 @@ async def start_run(slug: str, body: StartRequest, request: Request) -> dict:
 
 
 @router.get("/runs")
-async def list_runs(request: Request, workflow: str | None = None) -> list[dict]:
+async def list_runs(
+    request: Request, workflow: str | None = None, p: Principal = Depends(principal)
+) -> list[dict]:
+    if p.kind == "operator":
+        if workflow not in (None, p.slug):
+            raise HTTPException(403, "operator token is bound to another workflow")
+        workflow = p.slug
     records = await request.app.state.run_store.list_runs(workflow)
     return [_manager(request).overlay(r).model_dump() for r in records]
 
 
-@router.get("/runs/{run_id}")
+@router.get("/runs/{run_id}", dependencies=[Depends(require_same_slug_for_run())])
 async def get_run(run_id: str, request: Request) -> dict:
     try:
         record = _manager(request).overlay(await request.app.state.run_store.get_run(run_id))
@@ -64,19 +78,19 @@ async def _control(request: Request, action: str, run_id: str, *args) -> None:
         raise HTTPException(404, "run is not live")
 
 
-@router.post("/runs/{run_id}/stop", status_code=202)
+@router.post("/runs/{run_id}/stop", status_code=202, dependencies=[Depends(require_write_for_run())])
 async def stop_run(run_id: str, request: Request) -> dict:
     await _control(request, "stop", run_id)
     return {}
 
 
-@router.post("/runs/{run_id}/step", status_code=202)
+@router.post("/runs/{run_id}/step", status_code=202, dependencies=[Depends(require_write_for_run())])
 async def step_run(run_id: str, request: Request) -> dict:
     await _control(request, "step", run_id)
     return {}
 
 
-@router.post("/runs/{run_id}/input", status_code=202)
+@router.post("/runs/{run_id}/input", status_code=202, dependencies=[Depends(require_write_for_run())])
 async def provide_input(run_id: str, body: InputRequest, request: Request) -> dict:
     try:
         await _control(request, "provide_input", run_id, body.node_id, body.value)
@@ -85,7 +99,7 @@ async def provide_input(run_id: str, body: InputRequest, request: Request) -> di
     return {}
 
 
-@router.get("/runs/{run_id}/blobs/{blob_id}")
+@router.get("/runs/{run_id}/blobs/{blob_id}", dependencies=[Depends(require_same_slug_for_run())])
 async def get_blob(run_id: str, blob_id: str, request: Request) -> dict:
     try:
         return {"value": await request.app.state.run_store.get_blob(blob_id)}
@@ -93,6 +107,6 @@ async def get_blob(run_id: str, blob_id: str, request: Request) -> dict:
         raise HTTPException(404, "blob not found")
 
 
-@router.get("/workflows/{slug}/nodes/{node_id}/history")
+@router.get("/workflows/{slug}/nodes/{node_id}/history", dependencies=[Depends(require_same_slug())])
 async def node_history(slug: str, node_id: str, request: Request) -> list[dict]:
     return await request.app.state.run_store.node_history(slug, node_id)
