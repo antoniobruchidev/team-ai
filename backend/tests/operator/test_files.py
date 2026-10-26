@@ -75,3 +75,37 @@ def test_settings_defaults():
     assert s.claude_command == ["claude"]
     assert s.claude_sessions_dir == Path.home() / ".claude" / "sessions"
     assert s.operator_dir is None  # resolved to tokens_dir / "operator", outside the repo
+
+
+def test_argv_runs_claude_through_sudo_as_the_os_user(tmp_path):
+    s = Settings(tokens_dir=tmp_path, operator_os_user="harness-operator", operator_claude=Path("/x/claude"))
+    assert files.argv(s, Path("m.json"), Path("s.json"), "p", None)[:7] == \
+        ["sudo", "-n", "-H", "-u", "harness-operator", "--", "/x/claude"]
+
+
+def test_command_without_an_os_user_is_the_claude_command():
+    assert files.command(Settings(claude_command=["claude", "--x"])) == ["claude", "--x"]
+
+
+def test_operator_files_are_group_readable_only_with_an_os_user(tmp_path):
+    for settings, perm in ((Settings(), 0o600), (Settings(operator_os_user="harness-operator"), 0o640)):
+        mode = files.file_mode(settings)
+        assert mode == perm
+        sf = files.write_settings(tmp_path / str(perm), "edit", tmp_path / "tokens", mode)
+        mcp = files.write_mcp_config(tmp_path / str(perm), "http://x", "tok", "flow", Path("/py"), mode)
+        assert sf.stat().st_mode & 0o777 == perm
+        assert mcp.stat().st_mode & 0o777 == perm
+
+
+def test_mcp_config_runs_the_operator_python(tmp_path):
+    s = Settings(operator_python=Path("/var/lib/harness-operator/mcp-venv/bin/python"))
+    path = files.write_mcp_config(tmp_path / "op", "http://x", "tok", "flow", files.python(s))
+    assert json.loads(path.read_text())["mcpServers"]["harness"]["command"] == \
+        "/var/lib/harness-operator/mcp-venv/bin/python"
+    assert files.python(Settings()) == Path(sys.executable)
+
+
+def test_os_user_settings_defaults():
+    s = Settings()
+    assert s.operator_os_user is None and s.operator_claude is None and s.operator_python is None
+    assert s.operator_sudo == ["sudo", "-n", "-H"] and s.operator_kill == "/usr/bin/kill"

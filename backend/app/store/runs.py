@@ -210,11 +210,12 @@ class RunStore:
         await self.db.commit()
 
     @_serialized
-    async def operator_session_start(self, slug: str, pid: int, mode: str, by: str) -> int:
+    async def operator_session_start(self, slug: str, pid: int, mode: str, by: str,
+                                     os_user: str | None = None) -> int:
         cur = await self.db.execute(
-            "INSERT INTO operator_sessions (workflow_slug, pid, mode, started_at, started_by)"
-            " VALUES (?, ?, ?, ?, ?)",
-            (slug, pid, mode, time.time(), by),
+            "INSERT INTO operator_sessions (workflow_slug, pid, mode, started_at, started_by, os_user)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (slug, pid, mode, time.time(), by, os_user),
         )
         await self.db.commit()
         return cur.lastrowid

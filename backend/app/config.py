@@ -32,6 +32,13 @@ class Settings(BaseSettings):
     # Per-slug operator files (mcp.json carries the operator token): None means
     # tokens_dir / "operator", outside the repo and Read-denied to the operator.
     operator_dir: Path | None = None
+    # Stage 2b: run the operator as its own OS user through one sudo rule
+    # (scripts/setup-operator-user.sh). Unset, it runs as the owner as in 2a.
+    operator_os_user: str | None = None
+    operator_sudo: list[str] = ["sudo", "-n", "-H"]
+    operator_claude: Path | None = None  # None: <that user's home>/.local/bin/claude
+    operator_python: Path | None = None  # runs the MCP server; None: the backend's own python
+    operator_kill: str = "/usr/bin/kill"
 
 
 @lru_cache

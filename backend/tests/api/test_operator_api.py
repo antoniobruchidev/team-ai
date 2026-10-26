@@ -5,6 +5,7 @@ import signal
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -95,6 +96,7 @@ def test_status_when_never_started(client):
     assert _status(client) == {
         "mode": "edit", "wake_on_run_end": True, "state": "stopped", "pid": None,
         "session_id": None, "started_at": None, "pending_wakes": 0, "open_escalations": 0,
+        "os_user": None,
     }
 
 
@@ -647,3 +649,64 @@ def test_a_resumed_session_stays_resumable_until_it_reports(client):
     argv = _wait(lambda: b"argv:" in _scrollback(client) and _scrollback(client))
     assert f"--resume {S9}".encode() in argv
     client.post("/api/workflows/flow/operator/stop")
+
+
+FAKE_SUDO = os.path.join(os.path.dirname(__file__), "..", "operator", "fake_sudo.py")
+# Stands in for the harness-operator's claude: prints its argv, notes and survives the
+# hang-up, ignores SIGTERM (the backend may not signal another user's process), waits.
+STUBBORN_CLAUDE = (
+    "import pathlib, signal, sys, time\n"
+    "signal.signal(signal.SIGHUP, lambda *_: pathlib.Path(__file__ + '.hup').touch())\n"
+    "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    "print('argv:' + ' '.join(sys.argv[1:]), flush=True)\n"
+    "while True: time.sleep(1)\n"
+)
+
+
+@pytest.fixture
+def os_user_client(settings, tmp_path):
+    claude = tmp_path / "claude"
+    claude.write_text(f"#!{sys.executable}\n{STUBBORN_CLAUDE}")
+    claude.chmod(0o755)
+    s = settings.model_copy(update={
+        "operator_os_user": "harness-operator", "operator_sudo": [sys.executable, FAKE_SUDO],
+        "operator_claude": claude, "operator_python": Path("/opt/mcp-venv/bin/python"),
+    })
+    with TestClient(create_app(s)) as c:
+        c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+        yield c
+
+
+def test_an_os_user_session_runs_through_sudo_and_records_the_user(os_user_client, settings):
+    client = os_user_client
+    body = _start(client)
+    assert body["os_user"] == "harness-operator"
+    assert _last_session(client)["os_user"] == "harness-operator"
+    argv = _wait(lambda: b"argv:" in _scrollback(client) and _scrollback(client))
+    assert b"--mcp-config" in argv and b"fake_sudo" not in argv
+    mcp = _mcp_config(settings)
+    assert mcp.stat().st_mode & 0o777 == 0o640
+    assert json.loads(mcp.read_text())["mcpServers"]["harness"]["command"] == "/opt/mcp-venv/bin/python"
+    client.post("/api/workflows/flow/operator/stop")  # no report: the 2a path ends it
+    assert _status(client)["os_user"] is None
+
+
+def test_a_session_without_an_os_user_records_none(client):
+    assert _start(client)["os_user"] is None
+    assert _last_session(client)["os_user"] is None
+    client.post("/api/workflows/flow/operator/stop")
+
+
+def test_stop_hangs_up_then_kills_the_reported_pid(os_user_client, tmp_path):
+    client = os_user_client
+    pid = _start(client)["pid"]
+    _wait(lambda: b"argv:" in _scrollback(client))
+    _report(client, "flow", pid=pid, session_id=S9, status="idle", resumable=True)
+    assert client.app.state.operator._live("flow").report["pid"] == pid
+    started = time.monotonic()
+    assert client.post("/api/workflows/flow/operator/stop").status_code == 202
+    assert time.monotonic() - started < 5.0 + 2
+    assert _status(client)["state"] == "stopped"
+    assert (tmp_path / "claude.hup").exists()
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)

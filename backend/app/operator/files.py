@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 from pathlib import Path
 
 from app.config import Settings
@@ -25,16 +26,34 @@ def system_prompt(slug: str, cwd: Path, mode: str) -> str:
     )
 
 
-def _write_private(path: Path, data: dict) -> Path:
+def file_mode(settings: Settings) -> int:
+    """0640 when the operator runs as its own OS user: the setup script's setgid directory
+    gives the files its group. Otherwise only the owner reads them."""
+    return 0o640 if settings.operator_os_user else 0o600
+
+
+def python(settings: Settings) -> Path:
+    return settings.operator_python or Path(sys.executable)
+
+
+def command(settings: Settings) -> list[str]:
+    user = settings.operator_os_user
+    if not user:
+        return list(settings.claude_command)
+    claude = settings.operator_claude or Path(os.path.expanduser(f"~{user}")) / ".local" / "bin" / "claude"
+    return [*settings.operator_sudo, "-u", user, "--", str(claude)]
+
+
+def _write_private(path: Path, data: dict, perm: int = 0o600) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, perm)
     with os.fdopen(fd, "w") as f:
         json.dump(data, f, indent=2)
-    path.chmod(0o600)
+    path.chmod(perm)
     return path
 
 
-def write_settings(dir: Path, mode: str, tokens_dir: Path) -> Path:
+def write_settings(dir: Path, mode: str, tokens_dir: Path, perm: int = 0o600) -> Path:
     # Claude Code reads `//path` as absolute; `/path` would be relative to the settings file.
     abs_tokens = tokens_dir.resolve()
     deny = [*_DENY, f"Read(/{abs_tokens}/**)", f"Edit(/{abs_tokens}/**)"]
@@ -42,22 +61,22 @@ def write_settings(dir: Path, mode: str, tokens_dir: Path) -> Path:
         # Bash cannot be denied per path, and monitor means observe and report;
         # Read, Grep and Glob stay.
         deny.append("Bash")
-    return _write_private(dir / f"settings-{mode}.json", {"permissions": {"allow": list(_ALLOW), "deny": deny}})
+    return _write_private(dir / f"settings-{mode}.json", {"permissions": {"allow": list(_ALLOW), "deny": deny}}, perm)
 
 
-def write_mcp_config(dir: Path, api_url: str, token: str, slug: str, python: Path) -> Path:
+def write_mcp_config(dir: Path, api_url: str, token: str, slug: str, python: Path, perm: int = 0o600) -> Path:
     server = {
         "command": str(python),
         "args": ["-m", "app.operator.mcp_server"],
         "cwd": str(BACKEND),
         "env": {"HARNESS_API": api_url, "HARNESS_OPERATOR_TOKEN": token, "HARNESS_SLUG": slug},
     }
-    return _write_private(dir / "mcp.json", {"mcpServers": {SERVER_NAME: server}})
+    return _write_private(dir / "mcp.json", {"mcpServers": {SERVER_NAME: server}}, perm)
 
 
 def argv(settings: Settings, mcp_config: Path, settings_file: Path, prompt: str, session_id: str | None) -> list[str]:
     return [
-        *settings.claude_command,
+        *command(settings),
         "--mcp-config", str(mcp_config),
         # Without this the CLI skips the harness server's wakes ("server harness not in
         # --channels list for this session"); --channels takes only allowlisted plugins.

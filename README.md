@@ -55,7 +55,26 @@ Open the printed URL on the phone. If the phone is lost, run `python -m app.toke
 
 Every workflow has one **Operator** node: a resident Claude Code session that owns the graph. Start it from the node; a terminal pane opens on the canvas (pop it out for a phone). Wire values into the operator's input ports and the session wakes on them; the run shows `waiting` until the operator answers with `emit` or `done`. The operator changes the graph through the `harness` MCP tools and the canvas follows live. Its skill is `.claude/skills/operator/SKILL.md`.
 
-The node's switch sets the operator mode, `edit` or `monitor`. In `monitor` the operator can read and talk to you and every write it attempts is refused by the API. In Stage 2a the operator runs as your OS user, so a session that deliberately reads the owner token past its deny rules becomes the owner; running it as a separate user is Stage 2b. Restarting the backend stops the operator; Start resumes the same conversation.
+The node's switch sets the operator mode, `edit` or `monitor`. In `monitor` the operator can read and talk to you and every write it attempts is refused by the API. By default the operator runs as your OS user, so a session that deliberately reads the owner token past its deny rules becomes the owner; run it as its own OS user (below) to close that. Restarting the backend stops the operator; Start resumes the same conversation.
+
+### Operator as its own OS user
+
+`scripts/setup-operator-user.sh` (run with sudo, safe to re-run) creates the system user `harness-operator` (home `/var/lib/harness-operator`), copies your current Claude Code binary into its home, gives it a venv for the `harness` MCP server, creates `/var/lib/harness/operator` for the operator's files (yours, group `harness-operator`, mode 2750), closes the repo's `workflows/`, `data/` and `.env` to other users, and installs one sudo rule: you may run that copy of `claude` and `/usr/bin/kill` as `harness-operator`, without a password.
+
+```bash
+sudo scripts/setup-operator-user.sh            # --owner USER --repo PATH to override
+sudo -iu harness-operator /var/lib/harness-operator/.local/bin/claude   # then /login, once
+```
+
+Add to `.env` and restart the backend:
+
+```
+HARNESS_OPERATOR_OS_USER=harness-operator
+HARNESS_OPERATOR_DIR=/var/lib/harness/operator
+HARNESS_OPERATOR_PYTHON=/var/lib/harness-operator/mcp-venv/bin/python
+```
+
+The first start shows Claude Code's folder trust prompt in the pane; accept it once. The operator's status shows `os_user`. Stop hangs the session up and, after 5 s, kills the pid the session reported through the same sudo rule. After a Claude Code update, re-run the script to copy the new binary.
 
 Production (backend serves the built UI):
 

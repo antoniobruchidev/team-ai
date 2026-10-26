@@ -1,10 +1,11 @@
 """One resident operator per workflow: start, stop, status, terminal fan-out."""
 
 import asyncio
+import logging
 import re
 import json
 import os
-import sys
+import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,6 +18,8 @@ from app.store.bus import Bus
 from app.store.runs import RunStore
 from app.tokens import TokenStore
 
+log = logging.getLogger(__name__)
+
 SCROLLBACK_BYTES = 64 * 1024
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
@@ -28,6 +31,7 @@ class _Session:
     proc: PtyProcess
     started_at: float
     session_id: str | None
+    os_user: str | None = None
     scrollback: bytearray = field(default_factory=bytearray)
     reader: asyncio.Task | None = None
     report: dict | None = None  # the latest session frame from the operator's MCP server
@@ -114,12 +118,13 @@ class OperatorService:
         if resume and not self._resumable(resume, bool(last["resumable"])):
             resume = None  # no persisted transcript: --resume would abort the CLI
         work = self._work_dir(slug)
+        perm = files.file_mode(self.settings)
         token = self.tokens.issue_operator(slug)
         try:
             mcp = files.write_mcp_config(
-                work, f"http://127.0.0.1:{self.settings.port}", token, slug, Path(sys.executable)
+                work, f"http://127.0.0.1:{self.settings.port}", token, slug, files.python(self.settings), perm
             )
-            sf = files.write_settings(work, mode, self.settings.tokens_dir)
+            sf = files.write_settings(work, mode, self.settings.tokens_dir, perm)
             prompt = files.system_prompt(slug, REPO, mode)
             # The harness variables claude needs are set in mcp.json; none of the backend's leak.
             env = {k: v for k, v in os.environ.items() if not k.startswith("HARNESS_")}
@@ -130,11 +135,13 @@ class OperatorService:
             self.tokens.revoke_operator(slug)
             (work / "mcp.json").unlink(missing_ok=True)
             raise
-        row_id = await self.run_store.operator_session_start(slug, proc.pid, mode, by)
+        os_user = self.settings.operator_os_user
+        row_id = await self.run_store.operator_session_start(slug, proc.pid, mode, by, os_user)
         if resume:  # carried forward until Claude Code's session file names the id it resumed into
             await self.run_store.operator_session_set_session_id(row_id, resume)
             await self.run_store.operator_session_set_resumable(row_id, True)  # it passed the check
-        session = _Session(row_id=row_id, mcp_config=mcp, proc=proc, started_at=time.time(), session_id=resume)
+        session = _Session(row_id=row_id, mcp_config=mcp, proc=proc, started_at=time.time(),
+                           session_id=resume, os_user=os_user)
         self._sessions[slug] = session
         session.reader = asyncio.create_task(self._pump(slug, session))
 
@@ -176,8 +183,26 @@ class OperatorService:
         s = self._sessions.get(slug)
         if s is None:
             return
-        await s.proc.terminate()
+        await s.proc.terminate(kill=self._killer(s))
         await self._reap(slug)
+
+    def _killer(self, s: _Session):
+        """For another OS user's session that reported its pid: SIGKILL through the sudo rule
+        (the backend may not signal that user's processes). None means the 2a terminate path."""
+        pid = s.report["pid"] if s.report else None
+        if not s.os_user or pid is None:
+            return None
+        cmd = [*self.settings.operator_sudo, "-u", s.os_user, "--", self.settings.operator_kill, "-KILL", str(pid)]
+
+        async def kill() -> None:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+            )
+            _, err = await proc.communicate()
+            if proc.returncode:
+                log.warning("operator kill %s failed (%s): %s", pid, proc.returncode, err.decode(errors="replace").strip())
+
+        return kill
 
     async def shutdown(self) -> None:
         for slug in list(self._sessions):
@@ -237,7 +262,7 @@ class OperatorService:
         out = {
             "mode": wf["operator_mode"], "wake_on_run_end": wf["wake_on_run_end"],
             "state": "stopped", "pid": None, "session_id": None, "started_at": None,
-            "pending_wakes": await self.run_store.wakes_pending_count(slug),
+            "pending_wakes": await self.run_store.wakes_pending_count(slug), "os_user": None,
         }
         s = self._live(slug)
         if s is None:
@@ -256,5 +281,6 @@ class OperatorService:
             if isinstance(sid, str) and sid and sid != s.session_id:
                 s.session_id = sid
                 await self.run_store.operator_session_set_session_id(s.row_id, sid)
-        out.update(state=state, pid=s.proc.pid, session_id=s.session_id, started_at=s.started_at)
+        out.update(state=state, pid=s.proc.pid, session_id=s.session_id, started_at=s.started_at,
+                   os_user=s.os_user)
         return out
