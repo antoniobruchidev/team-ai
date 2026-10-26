@@ -11,12 +11,14 @@ from pathlib import Path
 
 from app.config import REPO, Settings
 from app.operator import files
+from app.operator.mcp_server import proc_parent
 from app.operator.launcher import Launcher, PtyProcess, SpawnSpec
 from app.store.bus import Bus
 from app.store.runs import RunStore
 from app.tokens import TokenStore
 
 SCROLLBACK_BYTES = 64 * 1024
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
 @dataclass
@@ -52,6 +54,7 @@ class OperatorService:
         self.tokens = tokens
         self.run_store = run_store
         self.launcher = launcher
+        self.parent_of = proc_parent  # replaceable in tests
         self.terminal_bus = Bus()  # keyed by slug; payloads {"data": bytes}
         self._sessions: dict[str, _Session] = {}
         self._locks: dict[str, asyncio.Lock] = {}
@@ -130,6 +133,7 @@ class OperatorService:
         row_id = await self.run_store.operator_session_start(slug, proc.pid, mode, by)
         if resume:  # carried forward until Claude Code's session file names the id it resumed into
             await self.run_store.operator_session_set_session_id(row_id, resume)
+            await self.run_store.operator_session_set_resumable(row_id, True)  # it passed the check
         session = _Session(row_id=row_id, mcp_config=mcp, proc=proc, started_at=time.time(), session_id=resume)
         self._sessions[slug] = session
         session.reader = asyncio.create_task(self._pump(slug, session))
@@ -195,14 +199,32 @@ class OperatorService:
         if s is None:
             return
         sid, state, resumable = frame.get("session_id"), frame.get("status"), frame.get("resumable")
-        if not (isinstance(sid, str) and sid) or not isinstance(state, str) \
-                or not isinstance(resumable, bool):
+        if not isinstance(state, str) or not isinstance(resumable, bool):
             return
-        s.report = {"pid": frame.get("pid"), "session_id": sid, "status": state, "resumable": resumable}
+        if not (isinstance(sid, str) and _UUID.fullmatch(sid)):
+            sid = None  # never reaches --resume
+        s.report = {"pid": self._own_pid(s, frame.get("pid")), "session_id": sid, "status": state,
+                    "resumable": resumable}
+        if sid is None:
+            return
         if sid != s.session_id:
             s.session_id = sid
             await self.run_store.operator_session_set_session_id(s.row_id, sid)
         await self.run_store.operator_session_set_resumable(s.row_id, resumable)
+
+    def _own_pid(self, s: _Session, pid: object) -> int | None:
+        """`pid` when it is the session's process or a descendant of it (a later task kills it,
+        so a forged frame must not name anyone else's process), else None."""
+        if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
+            return None
+        cur: int | None = pid
+        for _ in range(8):
+            if cur == s.proc.pid:
+                return pid
+            if not cur or cur <= 1:
+                return None
+            cur = self.parent_of(cur)
+        return None
 
     def _session_file(self, pid: int) -> dict | None:
         try:

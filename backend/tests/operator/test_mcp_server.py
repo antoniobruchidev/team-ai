@@ -417,3 +417,35 @@ async def test_ws_channel_reports_on_connect_and_on_change(tmp_path):
             pump.cancel()
             await asyncio.gather(pump, return_exceptions=True)
             await wakes.aclose()
+
+
+async def test_report_loop_survives_a_read_error(tmp_path, monkeypatch):
+    from websockets.asyncio.server import serve
+
+    calls = []
+
+    def flaky(claude_dir, pid):
+        calls.append(1)
+        if len(calls) == 1:
+            raise PermissionError("denied")
+        return {"type": "session", "pid": 1, "session_id": "x", "status": "idle", "resumable": False}
+
+    monkeypatch.setattr("app.operator.mcp_server.session_report", flaky)
+    frames: asyncio.Queue = asyncio.Queue()
+
+    async def handler(ws):
+        async for frame in ws:
+            await frames.put(json.loads(frame))
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        channel = WsChannel(f"ws://127.0.0.1:{port}/ws", "tok", claude_dir=tmp_path,
+                            start_pid=10, report_s=0.02)
+        wakes = channel()
+        pump = asyncio.create_task(anext(wakes))
+        try:
+            assert (await asyncio.wait_for(frames.get(), 5))["session_id"] == "x"
+        finally:
+            pump.cancel()
+            await asyncio.gather(pump, return_exceptions=True)
+            await wakes.aclose()

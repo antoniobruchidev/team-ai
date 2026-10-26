@@ -569,7 +569,11 @@ class WsChannel:
     async def _report_loop(self, ws) -> None:
         last = None
         while True:
-            report = await asyncio.to_thread(session_report, self.claude_dir, self.start_pid)
+            try:
+                report = await asyncio.to_thread(session_report, self.claude_dir, self.start_pid)
+            except OSError:
+                log.exception("harness channel: reading the session state failed")
+                report = None
             if report is not None and report != last:
                 await ws.send(json.dumps(report))
                 last = report

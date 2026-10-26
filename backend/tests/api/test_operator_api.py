@@ -568,6 +568,9 @@ def test_notify_losing_the_pairing_race_is_409(client, operator, monkeypatch):
     assert r.status_code == 409 and r.json()["detail"] == {"error": "telegram_not_paired"}
 
 
+S9 = "5e1f0c2a-9b7d-4c3e-8a10-0123456789ab"
+
+
 def _report(client, slug, **frame):
     with OperatorClient(client, slug).websocket_connect(f"/ws/operator/{slug}/channel") as ws:
         ws.send_text(json.dumps({"type": "session", "pid": 1, **frame}))
@@ -577,22 +580,22 @@ def _report(client, slug, **frame):
 def test_a_session_frame_drives_status_and_resume(client):
     _start(client)
     assert _status(client)["state"] == "starting"
-    _report(client, "flow", session_id="s9", status="idle", resumable=True)
+    _report(client, "flow", session_id=S9, status="idle", resumable=True)
     status = _status(client)
-    assert status["state"] == "idle" and status["session_id"] == "s9"
+    assert status["state"] == "idle" and status["session_id"] == S9
     row = _last_session(client)
-    assert row["session_id"] == "s9" and row["resumable"] == 1
+    assert row["session_id"] == S9 and row["resumable"] == 1
     client.post("/api/workflows/flow/operator/stop")
-    assert _status(client)["session_id"] == "s9"
+    assert _status(client)["session_id"] == S9
     _start(client)  # no transcript exists anywhere: the report alone says it is resumable
     argv = _wait(lambda: b"argv:" in _scrollback(client) and _scrollback(client))
-    assert b"--resume s9" in argv
+    assert f"--resume {S9}".encode() in argv
     client.post("/api/workflows/flow/operator/stop")
 
 
 def test_a_session_frame_for_another_slug_is_ignored(client):
     _start(client)
-    _report(client, "other", session_id="evil", status="idle", resumable=True)
+    _report(client, "other", session_id="--evil", status="idle", resumable=True)
     status = _status(client)
     assert status["state"] == "starting" and status["session_id"] is None
     assert _last_session(client)["session_id"] is None
@@ -604,4 +607,43 @@ def test_a_malformed_session_frame_is_ignored(client):
     _report(client, "flow", session_id=7, status=["idle"], resumable="yes")
     status = _status(client)
     assert status["state"] == "starting" and status["session_id"] is None
+    client.post("/api/workflows/flow/operator/stop")
+
+
+def _live_report(client, **frame):
+    svc = client.app.state.operator
+    return client.portal.call(svc.report, "flow", {"type": "session", "status": "idle",
+                                                  "resumable": True, **frame}), svc._live("flow")
+
+
+def test_report_keeps_only_a_descendant_pid(client):
+    pid = _start(client)["pid"]
+    svc = client.app.state.operator
+    svc.parent_of = {900: 800, 800: pid}.get
+    for named, kept in ((pid, pid), (900, 900), (os.getpid(), None), (1, None), (True, None), ("9", None)):
+        _, live = _live_report(client, pid=named, session_id=S9)
+        assert live.report["pid"] == kept and live.report["session_id"] == S9
+    client.post("/api/workflows/flow/operator/stop")
+
+
+def test_report_ignores_a_session_id_that_is_not_a_uuid(client):
+    _start(client)
+    _, live = _live_report(client, session_id="--dangerously-skip-permissions")
+    assert live.report["session_id"] is None
+    assert _status(client)["session_id"] is None
+    row = _last_session(client)
+    assert row["session_id"] is None and row["resumable"] == 0
+    client.post("/api/workflows/flow/operator/stop")
+
+
+def test_a_resumed_session_stays_resumable_until_it_reports(client):
+    _start(client)
+    _report(client, "flow", session_id=S9, status="idle", resumable=True)
+    client.post("/api/workflows/flow/operator/stop")
+    _start(client)  # resumed; stopped before any report
+    assert _last_session(client)["resumable"] == 1
+    client.post("/api/workflows/flow/operator/stop")
+    _start(client)
+    argv = _wait(lambda: b"argv:" in _scrollback(client) and _scrollback(client))
+    assert f"--resume {S9}".encode() in argv
     client.post("/api/workflows/flow/operator/stop")
