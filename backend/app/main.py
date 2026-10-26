@@ -67,6 +67,7 @@ async def lifespan(app: FastAPI):
             await app.state.run_manager.shutdown()
         finally:
             await app.state.telegram.stop()
+            await escalations.close()
             for task in (resend, timer):
                 task.cancel()
             await asyncio.gather(resend, timer, return_exceptions=True)

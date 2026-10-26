@@ -551,3 +551,18 @@ def test_a_guard_trip_opens_an_escalation_even_when_unpaired(client):
     assert client.get("/api/workflows/guarded/operator").json()["open_escalations"] == 1
     row = client.portal.call(client.app.state.run_store.esc_get, 1)
     assert row["text"] == "Guard tripped: tripped" and row["last_error"] is not None
+
+
+def test_notify_losing_the_pairing_race_is_409(client, operator, monkeypatch):
+    from app.operator.telegram import NotPaired
+
+    svc = client.app.state.telegram
+    save(client, "Flow", [], [])
+
+    async def send(*a, **kw):
+        raise NotPaired("unpaired meanwhile")
+
+    monkeypatch.setattr(svc, "send", send)
+    monkeypatch.setattr(svc, "status", lambda: {"paired": True})
+    r = operator.post("/api/workflows/flow/notify", json={"text": "x"})
+    assert r.status_code == 409 and r.json()["detail"] == {"error": "telegram_not_paired"}

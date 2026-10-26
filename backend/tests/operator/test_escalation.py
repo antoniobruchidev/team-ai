@@ -1,3 +1,6 @@
+import asyncio
+import contextlib
+
 import pytest
 
 from app.engine.graph import Node, Workflow
@@ -163,12 +166,11 @@ async def test_guard_trip_opens_an_escalation(esc, tg):
         payload = {"message": "stop-loss"}
 
     await esc.on_guard_tripped(Live, Event)
+    await asyncio.gather(*esc._background)
     assert tg.sent[0]["text"].startswith("[flow] Guard tripped: stop-loss\nRun r1.")
 
 
 async def test_run_loop_survives_a_failing_tick(esc, monkeypatch):
-    import asyncio
-
     calls = []
 
     async def tick():
@@ -182,3 +184,79 @@ async def test_run_loop_survives_a_failing_tick(esc, monkeypatch):
     while len(calls) < 3:
         await asyncio.sleep(0.001)
     task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+
+async def test_open_and_a_concurrent_tick_send_once(esc, tg):
+    gate = asyncio.Event()
+    real = tg.send
+
+    async def slow(*a, **kw):
+        await gate.wait()
+        return await real(*a, **kw)
+
+    tg.send = slow
+    opening = asyncio.create_task(esc.open("flow", "x"))
+    while not (await esc.run_store.esc_get(1) or {}).get("next_send", 0) > 0:
+        await asyncio.sleep(0.001)  # claimed: the row's slot has moved on
+    await esc.tick()  # the timer fires while the opener is still in flight
+    gate.set()
+    await opening
+    assert len(tg.sent) == 1
+
+
+async def test_an_ack_before_a_rows_turn_in_the_same_tick_prevents_its_send(esc, tg, clock):
+    await esc.open("flow", "a")
+    await esc.open("flow", "b")
+    clock.t = 300
+    real = tg.send
+
+    async def send_then_ack_other(text, **kw):
+        await esc.ack(2, "canvas")  # lands while row 1 is being sent, before row 2's turn
+        return await real(text, **kw)
+
+    tg.send = send_then_ack_other
+    await esc.tick()
+    assert [m["escalation_id"] for m in tg.sent] == [1, 2, 1]
+
+
+async def test_guard_trip_does_not_wait_on_the_network(esc, tg):
+    gate = asyncio.Event()
+    real = tg.send
+
+    async def blocked(*a, **kw):
+        await gate.wait()
+        return await real(*a, **kw)
+
+    tg.send = blocked
+
+    class Live:
+        slug, run_id = "flow", "r1"
+
+    class Event:
+        payload = {"message": "stop-loss"}
+
+    await asyncio.wait_for(esc.on_guard_tripped(Live, Event), 1)
+    assert tg.sent == []
+    gate.set()
+    await asyncio.gather(*esc._background)
+    assert tg.sent[0]["text"].startswith("[flow] Guard tripped: stop-loss")
+    await esc.close()
+
+
+async def test_one_bad_row_does_not_starve_the_others(esc, tg, clock):
+    await esc.open("flow", "a")
+    await esc.open("flow", "b")
+    clock.t = 300
+    real = tg.send
+
+    async def flaky(text, **kw):
+        if kw["escalation_id"] == 1:
+            raise RuntimeError("bug")
+        return await real(text, **kw)
+
+    tg.send = flaky
+    await esc.tick()
+    assert [m["escalation_id"] for m in tg.sent] == [1, 2, 2]
+    assert (await esc.run_store.esc_get(1))["next_send"] == 900

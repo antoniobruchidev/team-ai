@@ -558,6 +558,17 @@ class RunStore:
             return [dict(r) for r in await cur.fetchall()]
 
     @_serialized
+    async def esc_claim(self, id: int, expected_next_send: float, next_send: float, interval_s: float) -> bool:
+        """Take the right to send this row now; only one caller wins a given schedule slot."""
+        cur = await self.db.execute(
+            "UPDATE escalations SET next_send = ?, interval_s = ?"
+            " WHERE id = ? AND next_send = ? AND acked_at IS NULL",
+            (next_send, interval_s, id, expected_next_send),
+        )
+        await self.db.commit()
+        return cur.rowcount == 1
+
+    @_serialized
     async def esc_sent(self, id: int, *, next_send: float, interval_s: float, sends: int,
                        error: str | None) -> None:
         await self.db.execute(

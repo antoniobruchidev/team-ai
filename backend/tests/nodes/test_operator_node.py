@@ -51,3 +51,18 @@ def test_graph_with_a_reserved_operator_input_has_an_invalid_config_issue():
     wf = Workflow(name="W", slug="w", nodes=[Node(id="op", type="operator", config={"inputs": ["telegram"]})], edges=[])
     _, issues = validate(wf, reg)
     assert any(i.node_id == "op" and i.message.startswith("invalid config") for i in issues)
+
+
+@pytest.mark.parametrize("kw", [
+    {"escalation_interval_s": 0}, {"escalation_cap_s": 0}, {"escalation_interval_s": -5},
+    {"escalation_interval_s": 600, "escalation_cap_s": 300},
+])
+def test_escalation_timing_is_validated(kw):
+    with pytest.raises(ValueError):
+        OperatorConfig(**kw)
+
+
+def test_escalation_timing_defaults_and_equal_cap():
+    cfg = OperatorConfig()
+    assert (cfg.escalation_interval_s, cfg.escalation_cap_s) == (300, 1800)
+    OperatorConfig(escalation_interval_s=60, escalation_cap_s=60)

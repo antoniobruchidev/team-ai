@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSo
 from pydantic import BaseModel
 
 from app.api.identity import Principal, principal_ws, require_owner, require_same_slug
-from app.operator.telegram import TelegramError
+from app.operator.telegram import NotPaired, TelegramError
 from app.operator.wake import bus_key as wake_bus_key
 
 log = logging.getLogger(__name__)
@@ -49,6 +49,8 @@ async def notify(slug: str, body: NotifyRequest, request: Request) -> dict:
         return {"escalation_id": await state.escalations.open(slug, body.text, body.run_id)}
     try:
         message_id = await state.telegram.send(body.text, slug=slug, run_id=body.run_id)
+    except NotPaired:
+        raise HTTPException(409, {"error": "telegram_not_paired"})
     except TelegramError as exc:
         raise HTTPException(502, {"error": "telegram_unreachable", "message": str(exc)})
     if body.run_id is not None:

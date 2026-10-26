@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.nodes.base import NodeError, NodeType, Port
 
@@ -17,8 +17,8 @@ class OperatorConfig(BaseModel):
     inputs: list[str] = []
     outputs: list[str] = []
     wake_on_run_end: bool = True
-    escalation_interval_s: int = 300  # gap before the first reminder; doubles up to the cap
-    escalation_cap_s: int = 1800
+    escalation_interval_s: int = Field(300, gt=0)  # gap before the first reminder; doubles up to the cap
+    escalation_cap_s: int = Field(1800, gt=0)
 
     @field_validator("inputs")
     @classmethod
@@ -28,6 +28,12 @@ class OperatorConfig(BaseModel):
                 f"input names {clash} are reserved for informational wakes ({', '.join(sorted(INFO_PORTS))})"
             )
         return names
+
+    @model_validator(mode="after")
+    def _cap_not_below_interval(self):
+        if self.escalation_cap_s < self.escalation_interval_s:
+            raise ValueError("escalation_cap_s must be at least escalation_interval_s")
+        return self
 
 
 class Operator(NodeType):

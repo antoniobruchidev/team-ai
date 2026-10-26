@@ -37,6 +37,7 @@ class EscalationService:
         self.record_event = record_event
         self.clock = clock
         self.tick_s = tick_s
+        self._background: set[asyncio.Task] = set()
 
     def _timing(self, slug: str) -> tuple[int, int]:
         try:
@@ -48,16 +49,27 @@ class EscalationService:
         return (int(cfg.get("escalation_interval_s", DEFAULT_INTERVAL_S)),
                 int(cfg.get("escalation_cap_s", DEFAULT_CAP_S)))
 
-    async def open(self, slug: str, text: str, run_id: str | None = None) -> int:
+    async def _create(self, slug: str, text: str, run_id: str | None) -> dict:
         interval, cap = self._timing(slug)
         id = await self.run_store.esc_add(slug, run_id, text, interval, cap, self.clock())
         if run_id is not None:
             await self.record_event(run_id, "notified", {"escalation_id": id, "text": text, "escalate": True})
-        await self._send(await self.run_store.esc_get(id))
-        return id
+        return await self.run_store.esc_get(id)
+
+    async def open(self, slug: str, text: str, run_id: str | None = None) -> int:
+        row = await self._create(slug, text, run_id)
+        await self._send(row)
+        return row["id"]
 
     async def _send(self, row: dict) -> None:
-        """One attempt. Whether or not it lands, the next one is scheduled and the gap doubles."""
+        """One attempt. The row is claimed first (the next slot is booked and the gap doubled), so
+        the timer and an opener never both send it; a failed attempt still keeps that schedule."""
+        interval, cap = row["interval_s"], row["cap_s"]
+        won = await self.run_store.esc_claim(
+            row["id"], row["next_send"], self.clock() + interval, min(interval * 2, cap)
+        )
+        if not won:
+            return
         error = None
         try:
             await self.telegram.send(
@@ -65,17 +77,23 @@ class EscalationService:
                 slug=row["workflow_slug"], escalation_id=row["id"], run_id=row["run_id"],
                 buttons=[("Acknowledge", f"ack:{row['id']}")],
             )
-        except (TelegramError, NotPaired) as exc:
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - NotPaired and TelegramError are expected; nothing may stop the schedule
+            if not isinstance(exc, (TelegramError, NotPaired)):
+                log.exception("escalation %s: send failed", row["id"])
             error = str(exc) or type(exc).__name__
         await self.run_store.esc_sent(
-            row["id"], next_send=self.clock() + row["interval_s"],
-            interval_s=min(row["interval_s"] * 2, row["cap_s"]),
+            row["id"], next_send=self.clock() + interval, interval_s=min(interval * 2, cap),
             sends=row["sends"] + (error is None), error=error,
         )
 
     async def tick(self) -> None:
         for row in await self.run_store.esc_due(self.clock()):
-            await self._send(row)
+            try:
+                await self._send(row)
+            except Exception:  # noqa: BLE001 - one bad row must not starve the others
+                log.exception("escalation %s: tick failed", row["id"])
 
     async def run_loop(self) -> None:
         while True:
@@ -100,7 +118,24 @@ class EscalationService:
         return acked
 
     async def on_guard_tripped(self, live, event) -> None:
-        await self.open(live.slug, f"Guard tripped: {event.payload['message']}", live.run_id)
+        """Runs inside the guard's stop path: the row is stored here, the first send is left to
+        a background task so the run never waits on the network."""
+        row = await self._create(live.slug, f"Guard tripped: {event.payload['message']}", live.run_id)
+        task = asyncio.create_task(self._send_logged(row))
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    async def _send_logged(self, row: dict) -> None:
+        try:
+            await self._send(row)
+        except Exception:  # noqa: BLE001 - the timer retries on schedule
+            log.exception("escalation %s: first send failed", row["id"])
+
+    async def close(self) -> None:
+        tasks = list(self._background)
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def on_callback(self, data: str) -> None:
         kind, _, arg = data.partition(":")
