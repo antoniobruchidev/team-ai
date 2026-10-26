@@ -146,6 +146,39 @@ describe('revision-aware saves', () => {
     expect(useWorkflow.getState().workflow!.nodes.find((n) => n.id === 't1')!.config).toEqual({ text: 'mine' })
     expect(toastTexts()).toContain('Could not save: the graph changed again')
   })
+  it('ignores a 409 body older than a change that already arrived, and retries on the current revision', async () => {
+    await setup()
+    let reject!: () => void
+    mocked.saveWorkflow.mockImplementationOnce(
+      () => new Promise((_, rej) => { reject = () => rej(new ApiError(409, { revision: 4, workflow: withRemoteNode(base(), 4) })) }),
+    )
+    useWorkflow.getState().updateConfig('t1', { text: 'mine' })
+    const saving = useWorkflow.getState().save()
+    await flush()
+    const r4 = withRemoteNode(base(), 4)
+    onChange()({ type: 'workflow_changed', revision: 4, by: 'operator', workflow: r4 })
+    const r5 = { ...structuredClone(r4), revision: 5, nodes: [...structuredClone(r4.nodes), textNode('x9')] }
+    onChange()({ type: 'workflow_changed', revision: 5, by: 'operator', workflow: r5 })
+    reject()
+    await saving
+    expect(mocked.saveWorkflow).toHaveBeenCalledTimes(2)
+    const retry = mocked.saveWorkflow.mock.calls[1][0]
+    expect(retry.revision).toBe(5)
+    expect(retry.nodes.map((n) => n.id).sort()).toEqual(['goal', 'summarise', 't1', 'x9'])
+    expect(retry.nodes.find((n) => n.id === 't1')!.config).toEqual({ text: 'mine' })
+    expect(useWorkflow.getState().revision).toBe(6)
+  })
+
+  it('concurrent opens keep only the latest socket', async () => {
+    mocked.nodes.mockResolvedValue(REGISTRY)
+    mocked.workflow.mockResolvedValue({ workflow: base(), issues: [] })
+    await useWorkflow.getState().loadRegistry()
+    await Promise.all([useWorkflow.getState().open('w'), useWorkflow.getState().open('w')])
+    const results = vi.mocked(connectWorkflow).mock.results.map((r) => r.value as { close: () => void })
+    expect(results).toHaveLength(2)
+    expect(results[0].close).toHaveBeenCalled()
+    expect(results[1].close).not.toHaveBeenCalled()
+  })
 })
 
 describe('remote changes', () => {

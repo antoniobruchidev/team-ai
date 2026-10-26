@@ -11,9 +11,99 @@ const RECONNECT_MS = 1000
 const MAX_RECONNECTS = 10
 const PING_MS = 20_000
 
-export function runSocketUrl(runId: string, afterSeq: number): string {
+function wsBase(): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  return `${proto}//${window.location.host}/ws/runs/${encodeURIComponent(runId)}?after=${afterSeq}`
+  return `${proto}//${window.location.host}`
+}
+
+export function runSocketUrl(runId: string, afterSeq: number): string {
+  return `${wsBase()}/ws/runs/${encodeURIComponent(runId)}?after=${afterSeq}`
+}
+
+export function workflowSocketUrl(slug: string): string {
+  return `${wsBase()}/ws/workflows/${encodeURIComponent(slug)}`
+}
+
+interface SocketOptions {
+  /** Called on each (re)connect, so the URL can carry a resume cursor. */
+  url: () => string
+  /** A JSON object other than `eof`; returns true when it proves the link healthy. */
+  onData: (data: object) => boolean
+  onClose: (reason: CloseReason) => void
+  /** Whether a `pong` reply proves the link healthy. */
+  pongIsHealthy: boolean
+}
+
+/**
+ * The shared socket lifecycle: a text `ping` every PING_MS, `eof` ends the stream, a drop
+ * reconnects after RECONNECT_MS, and MAX_RECONNECTS drops with no healthy message in between give
+ * up. `close()` ends it without calling `onClose`.
+ */
+function connectSocket({ url, onData, onClose, pongIsHealthy }: SocketOptions): RunConnection {
+  let attempts = 0
+  let closed = false
+  let ws: WebSocket | null = null
+  let ping: ReturnType<typeof setInterval> | null = null
+  let retry: ReturnType<typeof setTimeout> | null = null
+
+  const clearTimers = () => {
+    if (ping !== null) clearInterval(ping)
+    if (retry !== null) clearTimeout(retry)
+    ping = retry = null
+  }
+
+  const shut = () => {
+    if (closed) return false
+    closed = true
+    clearTimers()
+    ws?.close()
+    return true
+  }
+
+  const open = () => {
+    const sock = new WebSocket(url())
+    ws = sock
+    sock.onopen = () => {
+      ping = setInterval(() => sock.readyState === WebSocket.OPEN && sock.send('ping'), PING_MS)
+    }
+    sock.onmessage = (msg) => {
+      if (msg.data === 'pong') {
+        if (pongIsHealthy) attempts = 0
+        return
+      }
+      let data: unknown
+      try {
+        data = JSON.parse(String(msg.data))
+      } catch {
+        return
+      }
+      if (!data || typeof data !== 'object') return
+      if ((data as { type?: string }).type === 'eof') {
+        if (shut()) onClose('eof')
+        return
+      }
+      if (onData(data)) attempts = 0
+    }
+    sock.onclose = () => {
+      if (ping !== null) clearInterval(ping)
+      ping = null
+      if (closed || ws !== sock) return
+      if (attempts >= MAX_RECONNECTS) {
+        if (shut()) onClose('gave_up')
+        return
+      }
+      attempts += 1
+      retry = setTimeout(open, RECONNECT_MS)
+    }
+  }
+
+  open()
+
+  return {
+    close() {
+      shut()
+    },
+  }
 }
 
 /**
@@ -27,157 +117,38 @@ export function connectRun(
   onClose: (reason: CloseReason) => void,
 ): RunConnection {
   let lastSeq = afterSeq
-  let attempts = 0
-  let closed = false
-  let ws: WebSocket | null = null
-  let ping: ReturnType<typeof setInterval> | null = null
-  let retry: ReturnType<typeof setTimeout> | null = null
-
-  const clearTimers = () => {
-    if (ping !== null) clearInterval(ping)
-    if (retry !== null) clearTimeout(retry)
-    ping = retry = null
-  }
-
-  const finish = (reason: CloseReason) => {
-    if (closed) return
-    closed = true
-    clearTimers()
-    ws?.close()
-    onClose(reason)
-  }
-
-  const open = () => {
-    const sock = new WebSocket(runSocketUrl(runId, lastSeq))
-    ws = sock
-    sock.onopen = () => {
-      ping = setInterval(() => sock.readyState === WebSocket.OPEN && sock.send('ping'), PING_MS)
-    }
-    sock.onmessage = (msg) => {
-      if (msg.data === 'pong') return
-      let data: unknown
-      try {
-        data = JSON.parse(String(msg.data))
-      } catch {
-        return
-      }
-      if (!data || typeof data !== 'object') return
-      if ((data as { type?: string }).type === 'eof') {
-        finish('eof')
-        return
-      }
+  return connectSocket({
+    url: () => runSocketUrl(runId, lastSeq),
+    onData: (data) => {
       const event = data as RunEvent
-      if (typeof event.seq !== 'number' || event.seq <= lastSeq) return
-      attempts = 0
+      if (typeof event.seq !== 'number' || event.seq <= lastSeq) return false
       lastSeq = event.seq
       onEvent(event)
-    }
-    sock.onclose = () => {
-      if (ping !== null) clearInterval(ping)
-      ping = null
-      if (closed || ws !== sock) return
-      if (attempts >= MAX_RECONNECTS) {
-        finish('gave_up')
-        return
-      }
-      attempts += 1
-      retry = setTimeout(open, RECONNECT_MS)
-    }
-  }
-
-  open()
-
-  return {
-    close() {
-      if (closed) return
-      closed = true
-      clearTimers()
-      ws?.close()
+      return true
     },
-  }
-}
-
-export function workflowSocketUrl(slug: string): string {
-  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  return `${proto}//${window.location.host}/ws/workflows/${encodeURIComponent(slug)}`
+    onClose,
+    pongIsHealthy: false,
+  })
 }
 
 /**
- * Streams `workflow_changed` messages for one workflow. Pings like `connectRun` and reconnects
- * (without a cursor: the stream has no replay) when the socket drops; any message, `pong`
- * included, proves the link healthy and resets the reconnect budget.
+ * Streams `workflow_changed` messages for one workflow and reconnects without a cursor (the
+ * stream has no replay). Any reply, `pong` included, proves the link healthy, so rare changes do
+ * not starve the reconnect budget.
  */
 export function connectWorkflow(
   slug: string,
   onChange: (m: WorkflowChanged) => void,
   onClose: (reason: CloseReason) => void,
 ): RunConnection {
-  let attempts = 0
-  let closed = false
-  let ws: WebSocket | null = null
-  let ping: ReturnType<typeof setInterval> | null = null
-  let retry: ReturnType<typeof setTimeout> | null = null
-
-  const clearTimers = () => {
-    if (ping !== null) clearInterval(ping)
-    if (retry !== null) clearTimeout(retry)
-    ping = retry = null
-  }
-
-  const finish = (reason: CloseReason) => {
-    if (closed) return
-    closed = true
-    clearTimers()
-    ws?.close()
-    onClose(reason)
-  }
-
-  const open = () => {
-    const sock = new WebSocket(workflowSocketUrl(slug))
-    ws = sock
-    sock.onopen = () => {
-      ping = setInterval(() => sock.readyState === WebSocket.OPEN && sock.send('ping'), PING_MS)
-    }
-    sock.onmessage = (msg) => {
-      attempts = 0
-      if (msg.data === 'pong') return
-      let data: unknown
-      try {
-        data = JSON.parse(String(msg.data))
-      } catch {
-        return
-      }
-      if (!data || typeof data !== 'object') return
-      const type = (data as { type?: string }).type
-      if (type === 'eof') {
-        finish('eof')
-        return
-      }
+  return connectSocket({
+    url: () => workflowSocketUrl(slug),
+    onData: (data) => {
       const m = data as WorkflowChanged
-      if (type !== 'workflow_changed' || typeof m.revision !== 'number' || !m.workflow) return
-      onChange(m)
-    }
-    sock.onclose = () => {
-      if (ping !== null) clearInterval(ping)
-      ping = null
-      if (closed || ws !== sock) return
-      if (attempts >= MAX_RECONNECTS) {
-        finish('gave_up')
-        return
-      }
-      attempts += 1
-      retry = setTimeout(open, RECONNECT_MS)
-    }
-  }
-
-  open()
-
-  return {
-    close() {
-      if (closed) return
-      closed = true
-      clearTimers()
-      ws?.close()
+      if (m.type === 'workflow_changed' && typeof m.revision === 'number' && m.workflow) onChange(m)
+      return true
     },
-  }
+    onClose,
+    pongIsHealthy: true,
+  })
 }

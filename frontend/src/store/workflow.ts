@@ -279,7 +279,8 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
       if (err instanceof ApiError && err.status === 409) {
         const remote = (err.detail as { workflow?: Workflow } | null)?.workflow
         if (remote) {
-          adoptRemote(get().workflow ?? wf, remote)
+          // A newer change may already have arrived over the socket; an older body would roll it back.
+          if (remote.revision > get().revision) adoptRemote(get().workflow ?? wf, remote)
           set({ dirty: true })
           return 'conflict'
         }
@@ -325,8 +326,6 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
       cancelPendingSave()
       cancelPortsRefresh()
       localIssues = []
-      liveSync?.close()
-      liveSync = null
       const { workflow, issues } = await api.workflow(slug)
       baseline = workflow
       inFlight = null
@@ -339,6 +338,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
         saving: false,
         portsByNode: {},
       })
+      liveSync?.close() // after the await, so only the latest open() keeps a socket
       liveSync = connectWorkflow(
         slug,
         (m) => get().applyRemote(m),
