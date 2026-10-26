@@ -57,11 +57,11 @@ class TokenStore:
     def resolve(self, token: str) -> Principal | None:
         if not token:
             return None
-        if hmac.compare_digest(token, self.owner_token()):
+        if hmac.compare_digest(token.encode(), self.owner_token().encode()):
             return Principal(kind="owner")
         if self._operators.is_dir():
             for f in self._operators.iterdir():
-                if f.is_file() and hmac.compare_digest(token, f.read_text().strip()):
+                if f.is_file() and hmac.compare_digest(token.encode(), f.read_text().strip().encode()):
                     return Principal(kind="operator", slug=f.name)
         return None
 

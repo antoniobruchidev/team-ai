@@ -40,6 +40,7 @@ INSTRUCTIONS = (
     "the mode, from the canvas."
 )
 
+_INT = {"type": "integer"}
 _STR = {"type": "string"}
 _ANY: dict = {}
 _POSITION = {
@@ -94,11 +95,15 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                _schema({"run_id": _STR, "node_id": _STR, "value": _ANY},
                        ("run_id", "node_id", "value")),
                True),
-    "emit": ("Produce a value on an operator output port in a run.",
-             _schema({"run_id": _STR, "port": _STR, "value": _ANY}, ("run_id", "port", "value")),
+    "emit": ("Produce a value on an operator output port in a run; answers the wake whose "
+             "iteration you pass (from the wake message), else the oldest open wake.",
+             _schema({"run_id": _STR, "port": _STR, "value": _ANY, "iteration": _INT},
+                     ("run_id", "port", "value")),
              True),
-    "done": ("Nothing to add for this wake; lets the run finish if nothing else is pending.",
-             _schema({"run_id": _STR}, ("run_id",)), True),
+    "done": ("Nothing to add for this wake: answers the wake whose iteration you pass, else "
+             "the oldest open one; the run finishes once every wake is answered and nothing "
+             "else is pending.",
+             _schema({"run_id": _STR, "iteration": _INT}, ("run_id",)), True),
     "get_mode": ("The operator mode of this workflow: edit or monitor.", _schema(), False),
 }
 
@@ -414,12 +419,12 @@ class HarnessMcp:
         return await self._req("POST", f"/api/runs/{_p(run_id)}/input",
                                json={"node_id": node_id, "value": value})
 
-    async def tool_emit(self, run_id: str, port: str, value: Any) -> dict:
+    async def tool_emit(self, run_id: str, port: str, value: Any, iteration: int | None = None) -> dict:
         return await self._req("POST", f"/api/runs/{_p(run_id)}/emit",
-                               json={"port": port, "value": value})
+                               json={"port": port, "value": value, "iteration": iteration})
 
-    async def tool_done(self, run_id: str) -> dict:
-        return await self._req("POST", f"/api/runs/{_p(run_id)}/done")
+    async def tool_done(self, run_id: str, iteration: int | None = None) -> dict:
+        return await self._req("POST", f"/api/runs/{_p(run_id)}/done", json={"iteration": iteration})
 
     async def tool_get_mode(self) -> dict:
         return {"mode": await self._mode()}

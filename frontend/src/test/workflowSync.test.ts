@@ -101,7 +101,7 @@ afterEach(() => {
 describe('revision-aware saves', () => {
   it('open() subscribes to the workflow and mirrors its revision', async () => {
     await setup()
-    expect(connectWorkflow).toHaveBeenCalledWith('w', expect.any(Function), expect.any(Function))
+    expect(connectWorkflow).toHaveBeenCalledWith('w', expect.any(Function), expect.any(Function), expect.any(Function))
     expect(useWorkflow.getState().revision).toBe(3)
   })
 

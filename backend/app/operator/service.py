@@ -1,6 +1,7 @@
 """One resident operator per workflow: start, stop, status, terminal fan-out."""
 
 import asyncio
+import re
 import json
 import os
 import sys
@@ -27,6 +28,21 @@ class _Session:
     session_id: str | None
     scrollback: bytearray = field(default_factory=bytearray)
     reader: asyncio.Task | None = None
+
+
+# The CLI paints this prompt by positioning words with cursor moves, so spaces between words
+# never reach the byte stream. Match on whitespace-stripped tokens.
+CHANNEL_PROMPT_MARKERS = (b"developmentchannels", b"Entertoconfirm")
+
+
+def _asks_channel_confirmation(scrollback: bytes) -> bool:
+    """True once the CLI's --dangerously-load-development-channels prompt is fully painted."""
+    plain = re.sub(rb"\s+", b"", _strip_ansi(bytes(scrollback)))
+    return all(m in plain for m in CHANNEL_PROMPT_MARKERS)
+
+
+def _strip_ansi(data: bytes) -> bytes:
+    return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\x1b[()][A-Z0-9]|\x1b[=>]", b"", data)
 
 
 class OperatorService:
@@ -105,12 +121,18 @@ class OperatorService:
 
     async def _pump(self, slug: str, session: _Session) -> None:
         """Drains the PTY into the scrollback and the terminal subscribers; closes the session at EOF."""
+        confirmed = False
         try:
             while chunk := await session.proc.read():
                 session.scrollback += chunk
                 if len(session.scrollback) > SCROLLBACK_BYTES:
                     del session.scrollback[: len(session.scrollback) - SCROLLBACK_BYTES]
                 self.terminal_bus.publish(slug, {"data": chunk})
+                if not confirmed and _asks_channel_confirmation(session.scrollback):
+                    # The CLI confirms --dangerously-load-development-channels interactively
+                    # at every start; the first choice is the local-development one.
+                    confirmed = True
+                    session.proc.write(b"\r")
             while session.proc.alive():  # EOF can precede the exit by a moment
                 await asyncio.sleep(0.05)
         finally:

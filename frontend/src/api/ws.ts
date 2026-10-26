@@ -36,6 +36,8 @@ interface SocketOptions {
   onClose: (reason: CloseReason) => void
   /** Whether a `pong` reply proves the link healthy. */
   pongIsHealthy: boolean
+  /** Called when a socket opens; `reconnect` is true after a drop (the stream may have gaps). */
+  onOpen?: (reconnect: boolean) => void
 }
 
 /**
@@ -43,8 +45,9 @@ interface SocketOptions {
  * reconnects after RECONNECT_MS, and MAX_RECONNECTS drops with no healthy message in between give
  * up. `close()` ends it without calling `onClose`.
  */
-function connectSocket({ url, onData, onClose, pongIsHealthy }: SocketOptions): RunConnection {
+function connectSocket({ url, onData, onClose, pongIsHealthy, onOpen }: SocketOptions): RunConnection {
   let attempts = 0
+  let opened = 0
   let closed = false
   let ws: WebSocket | null = null
   let ping: ReturnType<typeof setInterval> | null = null
@@ -69,6 +72,8 @@ function connectSocket({ url, onData, onClose, pongIsHealthy }: SocketOptions): 
     ws = sock
     sock.onopen = () => {
       ping = setInterval(() => sock.readyState === WebSocket.OPEN && sock.send('ping'), PING_MS)
+      onOpen?.(opened > 0)
+      opened += 1
     }
     sock.onmessage = (msg) => {
       if (msg.data === 'pong') {
@@ -144,6 +149,7 @@ export function connectWorkflow(
   slug: string,
   onChange: (m: WorkflowChanged) => void,
   onClose: (reason: CloseReason) => void,
+  onReconnect?: () => void,
 ): RunConnection {
   return connectSocket({
     url: () => workflowSocketUrl(slug),
@@ -154,5 +160,8 @@ export function connectWorkflow(
     },
     onClose,
     pongIsHealthy: true,
+    onOpen: (reconnect) => {
+      if (reconnect) onReconnect?.()
+    },
   })
 }

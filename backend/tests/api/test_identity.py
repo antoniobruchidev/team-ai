@@ -75,3 +75,36 @@ def test_owner_token_resolves_to_owner(settings):
 def test_tokens_url_prints_login_url(settings, capsys):
     main(["url", "--port", "7441"], settings)
     assert capsys.readouterr().out.strip().startswith("http://localhost:7441/login?token=")
+
+
+def test_non_ascii_token_is_nobody_not_a_500(settings):
+    # A non-ASCII token must not crash the byte-wise compare_digest (it would raise on str).
+    store = TokenStore(settings.tokens_dir)
+    store.owner_token()
+    assert store.resolve("\u00e9") is None
+    with TestClient(create_app(settings)) as c:
+        assert c.get("/login?token=%C3%A9", follow_redirects=False).status_code == 403
+
+
+def test_cookie_writes_and_websockets_need_an_allowed_origin(settings):
+    with TestClient(create_app(settings)) as c:
+        token = c.app.state.tokens.owner_token()
+        c.get(f"/login?token={token}", follow_redirects=False)
+        wf = c.post("/api/workflows", json={"name": "Flow"}, headers={"Origin": "http://localhost:7441"})
+        assert wf.status_code == 201  # creates slug "flow"
+        # a page from another origin cannot write with the cookie
+        r = c.post("/api/workflows", json={"name": "Other"}, headers={"Origin": "http://localhost:9999"})
+        assert r.status_code == 403
+        # safe reads with the cookie are not origin-gated
+        assert c.get("/api/workflows", headers={"Origin": "http://localhost:9999"}).status_code == 200
+        # websockets are, and the cookie jar carries the owner cookie set above
+        with pytest.raises(WebSocketDisconnect) as exc:
+            with c.websocket_connect("/ws/workflows/flow", headers={"Origin": "http://localhost:9999"}) as ws:
+                ws.receive_text()
+        assert exc.value.code == 4401
+        with c.websocket_connect("/ws/workflows/flow", headers={"Origin": "http://localhost:7441"}):
+            pass  # an allowed origin connects
+        # a Bearer client is unaffected by Origin
+        r = c.post("/api/workflows", json={"name": "Third"},
+                   headers={"Origin": "http://localhost:9999", "Authorization": f"Bearer {token}"})
+        assert r.status_code == 201

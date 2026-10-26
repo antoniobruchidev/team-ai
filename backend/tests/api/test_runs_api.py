@@ -158,7 +158,7 @@ def test_run_from_here_creates_child_run_with_parent_id(client):
     assert [e["node_id"] for e in body["events"] if e["type"] == "node_started"] == ["py"]
 
     r = client.post("/api/workflows/loop/runs", json={"from_node": "py", "parent_run_id": "nope"})
-    assert r.status_code == 400
+    assert r.status_code == 404  # no such parent run
 
 
 def test_workflow_save_during_run_does_not_change_snapshot(client):

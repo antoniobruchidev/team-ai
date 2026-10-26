@@ -9,11 +9,9 @@ from app.config import Settings
 BACKEND = Path(__file__).resolve().parents[2]
 SERVER_NAME = "harness"  # the MCP server's name in mcp.json, its tools' prefix and its channel
 
-_DENY = [
-    "Edit(workflows/**)", "Write(workflows/**)", "NotebookEdit(workflows/**)",
-    "Edit(data/**)", "Write(data/**)", "Edit(config/**)", "Write(config/**)",
-    "Edit(.env)", "Write(.env)",
-]
+# Claude Code 2.1.310 reports Write(...) and NotebookEdit(...) deny rules as never matching:
+# Edit(...) covers all three tools, so only Edit rules are written.
+_DENY = ["Edit(workflows/**)", "Edit(data/**)", "Edit(config/**)", "Edit(.env)"]
 _ALLOW = [
     "mcp__harness__get_workflow", "mcp__harness__get_node_types", "mcp__harness__get_run",
     "mcp__harness__list_runs", "mcp__harness__node_history", "mcp__harness__get_mode",
@@ -38,7 +36,8 @@ def _write_private(path: Path, data: dict) -> Path:
 
 def write_settings(dir: Path, mode: str, tokens_dir: Path) -> Path:
     # Claude Code reads `//path` as absolute; `/path` would be relative to the settings file.
-    deny = [*_DENY, f"Read(/{tokens_dir.resolve()}/**)"]
+    abs_tokens = tokens_dir.resolve()
+    deny = [*_DENY, f"Read(/{abs_tokens}/**)", f"Edit(/{abs_tokens}/**)"]
     if mode == "monitor":
         # Bash cannot be denied per path, and monitor means observe and report;
         # Read, Grep and Glob stay.

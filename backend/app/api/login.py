@@ -10,7 +10,7 @@ router = APIRouter()
 
 @router.get("/login", include_in_schema=False)
 def login(request: Request, token: str = "") -> RedirectResponse:
-    if not token or not hmac.compare_digest(token, request.app.state.tokens.owner_token()):
+    if not token or not hmac.compare_digest(token.encode(), request.app.state.tokens.owner_token().encode()):
         raise HTTPException(status_code=403, detail="bad token")
     response = RedirectResponse("/", status_code=303)
     response.set_cookie(OWNER_COOKIE, token, httponly=True, samesite="lax", path="/")

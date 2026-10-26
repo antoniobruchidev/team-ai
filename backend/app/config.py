@@ -15,6 +15,11 @@ class Settings(BaseSettings):
     models_yaml: Path = REPO / "config" / "models.yaml"
     env_file: Path = REPO / ".env"
     frontend_dist: Path = REPO / "frontend" / "dist"
+    # Origins whose pages may use the owner cookie for writes and WebSockets.
+    allowed_origins: list[str] = [
+        "http://localhost:7440", "http://localhost:7441",
+        "http://127.0.0.1:7440", "http://127.0.0.1:7441",
+    ]
     tokens_dir: Path = Path.home() / ".config" / "harness"
     claude_command: list[str] = ["claude"]
     claude_sessions_dir: Path = Path.home() / ".claude" / "sessions"

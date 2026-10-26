@@ -106,8 +106,8 @@ class WakeService:
         self.note_run_call(slug, run_id)
         return True
 
-    async def close_run(self, run_id: str, by: str, up_to_iteration: int | None = None) -> None:
-        await self.run_store.wakes_close(run_id, by, up_to_iteration)
+    async def close_run(self, run_id: str, by: str, iteration: int | None = None) -> None:
+        await self.run_store.wakes_close(run_id, by, iteration)
 
     async def resend_pass(self) -> None:
         """Re-publish each open wake delivered more than resend_s ago whose run has seen no
@@ -150,8 +150,8 @@ class WakeService:
                            event.payload["value"], mode)
 
     async def on_operator_answered(self, live: _LiveRun, event: RunEvent) -> None:
-        """operator_emitted / operator_done close the wakes that answer covers."""
-        await self.close_run(live.run_id, event.type, up_to_iteration=event.iteration)
+        """operator_emitted / operator_done close exactly the wake that answer names."""
+        await self.close_run(live.run_id, event.type, iteration=event.iteration)
 
     async def on_run_finished(self, live: _LiveRun, event: RunEvent) -> None:
         await self.close_run(live.run_id, "run_finished")

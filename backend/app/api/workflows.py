@@ -16,8 +16,11 @@ def _result(wf: Workflow, issues) -> dict:
 
 
 @router.get("/workflows")
-def list_workflows(request: Request) -> list[dict]:
-    return request.app.state.workflow_store.list()
+def list_workflows(request: Request, p: Principal = Depends(principal)) -> list[dict]:
+    rows = request.app.state.workflow_store.list()
+    if p.kind == "operator":
+        rows = [r for r in rows if r["slug"] == p.slug]
+    return rows
 
 
 @router.post("/workflows", status_code=201, dependencies=[Depends(require_owner)])
@@ -72,7 +75,7 @@ async def put_workflow(
     return _result(wf, issues)
 
 
-@router.delete("/workflows/{slug}", status_code=204, dependencies=[Depends(require_write())])
+@router.delete("/workflows/{slug}", status_code=204, dependencies=[Depends(require_owner)])
 def delete_workflow(slug: str, request: Request) -> Response:
     try:
         request.app.state.workflow_store.delete(slug)

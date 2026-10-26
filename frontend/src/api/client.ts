@@ -75,7 +75,8 @@ export const api = {
     request<OperatorStatus>('PUT', `/api/workflows/${enc(slug)}/operator/mode`, { mode }),
   applyToRun: (runId: string) =>
     request<{ revision: number }>('POST', `/api/runs/${enc(runId)}/apply`),
-  emit: (runId: string, port: string, value: unknown) =>
-    request<Record<string, never>>('POST', `/api/runs/${enc(runId)}/emit`, { port, value }),
-  done: (runId: string) => request<Record<string, never>>('POST', `/api/runs/${enc(runId)}/done`),
+  emit: (runId: string, port: string, value: unknown, iteration?: number) =>
+    request<Record<string, never>>('POST', `/api/runs/${enc(runId)}/emit`, { port, value, iteration }),
+  done: (runId: string, iteration?: number) =>
+    request<Record<string, never>>('POST', `/api/runs/${enc(runId)}/done`, { iteration }),
 }

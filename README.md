@@ -28,6 +28,23 @@ scripts/dev.sh
 
 Open `http://localhost:7441/?workflow=example-loop`. `dev.sh` exports `HARNESS_DATA_DIR=<repo>/data`.
 
+## Signing in
+
+Nothing is served to a browser or a script without a token, on localhost too. The owner token is created on first start at `~/.config/harness/owner_token` (mode 600, never inside the repo). Print the sign-in URL and open it once; it sets a cookie:
+
+```bash
+scripts/login.sh            # dev UI on 7441
+scripts/login.sh 7440       # production UI served by the backend
+```
+
+For scripts, send it as `Authorization: Bearer $(cat ~/.config/harness/owner_token)`.
+
+## Operator
+
+Every workflow has one **Operator** node: a resident Claude Code session that owns the graph. Start it from the node; a terminal pane opens on the canvas (pop it out for a phone). Wire values into the operator's input ports and the session wakes on them; the run shows `waiting` until the operator answers with `emit` or `done`. The operator changes the graph through the `harness` MCP tools and the canvas follows live. Its skill is `.claude/skills/operator/SKILL.md`.
+
+The node's switch sets the operator mode, `edit` or `monitor`. In `monitor` the operator can read and talk to you and every write it attempts is refused by the API. In Stage 2a the operator runs as your OS user, so a session that deliberately reads the owner token past its deny rules becomes the owner; running it as a separate user is Stage 2b. Restarting the backend stops the operator; Start resumes the same conversation.
+
 Production (backend serves the built UI):
 
 ```bash
@@ -70,6 +87,7 @@ Create one file under `backend/app/nodes/builtin/`, subclass `NodeType` (set `fa
 
 ## Stage 2 / follow-ups
 
+- Stage 2b: Guards, Telegram escalation through a harness bot, owner relay, remote token, operator as its own OS user
 - Agent node with tools
 - classify / rank / evaluate nodes
 - OpenAI native provider

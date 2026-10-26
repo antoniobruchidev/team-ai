@@ -290,7 +290,7 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
       const answered = e.iteration ?? Number.POSITIVE_INFINITY
       const openWakes = woken
         ? [...state.openWakes, { port, iteration: e.iteration ?? 0, value: p.value }]
-        : state.openWakes.filter((w) => w.iteration > answered)
+        : state.openWakes.filter((w) => w.iteration !== answered)
       const next = putNode({ status: openWakes.length > 0 ? 'waiting' : 'idle' })
       return { ...next, timeline: [...state.timeline, row], openWakes }
     }
@@ -417,13 +417,13 @@ export const useRun = create<RunState>()((set, get) => {
     emit: async (port, value) => {
       const id = get().run?.id
       if (!id) return false
-      return attempt(() => api.emit(id, port, value))
+      return attempt(() => api.emit(id, port, value, get().openWakes[0]?.iteration))
     },
 
     done: async () => {
       const id = get().run?.id
       if (!id) return false
-      return attempt(() => api.done(id))
+      return attempt(() => api.done(id, get().openWakes[0]?.iteration))
     },
 
     apply: async () => {

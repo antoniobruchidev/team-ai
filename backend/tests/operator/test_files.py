@@ -22,9 +22,7 @@ def _settings(tmp_path, mode):
 
 
 DENY_BOTH = [
-    "Edit(workflows/**)", "Write(workflows/**)", "NotebookEdit(workflows/**)",
-    "Edit(data/**)", "Write(data/**)", "Edit(config/**)", "Write(config/**)",
-    "Edit(.env)", "Write(.env)",
+    "Edit(workflows/**)", "Edit(data/**)", "Edit(config/**)", "Edit(.env)",
 ]
 ALLOW = [
     "mcp__harness__get_workflow", "mcp__harness__get_node_types", "mcp__harness__get_run",
@@ -40,6 +38,8 @@ def test_settings_per_mode(tmp_path):
         for rule in DENY_BOTH:
             assert rule in perms["deny"]
         assert tokens_rule in perms["deny"]
+        assert tokens_rule.replace("Read(", "Edit(") in perms["deny"]
+        assert not any(r.startswith(("Write(", "NotebookEdit(")) for r in perms["deny"])
         assert perms["allow"] == ALLOW
     assert "Bash" in monitor["deny"]
     assert "Bash" not in edit["deny"]

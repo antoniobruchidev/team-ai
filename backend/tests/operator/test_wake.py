@@ -93,12 +93,16 @@ async def test_delivered_then_closed_is_gone(wake, store):
     assert await store.wakes_pending_count("flow") == 0
 
 
-async def test_close_run_up_to_iteration_keeps_newer_wake(wake, store):
-    await wake.enqueue("flow", "r1", "brief", 1, "a", "edit")
+async def test_close_run_with_iteration_closes_exactly_that_wake(wake, store):
+    older = await wake.enqueue("flow", "r1", "brief", 1, "a", "edit")
     newer = await wake.enqueue("flow", "r1", "brief", 2, "b", "edit")
     await wake.enqueue("flow", "r2", "brief", 1, "c", "edit")
-    await wake.close_run("r1", "operator_emitted", up_to_iteration=1)
-    assert [(r["run_id"], r["iteration"]) for r in await store.wakes_open("flow")] == [("r1", 2), ("r2", 1)]
+    # answering the newer wake first leaves the older one open
+    await wake.close_run("r1", "operator_emitted", iteration=2)
+    assert [(r["run_id"], r["iteration"]) for r in await store.wakes_open("flow")] == [("r1", 1), ("r2", 1)]
+    assert older in [r["id"] for r in await store.wakes_open("flow")]
+    await wake.close_run("r1", "operator_emitted", iteration=1)
+    assert [(r["run_id"], r["iteration"]) for r in await store.wakes_open("flow")] == [("r2", 1)]
     await wake.close_run("r1", "run_finished")
     assert [r["run_id"] for r in await store.wakes_open("flow")] == ["r2"]
     assert newer not in [r["id"] for r in await store.wakes_open("flow")]

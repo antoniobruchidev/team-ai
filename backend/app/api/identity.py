@@ -25,9 +25,40 @@ def token_from(conn: Request | WebSocket) -> str | None:
     return None
 
 
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _cookie_only(conn: Request | WebSocket) -> bool:
+    """True when the cookie is the credential (no Bearer header, no WebSocket token param)."""
+    auth = conn.headers.get("authorization", "")
+    if auth.lower().startswith("bearer ") and auth[7:].strip():
+        return False
+    if isinstance(conn, WebSocket) and conn.query_params.get("token"):
+        return False
+    return bool(conn.cookies.get(OWNER_COOKIE))
+
+
+def origin_allowed(conn: Request | WebSocket) -> bool:
+    """A browser sends Origin on cross-origin requests and on every WebSocket handshake.
+    When the cookie is the credential, only the app's own origins may use it for anything
+    but a safe read; a request with no Origin header (curl, same-origin GET) passes."""
+    origin = conn.headers.get("origin")
+    if origin is None:
+        return True
+    if isinstance(conn, Request) and conn.method in SAFE_METHODS:
+        return True
+    return origin.rstrip("/") in set(conn.app.state.settings.allowed_origins)
+
+
 def _resolve(conn: Request | WebSocket) -> Principal | None:
     token = token_from(conn)
-    return conn.app.state.tokens.resolve(token) if token else None
+    if not token:
+        return None
+    if _cookie_only(conn) and not origin_allowed(conn):
+        if isinstance(conn, Request):
+            raise HTTPException(status_code=403, detail="origin not allowed")
+        return None
+    return conn.app.state.tokens.resolve(token)
 
 
 async def principal(request: Request) -> Principal:

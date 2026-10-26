@@ -53,7 +53,8 @@ class Scheduler:
         self._sem = asyncio.Semaphore(concurrency)
 
         self._registry = registry
-        self._open_wake = False
+        self._open_wakes: set[int] = set()  # iterations of wakes the operator has not answered
+        self._ending = False  # loop exited; no emit or apply is accepted any more
         self._operator_event = asyncio.Event()  # set on emit, done, stop and apply
         self._side_emits: set[asyncio.Task] = set()  # events emitted from sync calls
         self._pending_apply: Workflow | None = None
@@ -138,6 +139,8 @@ class Scheduler:
         """Adopt workflow at the next launch cycle. The caller validates it first."""
         if self._final is not None:
             raise RuntimeError("run finished")
+        if self._ending:
+            raise RuntimeError("run finished")
         self._pending_apply = workflow
         # Release a loop paused in step mode so it rebuilds (and pauses again). Only while
         # paused: set at any other time, it would be a step credit nobody asked for.
@@ -149,7 +152,7 @@ class Scheduler:
     def status(self) -> RunStatus:
         if self._final is not None:
             return self._final
-        if self._waiting or self._open_wake:
+        if self._waiting or self._open_wakes:
             return "waiting"
         return "paused" if self._paused else "running"
 
@@ -161,7 +164,7 @@ class Scheduler:
             t.cancel()
         for fut in self._waiting.values():
             fut.cancel()
-        self._open_wake = False
+        self._open_wakes.clear()
         self._operator_event.set()
         self._resume.set()
 
@@ -195,34 +198,41 @@ class Scheduler:
         if not fut.done():
             fut.set_result(value)
 
-    async def emit_output(self, port: str, value: Any) -> None:
-        """The operator puts a value on one of its outputs; this closes the open wake,
-        unless a new wake arrived meanwhile (that one stays open)."""
+    def _answered(self, iteration: int | None) -> int | None:
+        """Close the named open wake, or the oldest one; returns the iteration closed (None
+        when nothing was open, e.g. a spontaneous emit)."""
+        if iteration is None:
+            iteration = min(self._open_wakes, default=None)
+        if iteration is None:
+            return None
+        self._open_wakes.discard(iteration)
+        return iteration
+
+    async def emit_output(self, port: str, value: Any, iteration: int | None = None) -> None:
+        """The operator puts a value on one of its outputs. It answers the wake named by
+        `iteration` (the one in the wake message), else the oldest open wake; other open
+        wakes stay open, so the run keeps waiting until each is answered."""
         if port not in self._operator_outputs:
             raise KeyError(port)
-        if self._final is not None:
+        if self._final is not None or self._ending:
             raise RuntimeError("run finished")
         op = self._operator
-        iteration = self._iterations[op]
-        stored = await self._store(op, iteration, {port: value})
-        await self._emit("operator_emitted", {"port": port, "value": stored[port]}, op, iteration)
+        answered = self._answered(iteration)
+        tag = answered if answered is not None else self._iterations[op]
+        stored = await self._store(op, tag, {port: value})
+        await self._emit("operator_emitted", {"port": port, "value": stored[port]}, op, tag)
         await self._propagate(op, {port: value})
-        # Close only after _propagate (so the loop sees the dirty downstream) and only the
-        # wake this emit answered: another node may have woken the operator meanwhile.
-        if self._iterations[op] == iteration:
-            self._open_wake = False
         self._operator_event.set()
 
-    def operator_done(self) -> None:
-        """The operator closes the open wake without emitting anything."""
-        if self._final is not None or self._operator is None:
+    def operator_done(self, iteration: int | None = None) -> None:
+        """The operator answers a wake (named, else the oldest) without emitting anything."""
+        if self._final is not None or self._ending or self._operator is None:
             return
-        # No await before closing, so no newer wake can slip in between: the current one
-        # is the one being answered.
-        self._open_wake = False
         op = self._operator
+        answered = self._answered(iteration)
+        tag = answered if answered is not None else self._iterations[op]
         task = asyncio.get_running_loop().create_task(
-            self._emit("operator_done", {}, op, self._iterations[op])
+            self._emit("operator_done", {}, op, tag)
         )
         self._side_emits.add(task)
         task.add_done_callback(self._side_emit_done)
@@ -286,12 +296,13 @@ class Scheduler:
                 if not self._tasks:
                     if phases:
                         continue
-                    if self._open_wake:
+                    if self._open_wakes:
                         await self._operator_event.wait()
                         continue
                     break
                 await self._wait_tasks()
         finally:
+            self._ending = True
             await self._cancel_all()
             if self._side_emits:
                 await asyncio.gather(*self._side_emits, return_exceptions=True)
@@ -416,7 +427,7 @@ class Scheduler:
         self._values[(op, port)] = value
         self._iterations[op] += 1
         iteration = self._iterations[op]
-        self._open_wake = True
+        self._open_wakes.add(iteration)
         try:
             stored = await self._store(op, iteration, {port: value}, prefix="in:")
             await self._emit("operator_woken", {"port": port, "value": stored[port]}, op, iteration)

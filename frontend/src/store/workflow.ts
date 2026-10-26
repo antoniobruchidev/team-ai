@@ -156,6 +156,18 @@ function cancelPendingSave() {
   saveTimer = null
 }
 
+/** After a live-sync drop the stream has no replay: fetch the document and apply it if newer. */
+async function resync(slug: string): Promise<void> {
+  try {
+    const { workflow } = await api.workflow(slug)
+    const s = useWorkflow.getState()
+    if (s.workflow?.slug !== slug || workflow.revision <= s.revision) return
+    s.applyRemote({ type: 'workflow_changed', revision: workflow.revision, by: 'operator', workflow })
+  } catch {
+    // the next change or save catches up
+  }
+}
+
 export const useWorkflow = create<WorkflowState>()((set, get) => {
   const portsOf = (id: string): NodePorts | undefined => {
     const known = get().portsByNode[id]
@@ -349,6 +361,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
         (reason) => {
           if (reason === 'gave_up') useToasts.getState().push('Lost live sync with the graph; reload to resync')
         },
+        () => void resync(slug),
       )
       await Promise.all(workflow.nodes.map(refreshPorts))
     },

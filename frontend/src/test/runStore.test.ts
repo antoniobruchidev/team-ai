@@ -231,9 +231,9 @@ describe('operator events', () => {
   it('emit and done call the api with the attached run id', async () => {
     useRun.setState({ run: { id: 'run-abc123' } as RunRecord })
     await useRun.getState().emit('answer', 'yes')
-    expect(api.emit).toHaveBeenCalledWith('run-abc123', 'answer', 'yes')
+    expect(api.emit).toHaveBeenCalledWith('run-abc123', 'answer', 'yes', undefined)
     await useRun.getState().done()
-    expect(api.done).toHaveBeenCalledWith('run-abc123')
+    expect(api.done).toHaveBeenCalledWith('run-abc123', undefined)
   })
 
   it('workflow_applied updates the run snapshot revision', () => {

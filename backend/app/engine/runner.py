@@ -315,17 +315,17 @@ class RunManager:
         """Raises RunNotLive, or KeyError when nothing is waiting on node_id."""
         self._get(run_id).scheduler.provide_input(node_id, value)
 
-    async def emit(self, run_id: str, port: str, value: Any) -> None:
-        """The operator emits on one of its outputs. Raises RunNotLive, or KeyError for a
-        port that is not one of the operator's outputs."""
+    async def emit(self, run_id: str, port: str, value: Any, iteration: int | None = None) -> None:
+        """The operator emits on one of its outputs, answering the wake `iteration` (else the
+        oldest). Raises RunNotLive, or KeyError for a port that is not one of its outputs."""
         try:
-            await self._get(run_id).scheduler.emit_output(port, value)
+            await self._get(run_id).scheduler.emit_output(port, value, iteration)
         except RuntimeError:  # finished between the lookup and the emit
             raise RunNotLive(run_id) from None
 
-    async def done(self, run_id: str) -> None:
-        """The operator closes its open wake. Raises RunNotLive."""
-        self._get(run_id).scheduler.operator_done()
+    async def done(self, run_id: str, iteration: int | None = None) -> None:
+        """The operator answers the wake `iteration` (else the oldest) with nothing. Raises RunNotLive."""
+        self._get(run_id).scheduler.operator_done(iteration)
 
     async def apply(self, run_id: str, workflow: Workflow, by: str) -> None:
         """The live run adopts workflow (already validated) at its next launch cycle.

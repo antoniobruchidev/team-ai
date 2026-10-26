@@ -207,3 +207,22 @@ async def test_failure_while_waking_the_operator_is_explained(h):
     failed = h.of_type("node_failed")
     assert [(e[2], e[3]) for e in failed] == [("op", 1)]
     assert "disk full" in failed[0][1]["error"]
+
+
+async def test_each_wake_is_answered_on_its_own(h):
+    """Two values arrive before the operator answers: done for the first keeps the run
+    waiting on the second; answering the second completes it."""
+    s = h.scheduler(
+        [("g", "goal"), ("a", "src"), ("b", "src"), ("op", "operator")],
+        [("a", "text", "op", "x"), ("b", "text", "op", "y")],
+        configs={"op": {"inputs": ["x", "y"], "outputs": ["answer"]}},
+    )
+    run = asyncio.create_task(s.run())
+    await until(lambda: len(h.of_type("operator_woken")) == 2)
+    assert s.status == "waiting"
+    s.operator_done(iteration=1)
+    await asyncio.sleep(0.05)
+    assert not run.done() and s.status == "waiting"
+    s.operator_done()  # the oldest open wake: iteration 2
+    assert await run == "completed"
+    assert [e[3] for e in h.of_type("operator_done")] == [1, 2]

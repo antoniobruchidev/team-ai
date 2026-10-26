@@ -11,7 +11,6 @@ WRITES = [
     ("POST", "/api/runs/{run}/emit", lambda c: {"port": "answer", "value": "x"}),
     ("POST", "/api/runs/{run}/done", None),
     ("POST", "/api/runs/{run}/apply", None),
-    ("DELETE", "/api/workflows/flow", None),
 ]
 
 
@@ -123,3 +122,31 @@ def test_operator_cannot_read_other_workflows_blob_via_own_run(client, operator)
     assert client.get(f"/api/runs/{other['id']}/blobs/{ref['$blob']}").status_code == 200
     assert operator.get(f"/api/runs/{own}/blobs/{ref['$blob']}").status_code == 404
     assert operator.get(f"/api/runs/{other['id']}/blobs/{ref['$blob']}").status_code == 403
+
+
+def test_operator_cannot_delete_its_workflow_in_any_mode(client, operator):
+    human_workflow(client, "flow")
+    assert operator.delete("/api/workflows/flow").status_code == 403
+    client.put("/api/workflows/flow/operator/mode", json={"mode": "monitor"})
+    assert operator.delete("/api/workflows/flow").status_code == 403
+    assert client.get("/api/workflows/flow").status_code == 200
+
+
+def test_operator_lists_only_its_own_workflow(client, operator):
+    human_workflow(client, "flow")
+    client.post("/api/workflows", json={"name": "Other"})
+    slugs = [r["slug"] for r in operator.get("/api/workflows").json()]
+    assert slugs == ["flow"]
+    assert "other" in [r["slug"] for r in client.get("/api/workflows").json()]
+
+
+def test_run_from_here_requires_a_parent_run_of_the_same_workflow(client, operator):
+    human_workflow(client, "flow")
+    human_workflow(client, "other")
+    parent = start(client, "other")
+    wait_status(client, parent["id"], "waiting")
+    # the operator of "flow" cannot seed its run from a run of "other"
+    r = operator.post("/api/workflows/flow/runs", json={"from_node": "ask", "parent_run_id": parent["id"]})
+    assert r.status_code == 404
+    r = client.post("/api/workflows/flow/runs", json={"from_node": "ask", "parent_run_id": parent["id"]})
+    assert r.status_code == 404

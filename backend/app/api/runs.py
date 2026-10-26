@@ -32,6 +32,11 @@ class InputRequest(BaseModel):
 class EmitRequest(BaseModel):
     port: str
     value: Any = None
+    iteration: int | None = None  # the wake being answered; the oldest open one when absent
+
+
+class DoneRequest(BaseModel):
+    iteration: int | None = None
 
 
 def _manager(request: Request):
@@ -47,6 +52,13 @@ async def start_run(slug: str, body: StartRequest, request: Request) -> dict:
     wf, issues = validate(wf, request.app.state.registry)
     if any(i.level == "error" for i in issues):
         raise HTTPException(400, {"issues": [i.model_dump() for i in issues]})
+    if body.parent_run_id is not None:
+        try:
+            parent = await request.app.state.run_store.get_run(body.parent_run_id)
+        except KeyError:
+            raise HTTPException(404, "parent run not found")
+        if parent.workflow_slug != slug:
+            raise HTTPException(404, "parent run not found")  # a run of another workflow
     try:
         record = await _manager(request).start(wf, **body.model_dump())
     except ValueError as exc:
@@ -107,15 +119,15 @@ async def provide_input(run_id: str, body: InputRequest, request: Request) -> di
 @router.post("/runs/{run_id}/emit", status_code=202, dependencies=[Depends(require_write_for_run())])
 async def operator_emit(run_id: str, body: EmitRequest, request: Request) -> dict:
     try:
-        await _control(request, "emit", run_id, body.port, body.value)
+        await _control(request, "emit", run_id, body.port, body.value, body.iteration)
     except KeyError:
         raise HTTPException(409, f"operator has no output port {body.port}")
     return {}
 
 
 @router.post("/runs/{run_id}/done", status_code=202, dependencies=[Depends(require_write_for_run())])
-async def operator_done(run_id: str, request: Request) -> dict:
-    await _control(request, "done", run_id)
+async def operator_done(run_id: str, request: Request, body: DoneRequest | None = None) -> dict:
+    await _control(request, "done", run_id, body.iteration if body else None)
     return {}
 
 
