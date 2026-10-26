@@ -74,7 +74,7 @@ def test_put_workflow_with_error_issue_returns_400_and_does_not_save(api):
     r = api.put("/api/workflows/flow", json=wf)
     assert r.status_code == 400
     assert r.json()["detail"]["issues"]
-    assert len(api.get("/api/workflows/flow").json()["workflow"]["nodes"]) == 1
+    assert len(api.get("/api/workflows/flow").json()["workflow"]["nodes"]) == 2
 
 
 def test_put_drops_dangling_edge_with_warning(api):

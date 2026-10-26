@@ -51,6 +51,8 @@ class Scheduler:
             self._inputs[n.id] = [p.name for p in ins]
             required[n.id] = {p.name for p in ins if p.required}
         self._goal = next((n.id for n in workflow.nodes if n.type == "goal"), None)
+        # The operator node is never a run-start source (Task 5 makes it engine-driven).
+        self._operators = {n.id for n in workflow.nodes if n.type == "operator"}
 
         data_edges = [e for e in workflow.edges if e.kind == "data"]
         self._downstream: dict[tuple[str, str], list[tuple[str, str]]] = {}
@@ -155,7 +157,9 @@ class Scheduler:
             phases = deque([[start_node]])
         else:
             sources = [
-                nid for nid in self._order if nid != self._goal and not self._connected[nid]
+                nid
+                for nid in self._order
+                if nid != self._goal and nid not in self._operators and not self._connected[nid]
             ]
             phases = deque([[self._goal]] if self._goal else [])
             if sources:

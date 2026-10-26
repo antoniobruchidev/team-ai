@@ -9,6 +9,13 @@ from pathlib import Path
 from app.engine.graph import Node, Position, Workflow, slugify
 
 
+def ensure_operator(wf: Workflow) -> Workflow:
+    if any(n.type == "operator" for n in wf.nodes):
+        return wf
+    op = Node(id="operator", type="operator", title="Operator", position=Position(x=40, y=140))
+    return wf.model_copy(update={"nodes": [*wf.nodes, op]})
+
+
 class WorkflowStore:
     def __init__(self, directory: Path) -> None:
         self.dir = Path(directory)
@@ -33,7 +40,7 @@ class WorkflowStore:
         return [i for _, i in items]
 
     def load(self, slug: str) -> Workflow:
-        return Workflow.model_validate_json(self._path(slug).read_text())
+        return ensure_operator(Workflow.model_validate_json(self._path(slug).read_text()))
 
     def save(self, wf: Workflow) -> None:
         path = self._path(wf.slug)
@@ -53,11 +60,13 @@ class WorkflowStore:
             raise ValueError("name must contain letters or digits")
         if self._path(slug).exists():
             raise FileExistsError(slug)
-        wf = Workflow(
-            name=name,
-            slug=slug,
-            nodes=[Node(id="goal", type="goal", title="Goal", position=Position(x=40, y=40))],
-            edges=[],
+        wf = ensure_operator(
+            Workflow(
+                name=name,
+                slug=slug,
+                nodes=[Node(id="goal", type="goal", title="Goal", position=Position(x=40, y=40))],
+                edges=[],
+            )
         )
         self.save(wf)
         return wf

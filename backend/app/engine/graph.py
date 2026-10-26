@@ -116,6 +116,14 @@ def validate(wf: Workflow, registry: Registry) -> tuple[Workflow, list[Validatio
             ValidationIssue(level="error", message=f"expected exactly one goal node, found {goals}")
         )
 
+    operators = sum(1 for n in wf.nodes if n.type == "operator")
+    if operators != 1:
+        issues.append(
+            ValidationIssue(
+                level="error", message=f"expected exactly one operator node, found {operators}"
+            )
+        )
+
     kept: list[Edge] = []
     target_counts: dict[tuple[str, str], int] = {}
     for e in wf.edges:

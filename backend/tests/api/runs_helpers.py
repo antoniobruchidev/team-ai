@@ -3,6 +3,7 @@
 import time
 
 GOAL = {"id": "goal", "type": "goal", "config": {"objective": "shout", "criteria": ["loud"]}}
+OPERATOR = {"id": "operator", "type": "operator"}
 
 
 def edge(i, s, sp, t, tp, **kw):
@@ -11,7 +12,7 @@ def edge(i, s, sp, t, tp, **kw):
 
 def save(client, name, nodes, edges):
     wf = client.post("/api/workflows", json={"name": name}).json()
-    wf["nodes"], wf["edges"] = [GOAL, *nodes], edges
+    wf["nodes"], wf["edges"] = [GOAL, OPERATOR, *nodes], edges
     r = client.put(f"/api/workflows/{wf['slug']}", json=wf)
     assert r.status_code == 200, r.text
     return r.json()["workflow"]
