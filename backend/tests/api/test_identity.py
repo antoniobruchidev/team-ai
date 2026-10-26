@@ -155,13 +155,49 @@ def test_same_origin_cookie_write_is_allowed(settings):
         assert evil.status_code == 403
 
 
+def _bounded_receive(ws, timeout=5, receive=None):
+    """receive_text() (or `receive`) with a deadline, so a regression fails instead of hanging the run."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        return pool.submit(receive or ws.receive_text).result(timeout=timeout)
+    finally:
+        pool.shutdown(wait=False)
+
+
 def test_operator_channel_ws_refused_from_another_host(settings):
     with TestClient(create_app(settings), client=("100.64.0.7", 41000)) as c:
         op = c.app.state.tokens.issue_operator("flow")
         with pytest.raises(WebSocketDisconnect) as exc:
             with c.websocket_connect("/ws/operator/flow/channel", headers={"Authorization": f"Bearer {op}"}) as ws:
-                ws.receive_text()
+                _bounded_receive(ws)
         assert exc.value.code == 4401
+
+
+def test_same_origin_websocket_is_allowed(settings):
+    with TestClient(create_app(settings)) as c:
+        c.get(f"/login?token={c.app.state.tokens.remote_token()}", follow_redirects=False)
+        c.headers.pop("Authorization", None)
+        with c.websocket_connect("/ws/runs/nope", headers={"Origin": "http://testserver"}) as ws:
+            msg = _bounded_receive(ws, receive=ws.receive)  # past the identity check
+            assert not (msg["type"] == "websocket.close" and msg.get("code") == 4401)
+        with c.websocket_connect("/ws/runs/nope", headers={"Origin": "http://evil.example"}) as ws:
+            with pytest.raises(WebSocketDisconnect) as exc:
+                _bounded_receive(ws)
+            assert exc.value.code == 4401
+
+
+@pytest.mark.parametrize("origin,extra", [
+    ("https://testserver", {}),
+    ("https://phone.ts.net", {"X-Forwarded-Host": "phone.ts.net"}),
+])
+def test_origin_matching_host_ignores_scheme(settings, origin, extra):
+    with TestClient(create_app(settings)) as c:
+        c.get(f"/login?token={c.app.state.tokens.remote_token()}", follow_redirects=False)
+        c.headers.pop("Authorization", None)
+        r = c.post("/api/workflows/nope/operator/stop", headers={"Origin": origin, **extra})
+        assert r.status_code != 403
 
 
 def test_cli_prints_the_remote_url(settings, capsys):

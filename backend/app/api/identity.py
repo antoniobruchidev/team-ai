@@ -51,9 +51,11 @@ def origin_allowed(conn: Request | WebSocket) -> bool:
     origin = origin.rstrip("/")
     if origin in set(conn.app.state.settings.allowed_origins):
         return True
-    # The page's own origin: behind `tailscale serve` the Host header is the tailnet name.
-    host = conn.headers.get("host")
-    return bool(host) and origin == f"{conn.url.scheme.replace('ws', 'http')}://{host}"
+    # The page's own origin, by host only: behind `tailscale serve` TLS ends at the proxy,
+    # so the browser's https Origin meets an http request and a possibly rewritten Host.
+    origin_host = origin.partition("://")[2]
+    hosts = {conn.headers.get("host"), conn.headers.get("x-forwarded-host")}
+    return bool(origin_host) and origin_host in hosts
 
 
 FORWARDED_HEADERS = ("x-forwarded-for", "forwarded", "tailscale-user-login")
