@@ -39,8 +39,18 @@ class OperatorService:
         self._sessions: dict[str, _Session] = {}
         self._locks: dict[str, asyncio.Lock] = {}
 
+    def _operator_root(self) -> Path:
+        return self.settings.operator_dir or self.settings.tokens_dir / "operator"
+
     def _work_dir(self, slug: str) -> Path:
-        return (self.settings.operator_dir or self.settings.tokens_dir / "operator") / slug
+        return self._operator_root() / slug
+
+    def clear_leftovers(self) -> None:
+        """At boot, before any Start: a session the previous backend left running (a crash, a
+        kill -9) is gone, so its operator token is revoked and its mcp.json deleted."""
+        self.tokens.revoke_all_operators()
+        for mcp in self._operator_root().glob("*/mcp.json"):
+            mcp.unlink(missing_ok=True)
 
     def _lock(self, slug: str) -> asyncio.Lock:
         return self._locks.setdefault(slug, asyncio.Lock())

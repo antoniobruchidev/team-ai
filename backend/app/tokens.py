@@ -47,6 +47,13 @@ class TokenStore:
     def revoke_operator(self, slug: str) -> None:
         self._operator_file(slug).unlink(missing_ok=True)
 
+    def revoke_all_operators(self) -> None:
+        """At boot: no operator session outlives the backend, so neither does its token."""
+        if self._operators.is_dir():
+            for f in self._operators.iterdir():
+                if f.is_file():
+                    f.unlink(missing_ok=True)
+
     def resolve(self, token: str) -> Principal | None:
         if not token:
             return None

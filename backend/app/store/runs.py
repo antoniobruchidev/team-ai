@@ -423,13 +423,22 @@ class RunStore:
 
     @_serialized
     async def mark_interrupted(self) -> int:
+        """At boot: no run survives a restart. Live runs become interrupted, and the open wakes
+        of interrupted runs are closed, since nothing can answer them any more."""
         marks = ",".join("?" * len(_LIVE))
+        now = time.time()
         cur = await self.db.execute(
             f"UPDATE runs SET status = 'interrupted', finished_at = ? WHERE status IN ({marks})",
-            (time.time(), *_LIVE),
+            (now, *_LIVE),
+        )
+        marked = cur.rowcount
+        await self.db.execute(
+            "UPDATE wake_queue SET closed = ?, closed_by = 'interrupted' WHERE closed IS NULL"
+            " AND run_id IN (SELECT id FROM runs WHERE status = 'interrupted')",
+            (now,),
         )
         await self.db.commit()
-        return cur.rowcount
+        return marked
 
     @_serialized
     async def memory_get(self, workflow_slug: str, key: str) -> Any:

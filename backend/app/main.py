@@ -42,6 +42,7 @@ async def lifespan(app: FastAPI):
         app.state.run_manager = manager
         app.state.wake = wake
         app.state.operator = OperatorService(settings, app.state.tokens, run_store, Launcher())
+        app.state.operator.clear_leftovers()
         resend = asyncio.create_task(wake.run_resend_loop())
         try:
             yield

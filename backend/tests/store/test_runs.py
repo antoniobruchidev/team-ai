@@ -80,6 +80,19 @@ async def test_mark_interrupted_only_touches_live_runs(store):
     assert (await store.get_run(ids["running"])).finished_at is not None
 
 
+async def test_mark_interrupted_closes_the_wakes_of_interrupted_runs(store):
+    live = await store.create_run(wf())
+    await store.set_status(live.id, "waiting")
+    done = await store.create_run(wf())
+    await store.set_status(done.id, "completed")
+    stale = await store.wake_add("flow", live.id, "brief", 1, "a")
+    run_end = await store.wake_add("flow", done.id, "run_end", None, {"status": "completed"})
+    await store.mark_interrupted()
+    row = await store.wake_get(stale)
+    assert row["closed"] is not None and row["closed_by"] == "interrupted"
+    assert [r["id"] for r in await store.wakes_open("flow")] == [run_end]  # informational, kept
+
+
 async def test_node_history_across_runs(store):
     r1 = await store.create_run(wf("a"))
     r2 = await store.create_run(wf("a"))

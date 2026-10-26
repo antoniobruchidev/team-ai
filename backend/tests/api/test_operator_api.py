@@ -44,6 +44,22 @@ def operator(client):
     return OperatorClient(client, "flow")
 
 
+def test_boot_revokes_leftover_operator_tokens_and_mcp_configs(settings):
+    """No operator process outlives the backend in 2a: what a crash left behind is cleared."""
+    from app.tokens import TokenStore
+
+    leftover = TokenStore(settings.tokens_dir).issue_operator("flow")
+    mcp = settings.tokens_dir / "operator" / "flow" / "mcp.json"
+    mcp.parent.mkdir(parents=True)
+    mcp.write_text("{}")
+    keep = mcp.parent / "settings.json"
+    keep.write_text("{}")
+    with TestClient(create_app(settings)) as c:
+        r = c.get("/api/workflows", headers={"Authorization": f"Bearer {leftover}"})
+        assert r.status_code == 401
+        assert not mcp.exists() and keep.exists()
+
+
 def _status(client):
     r = client.get("/api/workflows/flow/operator")
     assert r.status_code == 200, r.text

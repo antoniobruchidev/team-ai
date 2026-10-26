@@ -56,6 +56,16 @@ def test_operator_token_resolves_to_slug_and_revokes(settings):
     assert store.resolve(t) is None
 
 
+def test_revoke_all_operators(settings):
+    store = TokenStore(settings.tokens_dir)
+    a, b = store.issue_operator("a"), store.issue_operator("b")
+    owner = store.owner_token()
+    store.revoke_all_operators()
+    assert store.resolve(a) is None and store.resolve(b) is None
+    assert store.resolve(owner) == Principal(kind="owner")
+    TokenStore(settings.tokens_dir / "fresh").revoke_all_operators()  # no operators dir: no-op
+
+
 def test_owner_token_resolves_to_owner(settings):
     store = TokenStore(settings.tokens_dir)
     assert store.resolve(store.owner_token()) == Principal(kind="owner")
