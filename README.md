@@ -55,11 +55,11 @@ Open the printed URL on the phone. If the phone is lost, run `python -m app.toke
 
 Every workflow has one **Operator** node: a resident Claude Code session that owns the graph. Start it from the node; a terminal pane opens on the canvas (pop it out for a phone). Wire values into the operator's input ports and the session wakes on them; the run shows `waiting` until the operator answers with `emit` or `done`. The operator changes the graph through the `harness` MCP tools and the canvas follows live. Its skill is `.claude/skills/operator/SKILL.md`.
 
-The node's switch sets the operator mode, `edit` or `monitor`. In `monitor` the operator can read and talk to you and every write it attempts is refused by the API. By default the operator runs as your OS user, so a session that deliberately reads the owner token past its deny rules becomes the owner; run it as its own OS user (below) to close that. Restarting the backend stops the operator; Start resumes the same conversation.
+The node's switch sets the operator mode, `edit` or `monitor`. In `monitor` the operator can read and talk to you and every write it attempts is refused by the API. By default the operator runs as your OS user, so a session that deliberately reads the owner token past its deny rules becomes the owner. Running it as its own OS user (below) stops the operator's own session from reading your token and your workflows, but in `edit` it can still add a Python node (or an expression) and start a run, and that code runs as you (the backend's user), so it can read the owner token. Use `monitor` while you are away; sandboxing code nodes is a later stage. Restarting the backend stops the operator; Start resumes the same conversation.
 
 ### Operator as its own OS user
 
-`scripts/setup-operator-user.sh` (run with sudo, safe to re-run) creates the system user `harness-operator` (home `/var/lib/harness-operator`), copies your current Claude Code binary into its home, gives it a venv for the `harness` MCP server, creates `/var/lib/harness/operator` for the operator's files (yours, group `harness-operator`, mode 2750), closes the repo's `workflows/`, `data/` and `.env` to other users, and installs one sudo rule: you may run that copy of `claude` and `/usr/bin/kill` as `harness-operator`, without a password.
+`scripts/setup-operator-user.sh` (run with sudo, safe to re-run) creates the system user `harness-operator` (home `/var/lib/harness-operator`), copies your current Claude Code binary into its home, gives it a venv for the `harness` MCP server, creates `/var/lib/harness/operator` for the operator's files (yours, group `harness-operator`, mode 2750), closes the repo's `workflows/`, `data/` (creating it, closed, if the backend has not run yet) and `.env` to other users, and installs one sudo rule: you may run that copy of `claude` and `/usr/bin/kill` as `harness-operator`, without a password.
 
 ```bash
 sudo scripts/setup-operator-user.sh            # --owner USER --repo PATH to override
@@ -75,6 +75,32 @@ HARNESS_OPERATOR_PYTHON=/var/lib/harness-operator/mcp-venv/bin/python
 ```
 
 The first start shows Claude Code's folder trust prompt in the pane; accept it once. The operator's status shows `os_user`. Stop hangs the session up and, after 5 s, kills the pid the session reported through the same sudo rule. After a Claude Code update, re-run the script to copy the new binary.
+
+Set `HARNESS_OPERATOR_OS_USER` and `HARNESS_OPERATOR_DIR` together: starting the operator with the first and not the second is refused (409), because the default operator directory sits under your own token directory, which the operator's user cannot read.
+
+## Telegram
+
+The backend talks to you through a Telegram bot of your own, the harness bot, so you can follow a workflow from the phone.
+
+1. Create a bot with [@BotFather](https://t.me/BotFather) (`/newbot`) and copy its token.
+2. Click `Telegram` in the canvas top bar, paste the token and Save. The dialog shows a six-digit code.
+3. In a private chat with your bot, send `/pair <code>`. The dialog shows `Paired with <you>.` Ten wrong codes close the pairing window; Forget and save the token again for a new one.
+
+Once paired, the operator can `notify` you and you can answer: reply to a bot message (or just write to the bot) and the message reaches that workflow's operator, which can relay it into a waiting Human input. A page (an escalation, opened by the operator or by a Guard) reads like:
+
+```
+[flow] Guard tripped: losses piling up
+Run 3f2a1c9b0e7d.
+I will keep messaging until you reply or tap Acknowledge.
+```
+
+It is re-sent with growing gaps (5 min, doubling, up to 30 min by default; the operator node's `escalation_interval_s` and `escalation_cap_s` change that) until you acknowledge it: tap `Acknowledge` under the message, reply to it, or press `Acknowledge` on the operator node in the canvas. The run's timeline shows who acknowledged and how.
+
+## Guard node
+
+A Guard watches values and stops the run when a rule trips. Its config lists `inputs` (the names of its input ports, wired from the values to watch) and `rules`, each with an `expression` over those names (e.g. `cost > 5`, evaluated like a Condition expression), a `message`, and optionally `window_s` and `count` (both or neither): the rule trips when the expression is true `count` times within `window_s` seconds (by default once). The first trip is the only one per run: it stops the run with the reason `guard:<message>`, wakes the operator with a `guard` wake, and pages you over Telegram until you acknowledge.
+
+## Production
 
 Production (backend serves the built UI):
 

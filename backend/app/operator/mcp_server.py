@@ -109,8 +109,9 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                "back-off until the owner acknowledges. Pass run_id to tie it to a run.",
                _schema({"text": _STR, "escalate": {"type": "boolean"}, "run_id": _STR}, ("text",)),
                False),
-    "relay": ("Answer a waiting Human input with an owner Telegram message verbatim; message_id is "
-              "from the Telegram wake.",
+    "relay": ("Answer a waiting Human input with an owner Telegram message, converted to the input's "
+              "type (yes/no for boolean, parsed for json, verbatim for text); message_id is from the "
+              "Telegram wake.",
               _schema({"run_id": _STR, "node_id": _STR, "message_id": _INT},
                       ("run_id", "node_id", "message_id")),
               False),

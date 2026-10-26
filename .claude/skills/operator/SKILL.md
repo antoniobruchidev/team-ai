@@ -57,7 +57,7 @@ Answer with the harness tools: emit(run_id, port, value) or done(run_id).
 ```
 
 - The run is paused on you: it shows `waiting` until you answer. Answer every
-  wake, promptly, with exactly one of:
+  wired wake, promptly, with exactly one of:
   - `emit(run_id, port, value, iteration)` to publish a value on one of your
     output ports and let the graph continue, or
   - `done(run_id, iteration)` when you have nothing to add.
@@ -88,10 +88,14 @@ memory.
 - **`telegram`**: `Owner message <message_id> via Telegram, workflow <slug>[,
   escalation <id>][, run <run_id>]. Mode: <mode>. <k> more queued.` then
   `Text: <text>`. It is the owner's own message. Informational; it tells you
-  how to `relay` it or `notify` back.
+  how to `relay` it or `notify` back. It may carry no run id (a bare message,
+  not a reply to a run's message): call `list_runs` to find the run whose
+  Human input is waiting.
 - **`waiting_input`**: `Human input waiting: workflow <slug>, run <run_id>,
   node <node_id>. Mode: <mode>. <k> more queued.` then `Prompt: <prompt>`.
-  Informational.
+  Informational. It can arrive after the input was already answered (the
+  owner answered on the canvas meanwhile): check `get_run(run_id)` before you
+  page anyone.
 
 The operator node's `wake_on_run_end` and `wake_on_waiting_input` flags (true
 by default) turn those two wakes off. The names `run_end`, `guard`, `telegram`
@@ -106,8 +110,9 @@ The owner may be on their phone. Two tools reach them.
 Telegram bot. Pass `run_id` to tie the message to a run. It returns
 `{"message_id"}` (202), or `{"escalation_id"}` when `escalate=true`. Refusals:
 `409 {"error":"telegram_not_paired"}` when the bot is not paired (nothing was
-opened or sent; tell the owner in the pane), and `502
-{"error":"telegram_unreachable"}` when a plain notify could not reach Telegram.
+opened or sent; tell the owner in the pane), `502
+{"error":"telegram_unreachable"}` when a plain notify could not reach Telegram,
+and `404` "run not found" for a `run_id` that is not a run of this workflow.
 
 **Escalation protocol.** `notify(text, escalate=true, run_id)` opens an
 escalation: the backend re-sends it, with growing gaps, until the owner
@@ -124,12 +129,16 @@ open a second escalation.
 
 **Relay protocol.** An owner answer arrives as a `telegram` wake with a
 `message_id`. To answer a waiting Human input with it, call `relay(run_id,
-node_id, message_id)`: the owner's text goes in verbatim. You never type the
+node_id, message_id)`: the owner's text goes in as the input's type. A `text`
+input takes it verbatim; a `boolean` input takes yes, no, true or false (any
+case, spaces ignored); a `json` input takes it parsed. You never type the
 owner's answer yourself, and you never use `answer` for a Human input on your
 own initiative. In `monitor`, `relay` is your only way to answer. `relay`
 returns `404` "no such owner message for this workflow" for an outbound,
-another workflow's, or an unknown message id (the Human input keeps waiting),
-and `409` if the node is not waiting.
+another workflow's, or an unknown message id, `422` "cannot use this message
+as a <type> answer" when the text does not convert (the Human input keeps
+waiting: ask the owner again with `notify`), and `409` if the node is not
+waiting.
 
 **`waiting_input`.** Never answer a Human input on your own initiative. If the
 owner is away (`monitor`), page them with `notify(text, escalate=true, run_id)`
@@ -149,10 +158,11 @@ you cannot.
 
 - In `edit` you may do everything above.
 - In `monitor` every write tool is absent from your tool list and the API
-  refuses writes with the reason `monitor_mode`. You read, you watch runs, you
-  tell the owner what you see in the pane, and may `notify` and `relay`, nothing else. Do not look for
-  another way to make a change: the refusal means the owner wants their hands
-  on the graph while they are away. Say so, and wait.
+  refuses writes with the reason `monitor_mode`. You read, you watch runs,
+  you tell the owner what you see in the pane, and you may `notify` and
+  `relay`; nothing else. Do not look for another way to make a change: the
+  refusal means the owner wants their hands on the graph while they are away.
+  Say so, and wait.
 
 ## Talking to the owner
 
