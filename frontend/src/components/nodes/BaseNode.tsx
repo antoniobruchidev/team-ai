@@ -3,6 +3,7 @@ import { memo } from 'react'
 import type { PortInfo } from '../../types'
 import type { HarnessFlowNode } from '../../store/flow'
 import { useRun } from '../../store/run'
+import OperatorBody from './OperatorBody'
 
 function summarize(config: Record<string, unknown>): string {
   if (typeof config.model === 'string' && config.model) return config.model
@@ -55,6 +56,7 @@ function BaseNode({ data, selected }: NodeProps<HarnessFlowNode>) {
           {ports.outputs.map((p) => renderPort(p, 'out'))}
         </div>
       </div>
+      {node.type === 'operator' && <OperatorBody outputs={ports.outputs} />}
       {run?.preview && <div className="hnode-preview">{run.preview}</div>}
     </div>
   )

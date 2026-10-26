@@ -367,7 +367,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
 
     removeNode: (id) => {
       const node = get().workflow?.nodes.find((n) => n.id === id)
-      if (!node || node.type === 'goal') return
+      if (!node || node.type === 'goal' || node.type === 'operator') return
       edit((w) => ({
         ...w,
         nodes: w.nodes.filter((n) => n.id !== id),

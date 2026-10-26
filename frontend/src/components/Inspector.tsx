@@ -209,7 +209,7 @@ export default function Inspector() {
           >
             Run this node
           </button>
-          <button onClick={duplicate} disabled={node.type === 'goal'}>
+          <button onClick={duplicate} disabled={node.type === 'goal' || node.type === 'operator'}>
             Duplicate
           </button>
         </div>

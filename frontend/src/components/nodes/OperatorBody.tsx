@@ -1,0 +1,92 @@
+import { useEffect, useState } from 'react'
+import { useOperator } from '../../store/operator'
+import { useRun } from '../../store/run'
+import { useWorkflow } from '../../store/workflow'
+import type { OperatorMode, PortInfo } from '../../types'
+
+const MODES: OperatorMode[] = ['edit', 'monitor']
+const MODE_NOTE: Record<OperatorMode, string> = {
+  edit: 'Operator may change and run the graph.',
+  monitor: 'Operator may only watch and report.',
+}
+
+/** Operator-specific controls shown inside the node card. */
+export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
+  const slug = useWorkflow((s) => s.workflow?.slug)
+  const status = useOperator((s) => s.status)
+  const error = useOperator((s) => s.error)
+  const { load, start, stop, setMode, startPolling, stopPolling, togglePane } = useOperator.getState()
+  const openWakes = useRun((s) => s.openWakes)
+  const emit = useRun((s) => s.emit)
+  const done = useRun((s) => s.done)
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+
+  useEffect(() => {
+    if (!slug) return
+    void load(slug)
+    startPolling(slug)
+    return stopPolling
+  }, [slug, load, startPolling, stopPolling])
+
+  if (!slug) return null
+  const state = status?.state ?? 'stopped'
+  const mode = status?.mode ?? 'edit'
+  const running = state !== 'stopped'
+  // Keep React Flow from treating clicks and keystrokes in the body as canvas gestures.
+  const stop_ = (e: React.SyntheticEvent) => e.stopPropagation()
+
+  return (
+    <div className="opnode nodrag nowheel" onKeyDown={stop_} onKeyUp={stop_}>
+      <div className="opnode-row">
+        <span className={`opnode-state opnode-state-${state}`}>{state}</span>
+        <button onClick={() => (running ? stop(slug) : start(slug))}>
+          {running ? 'Stop operator' : 'Start operator'}
+        </button>
+        <button onClick={togglePane}>Open terminal</button>
+      </div>
+      <div className="opnode-modes" role="group" aria-label="Operator mode">
+        {MODES.map((m) => (
+          <button
+            key={m}
+            aria-pressed={mode === m}
+            className={mode === m ? 'opnode-mode on' : 'opnode-mode'}
+            onClick={() => void setMode(slug, m)}
+          >
+            {m}
+          </button>
+        ))}
+      </div>
+      <div className="opnode-note">{MODE_NOTE[mode]}</div>
+      {error && <div className="opnode-error">{error}</div>}
+      {!!status?.pending_wakes && <div className="opnode-note">pending wakes: {status.pending_wakes}</div>}
+      {openWakes.length > 0 && (
+        <div className="opnode-wakes">
+          {openWakes.map((w, i) => (
+            <div key={i} className="opnode-wake">{w.port} · {w.iteration}</div>
+          ))}
+          {mode === 'monitor' && <div className="opnode-note">Answering as owner</div>}
+          {outputs.map((o) => (
+            <div key={o.name} className="opnode-emit">
+              <input
+                aria-label={o.name}
+                placeholder={o.name}
+                value={drafts[o.name] ?? ''}
+                onChange={(e) => setDrafts({ ...drafts, [o.name]: e.target.value })}
+              />
+              <button
+                aria-label={`Emit ${o.name}`}
+                onClick={() => {
+                  void emit(o.name, drafts[o.name] ?? '')
+                  setDrafts({ ...drafts, [o.name]: '' })
+                }}
+              >
+                Emit
+              </button>
+            </div>
+          ))}
+          <button onClick={() => void done()}>Done</button>
+        </div>
+      )}
+    </div>
+  )
+}

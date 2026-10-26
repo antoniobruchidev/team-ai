@@ -64,7 +64,7 @@ export function toFlowNodes(
       position: node.position,
       data: { node, info, ports: known ?? { inputs, outputs } },
       selected,
-      deletable: node.type !== 'goal',
+      deletable: node.type !== 'goal' && node.type !== 'operator',
       measured: measured[node.id],
     }
   })

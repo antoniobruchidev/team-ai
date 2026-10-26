@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
-  return { ...actual, api: { run: vi.fn(), provideInput: vi.fn() } }
+  return { ...actual, api: { run: vi.fn(), provideInput: vi.fn(), emit: vi.fn(), done: vi.fn() } }
 })
 vi.mock('../api/ws', () => ({ connectRun: vi.fn(() => ({ close: vi.fn() })) }))
 
@@ -180,5 +180,46 @@ describe('useRun store', () => {
 
     expect(api.provideInput).toHaveBeenCalledWith('run-abc123', 'ask', 'ok')
     expect(useRun.getState().pendingInput).toMatchObject({ nodeId: 'ask', iteration: 2, prompt: 'Round 2?' })
+  })
+})
+
+describe('operator events', () => {
+  it('operator_woken opens a wake and the node waits; operator_done clears', () => {
+    let s = play(ev('operator_woken', 'operator', 2, { port: 'question', value: 'hi' }))
+    expect(s.openWakes).toEqual([{ port: 'question', iteration: 2, value: 'hi' }])
+    expect(s.nodes.operator.status).toBe('waiting')
+    expect(s.timeline.at(-1)).toMatchObject({ nodeId: 'operator', status: 'done', note: 'woke on question' })
+    s = applyEvent(s, ev('operator_done', 'operator', 2), titleFor)
+    expect(s.openWakes).toEqual([])
+    expect(s.nodes.operator.status).toBe('idle')
+    expect(s.timeline.at(-1)?.note).toBe('done')
+  })
+
+  it('operator_emitted clears wakes and notes the port', () => {
+    const s = play(
+      ev('operator_woken', 'operator', 1, { port: 'q', value: 1 }),
+      ev('operator_emitted', 'operator', 1, { port: 'answer', value: 'x' }),
+    )
+    expect(s.openWakes).toEqual([])
+    expect(s.nodes.operator.status).toBe('idle')
+    expect(s.timeline.at(-1)?.note).toBe('emitted answer')
+  })
+
+  it('run_finished clears open wakes', () => {
+    const s = play(ev('operator_woken', 'operator', 1, { port: 'q', value: 1 }), ev('run_finished', null, null, { status: 'stopped' }))
+    expect(s.openWakes).toEqual([])
+  })
+
+  it('workflow_applied adds a timeline row', () => {
+    const s = play(ev('workflow_applied', null, null, { revision: 4, by: 'operator' }))
+    expect(s.timeline.at(-1)).toMatchObject({ status: 'done', note: 'graph applied (rev 4)' })
+  })
+
+  it('emit and done call the api with the attached run id', async () => {
+    useRun.setState({ run: { id: 'run-abc123' } as RunRecord })
+    await useRun.getState().emit('answer', 'yes')
+    expect(api.emit).toHaveBeenCalledWith('run-abc123', 'answer', 'yes')
+    await useRun.getState().done()
+    expect(api.done).toHaveBeenCalledWith('run-abc123')
   })
 })

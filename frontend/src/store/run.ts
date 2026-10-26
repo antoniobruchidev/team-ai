@@ -38,6 +38,12 @@ export interface LogLine {
   message: string
 }
 
+export interface OpenWake {
+  port: string
+  iteration: number
+  value: unknown
+}
+
 export interface PendingInput {
   nodeId: string
   iteration: number
@@ -57,6 +63,8 @@ export interface RunData {
   tokensIn: number
   tokensOut: number
   pendingInput: PendingInput | null
+  /** Operator wakes delivered and not yet answered by an emit or done. */
+  openWakes: OpenWake[]
 }
 
 export type RunConnectionState = 'live' | 'stale' | 'closed'
@@ -70,6 +78,8 @@ export interface RunState extends RunData {
   stop: () => Promise<void>
   step: () => Promise<void>
   provideInput: (value: unknown) => Promise<void>
+  emit: (port: string, value: unknown) => Promise<void>
+  done: () => Promise<void>
   attach: (runId: string, titleFor?: (nodeId: string) => string) => Promise<void>
   detach: () => void
   loadRuns: (slug: string) => Promise<void>
@@ -93,6 +103,7 @@ export function initialRunData(): RunData {
     tokensIn: 0,
     tokensOut: 0,
     pendingInput: null,
+    openWakes: [],
   }
 }
 
@@ -116,7 +127,7 @@ export function settle<S extends RunData>(state: S, status: RunStatus): S {
   for (const [nid, n] of Object.entries(state.nodes)) {
     nodes[nid] = n.status === 'running' || n.status === 'waiting' ? { ...n, status: leftover } : n
   }
-  return { ...state, status, nodes, pendingInput: null }
+  return { ...state, status, nodes, pendingInput: null, openWakes: [] }
 }
 
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
@@ -241,6 +252,39 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
       return { ...state, log }
     }
 
+    case 'operator_woken':
+    case 'operator_emitted':
+    case 'operator_done':
+    case 'workflow_applied': {
+      const woken = e.type === 'operator_woken'
+      const applied = e.type === 'workflow_applied'
+      const port = String(p.port ?? '')
+      const note = woken
+        ? `woke on ${port}`
+        : applied
+          ? `graph applied (rev ${String(p.revision ?? '?')})`
+          : e.type === 'operator_emitted'
+            ? `emitted ${port}`
+            : 'done'
+      const row: TimelineRow = {
+        nodeId: id ?? 'operator',
+        title: id ? titleFor(id) : 'Operator',
+        iteration: e.iteration ?? 0,
+        status: 'done',
+        durationMs: 0,
+        note,
+      }
+      if (applied) return { ...state, timeline: [...state.timeline, row] }
+      const next = putNode({ status: woken ? 'waiting' : 'idle' })
+      return {
+        ...next,
+        timeline: [...state.timeline, row],
+        openWakes: woken
+          ? [...state.openWakes, { port, iteration: e.iteration ?? 0, value: p.value }]
+          : [],
+      }
+    }
+
     case 'run_finished': {
       const status = (typeof p.status === 'string' ? p.status : 'completed') as RunStatus
       return settle(state, status)
@@ -332,6 +376,16 @@ export const useRun = create<RunState>()((set, get) => {
       await api.provideInput(run.id, pendingInput.nodeId, value)
       // Identity, not nodeId: a looping node may already be asking again (a newer request).
       set((s) => (s.pendingInput === pendingInput ? { pendingInput: null } : {}))
+    },
+
+    emit: async (port, value) => {
+      const id = get().run?.id
+      if (id) await api.emit(id, port, value)
+    },
+
+    done: async () => {
+      const id = get().run?.id
+      if (id) await api.done(id)
     },
 
     attach: async (runId, titleFor) => {

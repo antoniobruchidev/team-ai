@@ -21,6 +21,7 @@ export default function Library() {
     const visible = registry.filter(
       (t) =>
         t.name !== 'goal' &&
+        t.name !== 'operator' &&
         (!q || t.title.toLowerCase().includes(q) || t.name.toLowerCase().includes(q)),
     )
     const byFamily = new Map<string, NodeTypeInfo[]>()

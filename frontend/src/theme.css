@@ -603,3 +603,20 @@ body {
   88% { opacity: 1; }
   100% { opacity: 0; }
 }
+
+/* --- operator node body --- */
+.opnode { display: flex; flex-direction: column; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--line); }
+.opnode button { font-size: 11px; padding: 2px 6px; }
+.opnode-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.opnode-state { font-size: 10px; border: 1px solid var(--line); border-radius: 8px; padding: 0 6px; color: var(--mut); }
+.opnode-state-idle { color: var(--ok); border-color: var(--ok); }
+.opnode-state-busy, .opnode-state-starting { color: var(--run); border-color: var(--run); }
+.opnode-modes { display: flex; }
+.opnode-mode { flex: 1; }
+.opnode-mode.on { background: var(--acc); color: #fff; }
+.opnode-note { color: var(--mut); font-size: 11px; }
+.opnode-error { color: var(--err); font-size: 11px; }
+.opnode-wakes { display: flex; flex-direction: column; gap: 4px; }
+.opnode-wake { font: 11px ui-monospace, monospace; color: var(--acc); }
+.opnode-emit { display: flex; gap: 4px; }
+.opnode-emit input { flex: 1; min-width: 0; font-size: 11px; }

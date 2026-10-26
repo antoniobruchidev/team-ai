@@ -1,0 +1,71 @@
+import { create } from 'zustand'
+import { api } from '../api/client'
+import type { OperatorMode, OperatorStatus } from '../types'
+
+const POLL_MS = 3000
+
+export interface OperatorState {
+  status: OperatorStatus | null
+  error: string | null
+  paneOpen: boolean
+  load: (slug: string) => Promise<void>
+  start: (slug: string) => Promise<void>
+  stop: (slug: string) => Promise<void>
+  setMode: (slug: string, mode: OperatorMode) => Promise<void>
+  startPolling: (slug: string) => void
+  stopPolling: () => void
+  togglePane: () => void
+}
+
+let timer: ReturnType<typeof setInterval> | null = null
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+export const useOperator = create<OperatorState>()((set, get) => {
+  const act = async (call: () => Promise<OperatorStatus | void>, slug: string) => {
+    try {
+      const status = await call()
+      if (status) set({ status, error: null })
+      await get().load(slug)
+    } catch (e) {
+      set({ error: message(e) })
+    }
+  }
+
+  return {
+    status: null,
+    error: null,
+    paneOpen: false,
+
+    load: async (slug) => {
+      try {
+        set({ status: await api.operator(slug), error: null })
+      } catch (e) {
+        set({ error: message(e) })
+      }
+    },
+
+    start: (slug) => act(() => api.startOperator(slug), slug),
+    stop: (slug) => act(() => api.stopOperator(slug), slug),
+
+    setMode: async (slug, mode) => {
+      try {
+        set({ status: await api.setOperatorMode(slug, mode), error: null })
+      } catch (e) {
+        set({ error: message(e) })
+      }
+    },
+
+    startPolling: (slug) => {
+      get().stopPolling()
+      timer = setInterval(() => void get().load(slug), POLL_MS)
+    },
+
+    stopPolling: () => {
+      if (timer !== null) clearInterval(timer)
+      timer = null
+    },
+
+    togglePane: () => set((s) => ({ paneOpen: !s.paneOpen })),
+  }
+})
