@@ -49,7 +49,7 @@ tailscale serve --bg 7440
 scripts/login.sh --remote --base https://<machine>.<tailnet>.ts.net
 ```
 
-Open the printed URL on the phone. If the phone is lost, run `python -m app.tokens rotate-remote` (from `backend/`, with the venv) and sign in again.
+Open the printed URL on the phone. If another server already holds port 443 on the machine, serve on a free port instead (`tailscale serve --bg --https=7443 7440`, then `--base https://<machine>.<tailnet>.ts.net:7443`), and allow that port to the machine in the tailnet's access controls: a connection the policy does not allow shows only as "This site can't be reached", and as `Drop: ... no rules matched` in `journalctl -u tailscaled`. If the phone is lost, run `python -m app.tokens rotate-remote` (from `backend/`, with the venv) and sign in again.
 
 ## Operator
 
