@@ -64,6 +64,12 @@ CREATE TABLE IF NOT EXISTS wake_queue (
     delivered REAL, closed REAL, closed_by TEXT
 );
 CREATE INDEX IF NOT EXISTS wake_queue_open ON wake_queue(workflow_slug, closed);
+CREATE TABLE IF NOT EXISTS telegram_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, direction TEXT NOT NULL, text TEXT NOT NULL,
+    tg_message_id INTEGER, chat_id INTEGER, reply_to_tg INTEGER,
+    workflow_slug TEXT, escalation_id INTEGER, run_id TEXT, created REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS telegram_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 
@@ -459,4 +465,56 @@ class RunStore:
             "INSERT OR REPLACE INTO memory (workflow_slug, key, value_json) VALUES (?, ?, ?)",
             (workflow_slug, key, json.dumps(value)),
         )
+        await self.db.commit()
+
+    @_serialized
+    async def tg_add(
+        self, direction: str, text: str, *, tg_message_id: int | None = None, chat_id: int | None = None,
+        reply_to_tg: int | None = None, slug: str | None = None, escalation_id: int | None = None,
+        run_id: str | None = None,
+    ) -> int:
+        cur = await self.db.execute(
+            "INSERT INTO telegram_messages (direction, text, tg_message_id, chat_id, reply_to_tg,"
+            " workflow_slug, escalation_id, run_id, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (direction, text, tg_message_id, chat_id, reply_to_tg, slug, escalation_id, run_id, time.time()),
+        )
+        await self.db.commit()
+        return cur.lastrowid
+
+    @_serialized
+    async def tg_get(self, id: int) -> dict | None:
+        async with self.db.execute("SELECT * FROM telegram_messages WHERE id = ?", (id,)) as cur:
+            row = await cur.fetchone()
+        return dict(row) if row is not None else None
+
+    @_serialized
+    async def tg_out_by_tg_id(self, tg_message_id: int) -> dict | None:
+        async with self.db.execute(
+            "SELECT * FROM telegram_messages WHERE direction = 'out' AND tg_message_id = ?"
+            " ORDER BY id DESC LIMIT 1",
+            (tg_message_id,),
+        ) as cur:
+            row = await cur.fetchone()
+        return dict(row) if row is not None else None
+
+    @_serialized
+    async def tg_route(self, id: int, slug: str | None, escalation_id: int | None, run_id: str | None) -> None:
+        await self.db.execute(
+            "UPDATE telegram_messages SET workflow_slug = ?, escalation_id = ?, run_id = ? WHERE id = ?",
+            (slug, escalation_id, run_id, id),
+        )
+        await self.db.commit()
+
+    @_serialized
+    async def tg_state_get(self, key: str) -> str | None:
+        async with self.db.execute("SELECT value FROM telegram_state WHERE key = ?", (key,)) as cur:
+            row = await cur.fetchone()
+        return row["value"] if row is not None else None
+
+    @_serialized
+    async def tg_state_set(self, key: str, value: str | None) -> None:
+        if value is None:
+            await self.db.execute("DELETE FROM telegram_state WHERE key = ?", (key,))
+        else:
+            await self.db.execute("INSERT OR REPLACE INTO telegram_state (key, value) VALUES (?, ?)", (key, value))
         await self.db.commit()

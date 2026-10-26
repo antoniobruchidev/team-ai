@@ -7,7 +7,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import login, models, nodes, operator, runs, workflows, ws
+from app.api import login, models, nodes, operator, runs, telegram, workflows, ws
 from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.runner import RunManager
@@ -15,6 +15,7 @@ from app.nodes.builtin import register_builtin
 from app.nodes.registry import Registry
 from app.operator.launcher import Launcher
 from app.operator.service import OperatorService
+from app.operator.telegram import TelegramService
 from app.operator.wake import WakeService
 from app.providers.catalog import Catalog
 from app.store.bus import Bus
@@ -45,12 +46,15 @@ async def lifespan(app: FastAPI):
         app.state.operator = OperatorService(settings, app.state.tokens, run_store, Launcher())
         app.state.operator.clear_leftovers()
         resend = asyncio.create_task(wake.run_resend_loop())
+        app.state.telegram = TelegramService(settings, run_store)
+        await app.state.telegram.start()
         try:
             yield
             await app.state.operator.shutdown()
             app.state.workflow_bus.publish_all({"type": "eof"})
             await app.state.run_manager.shutdown()
         finally:
+            await app.state.telegram.stop()
             resend.cancel()
             await asyncio.gather(resend, return_exceptions=True)
     finally:
@@ -65,7 +69,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.workflow_bus = Bus()
     app.state.catalog = Catalog(app.state.settings.models_yaml)
     app.state.tokens = TokenStore(app.state.settings.tokens_dir)
-    for module in (workflows, nodes, models, runs, operator):
+    for module in (workflows, nodes, models, runs, operator, telegram):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(ws.router)
     app.include_router(operator.ws_router)
