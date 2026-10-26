@@ -106,6 +106,35 @@ describe('applyEvent', () => {
     expect(s.status).toBe('completed')
   })
 
+  it('guard, notify and acknowledge events add timeline rows', () => {
+    const s = play(
+      ev('guard_tripped', null, null, { rule: 'r', message: 'stop-loss', expression: 'cost > 5', values: {}, count: 1, window_s: 0 }),
+      ev('notified', null, null, { escalation_id: 'e1', text: 't', escalate: true }),
+      ev('notified', null, null, { message_id: 3, text: 't', escalate: false }),
+      ev('acknowledged', null, null, { escalation_id: 'e1', via: 'telegram' }),
+    )
+    expect(s.timeline.map((r) => r.note)).toEqual([
+      'Guard tripped: stop-loss',
+      'Owner paged',
+      'Owner notified',
+      'Owner acknowledged via telegram',
+    ])
+  })
+
+  it('node_input_received shows who answered', () => {
+    const by = (p: Record<string, unknown>) => play(ev('node_waiting_input', 'ask', 1, { prompt: 'p' }), ev('node_input_received', 'ask', 1, { value: 'x', ...p }))
+    expect(by({ by: 'operator' }).timeline.at(-1)?.note).toBe('input received · answered by operator')
+    expect(by({ by: 'telegram', message_id: 4 }).timeline.at(-1)?.note).toBe('input received · answered by owner via Telegram')
+    expect(by({ by: 'owner' }).timeline).toEqual([])
+  })
+
+  it('run_finished with a reason adds a row showing it', () => {
+    const s = play(ev('run_finished', null, null, { status: 'stopped', reason: 'guard:stop-loss' }))
+    expect(s.status).toBe('stopped')
+    expect(s.timeline.at(-1)?.note).toBe('stopped · guard:stop-loss')
+    expect(play(ev('run_finished', null, null, { status: 'completed' })).timeline).toEqual([])
+  })
+
   it('run_finished idles nodes still running', () => {
     const stopped = play(
       ev('node_started', 'draft', 1),

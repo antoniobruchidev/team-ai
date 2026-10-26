@@ -15,6 +15,8 @@ const status = (patch: Partial<OperatorStatus> = {}): OperatorStatus => ({
   session_id: null,
   started_at: null,
   pending_wakes: 0,
+  open_escalations: 0,
+  os_user: null,
   ...patch,
 })
 const outputs = [{ name: 'answer', type: 'any', required: false, many: false }]
@@ -33,6 +35,26 @@ beforeEach(() => {
 })
 
 describe('OperatorBody', () => {
+  it('shows Owner being paged and Acknowledge only with open escalations', async () => {
+    const acknowledge = vi.fn()
+    useOperator.setState({ status: status({ open_escalations: 2 }), acknowledge })
+    const { unmount } = render(<OperatorBody outputs={outputs} />)
+    expect(screen.getByText('Owner being paged (2)')).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Acknowledge' }))
+    expect(acknowledge).toHaveBeenCalledWith('wf')
+    unmount()
+    useOperator.setState({ status: status() })
+    render(<OperatorBody outputs={outputs} />)
+    expect(screen.queryByText(/Owner being paged/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Acknowledge' })).toBeNull()
+  })
+
+  it('shows the OS-user sentence when the operator has its own user', () => {
+    useOperator.setState({ status: status({ os_user: 'harness-operator' }) })
+    render(<OperatorBody outputs={outputs} />)
+    expect(screen.getByText('Runs as harness-operator: it cannot read your token files or the workflows directory.')).toBeTruthy()
+  })
+
   it('offers Start operator when stopped', async () => {
     render(<OperatorBody outputs={outputs} />)
     expect(screen.getByText('stopped')).toBeTruthy()

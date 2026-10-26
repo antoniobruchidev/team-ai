@@ -74,6 +74,8 @@ export const api = {
     request<OperatorStatus>('POST', `/api/workflows/${enc(slug)}/operator/stop`),
   setOperatorMode: (slug: string, mode: OperatorMode) =>
     request<OperatorStatus>('PUT', `/api/workflows/${enc(slug)}/operator/mode`, { mode }),
+  acknowledge: (slug: string) =>
+    request<{ acked: number }>('POST', `/api/workflows/${enc(slug)}/escalations/ack`),
   telegram: () => request<TelegramStatus>('GET', '/api/telegram'),
   configureTelegram: (botToken: string) =>
     request<TelegramStatus>('PUT', '/api/telegram', { bot_token: botToken }),

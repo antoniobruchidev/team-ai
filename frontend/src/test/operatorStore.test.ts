@@ -4,12 +4,12 @@ vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
   return {
     ...actual,
-    api: { operator: vi.fn(), startOperator: vi.fn(), stopOperator: vi.fn(), setOperatorMode: vi.fn() },
+    api: { operator: vi.fn(), startOperator: vi.fn(), stopOperator: vi.fn(), setOperatorMode: vi.fn(), acknowledge: vi.fn() },
   }
 })
 
 import { api } from '../api/client'
-import { useOperator } from '../store/operator'
+import { MODE_LIMIT_2A, modeLimit, useOperator } from '../store/operator'
 import type { OperatorStatus } from '../types'
 
 const status = (patch: Partial<OperatorStatus> = {}): OperatorStatus => ({
@@ -20,6 +20,8 @@ const status = (patch: Partial<OperatorStatus> = {}): OperatorStatus => ({
   session_id: null,
   started_at: null,
   pending_wakes: 0,
+  open_escalations: 0,
+  os_user: null,
   ...patch,
 })
 
@@ -33,6 +35,23 @@ afterEach(() => {
 })
 
 describe('useOperator', () => {
+  it('acknowledge posts the ack and reloads status', async () => {
+    vi.mocked(api.acknowledge).mockResolvedValue({ acked: 1 })
+    vi.mocked(api.operator).mockResolvedValue(status({ open_escalations: 0 }))
+    useOperator.setState({ status: status({ open_escalations: 2 }) })
+    await useOperator.getState().acknowledge('wf')
+    expect(api.acknowledge).toHaveBeenCalledWith('wf')
+    expect(useOperator.getState().status?.open_escalations).toBe(0)
+  })
+
+  it('modeLimit names the OS user, else the 2a sentence', () => {
+    expect(modeLimit(status({ os_user: 'harness-operator' }))).toBe(
+      'Runs as harness-operator: it cannot read your token files or the workflows directory.',
+    )
+    expect(modeLimit(status())).toBe(MODE_LIMIT_2A)
+    expect(modeLimit(null)).toBe(MODE_LIMIT_2A)
+  })
+
   it('start calls the api and reloads status', async () => {
     vi.mocked(api.startOperator).mockResolvedValue(status({ state: 'starting' }))
     vi.mocked(api.operator).mockResolvedValue(status({ state: 'idle', pid: 7 }))

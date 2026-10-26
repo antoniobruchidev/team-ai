@@ -97,6 +97,9 @@ export type EventType =
   | 'operator_emitted'
   | 'operator_done'
   | 'workflow_applied'
+  | 'guard_tripped'
+  | 'notified'
+  | 'acknowledged'
 
 export interface RunEvent {
   seq: number
@@ -166,6 +169,8 @@ export interface OperatorStatus {
   session_id: string | null
   started_at: number | null
   pending_wakes: number
+  open_escalations: number
+  os_user: string | null
 }
 
 export interface TelegramStatus {

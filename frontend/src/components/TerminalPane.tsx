@@ -3,7 +3,7 @@ import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
 import { terminalSocketUrl } from '../api/ws'
-import { MODE_LIMIT_2A, useOperator } from '../store/operator'
+import { modeLimit, useOperator } from '../store/operator'
 
 interface Box {
   x: number
@@ -20,6 +20,7 @@ const MIN_H = 160
 /** Floating window over the canvas showing the operator's Claude Code session. */
 export default function TerminalPane({ slug, popout }: { slug: string; popout: boolean }) {
   const mode = useOperator((s) => s.status?.mode)
+  const status = useOperator((s) => s.status)
   const togglePane = useOperator((s) => s.togglePane)
   const rootRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
@@ -150,7 +151,7 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
         )}
         {!popout && <button onClick={togglePane}>Close</button>}
       </div>
-      <div className="termpane-caption">{MODE_LIMIT_2A}</div>
+      <div className="termpane-caption">{modeLimit(status)}</div>
       <div className="termpane-body" ref={bodyRef} />
       {!popout && <div className="termpane-grip" onPointerDown={resize} />}
     </div>

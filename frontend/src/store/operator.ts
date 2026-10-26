@@ -9,6 +9,12 @@ const POLL_MS = 3000
 export const MODE_LIMIT_2A =
   'In 2a the operator runs as your OS user: a session that deliberately reads the owner token past its deny rules becomes the owner.'
 
+/** What bounds the operator: its own OS user when there is one, else the 2a hole. */
+export const modeLimit = (status: OperatorStatus | null): string =>
+  status?.os_user
+    ? `Runs as ${status.os_user}: it cannot read your token files or the workflows directory.`
+    : MODE_LIMIT_2A
+
 export interface OperatorState {
   status: OperatorStatus | null
   error: string | null
@@ -17,6 +23,7 @@ export interface OperatorState {
   start: (slug: string) => Promise<void>
   stop: (slug: string) => Promise<void>
   setMode: (slug: string, mode: OperatorMode) => Promise<void>
+  acknowledge: (slug: string) => Promise<void>
   startPolling: (slug: string) => void
   stopPolling: () => void
   togglePane: () => void
@@ -55,6 +62,7 @@ export const useOperator = create<OperatorState>()((set, get) => {
       if (!get().error) set({ paneOpen: true }) // show the terminal as it boots
     },
     stop: (slug) => act(() => api.stopOperator(slug), slug),
+    acknowledge: (slug) => act(async () => void (await api.acknowledge(slug)), slug),
 
     setMode: async (slug, mode) => {
       try {

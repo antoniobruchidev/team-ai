@@ -135,6 +135,15 @@ export function settle<S extends RunData>(state: S, status: RunStatus): S {
 
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
 
+const noteRow = (nodeId: string, title: string, iteration: number | null, note: string): TimelineRow => ({
+  nodeId,
+  title,
+  iteration: iteration ?? 0,
+  status: 'done',
+  durationMs: 0,
+  note,
+})
+
 /** Pure reducer: folds one run event into the run state. */
 export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (nodeId: string) => string): S {
   const id = e.node_id
@@ -218,8 +227,18 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
 
     case 'node_input_received': {
       const next = putNode({ status: 'running' })
+      const answered =
+        p.by === 'operator'
+          ? ' · answered by operator'
+          : p.by === 'telegram'
+            ? ' · answered by owner via Telegram'
+            : ''
+      const rows = answered
+        ? [...state.timeline, noteRow(id ?? 'operator', id ? titleFor(id) : 'Operator', e.iteration, `input received${answered}`)]
+        : state.timeline
       return {
         ...next,
+        timeline: rows,
         status: state.status === 'waiting' ? 'running' : state.status,
         pendingInput: state.pendingInput?.nodeId === id ? null : state.pendingInput,
       }
@@ -295,9 +314,25 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
       return { ...next, timeline: [...state.timeline, row], openWakes }
     }
 
+    case 'guard_tripped':
+    case 'notified':
+    case 'acknowledged': {
+      const note =
+        e.type === 'guard_tripped'
+          ? `Guard tripped: ${String(p.message ?? '')}`
+          : e.type === 'notified'
+            ? p.escalate === true
+              ? 'Owner paged'
+              : 'Owner notified'
+            : `Owner acknowledged via ${String(p.via ?? '?')}`
+      return { ...state, timeline: [...state.timeline, noteRow('operator', 'Operator', e.iteration, note)] }
+    }
+
     case 'run_finished': {
       const status = (typeof p.status === 'string' ? p.status : 'completed') as RunStatus
-      return settle(state, status)
+      const settled = settle(state, status)
+      if (typeof p.reason !== 'string' || !p.reason) return settled
+      return { ...settled, timeline: [...settled.timeline, noteRow('run', 'Run', e.iteration, `${status} · ${p.reason}`)] }
     }
 
     default:

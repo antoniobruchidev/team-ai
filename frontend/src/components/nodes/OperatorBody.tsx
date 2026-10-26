@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { MODE_LIMIT_2A, useOperator } from '../../store/operator'
+import { modeLimit, useOperator } from '../../store/operator'
 import { useRun } from '../../store/run'
 import { useWorkflow } from '../../store/workflow'
 import type { OperatorMode, PortInfo } from '../../types'
@@ -15,7 +15,7 @@ export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
   const slug = useWorkflow((s) => s.workflow?.slug)
   const status = useOperator((s) => s.status)
   const error = useOperator((s) => s.error)
-  const { load, start, stop, setMode, startPolling, stopPolling, togglePane } = useOperator.getState()
+  const { load, start, stop, setMode, acknowledge, startPolling, stopPolling, togglePane } = useOperator.getState()
   const openWakes = useRun((s) => s.openWakes)
   const emit = useRun((s) => s.emit)
   const done = useRun((s) => s.done)
@@ -57,7 +57,13 @@ export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
         ))}
       </div>
       <div className="opnode-note">{MODE_NOTE[mode]}</div>
-      <div className="opnode-note opnode-limit">{MODE_LIMIT_2A}</div>
+      <div className="opnode-note opnode-limit">{modeLimit(status)}</div>
+      {!!status?.open_escalations && (
+        <div className="opnode-row">
+          <span className="opnode-note">Owner being paged ({status.open_escalations})</span>
+          <button onClick={() => void acknowledge(slug)}>Acknowledge</button>
+        </div>
+      )}
       {error && <div className="opnode-error">{error}</div>}
       {!!status?.pending_wakes && <div className="opnode-note">pending wakes: {status.pending_wakes}</div>}
       {openWakes.length > 0 && (
