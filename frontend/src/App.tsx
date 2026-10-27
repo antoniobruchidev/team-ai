@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ApiError, api } from './api/client'
 import Canvas from './components/Canvas'
 import HumanInputDialog from './components/HumanInputDialog'
+import WriteApprovalDialog from './components/WriteApprovalDialog'
 import Inspector from './components/Inspector'
 import Library from './components/Library'
 import LoginNeeded from './components/LoginNeeded'
@@ -87,6 +88,7 @@ export default function App() {
       </div>
       <RunPanel />
       <HumanInputDialog />
+      <WriteApprovalDialog />
     </>
   )
 }

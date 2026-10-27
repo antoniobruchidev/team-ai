@@ -1,0 +1,84 @@
+import { act, cleanup, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('../api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/client')>()
+  return { ...actual, api: { decideWrite: vi.fn(), blob: vi.fn() } }
+})
+
+import { api } from '../api/client'
+import WriteApprovalDialog from '../components/WriteApprovalDialog'
+import { useApprovals } from '../store/approvals'
+import { applyEvent, initialRunData, useRun } from '../store/run'
+import { useWorkflow } from '../store/workflow'
+import type { EventType, RunEvent, RunRecord } from '../types'
+
+let seq = 0
+function ev(type: EventType, payload: Record<string, unknown>): RunEvent {
+  seq += 1
+  return { seq, run_id: 'run-1', ts: 1_760_000_000 + seq, type, node_id: 'send', iteration: 1, payload }
+}
+const feed = (e: RunEvent) => act(() => useRun.setState((s) => applyEvent(s, e, (id) => id)))
+
+beforeEach(() => {
+  vi.mocked(api.decideWrite).mockReset().mockResolvedValue({})
+  vi.mocked(api.blob).mockReset()
+  useApprovals.setState({ hiddenWrite: null })
+  useRun.setState({ ...initialRunData(), run: { id: 'run-1' } as RunRecord, status: 'running' })
+  useWorkflow.setState({ workflow: { nodes: [{ id: 'send', title: 'Send mail' }] } } as never)
+})
+afterEach(cleanup)
+
+const request = () => ev('write_approval_requested', { approval_id: 7, inputs: { body: 'hello', big: { $blob: 'b1', preview: 'xx', size: 5000 } } })
+
+describe('WriteApprovalDialog', () => {
+  it('appears on write_approval_requested and closes on write_approval_decided', async () => {
+    render(<WriteApprovalDialog />)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await feed(request())
+    expect(screen.getByRole('dialog', { name: 'Write approval' })).toHaveTextContent('Send mail')
+    expect(screen.getByText('hello')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'load' })).toBeInTheDocument() // a blob input loads on demand
+    await feed(ev('write_approval_decided', { approval_id: 7, approved: true, reason: null, via: 'telegram' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('a decision for another approval leaves the dialog open', async () => {
+    render(<WriteApprovalDialog />)
+    await feed(request())
+    await feed(ev('write_approval_decided', { approval_id: 6, approved: true, reason: null, via: 'owner' }))
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('Approve and Reject post the decision', async () => {
+    render(<WriteApprovalDialog />)
+    await feed(request())
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect(api.decideWrite).toHaveBeenCalledWith('run-1', 7, true, '')
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    await feed(ev('write_approval_requested', { approval_id: 8, inputs: {} }))
+    await userEvent.type(screen.getByLabelText('Reason'), 'wrong address')
+    await userEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    expect(api.decideWrite).toHaveBeenLastCalledWith('run-1', 8, false, 'wrong address')
+  })
+
+  it('shows the server refusal and stays open', async () => {
+    vi.mocked(api.decideWrite).mockRejectedValue(new Error('approval 7 is not pending'))
+    render(<WriteApprovalDialog />)
+    await feed(request())
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect(await screen.findByText('approval 7 is not pending')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled()
+  })
+
+  it('Later puts it away and the node card brings it back', async () => {
+    render(<WriteApprovalDialog />)
+    await feed(request())
+    await userEvent.click(screen.getByRole('button', { name: 'Later' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    act(() => useApprovals.getState().showWrite())
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+})

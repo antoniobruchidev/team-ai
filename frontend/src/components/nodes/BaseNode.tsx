@@ -2,6 +2,7 @@ import { Handle, Position, type NodeProps } from '@xyflow/react'
 import { memo } from 'react'
 import type { PortInfo } from '../../types'
 import type { HarnessFlowNode } from '../../store/flow'
+import { useApprovals } from '../../store/approvals'
 import { useRun } from '../../store/run'
 import OperatorBody from './OperatorBody'
 
@@ -35,6 +36,7 @@ function BaseNode({ data, selected }: NodeProps<HarnessFlowNode>) {
   const color = typeof info?.ui.color === 'string' ? info.ui.color : 'var(--mut)'
   const summary = summarize(node.config).split('\n')[0]
   const run = useRun((s) => s.nodes[node.id])
+  const writing = useRun((s) => s.pendingWrite?.nodeId === node.id)
   const status = run && run.status !== 'idle' ? ` node-${run.status}` : ''
   return (
     <div
@@ -57,6 +59,11 @@ function BaseNode({ data, selected }: NodeProps<HarnessFlowNode>) {
         </div>
       </div>
       {node.type === 'operator' && <OperatorBody outputs={ports.outputs} />}
+      {writing && (
+        <button type="button" className="hnode-approve nodrag" onClick={() => useApprovals.getState().showWrite()}>
+          Approve write…
+        </button>
+      )}
       {run?.preview && <div className="hnode-preview">{run.preview}</div>}
     </div>
   )

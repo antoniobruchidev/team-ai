@@ -90,6 +90,22 @@ def test_operator_cannot_post_or_delete_but_can_list(client, operator):
     assert len(client.get("/api/library").json()) == 1
 
 
+def test_get_one_version_with_its_code_for_owner_and_operator(client, operator):
+    fake(client)
+    client.post("/api/library", json=SPEC)
+    for c in (client, operator):
+        r = c.get("/api/library/shout/1")
+        assert r.status_code == 200
+        assert r.json()["spec"]["code"] == SPEC["code"] and r.json()["version"] == 1
+    assert client.get("/api/library/shout/2").status_code == 404
+
+
+def test_get_odd_names_are_404(client):
+    fake(client)
+    for path in ("%2E%2E/1", "shout/0", "shout/-1", "nope/1"):
+        assert client.get(f"/api/library/{path}").status_code == 404
+
+
 def test_delete_refuses_a_version_a_workflow_uses(client, settings):
     envs = fake(client)
     client.post("/api/library", json=SPEC)

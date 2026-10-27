@@ -12,6 +12,7 @@ interface Props {
   language: string
   onChange: (value: string) => void
   height?: number | string
+  readOnly?: boolean
 }
 
 const DEBOUNCE_MS = 150
@@ -23,6 +24,8 @@ const OPTIONS = {
   wordWrap: 'on' as const,
   scrollBeyondLastLine: false,
 }
+
+const READ_ONLY_OPTIONS = { ...OPTIONS, readOnly: true }
 
 let jinjaRegistered = false
 
@@ -70,7 +73,7 @@ function registerJinja(monaco: Monaco) {
  * so the debounced round-trip through the store never clobbers fresh keystrokes.
  */
 const CodeEditor = forwardRef<CodeEditorHandle, Props>(function CodeEditor(
-  { value, language, onChange, height = 160 },
+  { value, language, onChange, height = 160, readOnly = false },
   ref,
 ) {
   const editorRef = useRef<Parameters<OnMount>[0] | null>(null)
@@ -128,7 +131,7 @@ const CodeEditor = forwardRef<CodeEditorHandle, Props>(function CodeEditor(
         theme="vs-dark"
         language={language}
         defaultValue={value}
-        options={OPTIONS}
+        options={readOnly ? READ_ONLY_OPTIONS : OPTIONS}
         beforeMount={registerJinja}
         onMount={(editor) => (editorRef.current = editor)}
         onChange={(v) => schedule(v ?? '')}

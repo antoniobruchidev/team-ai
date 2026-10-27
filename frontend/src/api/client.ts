@@ -1,10 +1,13 @@
 import type {
   ModelsResponse,
   NodeHistoryEntry,
+  LibraryVersionFull,
   NodeTypeInfo,
   OperatorMode,
   OperatorStatus,
   PortInfo,
+  Proposal,
+  ProposalStatus,
   RunDetail,
   RunRecord,
   StartRunOptions,
@@ -66,6 +69,16 @@ export const api = {
   stepRun: (id: string) => request<Record<string, never>>('POST', `/api/runs/${enc(id)}/step`),
   provideInput: (id: string, nodeId: string, value: unknown) =>
     request<Record<string, never>>('POST', `/api/runs/${enc(id)}/input`, { node_id: nodeId, value }),
+  proposals: (status?: ProposalStatus) =>
+    request<Proposal[]>('GET', status ? `/api/proposals?status=${status}` : '/api/proposals'),
+  proposal: (id: number) => request<Proposal>('GET', `/api/proposals/${id}`),
+  approveProposal: (id: number) => request<Proposal>('POST', `/api/proposals/${id}/approve`),
+  rejectProposal: (id: number, reason: string) =>
+    request<Proposal>('POST', `/api/proposals/${id}/reject`, { reason }),
+  libraryVersion: (name: string, version: number) =>
+    request<LibraryVersionFull>('GET', `/api/library/${enc(name)}/${version}`),
+  decideWrite: (runId: string, approvalId: number, approve: boolean, reason: string) =>
+    request<Record<string, never>>('POST', `/api/runs/${enc(runId)}/approvals/${approvalId}`, { approve, reason }),
   blob: (runId: string, blobId: string) =>
     request<{ value: unknown }>('GET', `/api/runs/${enc(runId)}/blobs/${enc(blobId)}`),
   nodeHistory: (slug: string, nodeId: string) =>

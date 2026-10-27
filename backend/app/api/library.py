@@ -45,6 +45,14 @@ async def create_version(spec: LibrarySpec, request: Request, p: Principal = Dep
     return version.model_dump(mode="json")
 
 
+@router.get("/library/{name}/{version}")
+async def get_version(name: str, version: int, request: Request) -> dict:
+    try:
+        return request.app.state.library.get(name, version).model_dump(mode="json")
+    except KeyError:
+        raise HTTPException(404, "no such library version")
+
+
 @router.delete("/library/{name}/{version}", status_code=204)
 async def delete_version(
     name: str, version: int, request: Request, p: Principal = Depends(require_owner)

@@ -1,0 +1,146 @@
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('../api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/client')>()
+  return {
+    ...actual,
+    api: {
+      proposals: vi.fn(),
+      proposal: vi.fn(),
+      approveProposal: vi.fn(),
+      rejectProposal: vi.fn(),
+      libraryVersion: vi.fn(),
+    },
+  }
+})
+vi.mock('../components/CodeEditor', () => ({
+  default: ({ value }: { value: string }) => <pre data-testid="code">{value}</pre>,
+}))
+
+import { api } from '../api/client'
+import { lineDiff } from '../components/lineDiff'
+import Proposals from '../components/Proposals'
+import { useApprovals } from '../store/approvals'
+import type { Proposal } from '../types'
+
+const CASE = { why: 'because '.repeat(30), reach: 'api.example.com', effect: 'read' as const }
+const SPEC = {
+  name: 'shout', title: 'Shout', description: 'd', effect: 'read' as const,
+  secrets: ['TOK'], packages: ['requests==2.32.3'], code: 'a\nb2\nc',
+}
+
+const code = (id: number, patch: Partial<Proposal> = {}): Proposal => ({
+  id, workflow_slug: 'wf', kind: 'code', body: { case: CASE, node_id: 'py' }, code: ['print(1)'],
+  status: 'pending', reason: null, error: null, created: 1, decided_at: null, via: null, ...patch,
+})
+const node = (id: number, patch: Partial<Proposal> = {}): Proposal => ({
+  ...code(id), kind: 'node', body: { case: CASE, spec: SPEC, replaces: null }, code: null, ...patch,
+})
+
+function serve(pending: Proposal[], failed: Proposal[] = []) {
+  vi.mocked(api.proposals).mockImplementation(async (status) => (status === 'failed' ? failed : pending))
+}
+
+beforeEach(() => {
+  for (const f of Object.values(api)) vi.mocked(f).mockReset()
+  useApprovals.setState({ proposals: [], error: null })
+})
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+})
+
+describe('Proposals badge', () => {
+  it('counts pending and failed proposals and polls every 15 s', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    serve([code(1), node(2)], [code(3, { status: 'failed', error: 'pip died' })])
+    render(<Proposals />)
+    expect(await screen.findByRole('button', { name: 'Proposals 3' })).toBeInTheDocument()
+    serve([code(1)])
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000)
+    })
+    expect(await screen.findByRole('button', { name: 'Proposals 1' })).toBeInTheDocument()
+  })
+
+  it('approve calls the API and refreshes the count', async () => {
+    serve([code(1)])
+    vi.mocked(api.proposal).mockResolvedValue(code(1))
+    vi.mocked(api.approveProposal).mockImplementation(async () => {
+      serve([])
+      return code(1, { status: 'approved' })
+    })
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /run new code in node py/ }))
+    expect(await screen.findByText('api.example.com')).toBeInTheDocument()
+    expect(screen.getByTestId('code')).toHaveTextContent('print(1)')
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect(api.approveProposal).toHaveBeenCalledWith(1)
+    expect(await screen.findByRole('button', { name: 'Proposals 0' })).toBeInTheDocument()
+  })
+
+  it('shows a busy state while an approval runs', async () => {
+    serve([node(2)])
+    vi.mocked(api.proposal).mockResolvedValue(node(2))
+    let finish!: (p: Proposal) => void
+    vi.mocked(api.approveProposal).mockReturnValue(new Promise((r) => (finish = r)))
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add node Shout/ }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    expect(screen.getByRole('button', { name: 'Approving…' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeDisabled()
+    await act(async () => finish(node(2, { status: 'approved' })))
+  })
+
+  it('reject sends the reason', async () => {
+    serve([code(1)])
+    vi.mocked(api.proposal).mockResolvedValue(code(1))
+    vi.mocked(api.rejectProposal).mockResolvedValue(code(1, { status: 'rejected' }))
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /run new code/ }))
+    await userEvent.type(await screen.findByLabelText('Reason'), 'too broad')
+    await userEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    expect(api.rejectProposal).toHaveBeenCalledWith(1, 'too broad')
+  })
+
+  it('a failed approval keeps the installer error and offers Approve again', async () => {
+    serve([], [node(2, { status: 'failed', error: 'no matching distribution' })])
+    vi.mocked(api.proposal).mockResolvedValue(node(2, { status: 'failed', error: 'no matching distribution' }))
+    vi.mocked(api.approveProposal).mockResolvedValue(node(2, { status: 'failed', error: 'still broken' }))
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add node Shout/ }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('no matching distribution')
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('still broken'))
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled()
+  })
+
+  it('a new version shows the replaced version beside it', async () => {
+    serve([node(2, { body: { case: CASE, spec: SPEC, replaces: 1 } })])
+    vi.mocked(api.proposal).mockResolvedValue(node(2, { body: { case: CASE, spec: SPEC, replaces: 1 } }))
+    vi.mocked(api.libraryVersion).mockResolvedValue({ spec: { ...SPEC, code: 'a\nb\nc' }, version: 1 })
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /replacing v1/ }))
+    expect(await screen.findByRole('table', { name: 'Code changes' })).toBeInTheDocument()
+    expect(api.libraryVersion).toHaveBeenCalledWith('shout', 1)
+    expect(screen.getByText('requests==2.32.3', { exact: false })).toBeInTheDocument()
+  })
+})
+
+describe('lineDiff', () => {
+  it('pairs equal lines and marks removed and added ones', () => {
+    expect(lineDiff('a\nb\nc', 'a\nb2\nc')).toEqual([
+      { left: 'a', right: 'a', kind: 'same' },
+      { left: 'b', right: null, kind: 'del' },
+      { left: null, right: 'b2', kind: 'add' },
+      { left: 'c', right: 'c', kind: 'same' },
+    ])
+  })
+})

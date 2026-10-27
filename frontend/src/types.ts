@@ -104,6 +104,8 @@ export type EventType =
   | 'node_failed'
   | 'node_waiting_input'
   | 'node_input_received'
+  | 'write_approval_requested'
+  | 'write_approval_decided'
   | 'log'
   | 'usage'
   | 'operator_woken'
@@ -201,4 +203,42 @@ export interface WorkflowChanged {
   revision: number
   by: 'owner' | 'operator'
   workflow: Workflow
+}
+
+export type ProposalStatus = 'pending' | 'approved' | 'rejected' | 'failed'
+
+export interface ProposalCase {
+  why: string
+  reach: string
+  effect: 'read' | 'write'
+}
+
+export interface LibrarySpec {
+  name: string
+  title: string
+  description: string
+  effect: 'read' | 'write'
+  secrets: string[]
+  packages: string[]
+  code: string
+}
+
+export interface LibraryVersionFull {
+  spec: LibrarySpec
+  version: number
+}
+
+/** A row of the proposals table: `code` is the texts a code proposal would approve. */
+export interface Proposal {
+  id: number
+  workflow_slug: string
+  kind: 'code' | 'node'
+  body: { case: ProposalCase; node_id?: string; spec?: LibrarySpec; replaces?: number | null }
+  code: string[] | null
+  status: ProposalStatus
+  reason: string | null
+  error: string | null
+  created: number
+  decided_at: number | null
+  via: string | null
 }

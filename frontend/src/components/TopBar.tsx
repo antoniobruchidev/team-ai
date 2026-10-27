@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { isLive, useRun } from '../store/run'
 import { useWorkflow } from '../store/workflow'
+import ProposalsBadge from './Proposals'
 import TelegramDialog from './TelegramDialog'
 import WorkflowPicker from './WorkflowPicker'
 import { fmtElapsed, shortId } from './runpanel/format'
@@ -210,6 +211,7 @@ export default function TopBar() {
           ■ Stop
         </button>
         {slug && <RunsMenu slug={slug} onError={setError} />}
+        <ProposalsBadge />
         <button type="button" onClick={() => setTelegramOpen(true)} aria-haspopup="dialog">
           Telegram
         </button>
