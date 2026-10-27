@@ -35,3 +35,26 @@ def test_store_rejects_bad_name(tmp_path):
 
 def test_mask_replaces_values_of_four_or_more_characters():
     assert mask("a abcd b xy c", ["abcd", "xy"]) == "a *** b xy c"
+
+
+def test_reads_with_no_file(tmp_path):
+    store = SecretStore(tmp_path / "none" / "s.json")
+    assert store.names() == set()
+    assert store.get_many(["A"]) == {}
+    store.delete("A")
+    assert not (tmp_path / "none").exists()
+
+
+def test_mask_longest_first_and_substrings():
+    assert mask("x abcdefgh y", ["abcd", "abcdefgh"]) == "x *** y"
+    assert mask("x abcdefgh y", ["abcdefgh", "abcd"]) == "x *** y"
+
+
+def test_mask_ignores_empty_and_short_values():
+    assert mask("abc and xyz", ["", "abc", "xyz"]) == "abc and xyz"
+
+
+def test_mask_hides_each_line_of_a_multiline_value():
+    pem = "-----BEGIN KEY-----\nMIIEvQIBADANBgkq\n-----END KEY-----"
+    out = mask("a MIIEvQIBADANBgkq b\n-----BEGIN KEY-----", [pem])
+    assert "MIIE" not in out and "BEGIN" not in out

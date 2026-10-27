@@ -29,7 +29,6 @@ class SecretStore:
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
-        self.path.chmod(0o600)
 
     def names(self) -> set[str]:
         return set(self._read())
@@ -52,8 +51,14 @@ class SecretStore:
 
 
 def mask(text: str, values: Iterable[str]) -> str:
-    """Longest values first, so a value that contains another is hidden whole."""
-    for value in sorted(set(values), key=len, reverse=True):
+    """Longest values first, so a value that contains another is hidden whole. Each line of a
+    multi-line value is hidden too, since logs are masked one line at a time."""
+    parts: set[str] = set()
+    for value in values:
+        parts.add(value)
+        if "\n" in value or "\r" in value:
+            parts.update(value.splitlines())
+    for value in sorted(parts, key=len, reverse=True):
         if len(value) >= 4:
             text = text.replace(value, "***")
     return text

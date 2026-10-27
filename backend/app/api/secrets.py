@@ -1,14 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel
 
 from app.api.identity import Principal, require_owner
 from app.store.secrets import SECRET_NAME
 
 router = APIRouter()
-
-
-class SecretValue(BaseModel):
-    value: str
 
 
 @router.get("/secrets")
@@ -22,10 +17,17 @@ async def list_secrets(request: Request, p: Principal = Depends(require_owner)) 
 
 
 @router.put("/secrets/{name}", status_code=204)
-async def put_secret(name: str, body: SecretValue, request: Request, p: Principal = Depends(require_owner)) -> Response:
+async def put_secret(name: str, request: Request, p: Principal = Depends(require_owner)) -> Response:
     if not SECRET_NAME.match(name):
         raise HTTPException(422, "secret names are upper-case letters, digits and underscores")
-    request.app.state.secrets.set(name, body.value)
+    # Parsed by hand: a framework validation error would echo the submitted value back.
+    try:
+        value = (await request.json())["value"]
+    except (ValueError, KeyError, TypeError):
+        value = None
+    if not isinstance(value, str):
+        raise HTTPException(422, 'body must be {"value": "<string>"}')
+    request.app.state.secrets.set(name, value)
     return Response(status_code=204)
 
 

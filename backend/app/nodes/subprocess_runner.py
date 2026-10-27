@@ -94,7 +94,7 @@ async def run_python(
         if isinstance(value, list):
             return [scrub(v) for v in value]
         if isinstance(value, dict):
-            return {k: scrub(v) for k, v in value.items()}
+            return {scrub(k): scrub(v) for k, v in value.items()}
         return value
 
     proc = await asyncio.create_subprocess_exec(
