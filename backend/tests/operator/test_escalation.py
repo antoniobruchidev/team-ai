@@ -76,6 +76,10 @@ def test_text_is_exact():
         "[flow] boom\nRun r1.\nI will keep messaging until you reply or tap Acknowledge.")
     assert escalation_text("flow", "boom", None, 3) == (
         "[flow] boom\nReminder 3: I will keep messaging until you acknowledge.")
+    assert escalation_text("flow", "go?", None, 1, "write") == (
+        "[flow] go?\nI will keep messaging until you tap Approve or Reject.")
+    assert escalation_text("flow", "go?", "r1", 2, "proposal") == (
+        "[flow] go?\nRun r1.\nReminder 2: I will keep messaging until you tap Approve or Reject.")
 
 
 async def test_sends_at_once_then_backs_off(esc, tg, clock):

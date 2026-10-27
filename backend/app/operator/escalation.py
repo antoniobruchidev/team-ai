@@ -17,11 +17,16 @@ DEFAULT_INTERVAL_S = 300
 DEFAULT_CAP_S = 1800
 
 
-def escalation_text(slug: str, text: str, run_id: str | None, n: int) -> str:
+def escalation_text(slug: str, text: str, run_id: str | None, n: int, kind: str = "page") -> str:
     lines = [f"[{slug}] {text}"]
     if run_id:
         lines.append(f"Run {run_id}.")
-    if n == 1:
+    if kind in DECISION_PREFIX:  # a decision, not a page: Acknowledge is not one of its buttons
+        if n == 1:
+            lines.append("I will keep messaging until you tap Approve or Reject.")
+        else:
+            lines.append(f"Reminder {n}: I will keep messaging until you tap Approve or Reject.")
+    elif n == 1:
         lines.append("I will keep messaging until you reply or tap Acknowledge.")
     else:
         lines.append(f"Reminder {n}: I will keep messaging until you acknowledge.")
@@ -90,7 +95,8 @@ class EscalationService:
         unpaired = False
         try:
             await self.telegram.send(
-                escalation_text(row["workflow_slug"], row["text"], row["run_id"], row["sends"] + 1),
+                escalation_text(row["workflow_slug"], row["text"], row["run_id"], row["sends"] + 1,
+                                row.get("kind") or "page"),
                 slug=row["workflow_slug"], escalation_id=row["id"], run_id=row["run_id"],
                 buttons=_buttons(row),
             )

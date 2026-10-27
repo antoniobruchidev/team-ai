@@ -8,6 +8,7 @@ from app.api.identity import (
     Principal,
     principal,
     require_same_slug,
+    require_owner,
     require_same_slug_for_run,
     require_write,
     require_write_for_run,
@@ -33,6 +34,11 @@ class InputRequest(BaseModel):
 class RelayRequest(BaseModel):
     node_id: str
     message_id: int
+
+
+class DecisionRequest(BaseModel):
+    approve: bool
+    reason: str | None = None
 
 
 class EmitRequest(BaseModel):
@@ -126,6 +132,16 @@ async def _answer(request: Request, run_id: str, node_id: str, value: Any, **pro
         await _control(request, "provide_input", run_id, node_id, value, **provenance)
     except KeyError:
         raise HTTPException(409, f"node {node_id} is not waiting for input")
+
+
+@router.post("/runs/{run_id}/approvals/{approval_id}", status_code=202, dependencies=[Depends(require_owner)])
+async def decide_write(run_id: str, approval_id: int, body: DecisionRequest, request: Request) -> dict:
+    """The owner approves or rejects a pending write of a live run."""
+    try:
+        await _control(request, "decide_write", run_id, approval_id, body.approve, body.reason, "canvas")
+    except KeyError:
+        raise HTTPException(409, f"approval {approval_id} is not pending")
+    return {}
 
 
 _INPUT_TYPES = {"boolean": "boolean", "object": "json"}  # a Human input's schema type -> its input_type

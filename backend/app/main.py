@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 from contextlib import asynccontextmanager
 
@@ -11,7 +12,7 @@ from app.api import login, models, nodes, operator, runs, telegram, workflows, w
 from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate
-from app.engine.runner import RunManager
+from app.engine.runner import RunManager, RunNotLive
 from app.nodes.builtin import register_builtin
 from app.nodes.registry import Registry
 from app.operator.escalation import EscalationService
@@ -25,6 +26,8 @@ from app.store.bus import Bus
 from app.store.runs import RunStore
 from app.store.workflows import WorkflowStore
 from app.tokens import TokenStore
+
+log = logging.getLogger(__name__)
 
 
 async def _cancel(task: asyncio.Task | None) -> None:
@@ -71,6 +74,26 @@ async def lifespan(app: FastAPI):
         app.state.telegram = TelegramService(settings, run_store)
         escalations = EscalationService(run_store, app.state.telegram, app.state.workflow_store, manager.record_event)
         app.state.escalations = escalations
+        manager.escalations = escalations
+
+        async def on_decision(kind: str, ref: int, approved: bool) -> None:
+            """A tap on a page's Approve/Reject. A repeated or stale tap does nothing, and
+            nothing raises into the Telegram poller."""
+            try:
+                if kind == "write":
+                    row = await run_store.write_approval_get(ref)
+                    if row is None or row["status"] != "pending":
+                        return
+                    try:
+                        await manager.decide_write(row["run_id"], ref, approved, None, "telegram")
+                    except (RunNotLive, KeyError):
+                        log.info("write approval %s: stale tap ignored", ref)
+                else:
+                    log.info("%s %s: decision ignored, no handler yet", kind, ref)
+            except Exception:  # noqa: BLE001
+                log.exception("%s %s: decision failed", kind, ref)
+
+        escalations.on_decision = on_decision
         app.state.telegram.on_callback = escalations.on_callback
         app.state.telegram.on_paired = escalations.on_paired
         app.state.telegram.on_message = Router(

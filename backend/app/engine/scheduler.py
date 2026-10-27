@@ -81,6 +81,7 @@ class Scheduler:
         self._waiting: dict[str, asyncio.Future] = {}
         self._schemas: dict[str, dict | None] = {}  # node id -> the schema its open wait asked for
         self._answered_by: dict[str, dict] = {}  # node id -> by / message_id of its pending answer
+        self._approvals: dict[int, asyncio.Future] = {}  # approval id -> its pending write decision
         self._final: RunStatus | None = None
         self.goal_result: Any = None
         self._only_node: str | None = None
@@ -160,7 +161,7 @@ class Scheduler:
     def status(self) -> RunStatus:
         if self._final is not None:
             return self._final
-        if self._waiting or self._open_wakes:
+        if self._waiting or self._approvals or self._open_wakes:
             return "waiting"
         return "paused" if self._paused else "running"
 
@@ -175,7 +176,7 @@ class Scheduler:
                 self._failing.add(t)
             else:
                 t.cancel()
-        for fut in self._waiting.values():
+        for fut in (*self._waiting.values(), *self._approvals.values()):
             fut.cancel()
         self._open_wakes.clear()
         self._operator_event.set()
@@ -221,6 +222,30 @@ class Scheduler:
         if not fut.done():
             self._answered_by[node_id] = {"by": by, **({"message_id": message_id} if message_id is not None else {})}
             fut.set_result(value)
+
+    async def wait_approval(
+        self, node_id: str, approval_id: int, announce: Callable[[], Awaitable[None]] | None = None
+    ) -> tuple[bool, str | None]:
+        """Block node_id until decide(approval_id, ...); returns (approved, reason). The wait
+        is open before `announce` runs, so a decision arriving while it announces is kept."""
+        fut = asyncio.get_running_loop().create_future()
+        if self._stopped:
+            fut.cancel()
+        self._approvals[approval_id] = fut
+        try:
+            if announce is not None:
+                await announce()
+            return await fut
+        finally:
+            if self._approvals.get(approval_id) is fut:
+                del self._approvals[approval_id]
+
+    def decide(self, approval_id: int, approved: bool, reason: str | None) -> None:
+        """KeyError when approval_id is not pending."""
+        fut = self._approvals[approval_id]
+        if fut.done():
+            raise KeyError(approval_id)
+        fut.set_result((approved, reason))
 
     def _answered(self, iteration: int | None) -> int | None:
         """Close the named open wake, or the oldest one; returns the iteration closed (None

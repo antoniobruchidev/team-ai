@@ -79,6 +79,12 @@ CREATE TABLE IF NOT EXISTS escalations (
     cap_s REAL NOT NULL, sends INTEGER NOT NULL DEFAULT 0, acked_at REAL, acked_via TEXT,
     last_error TEXT, kind TEXT NOT NULL DEFAULT 'page', ref INTEGER
 );
+CREATE TABLE IF NOT EXISTS write_approvals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, workflow_slug TEXT NOT NULL,
+    node_id TEXT NOT NULL, iteration INTEGER, inputs TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending', reason TEXT, created REAL NOT NULL,
+    decided_at REAL, via TEXT
+);
 """
 
 
@@ -477,6 +483,13 @@ class RunStore:
             " AND run_id IN (SELECT id FROM runs WHERE status = 'interrupted')",
             (now,),
         )
+        # Nothing can decide a write of an interrupted run any more: stop paging for it.
+        await self.db.execute(
+            "UPDATE escalations SET acked_at = ?, acked_via = 'interrupted' WHERE acked_at IS NULL"
+            " AND kind = 'write' AND ref IN (SELECT w.id FROM write_approvals w JOIN runs r"
+            " ON r.id = w.run_id WHERE w.status = 'pending' AND r.status = 'interrupted')",
+            (now,),
+        )
         await self.db.commit()
         return marked
 
@@ -629,3 +642,29 @@ class RunStore:
         )
         await self.db.commit()
         return cur.rowcount == 1
+
+    @_serialized
+    async def write_approval_add(self, run_id: str, slug: str, node_id: str, iteration: int | None,
+                                 inputs: dict) -> int:
+        cur = await self.db.execute(
+            "INSERT INTO write_approvals (run_id, workflow_slug, node_id, iteration, inputs, created)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (run_id, slug, node_id, iteration, json.dumps(inputs, default=str), time.time()),
+        )
+        await self.db.commit()
+        return cur.lastrowid
+
+    @_serialized
+    async def write_approval_get(self, id: int) -> dict | None:
+        async with self.db.execute("SELECT * FROM write_approvals WHERE id = ?", (id,)) as cur:
+            row = await cur.fetchone()
+        return dict(row) if row is not None else None
+
+    @_serialized
+    async def write_approval_decide(self, id: int, approved: bool, reason: str | None, via: str) -> None:
+        await self.db.execute(
+            "UPDATE write_approvals SET status = ?, reason = ?, decided_at = ?, via = ?"
+            " WHERE id = ? AND status = 'pending'",
+            ("approved" if approved else "rejected", reason, time.time(), via, id),
+        )
+        await self.db.commit()

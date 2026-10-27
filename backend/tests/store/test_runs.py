@@ -80,6 +80,20 @@ async def test_mark_interrupted_only_touches_live_runs(store):
     assert (await store.get_run(ids["running"])).finished_at is not None
 
 
+async def test_mark_interrupted_stops_paging_for_pending_writes_of_interrupted_runs(store):
+    live = await store.create_run(wf())
+    await store.set_status(live.id, "waiting")
+    done = await store.create_run(wf())
+    await store.set_status(done.id, "completed")
+    pending = await store.write_approval_add(live.id, "flow", "py", 1, {"input": "hi"})
+    other = await store.write_approval_add(done.id, "flow", "py", 1, {})
+    page = await store.esc_add("flow", live.id, "x", 300, 1800, 0.0, "write", pending)
+    kept = await store.esc_add("flow", done.id, "y", 300, 1800, 0.0, "write", other)
+    await store.mark_interrupted()
+    assert (await store.esc_get(page))["acked_via"] == "interrupted"
+    assert (await store.esc_get(kept))["acked_at"] is None
+
+
 async def test_mark_interrupted_closes_the_wakes_of_interrupted_runs(store):
     live = await store.create_run(wf())
     await store.set_status(live.id, "waiting")

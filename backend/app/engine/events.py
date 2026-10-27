@@ -20,6 +20,8 @@ EventType = Literal[
     "guard_tripped",
     "notified",
     "acknowledged",
+    "write_approval_requested",
+    "write_approval_decided",
 ]
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from typing import Any, Awaitable, Callable, Mapping
@@ -28,6 +29,7 @@ class _LiveRun:
     def __init__(self, run_id: str, workflow: Workflow, goal: dict | None) -> None:
         self.run_id = run_id
         self.slug = workflow.slug
+        self.workflow = workflow  # the graph it runs, for node titles in pages
         self.goal = goal
         self.scheduler: Scheduler  # set right after construction
         self.stopped = False
@@ -36,6 +38,7 @@ class _LiveRun:
         self.io: dict[tuple[str, int], dict] = {}  # node_started inputs/time per (node, iteration)
         self.usage: dict[tuple[str, int], dict] = {}
         self.node_state: dict[str, dict] = {}  # per node, for the length of the run
+        self.decided_via: dict[int, str] = {}  # approval id -> who decided it, until write_gate reads it
 
 
 class NodeContext:
@@ -125,6 +128,7 @@ class RunManager:
         self.catalog = catalog
         self.env = env
         self.code_gate: CodeGate | None = None
+        self.escalations: Any = None  # EscalationService: pages the owner for write approvals
         self._live: dict[str, _LiveRun] = {}
         self._subs: dict[str, set[asyncio.Queue]] = {}
         self._drivers: set[asyncio.Task] = set()
@@ -135,12 +139,56 @@ class RunManager:
         self.on_guard_tripped: Hook | None = None
         self.on_waiting_input: Hook | None = None
 
-    async def _code_gate(self, nid, iteration, node_type, config, inputs) -> bool:
+    async def _gate(self, live: _LiveRun, nid, iteration, node_type, config, inputs) -> bool:
         if self.code_gate is not None and any(
             not self.code_gate.is_approved(t) for t in node_type.code_texts(config)
         ):
             raise NodeError("code waits for the owner's approval")
+        if node_type.effect(config) == "write":
+            approved, reason = await self.write_gate(live, nid, iteration, inputs)
+            if not approved:  # a rejected step stops the run, as a tripped Guard does
+                live.stopped = True
+                live.scheduler.stop(f"write rejected: {reason or 'by the owner'}")
+                return False
         return True
+
+    async def write_gate(
+        self, live: _LiveRun, node_id: str, iteration: int | None, inputs: dict
+    ) -> tuple[bool, str | None]:
+        """Ask the owner, on the canvas and the bot, whether node_id may write with these
+        inputs; returns (approved, reason) once decided."""
+        aid = await self.run_store.write_approval_add(live.run_id, live.slug, node_id, iteration, inputs)
+        node = next((n for n in live.workflow.nodes if n.id == node_id), None)
+        title = (node.title if node is not None else "") or node_id
+        text = (f"{live.workflow.name}: {title} wants to run. "
+                f"Inputs: {json.dumps(inputs, default=str)[:600]}")
+
+        async def announce() -> None:
+            stored = {
+                port: await self.run_store.put_blob(live.run_id, node_id, iteration or 0, f"write:{port}", v)
+                for port, v in inputs.items()
+            }
+            await self._emit_flushed(
+                live, "write_approval_requested", {"approval_id": aid, "inputs": stored}, node_id, iteration
+            )
+            if self.escalations is not None:
+                await self.escalations.open(live.slug, text, live.run_id, kind="write", ref=aid)
+
+        try:
+            approved, reason = await live.scheduler.wait_approval(node_id, aid, announce)
+        except asyncio.CancelledError:  # the run stopped: nobody needs paging for it any more
+            if self.escalations is not None:
+                await self.escalations.close_ref("write", aid, "stopped")
+            raise
+        via = live.decided_via.pop(aid, "owner")
+        await self.run_store.write_approval_decide(aid, approved, reason, via)
+        await self._emit_flushed(
+            live, "write_approval_decided",
+            {"approval_id": aid, "approved": approved, "reason": reason, "via": via}, node_id, iteration,
+        )
+        if self.escalations is not None:
+            await self.escalations.close_ref("write", aid, via)
+        return approved, reason
 
     # --- lifecycle ---------------------------------------------------------
 
@@ -169,7 +217,7 @@ class RunManager:
             concurrency=snapshot.settings.concurrency,
             max_iterations_per_node=snapshot.settings.max_iterations_per_node,
             store_value=lambda n, i, port, v: self.run_store.put_blob(live.run_id, n, i, port, v),
-            gate=self._code_gate,
+            gate=lambda *a: self._gate(live, *a),
         )
         if step:
             live.step_mode = True
@@ -362,6 +410,14 @@ class RunManager:
         """Raises RunNotLive, or KeyError when nothing is waiting on node_id."""
         self._get(run_id).scheduler.provide_input(node_id, value, by, message_id)
 
+    async def decide_write(
+        self, run_id: str, approval_id: int, approved: bool, reason: str | None, via: str
+    ) -> None:
+        """Raises RunNotLive, or KeyError when approval_id is not pending in this run."""
+        live = self._get(run_id)
+        live.scheduler.decide(approval_id, approved, reason)
+        live.decided_via[approval_id] = via  # read when the gate resumes, after this returns
+
     def waiting_schema(self, run_id: str, node_id: str) -> dict | None:
         """Raises RunNotLive, or KeyError when nothing is waiting on node_id."""
         return self._get(run_id).scheduler.waiting_schema(node_id)
@@ -387,6 +443,7 @@ class RunManager:
         except RuntimeError:  # finished between the lookup and the apply
             raise RunNotLive(run_id) from None
         live.goal = self._goal(workflow)
+        live.workflow = workflow
         await self.run_store.update_snapshot(run_id, workflow)
         await self._emit_flushed(
             live, "workflow_applied", {"revision": workflow.revision, "by": by}, None, None

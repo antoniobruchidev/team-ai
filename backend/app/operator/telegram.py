@@ -21,6 +21,15 @@ MAX_WRONG_PAIRS = 10
 PAIRED_REPLY = "Paired with Harness. Messages here reach your workflows' operators."
 
 
+def _toast(data: object) -> str:
+    """What the bot answers a button tap with: the decision for Approve/Reject, else Acknowledged."""
+    if isinstance(data, str):
+        prefix, _, rest = data.partition(":")
+        if prefix in ("wr", "prop"):
+            return {"a": "Approved", "r": "Rejected"}.get(rest.partition(":")[0], "Acknowledged")
+    return "Acknowledged"
+
+
 class TelegramError(Exception):
     pass
 
@@ -287,9 +296,10 @@ class TelegramService:
             cb_chat = ((cb.get("message") or {}).get("chat") or {}).get("id")
             if chat is None or cb_chat != int(chat):
                 return
-            if self.on_callback is not None and isinstance(cb.get("data"), str):
-                await self.on_callback(cb["data"])
+            data = cb.get("data")
+            if self.on_callback is not None and isinstance(data, str):
+                await self.on_callback(data)
             try:  # best effort: Telegram refuses answers to queries older than ~15 s
-                await api.answer_callback(cb["id"], "Acknowledged")
+                await api.answer_callback(cb["id"], _toast(data))
             except TelegramError as e:
                 log.warning("telegram callback answer failed (%s)", e)
