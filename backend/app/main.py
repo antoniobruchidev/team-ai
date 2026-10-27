@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import login, models, nodes, operator, runs, telegram, workflows, ws
+from app.api import login, models, nodes, operator, runs, secrets, telegram, workflows, ws
 from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate
@@ -24,6 +24,7 @@ from app.operator.wake import WakeService
 from app.providers.catalog import Catalog
 from app.store.bus import Bus
 from app.store.runs import RunStore
+from app.store.secrets import SecretStore
 from app.store.workflows import WorkflowStore
 from app.tokens import TokenStore
 
@@ -140,7 +141,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.workflow_bus = Bus()
     app.state.catalog = Catalog(app.state.settings.models_yaml)
     app.state.tokens = TokenStore(app.state.settings.tokens_dir)
-    for module in (workflows, nodes, models, runs, operator, telegram):
+    app.state.secrets = SecretStore(app.state.settings.tokens_dir / "secrets.json")
+    for module in (workflows, nodes, models, runs, operator, telegram, secrets):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(ws.router)
     app.include_router(operator.ws_router)

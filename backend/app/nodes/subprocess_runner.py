@@ -6,6 +6,7 @@ import sys
 from collections.abc import Callable
 
 from app.nodes.base import NodeError
+from app.store.secrets import mask
 
 BOOTSTRAP = r'''
 import json, sys, traceback
@@ -35,6 +36,9 @@ class _LogWriter:
 payload = json.loads(sys.stdin.read())
 outputs = payload["outputs"]
 ns = {"inputs": payload["inputs"], "goal": payload.get("goal"), "__name__": "__harness__"}
+ns.update(payload.get("extra") or {})
+if payload.get("secrets") is not None:
+    ns["secrets"] = payload["secrets"]
 real = sys.stdout
 writer = _LogWriter(real)
 sys.stdout = writer
@@ -78,9 +82,23 @@ async def run_python(
     cancelled: Callable[[], bool],
     *,
     goal: dict | None = None,
+    python: str = sys.executable,
+    extra: dict | None = None,
+    secrets: dict[str, str] | None = None,
 ) -> dict:
+    hidden = list((secrets or {}).values())
+
+    def scrub(value):
+        if isinstance(value, str):
+            return mask(value, hidden)
+        if isinstance(value, list):
+            return [scrub(v) for v in value]
+        if isinstance(value, dict):
+            return {k: scrub(v) for k, v in value.items()}
+        return value
+
     proc = await asyncio.create_subprocess_exec(
-        sys.executable, "-I", "-c", BOOTSTRAP,
+        python, "-I", "-c", BOOTSTRAP,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -94,15 +112,16 @@ async def run_python(
         async for raw in proc.stdout:
             line = raw.decode(errors="replace").rstrip("\n")
             if line.startswith("LOG "):
-                on_log(line[4:])
+                on_log(mask(line[4:], hidden))
             elif line.startswith("RESULT "):
-                result = json.loads(line[7:])
+                result = scrub(json.loads(line[7:]))
 
     async def feed_stdin() -> None:
         assert proc.stdin is not None
         try:
             payload = json.dumps(
-                {"code": code, "inputs": inputs, "outputs": outputs, "goal": goal}, default=str
+                {"code": code, "inputs": inputs, "outputs": outputs, "goal": goal,
+                 "extra": extra, "secrets": secrets}, default=str
             )
             proc.stdin.write(payload.encode())
             await proc.stdin.drain()
@@ -164,7 +183,7 @@ async def run_python(
             await asyncio.gather(stderr_task, return_exceptions=True)
             raise asyncio.CancelledError
     try:
-        stderr = (await asyncio.wait_for(stderr_task, timeout=2)).decode(errors="replace").strip()
+        stderr = mask((await asyncio.wait_for(stderr_task, timeout=2)).decode(errors="replace").strip(), hidden)
     except asyncio.TimeoutError:
         stderr = ""
     if failure:
