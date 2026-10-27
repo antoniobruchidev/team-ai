@@ -593,17 +593,25 @@ def test_notify_losing_the_pairing_race_is_409(client, operator, monkeypatch):
 S9 = "5e1f0c2a-9b7d-4c3e-8a10-0123456789ab"
 
 
-def _report(client, slug, **frame):
+@contextlib.contextmanager
+def _reporting(client, slug, **frame):
+    """The operator's MCP server: its channel open, having sent one session frame."""
     with OperatorClient(client, slug).websocket_connect(f"/ws/operator/{slug}/channel") as ws:
         ws.send_text(json.dumps({"type": "session", "pid": 1, **frame}))
         time.sleep(0.3)
+        yield ws
+
+
+def _report(client, slug, **frame):
+    with _reporting(client, slug, **frame):
+        pass
 
 
 def test_a_session_frame_drives_status_and_resume(client):
     _start(client)
     assert _status(client)["state"] == "starting"
-    _report(client, "flow", session_id=S9, status="idle", resumable=True)
-    status = _status(client)
+    with _reporting(client, "flow", session_id=S9, status="idle", resumable=True):
+        status = _status(client)
     assert status["state"] == "idle" and status["session_id"] == S9
     row = _last_session(client)
     assert row["session_id"] == S9 and row["resumable"] == 1
@@ -612,6 +620,16 @@ def test_a_session_frame_drives_status_and_resume(client):
     _start(client)  # no transcript exists anywhere: the report alone says it is resumable
     argv = _wait(lambda: b"argv:" in _scrollback(client) and _scrollback(client))
     assert f"--resume {S9}".encode() in argv
+    client.post("/api/workflows/flow/operator/stop")
+
+
+def test_status_says_disconnected_once_the_mcp_server_is_gone(client):
+    _start(client)
+    with _reporting(client, "flow", session_id=S9, status="busy", resumable=True):
+        assert _status(client)["state"] == "busy"
+    _wait(lambda: _status(client)["state"] == "disconnected")
+    with _reporting(client, "flow", session_id=S9, status="idle", resumable=True):
+        assert _status(client)["state"] == "idle"  # it came back
     client.post("/api/workflows/flow/operator/stop")
 
 

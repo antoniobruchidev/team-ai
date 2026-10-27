@@ -177,7 +177,8 @@ export type OperatorMode = 'edit' | 'monitor'
 export interface OperatorStatus {
   mode: OperatorMode
   wake_on_run_end: boolean
-  state: 'stopped' | 'starting' | 'idle' | 'busy'
+  /** disconnected: the session runs, but its harness MCP server went away after reporting. */
+  state: 'stopped' | 'starting' | 'idle' | 'busy' | 'disconnected'
   pid: number | null
   session_id: string | null
   started_at: number | null

@@ -37,6 +37,7 @@ class _Session:
     scrollback: bytearray = field(default_factory=bytearray)
     reader: asyncio.Task | None = None
     report: dict | None = None  # the latest session frame from the operator's MCP server
+    channels: int = 0  # its MCP server's open channels; none after a report means it is gone
     abandoned: bool = False  # survived its stop: counted as stopped, its pid left behind
     stopping: bool = False  # Stop was asked for; an exit without it is the session ending itself
 
@@ -265,6 +266,17 @@ class OperatorService:
             await self.run_store.operator_session_set_session_id(s.row_id, sid)
         await self.run_store.operator_session_set_resumable(s.row_id, resumable)
 
+    def channel_opened(self, slug: str) -> _Session | None:
+        """The operator's MCP server connected its channel; pass the result to channel_closed."""
+        s = self._live(slug)
+        if s is not None:
+            s.channels += 1
+        return s
+
+    def channel_closed(self, s: _Session | None) -> None:
+        if s is not None:
+            s.channels -= 1
+
     def _own_pid(self, s: _Session, pid: object) -> int | None:
         """`pid` when it is the session's process or a descendant of it (a later task kills it,
         so a forged frame must not name anyone else's process), else None."""
@@ -300,7 +312,9 @@ class OperatorService:
         state = "starting"
         info = self._session_file(s.proc.pid) if s.report is None else None
         if s.report is not None:
-            if s.report["status"] in ("idle", "busy"):
+            if s.channels == 0:  # it reported, then its MCP server went away: wakes cannot reach it
+                state = "disconnected"
+            elif s.report["status"] in ("idle", "busy"):
                 state = s.report["status"]
         elif isinstance(info, dict):
             if info.get("status") in ("idle", "busy"):

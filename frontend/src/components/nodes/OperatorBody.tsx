@@ -57,6 +57,11 @@ export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
           </button>
         ))}
       </div>
+      {state === 'disconnected' && (
+        <div className="opnode-error">
+          Its harness tools stopped answering, so wakes cannot reach it. Stop and start the operator.
+        </div>
+      )}
       <div className="opnode-note">{MODE_NOTE[mode]}</div>
       <div className="opnode-note opnode-limit">{modeLimit(status)}</div>
       {!!status?.open_escalations && (

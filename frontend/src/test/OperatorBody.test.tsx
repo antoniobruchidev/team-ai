@@ -98,6 +98,14 @@ describe('OperatorBody', () => {
     expect(screen.getByRole('button', { name: 'Stop operator' })).toBeTruthy()
   })
 
+  it('says a disconnected operator cannot be woken and offers Stop', () => {
+    useOperator.setState({ status: status({ state: 'disconnected' }) })
+    render(<OperatorBody outputs={outputs} />)
+    expect(screen.getByText('disconnected')).toBeTruthy()
+    expect(screen.getByText(/wakes cannot reach it/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Stop operator' })).toBeTruthy()
+  })
+
   it('mode switch marks the current mode and calls setMode', async () => {
     render(<OperatorBody outputs={outputs} />)
     expect(screen.getByRole('button', { name: 'edit' }).getAttribute('aria-pressed')).toBe('true')

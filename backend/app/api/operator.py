@@ -185,6 +185,7 @@ async def channel(ws: WebSocket, slug: str) -> None:
     wake = ws.app.state.wake
     queue = wake.bus.subscribe(wake_bus_key(slug))  # before the replay, so nothing is missed
     receiver = asyncio.create_task(_channel_acks(ws, wake, ws.app.state.operator))
+    session = ws.app.state.operator.channel_opened(slug)
     try:
         replay = await wake.replay(slug)
         for msg in replay:
@@ -207,3 +208,4 @@ async def channel(ws: WebSocket, slug: str) -> None:
         receiver.cancel()
         await asyncio.gather(receiver, return_exceptions=True)
         wake.bus.unsubscribe(wake_bus_key(slug), queue)
+        ws.app.state.operator.channel_closed(session)
