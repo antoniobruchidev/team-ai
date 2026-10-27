@@ -1,3 +1,5 @@
+import logging
+
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -39,6 +41,21 @@ def test_websocket_accepts_query_token(settings):
         token = c.app.state.tokens.owner_token()
         with c.websocket_connect(f"/ws/runs/nope?token={token}") as ws:
             assert ws.receive_json() == {"type": "eof"}
+
+
+@pytest.mark.parametrize(
+    ("logger", "msg", "args"),
+    [  # the shapes uvicorn logs an HTTP request and a WebSocket connection in
+        ("uvicorn.access", '%s - "%s %s HTTP/%s" %d', ("1.2.3.4:5", "GET", "/login?token=SECRET", "1.1", 303)),
+        ("uvicorn.error", '%s - "WebSocket %s" [accepted]', ("1.2.3.4:5", "/ws/runs/r?x=1&token=SECRET")),
+    ],
+)
+def test_tokens_in_urls_are_hidden_from_the_server_logs(settings, logger, msg, args):
+    create_app(settings)
+    record = logging.LogRecord(logger, logging.INFO, __file__, 1, msg, args, None)
+    assert logging.getLogger(logger).filter(record)
+    text = record.getMessage()
+    assert "SECRET" not in text and "token=***" in text
 
 
 def test_owner_token_file_is_created_mode_600(settings):

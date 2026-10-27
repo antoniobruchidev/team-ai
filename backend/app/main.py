@@ -105,6 +105,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(ws.router)
     app.include_router(operator.ws_router)
     app.include_router(login.router)
+    login.hide_url_tokens()
 
     @app.get("/healthz")
     def healthz() -> dict[str, bool]:
