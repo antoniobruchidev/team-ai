@@ -16,17 +16,6 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
 
 ## Operator terminal pane
 
-- **Mouse selection does not copy text** (found 2026-10-26, Stage 2b walk-through). Dragging
-  over the operator's output in the canvas terminal (`frontend/src/components/TerminalPane.tsx`,
-  xterm.js) selects nothing, while the same gesture works in eyeball's terminal. Likely cause:
-  Claude Code turns on terminal mouse tracking (its scrolling and "Jump to bottom" use it), and
-  xterm.js then forwards mouse events to the app instead of selecting. Shift+drag does not help:
-  with Shift held, cut and copy stay disabled. Candidate fixes: add a
-  "Copy transcript" action that copies the scrollback via `term.selectAll()` + `getSelection()`
-  or the buffer API, and copy-on-select with `navigator.clipboard` (needs a secure context:
-  works on localhost and behind `tailscale serve`, not on a plain-http LAN address).
-  Not blocking.
-
 - **`server:harness - no MCP server configured with that name` at startup** (2026-10-26, when
   running as harness-operator). Cosmetic: wakes still arrive (the run-end wake and the
   approval page both reached the operator in the walk-through). Probable cause: a startup

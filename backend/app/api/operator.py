@@ -120,8 +120,12 @@ async def terminal(ws: WebSocket, slug: str) -> None:
     # Subscribe and snapshot in the same step, so no chunk is lost or doubled.
     queue = service.terminal_bus.subscribe(slug)
     backlog = service.scrollback(slug)
+    proc = service.process(slug)
+    size = proc.size if proc else None
     receiver = asyncio.create_task(_client_to_pty(ws, service, slug))
     try:
+        if size:  # the scrollback was drawn for this size: the viewer replays it at that size first
+            await ws.send_text(json.dumps({"size": list(size)}))
         await ws.send_bytes(backlog)
         while True:
             getter = asyncio.create_task(queue.get())

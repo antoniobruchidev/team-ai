@@ -17,6 +17,45 @@ const DEFAULT_H = 420
 const MIN_W = 320
 const MIN_H = 160
 
+/** The scrollback as text, without the blank rows below the last output. */
+function transcript(term: Terminal): string {
+  const buf = term.buffer.active
+  const lines: string[] = []
+  for (let i = 0; i < buf.length; i++) {
+    const row = buf.getLine(i)
+    const text = row?.translateToString(true) ?? ''
+    if (row?.isWrapped && lines.length) lines[lines.length - 1] += text // a soft wrap, not a newline
+    else lines.push(text)
+  }
+  while (lines.length && !lines.at(-1)!.trim()) lines.pop()
+  return lines.join('\n')
+}
+
+/** The text of an OSC 52 clipboard write, or null for a query or a malformed payload. */
+function osc52Text(data: string): string | null {
+  const payload = data.slice(data.indexOf(';') + 1)
+  if (!data.includes(';') || !payload || payload === '?') return null
+  try {
+    return new TextDecoder().decode(Uint8Array.from(atob(payload), (c) => c.charCodeAt(0)))
+  } catch {
+    return null
+  }
+}
+
+/** navigator.clipboard needs a secure context (localhost or tailscale serve); a plain-http LAN
+ *  address falls back to the old copy command. */
+async function copyText(text: string): Promise<void> {
+  if (navigator.clipboard) return navigator.clipboard.writeText(text)
+  const focused = document.activeElement as HTMLElement | null
+  const area = document.createElement('textarea')
+  area.value = text
+  document.body.append(area)
+  area.select()
+  document.execCommand('copy')
+  area.remove()
+  focused?.focus() // give the keyboard back to the terminal
+}
+
 /** Floating window over the canvas showing the operator's Claude Code session. */
 export default function TerminalPane({ slug, popout }: { slug: string; popout: boolean }) {
   const mode = useOperator((s) => s.status?.mode)
@@ -24,6 +63,8 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
   const togglePane = useOperator((s) => s.togglePane)
   const rootRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
+  const termRef = useRef<Terminal | null>(null)
+  const [copied, setCopied] = useState(false)
   // null x/y: not moved yet, pinned to the bottom-right of the canvas
   const [box, setBox] = useState<Box | null>(null)
   const [size, setSize] = useState({ w: DEFAULT_W, h: DEFAULT_H })
@@ -43,6 +84,13 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
     const fit = new FitAddon()
     term.loadAddon(fit)
     term.open(body)
+    termRef.current = term
+    // Claude Code draws its own selection and copies it with OSC 52 ("c;<base64>").
+    term.parser.registerOscHandler(52, (data) => {
+      const text = osc52Text(data)
+      if (text !== null) void copyText(text)
+      return true
+    })
     const ws = new WebSocket(terminalSocketUrl(slug))
     ws.binaryType = 'arraybuffer'
     const encoder = new TextEncoder()
@@ -50,7 +98,10 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
     const sendSize = () => {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ resize: [term.cols, term.rows] }))
     }
+    // The scrollback was drawn for the session's size: fitting before it is replayed would garble it.
+    let replayed = false
     const doFit = () => {
+      if (!replayed) return
       try {
         fit.fit()
       } catch {
@@ -59,15 +110,23 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
       sendSize()
     }
 
-    ws.onopen = doFit
     ws.onclose = () => term.write('\r\n[disconnected]\r\n')
     ws.onmessage = (m) => {
-      if (m.data instanceof ArrayBuffer) term.write(new Uint8Array(m.data))
+      if (typeof m.data === 'string') {
+        const size = (JSON.parse(m.data) as { size?: [number, number] }).size
+        if (size) term.resize(size[0], size[1])
+      } else if (m.data instanceof ArrayBuffer) {
+        if (replayed) term.write(new Uint8Array(m.data))
+        else
+          term.write(new Uint8Array(m.data), () => {
+            replayed = true // the first binary frame is the scrollback
+            doFit()
+          })
+      }
     }
     term.onData((d) => {
       if (ws.readyState === WebSocket.OPEN) ws.send(encoder.encode(d))
     })
-    doFit()
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(doFit)
     observer?.observe(body)
 
@@ -76,8 +135,17 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
       ws.onclose = null
       ws.close()
       term.dispose()
+      termRef.current = null
     }
   }, [slug])
+
+  const copy = async () => {
+    const term = termRef.current
+    if (!term) return
+    await copyText(transcript(term))
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1500)
+  }
 
   const drag = (e: PointerEvent<HTMLDivElement>) => {
     const root = rootRef.current
@@ -140,6 +208,9 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
     >
       <div className="termpane-title" onPointerDown={drag}>
         <span>{`Operator · ${slug} · ${mode ?? '…'}`}</span>
+        <button onClick={() => void copy()} title="Copy the whole transcript (drag to copy a part)">
+          {copied ? 'Copied' : 'Copy all'}
+        </button>
         {!popout && (
           <button
             onClick={() =>

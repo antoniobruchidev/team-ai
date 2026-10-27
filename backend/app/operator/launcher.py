@@ -35,6 +35,7 @@ class PtyProcess:
         self._chunks: asyncio.Queue[bytes] = asyncio.Queue()
         self._pending = bytearray()
         self._writing = False
+        self.size: tuple[int, int] | None = None  # (cols, rows) from the last resize
         os.set_blocking(master, False)
         self._loop = asyncio.get_running_loop()
         self._loop.add_reader(master, self._on_readable)
@@ -121,6 +122,7 @@ class PtyProcess:
     def resize(self, cols: int, rows: int) -> None:
         if self._master is not None:
             fcntl.ioctl(self._master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        self.size = (cols, rows)
 
     def alive(self) -> bool:
         return self._proc.poll() is None

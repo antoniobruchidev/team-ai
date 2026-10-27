@@ -5,15 +5,41 @@ import TerminalPane from '../components/TerminalPane'
 import { useOperator } from '../store/operator'
 import type { OperatorStatus } from '../types'
 
+const fit = vi.hoisted(() => vi.fn())
 const term = vi.hoisted(() => ({
-  write: vi.fn(),
+  write: vi.fn((_data: unknown, done?: () => void) => done?.()),
+  resize: vi.fn(),
   onData: vi.fn(),
   open: vi.fn(),
   dispose: vi.fn(),
   loadAddon: vi.fn(),
+  parser: { registerOscHandler: vi.fn() },
+  buffer: { active: { length: 0, getLine: ((): unknown => undefined) as (i: number) => unknown } },
   cols: 100,
   rows: 30,
 }))
+
+const clipboard = { writeText: vi.fn(() => Promise.resolve()) }
+
+/** Rows of the buffer; a row starting with '~' continues the one above (a soft wrap). */
+function setBuffer(rows: string[]) {
+  term.buffer.active = {
+    length: rows.length,
+    getLine: (i: number) => ({
+      isWrapped: rows[i]!.startsWith('~'),
+      translateToString: () => rows[i]!.replace(/^~/, ''),
+    }),
+  }
+}
+
+function osc52() {
+  const call = term.parser.registerOscHandler.mock.calls.find((c) => c[0] === 52)!
+  return call[1] as (data: string) => boolean
+}
+
+function b64(text: string) {
+  return btoa(String.fromCharCode(...new TextEncoder().encode(text)))
+}
 
 vi.mock('@xterm/xterm', () => ({
   Terminal: function Terminal() {
@@ -22,7 +48,7 @@ vi.mock('@xterm/xterm', () => ({
 }))
 vi.mock('@xterm/addon-fit', () => ({
   FitAddon: function FitAddon() {
-    return { fit: () => {} }
+    return { fit }
   },
 }))
 vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
@@ -51,6 +77,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   FakeSocket.instances = []
   vi.stubGlobal('WebSocket', FakeSocket)
+  Object.defineProperty(navigator, 'clipboard', { value: clipboard, configurable: true })
+  setBuffer([])
   useOperator.setState({
     status: { mode: 'edit', state: 'idle' } as OperatorStatus,
     paneOpen: true,
@@ -59,14 +87,30 @@ beforeEach(() => {
 })
 
 describe('TerminalPane', () => {
-  it('sends a resize text frame on open and cleans up on unmount', () => {
+  it('replays the scrollback at the size it was drawn for, then fits and sends its own size', () => {
     const { unmount } = render(<TerminalPane slug="example-loop" popout={false} />)
     const sock = FakeSocket.instances[0]!
     sock.onopen?.()
+    expect(sock.send).not.toHaveBeenCalled() // nothing is fitted before the replay
+    sock.onmessage?.({ data: JSON.stringify({ size: [91, 33] }) })
+    expect(term.resize).toHaveBeenCalledWith(91, 33)
+    fit.mockClear()
+    sock.onmessage?.({ data: new Uint8Array([104, 105]).buffer })
+    expect(term.resize.mock.invocationCallOrder[0]).toBeLessThan(term.write.mock.invocationCallOrder.at(-1)!)
+    expect(fit).toHaveBeenCalled()
     expect(sock.send).toHaveBeenCalledWith(JSON.stringify({ resize: [100, 30] }))
     unmount()
     expect(sock.close).toHaveBeenCalled()
     expect(term.dispose).toHaveBeenCalled()
+  })
+
+  it('fits after the scrollback when the server sends no size', () => {
+    render(<TerminalPane slug="example-loop" popout={false} />)
+    const sock = FakeSocket.instances[0]!
+    sock.onopen?.()
+    sock.onmessage?.({ data: new ArrayBuffer(0) })
+    expect(term.resize).not.toHaveBeenCalled()
+    expect(sock.send).toHaveBeenCalledWith(JSON.stringify({ resize: [100, 30] }))
   })
 
   it('writes a notice when the socket closes', () => {
@@ -75,7 +119,7 @@ describe('TerminalPane', () => {
     expect(term.write).toHaveBeenCalledWith('\r\n[disconnected]\r\n')
   })
 
-  it('pop-out loads and polls status, shows the mode, has no buttons', () => {
+  it('pop-out loads and polls status, shows the mode, has only Copy all', () => {
     const load = vi.fn()
     const startPolling = vi.fn()
     const stopPolling = vi.fn()
@@ -84,7 +128,7 @@ describe('TerminalPane', () => {
     expect(load).toHaveBeenCalledWith('example-loop')
     expect(startPolling).toHaveBeenCalledWith('example-loop')
     expect(screen.getByText('Operator · example-loop · edit')).toBeTruthy()
-    expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Copy all'])
     unmount()
     expect(stopPolling).toHaveBeenCalled()
   })
@@ -106,7 +150,7 @@ describe('TerminalPane', () => {
     render(<TerminalPane slug="example-loop" popout={false} />)
     const buf = new Uint8Array([104, 105]).buffer
     FakeSocket.instances[0]!.onmessage?.({ data: buf })
-    expect(term.write).toHaveBeenCalledWith(new Uint8Array([104, 105]))
+    expect(term.write).toHaveBeenCalledWith(new Uint8Array([104, 105]), expect.any(Function))
   })
 
   it('sends typed input as a binary frame', () => {
@@ -121,5 +165,34 @@ describe('TerminalPane', () => {
     render(<TerminalPane slug="example-loop" popout={false} />)
     await userEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(togglePane).toHaveBeenCalled()
+  })
+
+  it('Copy all copies the whole transcript, dropping trailing blank lines', async () => {
+    setBuffer(['first', 'second', '', ''])
+    render(<TerminalPane slug="example-loop" popout={false} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Copy all' }))
+    expect(clipboard.writeText).toHaveBeenCalledWith('first\nsecond')
+    expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy()
+  })
+
+  it('Copy all joins rows the terminal only wrapped', async () => {
+    setBuffer(['a long line that', '~ the pane wrapped', 'next line'])
+    render(<TerminalPane slug="example-loop" popout={false} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Copy all' }))
+    expect(clipboard.writeText).toHaveBeenCalledWith('a long line that the pane wrapped\nnext line')
+  })
+
+  it("copies what the session selects, sent as OSC 52", () => {
+    render(<TerminalPane slug="example-loop" popout={false} />)
+    expect(osc52()(`c;${b64('héllo wörld')}`)).toBe(true)
+    expect(clipboard.writeText).toHaveBeenCalledWith('héllo wörld')
+  })
+
+  it('ignores an OSC 52 clipboard query and a malformed payload', () => {
+    render(<TerminalPane slug="example-loop" popout={false} />)
+    expect(osc52()('c;?')).toBe(true)
+    expect(osc52()('c;not base64!')).toBe(true)
+    expect(osc52()('nonsense')).toBe(true)
+    expect(clipboard.writeText).not.toHaveBeenCalled()
   })
 })
