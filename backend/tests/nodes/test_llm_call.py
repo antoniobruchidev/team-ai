@@ -36,6 +36,12 @@ class Recorder:
     def usage(self, tokens_in, tokens_out, model):
         self.usages.append((tokens_in, tokens_out, model))
 
+    def tools(self):
+        return []
+
+    async def call_tool(self, name, arguments):
+        raise AssertionError("no tools are wired")
+
 
 class Capture(FakeProvider):
     def __init__(self, reply=None):

@@ -28,9 +28,18 @@ class ToolRefused(Exception):
     to the calling LLM."""
 
 
+TOOL_TEXT_MAX = 20000  # characters of a tool result the model reads
+
+
+def cut_text(text: str, limit: int = TOOL_TEXT_MAX) -> str:
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit]}\n[cut: {len(text) - limit} more characters]"
+
+
 def tool_error(exc: Exception) -> str:
-    """The tool result text an LLM gets for a call that refused or failed."""
-    return f"refused: {exc}" if isinstance(exc, ToolRefused) else f"error: {exc}"
+    """The tool result text an LLM gets for a call that refused or failed (cut to size)."""
+    return cut_text(f"refused: {exc}" if isinstance(exc, ToolRefused) else f"error: {exc}")
 
 
 class RunContext(Protocol):

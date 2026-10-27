@@ -199,12 +199,14 @@ async def test_only_wired_tools_are_offered(manager, provider, tmp_path):
     a, b, c = _py("a", "Shout"), _py("b", "Shout"), _py("c", "Unwired", code="result = 1")
     lib = Node(id="lib", type="lib:gh-issues@1", title="")
     await _approve(manager, a, b, c)
-    p = provider(_done("ok"))
+    p = provider(_done("", [_call("c1", "lib", repo="a/b", limit=1)]), _done("ok"))
     wf = _wf([a, b, lib])
     wf.nodes.append(c)
     record = await manager.start(wf)
     run, _ = await _finished(manager, record.id)
     assert run.status == "completed"
+    assert _tool_messages(p.reqs[1]) == [("c1", '{"out": []}', False)]
+    assert set(await manager.run_store.library_last_ran()) == {"lib:gh-issues@1"}  # as a step run records
     py_desc = "Runs Python code in a killable subprocess (no sandbox)"
     py_schema = {"type": "object", "properties": {"input": {}}, "required": ["input"]}
     assert p.reqs[0].tools == [
@@ -231,11 +233,14 @@ async def test_a_write_tool_call_waits_and_a_rejection_goes_back_to_the_llm(mana
         _done("", [_call("c2", "send", input="two")]),
         _done("sent"),
     )
-    record = await manager.start(_wf([py]))
+    wf = _wf([py])
+    wf.nodes[3].title = "Writer"
+    record = await manager.start(wf)
     req = await _requested(manager, record.id)
     assert req.node_id == "py" and req.payload["inputs"] == {"input": "one"}
     assert manager.overlay(await manager.run_store.get_run(record.id)).status == "waiting"
-    assert manager.escalations.opened[0]["text"] == 'Flow: Send wants to run. Inputs: {"input": "one"}'
+    assert manager.escalations.opened[0]["text"] == (
+        'Flow: Send wants to run (called by Writer as a tool). Inputs: {"input": "one"}')
     await manager.decide_write(record.id, req.payload["approval_id"], False, "no", "canvas")
     req2 = await _requested(manager, record.id, 2)
     assert req2.payload["inputs"] == {"input": "two"}
@@ -285,7 +290,7 @@ async def test_an_unknown_tool_name_is_an_error_result(manager, provider):
 async def test_wired_inputs_are_fixed_and_not_parameters(manager, provider):
     py = _py("py", "Join", code="result = inputs['a'] + '-' + inputs['b']", inputs=("a", "b"))
     await _approve(manager, py)
-    p = provider(_done("", [_call("c1", "join", a="evil", b="x")]), _done("joined"))
+    p = provider(_done("", [_call("c1", "join", a="evil", b="x", zzz="made up")]), _done("joined"))
     wired = Edge(id="e3", source="src", source_port="text", target="py", target_port="a")
     record = await manager.start(_wf([py], [wired]))
     run, events = await _finished(manager, record.id)
@@ -293,6 +298,83 @@ async def test_wired_inputs_are_fixed_and_not_parameters(manager, provider):
     assert p.reqs[0].tools[0].input_schema == {"type": "object", "properties": {"b": {}}, "required": ["b"]}
     assert _tool_messages(p.reqs[1]) == [("c1", '{"result": "hi-x"}', False)]
     assert not [e for e in events if e.node_id == "py"]  # a wired input never fires a tool-only node
+    [called] = [e.payload for e in events if e.type == "tool_called"]
+    assert called["arguments"] == {"b": "x"}  # neither the wired port nor a made-up key
+
+
+async def test_a_made_up_argument_never_reaches_the_node(manager, provider):
+    py = _py("py", "Keys", code="result = sorted(inputs)")
+    await _approve(manager, py)
+    p = provider(_done("", [_call("c1", "keys", input="a", zzz="b")]), _done("ok"))
+    record = await manager.start(_wf([py]))
+    await _finished(manager, record.id)
+    assert _tool_messages(p.reqs[1]) == [("c1", '{"result": ["input"]}', False)]
+
+
+async def test_a_wired_input_with_no_value_yet_refuses_the_call(manager, provider):
+    py = _py("py", "Join", code="result = inputs['a'] + inputs['b']", inputs=("a", "b"))
+    await _approve(manager, py)
+    p = provider(_done("", [_call("c1", "join", b="x")]), _done("ok"))
+    wf = _wf([py], [Edge(id="e3", source="op", source_port="hint", target="py", target_port="a")])
+    wf.nodes[1].config = {"outputs": ["hint"]}  # the operator never emits it
+    record = await manager.start(wf)
+    run, events = await _finished(manager, record.id)
+    assert run.status == "completed"
+    assert _tool_messages(p.reqs[1]) == [("c1", "refused: input a has no value yet", True)]
+    assert [e.payload for e in events if e.type == "tool_result"] == [
+        {"tool": "join", "node_id": "py", "error": "refused: input a has no value yet"}]
+
+
+async def test_an_unknown_tool_name_is_recorded(manager, provider):
+    provider(_done("", [_call("c1", "nope", x=1)]), _done("sorry"))
+    record = await manager.start(_wf([]))
+    _, events = await _finished(manager, record.id)
+    assert [(e.type, e.node_id, e.payload) for e in events if e.type.startswith("tool_")] == [
+        ("tool_called", "llm", {"tool": "nope", "node_id": None, "arguments": {}}),
+        ("tool_result", "llm", {"tool": "nope", "node_id": None, "error": "error: unknown tool nope"}),
+    ]
+
+
+async def test_a_long_tool_error_is_cut_in_the_event(manager, provider):
+    py = _py("py", "Boom", code="raise ValueError('x' * 5000)")
+    await _approve(manager, py)
+    p = provider(_done("", [_call("c1", "boom", input="a")]), _done("ok"))
+    record = await manager.start(_wf([py]))
+    _, events = await _finished(manager, record.id)
+    [result] = [e.payload for e in events if e.type == "tool_result"]
+    assert len(result["error"]) < 2100 and result["error"].endswith("more characters]")
+    [(_, content, failed)] = _tool_messages(p.reqs[1])
+    assert failed and content.startswith("error: ") and len(content) > 5000
+
+
+def _llm(nid):
+    return Node(id=nid, type="llm_call", title=nid, config={"provider": "fake", "include_goal": False})
+
+
+async def test_an_llm_that_is_its_own_tool_is_refused(manager, provider):
+    p = provider(_done("", [_call("c1", "llm", input="again")]), _done("ok"))
+    wf = _wf([])
+    wf.nodes[3].title = "llm"
+    wf.edges.append(_tool("llm"))
+    record = await manager.start(wf)
+    run, _ = await _finished(manager, record.id)
+    assert run.status == "completed" and len(p.reqs) == 2
+    assert _tool_messages(p.reqs[1]) == [("c1", "refused: llm is already running in this call", True)]
+
+
+async def test_tool_calls_nest_at_most_4_deep(manager, provider):
+    names = ["l1", "l2", "l3", "l4", "l5"]
+    nested = [_llm(n) for n in names]
+    chain = [Edge(id=f"t-{b}", kind="tool", source=b, source_port="tool", target=a, target_port="tools")
+             for a, b in zip(names, names[1:])]
+    calls = [_done("", [_call(f"c{i}", n, input="go")]) for i, n in enumerate(names)]
+    p = provider(*calls, *[_done(f"d{i}") for i in range(5)])
+    wf = _wf(nested[:1], chain)
+    wf.nodes.extend(nested[1:])
+    record = await manager.start(wf)
+    run, _ = await _finished(manager, record.id)
+    assert run.status == "completed" and run.goal_result == "d4"
+    assert _tool_messages(p.reqs[5]) == [("c4", "refused: tool calls nest deeper than 4", True)]
 
 
 def test_tool_edge_into_a_node_that_takes_no_tools_is_an_error():
@@ -315,3 +397,23 @@ def test_tool_edge_into_a_node_that_takes_no_tools_is_an_error():
         "back": "a tool edge cannot be a back edge",
     }
     assert "t-py" in {e.id for e in out.edges} and not [i for i in issues if i.edge_id == "t-py"]
+
+
+def test_tool_edges_may_not_form_a_cycle():
+    registry = Registry()
+    register_builtin(registry)
+    a, b, c = _llm("a"), _llm("b"), _llm("c")
+
+    def t(src, dst):
+        return Edge(id=f"{src}>{dst}", kind="tool", source=src, source_port="tool", target=dst,
+                    target_port="tools")
+
+    wf = _wf([], [t("llm", "llm"), t("a", "b"), t("b", "a"), t("c", "a"), t("py", "llm")])
+    wf.nodes.extend([a, b, c, _py("py")])
+    _, issues = validate(wf, registry)
+    errors = {i.edge_id: i.message for i in issues if i.level == "error"}
+    assert errors == {"llm>llm": "tool edges form a cycle", "a>b": "tool edges form a cycle",
+                      "b>a": "tool edges form a cycle"}
+    wf.edges.extend([t("a", "c")])  # a -> c -> a: a longer loop through the same nodes
+    _, issues = validate(wf, registry)
+    assert {i.edge_id for i in issues if i.level == "error"} == {"llm>llm", "a>b", "b>a", "c>a", "a>c"}

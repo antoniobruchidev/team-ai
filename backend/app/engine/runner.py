@@ -12,7 +12,7 @@ from app.engine.codegate import CodeGate
 from app.engine.events import EventType, RunEvent
 from app.engine.graph import Workflow, slugify
 from app.engine.scheduler import Scheduler
-from app.nodes.base import NodeError, Port, ToolRefused, tool_error
+from app.nodes.base import NodeError, Port, ToolRefused, cut_text, tool_error
 from app.nodes.registry import Registry
 from app.providers.base import ToolSpec
 from app.providers.catalog import Catalog
@@ -22,6 +22,8 @@ from app.store.runs import RunRecord, RunStore, deref
 log = logging.getLogger(__name__)
 
 CODE_WAITS = "code waits for the owner's approval"
+TOOL_EVENT_ERROR_MAX = 2000
+MAX_TOOL_DEPTH = 4  # tools calling tools (an LLM node wired as a tool), at most this deep
 # JSON Schema for each port type, offered to an LLM as a tool argument's type.
 _ARG_SCHEMA = {
     "text": {"type": "string"}, "number": {"type": "number"}, "boolean": {"type": "boolean"},
@@ -61,9 +63,13 @@ class _LiveRun:
 class NodeContext:
     """The real RunContext handed to node types."""
 
-    def __init__(self, manager: RunManager, live: _LiveRun, node_id: str, iteration: int) -> None:
+    def __init__(
+        self, manager: RunManager, live: _LiveRun, node_id: str, iteration: int,
+        chain: tuple[str, ...] = (),
+    ) -> None:
         self._m = manager
         self._live = live
+        self._chain = chain  # the nodes whose tool calls led here, outermost first
         self.run_id = live.run_id
         self.node_id = node_id
         self.iteration = iteration
@@ -140,7 +146,7 @@ class NodeContext:
         named: list[tuple[str, str]] = []
         taken: set[str] = set()
         for node in self._live.scheduler.tool_nodes(self.node_id):
-            base = slugify(node.title)[:60] or node.id
+            base = slugify(node.title)[:60] or slugify(node.id)[:60] or "tool"
             name, n = base, 1
             while name in taken:
                 n += 1
@@ -152,8 +158,8 @@ class NodeContext:
     def tools(self) -> list[ToolSpec]:
         specs = []
         for name, nid in self._tool_names():
-            node_type, _, ports, held, _ = self._live.scheduler.tool_parts(nid)
-            free = [p for p in ports if p.name not in held]
+            node_type, _, ports, wired, _, _ = self._live.scheduler.tool_parts(nid)
+            free = [p for p in ports if p.name not in wired]
             said = node_type.input_descriptions()
             lines = [f"- {p.name}: {said[p.name]}" for p in free if said.get(p.name)]
             description = node_type.description + ("\n\nInputs:\n" + "\n".join(lines) if lines else "")
@@ -163,32 +169,54 @@ class NodeContext:
     async def call_tool(self, name: str, arguments: dict) -> dict:
         """Run a wired tool node out of band: through the code gate and the write gate, with
         no node events of its own, no outputs on its edges and no new iteration."""
-        nid = dict(self._tool_names()).get(name)
-        if nid is None:
-            raise NodeError(f"unknown tool {name}")
-        node_type, config, ports, held, iteration = self._live.scheduler.tool_parts(nid)
-        inputs = {p.name: arguments.get(p.name) for p in ports} | held  # wired values win
         live, store = self._live, self._m.run_store
+        nid = dict(self._tool_names()).get(name)
         base = {"tool": name, "node_id": nid}
-        args = {k: await store.put_blob(live.run_id, nid, iteration, f"tool_in:{k}", v)
-                for k, v in arguments.items()}
+        if nid is None:  # no node to name the ports: no arguments are kept
+            raise await self._tool_failed(base, {}, NodeError(f"unknown tool {name}"))
+        node_type, config, ports, wired, held, iteration = live.scheduler.tool_parts(nid)
+        names = [p.name for p in ports]
+        # Only input ports reach the node, and wired values win over the model's.
+        inputs = {p: arguments.get(p) for p in names} | held
+        args = {k: await store.put_blob(live.run_id, nid, iteration, f"tool_in:{k}", arguments[k])
+                for k in names if k in arguments and k not in wired}
+        chain = (*self._chain, self.node_id)
+        if nid in chain:
+            raise await self._tool_failed(base, args, ToolRefused(f"{name} is already running in this call"))
+        if len(chain) > MAX_TOOL_DEPTH:
+            raise await self._tool_failed(base, args, ToolRefused(f"tool calls nest deeper than {MAX_TOOL_DEPTH}"))
+        if missing := sorted(wired - held.keys()):
+            raise await self._tool_failed(base, args, ToolRefused(f"input {missing[0]} has no value yet"))
         await self.event("tool_called", {**base, "arguments": args})
         try:
-            await self._m._tool_gate(live, nid, iteration, node_type, config, inputs)
+            await self._m._tool_gate(live, nid, iteration, node_type, config, inputs, called_by=self.node_id)
             try:
                 outputs = dict(await node_type.run(
-                    NodeContext(self._m, live, nid, iteration), inputs, config) or {})
+                    NodeContext(self._m, live, nid, iteration, chain), inputs, config) or {})
             except NodeError:
                 raise
             except Exception as exc:  # noqa: BLE001 - a broken tool is the LLM's error to see
                 raise NodeError(str(exc)) from exc
         except (ToolRefused, NodeError) as exc:
-            await self.event("tool_result", {**base, "error": tool_error(exc)})
+            await self._tool_result(base, {"error": tool_error(exc)})
             raise
+        if node_type.library() is not None:  # last-ran, as a step run records it
+            await store.library_ran(node_type.name, time.time())
         stored = {k: await store.put_blob(live.run_id, nid, iteration, f"tool:{k}", v)
                   for k, v in outputs.items()}
-        await self.event("tool_result", {**base, "outputs": stored})
+        await self._tool_result(base, {"outputs": stored})
         return outputs
+
+    async def _tool_failed(self, base: dict, args: dict, exc: Exception) -> Exception:
+        """Record a call that never reached the tool node; returns exc for the caller to raise."""
+        await self.event("tool_called", {**base, "arguments": args})
+        await self._tool_result(base, {"error": tool_error(exc)})
+        return exc
+
+    async def _tool_result(self, base: dict, result: dict) -> None:
+        if "error" in result:  # a traceback can be long: the event keeps its start
+            result = {"error": cut_text(result["error"], TOOL_EVENT_ERROR_MAX)}
+        await self.event("tool_result", {**base, **result})
 
 
 Hook = Callable[[_LiveRun, RunEvent], Awaitable[None]]
@@ -222,10 +250,11 @@ class RunManager:
             self.code_gate.is_approved(t) for t in node_type.code_texts(config)
         )
 
-    async def _write_decision(self, live: _LiveRun, nid, iteration, node_type, config, inputs):
+    async def _write_decision(self, live: _LiveRun, nid, iteration, node_type, config, inputs,
+                              called_by: str | None = None):
         if node_type.effect(config) != "write":
             return True, None
-        return await self.write_gate(live, nid, iteration, inputs)
+        return await self.write_gate(live, nid, iteration, inputs, called_by=called_by)
 
     async def _gate(self, live: _LiveRun, nid, iteration, node_type, config, inputs) -> bool:
         if not self._code_approved(node_type, config):
@@ -237,23 +266,33 @@ class RunManager:
             return False
         return True
 
-    async def _tool_gate(self, live: _LiveRun, nid, iteration, node_type, config, inputs) -> None:
+    async def _tool_gate(
+        self, live: _LiveRun, nid, iteration, node_type, config, inputs, *, called_by: str
+    ) -> None:
         """Raises ToolRefused: the reason goes back to the LLM and the run goes on."""
         if not self._code_approved(node_type, config):
             raise ToolRefused(CODE_WAITS)
-        approved, reason = await self._write_decision(live, nid, iteration, node_type, config, inputs)
+        approved, reason = await self._write_decision(
+            live, nid, iteration, node_type, config, inputs, called_by
+        )
         if not approved:
             raise ToolRefused(reason or "rejected by the owner")
 
     async def write_gate(
-        self, live: _LiveRun, node_id: str, iteration: int | None, inputs: dict
+        self, live: _LiveRun, node_id: str, iteration: int | None, inputs: dict,
+        *, called_by: str | None = None,
     ) -> tuple[bool, str | None]:
         """Ask the owner, on the canvas and the bot, whether node_id may write with these
-        inputs; returns (approved, reason) once decided."""
+        inputs; returns (approved, reason) once decided. called_by: the LLM node calling it
+        as a tool."""
         aid = await self.run_store.write_approval_add(live.run_id, live.slug, node_id, iteration, inputs)
-        node = next((n for n in live.workflow.nodes if n.id == node_id), None)
-        title = (node.title if node is not None else "") or node_id
-        text = (f"{live.workflow.name}: {title} wants to run. "
+
+        def title(nid: str) -> str:
+            node = next((n for n in live.workflow.nodes if n.id == nid), None)
+            return (node.title if node is not None else "") or nid
+
+        caller = f" (called by {title(called_by)} as a tool)" if called_by is not None else ""
+        text = (f"{live.workflow.name}: {title(node_id)} wants to run{caller}. "
                 f"Inputs: {json.dumps(inputs, default=str)[:600]}")
 
         async def announce() -> None:

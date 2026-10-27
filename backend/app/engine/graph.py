@@ -98,6 +98,28 @@ def _tool_edge_problem(edge: Edge, nodes: dict[str, Node], registry: Registry) -
     return None if accepts else f"{target.type} takes no tools"
 
 
+def _tool_cycle_edges(edges: list[Edge]) -> set[str]:
+    """Ids of tool edges on a cycle of tool edges (a node its own tool, two LLMs each other's):
+    calling one would nest model calls without end."""
+    tool = [e for e in edges if e.kind == "tool"]
+    out: dict[str, set[str]] = {}
+    for e in tool:
+        out.setdefault(e.source, set()).add(e.target)
+
+    def reaches(start: str, goal: str) -> bool:
+        seen, todo = set(), [start]
+        while todo:
+            nid = todo.pop()
+            if nid == goal:
+                return True
+            if nid not in seen:
+                seen.add(nid)
+                todo.extend(out.get(nid, ()))
+        return False
+
+    return {e.id for e in tool if reaches(e.target, e.source)}
+
+
 def validate(wf: Workflow, registry: Registry) -> tuple[Workflow, list[ValidationIssue]]:
     issues: list[ValidationIssue] = []
     ports: dict[str, tuple[list[Port], list[Port]]] = {}
@@ -140,6 +162,7 @@ def validate(wf: Workflow, registry: Registry) -> tuple[Workflow, list[Validatio
             )
         )
 
+    in_cycle = _tool_cycle_edges(wf.edges)
     kept: list[Edge] = []
     target_counts: dict[tuple[str, str], int] = {}
     for e in wf.edges:
@@ -153,7 +176,8 @@ def validate(wf: Workflow, registry: Registry) -> tuple[Workflow, list[Validatio
             continue
         if e.kind == "tool":
             kept.append(e)
-            if problem := _tool_edge_problem(e, nodes, registry):
+            if problem := ("tool edges form a cycle" if e.id in in_cycle
+                           else _tool_edge_problem(e, nodes, registry)):
                 issues.append(ValidationIssue(level="error", message=problem, edge_id=e.id))
             continue
         if e.source not in ports or e.target not in ports:

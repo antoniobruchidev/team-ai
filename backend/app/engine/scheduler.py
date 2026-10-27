@@ -236,12 +236,15 @@ class Scheduler:
         """The nodes wired into node_id by tool edges, in edge order."""
         return [self._nodes[src] for src in self._tool_sources.get(node_id, []) if src in self._nodes]
 
-    def tool_parts(self, node_id: str) -> tuple[NodeType, Any, list[Port], dict[str, Any], int]:
-        """What a tool call on node_id needs: its type, config, input ports, the values its
-        data-wired inputs hold now (wired ports with no value yet hold None), and its
+    def tool_parts(
+        self, node_id: str
+    ) -> tuple[NodeType, Any, list[Port], set[str], dict[str, Any], int]:
+        """What a tool call on node_id needs: its type, config, input ports, its data-wired
+        ports, the values those hold now (a port with no value yet is absent), and its
         current iteration."""
-        held = {p: self._values.get((node_id, p)) for p in self._connected[node_id]}
-        return (self._types[node_id], self._configs[node_id], self._in_ports[node_id], held,
+        wired = set(self._connected[node_id])
+        held = {p: self._values[(node_id, p)] for p in wired if (node_id, p) in self._values}
+        return (self._types[node_id], self._configs[node_id], self._in_ports[node_id], wired, held,
                 self._iterations[node_id])
 
     def provide_input(self, node_id: str, value: Any, by: str = "owner", message_id: int | None = None) -> None:

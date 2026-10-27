@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from app.nodes.base import NodeError, NodeType, Port, ToolRefused, tool_error
+from app.nodes.base import NodeError, NodeType, Port, ToolRefused, cut_text, tool_error
 from app.providers.base import Done, Message, ProviderError, ProviderRequest, TextDelta
 from app.templating import render
 
@@ -27,14 +27,8 @@ class LlmCallConfig(BaseModel):
     max_tool_rounds: int = 8
 
 
-TOOL_RESULT_MAX = 20000  # characters of a tool's outputs the model reads
-
-
 def _tool_text(outputs: dict) -> str:
-    text = json.dumps(outputs, default=str)
-    if len(text) <= TOOL_RESULT_MAX:
-        return text
-    return f"{text[:TOOL_RESULT_MAX]}\n[cut: {len(text) - TOOL_RESULT_MAX} more characters]"
+    return cut_text(json.dumps(outputs, default=str))
 
 
 def _goal_block(goal: dict) -> str:
@@ -111,7 +105,7 @@ class LlmCall(NodeType):
 
         messages = [Message(role="system", content=system)] if system else []
         messages.append(Message(role="user", content=user))
-        tools = ctx.tools() if hasattr(ctx, "tools") else []  # bare test contexts offer none
+        tools = ctx.tools()
         req = ProviderRequest(
             model=config.model,
             messages=messages,
