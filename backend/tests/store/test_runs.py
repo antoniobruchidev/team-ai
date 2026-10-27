@@ -92,6 +92,8 @@ async def test_mark_interrupted_stops_paging_for_pending_writes_of_interrupted_r
     await store.mark_interrupted()
     assert (await store.esc_get(page))["acked_via"] == "interrupted"
     assert (await store.esc_get(kept))["acked_at"] is None
+    assert (await store.write_approval_get(pending))["status"] == "cancelled"
+    assert (await store.write_approval_get(other))["status"] == "pending"
 
 
 async def test_mark_interrupted_closes_the_wakes_of_interrupted_runs(store):

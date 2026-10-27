@@ -233,7 +233,7 @@ class Scheduler:
             fut.cancel()
         self._approvals[approval_id] = fut
         try:
-            if announce is not None:
+            if announce is not None and not fut.cancelled():
                 await announce()
             return await fut
         finally:

@@ -51,8 +51,11 @@ class Router:
             out = await self.run_store.tg_out_by_tg_id(row["reply_to_tg"])
             if out is not None and out["workflow_slug"]:
                 esc = await self.run_store.esc_get(out["escalation_id"]) if out["escalation_id"] else None
-                return out["workflow_slug"], esc, esc["run_id"] if esc else out["run_id"]
-        if open_escalations := await self.run_store.esc_open():
+                run_id = esc["run_id"] if esc else out["run_id"]
+                if esc is not None and (esc.get("kind") or "page") != "page":
+                    esc = None  # only Approve/Reject end a write or proposal page
+                return out["workflow_slug"], esc, run_id
+        if open_escalations := await self.run_store.esc_open(kind="page"):
             newest = open_escalations[0]
             return newest["workflow_slug"], newest, newest["run_id"]
         if (selected := await self.run_store.tg_state_get("last_selected")) is not None:

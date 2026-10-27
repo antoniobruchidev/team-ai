@@ -55,8 +55,9 @@ class EscalationService:
         self.clock = clock
         self.tick_s = tick_s
         self._background: set[asyncio.Task] = set()
-        # (kind, ref, approved), set by whoever owns proposals and write approvals.
-        self.on_decision: Callable[[str, int, bool], Awaitable[None]] | None = None
+        # (kind, ref, approved) -> whether the decision took effect; set by whoever owns
+        # proposals and write approvals.
+        self.on_decision: Callable[[str, int, bool], Awaitable[bool]] | None = None
 
     def _timing(self, slug: str) -> tuple[int, int]:
         try:
@@ -147,13 +148,14 @@ class EscalationService:
         return True
 
     async def close_ref(self, kind: str, ref: int, via: str) -> None:
-        """The decision behind a proposal or write page is made: stop paging for it."""
+        """The decision behind a proposal or write page is made: stop paging for it. The only way
+        such a page ends: a reply or Acknowledge ends only a plain page."""
         for row in await self.run_store.esc_open_ref(kind, ref):
             await self.ack(row["id"], via)
 
     async def ack_workflow(self, slug: str, via: str) -> int:
         acked = 0
-        for row in await self.run_store.esc_open(slug):
+        for row in await self.run_store.esc_open(slug, kind="page"):
             acked += await self.ack(row["id"], via)
         return acked
 
@@ -177,11 +179,17 @@ class EscalationService:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def on_callback(self, data: str) -> None:
+    async def on_callback(self, data: str) -> str:
+        """Handle a button tap; returns the text the bot answers the tap with."""
         kind, _, arg = data.partition(":")
         if kind == "ack" and arg.isdigit():
-            await self.ack(int(arg), "telegram")
+            row = await self.run_store.esc_get(int(arg))
+            if row is not None and (row.get("kind") or "page") == "page":
+                await self.ack(int(arg), "telegram")
         elif kind in _KIND_BY_PREFIX and self.on_decision is not None:
             verdict, _, ref = arg.partition(":")
             if verdict in ("a", "r") and ref.isdigit():
-                await self.on_decision(_KIND_BY_PREFIX[kind], int(ref), verdict == "a")
+                if not await self.on_decision(_KIND_BY_PREFIX[kind], int(ref), verdict == "a"):
+                    return "Already decided"
+                return "Approved" if verdict == "a" else "Rejected"
+        return "Acknowledged"

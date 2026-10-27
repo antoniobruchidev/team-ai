@@ -490,6 +490,11 @@ class RunStore:
             " ON r.id = w.run_id WHERE w.status = 'pending' AND r.status = 'interrupted')",
             (now,),
         )
+        await self.db.execute(
+            "UPDATE write_approvals SET status = 'cancelled', decided_at = ?, via = 'interrupted'"
+            " WHERE status = 'pending' AND run_id IN (SELECT id FROM runs WHERE status = 'interrupted')",
+            (now,),
+        )
         await self.db.commit()
         return marked
 
@@ -593,10 +598,12 @@ class RunStore:
         return dict(row) if row is not None else None
 
     @_serialized
-    async def esc_open(self, slug: str | None = None) -> list[dict]:
+    async def esc_open(self, slug: str | None = None, kind: str | None = None) -> list[dict]:
         sql, args = "SELECT * FROM escalations WHERE acked_at IS NULL", ()
         if slug is not None:
             sql, args = sql + " AND workflow_slug = ?", (slug,)
+        if kind is not None:
+            sql, args = sql + " AND kind = ?", (*args, kind)
         async with self.db.execute(sql + " ORDER BY id DESC", args) as cur:
             return [dict(r) for r in await cur.fetchall()]
 
@@ -666,5 +673,15 @@ class RunStore:
             "UPDATE write_approvals SET status = ?, reason = ?, decided_at = ?, via = ?"
             " WHERE id = ? AND status = 'pending'",
             ("approved" if approved else "rejected", reason, time.time(), via, id),
+        )
+        await self.db.commit()
+
+    @_serialized
+    async def write_approval_cancel(self, id: int, via: str) -> None:
+        """The run ended before anyone decided."""
+        await self.db.execute(
+            "UPDATE write_approvals SET status = 'cancelled', decided_at = ?, via = ?"
+            " WHERE id = ? AND status = 'pending'",
+            (time.time(), via, id),
         )
         await self.db.commit()

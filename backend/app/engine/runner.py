@@ -177,6 +177,7 @@ class RunManager:
         try:
             approved, reason = await live.scheduler.wait_approval(node_id, aid, announce)
         except asyncio.CancelledError:  # the run stopped: nobody needs paging for it any more
+            await self.run_store.write_approval_cancel(aid, "stopped")
             if self.escalations is not None:
                 await self.escalations.close_ref("write", aid, "stopped")
             raise

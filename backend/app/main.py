@@ -76,22 +76,24 @@ async def lifespan(app: FastAPI):
         app.state.escalations = escalations
         manager.escalations = escalations
 
-        async def on_decision(kind: str, ref: int, approved: bool) -> None:
-            """A tap on a page's Approve/Reject. A repeated or stale tap does nothing, and
-            nothing raises into the Telegram poller."""
+        async def on_decision(kind: str, ref: int, approved: bool) -> bool:
+            """A tap on a page's Approve/Reject; True when it decided. A repeated or stale tap
+            does nothing, and nothing raises into the Telegram poller."""
             try:
                 if kind == "write":
                     row = await run_store.write_approval_get(ref)
                     if row is None or row["status"] != "pending":
-                        return
+                        return False
                     try:
                         await manager.decide_write(row["run_id"], ref, approved, None, "telegram")
+                        return True
                     except (RunNotLive, KeyError):
                         log.info("write approval %s: stale tap ignored", ref)
                 else:
                     log.info("%s %s: decision ignored, no handler yet", kind, ref)
             except Exception:  # noqa: BLE001
                 log.exception("%s %s: decision failed", kind, ref)
+            return False
 
         escalations.on_decision = on_decision
         app.state.telegram.on_callback = escalations.on_callback

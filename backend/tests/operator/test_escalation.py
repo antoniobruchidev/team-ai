@@ -312,10 +312,11 @@ async def test_an_approve_button_calls_on_decision_and_stops_paging(esc, tg, clo
     async def decide(kind, ref, approved):
         calls.append((kind, ref, approved))
         await esc.close_ref(kind, ref, "telegram")
+        return ref != 3
 
     esc.on_decision = decide
     id = await esc.open("flow", "Approve?", run_id="r1", kind="proposal", ref=7)
-    await esc.on_callback("prop:a:7")
+    assert await esc.on_callback("prop:a:7") == "Approved"
     assert calls == [("proposal", 7, True)]
     assert (await esc.run_store.esc_get(id))["acked_via"] == "telegram"
     assert ("r1", "acknowledged", {"escalation_id": id, "via": "telegram"}) in events
@@ -323,8 +324,9 @@ async def test_an_approve_button_calls_on_decision_and_stops_paging(esc, tg, clo
     await esc.tick()
     assert len(tg.sent) == 1
     wid = await esc.open("flow", "Write?", kind="write", ref=2)
-    await esc.on_callback("wr:r:2")
+    assert await esc.on_callback("wr:r:2") == "Rejected"
     assert calls[-1] == ("write", 2, False)
+    assert await esc.on_callback("wr:a:3") == "Already decided"  # the decision did not take effect
     assert (await esc.run_store.esc_get(wid))["acked_via"] == "telegram"
 
 
@@ -371,3 +373,16 @@ async def test_old_escalation_rows_migrate_to_kind_page(tmp_path):
     again = RunStore(path)
     await again.open()
     await again.close()
+
+
+async def test_only_approve_and_reject_end_a_write_page(esc, tg, clock):
+    page = await esc.open("flow", "plain")
+    write = await esc.open("flow", "Write?", kind="write", ref=4)
+    prop = await esc.open("flow", "Node?", kind="proposal", ref=5)
+    assert await esc.ack_workflow("flow", "canvas") == 1
+    assert (await esc.run_store.esc_get(page))["acked_at"] is not None
+    assert await esc.on_callback(f"ack:{write}") == "Acknowledged"
+    assert [r["id"] for r in await esc.run_store.esc_open()] == [prop, write]
+    clock.t = 10_000
+    await esc.tick()
+    assert len(tg.sent) == 5  # both decision pages still page

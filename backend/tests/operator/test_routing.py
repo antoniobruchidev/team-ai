@@ -155,3 +155,19 @@ async def test_a_failing_reply_still_routes_acks_and_wakes(router, store, tg, er
 async def test_a_failing_no_route_reply_is_swallowed(router, store, tg):
     tg.fail = TelegramError("down")
     assert await router.route(await inbound(store)) is None
+
+
+async def test_owner_messages_never_ack_a_write_page(router, store, esc, wake):
+    write = await store.esc_add("flow", "r1", "Write?", 300, 1800, 0.0, "write", 4)
+    await store.tg_add("out", "[flow] Write?", tg_message_id=777, slug="flow", escalation_id=write, run_id="r1")
+    # a plain message: no page of kind 'page' is open, so it does not route by the write page
+    assert await router.route(await inbound(store, "hello")) is None
+    # a reply to the write page routes to its workflow and run, as an ordinary message
+    row = await inbound(store, "why?", reply_to_tg=777)
+    assert await router.route(row) == "flow"
+    routed = await store.tg_get(row["id"])
+    assert (routed["workflow_slug"], routed["escalation_id"], routed["run_id"]) == ("flow", None, "r1")
+    [w] = await store.wakes_open("flow")
+    assert json.loads(w["value_json"])["escalation_id"] is None
+    assert (await store.esc_get(write))["acked_at"] is None
+    assert [r["id"] for r in await store.esc_due(10_000)] == [write]  # still paging

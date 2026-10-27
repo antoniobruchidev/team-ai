@@ -146,3 +146,20 @@ async def test_stop_cancels_a_pending_write_approval(manager):
     assert run.status == "stopped"
     assert not any(e.type == "node_finished" and e.node_id == "py" for e in events)
     assert manager.escalations.closed == [("write", aid, "stopped")]
+    row = await manager.run_store.write_approval_get(aid)
+    assert row["status"] == "cancelled" and row["via"] == "stopped"
+
+
+async def test_a_stopped_run_does_not_announce_an_approval(manager):
+    from app.engine.scheduler import Scheduler
+
+    sched = Scheduler(_wf("read"), manager.registry, lambda n, i: None, None)
+    sched.stop()
+    announced = []
+
+    async def announce():
+        announced.append(1)
+
+    with pytest.raises(asyncio.CancelledError):
+        await sched.wait_approval("py", 1, announce)
+    assert announced == [] and sched.status != "waiting"

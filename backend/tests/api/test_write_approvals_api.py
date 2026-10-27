@@ -1,3 +1,5 @@
+import time
+
 import pytest
 from runs_helpers import edge, save, start, wait_event, wait_status
 
@@ -59,7 +61,10 @@ def test_the_bot_approve_button_decides_the_write(client, fake):
     _write_flow(client)
     run = start(client, "flow")
     aid = _requested(client, run["id"])
-    wait_event(client, run["id"], "notified")
+    deadline = time.monotonic() + 10  # the page is sent just after its `notified` event is stored
+    while not fake.sent[-1][1].startswith("[flow]"):
+        assert time.monotonic() < deadline, "the write page was not sent"
+        time.sleep(0.02)
     page = fake.sent[-1][1]
     assert page.startswith("[flow] Flow: Send wants to run. Inputs: {\"input\": \"hi\"}")
     assert page.endswith("I will keep messaging until you tap Approve or Reject.")
@@ -75,7 +80,7 @@ def test_the_bot_approve_button_decides_the_write(client, fake):
     # a repeated tap on the decided approval does nothing and does not break the poller
     fake.push_callback(chat_id=42, data=f"wr:r:{aid}", callback_id="cb2")
     client.portal.call(fake.drain, svc)
-    assert fake.answered[-1] == ("cb2", "Rejected")
+    assert fake.answered[-1] == ("cb2", "Already decided")
     after = client.get(f"/api/runs/{run['id']}").json()["events"]
     assert [e["type"] for e in after].count("write_approval_decided") == 1
 
