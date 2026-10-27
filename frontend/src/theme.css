@@ -782,3 +782,4 @@ body {
   font-weight: 600;
   cursor: pointer;
 }
+.pp-was { color: var(--run); margin-left: 6px; }

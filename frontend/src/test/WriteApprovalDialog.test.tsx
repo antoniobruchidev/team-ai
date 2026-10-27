@@ -44,6 +44,20 @@ describe('WriteApprovalDialog', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
+  it('two pending writes: one decision leaves the other dialog open and decidable', async () => {
+    render(<WriteApprovalDialog />)
+    await feed(request())
+    await feed(ev('write_approval_requested', { approval_id: 9, inputs: { body: 'second' } }))
+    expect(screen.getByText('1 of 2')).toBeInTheDocument()
+    await feed(ev('write_approval_decided', { approval_id: 7, approved: false, reason: null, via: 'telegram' }))
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(screen.getByText('second')).toBeInTheDocument()
+    expect(screen.queryByText('1 of 2')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect(api.decideWrite).toHaveBeenCalledWith('run-1', 9, true, '')
+    expect(useRun.getState().pendingWrites).toEqual([])
+  })
+
   it('a decision for another approval leaves the dialog open', async () => {
     render(<WriteApprovalDialog />)
     await feed(request())

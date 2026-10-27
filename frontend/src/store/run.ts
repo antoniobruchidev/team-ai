@@ -73,7 +73,8 @@ export interface RunData {
   tokensIn: number
   tokensOut: number
   pendingInput: PendingInput | null
-  pendingWrite: PendingWrite | null
+  /** Writes waiting for the owner, oldest first: parallel branches can wait at once. */
+  pendingWrites: PendingWrite[]
   /** Operator wakes delivered and not yet answered by an emit or done. */
   openWakes: OpenWake[]
 }
@@ -90,7 +91,7 @@ export interface RunState extends RunData {
   step: () => Promise<void>
   provideInput: (value: unknown) => Promise<void>
   /** Owner's decision on the pending write; rejects when the server refuses. */
-  decideWrite: (approve: boolean, reason: string) => Promise<void>
+  decideWrite: (approvalId: number, approve: boolean, reason: string) => Promise<void>
   /** Resolves true on success; on failure the message goes to `error` and it resolves false. */
   emit: (port: string, value: unknown) => Promise<boolean>
   done: () => Promise<boolean>
@@ -122,7 +123,7 @@ export function initialRunData(): RunData {
     tokensIn: 0,
     tokensOut: 0,
     pendingInput: null,
-    pendingWrite: null,
+    pendingWrites: [],
     openWakes: [],
   }
 }
@@ -147,7 +148,7 @@ export function settle<S extends RunData>(state: S, status: RunStatus): S {
   for (const [nid, n] of Object.entries(state.nodes)) {
     nodes[nid] = n.status === 'running' || n.status === 'waiting' ? { ...n, status: leftover } : n
   }
-  return { ...state, status, nodes, pendingInput: null, pendingWrite: null, openWakes: [] }
+  return { ...state, status, nodes, pendingInput: null, pendingWrites: [], openWakes: [] }
 }
 
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
@@ -267,11 +268,14 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
     case 'write_approval_requested': {
       if (!id || typeof p.approval_id !== 'number') return state
       const inputs = p.inputs && typeof p.inputs === 'object' ? (p.inputs as Record<string, unknown>) : {}
-      return { ...state, pendingWrite: { approvalId: p.approval_id, nodeId: id, inputs } }
+      const rest = state.pendingWrites.filter((w) => w.approvalId !== p.approval_id)
+      return { ...state, pendingWrites: [...rest, { approvalId: p.approval_id, nodeId: id, inputs }] }
     }
 
     case 'write_approval_decided':
-      return state.pendingWrite?.approvalId === p.approval_id ? { ...state, pendingWrite: null } : state
+      return state.pendingWrites.some((w) => w.approvalId === p.approval_id)
+        ? { ...state, pendingWrites: state.pendingWrites.filter((w) => w.approvalId !== p.approval_id) }
+        : state
 
     case 'node_input_received': {
       const next = putNode({ status: 'running' })
@@ -497,11 +501,11 @@ export const useRun = create<RunState>()((set, get) => {
       set((s) => (s.pendingInput === pendingInput ? { pendingInput: null } : {}))
     },
 
-    decideWrite: async (approve, reason) => {
-      const { run, pendingWrite } = get()
-      if (!run || !pendingWrite) return
-      await api.decideWrite(run.id, pendingWrite.approvalId, approve, reason)
-      set((s) => (s.pendingWrite === pendingWrite ? { pendingWrite: null } : {}))
+    decideWrite: async (approvalId, approve, reason) => {
+      const run = get().run
+      if (!run) return
+      await api.decideWrite(run.id, approvalId, approve, reason)
+      set((s) => ({ pendingWrites: s.pendingWrites.filter((w) => w.approvalId !== approvalId) }))
     },
 
     emit: async (port, value) => {

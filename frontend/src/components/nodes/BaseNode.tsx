@@ -36,7 +36,7 @@ function BaseNode({ data, selected }: NodeProps<HarnessFlowNode>) {
   const color = typeof info?.ui.color === 'string' ? info.ui.color : 'var(--mut)'
   const summary = summarize(node.config).split('\n')[0]
   const run = useRun((s) => s.nodes[node.id])
-  const writing = useRun((s) => s.pendingWrite?.nodeId === node.id)
+  const writing = useRun((s) => s.pendingWrites.some((w) => w.nodeId === node.id))
   const status = run && run.status !== 'idle' ? ` node-${run.status}` : ''
   return (
     <div

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { api } from '../api/client'
+import { ApiError, api } from '../api/client'
 import { useApprovals } from '../store/approvals'
-import type { Proposal } from '../types'
+import type { LibrarySpec, Proposal } from '../types'
 import CodeEditor from './CodeEditor'
 import { lineDiff } from './lineDiff'
 
@@ -30,24 +30,31 @@ function ReadOnlyCode({ text }: { text: string }) {
   return <CodeEditor value={text} language="python" onChange={() => {}} readOnly height={Math.min(320, 20 + lineCount(text) * 18)} />
 }
 
-/** The code of a proposal: texts for a code proposal; a node's source, or its diff against the replaced version. */
-function Code({ proposal }: { proposal: Proposal }) {
-  const spec = proposal.body.spec
-  const replaces = proposal.body.replaces
-  const [old, setOld] = useState<{ code: string } | 'failed' | null>(null)
+type Replaced = LibrarySpec | 'failed' | null
 
+/** The replaced version of a new-version proposal (null while loading, or when it replaces nothing). */
+function useReplaced(proposal: Proposal | null): Replaced {
+  const spec = proposal?.body.spec
+  const replaces = proposal?.body.replaces
+  const [old, setOld] = useState<Replaced>(null)
   useEffect(() => {
     if (!spec || replaces == null) return
     let live = true
     api
       .libraryVersion(spec.name, replaces)
-      .then((v) => live && setOld({ code: v.spec.code }))
+      .then((v) => live && setOld(v.spec))
       .catch(() => live && setOld('failed'))
     return () => {
       live = false
     }
-  }, [spec, replaces])
+  }, [spec?.name, replaces]) // eslint-disable-line react-hooks/exhaustive-deps
+  return old
+}
 
+/** The code of a proposal: texts for a code proposal; a node's source, or its diff against the replaced version. */
+function Code({ proposal, old }: { proposal: Proposal; old: Replaced }) {
+  const spec = proposal.body.spec
+  const replaces = proposal.body.replaces
   if (!spec) {
     return (
       <>
@@ -70,6 +77,13 @@ function Code({ proposal }: { proposal: Proposal }) {
   return <SideBySide before={old.code} after={spec.code} from={`v${replaces} (replaced)`} to="new version" />
 }
 
+const list = (items: string[]) => items.join(', ') || 'none'
+
+/** "was: …" next to a fact that differs from the replaced version. */
+function Was({ now, before }: { now: string; before: string | undefined }) {
+  return before !== undefined && before !== now ? <span className="pp-was"> was: {before}</span> : null
+}
+
 function what(p: Proposal): string {
   const { spec, replaces, node_id } = p.body
   if (!spec) return `run new code in node ${node_id}`
@@ -82,6 +96,7 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
   const refresh = useApprovals((s) => s.refresh)
   const [proposal, setProposal] = useState<Proposal | null>(null)
   const [reason, setReason] = useState('')
+  const old = useReplaced(proposal)
   const [busy, setBusy] = useState<'approve' | 'reject' | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -110,8 +125,11 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
   }
 
   const { case: why, spec } = proposal.body
-  const secrets = spec?.secrets ?? []
-  const packages = spec?.packages ?? []
+  const was = old && old !== 'failed' ? old : undefined
+  const effect = why.effect === 'write' ? 'write' : 'read'
+  const secrets = list(spec?.secrets ?? [])
+  const packages = list(spec?.packages ?? [])
+  const settled = proposal.status !== 'pending' && proposal.status !== 'failed'
   const decide = async (approve: boolean) => {
     setBusy(approve ? 'approve' : 'reject')
     setError(null)
@@ -123,6 +141,10 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
     } catch (err) {
       setError(message(err))
       await refresh()
+      // Decided elsewhere (409): show how it settled instead of buttons that no longer work.
+      if (err instanceof ApiError && err.status === 409) {
+        await api.proposal(id).then(setProposal, () => {})
+      }
     } finally {
       setBusy(null)
     }
@@ -138,40 +160,62 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
         <dt>Reach</dt>
         <dd>{why.reach}</dd>
         <dt>Effect</dt>
-        <dd>{why.effect === 'write' ? 'write' : 'read'}</dd>
+        <dd>
+          {effect}
+          <Was now={effect} before={was?.effect} />
+        </dd>
         <dt>Secrets</dt>
-        <dd>{secrets.join(', ') || 'none'}</dd>
+        <dd>
+          {secrets}
+          <Was now={secrets} before={was && list(was.secrets)} />
+        </dd>
         <dt>Packages</dt>
-        <dd>{packages.join(', ') || 'none'}</dd>
+        <dd>
+          {packages}
+          <Was now={packages} before={was && list(was.packages)} />
+        </dd>
       </dl>
       <div className="pp-why">{why.why}</div>
       <div className="pp-code">
-        <Code proposal={proposal} />
+        <Code proposal={proposal} old={old} />
       </div>
       {proposal.status === 'failed' && (
         <div className="sf-error" role="alert">
           Install failed: {proposal.error}
         </div>
       )}
-      <input
-        className="sf-input"
-        aria-label="Reason"
-        placeholder="Reason (for a rejection)"
-        value={reason}
-        onChange={(e) => setReason(e.target.value)}
-      />
       {error && <div className="sf-error">{error}</div>}
-      <div className="hid-actions">
-        <button type="button" className="pp-quiet" disabled={busy !== null} onClick={onClose}>
-          Back
-        </button>
-        <button type="button" className="pp-reject" disabled={busy !== null} onClick={() => decide(false)}>
-          {busy === 'reject' ? 'Rejecting…' : 'Reject'}
-        </button>
-        <button type="button" disabled={busy !== null} onClick={() => decide(true)}>
-          {busy === 'approve' ? 'Approving…' : 'Approve'}
-        </button>
-      </div>
+      {settled ? (
+        <>
+          <div className="insp-muted">This proposal is already {proposal.status}.</div>
+          <div className="hid-actions">
+            <button type="button" className="pp-quiet" onClick={onClose}>
+              Back
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <input
+            className="sf-input"
+            aria-label="Reason"
+            placeholder="Reason (for a rejection)"
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+          />
+          <div className="hid-actions">
+            <button type="button" className="pp-quiet" disabled={busy !== null} onClick={onClose}>
+              Back
+            </button>
+            <button type="button" className="pp-reject" disabled={busy !== null} onClick={() => decide(false)}>
+              {busy === 'reject' ? 'Rejecting…' : 'Reject'}
+            </button>
+            <button type="button" disabled={busy !== null} onClick={() => decide(true)}>
+              {busy === 'approve' ? 'Approving…' : 'Approve'}
+            </button>
+          </div>
+        </>
+      )}
     </>
   )
 }

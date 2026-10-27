@@ -16,10 +16,12 @@ vi.mock('../api/client', async (importOriginal) => {
   }
 })
 vi.mock('../components/CodeEditor', () => ({
-  default: ({ value }: { value: string }) => <pre data-testid="code">{value}</pre>,
+  default: ({ value, readOnly }: { value: string; readOnly?: boolean }) => (
+    <pre data-testid="code" data-readonly={String(!!readOnly)}>{value}</pre>
+  ),
 }))
 
-import { api } from '../api/client'
+import { ApiError, api } from '../api/client'
 import { lineDiff } from '../components/lineDiff'
 import Proposals from '../components/Proposals'
 import { useApprovals } from '../store/approvals'
@@ -77,6 +79,7 @@ describe('Proposals badge', () => {
     await userEvent.click(await screen.findByRole('button', { name: /run new code in node py/ }))
     expect(await screen.findByText('api.example.com')).toBeInTheDocument()
     expect(screen.getByTestId('code')).toHaveTextContent('print(1)')
+    expect(screen.getByTestId('code')).toHaveAttribute('data-readonly', 'true')
     await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
     expect(api.approveProposal).toHaveBeenCalledWith(1)
     expect(await screen.findByRole('button', { name: 'Proposals 0' })).toBeInTheDocument()
@@ -121,6 +124,37 @@ describe('Proposals badge', () => {
     expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled()
   })
 
+  it('a 409 refetches the proposal so the view shows its settled state', async () => {
+    serve([code(1)])
+    vi.mocked(api.proposal)
+      .mockResolvedValueOnce(code(1))
+      .mockResolvedValue(code(1, { status: 'approved', via: 'telegram' }))
+    vi.mocked(api.approveProposal).mockRejectedValue(new ApiError(409, 'the proposal is already decided'))
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /run new code/ }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    expect(await screen.findByText(/already approved/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Reject' })).toBeNull()
+  })
+
+  it('a new version notes what changed against the replaced version', async () => {
+    const body = { case: { ...CASE, effect: 'write' as const }, spec: { ...SPEC, effect: 'write' as const }, replaces: 1 }
+    serve([node(2, { body })])
+    vi.mocked(api.proposal).mockResolvedValue(node(2, { body }))
+    vi.mocked(api.libraryVersion).mockResolvedValue({
+      spec: { ...SPEC, effect: 'read', secrets: [], packages: ['requests==2.32.3'] },
+      version: 1,
+    })
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /replacing v1/ }))
+    expect(await screen.findByText('was: read')).toBeInTheDocument()
+    expect(screen.getByText('was: none')).toBeInTheDocument() // secrets
+    expect(screen.getAllByText(/^was:/)).toHaveLength(2) // packages are unchanged
+  })
+
   it('a new version shows the replaced version beside it', async () => {
     serve([node(2, { body: { case: CASE, spec: SPEC, replaces: 1 } })])
     vi.mocked(api.proposal).mockResolvedValue(node(2, { body: { case: CASE, spec: SPEC, replaces: 1 } }))
@@ -141,6 +175,22 @@ describe('lineDiff', () => {
       { left: 'b', right: null, kind: 'del' },
       { left: null, right: 'b2', kind: 'add' },
       { left: 'c', right: 'c', kind: 'same' },
+    ])
+  })
+
+  it('handles a pure add, a pure remove and empty text', () => {
+    expect(lineDiff('a', 'a\nb')).toEqual([
+      { left: 'a', right: 'a', kind: 'same' },
+      { left: null, right: 'b', kind: 'add' },
+    ])
+    expect(lineDiff('a\nb', 'a')).toEqual([
+      { left: 'a', right: 'a', kind: 'same' },
+      { left: 'b', right: null, kind: 'del' },
+    ])
+    expect(lineDiff('', '')).toEqual([{ left: '', right: '', kind: 'same' }])
+    expect(lineDiff('', 'x')).toEqual([
+      { left: '', right: null, kind: 'del' },
+      { left: null, right: 'x', kind: 'add' },
     ])
   })
 })

@@ -5,7 +5,7 @@ import { useWorkflow } from '../store/workflow'
 import OutputView from './OutputView'
 
 function WriteForm({ pending, runId }: { pending: PendingWrite; runId: string }) {
-  const decide = useRun((s) => s.decideWrite)
+  const decideWrite = useRun((s) => s.decideWrite)
   const hide = useApprovals((s) => s.hideWrite)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
@@ -15,7 +15,7 @@ function WriteForm({ pending, runId }: { pending: PendingWrite; runId: string })
     setBusy(true)
     setError(null)
     try {
-      await decide(approve, approve ? '' : reason)
+      await decideWrite(pending.approvalId, approve, approve ? '' : reason)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
       setBusy(false)
@@ -52,18 +52,20 @@ function WriteForm({ pending, runId }: { pending: PendingWrite; runId: string })
 }
 
 export default function WriteApprovalDialog() {
-  const pending = useRun((s) => s.pendingWrite)
+  const writes = useRun((s) => s.pendingWrites)
   const runId = useRun((s) => s.run?.id)
   const hidden = useApprovals((s) => s.hiddenWrite)
+  const pending = writes.find((w) => w.approvalId !== hidden) ?? null
   const title = useWorkflow((s) => {
     const node = s.workflow?.nodes.find((n) => n.id === pending?.nodeId)
     return node?.title || pending?.nodeId || ''
   })
-  if (!pending || !runId || hidden === pending.approvalId) return null
+  if (!pending || !runId) return null
   return (
     <div className="hid-overlay">
       <div className="hid-dialog" role="dialog" aria-modal="true" aria-label="Write approval">
         <div className="hid-head">Approve write · {title}</div>
+        {writes.length > 1 && <div className="insp-muted">{`${writes.indexOf(pending) + 1} of ${writes.length}`}</div>}
         <WriteForm key={pending.approvalId} pending={pending} runId={runId} />
       </div>
     </div>
