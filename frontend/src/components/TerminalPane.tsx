@@ -21,7 +21,12 @@ const MIN_H = 160
 function transcript(term: Terminal): string {
   const buf = term.buffer.active
   const lines: string[] = []
-  for (let i = 0; i < buf.length; i++) lines.push(buf.getLine(i)?.translateToString(true) ?? '')
+  for (let i = 0; i < buf.length; i++) {
+    const row = buf.getLine(i)
+    const text = row?.translateToString(true) ?? ''
+    if (row?.isWrapped && lines.length) lines[lines.length - 1] += text // a soft wrap, not a newline
+    else lines.push(text)
+  }
   while (lines.length && !lines.at(-1)!.trim()) lines.pop()
   return lines.join('\n')
 }
@@ -93,7 +98,10 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
     const sendSize = () => {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ resize: [term.cols, term.rows] }))
     }
+    // The scrollback was drawn for the session's size: fitting before it is replayed would garble it.
+    let replayed = false
     const doFit = () => {
+      if (!replayed) return
       try {
         fit.fit()
       } catch {
@@ -102,15 +110,23 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
       sendSize()
     }
 
-    ws.onopen = doFit
     ws.onclose = () => term.write('\r\n[disconnected]\r\n')
     ws.onmessage = (m) => {
-      if (m.data instanceof ArrayBuffer) term.write(new Uint8Array(m.data))
+      if (typeof m.data === 'string') {
+        const size = (JSON.parse(m.data) as { size?: [number, number] }).size
+        if (size) term.resize(size[0], size[1])
+      } else if (m.data instanceof ArrayBuffer) {
+        if (replayed) term.write(new Uint8Array(m.data))
+        else
+          term.write(new Uint8Array(m.data), () => {
+            replayed = true // the first binary frame is the scrollback
+            doFit()
+          })
+      }
     }
     term.onData((d) => {
       if (ws.readyState === WebSocket.OPEN) ws.send(encoder.encode(d))
     })
-    doFit()
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(doFit)
     observer?.observe(body)
 

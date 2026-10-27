@@ -232,11 +232,15 @@ def test_put_mode_while_stopped_does_not_start(client):
 
 
 def _recv_bytes(ws, timeout=10.0) -> bytes:
+    return _recv_frame(ws.receive_bytes, timeout)
+
+
+def _recv_frame(receive, timeout=10.0):
     box: queue.Queue = queue.Queue()
 
     def worker():
         try:
-            box.put((True, ws.receive_bytes()))
+            box.put((True, receive()))
         except BaseException as exc:  # noqa: BLE001 - re-raised in the test thread
             box.put((False, exc))
 
@@ -267,6 +271,21 @@ def test_terminal_ws_scrollback_and_echo(client):
         ws.send_text(json.dumps({"resize": [100, 40]}))
         ws.send_bytes(b"hi\n")
         assert b"echo:hi" in _recv_until(ws, b"echo:hi")
+    client.post("/api/workflows/flow/operator/stop")
+
+
+def test_terminal_ws_tells_a_new_viewer_the_size_before_the_scrollback(client):
+    """The scrollback was drawn for the terminal's size; a viewer replays it at that size."""
+    _start(client)
+    _wait(lambda: b"argv:" in _scrollback(client))
+    with client.websocket_connect("/ws/operator/flow/terminal") as ws:
+        _recv_bytes(ws)  # no size yet: the terminal was never resized, so the scrollback comes first
+        ws.send_text(json.dumps({"resize": [91, 33]}))
+        ws.send_bytes(b"sized\n")
+        _recv_until(ws, b"echo:sized")  # the resize, sent before, has been applied
+    with client.websocket_connect("/ws/operator/flow/terminal") as ws:
+        assert json.loads(_recv_frame(ws.receive_text)) == {"size": [91, 33]}
+        assert b"argv:" in _recv_bytes(ws)
     client.post("/api/workflows/flow/operator/stop")
 
 

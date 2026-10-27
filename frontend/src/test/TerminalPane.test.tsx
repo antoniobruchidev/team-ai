@@ -5,8 +5,10 @@ import TerminalPane from '../components/TerminalPane'
 import { useOperator } from '../store/operator'
 import type { OperatorStatus } from '../types'
 
+const fit = vi.hoisted(() => vi.fn())
 const term = vi.hoisted(() => ({
-  write: vi.fn(),
+  write: vi.fn((_data: unknown, done?: () => void) => done?.()),
+  resize: vi.fn(),
   onData: vi.fn(),
   open: vi.fn(),
   dispose: vi.fn(),
@@ -19,10 +21,14 @@ const term = vi.hoisted(() => ({
 
 const clipboard = { writeText: vi.fn(() => Promise.resolve()) }
 
-function setBuffer(lines: string[]) {
+/** Rows of the buffer; a row starting with '~' continues the one above (a soft wrap). */
+function setBuffer(rows: string[]) {
   term.buffer.active = {
-    length: lines.length,
-    getLine: (i: number) => ({ translateToString: () => lines[i] }),
+    length: rows.length,
+    getLine: (i: number) => ({
+      isWrapped: rows[i]!.startsWith('~'),
+      translateToString: () => rows[i]!.replace(/^~/, ''),
+    }),
   }
 }
 
@@ -42,7 +48,7 @@ vi.mock('@xterm/xterm', () => ({
 }))
 vi.mock('@xterm/addon-fit', () => ({
   FitAddon: function FitAddon() {
-    return { fit: () => {} }
+    return { fit }
   },
 }))
 vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
@@ -81,14 +87,30 @@ beforeEach(() => {
 })
 
 describe('TerminalPane', () => {
-  it('sends a resize text frame on open and cleans up on unmount', () => {
+  it('replays the scrollback at the size it was drawn for, then fits and sends its own size', () => {
     const { unmount } = render(<TerminalPane slug="example-loop" popout={false} />)
     const sock = FakeSocket.instances[0]!
     sock.onopen?.()
+    expect(sock.send).not.toHaveBeenCalled() // nothing is fitted before the replay
+    sock.onmessage?.({ data: JSON.stringify({ size: [91, 33] }) })
+    expect(term.resize).toHaveBeenCalledWith(91, 33)
+    fit.mockClear()
+    sock.onmessage?.({ data: new Uint8Array([104, 105]).buffer })
+    expect(term.resize.mock.invocationCallOrder[0]).toBeLessThan(term.write.mock.invocationCallOrder.at(-1)!)
+    expect(fit).toHaveBeenCalled()
     expect(sock.send).toHaveBeenCalledWith(JSON.stringify({ resize: [100, 30] }))
     unmount()
     expect(sock.close).toHaveBeenCalled()
     expect(term.dispose).toHaveBeenCalled()
+  })
+
+  it('fits after the scrollback when the server sends no size', () => {
+    render(<TerminalPane slug="example-loop" popout={false} />)
+    const sock = FakeSocket.instances[0]!
+    sock.onopen?.()
+    sock.onmessage?.({ data: new ArrayBuffer(0) })
+    expect(term.resize).not.toHaveBeenCalled()
+    expect(sock.send).toHaveBeenCalledWith(JSON.stringify({ resize: [100, 30] }))
   })
 
   it('writes a notice when the socket closes', () => {
@@ -128,7 +150,7 @@ describe('TerminalPane', () => {
     render(<TerminalPane slug="example-loop" popout={false} />)
     const buf = new Uint8Array([104, 105]).buffer
     FakeSocket.instances[0]!.onmessage?.({ data: buf })
-    expect(term.write).toHaveBeenCalledWith(new Uint8Array([104, 105]))
+    expect(term.write).toHaveBeenCalledWith(new Uint8Array([104, 105]), expect.any(Function))
   })
 
   it('sends typed input as a binary frame', () => {
@@ -151,6 +173,13 @@ describe('TerminalPane', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Copy all' }))
     expect(clipboard.writeText).toHaveBeenCalledWith('first\nsecond')
     expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy()
+  })
+
+  it('Copy all joins rows the terminal only wrapped', async () => {
+    setBuffer(['a long line that', '~ the pane wrapped', 'next line'])
+    render(<TerminalPane slug="example-loop" popout={false} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Copy all' }))
+    expect(clipboard.writeText).toHaveBeenCalledWith('a long line that the pane wrapped\nnext line')
   })
 
   it("copies what the session selects, sent as OSC 52", () => {
