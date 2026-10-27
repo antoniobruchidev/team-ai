@@ -20,7 +20,9 @@ def list_workflows(request: Request, p: Principal = Depends(principal)) -> list[
     rows = request.app.state.workflow_store.list()
     if p.kind == "operator":
         rows = [r for r in rows if r["slug"] == p.slug]
-    return rows
+    runs = request.app.state.run_manager.live_by_slug()
+    operator = request.app.state.operator
+    return [{**r, "operator": operator.is_running(r["slug"]), "run": runs.get(r["slug"])} for r in rows]
 
 
 @router.post("/workflows", status_code=201, dependencies=[Depends(require_owner)])

@@ -300,6 +300,14 @@ class RunManager:
     def is_live(self, run_id: str) -> bool:
         return run_id in self._live
 
+    def live_by_slug(self) -> dict[str, str]:
+        """The scheduler status (running, waiting, paused) of each workflow's live run."""
+        return {
+            live.slug: live.scheduler.status
+            for live in self._live.values()
+            if live.scheduler.status in ("running", "waiting", "paused")
+        }
+
     def _get(self, run_id: str) -> _LiveRun:
         try:
             return self._live[run_id]

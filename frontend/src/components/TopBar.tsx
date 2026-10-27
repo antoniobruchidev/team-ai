@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { isLive, useRun } from '../store/run'
 import { useWorkflow } from '../store/workflow'
 import TelegramDialog from './TelegramDialog'
+import WorkflowPicker from './WorkflowPicker'
 import { fmtElapsed, shortId } from './runpanel/format'
 
 /** Current time in seconds, ticking once a second while `active`. */
@@ -185,7 +186,7 @@ export default function TopBar() {
 
   return (
     <div className="topbar">
-      <span className="topbar-name">{name || 'Harness Canvas'}</span>
+      {slug ? <WorkflowPicker slug={slug} name={name} /> : <span className="topbar-name">Harness Canvas</span>}
       {name && <span className={`chip chip-${chipClass}`}>{status}</span>}
       <IssuesBadge />
       <RunChip />

@@ -26,7 +26,7 @@ Development (backend with reload on 7440, Vite on 7441):
 scripts/dev.sh
 ```
 
-Open `http://localhost:7441/?workflow=example-loop`. `dev.sh` exports `HARNESS_DATA_DIR=<repo>/data`.
+Open `http://localhost:7441/?workflow=example-loop`. `dev.sh` exports `HARNESS_DATA_DIR=<repo>/data`. The workflow name in the top bar opens a picker of every workflow: the live ones (an operator running, or a run in progress) come first, marked, and the button counts how many other workflows are live.
 
 ## Signing in
 

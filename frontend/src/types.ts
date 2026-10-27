@@ -42,6 +42,15 @@ export interface RunSettings {
   max_iterations_per_node: number
 }
 
+/** A row of GET /api/workflows: `operator` while its session is alive, `run` its live run's status. */
+export interface WorkflowListItem {
+  slug: string
+  name: string
+  updated_at: string
+  operator: boolean
+  run: 'running' | 'waiting' | 'paused' | null
+}
+
 export interface Workflow {
   version: number
   name: string

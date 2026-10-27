@@ -10,6 +10,7 @@ import type {
   StartRunOptions,
   TelegramStatus,
   Workflow,
+  WorkflowListItem,
   WorkflowResult,
 } from '../types'
 
@@ -51,7 +52,7 @@ export const api = {
   ports: (type: string, config: Record<string, unknown>) =>
     request<{ inputs: PortInfo[]; outputs: PortInfo[] }>('POST', `/api/nodes/${enc(type)}/ports`, { config }),
   models: () => request<ModelsResponse>('GET', '/api/models'),
-  workflows: () => request<Record<string, unknown>[]>('GET', '/api/workflows'),
+  workflows: () => request<WorkflowListItem[]>('GET', '/api/workflows'),
   workflow: (slug: string) => request<WorkflowResult>('GET', `/api/workflows/${enc(slug)}`),
   createWorkflow: (name: string) => request<Workflow>('POST', '/api/workflows', { name }),
   saveWorkflow: (wf: Workflow) => request<WorkflowResult>('PUT', `/api/workflows/${enc(wf.slug)}`, wf),

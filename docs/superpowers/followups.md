@@ -2,15 +2,6 @@
 
 Open items found after a stage merged, not yet planned. Move an item into a plan when one takes it.
 
-## Top bar
-
-- **Workflow picker for live workflows** (asked 2026-10-27). A picker in the top bar
-  (`frontend/src/components/TopBar.tsx`) listing the workflows that have an operator running
-  or a run in progress, so the owner can jump between them (on the phone too) without editing
-  `?workflow=` by hand. Today `GET /workflows` (`backend/app/api/workflows.py`) lists every
-  workflow without that state, so the list needs it added, or a separate endpoint, and the
-  picker should update live as operators start and stop and runs begin and end.
-
 ## Operator terminal pane
 
 - **Mouse selection does not copy text** (found 2026-10-26, Stage 2b walk-through). Dragging

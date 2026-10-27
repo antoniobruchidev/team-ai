@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.main import create_app
 from conftest import OperatorClient
-from runs_helpers import edge, save, start, wait_status
+from runs_helpers import edge, human_workflow, save, start, wait_status
 from test_ws import _recv
 
 # Prints its argv once, then echoes stdin lines: stands in for `claude` in a PTY.
@@ -837,3 +837,27 @@ def test_a_resume_that_exits_before_reporting_is_not_tried_again(settings):
         _start(c)
         argv = _wait(lambda: b"argv:" in _scrollback(c) and _scrollback(c))
         assert b"--resume" not in argv
+
+
+# --- workflow list --------------------------------------------------------
+
+
+def _listed(client):
+    return {r["slug"]: r for r in client.get("/api/workflows").json()}
+
+
+def test_workflow_list_marks_live_operators_and_runs(client):
+    _flow(client)
+    human_workflow(client)
+    assert {(r["operator"], r["run"]) for r in _listed(client).values()} == {(False, None)}
+
+    _start(client)
+    run = start(client, "human")
+    wait_status(client, run["id"], "waiting")
+    rows = _listed(client)
+    assert (rows["flow"]["operator"], rows["flow"]["run"]) == (True, None)
+    assert (rows["human"]["operator"], rows["human"]["run"]) == (False, "waiting")
+
+    client.post(f"/api/runs/{run['id']}/stop")
+    client.post("/api/workflows/flow/operator/stop")
+    _wait(lambda: {(r["operator"], r["run"]) for r in _listed(client).values()} == {(False, None)})

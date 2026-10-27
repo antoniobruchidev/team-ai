@@ -101,6 +101,9 @@ class OperatorService:
         s = self._sessions.get(slug)
         return s if s is not None and not s.abandoned and s.proc.alive() else None
 
+    def is_running(self, slug: str) -> bool:
+        return self._live(slug) is not None
+
     def process(self, slug: str) -> PtyProcess | None:
         s = self._live(slug)
         return s.proc if s else None
