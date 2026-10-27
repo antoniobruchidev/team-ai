@@ -238,14 +238,15 @@ class Scheduler:
 
     def tool_parts(
         self, node_id: str
-    ) -> tuple[NodeType, Any, list[Port], set[str], dict[str, Any], int]:
+    ) -> tuple[NodeType, Any, list[Port], set[str], dict[str, Any], set[str], int]:
         """What a tool call on node_id needs: its type, config, input ports, its data-wired
-        ports, the values those hold now (a port with no value yet is absent), and its
+        ports, the values those hold now (a port with no value yet is absent), the wired
+        ports it waits on (as readiness does: required, not fed only by back-edges), and its
         current iteration."""
         wired = set(self._connected[node_id])
         held = {p: self._values[(node_id, p)] for p in wired if (node_id, p) in self._values}
         return (self._types[node_id], self._configs[node_id], self._in_ports[node_id], wired, held,
-                self._iterations[node_id])
+                set(self._required[node_id]), self._iterations[node_id])
 
     def provide_input(self, node_id: str, value: Any, by: str = "owner", message_id: int | None = None) -> None:
         """`by` and `message_id` are recorded on the node_input_received event."""

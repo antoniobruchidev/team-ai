@@ -158,7 +158,7 @@ class NodeContext:
     def tools(self) -> list[ToolSpec]:
         specs = []
         for name, nid in self._tool_names():
-            node_type, _, ports, wired, _, _ = self._live.scheduler.tool_parts(nid)
+            node_type, _, ports, wired, _, _, _ = self._live.scheduler.tool_parts(nid)
             free = [p for p in ports if p.name not in wired]
             said = node_type.input_descriptions()
             lines = [f"- {p.name}: {said[p.name]}" for p in free if said.get(p.name)]
@@ -174,7 +174,7 @@ class NodeContext:
         base = {"tool": name, "node_id": nid}
         if nid is None:  # no node to name the ports: no arguments are kept
             raise await self._tool_failed(base, {}, NodeError(f"unknown tool {name}"))
-        node_type, config, ports, wired, held, iteration = live.scheduler.tool_parts(nid)
+        node_type, config, ports, wired, held, needed, iteration = live.scheduler.tool_parts(nid)
         names = [p.name for p in ports]
         # Only input ports reach the node, and wired values win over the model's.
         inputs = {p: arguments.get(p) for p in names} | held
@@ -185,7 +185,7 @@ class NodeContext:
             raise await self._tool_failed(base, args, ToolRefused(f"{name} is already running in this call"))
         if len(chain) > MAX_TOOL_DEPTH:
             raise await self._tool_failed(base, args, ToolRefused(f"tool calls nest deeper than {MAX_TOOL_DEPTH}"))
-        if missing := sorted(wired - held.keys()):
+        if missing := sorted(needed - held.keys()):  # a step would not fire without them either
             raise await self._tool_failed(base, args, ToolRefused(f"input {missing[0]} has no value yet"))
         await self.event("tool_called", {**base, "arguments": args})
         try:

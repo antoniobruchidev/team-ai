@@ -2,6 +2,7 @@ import asyncio
 import sys
 
 import pytest
+from pydantic import BaseModel
 
 from app.config import Settings
 from app.engine.codegate import CodeGate
@@ -9,6 +10,7 @@ from app.engine.graph import Edge, Node, Workflow, validate
 from app.engine.runner import RunManager
 from app.library.node import LibraryNodeType
 from app.library.spec import LibraryInput, LibraryOutput, LibrarySpec, LibraryVersion
+from app.nodes.base import NodeType, Port
 from app.nodes.builtin import register_builtin
 from app.nodes.registry import Registry
 from app.providers.base import Done, ToolCall, ToolSpec, Usage
@@ -323,6 +325,48 @@ async def test_a_wired_input_with_no_value_yet_refuses_the_call(manager, provide
     assert _tool_messages(p.reqs[1]) == [("c1", "refused: input a has no value yet", True)]
     assert [e.payload for e in events if e.type == "tool_result"] == [
         {"tool": "join", "node_id": "py", "error": "refused: input a has no value yet"}]
+
+
+class PairConfig(BaseModel):
+    pass
+
+
+class Pair(NodeType):
+    family = "test"
+    name = "pair"
+    title = "Pair"
+    description = "Joins a and b"
+    inputs = [Port("a", "any", required=False), Port("b", "any")]
+    outputs = [Port("result", "any")]
+    Config = PairConfig
+
+    async def run(self, ctx, inputs, config):
+        return {"result": f"{inputs['a']}-{inputs['b']}"}
+
+
+async def test_an_optional_wired_input_with_no_value_passes_none(manager, provider):
+    manager.registry.register(Pair())
+    pair = Node(id="pair", type="pair", title="Pair")
+    p = provider(_done("", [_call("c1", "pair", b="x")]), _done("ok"))
+    wf = _wf([pair], [Edge(id="e3", source="op", source_port="hint", target="pair", target_port="a")])
+    wf.nodes[1].config = {"outputs": ["hint"]}  # the operator never emits it
+    record = await manager.start(wf)
+    run, _ = await _finished(manager, record.id)
+    assert run.status == "completed"
+    assert _tool_messages(p.reqs[1]) == [("c1", '{"result": "None-x"}', False)]
+
+
+async def test_a_back_edge_wired_input_with_no_value_passes_none(manager, provider):
+    py = _py("py", "Join", code="result = str(inputs['a']) + inputs['b']", inputs=("a", "b"))
+    await _approve(manager, py)
+    p = provider(_done("", [_call("c1", "join", b="x")]), _done("ok"))
+    back = Edge(id="e3", back=True, source="op", source_port="hint", target="py", target_port="a")
+    wf = _wf([py], [back])
+    wf.nodes[1].config = {"outputs": ["hint"]}
+    record = await manager.start(wf)
+    run, _ = await _finished(manager, record.id)
+    assert run.status == "completed"
+    assert _tool_messages(p.reqs[1]) == [("c1", '{"result": "Nonex"}', False)]
 
 
 async def test_an_unknown_tool_name_is_recorded(manager, provider):
