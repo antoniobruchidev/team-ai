@@ -624,6 +624,11 @@ class RunStore:
             return [dict(r) for r in await cur.fetchall()]
 
     @_serialized
+    async def esc_set_text(self, id: int, text: str) -> None:
+        await self.db.execute("UPDATE escalations SET text = ? WHERE id = ?", (text, id))
+        await self.db.commit()
+
+    @_serialized
     async def esc_open_ref(self, kind: str, ref: int) -> list[dict]:
         async with self.db.execute(
             "SELECT * FROM escalations WHERE acked_at IS NULL AND kind = ? AND ref = ? ORDER BY id", (kind, ref)

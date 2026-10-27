@@ -33,13 +33,15 @@ async def list_library(request: Request) -> list[dict]:
 @router.post("/library", status_code=201)
 async def create_version(spec: LibrarySpec, request: Request, p: Principal = Depends(require_owner)) -> dict:
     state = request.app.state
-    try:
-        await state.library_envs.ensure(spec.packages)
-    except EnvError as exc:
-        raise HTTPException(422, str(exc))
-    version = publish_version(
-        state.library, state.library_envs, state.registry, state.secrets, spec, proposal=None, proposed_by="owner", proposed_at=time.time(), approved_by="owner"
-    )
+    async with state.library_lock:  # one publish at a time with the operator's approved proposals
+        try:
+            await state.library_envs.ensure(spec.packages)
+        except EnvError as exc:
+            raise HTTPException(422, str(exc))
+        version = publish_version(
+            state.library, state.library_envs, state.registry, state.secrets, spec,
+            proposal=None, proposed_by="owner", proposed_at=time.time(), approved_by="owner",
+        )
     return version.model_dump(mode="json")
 
 

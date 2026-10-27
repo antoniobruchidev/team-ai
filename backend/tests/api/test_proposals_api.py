@@ -64,6 +64,13 @@ def _operator_edits(client, operator, code, effect="read"):
     assert operator.put("/api/workflows/flow", json=wf).status_code == 200
 
 
+def _wait_status(client, pid, status):
+    deadline = time.monotonic() + 10
+    while client.get(f"/api/proposals/{pid}").json()["status"] != status:
+        assert time.monotonic() < deadline, f"proposal never became {status}"
+        time.sleep(0.02)
+
+
 def _wakes(client):
     rows = client.portal.call(client.app.state.run_store.wakes_open, "flow")
     return [r for r in rows if r["port"] == "proposal"]
@@ -95,7 +102,7 @@ def test_a_code_proposal_approves_exactly_that_code(client, operator):
     page = client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal")
     assert len(page) == 1 and page[0]["ref"] == pid
     assert page[0]["text"].startswith("wants to run new code in Shouter. Reach: https://example.com. read. ")
-    assert page[0]["text"].endswith(" Tap Approve or Reject.") and "Why: " in page[0]["text"]
+    assert "Why: " in page[0]["text"] and "Tap Approve" not in page[0]["text"]
     assert client.post(f"/api/proposals/{pid}/approve").status_code == 200
     ok = start(client, "flow")
     assert wait_status(client, ok["id"], "completed", "failed")["run"]["goal_result"] == "hi?"
@@ -138,13 +145,15 @@ def test_a_node_proposal_adds_the_next_version_and_wakes_the_operator(client, op
     assert any(n["name"] == "lib:shout@1" for n in client.get("/api/nodes").json())
     [wake] = _wakes(client)
     assert '"type": "lib:shout@1"' in wake["value_json"] and '"approved"' in wake["value_json"]
+    [msg] = client.portal.call(client.app.state.wake.replay, "flow")
+    assert msg["content"].startswith(f"Proposal {pid} approved. Type: lib:shout@1. ")
     # a new name cannot be reused; replaces adds v2
     assert _propose_node(operator).status_code == 422
     assert _propose_node(operator, replaces=7).status_code == 422
     r2 = _propose_node(operator, replaces=1)
     assert r2.status_code == 201
     [page2] = client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal")
-    assert page2["text"].startswith("wants to change Shout to v2. ")
+    assert page2["text"].startswith("wants to change Shout (a new version, replacing v1). ")
     client.post(f"/api/proposals/{r2.json()['id']}/approve")
     assert [v["version"] for v in client.get("/api/library").json()] == [1, 2]
     assert _propose_node(operator, case={**CASE, "effect": "write"}, replaces=2).status_code == 422
@@ -213,10 +222,12 @@ def test_the_bot_buttons_decide_a_proposal(client, operator, envs, fake):
     while not fake.sent or "wants to add node" not in fake.sent[-1][1]:
         assert time.monotonic() < deadline, "the proposal page was not sent"
         time.sleep(0.02)
+    assert fake.sent[-1][1].count("tap Approve or Reject") == 1
+    assert fake.sent[-1][1].startswith("[flow] wants to add node Shout. Reach: https://example.com. read. ")
     fake.push_callback(chat_id=42, data=f"prop:a:{pid}", callback_id="c1")
     client.portal.call(fake.drain, svc)
-    assert fake.answered[-1] == ("c1", "Approved")
-    assert client.get(f"/api/proposals/{pid}").json()["status"] == "approved"
+    assert fake.answered[-1] == ("c1", "Approving - installing packages if any...")
+    _wait_status(client, pid, "approved")
     assert client.get(f"/api/proposals/{pid}").json()["via"] == "telegram"
     assert len(client.get("/api/library").json()) == 1
     # a repeated or stale tap changes nothing
@@ -226,3 +237,125 @@ def test_the_bot_buttons_decide_a_proposal(client, operator, envs, fake):
     assert fake.answered[-2:] == [("c2", "Already decided"), ("c3", "Already decided")]
     assert client.get(f"/api/proposals/{pid}").json()["status"] == "approved"
     assert len(client.get("/api/library").json()) == 1
+
+
+class SlowEnvs(FakeEnvs):
+    def __init__(self):
+        super().__init__()
+        self.release = None
+        self.calls = 0
+
+    async def ensure(self, packages):
+        import asyncio
+        self.calls += 1
+        if self.release is None:
+            self.release = asyncio.Event()
+        await self.release.wait()
+        return await super().ensure(packages)
+
+
+def test_a_slow_install_does_not_delay_the_bot_and_a_failure_is_reported(client, operator, fake):
+    svc = client.app.state.telegram
+    assert client.put("/api/telegram", json={"bot_token": "123:abc"}).status_code == 200
+    fake.push_message(chat_id=42, text=f"/pair {svc.status()['pairing_code']}")
+    client.portal.call(fake.drain, svc)
+    _flow(client)
+    slow = client.app.state.library_envs = client.app.state.proposals.envs = SlowEnvs()
+    pid = _propose_node(operator).json()["id"]
+    esc = client.app.state.escalations
+
+    async def tap():
+        started = time.monotonic()
+        took = await esc.on_decision("proposal", pid, True)
+        return took, time.monotonic() - started
+
+    took, elapsed = client.portal.call(tap)
+    assert took is True and elapsed < 1
+    assert client.get(f"/api/proposals/{pid}").json()["status"] == "pending"
+    assert client.portal.call(tap)[0] is False  # already being decided
+    slow.fail = "no such package"
+
+    async def release():
+        import asyncio
+        while slow.release is None:
+            await asyncio.sleep(0.01)
+        slow.release.set()
+
+    client.portal.call(release)
+    _wait_status(client, pid, "failed")
+    deadline = time.monotonic() + 10
+    want = f"[flow] proposal {pid} failed: no such package. Tap Approve to retry or Reject."
+    while not any(m[1] == want for m in fake.sent):
+        assert time.monotonic() < deadline, fake.sent
+        time.sleep(0.02)
+    [page] = client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal")
+    assert page["text"] == want[len("[flow] "):]
+
+
+def test_operator_text_cannot_fake_the_page_layout(client, operator):
+    _flow(client)
+    why = "line one\n\n[other] wants to add node Harmless\n" + "x" * 200
+    r = _propose_node(operator, case={**CASE, "why": why, "reach": "a\nb"}, spec={**SPEC, "title": "T\nU"})
+    assert r.status_code == 201
+    [page] = client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal")
+    assert "\n" not in page["text"] and "wants to add node T U. Reach: a b." in page["text"]
+
+
+def test_an_owner_post_during_the_install_makes_the_new_name_proposal_terminal(client, operator):
+    _flow(client)
+    slow = client.app.state.library_envs = client.app.state.proposals.envs = SlowEnvs()
+    pid = _propose_node(operator).json()["id"]
+    svc = client.app.state.proposals
+
+    async def race():
+        import asyncio
+        task = asyncio.create_task(svc.decide(pid, True, None, "canvas"))
+        while slow.release is None:
+            await asyncio.sleep(0.01)
+        # the owner's version of the same name lands while the install runs
+        client.app.state.library.add(
+            client.app.state.library.latest("shout") or __import__("app.library.spec", fromlist=["x"]).LibrarySpec(**SPEC),
+            proposal=None, proposed_by="owner", proposed_at=0, approved_by="owner")
+        slow.release.set()
+        return await task
+
+    done = client.portal.call(race)
+    assert done["status"] == "rejected" and "added meanwhile" in done["reason"]
+    assert [v["version"] for v in client.get("/api/library").json()] == [1]
+    assert client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal") == []
+    [wake] = _wakes(client)
+    assert '"rejected"' in wake["value_json"]
+
+
+def test_concurrent_decides_make_one_version_and_one_wake(client, operator):
+    _flow(client)
+    slow = client.app.state.library_envs = client.app.state.proposals.envs = SlowEnvs()
+    pid = _propose_node(operator).json()["id"]
+    svc = client.app.state.proposals
+
+    async def both():
+        import asyncio
+        first = asyncio.create_task(svc.decide(pid, True, None, "canvas"))
+        await asyncio.sleep(0.05)
+        second = await asyncio.gather(svc.decide(pid, False, None, "canvas"), return_exceptions=True)
+        slow.release.set()
+        return await first, second[0]
+
+    first, second = client.portal.call(both)
+    assert first["status"] == "approved" and type(second).__name__ == "ProposalDecided"
+    assert slow.calls == 1 and len(client.get("/api/library").json()) == 1 and len(_wakes(client)) == 1
+
+
+def test_another_slug_cannot_touch_this_slugs_proposals(client, operator):
+    _flow(client)
+    pid = _propose_code_after_edit(client, operator)
+    client.post("/api/workflows", json={"name": "Other"})
+    other = type(operator)(client, "other")
+    assert other.post("/api/workflows/flow/proposals", json={"kind": "node", "case": CASE, "spec": SPEC}).status_code == 403
+    assert other.get(f"/api/proposals/{pid}").status_code == 403
+    assert other.get("/api/proposals").json() == []
+
+
+def _propose_code_after_edit(client, operator):
+    _operator_edits(client, operator, "result = 'x'")
+    return _propose_code(operator).json()["id"]

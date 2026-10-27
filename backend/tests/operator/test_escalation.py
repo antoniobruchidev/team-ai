@@ -316,7 +316,7 @@ async def test_an_approve_button_calls_on_decision_and_stops_paging(esc, tg, clo
 
     esc.on_decision = decide
     id = await esc.open("flow", "Approve?", run_id="r1", kind="proposal", ref=7)
-    assert await esc.on_callback("prop:a:7") == "Approved"
+    assert await esc.on_callback("prop:a:7") == "Approving - installing packages if any..."
     assert calls == [("proposal", 7, True)]
     assert (await esc.run_store.esc_get(id))["acked_via"] == "telegram"
     assert ("r1", "acknowledged", {"escalation_id": id, "via": "telegram"}) in events

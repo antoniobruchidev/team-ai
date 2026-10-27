@@ -15,7 +15,7 @@ from app.engine.codegate import CodeGate
 from app.engine.runner import RunManager, RunNotLive
 from app.library.envs import LibraryEnvs
 from app.library.node import LibraryNodeType
-from app.library.proposals import ProposalDecided, ProposalNotFound, ProposalService
+from app.library.proposals import ProposalService
 from app.library.store import LibraryStore
 from app.nodes.builtin import register_builtin
 from app.nodes.registry import Registry
@@ -91,6 +91,7 @@ async def lifespan(app: FastAPI):
         proposal_service = ProposalService(
             run_store, gate, app.state.library, app.state.library_envs, app.state.registry, escalations, wake,
             app.state.workflow_store, app.state.secrets,
+            library_lock=app.state.library_lock,
         )
         app.state.proposals = proposal_service
 
@@ -108,11 +109,9 @@ async def lifespan(app: FastAPI):
                     except (RunNotLive, KeyError):
                         log.info("write approval %s: stale tap ignored", ref)
                 elif kind == "proposal":
-                    try:
-                        await proposal_service.decide(ref, approved, None, "telegram")
+                    if await proposal_service.start_decision(ref, approved, "telegram"):
                         return True
-                    except (ProposalDecided, ProposalNotFound):
-                        log.info("proposal %s: stale tap ignored", ref)
+                    log.info("proposal %s: stale tap ignored", ref)
                 else:
                     log.info("%s %s: decision ignored, no handler", kind, ref)
             except Exception:  # noqa: BLE001
@@ -146,6 +145,7 @@ async def lifespan(app: FastAPI):
         finally:
             # The pager first (its timer and in-flight first sends use the bot), then the bot.
             await _cancel(timer)
+            await proposal_service.close()
             await escalations.close()
             await app.state.telegram.stop()
             await _cancel(resend)
@@ -167,6 +167,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.secrets = SecretStore(app.state.settings.tokens_dir / "secrets.json")
     app.state.library = LibraryStore(settings.data_dir / "library")
     app.state.library_envs = LibraryEnvs(settings.data_dir / "library-envs")
+    app.state.library_lock = asyncio.Lock()
     for module in (workflows, nodes, models, runs, operator, telegram, secrets, library, proposals):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(ws.router)

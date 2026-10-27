@@ -56,8 +56,12 @@ def _message(row: dict, mode: str, more: int) -> dict:
         )
     elif port == PROPOSAL:
         value = json.loads(row["value_json"])
+        what = f"Proposal {value['id']} {value['status']}"
+        what += "." if value["status"] == "approved" else f": {value['reason'] or 'no reason given'}."
+        if value.get("type"):
+            what += f" Type: {value['type']}."
         content = (
-            f"Proposal {value['id']} {value['status']}: {value['reason']}. Workflow {slug}. Mode: {mode}. "
+            f"{what} Workflow {slug}. Mode: {mode}. "
             f"{more} more queued. Informational: there is nothing to emit or mark done for it."
         )
     elif port == WAITING_INPUT:

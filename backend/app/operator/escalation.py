@@ -153,6 +153,20 @@ class EscalationService:
         for row in await self.run_store.esc_open_ref(kind, ref):
             await self.ack(row["id"], via)
 
+    async def retext(self, kind: str, ref: int, text: str) -> None:
+        """Change what the open page for a proposal or write says, so its re-sends carry it."""
+        for row in await self.run_store.esc_open_ref(kind, ref):
+            await self.run_store.esc_set_text(row["id"], text)
+
+    async def say(self, slug: str, text: str) -> None:
+        """One plain bot message about a workflow; a bot that is not paired or down loses it."""
+        try:
+            await self.telegram.send(f"[{slug}] {text}", slug=slug)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.warning("bot message for %s not sent", slug, exc_info=True)
+
     async def ack_workflow(self, slug: str, via: str) -> int:
         acked = 0
         for row in await self.run_store.esc_open(slug, kind="page"):
@@ -191,5 +205,7 @@ class EscalationService:
             if verdict in ("a", "r") and ref.isdigit():
                 if not await self.on_decision(_KIND_BY_PREFIX[kind], int(ref), verdict == "a"):
                     return "Already decided"
+                if kind == "prop" and verdict == "a":
+                    return "Approving - installing packages if any..."  # the decision finishes in the background
                 return "Approved" if verdict == "a" else "Rejected"
         return "Acknowledged"
