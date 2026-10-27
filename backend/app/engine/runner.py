@@ -175,6 +175,7 @@ class NodeContext:
         if nid is None:  # no node to name the ports: no arguments are kept
             raise await self._tool_failed(base, {}, NodeError(f"unknown tool {name}"))
         node_type, config, ports, wired, held, needed, iteration = live.scheduler.tool_parts(nid)
+        base["iteration"] = iteration  # the tool node's, for its last run
         names = [p.name for p in ports]
         # Only input ports reach the node, and wired values win over the model's.
         inputs = {p: arguments.get(p) for p in names} | held

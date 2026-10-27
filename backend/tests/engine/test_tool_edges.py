@@ -180,8 +180,8 @@ async def test_llm_calls_a_wired_tool_and_gets_its_outputs(manager, provider):
     assert _tool_messages(second) == [("c1", '{"result": "ABC"}', False)]
     called = [(e.type, e.node_id, e.payload) for e in events if e.type in ("tool_called", "tool_result")]
     assert called == [
-        ("tool_called", "llm", {"tool": "shout", "node_id": "py", "arguments": {"input": "abc"}}),
-        ("tool_result", "llm", {"tool": "shout", "node_id": "py", "outputs": {"result": "ABC"}}),
+        ("tool_called", "llm", {"tool": "shout", "node_id": "py", "iteration": 0, "arguments": {"input": "abc"}}),
+        ("tool_result", "llm", {"tool": "shout", "node_id": "py", "iteration": 0, "outputs": {"result": "ABC"}}),
     ]
     assert not [e for e in events if e.node_id == "py"]  # out of band: no step of its own
     [done] = [e for e in events if e.type == "node_finished" and e.node_id == "llm"]
@@ -251,8 +251,8 @@ async def test_a_write_tool_call_waits_and_a_rejection_goes_back_to_the_llm(mana
     assert run.status == "completed" and run.goal_result == "sent"
     assert _tool_messages(p.reqs[2]) == [("c1", "refused: no", True), ("c2", '{"result": "TWO"}', False)]
     results = [e.payload for e in events if e.type == "tool_result"]
-    assert results == [{"tool": "send", "node_id": "py", "error": "refused: no"},
-                       {"tool": "send", "node_id": "py", "outputs": {"result": "TWO"}}]
+    assert results == [{"tool": "send", "node_id": "py", "iteration": 0, "error": "refused: no"},
+                       {"tool": "send", "node_id": "py", "iteration": 0, "outputs": {"result": "TWO"}}]
 
 
 async def test_a_stop_while_a_tool_call_waits_cancels_the_approval(manager, provider):
@@ -324,7 +324,7 @@ async def test_a_wired_input_with_no_value_yet_refuses_the_call(manager, provide
     assert run.status == "completed"
     assert _tool_messages(p.reqs[1]) == [("c1", "refused: input a has no value yet", True)]
     assert [e.payload for e in events if e.type == "tool_result"] == [
-        {"tool": "join", "node_id": "py", "error": "refused: input a has no value yet"}]
+        {"tool": "join", "node_id": "py", "iteration": 0, "error": "refused: input a has no value yet"}]
 
 
 class PairConfig(BaseModel):

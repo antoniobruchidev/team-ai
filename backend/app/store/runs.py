@@ -17,6 +17,7 @@ RunStatus = Literal["running", "waiting", "paused", "completed", "failed", "stop
 BLOB_THRESHOLD = 4096
 PREVIEW_CHARS = 200
 LAST_RUN_LOGS = 500
+LAST_RUN_TOOL_RUNS = 20  # runs of a workflow searched for a tool call
 _TERMINAL = ("completed", "failed", "stopped", "interrupted")
 _LIVE = ("running", "waiting", "paused")
 
@@ -34,6 +35,7 @@ CREATE TABLE IF NOT EXISTS events (
     node_id TEXT, iteration INTEGER, payload_json TEXT NOT NULL,
     PRIMARY KEY (run_id, seq)
 );
+CREATE INDEX IF NOT EXISTS events_type_node ON events(run_id, type, node_id);
 CREATE TABLE IF NOT EXISTS blobs (
     id TEXT PRIMARY KEY, run_id TEXT NOT NULL, node_id TEXT NOT NULL,
     iteration INTEGER NOT NULL, port TEXT NOT NULL, content TEXT NOT NULL, size INTEGER NOT NULL
@@ -467,7 +469,9 @@ class RunStore:
     @_serialized
     async def node_last_run(self, workflow_slug: str, node_id: str) -> dict | None:
         """A node's latest activity: its newest step (node_io row) or, when newer, the latest
-        tool call made to it. Values are returned as stored, blob references included."""
+        tool call made to it. Only a finished run is reported: a node that is running now is shown
+        live by the canvas, and the last run is refetched when it finishes. Values are returned as
+        stored, blob references included."""
         async def fetch(sql: str, args: tuple) -> list[aiosqlite.Row]:
             async with self.db.execute(sql, args) as cur:
                 return list(await cur.fetchall())
@@ -488,29 +492,41 @@ class RunStore:
             (workflow_slug, node_id),
         )
         results = await fetch(
-            "SELECT e.* FROM events e JOIN runs r ON r.id = e.run_id"
-            " WHERE r.workflow_slug = ? AND e.type = 'tool_result'"
+            "SELECT e.* FROM events e WHERE e.type = 'tool_result'"
+            " AND e.run_id IN (SELECT id FROM runs WHERE workflow_slug = ?"
+            f" ORDER BY started_at DESC, rowid DESC LIMIT {LAST_RUN_TOOL_RUNS})"
             " AND json_extract(e.payload_json, '$.node_id') = ?"
-            " ORDER BY e.ts DESC, r.rowid DESC, e.seq DESC LIMIT 1",
+            " ORDER BY e.ts DESC, e.seq DESC LIMIT 1",
             (workflow_slug, node_id),
         )
         step, result = (steps or [None])[0], (results or [None])[0]
         if step is None and result is None:
             return None
 
-        if result is not None and (step is None or result["ts"] > (step["finished_at"] or step["started_at"] or 0)):
+        # A step with no times at all is preferred over a call: it is the one recorded activity.
+        step_end = None if step is None else step["finished_at"] or step["started_at"]
+        if result is not None and (step is None or (step_end is not None and result["ts"] > step_end)):
             body = json.loads(result["payload_json"])
-            called = (await fetch(
-                "SELECT ts, payload_json FROM events WHERE run_id = ? AND type = 'tool_called'"
-                " AND node_id = ? AND seq < ? AND json_extract(payload_json, '$.node_id') = ?"
-                " ORDER BY seq DESC LIMIT 1",
+            queue: list[aiosqlite.Row] = []  # FIFO per tool node, as the step branch pairs
+            called = None
+            for e in await fetch(
+                "SELECT seq, ts, type, payload_json FROM events WHERE run_id = ? AND node_id = ?"
+                " AND type IN ('tool_called', 'tool_result') AND seq <= ?"
+                " AND json_extract(payload_json, '$.node_id') = ? ORDER BY seq",
                 (result["run_id"], result["node_id"], result["seq"], node_id),
-            ) or [None])[0]
+            ):
+                if e["type"] == "tool_called":
+                    queue.append(e)
+                elif queue:
+                    paired = queue.pop(0)
+                    if e["seq"] == result["seq"]:
+                        called = paired
             started = result["ts"] if called is None else called["ts"]
+            # Overlapping parallel calls of one tool node share this window (and its logs).
             lines = await logs(result["run_id"], "AND ts >= ? AND ts <= ?", (started, result["ts"]))
             return {
-                "run_id": result["run_id"], "iteration": lines[0]["iteration"] if lines else 0,
-                "status": "failed" if "error" in body else "succeeded",
+                "run_id": result["run_id"], "iteration": body.get("iteration", 0),
+                "status": "failed" if "error" in body else "completed",
                 "started_at": started, "finished_at": result["ts"],
                 "inputs": None if called is None else json.loads(called["payload_json"]).get("arguments"),
                 "outputs": body.get("outputs"), "error": body.get("error"),

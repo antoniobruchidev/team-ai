@@ -29,9 +29,9 @@ async def _store(tmp_path):
     return store, run.id
 
 
-async def _event(store, run_id, ts, type_, at, iteration, **payload):
+async def _event(store, run_id, ts, type_, at, step, **payload):
     await store.append(RunEvent(seq=0, run_id=run_id, ts=ts, type=type_, node_id=at,
-                                iteration=iteration, payload=payload))
+                                iteration=step, payload=payload))
 
 
 async def test_llm_step_lists_its_tool_calls_paired_in_order(tmp_path):
@@ -52,12 +52,12 @@ async def test_llm_step_lists_its_tool_calls_paired_in_order(tmp_path):
 
 async def test_a_tool_only_node_takes_its_last_run_from_the_newest_call(tmp_path):
     store, rid = await _store(tmp_path)
-    await _event(store, rid, 2.0, "tool_called", "llm", 1, tool="t", node_id="tool1", arguments={"x": 1})
+    await _event(store, rid, 2.0, "tool_called", "llm", 1, tool="t", node_id="tool1", iteration=3, arguments={"x": 1})
     await _event(store, rid, 2.5, "log", "tool1", 3, level="info", message="inside")
-    await _event(store, rid, 3.0, "tool_result", "llm", 1, tool="t", node_id="tool1", outputs={"r": 2})
-    await _event(store, rid, 4.0, "tool_called", "llm", 1, tool="t", node_id="tool1", arguments={"x": 9})
+    await _event(store, rid, 3.0, "tool_result", "llm", 1, tool="t", node_id="tool1", iteration=3, outputs={"r": 2})
+    await _event(store, rid, 4.0, "tool_called", "llm", 1, tool="t", node_id="tool1", iteration=3, arguments={"x": 9})
     await _event(store, rid, 4.5, "log", "tool1", 3, level="info", message="again")
-    await _event(store, rid, 5.0, "tool_result", "llm", 1, tool="t", node_id="tool1", error="bad")
+    await _event(store, rid, 5.0, "tool_result", "llm", 1, tool="t", node_id="tool1", iteration=3, error="bad")
     last = await store.node_last_run("w", "tool1")
     assert last == {
         "run_id": rid, "iteration": 3, "status": "failed", "started_at": 4.0, "finished_at": 5.0,
@@ -69,10 +69,10 @@ async def test_a_tool_only_node_takes_its_last_run_from_the_newest_call(tmp_path
     await store.record_node_io(rid, "tool1", 4, {"a": 1}, {"b": 2}, "completed", None, 6.0, 7.0, None)
     assert (await store.node_last_run("w", "tool1"))["called_by"] is None
     # ... and a call newer than the step wins again
-    await _event(store, rid, 8.0, "tool_called", "llm", 1, tool="t", node_id="tool1", arguments={})
-    await _event(store, rid, 8.5, "tool_result", "llm", 1, tool="t", node_id="tool1", outputs={"r": 1})
+    await _event(store, rid, 8.0, "tool_called", "llm", 1, tool="t", node_id="tool1", iteration=3, arguments={})
+    await _event(store, rid, 8.5, "tool_result", "llm", 1, tool="t", node_id="tool1", iteration=3, outputs={"r": 1})
     last = await store.node_last_run("w", "tool1")
-    assert (last["called_by"], last["status"], last["iteration"], last["outputs"]) == ("llm", "succeeded", 0, {"r": 1})
+    assert (last["called_by"], last["status"], last["iteration"], last["outputs"]) == ("llm", "completed", 3, {"r": 1})
     await store.close()
 
 
@@ -84,3 +84,13 @@ async def test_logs_are_capped_at_the_last_500(tmp_path):
     logs = (await store.node_last_run("w", "n"))["logs"]
     assert len(logs) == 500 and logs[0]["message"] == "20" and logs[-1]["message"] == "519"
     await store.close()
+
+
+def test_last_run_is_scoped_to_its_workflow_and_slug(client, operator):
+    for name in ("Lr", "Other"):
+        save(client, name, [{"id": "txt", "type": "text", "config": {"text": name}}],
+             [edge(1, "txt", "text", "goal", "result")])
+    wait_status(client, start(client, "lr")["id"], "completed", "failed")
+    assert client.get("/api/workflows/lr/nodes/txt/last-run").json()["outputs"] == {"text": "Lr"}
+    assert client.get("/api/workflows/other/nodes/txt/last-run").json() is None
+    assert operator.get("/api/workflows/lr/nodes/txt/last-run").status_code == 403  # operator of "flow"
