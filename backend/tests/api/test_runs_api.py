@@ -484,6 +484,18 @@ def test_relay_parses_json_for_a_json_input(client, operator):
     assert got["payload"]["value"] == {"ok": [1, 2]}
 
 
+def test_relay_converts_for_the_wait_that_is_open_not_a_later_edit(client, operator):
+    run = _typed_human(client, "Flow", "text")
+    wf = client.get("/api/workflows/flow").json()["workflow"]
+    next(n for n in wf["nodes"] if n["id"] == "ask")["config"]["input_type"] = "boolean"
+    assert client.put("/api/workflows/flow", json=wf).status_code == 200
+    assert client.post(f"/api/runs/{run['id']}/apply").status_code == 202
+    assert _relayed_value(client, operator, run, "flow", "yes").status_code == 202
+    events = wait_status(client, run["id"], "completed")["events"]
+    got = next(e for e in events if e["type"] == "node_input_received")
+    assert got["payload"]["value"] == "yes"  # the open wait asked for text
+
+
 def test_owner_relay_to_an_unknown_run_is_a_404(client):
     mid = _owner_message(client, "flow", "approved")
     r = client.post("/api/runs/nope/relay", json={"node_id": "ask", "message_id": mid})

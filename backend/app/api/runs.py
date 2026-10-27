@@ -128,6 +128,7 @@ async def _answer(request: Request, run_id: str, node_id: str, value: Any, **pro
         raise HTTPException(409, f"node {node_id} is not waiting for input")
 
 
+_INPUT_TYPES = {"boolean": "boolean", "object": "json"}  # a Human input's schema type -> its input_type
 _TRUE = {"yes", "true"}
 _FALSE = {"no", "false"}
 
@@ -161,8 +162,13 @@ async def relay(run_id: str, body: RelayRequest, request: Request) -> dict:
     row = await store.tg_get(body.message_id)
     if row is None or row["direction"] != "in" or row["workflow_slug"] != run.workflow_slug:
         raise HTTPException(404, "no such owner message for this workflow")
-    node = next((n for n in run.workflow_snapshot.get("nodes", []) if n.get("id") == body.node_id), None)
-    input_type = (node or {}).get("config", {}).get("input_type", "text")
+    try:  # the type the open wait asked for: a later edit applies to the next wait, not this one
+        schema = _manager(request).waiting_schema(run_id, body.node_id)
+    except RunNotLive:
+        raise HTTPException(404, "run is not live")
+    except KeyError:
+        raise HTTPException(409, f"node {body.node_id} is not waiting for input")
+    input_type = _INPUT_TYPES.get((schema or {}).get("type"), "text")
     try:
         value = _convert(row["text"], input_type)
     except ValueError:

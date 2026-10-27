@@ -351,6 +351,10 @@ class RunManager:
         """Raises RunNotLive, or KeyError when nothing is waiting on node_id."""
         self._get(run_id).scheduler.provide_input(node_id, value, by, message_id)
 
+    def waiting_schema(self, run_id: str, node_id: str) -> dict | None:
+        """Raises RunNotLive, or KeyError when nothing is waiting on node_id."""
+        return self._get(run_id).scheduler.waiting_schema(node_id)
+
     async def emit(self, run_id: str, port: str, value: Any, iteration: int | None = None) -> None:
         """The operator emits on one of its outputs, answering the wake `iteration` (else the
         oldest). Raises RunNotLive, or KeyError for a port that is not one of its outputs."""

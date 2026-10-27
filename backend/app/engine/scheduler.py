@@ -74,6 +74,7 @@ class Scheduler:
         self._paused = False
         self._resume = asyncio.Event()  # step credit; also set by stop/failure to wake
         self._waiting: dict[str, asyncio.Future] = {}
+        self._schemas: dict[str, dict | None] = {}  # node id -> the schema its open wait asked for
         self._answered_by: dict[str, dict] = {}  # node id -> by / message_id of its pending answer
         self._final: RunStatus | None = None
         self.goal_result: Any = None
@@ -191,15 +192,23 @@ class Scheduler:
         iteration = self._iterations.get(node_id)
         fut = asyncio.get_running_loop().create_future()
         self._waiting[node_id] = fut
+        self._schemas[node_id] = schema
         try:
             await self._emit("node_waiting_input", {"prompt": prompt, "schema": schema}, node_id, iteration)
             value = await fut
         finally:
             if self._waiting.get(node_id) is fut:
                 del self._waiting[node_id]
+                del self._schemas[node_id]
         await self._emit("node_input_received", {"value": value, **self._answered_by.pop(node_id, {"by": "owner"})},
                          node_id, iteration)
         return value
+
+    def waiting_schema(self, node_id: str) -> dict | None:
+        """The schema node_id's open wait asked for; KeyError if nothing is waiting on it."""
+        if node_id not in self._waiting:
+            raise KeyError(node_id)
+        return self._schemas[node_id]
 
     def provide_input(self, node_id: str, value: Any, by: str = "owner", message_id: int | None = None) -> None:
         """`by` and `message_id` are recorded on the node_input_received event."""
