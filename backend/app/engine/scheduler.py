@@ -65,7 +65,7 @@ class Scheduler:
         self._iterations: dict[str, int] = {nid: 0 for nid in self._order}
         self._running: set[str] = set()
         self._tasks: set[asyncio.Task] = set()
-        self._failing: set[asyncio.Task] = set()
+        self._failing: set[asyncio.Task] = set()  # finishing their own report: _cancel_all skips them
         self._goal_values: dict[str, Any] = {}
         self._failed = False
         self._stopped = False
@@ -163,8 +163,12 @@ class Scheduler:
             return  # idempotent: a second cancel would abort run_python's kill path
         self._stopped = True
         self._stop_reason = reason  # the first reason wins; it rides on run_finished
+        me = asyncio.current_task()
         for t in self._tasks:
-            t.cancel()
+            if t is me:  # a node stopping its own run (a Guard) still reports its node_finished
+                self._failing.add(t)
+            else:
+                t.cancel()
         for fut in self._waiting.values():
             fut.cancel()
         self._open_wakes.clear()
@@ -404,7 +408,7 @@ class Scheduler:
                 self._failing.add(asyncio.current_task())
                 await self._emit("node_failed", {"error": str(exc)}, nid, iteration)
                 return
-            if nid != self._only_node:
+            if nid != self._only_node and not self._stopped:
                 await self._propagate(nid, outputs)
 
     async def _store(

@@ -323,6 +323,25 @@ def test_guard_stops_the_run_and_leaves_a_guard_wake(client):
     assert sorted((w["run_id"], w["port"]) for w in open_wakes) == [(run["id"], "guard"), (run["id"], "run_end")]
 
 
+def test_a_tripped_guard_finishes_like_any_node(client):
+    save(
+        client,
+        "Guarded",
+        [
+            {"id": "txt", "type": "text", "config": {"text": "trip"}},
+            {"id": "g", "type": "guard", "config": {
+                "inputs": ["value"], "rules": [{"expression": "value == 'trip'", "message": "tripped"}]}},
+        ],
+        [edge(1, "txt", "text", "g", "value")],
+    )
+    run = start(client, "guarded")
+    events = wait_status(client, run["id"], "stopped", "completed", "failed")["events"]
+    order = [(e["type"], e["node_id"]) for e in events if e["node_id"] == "g" or e["type"] == "run_finished"]
+    assert order == [("node_started", "g"), ("guard_tripped", "g"), ("node_finished", "g"), ("run_finished", None)]
+    [row] = client.get("/api/workflows/guarded/nodes/g/history").json()
+    assert row["status"] == "completed"
+
+
 def _owner_message(client, slug, text, direction="in"):
     store = client.app.state.run_store
     return client.portal.call(lambda: store.tg_add(direction, text, slug=slug, chat_id=7))
