@@ -5,9 +5,23 @@ from typing import AsyncIterator, Literal, Protocol
 from pydantic import BaseModel
 
 
+class ToolSpec(BaseModel):
+    name: str
+    description: str
+    input_schema: dict
+
+
+class ToolCall(BaseModel):
+    id: str
+    name: str
+    arguments: dict
+
+
 class Message(BaseModel):
-    role: Literal["system", "user", "assistant"]
+    role: Literal["system", "user", "assistant", "tool"]
     content: str
+    tool_calls: list[ToolCall] = []  # assistant turns that requested tools
+    tool_call_id: str | None = None  # tool turns: the call this result answers
 
 
 class ProviderRequest(BaseModel):
@@ -17,6 +31,7 @@ class ProviderRequest(BaseModel):
     temperature: float | None = None
     effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
     json_schema: dict | None = None
+    tools: list[ToolSpec] | None = None
 
 
 class Usage(BaseModel):
@@ -33,6 +48,7 @@ class Done(BaseModel):
     usage: Usage
     stop_reason: str | None = None
     model: str
+    tool_calls: list[ToolCall] = []  # non-empty: the model wants these run
 
 
 ProviderEvent = TextDelta | Done

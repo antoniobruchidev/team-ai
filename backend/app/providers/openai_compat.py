@@ -5,7 +5,31 @@ from typing import AsyncIterator
 
 import httpx
 
-from app.providers.base import Done, ProviderError, ProviderEvent, ProviderRequest, TextDelta, Usage
+from app.providers.base import (
+    Done,
+    Message,
+    ProviderError,
+    ProviderEvent,
+    ProviderRequest,
+    TextDelta,
+    ToolCall,
+    Usage,
+)
+
+
+def _message(m: Message) -> dict:
+    if m.role == "assistant" and m.tool_calls:
+        return {
+            "role": "assistant",
+            "content": m.content or None,
+            "tool_calls": [
+                {"id": c.id, "type": "function", "function": {"name": c.name, "arguments": json.dumps(c.arguments)}}
+                for c in m.tool_calls
+            ],
+        }
+    if m.role == "tool":
+        return {"role": "tool", "tool_call_id": m.tool_call_id, "content": m.content}
+    return {"role": m.role, "content": m.content}
 
 
 class OpenAICompatProvider:
@@ -18,7 +42,7 @@ class OpenAICompatProvider:
     def _body(self, req: ProviderRequest) -> dict:
         body: dict = {
             "model": req.model,
-            "messages": [m.model_dump() for m in req.messages],
+            "messages": [_message(m) for m in req.messages],
             "stream": True,
             "stream_options": {"include_usage": True},
             "max_tokens": req.max_tokens,
@@ -27,6 +51,11 @@ class OpenAICompatProvider:
             body["temperature"] = req.temperature
         if req.json_schema:
             body["response_format"] = {"type": "json_schema", "json_schema": {"name": "out", "schema": req.json_schema}}
+        if req.tools:
+            body["tools"] = [
+                {"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.input_schema}}
+                for t in req.tools
+            ]
         return body
 
     async def stream(self, req: ProviderRequest) -> AsyncIterator[ProviderEvent]:
@@ -34,6 +63,7 @@ class OpenAICompatProvider:
         parts: list[str] = []
         usage = Usage()
         stop_reason: str | None = None
+        pending: dict[int, dict] = {}  # tool calls by stream index: id, name, argument chunks
         try:
             async with self._http.stream("POST", self._url, json=self._body(req), headers=headers) as resp:
                 if resp.status_code >= 300:
@@ -63,7 +93,15 @@ class OpenAICompatProvider:
                     for choice in chunk.get("choices") or []:
                         if choice.get("index", 0) != 0:
                             continue
-                        content = (choice.get("delta") or {}).get("content")
+                        delta = choice.get("delta") or {}
+                        for tc in delta.get("tool_calls") or []:
+                            slot = pending.setdefault(tc.get("index", 0), {"id": "", "name": "", "args": []})
+                            slot["id"] = tc.get("id") or slot["id"]
+                            fn = tc.get("function") or {}
+                            slot["name"] = fn.get("name") or slot["name"]
+                            if fn.get("arguments"):
+                                slot["args"].append(fn["arguments"])
+                        content = delta.get("content")
                         if content:
                             parts.append(content)
                             yield TextDelta(text=content)
@@ -71,4 +109,15 @@ class OpenAICompatProvider:
                             stop_reason = choice["finish_reason"]
         except httpx.TransportError as e:
             raise ProviderError(str(e), status=None) from e
-        yield Done(text="".join(parts), usage=usage, stop_reason=stop_reason, model=req.model)
+        calls: list[ToolCall] = []
+        for index in sorted(pending):
+            slot = pending[index]
+            raw = "".join(slot["args"]).strip()
+            try:
+                args = json.loads(raw) if raw else {}
+            except ValueError:
+                raise ProviderError(f"malformed tool call arguments for {slot['name']}: {raw[:200]}") from None
+            if not isinstance(args, dict):
+                raise ProviderError(f"tool call arguments for {slot['name']} are not an object")
+            calls.append(ToolCall(id=slot["id"], name=slot["name"], arguments=args))
+        yield Done(text="".join(parts), usage=usage, stop_reason=stop_reason, model=req.model, tool_calls=calls)
