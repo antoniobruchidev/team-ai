@@ -26,16 +26,29 @@ function transcript(term: Terminal): string {
   return lines.join('\n')
 }
 
+/** The text of an OSC 52 clipboard write, or null for a query or a malformed payload. */
+function osc52Text(data: string): string | null {
+  const payload = data.slice(data.indexOf(';') + 1)
+  if (!data.includes(';') || !payload || payload === '?') return null
+  try {
+    return new TextDecoder().decode(Uint8Array.from(atob(payload), (c) => c.charCodeAt(0)))
+  } catch {
+    return null
+  }
+}
+
 /** navigator.clipboard needs a secure context (localhost or tailscale serve); a plain-http LAN
  *  address falls back to the old copy command. */
 async function copyText(text: string): Promise<void> {
   if (navigator.clipboard) return navigator.clipboard.writeText(text)
+  const focused = document.activeElement as HTMLElement | null
   const area = document.createElement('textarea')
   area.value = text
   document.body.append(area)
   area.select()
   document.execCommand('copy')
   area.remove()
+  focused?.focus() // give the keyboard back to the terminal
 }
 
 /** Floating window over the canvas showing the operator's Claude Code session. */
@@ -67,13 +80,11 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
     term.loadAddon(fit)
     term.open(body)
     termRef.current = term
-    // Claude Code turns on mouse tracking, so a plain drag goes to the session: Shift+drag
-    // selects, and Ctrl+C copies a selection instead of interrupting.
-    term.attachCustomKeyEventHandler((e) => {
-      if (e.type !== 'keydown' || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'c') return true
-      if (!term.hasSelection()) return true
-      void copyText(term.getSelection())
-      return false
+    // Claude Code draws its own selection and copies it with OSC 52 ("c;<base64>").
+    term.parser.registerOscHandler(52, (data) => {
+      const text = osc52Text(data)
+      if (text !== null) void copyText(text)
+      return true
     })
     const ws = new WebSocket(terminalSocketUrl(slug))
     ws.binaryType = 'arraybuffer'
@@ -115,7 +126,7 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
   const copy = async () => {
     const term = termRef.current
     if (!term) return
-    await copyText(term.hasSelection() ? term.getSelection() : transcript(term))
+    await copyText(transcript(term))
     setCopied(true)
     setTimeout(() => setCopied(false), 1500)
   }
@@ -181,8 +192,8 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
     >
       <div className="termpane-title" onPointerDown={drag}>
         <span>{`Operator · ${slug} · ${mode ?? '…'}`}</span>
-        <button onClick={() => void copy()} title="Copy the selection (Shift+drag), or the whole transcript">
-          {copied ? 'Copied' : 'Copy'}
+        <button onClick={() => void copy()} title="Copy the whole transcript (drag to copy a part)">
+          {copied ? 'Copied' : 'Copy all'}
         </button>
         {!popout && (
           <button

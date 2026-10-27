@@ -11,9 +11,7 @@ const term = vi.hoisted(() => ({
   open: vi.fn(),
   dispose: vi.fn(),
   loadAddon: vi.fn(),
-  attachCustomKeyEventHandler: vi.fn(),
-  hasSelection: vi.fn(() => false),
-  getSelection: vi.fn(() => ''),
+  parser: { registerOscHandler: vi.fn() },
   buffer: { active: { length: 0, getLine: ((): unknown => undefined) as (i: number) => unknown } },
   cols: 100,
   rows: 30,
@@ -28,8 +26,13 @@ function setBuffer(lines: string[]) {
   }
 }
 
-function keyHandler() {
-  return term.attachCustomKeyEventHandler.mock.calls[0]![0] as (e: Partial<KeyboardEvent>) => boolean
+function osc52() {
+  const call = term.parser.registerOscHandler.mock.calls.find((c) => c[0] === 52)!
+  return call[1] as (data: string) => boolean
+}
+
+function b64(text: string) {
+  return btoa(String.fromCharCode(...new TextEncoder().encode(text)))
 }
 
 vi.mock('@xterm/xterm', () => ({
@@ -69,8 +72,6 @@ beforeEach(() => {
   FakeSocket.instances = []
   vi.stubGlobal('WebSocket', FakeSocket)
   Object.defineProperty(navigator, 'clipboard', { value: clipboard, configurable: true })
-  term.hasSelection.mockReturnValue(false)
-  term.getSelection.mockReturnValue('')
   setBuffer([])
   useOperator.setState({
     status: { mode: 'edit', state: 'idle' } as OperatorStatus,
@@ -96,7 +97,7 @@ describe('TerminalPane', () => {
     expect(term.write).toHaveBeenCalledWith('\r\n[disconnected]\r\n')
   })
 
-  it('pop-out loads and polls status, shows the mode, has only Copy', () => {
+  it('pop-out loads and polls status, shows the mode, has only Copy all', () => {
     const load = vi.fn()
     const startPolling = vi.fn()
     const stopPolling = vi.fn()
@@ -105,7 +106,7 @@ describe('TerminalPane', () => {
     expect(load).toHaveBeenCalledWith('example-loop')
     expect(startPolling).toHaveBeenCalledWith('example-loop')
     expect(screen.getByText('Operator · example-loop · edit')).toBeTruthy()
-    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Copy'])
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Copy all'])
     unmount()
     expect(stopPolling).toHaveBeenCalled()
   })
@@ -144,33 +145,25 @@ describe('TerminalPane', () => {
     expect(togglePane).toHaveBeenCalled()
   })
 
-  it('Copy copies the selection when there is one', async () => {
-    term.hasSelection.mockReturnValue(true)
-    term.getSelection.mockReturnValue('picked text')
+  it('Copy all copies the whole transcript, dropping trailing blank lines', async () => {
+    setBuffer(['first', 'second', '', ''])
     render(<TerminalPane slug="example-loop" popout={false} />)
-    await userEvent.click(screen.getByRole('button', { name: 'Copy' }))
-    expect(clipboard.writeText).toHaveBeenCalledWith('picked text')
+    await userEvent.click(screen.getByRole('button', { name: 'Copy all' }))
+    expect(clipboard.writeText).toHaveBeenCalledWith('first\nsecond')
     expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy()
   })
 
-  it('Copy copies the whole transcript without a selection, dropping trailing blank lines', async () => {
-    setBuffer(['first', 'second', '', ''])
+  it("copies what the session selects, sent as OSC 52", () => {
     render(<TerminalPane slug="example-loop" popout={false} />)
-    await userEvent.click(screen.getByRole('button', { name: 'Copy' }))
-    expect(clipboard.writeText).toHaveBeenCalledWith('first\nsecond')
+    expect(osc52()(`c;${b64('héllo wörld')}`)).toBe(true)
+    expect(clipboard.writeText).toHaveBeenCalledWith('héllo wörld')
   })
 
-  it('Ctrl+C with a selection copies it and is not sent to the session', () => {
-    term.hasSelection.mockReturnValue(true)
-    term.getSelection.mockReturnValue('picked')
+  it('ignores an OSC 52 clipboard query and a malformed payload', () => {
     render(<TerminalPane slug="example-loop" popout={false} />)
-    expect(keyHandler()({ type: 'keydown', key: 'c', ctrlKey: true })).toBe(false)
-    expect(clipboard.writeText).toHaveBeenCalledWith('picked')
-  })
-
-  it('Ctrl+C without a selection reaches the session as an interrupt', () => {
-    render(<TerminalPane slug="example-loop" popout={false} />)
-    expect(keyHandler()({ type: 'keydown', key: 'c', ctrlKey: true })).toBe(true)
+    expect(osc52()('c;?')).toBe(true)
+    expect(osc52()('c;not base64!')).toBe(true)
+    expect(osc52()('nonsense')).toBe(true)
     expect(clipboard.writeText).not.toHaveBeenCalled()
   })
 })
