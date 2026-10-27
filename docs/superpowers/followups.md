@@ -14,7 +14,7 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
 - **Rename from the UI.** Delete is in the workflow menus; renaming still means editing the
   file.
 - **Flaky `test_emit_and_done_routes`** (`backend/tests/api/test_runs_api.py`, 2026-10-27): failed
-  once in a full run, passed on the rerun. Not investigated; a guess is a race between the run
+  twice in full runs (passing on the reruns). Not investigated; a guess is a race between the run
   reaching `waiting` and the `operator_woken` event being recorded.
 
 ## Operator terminal pane
@@ -24,11 +24,3 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
   approval page both reached the operator in the walk-through). Probable cause: a startup
   race, since the harness-operator cannot write `__pycache__` into the repo and its MCP
   server compiles from source on every start. Not verified.
-
-## Stage 2b known later items
-
-- `on_paired` pages inline on the Telegram poller.
-- Relay uses the snapshot `input_type`.
-- A tripped Guard emits no `node_finished`.
-- Operator status stays frozen at the last MCP report if the MCP server dies.
-- The remote token shows in the uvicorn access log for `/login?token=`.
