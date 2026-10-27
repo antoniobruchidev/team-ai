@@ -16,6 +16,9 @@ class Registry:
             raise ValueError(f"node type already registered: {node_type.name}")
         self._types[node_type.name] = node_type
 
+    def all(self) -> list[NodeType]:
+        return list(self._types.values())
+
     def get(self, name: str) -> NodeType:
         return self._types[name]
 

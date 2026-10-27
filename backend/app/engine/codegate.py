@@ -45,8 +45,24 @@ class CodeGate:
                 out[node] = waiting
         return out
 
-    async def approve_workflow(self, wf: Workflow, registry: Registry, via: str) -> None:
-        await self.approve([t for _, texts in node_texts(wf, registry) for t in texts], via)
+    async def approve_workflow(
+        self, wf: Workflow, registry: Registry, via: str, *, stored: Workflow | None = None
+    ) -> None:
+        """Approve the document's code texts; with `stored`, only those it introduces."""
+        had = {t for _, texts in node_texts(stored, registry) for t in texts} if stored else set()
+        await self.approve(
+            [t for _, texts in node_texts(wf, registry) for t in texts if t not in had], via
+        )
+
+    async def approve_builtin_defaults(self, registry: Registry) -> None:
+        """The code text of every builtin's default config (Loop until "False", Condition "value")."""
+        texts = []
+        for node_type in registry.all():
+            try:
+                texts += node_type.code_texts(node_type.Config())
+            except Exception:  # noqa: BLE001 - a config with required fields has no default
+                continue
+        await self.approve(texts, "builtin")
 
 
 def node_texts(wf: Workflow, registry: Registry) -> list[tuple[str, list[str]]]:

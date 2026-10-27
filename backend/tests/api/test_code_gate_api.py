@@ -87,6 +87,7 @@ def test_run_from_here_and_apply_check_the_gate(client, operator):
     client.post(f"/api/runs/{run['id']}/input", json={"node_id": "ask", "value": "yes"})
     body = wait_status(client, run["id"], "completed", "failed")
     assert body["run"]["status"] == "failed"
+    assert any(e["type"] == "node_failed" and "approval" in e["payload"]["error"] for e in body["events"])
 
 
 def test_import_by_the_owner_approves_the_file_code(client):
@@ -94,3 +95,42 @@ def test_import_by_the_owner_approves_the_file_code(client):
     r = client.post("/api/workflows/import", json=doc)
     assert r.status_code == 201, r.text
     assert client.app.state.code_gate.is_approved("result = 'hi'")
+
+
+def test_owner_put_does_not_approve_operator_code_it_carries_back(client, operator):
+    wf, r = _operator_put(client, operator)
+    assert r.status_code == 200
+    doc = client.get(f"/api/workflows/{wf['slug']}").json()["workflow"]
+    for n in doc["nodes"]:
+        if n["id"] == "py":
+            n["position"] = {"x": 500, "y": 40}
+    r = client.put(f"/api/workflows/{wf['slug']}", json=doc)
+    assert r.status_code == 200, r.text
+    assert WAIT in r.json()["issues"]
+    run = start(client, wf["slug"])
+    body = wait_status(client, run["id"], "completed", "failed")
+    assert body["run"]["status"] == "failed"
+    assert any(e["type"] == "node_failed" and "approval" in e["payload"]["error"] for e in body["events"])
+
+
+def test_owner_put_approves_a_text_it_introduces(client, operator):
+    wf, _ = _operator_put(client, operator)
+    doc = client.get(f"/api/workflows/{wf['slug']}").json()["workflow"]
+    for n in doc["nodes"]:
+        if n["id"] == "py":
+            n["config"]["code"] = "result = 'owner'"
+    r = client.put(f"/api/workflows/{wf['slug']}", json=doc)
+    assert WAIT not in r.json()["issues"]
+    run = start(client, wf["slug"])
+    assert wait_status(client, run["id"], "completed", "failed")["run"]["status"] == "completed"
+
+
+def test_default_builtin_condition_placed_by_the_operator_runs(client, operator):
+    cond = {"id": "py", "type": "condition", "config": {}}
+    src = {"id": "src", "type": "text", "config": {"text": "x"}}
+    wf = client.post("/api/workflows", json={"name": "Flow"}).json()
+    wf["nodes"] = [GOAL, OPERATOR, src, cond]
+    wf["edges"] = [edge(1, "src", "text", "py", "value"), edge(2, "py", "true", "goal", "result")]
+    assert operator.put(f"/api/workflows/{wf['slug']}", json=wf).status_code == 200
+    run = start(client, wf["slug"])
+    assert wait_status(client, run["id"], "completed", "failed")["run"]["status"] == "completed"

@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.engine.codegate import CodeGate, code_hash
-from app.engine.graph import Node, Workflow
+from app.engine.graph import Edge, Node, Workflow
 from app.engine.scheduler import Scheduler
 from app.nodes.base import NodeError
 from app.nodes.builtin import register_builtin
@@ -79,9 +79,18 @@ async def test_a_false_gate_finishes_the_node_with_no_outputs(registry):
     async def no(*a):
         return False
 
-    ctx = lambda nid, it: SimpleNamespace(node_id=nid, iteration=it)  # noqa: E731
-    await Scheduler(_wf(PY), registry, ctx, emit, gate=no).run()
+    ctx = lambda nid, it: SimpleNamespace(  # noqa: E731
+        node_id=nid, iteration=it, goal=None, log=lambda *a, **k: None, cancelled=lambda: False
+    )
+    down = Node(id="down", type="python_code", config={"code": "result = 2", "inputs": ["input"]})
+    wf = Workflow(
+        name="T", slug="t", nodes=[PY, down],
+        edges=[Edge(id="e1", source="py", source_port="result", target="down", target_port="input")],
+    )
+    status = await Scheduler(wf, registry, ctx, emit, gate=no).run()
     assert ("node_finished", {"outputs": {}}, "py") in events
+    assert not any(n == "down" for _, _, n in events)
+    assert status == "completed"
 
 
 def test_code_texts_cover_python_condition_loop_and_guard(registry):

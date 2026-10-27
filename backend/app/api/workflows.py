@@ -27,9 +27,12 @@ def _with_waiting(request: Request, wf: Workflow, issues):
     ]
 
 
-async def _approve_owner_code(request: Request, wf: Workflow, p: Principal) -> None:
+async def _approve_owner_code(
+    request: Request, wf: Workflow, p: Principal, stored: Workflow | None = None
+) -> None:
     if p.kind == "owner":
-        await request.app.state.code_gate.approve_workflow(wf, request.app.state.registry, "owner")
+        gate, registry = request.app.state.code_gate, request.app.state.registry
+        await gate.approve_workflow(wf, registry, "owner", stored=stored)
 
 
 def _result(wf: Workflow, issues) -> dict:
@@ -113,7 +116,7 @@ async def put_workflow(
         raise HTTPException(400, {"issues": [i.model_dump() for i in issues]})
     wf = wf.model_copy(update={"revision": stored.revision + 1})
     store.save(wf)
-    await _approve_owner_code(request, wf, p)
+    await _approve_owner_code(request, wf, p, stored)
     doc = wf.model_dump(mode="json")
     request.app.state.workflow_bus.publish(
         slug,
