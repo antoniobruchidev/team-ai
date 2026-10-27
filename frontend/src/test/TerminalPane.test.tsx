@@ -11,9 +11,26 @@ const term = vi.hoisted(() => ({
   open: vi.fn(),
   dispose: vi.fn(),
   loadAddon: vi.fn(),
+  attachCustomKeyEventHandler: vi.fn(),
+  hasSelection: vi.fn(() => false),
+  getSelection: vi.fn(() => ''),
+  buffer: { active: { length: 0, getLine: ((): unknown => undefined) as (i: number) => unknown } },
   cols: 100,
   rows: 30,
 }))
+
+const clipboard = { writeText: vi.fn(() => Promise.resolve()) }
+
+function setBuffer(lines: string[]) {
+  term.buffer.active = {
+    length: lines.length,
+    getLine: (i: number) => ({ translateToString: () => lines[i] }),
+  }
+}
+
+function keyHandler() {
+  return term.attachCustomKeyEventHandler.mock.calls[0]![0] as (e: Partial<KeyboardEvent>) => boolean
+}
 
 vi.mock('@xterm/xterm', () => ({
   Terminal: function Terminal() {
@@ -51,6 +68,10 @@ beforeEach(() => {
   vi.clearAllMocks()
   FakeSocket.instances = []
   vi.stubGlobal('WebSocket', FakeSocket)
+  Object.defineProperty(navigator, 'clipboard', { value: clipboard, configurable: true })
+  term.hasSelection.mockReturnValue(false)
+  term.getSelection.mockReturnValue('')
+  setBuffer([])
   useOperator.setState({
     status: { mode: 'edit', state: 'idle' } as OperatorStatus,
     paneOpen: true,
@@ -75,7 +96,7 @@ describe('TerminalPane', () => {
     expect(term.write).toHaveBeenCalledWith('\r\n[disconnected]\r\n')
   })
 
-  it('pop-out loads and polls status, shows the mode, has no buttons', () => {
+  it('pop-out loads and polls status, shows the mode, has only Copy', () => {
     const load = vi.fn()
     const startPolling = vi.fn()
     const stopPolling = vi.fn()
@@ -84,7 +105,7 @@ describe('TerminalPane', () => {
     expect(load).toHaveBeenCalledWith('example-loop')
     expect(startPolling).toHaveBeenCalledWith('example-loop')
     expect(screen.getByText('Operator · example-loop · edit')).toBeTruthy()
-    expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Copy'])
     unmount()
     expect(stopPolling).toHaveBeenCalled()
   })
@@ -121,5 +142,35 @@ describe('TerminalPane', () => {
     render(<TerminalPane slug="example-loop" popout={false} />)
     await userEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(togglePane).toHaveBeenCalled()
+  })
+
+  it('Copy copies the selection when there is one', async () => {
+    term.hasSelection.mockReturnValue(true)
+    term.getSelection.mockReturnValue('picked text')
+    render(<TerminalPane slug="example-loop" popout={false} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    expect(clipboard.writeText).toHaveBeenCalledWith('picked text')
+    expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy()
+  })
+
+  it('Copy copies the whole transcript without a selection, dropping trailing blank lines', async () => {
+    setBuffer(['first', 'second', '', ''])
+    render(<TerminalPane slug="example-loop" popout={false} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    expect(clipboard.writeText).toHaveBeenCalledWith('first\nsecond')
+  })
+
+  it('Ctrl+C with a selection copies it and is not sent to the session', () => {
+    term.hasSelection.mockReturnValue(true)
+    term.getSelection.mockReturnValue('picked')
+    render(<TerminalPane slug="example-loop" popout={false} />)
+    expect(keyHandler()({ type: 'keydown', key: 'c', ctrlKey: true })).toBe(false)
+    expect(clipboard.writeText).toHaveBeenCalledWith('picked')
+  })
+
+  it('Ctrl+C without a selection reaches the session as an interrupt', () => {
+    render(<TerminalPane slug="example-loop" popout={false} />)
+    expect(keyHandler()({ type: 'keydown', key: 'c', ctrlKey: true })).toBe(true)
+    expect(clipboard.writeText).not.toHaveBeenCalled()
   })
 })

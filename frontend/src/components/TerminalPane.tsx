@@ -17,6 +17,27 @@ const DEFAULT_H = 420
 const MIN_W = 320
 const MIN_H = 160
 
+/** The scrollback as text, without the blank rows below the last output. */
+function transcript(term: Terminal): string {
+  const buf = term.buffer.active
+  const lines: string[] = []
+  for (let i = 0; i < buf.length; i++) lines.push(buf.getLine(i)?.translateToString(true) ?? '')
+  while (lines.length && !lines.at(-1)!.trim()) lines.pop()
+  return lines.join('\n')
+}
+
+/** navigator.clipboard needs a secure context (localhost or tailscale serve); a plain-http LAN
+ *  address falls back to the old copy command. */
+async function copyText(text: string): Promise<void> {
+  if (navigator.clipboard) return navigator.clipboard.writeText(text)
+  const area = document.createElement('textarea')
+  area.value = text
+  document.body.append(area)
+  area.select()
+  document.execCommand('copy')
+  area.remove()
+}
+
 /** Floating window over the canvas showing the operator's Claude Code session. */
 export default function TerminalPane({ slug, popout }: { slug: string; popout: boolean }) {
   const mode = useOperator((s) => s.status?.mode)
@@ -24,6 +45,8 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
   const togglePane = useOperator((s) => s.togglePane)
   const rootRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
+  const termRef = useRef<Terminal | null>(null)
+  const [copied, setCopied] = useState(false)
   // null x/y: not moved yet, pinned to the bottom-right of the canvas
   const [box, setBox] = useState<Box | null>(null)
   const [size, setSize] = useState({ w: DEFAULT_W, h: DEFAULT_H })
@@ -43,6 +66,15 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
     const fit = new FitAddon()
     term.loadAddon(fit)
     term.open(body)
+    termRef.current = term
+    // Claude Code turns on mouse tracking, so a plain drag goes to the session: Shift+drag
+    // selects, and Ctrl+C copies a selection instead of interrupting.
+    term.attachCustomKeyEventHandler((e) => {
+      if (e.type !== 'keydown' || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'c') return true
+      if (!term.hasSelection()) return true
+      void copyText(term.getSelection())
+      return false
+    })
     const ws = new WebSocket(terminalSocketUrl(slug))
     ws.binaryType = 'arraybuffer'
     const encoder = new TextEncoder()
@@ -76,8 +108,17 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
       ws.onclose = null
       ws.close()
       term.dispose()
+      termRef.current = null
     }
   }, [slug])
+
+  const copy = async () => {
+    const term = termRef.current
+    if (!term) return
+    await copyText(term.hasSelection() ? term.getSelection() : transcript(term))
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1500)
+  }
 
   const drag = (e: PointerEvent<HTMLDivElement>) => {
     const root = rootRef.current
@@ -140,6 +181,9 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
     >
       <div className="termpane-title" onPointerDown={drag}>
         <span>{`Operator · ${slug} · ${mode ?? '…'}`}</span>
+        <button onClick={() => void copy()} title="Copy the selection (Shift+drag), or the whole transcript">
+          {copied ? 'Copied' : 'Copy'}
+        </button>
         {!popout && (
           <button
             onClick={() =>
