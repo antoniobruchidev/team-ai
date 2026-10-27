@@ -8,9 +8,15 @@ import threading
 import time
 from pathlib import Path
 
+from app.engine.graph import slugify
 from app.library.spec import LibrarySpec, LibraryVersion
 
 _FILE = re.compile(r"^v(\d+)\.json$")
+
+
+def _checked(name: str, version: int) -> None:
+    if not name or name != slugify(name) or not isinstance(version, int) or version < 1:
+        raise KeyError(f"{name}@{version}")
 
 
 class LibraryStore:
@@ -34,16 +40,20 @@ class LibraryStore:
             for n in self._numbers(folder.name):
                 try:
                     found.append(self.get(folder.name, n))
-                except (OSError, ValueError):
+                except (OSError, ValueError, KeyError):
                     continue
         return found
 
     def get(self, name: str, version: int) -> LibraryVersion:
-        path = self.dir / name / f"v{int(version)}.json"
+        _checked(name, version)
+        path = self.dir / name / f"v{version}.json"
         try:
-            return LibraryVersion.model_validate_json(path.read_text())
+            found = LibraryVersion.model_validate_json(path.read_text())
         except FileNotFoundError:
             raise KeyError(f"{name}@{version}")
+        if found.spec.name != name or found.version != version:
+            raise KeyError(f"{name}@{version}")  # the file does not say what its path says
+        return found
 
     def latest(self, name: str) -> LibraryVersion | None:
         numbers = self._numbers(name)
@@ -73,8 +83,9 @@ class LibraryStore:
             return record
 
     def delete(self, name: str, version: int) -> None:
+        _checked(name, version)
         with self._lock:
-            (self.dir / name / f"v{int(version)}.json").unlink()
+            (self.dir / name / f"v{version}.json").unlink()
             folder = self.dir / name
             if not any(folder.iterdir()):
                 folder.rmdir()

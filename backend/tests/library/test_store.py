@@ -37,3 +37,19 @@ def test_add_never_overwrites(tmp_path, monkeypatch):
     with pytest.raises(FileExistsError):
         add(store)
     assert store.get("gh-issues", 1).spec.code == "out = 1"
+
+
+def test_names_and_versions_are_checked_and_files_must_match_their_path(tmp_path):
+    store = LibraryStore(tmp_path / "lib")
+    add(store)
+    for name, version in (("..", 1), ("a/b", 1), ("Gh", 1), ("", 1), ("gh-issues", 0), ("gh-issues", -1)):
+        with pytest.raises(KeyError):
+            store.get(name, version)
+        with pytest.raises(KeyError):
+            store.delete(name, version)
+    other = tmp_path / "lib" / "other"
+    other.mkdir()
+    (other / "v1.json").write_text((tmp_path / "lib" / "gh-issues" / "v1.json").read_text())
+    with pytest.raises(KeyError):
+        store.get("other", 1)
+    assert [v.spec.name for v in store.versions()] == ["gh-issues"]

@@ -54,7 +54,7 @@ class LibrarySpec(BaseModel):
     @classmethod
     def _packages(cls, v: list[str]) -> list[str]:
         for p in v:
-            if not PIN.match(p):
+            if not PIN.fullmatch(p):
                 raise ValueError(f"package must be pinned as name==version: {p!r}")
         return v
 

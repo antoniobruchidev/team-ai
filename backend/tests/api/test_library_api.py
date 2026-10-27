@@ -123,3 +123,25 @@ def test_library_types_are_registered_at_start(settings):
         c.post("/api/library", json=SPEC)
     with TestClient(create_app(settings)) as c2:
         assert "lib:shout@1" in [t.name for t in c2.app.state.registry.all()]
+
+
+def test_odd_names_are_404(client, settings):
+    fake(client)
+    (settings.data_dir / "v1.json").write_text("{}")
+    for path in ("%2E%2E/1", "shout/0", "shout/-1"):
+        assert client.delete(f"/api/library/{path}").status_code == 404
+    assert (settings.data_dir / "v1.json").exists()
+
+
+def test_a_bad_or_duplicate_version_file_does_not_stop_startup(settings):
+    with TestClient(create_app(settings)) as c:
+        c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+        fake(c)
+        c.post("/api/library", json=SPEC)
+    lib = settings.data_dir / "library"
+    (lib / "shout" / "v2.json").write_text("not json")
+    (lib / "copy").mkdir()
+    (lib / "copy" / "v1.json").write_text((lib / "shout" / "v1.json").read_text())
+    with TestClient(create_app(settings)) as c2:
+        names = [t.name for t in c2.app.state.registry.all()]
+        assert names.count("lib:shout@1") == 1

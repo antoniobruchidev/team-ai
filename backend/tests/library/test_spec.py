@@ -14,7 +14,7 @@ def make(**over):
 
 def test_spec_refuses_unpinned_packages_and_bad_names():
     assert make(packages=["requests==2.32.3", "httpx[http2]==0.27.0"]).packages
-    for bad in ("requests", "requests>=2", "requests==", "-e .", "requests==1 --index-url x"):
+    for bad in ("requests", "requests>=2", "requests==", "-e .", "requests==1 --index-url x", "requests==1\n"):
         with pytest.raises(ValidationError):
             make(packages=[bad])
     for name in ("Gh Issues", "gh_issues", "", "-x"):

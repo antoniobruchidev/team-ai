@@ -49,9 +49,12 @@ async def lifespan(app: FastAPI):
         await run_store.mark_interrupted()
         register_builtin(app.state.registry)
         for version in app.state.library.versions():
-            app.state.registry.register_library(
-                LibraryNodeType(version, app.state.library_envs, app.state.secrets)
-            )
+            try:
+                app.state.registry.register_library(
+                    LibraryNodeType(version, app.state.library_envs, app.state.secrets)
+                )
+            except Exception:  # noqa: BLE001 - one bad version must not stop the app
+                log.exception("library version %s skipped", version.type_key)
         file_env = dotenv_values(settings.env_file) if settings.env_file.is_file() else {}
         env = {**{k: v for k, v in file_env.items() if v is not None}, **os.environ}
         app.state.run_store = run_store
