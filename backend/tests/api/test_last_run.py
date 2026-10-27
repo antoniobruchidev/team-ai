@@ -94,3 +94,32 @@ def test_last_run_is_scoped_to_its_workflow_and_slug(client, operator):
     assert client.get("/api/workflows/lr/nodes/txt/last-run").json()["outputs"] == {"text": "Lr"}
     assert client.get("/api/workflows/other/nodes/txt/last-run").json() is None
     assert operator.get("/api/workflows/lr/nodes/txt/last-run").status_code == 403  # operator of "flow"
+
+
+async def _runs_after(store, first_run_id, count):
+    """`count` newer runs of the same workflow that never call anything."""
+    for _ in range(count):
+        await store.create_run(Workflow(name="W", slug="w", nodes=[], edges=[]))
+
+
+async def test_a_tool_call_25_runs_back_is_found(tmp_path):
+    store, rid = await _store(tmp_path)
+    await _event(store, rid, 2.0, "tool_called", "llm", 1, tool="t", node_id="tool1", iteration=0, arguments={})
+    await _event(store, rid, 3.0, "tool_result", "llm", 1, tool="t", node_id="tool1", iteration=0, outputs={"r": 1})
+    await _runs_after(store, rid, 25)
+    last = await store.node_last_run("w", "tool1")
+    assert last["run_id"] == rid and last["called_by"] == "llm"
+    await store.close()
+
+
+async def test_a_call_25_runs_back_beats_a_step_30_runs_back(tmp_path):
+    store, step_run = await _store(tmp_path)
+    await store.record_node_io(step_run, "tool1", 1, {}, {"b": 1}, "completed", None, 1.0, 2.0, None)
+    await _runs_after(store, step_run, 5)
+    call_run = (await store.create_run(Workflow(name="W", slug="w", nodes=[], edges=[]))).id
+    await _event(store, call_run, 5.0, "tool_called", "llm", 1, tool="t", node_id="tool1", iteration=0, arguments={})
+    await _event(store, call_run, 6.0, "tool_result", "llm", 1, tool="t", node_id="tool1", iteration=0, outputs={"r": 1})
+    await _runs_after(store, call_run, 25)
+    last = await store.node_last_run("w", "tool1")
+    assert last["run_id"] == call_run and last["called_by"] == "llm"
+    await store.close()

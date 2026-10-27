@@ -17,7 +17,6 @@ RunStatus = Literal["running", "waiting", "paused", "completed", "failed", "stop
 BLOB_THRESHOLD = 4096
 PREVIEW_CHARS = 200
 LAST_RUN_LOGS = 500
-LAST_RUN_TOOL_RUNS = 20  # runs of a workflow searched for a tool call
 _TERMINAL = ("completed", "failed", "stopped", "interrupted")
 _LIVE = ("running", "waiting", "paused")
 
@@ -486,19 +485,25 @@ class RunStore:
                     for r in reversed(rows)]
 
         steps = await fetch(
-            "SELECT n.* FROM node_io n JOIN runs r ON r.id = n.run_id"
+            "SELECT n.*, r.started_at AS run_started FROM node_io n JOIN runs r ON r.id = n.run_id"
             " WHERE r.workflow_slug = ? AND n.node_id = ?"
             " ORDER BY r.started_at DESC, r.rowid DESC, n.iteration DESC LIMIT 1",
             (workflow_slug, node_id),
         )
-        results = await fetch(
-            "SELECT e.* FROM events e WHERE e.type = 'tool_result'"
-            " AND e.run_id IN (SELECT id FROM runs WHERE workflow_slug = ?"
-            f" ORDER BY started_at DESC, rowid DESC LIMIT {LAST_RUN_TOOL_RUNS})"
-            " AND json_extract(e.payload_json, '$.node_id') = ?"
-            " ORDER BY e.ts DESC, e.seq DESC LIMIT 1",
-            (workflow_slug, node_id),
-        )
+        # The newest call, newest run first; a run older than the step's cannot beat it.
+        floor = steps[0]["run_started"] if steps else None
+        results: list[aiosqlite.Row] = []
+        for run in await fetch(
+            "SELECT id FROM runs WHERE workflow_slug = ? AND (? IS NULL OR started_at >= ?)"
+            " ORDER BY started_at DESC, rowid DESC", (workflow_slug, floor, floor),
+        ):
+            results = await fetch(
+                "SELECT * FROM events WHERE run_id = ? AND type = 'tool_result'"
+                " AND json_extract(payload_json, '$.node_id') = ? ORDER BY ts DESC, seq DESC LIMIT 1",
+                (run["id"], node_id),
+            )
+            if results:
+                break
         step, result = (steps or [None])[0], (results or [None])[0]
         if step is None and result is None:
             return None
