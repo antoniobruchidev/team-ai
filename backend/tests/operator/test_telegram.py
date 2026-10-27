@@ -309,4 +309,24 @@ async def test_pairing_calls_the_on_paired_hook(svc, fake):
 
     svc.on_paired = hook
     await pair(svc, fake)
+    await svc.settle()
     assert got == [True]
+
+
+async def test_a_slow_on_paired_hook_does_not_hold_up_polling(svc, fake):
+    release = asyncio.Event()
+    seen = []
+
+    async def slow():
+        await release.wait()
+
+    async def on_message(row):
+        seen.append(row["text"])
+
+    svc.on_paired, svc.on_message = slow, on_message
+    await asyncio.wait_for(pair(svc, fake), 2)
+    fake.push_message(chat_id=42, text="hello", username="owner")
+    await asyncio.wait_for(fake.drain(svc), 2)
+    assert seen == ["hello"]
+    release.set()
+    await svc.settle()

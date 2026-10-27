@@ -90,6 +90,7 @@ class TelegramService:
         self._autostart = autostart
         self._api: TelegramApi | None = None
         self._task: asyncio.Task | None = None
+        self._hooks: set[asyncio.Task] = set()  # on_paired runs beside the poller, not in it
         self._error: str | None = None
         self._wrong_pairs = 0
         # status() is synchronous, so the keys it shows are mirrored in memory.
@@ -137,7 +138,21 @@ class TelegramService:
         if self._token_file.is_file() and self._autostart:
             self._task = asyncio.create_task(self.run_poller())
 
+    async def settle(self) -> None:
+        """Wait for the hooks already started (the first pages after a pairing)."""
+        if self._hooks:
+            await asyncio.gather(*self._hooks, return_exceptions=True)
+
+    async def _paired(self) -> None:
+        try:
+            await self.on_paired()  # type: ignore[misc]
+        except Exception:  # noqa: BLE001 - pairing stands even if the first page fails
+            log.exception("telegram on_paired hook failed")
+
     async def stop(self) -> None:
+        for hook in self._hooks:
+            hook.cancel()
+        await self.settle()
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
@@ -255,11 +270,10 @@ class TelegramService:
                 await self._set("chat_label", label)
                 await self._set("pairing_code", None)
                 await api.send_message(msg_chat, PAIRED_REPLY)
-                if self.on_paired is not None:
-                    try:
-                        await self.on_paired()
-                    except Exception:  # noqa: BLE001 - pairing stands even if the first page fails
-                        log.exception("telegram on_paired hook failed")
+                if self.on_paired is not None:  # paging may be slow: keep polling meanwhile
+                    hook = asyncio.create_task(self._paired())
+                    self._hooks.add(hook)
+                    hook.add_done_callback(self._hooks.discard)
                 return
             if msg_chat != int(chat):
                 return
