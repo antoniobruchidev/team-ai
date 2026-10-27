@@ -8,13 +8,14 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import library, login, models, nodes, operator, runs, secrets, telegram, workflows, ws
+from app.api import library, login, models, nodes, operator, proposals, runs, secrets, telegram, workflows, ws
 from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate
 from app.engine.runner import RunManager, RunNotLive
 from app.library.envs import LibraryEnvs
 from app.library.node import LibraryNodeType
+from app.library.proposals import ProposalDecided, ProposalNotFound, ProposalService
 from app.library.store import LibraryStore
 from app.nodes.builtin import register_builtin
 from app.nodes.registry import Registry
@@ -87,6 +88,12 @@ async def lifespan(app: FastAPI):
         app.state.escalations = escalations
         manager.escalations = escalations
 
+        proposal_service = ProposalService(
+            run_store, gate, app.state.library, app.state.library_envs, app.state.registry, escalations, wake,
+            app.state.workflow_store, app.state.secrets,
+        )
+        app.state.proposals = proposal_service
+
         async def on_decision(kind: str, ref: int, approved: bool) -> bool:
             """A tap on a page's Approve/Reject; True when it decided. A repeated or stale tap
             does nothing, and nothing raises into the Telegram poller."""
@@ -100,8 +107,14 @@ async def lifespan(app: FastAPI):
                         return True
                     except (RunNotLive, KeyError):
                         log.info("write approval %s: stale tap ignored", ref)
+                elif kind == "proposal":
+                    try:
+                        await proposal_service.decide(ref, approved, None, "telegram")
+                        return True
+                    except (ProposalDecided, ProposalNotFound):
+                        log.info("proposal %s: stale tap ignored", ref)
                 else:
-                    log.info("%s %s: decision ignored, no handler yet", kind, ref)
+                    log.info("%s %s: decision ignored, no handler", kind, ref)
             except Exception:  # noqa: BLE001
                 log.exception("%s %s: decision failed", kind, ref)
             return False
@@ -154,7 +167,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.secrets = SecretStore(app.state.settings.tokens_dir / "secrets.json")
     app.state.library = LibraryStore(settings.data_dir / "library")
     app.state.library_envs = LibraryEnvs(settings.data_dir / "library-envs")
-    for module in (workflows, nodes, models, runs, operator, telegram, secrets, library):
+    for module in (workflows, nodes, models, runs, operator, telegram, secrets, library, proposals):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(ws.router)
     app.include_router(operator.ws_router)

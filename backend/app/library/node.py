@@ -5,7 +5,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, create_model
 
 from app.library.envs import EnvError, LibraryEnvs
-from app.library.spec import LibraryVersion
+from app.library.spec import LibrarySpec, LibraryVersion
 from app.nodes.base import NodeError, NodeType, Port
 from app.nodes.subprocess_runner import run_python
 from app.store.secrets import SecretStore
@@ -59,3 +59,16 @@ class LibraryNodeType(NodeType):
             on_log=lambda m: ctx.log(m), cancelled=ctx.cancelled, goal=ctx.goal,
             python=python, extra={"config": config.model_dump()}, secrets=values,
         )
+
+
+def publish_version(
+    library, envs: LibraryEnvs, registry, secrets: SecretStore, spec: LibrarySpec, *,
+    proposal: dict | None, proposed_by: str, proposed_at: float, approved_by: str,
+) -> LibraryVersion:
+    """Store the next version of spec and register its node type; the caller has already built
+    the environment."""
+    version = library.add(
+        spec, proposal=proposal, proposed_by=proposed_by, proposed_at=proposed_at, approved_by=approved_by
+    )
+    registry.register_library(LibraryNodeType(version, envs, secrets))
+    return version

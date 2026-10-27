@@ -8,7 +8,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
-from app.nodes.builtin.operator import GUARD, INFO_PORTS, RUN_END, TELEGRAM, WAITING_INPUT  # noqa: F401
+from app.nodes.builtin.operator import GUARD, INFO_PORTS, PROPOSAL, RUN_END, TELEGRAM, WAITING_INPUT  # noqa: F401
 from app.store.bus import Bus
 from app.store.runs import RunStore
 
@@ -53,6 +53,12 @@ def _message(row: dict, mode: str, more: int) -> dict:
             f"{more} more queued.\nText: {value['text']}\n"
             f"To answer a waiting Human input with it verbatim: relay(run_id, node_id, {value['message_id']}). "
             "To reply: notify(text). Informational: there is nothing to emit or mark done for it."
+        )
+    elif port == PROPOSAL:
+        value = json.loads(row["value_json"])
+        content = (
+            f"Proposal {value['id']} {value['status']}: {value['reason']}. Workflow {slug}. Mode: {mode}. "
+            f"{more} more queued. Informational: there is nothing to emit or mark done for it."
         )
     elif port == WAITING_INPUT:
         value = json.loads(row["value_json"])

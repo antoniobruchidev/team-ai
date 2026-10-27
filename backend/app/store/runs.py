@@ -86,6 +86,11 @@ CREATE TABLE IF NOT EXISTS write_approvals (
     status TEXT NOT NULL DEFAULT 'pending', reason TEXT, created REAL NOT NULL,
     decided_at REAL, via TEXT
 );
+CREATE TABLE IF NOT EXISTS proposals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL, kind TEXT NOT NULL,
+    body TEXT NOT NULL, code TEXT, status TEXT NOT NULL DEFAULT 'pending', reason TEXT, error TEXT,
+    created REAL NOT NULL, decided_at REAL, via TEXT, result TEXT
+);
 """
 
 
@@ -696,3 +701,48 @@ class RunStore:
             (time.time(), via, id),
         )
         await self.db.commit()
+
+    @_serialized
+    async def proposal_add(self, slug: str, kind: str, body: dict, code: list[str] | None) -> int:
+        cur = await self.db.execute(
+            "INSERT INTO proposals (workflow_slug, kind, body, code, created) VALUES (?, ?, ?, ?, ?)",
+            (slug, kind, json.dumps(body), None if code is None else json.dumps(code), time.time()),
+        )
+        await self.db.commit()
+        return cur.lastrowid
+
+    @_serialized
+    async def proposal_get(self, id: int) -> dict | None:
+        async with self.db.execute("SELECT * FROM proposals WHERE id = ?", (id,)) as cur:
+            row = await cur.fetchone()
+        return self._proposal(row) if row is not None else None
+
+    @_serialized
+    async def proposal_list(self, slug: str | None = None, status: str | None = None) -> list[dict]:
+        sql, args = "SELECT * FROM proposals WHERE 1 = 1", []
+        if slug is not None:
+            sql, args = sql + " AND workflow_slug = ?", [*args, slug]
+        if status is not None:
+            sql, args = sql + " AND status = ?", [*args, status]
+        async with self.db.execute(sql + " ORDER BY id DESC", args) as cur:
+            return [self._proposal(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def proposal_decide(self, id: int, status: str, *, reason: str | None, error: str | None,
+                              via: str, result: dict | None) -> bool:
+        """Record a decision on a pending or failed proposal; False when it was already decided."""
+        cur = await self.db.execute(
+            "UPDATE proposals SET status = ?, reason = ?, error = ?, via = ?, result = ?, decided_at = ?"
+            " WHERE id = ? AND status IN ('pending', 'failed')",
+            (status, reason, error, via, None if result is None else json.dumps(result),
+             None if status == "failed" else time.time(), id),
+        )
+        await self.db.commit()
+        return cur.rowcount == 1
+
+    @staticmethod
+    def _proposal(row) -> dict:
+        out = dict(row)
+        for key in ("body", "code", "result"):
+            out[key] = None if out[key] is None else json.loads(out[key])
+        return out

@@ -9,8 +9,9 @@ RUN_END = "run_end"  # the port of the informational wake sent when a run finish
 GUARD = "guard"
 TELEGRAM = "telegram"
 WAITING_INPUT = "waiting_input"
+PROPOSAL = "proposal"
 # Informational wakes: nothing to answer, so delivery closes them and the end of their run does not.
-INFO_PORTS = frozenset({RUN_END, GUARD, TELEGRAM, WAITING_INPUT})
+INFO_PORTS = frozenset({RUN_END, GUARD, TELEGRAM, WAITING_INPUT, PROPOSAL})
 
 
 class OperatorConfig(BaseModel):

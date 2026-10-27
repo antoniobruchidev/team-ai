@@ -5,8 +5,8 @@ from fastapi.responses import JSONResponse
 
 from app.api.identity import Principal, require_owner
 from app.library.envs import EnvError, pins_key
-from app.library.node import LibraryNodeType
-from app.library.spec import LibrarySpec, LibraryVersion
+from app.library.node import publish_version
+from app.library.spec import LibrarySpec
 
 router = APIRouter()
 
@@ -37,11 +37,9 @@ async def create_version(spec: LibrarySpec, request: Request, p: Principal = Dep
         await state.library_envs.ensure(spec.packages)
     except EnvError as exc:
         raise HTTPException(422, str(exc))
-    now = time.time()
-    version: LibraryVersion = state.library.add(
-        spec, proposal=None, proposed_by="owner", proposed_at=now, approved_by="owner"
+    version = publish_version(
+        state.library, state.library_envs, state.registry, state.secrets, spec, proposal=None, proposed_by="owner", proposed_at=time.time(), approved_by="owner"
     )
-    state.registry.register_library(LibraryNodeType(version, state.library_envs, state.secrets))
     return version.model_dump(mode="json")
 
 

@@ -1,0 +1,228 @@
+import sys
+import time
+
+import pytest
+from runs_helpers import edge, save, start, wait_status
+
+from app.library.envs import EnvError
+from fake_telegram import FakeTelegram
+
+WHY = "because the owner asked for this and it cannot be done with the nodes that exist today. " * 3
+CASE = {"why": WHY, "reach": "https://example.com", "effect": "read"}
+SPEC = {
+    "name": "shout", "title": "Shout", "description": "upper-cases", "effect": "read",
+    "inputs": [{"name": "text", "type": "text", "description": "in"}],
+    "outputs": [{"name": "out", "type": "text"}],
+    "code": "out = inputs['text'].upper()", "packages": ["requests==2.32.3"],
+}
+PY = {"id": "py", "type": "python_code", "title": "Shouter",
+      "config": {"code": "result = inputs['input'].upper()", "effect": "read"}}
+
+
+class FakeEnvs:
+    def __init__(self):
+        self.fail = None
+
+    async def ensure(self, packages):
+        if self.fail:
+            raise EnvError(self.fail)
+        return sys.executable
+
+    def purge(self, keep):
+        pass
+
+
+@pytest.fixture
+def envs(client):
+    client.app.state.library_envs = client.app.state.proposals.envs = FakeEnvs()
+    return client.app.state.library_envs
+
+
+@pytest.fixture
+def fake(client):
+    f = FakeTelegram()
+    svc = client.app.state.telegram
+    svc._api_factory = f.factory()
+    svc._autostart = False
+    svc._backoff_s = 0.001
+    return f
+
+
+def _flow(client):
+    return save(
+        client, "Flow",
+        [{"id": "src", "type": "text", "config": {"text": "hi"}}, PY],
+        [edge(1, "src", "text", "py", "input"), edge(2, "py", "result", "goal", "result")],
+    )
+
+
+def _operator_edits(client, operator, code, effect="read"):
+    wf = client.get("/api/workflows/flow").json()["workflow"]
+    for n in wf["nodes"]:
+        if n["id"] == "py":
+            n["config"]["code"], n["config"]["effect"] = code, effect
+    assert operator.put("/api/workflows/flow", json=wf).status_code == 200
+
+
+def _wakes(client):
+    rows = client.portal.call(client.app.state.run_store.wakes_open, "flow")
+    return [r for r in rows if r["port"] == "proposal"]
+
+
+def _propose_code(operator, **kw):
+    return operator.post("/api/workflows/flow/proposals", json={"kind": "code", "case": CASE, "node_id": "py", **kw})
+
+
+def _propose_node(operator, **kw):
+    return operator.post("/api/workflows/flow/proposals", json={"kind": "node", "case": CASE, "spec": SPEC, **kw})
+
+
+def test_a_short_why_is_refused(client, operator):
+    _flow(client)
+    r = _propose_code(operator, case={**CASE, "why": "too short"})
+    assert r.status_code == 422
+    assert operator.post("/api/workflows/flow/proposals", json={"kind": "code", "node_id": "py"}).status_code == 422
+
+
+def test_a_code_proposal_approves_exactly_that_code(client, operator):
+    _flow(client)
+    _operator_edits(client, operator, "result = inputs['input'] + '?'")
+    run = start(client, "flow")
+    assert wait_status(client, run["id"], "completed", "failed")["run"]["status"] == "failed"
+    r = _propose_code(operator)
+    assert r.status_code == 201 and r.json()["status"] == "pending"
+    pid = r.json()["id"]
+    page = client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal")
+    assert len(page) == 1 and page[0]["ref"] == pid
+    assert page[0]["text"].startswith("wants to run new code in Shouter. Reach: https://example.com. read. ")
+    assert page[0]["text"].endswith(" Tap Approve or Reject.") and "Why: " in page[0]["text"]
+    assert client.post(f"/api/proposals/{pid}/approve").status_code == 200
+    ok = start(client, "flow")
+    assert wait_status(client, ok["id"], "completed", "failed")["run"]["goal_result"] == "hi?"
+    assert client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal") == []
+    [wake] = _wakes(client)
+    assert wake["port"] == "proposal" and '"approved"' in wake["value_json"]
+    # editing the code afterwards makes it unapproved again
+    _operator_edits(client, operator, "result = 'other'")
+    bad = start(client, "flow")
+    assert wait_status(client, bad["id"], "completed", "failed")["run"]["status"] == "failed"
+    # the backend never edited the workflow
+    assert client.get("/api/workflows/flow").json()["workflow"]["nodes"][-1]["config"]["code"] == "result = 'other'"
+
+
+def test_a_code_proposal_must_match_the_saved_effect_and_have_something_to_approve(client, operator):
+    _flow(client)
+    _operator_edits(client, operator, "result = 'x'")
+    assert _propose_code(operator, case={**CASE, "effect": "write"}).status_code == 422
+    assert _propose_code(operator, node_id="nope").status_code == 422
+    assert _propose_code(operator, node_id="src").status_code == 422  # no code
+    _operator_edits(client, operator, "result = inputs['input'] * 2")
+    r = _propose_code(operator)
+    assert r.status_code == 201, r.text
+    assert client.post(f"/api/proposals/{r.json()['id']}/approve").status_code == 200
+    assert _propose_code(operator).status_code == 422  # already approved
+
+
+def test_a_node_proposal_adds_the_next_version_and_wakes_the_operator(client, operator, envs):
+    _flow(client)
+    r = _propose_node(operator)
+    assert r.status_code == 201
+    pid = r.json()["id"]
+    [page] = client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal")
+    assert page["text"].startswith("wants to add node Shout. Reach: https://example.com. read. Secrets: none. "
+                                   "Packages: requests==2.32.3. Why: ")
+    assert client.get("/api/library").json() == []
+    assert client.post(f"/api/proposals/{pid}/approve").status_code == 200
+    [row] = client.get("/api/library").json()
+    assert row["version"] == 1 and row["proposed_by"] == "operator:flow" and row["proposal"]["case"]["reach"]
+    assert any(n["name"] == "lib:shout@1" for n in client.get("/api/nodes").json())
+    [wake] = _wakes(client)
+    assert '"type": "lib:shout@1"' in wake["value_json"] and '"approved"' in wake["value_json"]
+    # a new name cannot be reused; replaces adds v2
+    assert _propose_node(operator).status_code == 422
+    assert _propose_node(operator, replaces=7).status_code == 422
+    r2 = _propose_node(operator, replaces=1)
+    assert r2.status_code == 201
+    [page2] = client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal")
+    assert page2["text"].startswith("wants to change Shout to v2. ")
+    client.post(f"/api/proposals/{r2.json()['id']}/approve")
+    assert [v["version"] for v in client.get("/api/library").json()] == [1, 2]
+    assert _propose_node(operator, case={**CASE, "effect": "write"}, replaces=2).status_code == 422
+
+
+def test_a_failed_install_marks_the_proposal_failed_and_keeps_it_decidable(client, operator, envs):
+    _flow(client)
+    pid = _propose_node(operator).json()["id"]
+    envs.fail = "pip exploded"
+    r = client.post(f"/api/proposals/{pid}/approve")
+    assert r.status_code == 200 and r.json()["status"] == "failed" and "pip exploded" in r.json()["error"]
+    assert client.get("/api/library").json() == []
+    assert len(client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal")) == 1
+    assert [p["status"] for p in client.get("/api/proposals?status=failed").json()] == ["failed"]
+    [wake] = _wakes(client)
+    assert '"failed"' in wake["value_json"]
+    envs.fail = None
+    assert client.post(f"/api/proposals/{pid}/approve").json()["status"] == "approved"
+    assert len(client.get("/api/library").json()) == 1
+    assert client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal") == []
+    assert client.post(f"/api/proposals/{pid}/approve").status_code == 409
+    assert client.post(f"/api/proposals/{pid}/reject", json={}).status_code == 409
+
+
+def test_reject_wakes_with_the_reason(client, operator, envs):
+    _flow(client)
+    pid = _propose_node(operator).json()["id"]
+    r = client.post(f"/api/proposals/{pid}/reject", json={"reason": "no thanks"})
+    assert r.status_code == 200 and r.json()["status"] == "rejected" and r.json()["reason"] == "no thanks"
+    assert client.get("/api/library").json() == []
+    [wake] = _wakes(client)
+    assert wake["port"] == "proposal" and "no thanks" in wake["value_json"] and '"rejected"' in wake["value_json"]
+    msg = client.portal.call(client.app.state.wake.replay, "flow")
+    assert msg[0]["content"].startswith(f"Proposal {pid} rejected: no thanks.")
+    assert client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal") == []
+    assert client.post(f"/api/proposals/{999}/approve").status_code == 404
+
+
+def test_operator_cannot_approve(client, operator, envs):
+    _flow(client)
+    pid = _propose_node(operator).json()["id"]
+    assert operator.post(f"/api/proposals/{pid}/approve").status_code == 403
+    assert operator.post(f"/api/proposals/{pid}/reject", json={}).status_code == 403
+    assert client.get(f"/api/proposals/{pid}").json()["status"] == "pending"
+    assert operator.get(f"/api/proposals/{pid}").status_code == 200
+    assert [p["id"] for p in operator.get("/api/proposals").json()] == [pid]
+
+
+def test_monitor_mode_refuses_proposals(client, operator):
+    _flow(client)
+    client.put("/api/workflows/flow/operator/mode", json={"mode": "monitor"})
+    r = _propose_node(operator)
+    assert r.status_code == 403 and r.json()["detail"]["error"] == "monitor_mode"
+    assert _propose_code(operator).status_code == 403
+    assert client.post("/api/workflows/flow/proposals", json={"kind": "node", "case": CASE, "spec": SPEC}).status_code == 201
+
+
+def test_the_bot_buttons_decide_a_proposal(client, operator, envs, fake):
+    svc = client.app.state.telegram
+    assert client.put("/api/telegram", json={"bot_token": "123:abc"}).status_code == 200
+    fake.push_message(chat_id=42, text=f"/pair {svc.status()['pairing_code']}")
+    client.portal.call(fake.drain, svc)
+    _flow(client)
+    pid = _propose_node(operator).json()["id"]
+    deadline = time.monotonic() + 10
+    while not fake.sent or "wants to add node" not in fake.sent[-1][1]:
+        assert time.monotonic() < deadline, "the proposal page was not sent"
+        time.sleep(0.02)
+    fake.push_callback(chat_id=42, data=f"prop:a:{pid}", callback_id="c1")
+    client.portal.call(fake.drain, svc)
+    assert fake.answered[-1] == ("c1", "Approved")
+    assert client.get(f"/api/proposals/{pid}").json()["status"] == "approved"
+    assert client.get(f"/api/proposals/{pid}").json()["via"] == "telegram"
+    assert len(client.get("/api/library").json()) == 1
+    # a repeated or stale tap changes nothing
+    fake.push_callback(chat_id=42, data=f"prop:r:{pid}", callback_id="c2")
+    fake.push_callback(chat_id=42, data="prop:a:999", callback_id="c3")
+    client.portal.call(fake.drain, svc)
+    assert fake.answered[-2:] == [("c2", "Already decided"), ("c3", "Already decided")]
+    assert client.get(f"/api/proposals/{pid}").json()["status"] == "approved"
+    assert len(client.get("/api/library").json()) == 1
