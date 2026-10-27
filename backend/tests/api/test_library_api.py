@@ -1,0 +1,125 @@
+import json
+
+from runs_helpers import edge, save, start, wait_status
+
+from app.library.envs import EnvError
+from app.main import create_app
+from fastapi.testclient import TestClient
+import sys
+
+SPEC = {
+    "name": "shout", "title": "Shout", "description": "upper-cases", "effect": "read",
+    "inputs": [{"name": "text", "type": "text", "description": "in"}],
+    "outputs": [{"name": "out", "type": "text"}],
+    "code": "print(secrets['TOK'])\nout = inputs['text'].upper() + config.get('bang', '')",
+    "secrets": ["TOK"], "packages": ["requests==2.32.3"],
+}
+
+
+class FakeEnvs:
+    def __init__(self):
+        self.purged = None
+        self.fail = None
+
+    async def ensure(self, packages):
+        if self.fail:
+            raise EnvError(self.fail)
+        return sys.executable
+
+    def purge(self, keep):
+        self.purged = keep
+
+
+def fake(client):
+    client.app.state.library_envs = FakeEnvs()
+    return client.app.state.library_envs
+
+
+def use_in_workflow(client, type_key="lib:shout@1"):
+    return save(
+        client, "Uses",
+        [{"id": "t", "type": "text", "config": {"text": "hi"}},
+         {"id": "lib", "type": type_key, "config": {"bang": "!"}}],
+        [edge(1, "t", "text", "lib", "text"), edge(2, "lib", "out", "goal", "result")],
+    )
+
+
+def test_owner_post_registers_the_type_and_it_runs_in_a_workflow(client):
+    fake(client)
+    client.put("/api/secrets/TOK", json={"value": "tok-secret-1"})
+    r = client.post("/api/library", json=SPEC)
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["version"] == 1 and body["proposal"] is None and body["proposed_by"] == "owner"
+    row = next(n for n in client.get("/api/nodes").json() if n["name"] == "lib:shout@1")
+    assert row["library"]["effect"] == "read" and row["family"] == "library"
+    use_in_workflow(client)
+    run = start(client, "uses")
+    done = wait_status(client, run["id"], "completed", "failed")
+    assert done["run"]["status"] == "completed", done
+    assert done["run"]["goal_result"] == "HI!"
+    assert "tok-secret-1" not in json.dumps(done)
+    listed = client.get("/api/library").json()
+    assert len(listed) == 1
+    item = listed[0]
+    assert item["type"] == "lib:shout@1" and item["used_by"] == ["uses"]
+    assert item["secrets"] == [{"name": "TOK", "set": True}] and item["last_ran"] is not None
+    assert "tok-secret-1" not in json.dumps(listed)
+    again = client.post("/api/library", json=SPEC).json()
+    assert again["version"] == 2
+
+
+def test_failed_env_is_422_with_the_output_and_stores_nothing(client):
+    fake(client).fail = "ERROR: no matching distribution"
+    r = client.post("/api/library", json=SPEC)
+    assert r.status_code == 422 and "no matching distribution" in r.text
+    assert client.get("/api/library").json() == []
+
+
+def test_invalid_spec_is_422(client):
+    fake(client)
+    assert client.post("/api/library", json={**SPEC, "packages": ["requests"]}).status_code == 422
+
+
+def test_operator_cannot_post_or_delete_but_can_list(client, operator):
+    fake(client)
+    assert operator.post("/api/library", json=SPEC).status_code == 403
+    client.post("/api/library", json=SPEC)
+    assert operator.delete("/api/library/shout/1").status_code == 403
+    assert operator.get("/api/library").status_code == 200
+    assert len(client.get("/api/library").json()) == 1
+
+
+def test_delete_refuses_a_version_a_workflow_uses(client, settings):
+    envs = fake(client)
+    client.post("/api/library", json=SPEC)
+    use_in_workflow(client)
+    r = client.delete("/api/library/shout/1")
+    assert r.status_code == 409 and r.json() == {"used_by": ["uses"]}
+    assert len(client.get("/api/library").json()) == 1
+    client.delete("/api/workflows/uses")
+    assert client.delete("/api/library/shout/1").status_code == 204
+    assert client.get("/api/library").json() == []
+    assert envs.purged == set()
+    assert all(n["name"] != "lib:shout@1" for n in client.get("/api/nodes").json())
+    assert client.delete("/api/library/shout/1").status_code == 404
+
+
+def test_delete_refuses_a_version_a_shipped_example_uses(client, settings):
+    fake(client)
+    client.post("/api/library", json=SPEC)
+    settings.workflows_dir.mkdir(parents=True, exist_ok=True)
+    (settings.workflows_dir / "demo.json").write_text(
+        json.dumps({"name": "Demo", "nodes": [{"id": "x", "type": "lib:shout@1"}]})
+    )
+    r = client.delete("/api/library/shout/1")
+    assert r.status_code == 409 and r.json() == {"used_by": ["demo"]}
+
+
+def test_library_types_are_registered_at_start(settings):
+    with TestClient(create_app(settings)) as c:
+        c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+        fake(c)
+        c.post("/api/library", json=SPEC)
+    with TestClient(create_app(settings)) as c2:
+        assert "lib:shout@1" in [t.name for t in c2.app.state.registry.all()]

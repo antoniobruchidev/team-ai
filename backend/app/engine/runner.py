@@ -336,6 +336,10 @@ class RunManager:
         if type_ == "node_started":
             live.io[key] = {"inputs": payload.get("inputs", {}), "started_at": event.ts}
         elif type_ in ("node_finished", "node_failed"):
+            if type_ == "node_finished":
+                node = next((n for n in live.workflow.nodes if n.id == node_id), None)
+                if node is not None and node.type.startswith("lib:"):
+                    await self.run_store.library_ran(node.type, event.ts)
             io = live.io.pop(key, {})
             await self.run_store.record_node_io(
                 live.run_id, node_id, iteration, io.get("inputs", {}), payload.get("outputs"),

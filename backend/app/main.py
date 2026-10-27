@@ -8,11 +8,14 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import login, models, nodes, operator, runs, secrets, telegram, workflows, ws
+from app.api import library, login, models, nodes, operator, runs, secrets, telegram, workflows, ws
 from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate
 from app.engine.runner import RunManager, RunNotLive
+from app.library.envs import LibraryEnvs
+from app.library.node import LibraryNodeType
+from app.library.store import LibraryStore
 from app.nodes.builtin import register_builtin
 from app.nodes.registry import Registry
 from app.operator.escalation import EscalationService
@@ -45,6 +48,10 @@ async def lifespan(app: FastAPI):
     try:
         await run_store.mark_interrupted()
         register_builtin(app.state.registry)
+        for version in app.state.library.versions():
+            app.state.registry.register_library(
+                LibraryNodeType(version, app.state.library_envs, app.state.secrets)
+            )
         file_env = dotenv_values(settings.env_file) if settings.env_file.is_file() else {}
         env = {**{k: v for k, v in file_env.items() if v is not None}, **os.environ}
         app.state.run_store = run_store
@@ -142,7 +149,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.catalog = Catalog(app.state.settings.models_yaml)
     app.state.tokens = TokenStore(app.state.settings.tokens_dir)
     app.state.secrets = SecretStore(app.state.settings.tokens_dir / "secrets.json")
-    for module in (workflows, nodes, models, runs, operator, telegram, secrets):
+    app.state.library = LibraryStore(settings.data_dir / "library")
+    app.state.library_envs = LibraryEnvs(settings.data_dir / "library-envs")
+    for module in (workflows, nodes, models, runs, operator, telegram, secrets, library):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(ws.router)
     app.include_router(operator.ws_router)

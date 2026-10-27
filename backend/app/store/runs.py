@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS escalations (
     cap_s REAL NOT NULL, sends INTEGER NOT NULL DEFAULT 0, acked_at REAL, acked_via TEXT,
     last_error TEXT, kind TEXT NOT NULL DEFAULT 'page', ref INTEGER
 );
+CREATE TABLE IF NOT EXISTS library_runs (type TEXT PRIMARY KEY, last_ran REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS write_approvals (
     id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, workflow_slug TEXT NOT NULL,
     node_id TEXT NOT NULL, iteration INTEGER, inputs TEXT NOT NULL,
@@ -565,6 +566,16 @@ class RunStore:
             [(h, now, via) for h in hashes],
         )
         await self.db.commit()
+
+    @_serialized
+    async def library_ran(self, type_: str, ts: float) -> None:
+        await self.db.execute("INSERT OR REPLACE INTO library_runs (type, last_ran) VALUES (?, ?)", (type_, ts))
+        await self.db.commit()
+
+    @_serialized
+    async def library_last_ran(self) -> dict[str, float]:
+        async with self.db.execute("SELECT type, last_ran FROM library_runs") as cur:
+            return {row["type"]: row["last_ran"] async for row in cur}
 
     @_serialized
     async def tg_state_get(self, key: str) -> str | None:

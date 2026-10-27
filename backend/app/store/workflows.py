@@ -102,5 +102,18 @@ class WorkflowStore:
         self.save(wf)
         return wf
 
+    def using_type(self, type_name: str) -> list[str]:
+        """Slugs of saved workflows, user copies and shipped examples alike, with a node of this type."""
+        slugs = set()
+        for folder in (self.dir, self.examples):
+            for p in folder.glob("*.json") if folder else ():
+                try:
+                    nodes = json.loads(p.read_text()).get("nodes", [])
+                except (ValueError, OSError):
+                    continue
+                if any(isinstance(n, dict) and n.get("type") == type_name for n in nodes):
+                    slugs.add(p.stem)
+        return sorted(slugs)
+
     def delete(self, slug: str) -> None:
         self._path(slug).unlink()

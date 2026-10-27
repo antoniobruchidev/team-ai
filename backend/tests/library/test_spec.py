@@ -1,0 +1,37 @@
+import pytest
+from pydantic import ValidationError
+
+from app.library.spec import LibrarySpec
+
+
+def make(**over):
+    base = dict(
+        name="gh-issues", title="GH", description="d", inputs=[{"name": "repo", "description": "r"}],
+        outputs=[{"name": "out"}], effect="read", code="out = 1",
+    )
+    return LibrarySpec(**{**base, **over})
+
+
+def test_spec_refuses_unpinned_packages_and_bad_names():
+    assert make(packages=["requests==2.32.3", "httpx[http2]==0.27.0"]).packages
+    for bad in ("requests", "requests>=2", "requests==", "-e .", "requests==1 --index-url x"):
+        with pytest.raises(ValidationError):
+            make(packages=[bad])
+    for name in ("Gh Issues", "gh_issues", "", "-x"):
+        with pytest.raises(ValidationError):
+            make(name=name)
+    with pytest.raises(ValidationError):
+        make(secrets=["lower"])
+    with pytest.raises(ValidationError):
+        make(inputs=[{"name": "a b", "description": ""}])
+    with pytest.raises(ValidationError):
+        make(outputs=[{"name": "o"}, {"name": "o"}])
+    with pytest.raises(ValidationError):
+        make(effect="delete")
+
+
+def test_type_key():
+    from app.library.spec import LibraryVersion
+
+    v = LibraryVersion(spec=make(), version=3, proposed_by="o", proposed_at=1, approved_by="o", approved_at=1)
+    assert v.type_key == "lib:gh-issues@3"

@@ -16,6 +16,12 @@ class Registry:
             raise ValueError(f"node type already registered: {node_type.name}")
         self._types[node_type.name] = node_type
 
+    def register_library(self, node_type: NodeType) -> None:
+        self.register(node_type)
+
+    def unregister(self, name: str) -> None:
+        self._types.pop(name, None)
+
     def all(self) -> list[NodeType]:
         return list(self._types.values())
 
@@ -37,8 +43,9 @@ class Registry:
                 "description": t.description,
                 "inputs": [asdict(p) for p in t.inputs],
                 "outputs": [asdict(p) for p in t.outputs],
-                "config_schema": t.Config.model_json_schema(),
+                "config_schema": t.config_schema(),
                 "ui": t.ui,
+                "library": t.library(),
             }
             for t in self._types.values()
         ]

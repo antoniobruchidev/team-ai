@@ -76,6 +76,13 @@ class NodeType:
     def ports(self, config: BaseModel | None) -> tuple[list[Port], list[Port]]:
         return list(self.inputs), list(self.outputs)
 
+    def config_schema(self) -> dict:
+        return self.Config.model_json_schema()
+
+    def library(self) -> dict | None:
+        """Name, version, effect, secrets and packages for a library type; None for builtins."""
+        return None
+
     def code_texts(self, config: BaseModel) -> list[str]:
         """Texts that run as code and so need the owner's approval first."""
         return []

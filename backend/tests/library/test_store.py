@@ -1,0 +1,39 @@
+import pytest
+
+from app.library.store import LibraryStore
+from test_spec import make
+
+
+def add(store, **over):
+    return store.add(make(**over), proposal=None, proposed_by="owner", proposed_at=1.0, approved_by="owner")
+
+
+def test_add_makes_the_next_version_and_keeps_the_old(tmp_path):
+    store = LibraryStore(tmp_path / "lib")
+    assert add(store, code="out = 1").version == 1
+    assert add(store, code="out = 2").version == 2
+    assert [v.version for v in store.versions()] == [1, 2]
+    assert store.get("gh-issues", 1).spec.code == "out = 1"
+    assert store.latest("gh-issues").spec.code == "out = 2"
+    assert store.latest("nope") is None
+    assert (tmp_path / "lib" / "gh-issues" / "v1.json").is_file()
+    assert not list((tmp_path / "lib" / "gh-issues").glob("*.tmp"))
+
+
+def test_delete_removes_one_version_only(tmp_path):
+    store = LibraryStore(tmp_path)
+    add(store)
+    add(store)
+    store.delete("gh-issues", 1)
+    assert [v.version for v in store.versions()] == [2]
+    with pytest.raises(KeyError):
+        store.get("gh-issues", 1)
+
+
+def test_add_never_overwrites(tmp_path, monkeypatch):
+    store = LibraryStore(tmp_path)
+    add(store)
+    monkeypatch.setattr(store, "_numbers", lambda name: [])  # a stale view: next is v1 again
+    with pytest.raises(FileExistsError):
+        add(store)
+    assert store.get("gh-issues", 1).spec.code == "out = 1"

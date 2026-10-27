@@ -1,0 +1,83 @@
+from __future__ import annotations
+
+import re
+from typing import Literal
+
+from pydantic import BaseModel, field_validator, model_validator
+
+from app.engine.graph import slugify
+from app.nodes.base import PortType
+from app.store.secrets import SECRET_NAME
+
+PIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9,._-]+\])?==[A-Za-z0-9.+!_-]+$")
+
+
+class LibraryInput(BaseModel):
+    name: str
+    type: PortType = "any"
+    description: str
+
+
+class LibraryOutput(BaseModel):
+    name: str
+    type: PortType = "any"
+
+
+class LibrarySpec(BaseModel):
+    name: str  # slug
+    title: str
+    description: str
+    inputs: list[LibraryInput]
+    outputs: list[LibraryOutput]
+    config_schema: dict = {"type": "object", "properties": {}}
+    secrets: list[str] = []
+    packages: list[str] = []
+    effect: Literal["read", "write"]
+    code: str
+
+    @field_validator("name")
+    @classmethod
+    def _slug(cls, v: str) -> str:
+        if not v or v != slugify(v):
+            raise ValueError("name must be a slug: lower-case letters, digits and hyphens")
+        return v
+
+    @field_validator("secrets")
+    @classmethod
+    def _secrets(cls, v: list[str]) -> list[str]:
+        for n in v:
+            if not SECRET_NAME.match(n):
+                raise ValueError("secret names are upper-case letters, digits and underscores")
+        return v
+
+    @field_validator("packages")
+    @classmethod
+    def _packages(cls, v: list[str]) -> list[str]:
+        for p in v:
+            if not PIN.match(p):
+                raise ValueError(f"package must be pinned as name==version: {p!r}")
+        return v
+
+    @model_validator(mode="after")
+    def _ports(self) -> "LibrarySpec":
+        for kind, ports in (("input", self.inputs), ("output", self.outputs)):
+            names = [p.name for p in ports]
+            if not all(n.isidentifier() for n in names):
+                raise ValueError(f"{kind} names must be identifiers")
+            if len(set(names)) != len(names):
+                raise ValueError(f"{kind} names must be unique")
+        return self
+
+
+class LibraryVersion(BaseModel):
+    spec: LibrarySpec
+    version: int
+    proposal: dict | None = None
+    proposed_by: str
+    proposed_at: float
+    approved_by: str
+    approved_at: float
+
+    @property
+    def type_key(self) -> str:
+        return f"lib:{self.spec.name}@{self.version}"
