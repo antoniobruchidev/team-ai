@@ -186,7 +186,10 @@ The backend refuses a proposal missing any of these:
   waits too. `Approve` runs it. `Reject` (optional reason): called as a tool, the refusal goes
   back to the LLM as the tool's result; placed as a step, it stops the run with the reason, as
   a tripped Guard does. Read nodes run without asking. A builtin's effect is declared by the
-  builtin (the Python node, as a tool or a step, is `write`: it can do anything). A
+  builtin. The plain Python node gets an `effect` setting like a library node's (decided while
+writing): default `read` for the owner's snippets, so the shipped example's Score and Save do
+not page the owner on every iteration; an operator-written snippet declares it in its
+proposal and the owner confirms it there. A
   per-workflow "trust this node" switch is a later idea, not this design.
 
 ## 8. Secrets
