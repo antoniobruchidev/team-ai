@@ -449,3 +449,67 @@ async def test_report_loop_survives_a_read_error(tmp_path, monkeypatch):
             pump.cancel()
             await asyncio.gather(pump, return_exceptions=True)
             await wakes.aclose()
+
+
+CASE = {"why": "w" * 200, "reach": "reads one public page", "effect": "read"}
+NODE_ARGS = {
+    "name": "fetch-page", "title": "Fetch page", "description": "Fetch a page.",
+    "inputs": [{"name": "url", "type": "text", "description": "the page"}],
+    "outputs": [{"name": "body", "type": "text"}], "code": "body = inputs['url']", "effect": "read",
+    "why": CASE["why"], "reach": CASE["reach"],
+}
+
+
+async def test_propose_tools_are_absent_in_monitor(api, owner):
+    await _save(owner, [])
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        names = {t["name"] for t in (await s.request("tools/list"))["result"]["tools"]}
+        assert {"propose_code", "propose_node", "get_library", "get_proposal"} <= names
+        await _monitor(owner)
+        names = {t["name"] for t in (await s.request("tools/list"))["result"]["tools"]}
+        assert not {"propose_code", "propose_node"} & names
+        assert {"get_library", "get_proposal"} <= names
+
+
+class _Recorder:
+    def __init__(self):
+        self.calls = []
+
+    async def request(self, method, path, **kw):
+        self.calls.append((method, path, kw.get("json")))
+        return httpx.Response(201, json={"id": 1, "status": "pending"})
+
+
+async def test_propose_node_posts_the_spec_and_case():
+    rec = _Recorder()
+    mcp = HarnessMcp(rec, "flow", None)
+    out = await mcp.tool_propose_node(**NODE_ARGS, secrets=["API_KEY"], packages=["httpx==0.27.0"], replaces=2)
+    assert out == {"id": 1, "status": "pending"}
+    [(method, path, body)] = rec.calls
+    assert (method, path) == ("POST", "/api/workflows/flow/proposals")
+    assert body["kind"] == "node" and body["replaces"] == 2
+    assert body["case"] == CASE
+    spec = body["spec"]
+    assert spec["name"] == "fetch-page" and spec["code"] == "body = inputs['url']"
+    assert spec["secrets"] == ["API_KEY"] and spec["packages"] == ["httpx==0.27.0"]
+    assert spec["effect"] == "read" and "why" not in spec
+    assert "config_schema" not in spec  # left to the API default
+    await mcp.tool_propose_code("py-1", CASE["why"], CASE["reach"], "read")
+    assert rec.calls[1][2] == {"kind": "code", "node_id": "py-1", "case": CASE}
+
+
+async def test_get_library_and_get_proposal_are_reads(api, owner):
+    await _save(owner, [])
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        assert _text(await s.call("get_library")) == []
+        res = await s.call("get_proposal", id=999)
+        assert res["isError"] and "404" in json.dumps(res)
+        async def propose(**args):
+            return (await s.request("tools/call", {"name": "propose_node", "arguments": args}))["result"]
+
+        res = await propose(**{**NODE_ARGS, "why": "short"})
+        assert res["isError"] and "422" in json.dumps(res)
+        got = await propose(**NODE_ARGS)
+        assert not got.get("isError"), got
+        pid = _text(got)["id"]
+        assert _text(await s.call("get_proposal", id=pid))["status"] == "pending"

@@ -38,12 +38,14 @@ INSTRUCTIONS = (
     "(add_node, update_node, remove_node, connect, disconnect) are saved through the same "
     "revisioned path the canvas uses. In monitor mode only the read tools exist: report and "
     "relay to the owner, and never work around a refused call, since only the owner can switch "
-    "the mode, from the canvas."
+    "the mode, from the canvas. Code you write runs only after the owner approves it: propose it "
+    "(propose_code, propose_node) and wait for the proposal wake."
 )
 
 _INT = {"type": "integer"}
 _STR = {"type": "string"}
 _ANY: dict = {}
+_EFFECT = {"type": "string", "enum": ["read", "write"]}
 _POSITION = {
     "type": "object",
     "properties": {"x": {"type": "number"}, "y": {"type": "number"}},
@@ -116,6 +118,34 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                       ("run_id", "node_id", "message_id")),
               False),
     "get_mode": ("The operator mode of this workflow: edit or monitor.", _schema(), False),
+    "get_library": ("The node library: every approved version with its spec, effect, secrets, "
+                    "packages and last run.", _schema(), False),
+    "get_proposal": ("A proposal's status (pending, approved, rejected, failed) and its outcome.",
+                     _schema({"id": _INT}, ("id",)), False),
+    "propose_code": (
+        "Ask the owner to approve the code of a Python node already saved in the graph. Nothing "
+        "runs until approved; the answer arrives as a proposal wake. effect must equal the node's "
+        "saved effect. why (>= 200 characters): the goal, what is missing, how the graph changes, "
+        "what you tried.",
+        _schema({"node_id": _STR, "why": _STR, "reach": _STR, "effect": _EFFECT},
+                ("node_id", "why", "reach", "effect")),
+        True,
+    ),
+    "propose_node": (
+        "Ask the owner to approve a new library node (or a new version with replaces=<version>). "
+        "Nothing runs until approved; the answer arrives as a proposal wake. Secrets by name only; "
+        "packages pinned as name==version. why (>= 200 characters): the goal, what is missing, how "
+        "the graph changes, what you tried.",
+        _schema({"name": _STR, "title": _STR, "description": _STR,
+                 "inputs": {"type": "array", "items": _schema(
+                     {"name": _STR, "type": _STR, "description": _STR}, ("name", "description"))},
+                 "outputs": {"type": "array", "items": _schema({"name": _STR, "type": _STR}, ("name",))},
+                 "code": _STR, "effect": _EFFECT, "why": _STR, "reach": _STR,
+                 "config_schema": {"type": "object"}, "secrets": {"type": "array", "items": _STR},
+                 "packages": {"type": "array", "items": _STR}, "replaces": _INT},
+                ("name", "title", "description", "inputs", "outputs", "code", "effect", "why", "reach")),
+        True,
+    ),
 }
 
 
@@ -447,6 +477,30 @@ class HarnessMcp:
 
     async def tool_get_mode(self) -> dict:
         return {"mode": await self._mode()}
+
+    async def tool_get_library(self) -> Any:
+        return await self._req("GET", "/api/library")
+
+    async def tool_get_proposal(self, id: int) -> dict:
+        return await self._req("GET", f"/api/proposals/{int(id)}")
+
+    async def tool_propose_code(self, node_id: str, why: str, reach: str, effect: str) -> dict:
+        return await self._req("POST", f"{self._wf_path}/proposals", json={
+            "kind": "code", "node_id": node_id, "case": {"why": why, "reach": reach, "effect": effect}})
+
+    async def tool_propose_node(
+        self, name: str, title: str, description: str, inputs: list, outputs: list, code: str,
+        effect: str, why: str, reach: str, config_schema: dict | None = None,
+        secrets: list | None = None, packages: list | None = None, replaces: int | None = None,
+    ) -> dict:
+        spec = {"name": name, "title": title, "description": description, "inputs": inputs,
+                "outputs": outputs, "code": code, "effect": effect}
+        for key, value in (("config_schema", config_schema), ("secrets", secrets), ("packages", packages)):
+            if value is not None:
+                spec[key] = value
+        return await self._req("POST", f"{self._wf_path}/proposals", json={
+            "kind": "node", "spec": spec, "replaces": replaces,
+            "case": {"why": why, "reach": reach, "effect": effect}})
 
 
 class _RpcError(Exception):

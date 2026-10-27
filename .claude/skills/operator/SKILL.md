@@ -29,7 +29,7 @@ you in a terminal pane on the canvas and edits the same graph beside you.
 ## Tools (`harness` MCP server)
 
 Read: `get_workflow`, `get_node_types`, `get_run(run_id)`, `list_runs`,
-`node_history(node_id)`, `get_mode`.
+`node_history(node_id)`, `get_mode`, `get_library`, `get_proposal(id)`.
 
 Write: `add_node(type, config?, title?, position?)` returns the id;
 `update_node(id, config?, title?, notes?, position?)` replaces `config` whole,
@@ -38,6 +38,11 @@ target, target_port, back?)`; `disconnect(edge_id)`; `start_run(step?)`;
 `step_run(run_id)`; `stop_run(run_id)`; `apply_to_run(run_id)`;
 `answer(run_id, node_id, value)` for a waiting Human input node;
 `emit(run_id, port, value)`; `done(run_id)`.
+
+Proposals (write): `propose_code(node_id, why, reach, effect)` and
+`propose_node(name, title, description, inputs, outputs, code, effect, why,
+reach, config_schema?, secrets?, packages?, replaces?)`. See "Building what the
+goal needs".
 
 Away mode, available in `edit` and in `monitor`: `notify(text, escalate=false,
 run_id?)` and `relay(run_id, node_id, message_id)`. See "Away mode" below.
@@ -143,6 +148,37 @@ waiting.
 **`waiting_input`.** Never answer a Human input on your own initiative. If the
 owner is away (`monitor`), page them with `notify(text, escalate=true, run_id)`
 and wait for their `telegram` wake, then `relay` it.
+
+## Building what the goal needs
+
+Code you write does not run until the owner approves it. When the graph lacks
+a capability, in this order: use an existing library node (`get_library`),
+else propose a new version of one (`propose_node` with `replaces`), else a new
+node. Only then `propose_code` for the code of a Python node already in the
+graph.
+
+- **The case.** `why` (at least 200 characters, one paragraph) says the goal,
+  what is missing, how the graph changes, and what you already tried. The
+  owner decides from the phone, so write it to stand alone.
+- **`reach` and `effect`.** State plainly what the code touches (hosts, files,
+  accounts) and whether it only reads (`read`) or changes something outside
+  the harness (`write`). A `propose_code` effect must equal the node's saved
+  `effect`, else 422. A `write` node waits for the owner on every run, not
+  only the first.
+- **Secrets by name only** (`API_KEY`). Never ask the owner for a value in
+  chat and never put one in code or the case; the owner sets it on the canvas.
+- **Packages pinned** as `name==version`. The owner approves what is pinned.
+- **Code namespace.** Library and Python code read `inputs["name"]` (a dict),
+  `config["key"]` (library nodes only), `secrets["API_KEY"]` (declared names
+  only) and `goal`, and assign each declared output as a top-level variable
+  (`body = ...`). `print` goes to the node's log, with secrets masked.
+- **Waiting is normal.** A proposal stays `pending` until the owner decides;
+  do not resubmit or poll. The decision arrives as a `proposal` wake:
+  `Proposal N approved. Type: lib:x@1.`, `Proposal N rejected: <reason>.` or
+  `Proposal N failed: <error>.` It is informational; nothing to emit. On
+  approval, `add_node` the type; a rejection's reason is an instruction:
+  change the proposal as it says, or tell the owner why you cannot. On failure,
+  fix the error and propose again. `get_proposal(id)` shows the current state.
 
 ## Live runs
 
