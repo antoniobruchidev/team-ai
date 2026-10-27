@@ -45,6 +45,8 @@ INSTRUCTIONS = (
 _INT = {"type": "integer"}
 _STR = {"type": "string"}
 _ANY: dict = {}
+_PORT_TYPE = {"type": "string", "enum": ["text", "json", "list", "documents", "messages", "number",
+                                         "boolean", "any"]}
 _EFFECT = {"type": "string", "enum": ["read", "write"]}
 _POSITION = {
     "type": "object",
@@ -133,13 +135,14 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
     ),
     "propose_node": (
         "Ask the owner to approve a new library node (or a new version with replaces=<version>). "
-        "Nothing runs until approved; the answer arrives as a proposal wake. Secrets by name only; "
+        "Nothing runs until approved; the answer arrives as a proposal wake. name is a slug (lower-case, "
+        "digits, hyphens); secrets are UPPER_CASE names, never values; "
         "packages pinned as name==version. why (>= 200 characters): the goal, what is missing, how "
         "the graph changes, what you tried.",
         _schema({"name": _STR, "title": _STR, "description": _STR,
                  "inputs": {"type": "array", "items": _schema(
-                     {"name": _STR, "type": _STR, "description": _STR}, ("name", "description"))},
-                 "outputs": {"type": "array", "items": _schema({"name": _STR, "type": _STR}, ("name",))},
+                     {"name": _STR, "type": _PORT_TYPE, "description": _STR}, ("name", "description"))},
+                 "outputs": {"type": "array", "items": _schema({"name": _STR, "type": _PORT_TYPE}, ("name",))},
                  "code": _STR, "effect": _EFFECT, "why": _STR, "reach": _STR,
                  "config_schema": {"type": "object"}, "secrets": {"type": "array", "items": _STR},
                  "packages": {"type": "array", "items": _STR}, "replaces": _INT},

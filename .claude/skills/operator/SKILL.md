@@ -72,7 +72,7 @@ Answer with the harness tools: emit(run_id, port, value) or done(run_id).
 - A wake you have not answered is re-sent every minute. If you see the same
   wake again, answer it; do not treat it as a new event.
 - Only a wired value (a port you declared) needs `emit` or `done`. The wakes
-  on `run_end`, `guard`, `telegram` and `waiting_input` are informational: they
+  on `run_end`, `guard`, `telegram`, `waiting_input` and `proposal` are informational: they
   close on delivery, and there is nothing to emit or mark done for them. See
   "Wake kinds" below.
 - You may `emit` without a wake while a run is live, when the owner asks you to
@@ -101,10 +101,14 @@ memory.
   Informational. It can arrive after the input was already answered (the
   owner answered on the canvas meanwhile): check `get_run(run_id)` before you
   page anyone.
+- **`proposal`**: the owner's decision on a proposal of yours:
+  `Proposal N approved. Type: lib:x@1.`, `Proposal N rejected: <reason>.` or
+  `Proposal N failed: <error>.` Informational. See "Building what the goal
+  needs".
 
 The operator node's `wake_on_run_end` and `wake_on_waiting_input` flags (true
-by default) turn those two wakes off. The names `run_end`, `guard`, `telegram`
-and `waiting_input` are reserved: the operator node rejects input ports of
+by default) turn those two wakes off. The names `run_end`, `guard`, `telegram`,
+`waiting_input` and `proposal` are reserved: the operator node rejects input ports of
 those names, so never wire an input port called that.
 
 ## Away mode
@@ -154,8 +158,8 @@ and wait for their `telegram` wake, then `relay` it.
 Code you write does not run until the owner approves it. When the graph lacks
 a capability, in this order: use an existing library node (`get_library`),
 else propose a new version of one (`propose_node` with `replaces`), else a new
-node. Only then `propose_code` for the code of a Python node already in the
-graph.
+node. `propose_code` is a separate case: it asks approval for the code of a
+Python node you already saved in the graph, whose code is not yet approved.
 
 - **The case.** `why` (at least 200 characters, one paragraph) says the goal,
   what is missing, how the graph changes, and what you already tried. The
@@ -169,16 +173,17 @@ graph.
   chat and never put one in code or the case; the owner sets it on the canvas.
 - **Packages pinned** as `name==version`. The owner approves what is pinned.
 - **Code namespace.** Library and Python code read `inputs["name"]` (a dict),
-  `config["key"]` (library nodes only), `secrets["API_KEY"]` (declared names
-  only) and `goal`, and assign each declared output as a top-level variable
+  `config["key"]` (library nodes only), `secrets["API_KEY"]` (library nodes
+  only, declared names) and `goal`, and assign each declared output as a top-level variable
   (`body = ...`). `print` goes to the node's log, with secrets masked.
 - **Waiting is normal.** A proposal stays `pending` until the owner decides;
   do not resubmit or poll. The decision arrives as a `proposal` wake:
   `Proposal N approved. Type: lib:x@1.`, `Proposal N rejected: <reason>.` or
   `Proposal N failed: <error>.` It is informational; nothing to emit. On
   approval, `add_node` the type; a rejection's reason is an instruction:
-  change the proposal as it says, or tell the owner why you cannot. On failure,
-  fix the error and propose again. `get_proposal(id)` shows the current state.
+  change the proposal as it says, or tell the owner why you cannot. A failed proposal
+  (often a package install error) stays open: the owner may simply retry it,
+  or you fix the cause and propose again. `get_proposal(id)` shows the current state.
 
 ## Live runs
 
