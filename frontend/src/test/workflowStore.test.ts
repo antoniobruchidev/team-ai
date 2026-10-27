@@ -149,6 +149,32 @@ describe('workflow store', () => {
     expect(useWorkflow.getState().workflow!.edges).toHaveLength(0)
   })
 
+  it('duplicateNode copies type, title, config and notes beside the original, without edges', async () => {
+    await setup()
+    const s = useWorkflow.getState()
+    const n1 = s.addNode('num', { x: 100, y: 200 })
+    s.updateConfig(n1, { k: 7 })
+    s.setTitle(n1, 'Seven')
+    s.setNotes(n1, 'keep me')
+    s.connect({ source: n1, source_port: 'n', target: 'goal', target_port: 'result' })
+    const copy = s.duplicateNode(n1)!
+    const nodes = useWorkflow.getState().workflow!.nodes
+    const original = nodes.find((n) => n.id === n1)!
+    const dup = nodes.find((n) => n.id === copy)!
+    expect(copy).not.toBe(n1)
+    expect({ ...dup, id: n1, position: original.position }).toEqual(original)
+    expect(dup.config).not.toBe(original.config) // a copy, not shared
+    expect(dup.position).toEqual({ x: 140, y: 240 })
+    expect(useWorkflow.getState().workflow!.edges).toHaveLength(1)
+    expect(useWorkflow.getState().selectedId).toBe(copy)
+  })
+
+  it('duplicateNode refuses goal and operator', async () => {
+    await setup()
+    expect(useWorkflow.getState().duplicateNode('goal')).toBeNull()
+    expect(useWorkflow.getState().workflow!.nodes.map((n) => n.id)).toEqual(['goal'])
+  })
+
   it('updateConfig prunes edge when port disappears', async () => {
     await setup()
     const s = useWorkflow.getState()

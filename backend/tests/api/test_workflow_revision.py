@@ -13,7 +13,7 @@ def test_put_increments_revision_and_stale_put_gets_409(client):
     assert r.json()["detail"]["workflow"]["revision"] == 1
 
 
-def test_loaded_legacy_file_without_revision_reads_zero(client, settings):
+def test_loaded_legacy_file_without_revision_reads_zero(client):
     doc = {"version": 1, "name": "Old", "slug": "old", "nodes": [], "edges": []}
-    (settings.workflows_dir / "old.json").write_text(json.dumps(doc))
+    (client.app.state.workflow_store.dir / "old.json").write_text(json.dumps(doc))
     assert client.get("/api/workflows/old").json()["workflow"]["revision"] == 0

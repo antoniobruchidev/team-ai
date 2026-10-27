@@ -56,3 +56,60 @@ def test_load_keeps_existing_operator(tmp_path):
     store.create("Keep")
     loaded = store.load("keep")
     assert sum(1 for n in loaded.nodes if n.type == "operator") == 1
+
+
+# --- examples: a read-only folder under the user's own -------------------
+
+
+def _example(examples, slug, name):
+    wf = WorkflowStore(examples).create(name)
+    assert wf.slug == slug
+    return wf
+
+
+def test_examples_are_listed_and_loaded(tmp_path):
+    _example(tmp_path / "ex", "demo", "Demo")
+    store = WorkflowStore(tmp_path / "mine", examples=tmp_path / "ex")
+    assert [w["slug"] for w in store.list()] == ["demo"]
+    assert store.load("demo").name == "Demo"
+
+
+def test_saving_an_example_writes_the_users_copy_and_leaves_the_example(tmp_path):
+    _example(tmp_path / "ex", "demo", "Demo")
+    before = (tmp_path / "ex" / "demo.json").read_text()
+    store = WorkflowStore(tmp_path / "mine", examples=tmp_path / "ex")
+    store.save(store.load("demo").model_copy(update={"name": "Mine now"}))
+    assert (tmp_path / "ex" / "demo.json").read_text() == before
+    assert store.load("demo").name == "Mine now"
+    assert [(w["slug"], w["name"]) for w in store.list()] == [("demo", "Mine now")]
+
+
+def test_create_refuses_a_name_an_example_holds(tmp_path):
+    _example(tmp_path / "ex", "demo", "Demo")
+    store = WorkflowStore(tmp_path / "mine", examples=tmp_path / "ex")
+    try:
+        store.create("Demo")
+    except FileExistsError:
+        pass
+    else:
+        raise AssertionError("expected FileExistsError")
+
+
+def test_add_takes_a_free_slug_from_the_name(tmp_path):
+    _example(tmp_path / "ex", "demo", "Demo")
+    store = WorkflowStore(tmp_path / "mine", examples=tmp_path / "ex")
+    other = store.create("Other")
+    incoming = other.model_copy(update={"name": "Demo", "slug": "whatever", "revision": 7})
+    first = store.add(incoming)
+    second = store.add(incoming)
+    assert (first.slug, first.revision) == ("demo-2", 0)
+    assert second.slug == "demo-3"
+    assert store.load("demo-2").name == "Demo"
+
+
+def test_delete_removes_only_the_users_copy(tmp_path):
+    _example(tmp_path / "ex", "demo", "Demo")
+    store = WorkflowStore(tmp_path / "mine", examples=tmp_path / "ex")
+    store.save(store.load("demo").model_copy(update={"name": "Mine"}))
+    store.delete("demo")
+    assert store.load("demo").name == "Demo"

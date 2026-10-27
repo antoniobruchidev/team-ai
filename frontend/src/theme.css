@@ -404,6 +404,12 @@ body {
   font-size: 12px;
 }
 .edge-menu button:hover { background: var(--panel2); }
+.edge-menu button:disabled { color: var(--mut); cursor: default; background: none; }
+.edge-menu kbd { float: right; margin-left: 16px; color: var(--mut); font-size: 11px; }
+.canvas-menu { min-width: 180px; }
+.canvas-menu button { padding: 7px 10px; }
+.menu-label { color: var(--mut); font-size: 11px; padding: 4px 10px 2px; }
+.menu-sep { border-top: 1px solid var(--line); margin: 4px 0; }
 .runs-list {
   position: absolute;
   right: 0;

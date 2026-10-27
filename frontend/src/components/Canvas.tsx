@@ -17,6 +17,8 @@ import { useWorkflow, type Position } from '../store/workflow'
 import { LIBRARY_SEARCH_ID, NODE_DRAG_MIME } from './Library'
 import HarnessEdge from './edges/HarnessEdge'
 import BaseNode from './nodes/BaseNode'
+import CanvasMenu from './CanvasMenu'
+import { useDismiss } from './menuHooks'
 
 const nodeTypes = { harness: BaseNode }
 const edgeTypes = { harness: HarnessEdge }
@@ -28,20 +30,7 @@ const isEditable = (t: EventTarget | null) =>
 /** Right-click menu for one edge. */
 function EdgeMenu({ x, y, edgeId, onClose }: { x: number; y: number; edgeId: string; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const onDown = (e: globalThis.MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) onClose()
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [onClose])
+  useDismiss(ref, onClose)
   return (
     <div className="edge-menu" role="menu" ref={ref} style={{ left: x, top: y }}>
       <button
@@ -73,6 +62,8 @@ export default function Canvas() {
   const [mapNodes] = useState(createFlowNodeMapper)
   const [edgeMenu, setEdgeMenu] = useState<{ x: number; y: number; edgeId: string } | null>(null)
   const closeEdgeMenu = useCallback(() => setEdgeMenu(null), [])
+  const [canvasMenu, setCanvasMenu] = useState<{ x: number; y: number; nodeId: string | null } | null>(null)
+  const closeCanvasMenu = useCallback(() => setCanvasMenu(null), [])
 
   // B toggles the back-edge flag of every selected edge.
   useEffect(() => {
@@ -169,6 +160,17 @@ export default function Canvas() {
     setEdgeMenu({ x: e.clientX, y: e.clientY, edgeId: edge.id })
   }, [])
 
+  // Right-click, or a long-press on a phone (which the browser reports as a context menu).
+  const onPaneContextMenu = useCallback((e: MouseEvent | globalThis.MouseEvent) => {
+    e.preventDefault()
+    setCanvasMenu({ x: e.clientX, y: e.clientY, nodeId: null })
+  }, [])
+
+  const onNodeContextMenu = useCallback((e: MouseEvent, node: { id: string }) => {
+    e.preventDefault()
+    setCanvasMenu({ x: e.clientX, y: e.clientY, nodeId: node.id })
+  }, [])
+
   const onConnect = useCallback((c: Connection) => {
     if (!c.sourceHandle || !c.targetHandle) return
     useWorkflow.getState().connect({
@@ -214,6 +216,8 @@ export default function Canvas() {
           onEdgesChange={onEdgesChange}
           onEdgesDelete={onEdgesDelete}
           onEdgeContextMenu={onEdgeContextMenu}
+          onPaneContextMenu={onPaneContextMenu}
+          onNodeContextMenu={onNodeContextMenu}
           onConnect={onConnect}
           deleteKeyCode={['Delete', 'Backspace']}
           snapToGrid
@@ -229,6 +233,7 @@ export default function Canvas() {
         </ReactFlow>
       )}
       {edgeMenu && <EdgeMenu {...edgeMenu} onClose={closeEdgeMenu} />}
+      {canvasMenu && <CanvasMenu {...canvasMenu} onClose={closeCanvasMenu} />}
     </div>
   )
 }

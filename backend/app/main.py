@@ -93,7 +93,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Harness Canvas", lifespan=lifespan)
     app.state.settings = settings or get_settings()
     app.state.registry = Registry()
-    app.state.workflow_store = WorkflowStore(app.state.settings.workflows_dir)
+    settings = app.state.settings
+    app.state.workflow_store = WorkflowStore(
+        settings.user_workflows_dir or settings.data_dir / "workflows", examples=settings.workflows_dir
+    )
     app.state.workflow_bus = Bus()
     app.state.catalog = Catalog(app.state.settings.models_yaml)
     app.state.tokens = TokenStore(app.state.settings.tokens_dir)

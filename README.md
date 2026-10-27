@@ -26,7 +26,11 @@ Development (backend with reload on 7440, Vite on 7441):
 scripts/dev.sh
 ```
 
-Open `http://localhost:7441/?workflow=example-loop`. `dev.sh` exports `HARNESS_DATA_DIR=<repo>/data`. The workflow name in the top bar opens a picker of every workflow: the live ones (an operator running, or a run in progress) come first, marked, and the button counts how many other workflows are live.
+Open `http://localhost:7441/?workflow=example-loop`. `dev.sh` exports `HARNESS_DATA_DIR=<repo>/data`.
+
+Your workflows save themselves on every edit into `data/workflows/` (gitignored). `workflows/` in the repo holds the shipped examples and is never written: editing an example saves your copy into `data/workflows/` under the same name, and from then on your copy is the one opened (delete it to get the example back). Set `HARNESS_USER_WORKFLOWS_DIR` to keep them elsewhere.
+
+The workflow name in the top bar opens a picker of every workflow: the live ones (an operator running, or a run in progress) come first, marked, and the button counts how many other workflows are live. Below the list, and in the canvas's right-click menu (a long-press on a phone): `New…` asks for a name and opens an empty workflow, `Open…` picks a workflow file from the computer and saves it as a new workflow (under a free name if the name is taken), `Export` downloads the workflow on screen as `<slug>.json`. Right-clicking a block also offers `Duplicate` (a copy beside it, without wires) and `Remove` (as the `Delete` key); Goal and Operator have neither, since a workflow has one of each.
 
 ## Signing in
 

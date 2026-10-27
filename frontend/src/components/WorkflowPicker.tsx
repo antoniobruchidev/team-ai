@@ -1,16 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api/client'
+import { useWorkflow } from '../store/workflow'
 import type { WorkflowListItem } from '../types'
+import { exportWorkflow, newWorkflow, openWorkflow, openWorkflowFromDisk } from './workflowActions'
 
 const OPEN_EVERY_MS = 5_000
 const CLOSED_EVERY_MS = 15_000
 
 const isLive = (w: WorkflowListItem) => w.operator || w.run !== null
-
-/** Opens a workflow in this tab, the way a fresh page load does. */
-function openWorkflow(slug: string) {
-  window.location.assign(`/?workflow=${encodeURIComponent(slug)}`)
-}
 
 /** The workflow name in the top bar: a menu of every workflow, the live ones first. */
 export default function WorkflowPicker({
@@ -51,6 +48,11 @@ export default function WorkflowPicker({
     document.addEventListener('mousedown', onDown)
     return () => document.removeEventListener('mousedown', onDown)
   }, [open])
+
+  const act = (fn: () => unknown) => () => {
+    setOpen(false)
+    void fn()
+  }
 
   const rows = list ?? []
   const sorted = [...rows.filter(isLive), ...rows.filter((w) => !isLive(w))]
@@ -93,6 +95,24 @@ export default function WorkflowPicker({
               {w.run && <span className={`pill pill-${w.run}`}>{w.run}</span>}
             </button>
           ))}
+          <div className="menu-sep" />
+          <button type="button" role="menuitem" className="wf-picker-item" onClick={act(newWorkflow)}>
+            New…
+          </button>
+          <button type="button" role="menuitem" className="wf-picker-item" onClick={act(openWorkflowFromDisk)}>
+            Open…
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="wf-picker-item"
+            onClick={act(() => {
+              const wf = useWorkflow.getState().workflow
+              if (wf) exportWorkflow(wf)
+            })}
+          >
+            Export
+          </button>
         </div>
       )}
     </div>

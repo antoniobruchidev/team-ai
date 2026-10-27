@@ -1,0 +1,85 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('../components/workflowActions', () => ({
+  newWorkflow: vi.fn(),
+  openWorkflowFromDisk: vi.fn(),
+  exportWorkflow: vi.fn(),
+}))
+
+import CanvasMenu from '../components/CanvasMenu'
+import { exportWorkflow, newWorkflow, openWorkflowFromDisk } from '../components/workflowActions'
+import { useWorkflow } from '../store/workflow'
+import type { Workflow } from '../types'
+
+const WF = {
+  version: 1,
+  name: 'Flow',
+  slug: 'flow',
+  revision: 1,
+  nodes: [
+    { id: 'goal', type: 'goal', title: 'Goal', position: { x: 0, y: 0 }, config: {} },
+    { id: 'operator', type: 'operator', title: 'Operator', position: { x: 0, y: 0 }, config: {} },
+    { id: 'txt', type: 'text', title: '', position: { x: 0, y: 0 }, config: {} },
+  ],
+  edges: [],
+} as unknown as Workflow
+
+const duplicateNode = vi.fn()
+const removeNode = vi.fn()
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  useWorkflow.setState({ workflow: WF, duplicateNode, removeNode })
+})
+afterEach(cleanup)
+
+// By the start of the label: Remove carries its key hint.
+const item = (name: string) =>
+  screen.getByRole('menuitem', { name: (n) => n === name || n.startsWith(`${name} `) }) as HTMLButtonElement
+
+describe('CanvasMenu', () => {
+  it('on empty canvas offers the workflow commands and greys out the block ones', () => {
+    render(<CanvasMenu x={10} y={10} nodeId={null} onClose={() => {}} />)
+    expect(item('New…').disabled).toBe(false)
+    expect(item('Open…').disabled).toBe(false)
+    expect(item('Export').disabled).toBe(false)
+    expect(item('Duplicate').disabled).toBe(true)
+    expect(item('Remove').disabled).toBe(true)
+  })
+
+  it('on a block duplicates and removes that block, then closes', async () => {
+    const onClose = vi.fn()
+    render(<CanvasMenu x={10} y={10} nodeId="txt" onClose={onClose} />)
+    await userEvent.click(item('Duplicate'))
+    expect(duplicateNode).toHaveBeenCalledWith('txt')
+    await userEvent.click(item('Remove'))
+    expect(removeNode).toHaveBeenCalledWith('txt')
+    expect(onClose).toHaveBeenCalledTimes(2)
+  })
+
+  it('greys out the block commands on Goal and Operator', () => {
+    render(<CanvasMenu x={10} y={10} nodeId="operator" onClose={() => {}} />)
+    expect(item('Duplicate').disabled).toBe(true)
+    expect(item('Remove').disabled).toBe(true)
+  })
+
+  it('runs the workflow commands; Export exports the workflow on screen', async () => {
+    render(<CanvasMenu x={10} y={10} nodeId={null} onClose={() => {}} />)
+    await userEvent.click(item('New…'))
+    await userEvent.click(item('Open…'))
+    await userEvent.click(item('Export'))
+    expect(newWorkflow).toHaveBeenCalled()
+    expect(openWorkflowFromDisk).toHaveBeenCalled()
+    expect(exportWorkflow).toHaveBeenCalledWith(WF)
+  })
+
+  it('closes on Escape and on a click outside', () => {
+    const onClose = vi.fn()
+    render(<CanvasMenu x={10} y={10} nodeId={null} onClose={onClose} />)
+    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.mouseDown(document.body)
+    expect(onClose).toHaveBeenCalledTimes(2)
+  })
+})

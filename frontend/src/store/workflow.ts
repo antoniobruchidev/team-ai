@@ -44,6 +44,8 @@ export interface WorkflowState {
   open: (slug: string) => Promise<void>
   addNode: (type: string, position: Position) => string
   removeNode: (id: string) => void
+  /** A copy beside the original, without its edges; null for goal and operator (one each). */
+  duplicateNode: (id: string) => string | null
   moveNode: (id: string, position: Position) => void
   updateConfig: (id: string, patch: Record<string, unknown>) => void
   setTitle: (id: string, title: string) => void
@@ -380,6 +382,21 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
       edit((w) => ({ ...w, nodes: [...w.nodes, node] }))
       void refreshPorts(node)
       return id
+    },
+
+    duplicateNode: (id) => {
+      const wf = get().workflow
+      const src = wf?.nodes.find((n) => n.id === id)
+      if (!wf || !src || src.type === 'goal' || src.type === 'operator') return null
+      const copy: WfNode = {
+        ...structuredClone(src),
+        id: newId(src.type, new Set(wf.nodes.map((n) => n.id))),
+        position: { x: src.position.x + 40, y: src.position.y + 40 },
+      }
+      edit((w) => ({ ...w, nodes: [...w.nodes, copy] }))
+      void refreshPorts(copy)
+      set({ selectedId: copy.id })
+      return copy.id
     },
 
     removeNode: (id) => {

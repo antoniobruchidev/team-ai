@@ -4,6 +4,7 @@ from pydantic import BaseModel
 
 from app.main import create_app
 from app.nodes.base import NodeType, Port
+from app.store.workflows import WorkflowStore
 
 
 class _Cfg(BaseModel):
@@ -88,3 +89,40 @@ def test_put_drops_dangling_edge_with_warning(api):
     assert body["workflow"]["edges"] == []
     assert [i["level"] for i in body["issues"]] == ["warning"]
     assert api.get("/api/workflows/flow").json()["workflow"]["edges"] == []
+
+
+def test_user_workflows_live_in_data_and_examples_stay_untouched(api, settings):
+    settings.workflows_dir.mkdir(parents=True, exist_ok=True)
+    example = WorkflowStore(settings.workflows_dir).create("Demo")
+    before = (settings.workflows_dir / "demo.json").read_text()
+    _wf(api)
+    assert (settings.data_dir / "workflows" / "flow.json").exists()
+    assert not (settings.workflows_dir / "flow.json").exists()
+    doc = api.get("/api/workflows/demo").json()["workflow"]
+    assert doc["revision"] == example.revision
+    assert api.put("/api/workflows/demo", json={**doc, "name": "My demo"}).status_code == 200
+    assert (settings.workflows_dir / "demo.json").read_text() == before
+    assert {w["slug"]: w["name"] for w in api.get("/api/workflows").json()}["demo"] == "My demo"
+
+
+def test_import_saves_an_opened_file_under_a_free_name(api):
+    doc = _wf(api)
+    r = api.post("/api/workflows/import", json={**doc, "slug": "ignored", "revision": 9})
+    assert r.status_code == 201, r.text
+    assert (r.json()["slug"], r.json()["revision"], r.json()["name"]) == ("flow-2", 0, "Flow")
+    assert api.get("/api/workflows/flow-2").status_code == 200
+
+
+def test_import_refuses_what_is_not_a_workflow(api):
+    assert api.post("/api/workflows/import", json={"hello": 1}).status_code == 422
+    doc = _wf(api)
+    bad = {**doc, "nodes": [*doc["nodes"], {"id": "x", "type": "unknown_type"}]}
+    r = api.post("/api/workflows/import", json=bad)
+    assert r.status_code == 400 and r.json()["detail"]["issues"]
+    assert [w["slug"] for w in api.get("/api/workflows").json()] == ["flow"]
+
+
+def test_import_is_for_the_owner_only(api):
+    doc = _wf(api)
+    op = {"Authorization": f"Bearer {api.app.state.tokens.issue_operator('flow')}"}
+    assert api.post("/api/workflows/import", json=doc, headers=op).status_code == 403

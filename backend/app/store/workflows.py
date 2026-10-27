@@ -17,30 +17,44 @@ def ensure_operator(wf: Workflow) -> Workflow:
 
 
 class WorkflowStore:
-    def __init__(self, directory: Path) -> None:
+    """The user's workflows in `directory`; `examples` (the repo's tracked workflows/) is read-only:
+    saving an example writes the user's copy, which then shadows it."""
+
+    def __init__(self, directory: Path, examples: Path | None = None) -> None:
         self.dir = Path(directory)
         self.dir.mkdir(parents=True, exist_ok=True)
+        self.examples = Path(examples) if examples else None
 
     def _path(self, slug: str) -> Path:
         if not slug or slug != slugify(slug):
             raise FileNotFoundError(slug)
         return self.dir / f"{slug}.json"
 
+    def _find(self, slug: str) -> Path:
+        """The user's copy when there is one, else the example."""
+        path = self._path(slug)
+        if not path.exists() and self.examples and (self.examples / path.name).exists():
+            return self.examples / path.name
+        return path
+
+    def _exists(self, slug: str) -> bool:
+        return self._find(slug).exists()
+
     def list(self) -> list[dict]:
-        items = []
-        for p in self.dir.glob("*.json"):
-            try:
-                name = json.loads(p.read_text())["name"]
-            except (ValueError, KeyError, OSError):
-                continue
-            mtime = p.stat().st_mtime
-            updated = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
-            items.append((mtime, {"slug": p.stem, "name": name, "updated_at": updated}))
-        items.sort(key=lambda t: t[0], reverse=True)
-        return [i for _, i in items]
+        items = {}
+        for folder in (self.examples, self.dir):  # the user's copy replaces the example
+            for p in folder.glob("*.json") if folder else ():
+                try:
+                    name = json.loads(p.read_text())["name"]
+                except (ValueError, KeyError, OSError):
+                    continue
+                mtime = p.stat().st_mtime
+                updated = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
+                items[p.stem] = (mtime, {"slug": p.stem, "name": name, "updated_at": updated})
+        return [i for _, i in sorted(items.values(), key=lambda t: t[0], reverse=True)]
 
     def load(self, slug: str) -> Workflow:
-        return ensure_operator(Workflow.model_validate_json(self._path(slug).read_text()))
+        return ensure_operator(Workflow.model_validate_json(self._find(slug).read_text()))
 
     def save(self, wf: Workflow) -> None:
         path = self._path(wf.slug)
@@ -58,7 +72,7 @@ class WorkflowStore:
         slug = slugify(name)
         if not slug:
             raise ValueError("name must contain letters or digits")
-        if self._path(slug).exists():
+        if self._exists(slug):
             raise FileExistsError(slug)
         wf = ensure_operator(
             Workflow(
@@ -68,6 +82,19 @@ class WorkflowStore:
                 edges=[],
             )
         )
+        self.save(wf)
+        return wf
+
+    def add(self, wf: Workflow) -> Workflow:
+        """Store an opened workflow under a free slug made from its name (name, name-2, ...)."""
+        base = slugify(wf.name)
+        if not base:
+            raise ValueError("name must contain letters or digits")
+        slug, n = base, 1
+        while self._exists(slug):
+            n += 1
+            slug = f"{base}-{n}"
+        wf = ensure_operator(wf.model_copy(update={"slug": slug, "revision": 0}))
         self.save(wf)
         return wf
 

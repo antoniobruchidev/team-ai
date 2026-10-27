@@ -10,8 +10,10 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="HARNESS_", env_file=REPO / ".env", extra="ignore")
 
     port: int = 7440
-    workflows_dir: Path = REPO / "workflows"
+    workflows_dir: Path = REPO / "workflows"  # the shipped examples, tracked in git; read-only
     data_dir: Path = REPO / "data"
+    # The user's workflows (gitignored); None means data_dir / "workflows".
+    user_workflows_dir: Path | None = None
     models_yaml: Path = REPO / "config" / "models.yaml"
     env_file: Path = REPO / ".env"
     frontend_dist: Path = REPO / "frontend" / "dist"

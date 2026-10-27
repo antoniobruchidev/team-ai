@@ -36,6 +36,23 @@ def create_workflow(body: CreateRequest, request: Request) -> dict:
     return wf.model_dump(mode="json")
 
 
+@router.post("/workflows/import", status_code=201, dependencies=[Depends(require_owner)])
+async def import_workflow(request: Request) -> dict:
+    """A workflow file opened in the browser, stored under a free slug made from its name."""
+    try:
+        wf = Workflow.model_validate(await request.json())
+    except (ValidationError, ValueError) as exc:
+        raise HTTPException(422, str(exc))
+    wf, issues = validate(wf, request.app.state.registry)
+    if any(i.level == "error" for i in issues):
+        raise HTTPException(400, {"issues": [i.model_dump() for i in issues]})
+    try:
+        wf = request.app.state.workflow_store.add(wf)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    return wf.model_dump(mode="json")
+
+
 @router.get("/workflows/{slug}", dependencies=[Depends(require_same_slug())])
 async def get_workflow(slug: str, request: Request, p: Principal = Depends(principal)) -> dict:
     try:

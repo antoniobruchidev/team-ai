@@ -7,7 +7,16 @@ vi.mock('../api/client', async (importOriginal) => {
   return { ...actual, api: { workflows: vi.fn() } }
 })
 
+vi.mock('../components/workflowActions', () => ({
+  openWorkflow: vi.fn(),
+  newWorkflow: vi.fn(),
+  openWorkflowFromDisk: vi.fn(),
+  exportWorkflow: vi.fn(),
+}))
+
 import { api } from '../api/client'
+import { exportWorkflow, newWorkflow, openWorkflowFromDisk } from '../components/workflowActions'
+import { useWorkflow } from '../store/workflow'
 import WorkflowPicker from '../components/WorkflowPicker'
 import type { WorkflowListItem } from '../types'
 
@@ -54,13 +63,13 @@ describe('WorkflowPicker', () => {
     render(<WorkflowPicker slug="current" name="Current" onPick={() => {}} />)
     await userEvent.click(screen.getByRole('button', { name: /Current/ }))
     const items = await screen.findAllByRole('menuitem')
-    expect(items.map((i) => i.dataset.slug)).toEqual(['current', 'older', 'oldest', 'fresh'])
+    expect(items.filter((i) => i.dataset.slug).map((i) => i.dataset.slug)).toEqual(['current', 'older', 'oldest', 'fresh'])
   })
 
   it('marks the operator, the run status and the current workflow', async () => {
     render(<WorkflowPicker slug="current" name="Current" onPick={() => {}} />)
     await userEvent.click(screen.getByRole('button', { name: /Current/ }))
-    const [current, older, oldest, fresh] = await screen.findAllByRole('menuitem')
+    const [current, older, oldest, fresh] = (await screen.findAllByRole('menuitem')).filter((i) => i.dataset.slug)
     expect(current!.getAttribute('aria-current')).toBe('true')
     expect(within(current!).getByTitle('Operator running')).toBeTruthy()
     expect(within(older!).getByText('waiting')).toBeTruthy()
@@ -101,5 +110,22 @@ describe('WorkflowPicker', () => {
     render(<WorkflowPicker slug="current" name="Current" onPick={() => {}} />)
     await userEvent.click(screen.getByRole('button', { name: /Current/ }))
     expect(await screen.findByText('Failed to load workflows')).toBeTruthy()
+  })
+
+  it('offers New, Open and Export of the workflow on screen', async () => {
+    const wf = { slug: 'current', name: 'Current' } as never
+    useWorkflow.setState({ workflow: wf })
+    render(<WorkflowPicker slug="current" name="Current" onPick={() => {}} />)
+    const open = () => userEvent.click(screen.getByRole('button', { name: /Current/ }))
+    await open()
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'New…' }))
+    await open()
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Open…' }))
+    await open()
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Export' }))
+    expect(newWorkflow).toHaveBeenCalled()
+    expect(openWorkflowFromDisk).toHaveBeenCalled()
+    expect(exportWorkflow).toHaveBeenCalledWith(wf)
+    expect(screen.queryByRole('menu')).toBeNull()
   })
 })
