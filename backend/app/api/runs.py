@@ -239,3 +239,8 @@ async def get_blob(run_id: str, blob_id: str, request: Request) -> dict:
 @router.get("/workflows/{slug}/nodes/{node_id}/history", dependencies=[Depends(require_same_slug())])
 async def node_history(slug: str, node_id: str, request: Request) -> list[dict]:
     return await request.app.state.run_store.node_history(slug, node_id)
+
+
+@router.get("/workflows/{slug}/nodes/{node_id}/last-run", dependencies=[Depends(require_same_slug())])
+async def node_last_run(slug: str, node_id: str, request: Request) -> dict | None:
+    return await request.app.state.run_store.node_last_run(slug, node_id)

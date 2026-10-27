@@ -16,6 +16,7 @@ RunStatus = Literal["running", "waiting", "paused", "completed", "failed", "stop
 
 BLOB_THRESHOLD = 4096
 PREVIEW_CHARS = 200
+LAST_RUN_LOGS = 500
 _TERMINAL = ("completed", "failed", "stopped", "interrupted")
 _LIVE = ("running", "waiting", "paused")
 
@@ -462,6 +463,84 @@ class RunStore:
             }
             for r in rows
         ]
+
+    @_serialized
+    async def node_last_run(self, workflow_slug: str, node_id: str) -> dict | None:
+        """A node's latest activity: its newest step (node_io row) or, when newer, the latest
+        tool call made to it. Values are returned as stored, blob references included."""
+        async def fetch(sql: str, args: tuple) -> list[aiosqlite.Row]:
+            async with self.db.execute(sql, args) as cur:
+                return list(await cur.fetchall())
+
+        async def logs(run_id: str, where: str, args: tuple) -> list[dict]:
+            rows = await fetch(
+                "SELECT ts, iteration, payload_json FROM events WHERE run_id = ? AND node_id = ?"
+                f" AND type = 'log' {where} ORDER BY seq DESC LIMIT {LAST_RUN_LOGS}",
+                (run_id, node_id, *args),
+            )
+            return [{"ts": r["ts"], "iteration": r["iteration"], **json.loads(r["payload_json"])}
+                    for r in reversed(rows)]
+
+        steps = await fetch(
+            "SELECT n.* FROM node_io n JOIN runs r ON r.id = n.run_id"
+            " WHERE r.workflow_slug = ? AND n.node_id = ?"
+            " ORDER BY r.started_at DESC, r.rowid DESC, n.iteration DESC LIMIT 1",
+            (workflow_slug, node_id),
+        )
+        results = await fetch(
+            "SELECT e.* FROM events e JOIN runs r ON r.id = e.run_id"
+            " WHERE r.workflow_slug = ? AND e.type = 'tool_result'"
+            " AND json_extract(e.payload_json, '$.node_id') = ?"
+            " ORDER BY e.ts DESC, r.rowid DESC, e.seq DESC LIMIT 1",
+            (workflow_slug, node_id),
+        )
+        step, result = (steps or [None])[0], (results or [None])[0]
+        if step is None and result is None:
+            return None
+
+        if result is not None and (step is None or result["ts"] > (step["finished_at"] or step["started_at"] or 0)):
+            body = json.loads(result["payload_json"])
+            called = (await fetch(
+                "SELECT ts, payload_json FROM events WHERE run_id = ? AND type = 'tool_called'"
+                " AND node_id = ? AND seq < ? AND json_extract(payload_json, '$.node_id') = ?"
+                " ORDER BY seq DESC LIMIT 1",
+                (result["run_id"], result["node_id"], result["seq"], node_id),
+            ) or [None])[0]
+            started = result["ts"] if called is None else called["ts"]
+            lines = await logs(result["run_id"], "AND ts >= ? AND ts <= ?", (started, result["ts"]))
+            return {
+                "run_id": result["run_id"], "iteration": lines[0]["iteration"] if lines else 0,
+                "status": "failed" if "error" in body else "succeeded",
+                "started_at": started, "finished_at": result["ts"],
+                "inputs": None if called is None else json.loads(called["payload_json"]).get("arguments"),
+                "outputs": body.get("outputs"), "error": body.get("error"),
+                "logs": [{k: v for k, v in line.items() if k != "iteration"} for line in lines],
+                "tool_calls": [], "called_by": result["node_id"],
+            }
+
+        calls: list[dict] = []
+        open_calls: dict[str, list[dict]] = {}  # tool node -> calls still waiting for a result
+        for e in await fetch(
+            "SELECT ts, type, payload_json FROM events WHERE run_id = ? AND node_id = ? AND iteration = ?"
+            " AND type IN ('tool_called', 'tool_result') ORDER BY seq",
+            (step["run_id"], node_id, step["iteration"]),
+        ):
+            body = json.loads(e["payload_json"])
+            if e["type"] == "tool_called":
+                calls.append({"ts": e["ts"], "tool": body["tool"], "arguments": body.get("arguments")})
+                open_calls.setdefault(body["node_id"], []).append(calls[-1])
+            elif open_calls.get(body["node_id"]):
+                open_calls[body["node_id"]].pop(0).update(
+                    {k: body[k] for k in ("outputs", "error") if k in body})
+        lines = await logs(step["run_id"], "AND iteration = ?", (step["iteration"],))
+        return {
+            "run_id": step["run_id"], "iteration": step["iteration"], "status": step["status"],
+            "started_at": step["started_at"], "finished_at": step["finished_at"],
+            "inputs": _loads(step["inputs_json"]), "outputs": _loads(step["outputs_json"]),
+            "error": step["error"],
+            "logs": [{k: v for k, v in line.items() if k != "iteration"} for line in lines],
+            "tool_calls": calls, "called_by": None,
+        }
 
     @_serialized
     async def last_inputs(self, run_id: str, node_id: str) -> dict | None:
