@@ -20,6 +20,9 @@ class Condition(NodeType):
     Config = ConditionConfig
     ui = {"color": "#f5b942"}
 
+    def code_texts(self, config):
+        return [config.expression]
+
     async def run(self, ctx, inputs, config):
         value = inputs["value"]
         result = eval_expr(config.expression, {"value": value, "goal": ctx.goal})

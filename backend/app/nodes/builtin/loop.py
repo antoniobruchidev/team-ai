@@ -30,6 +30,9 @@ class Loop(NodeType):
     Config = LoopConfig
     ui = {"color": "#f5b942"}
 
+    def code_texts(self, config):
+        return [config.until]
+
     async def run(self, ctx, inputs, config):
         iteration = ctx.iteration
         value = inputs["value"]

@@ -28,6 +28,9 @@ class PythonCode(NodeType):
             [Port(n, "any") for n in config.outputs],
         )
 
+    def code_texts(self, config):
+        return [config.code]
+
     async def run(self, ctx, inputs, config):
         return await run_python(
             config.code, inputs, config.outputs, config.timeout_s,

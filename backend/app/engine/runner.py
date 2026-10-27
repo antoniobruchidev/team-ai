@@ -7,9 +7,11 @@ import logging
 import time
 from typing import Any, Awaitable, Callable, Mapping
 
+from app.engine.codegate import CodeGate
 from app.engine.events import EventType, RunEvent
 from app.engine.graph import Workflow
 from app.engine.scheduler import Scheduler
+from app.nodes.base import NodeError
 from app.nodes.registry import Registry
 from app.providers.catalog import Catalog
 from app.providers.registry import get_provider
@@ -122,6 +124,7 @@ class RunManager:
         self.run_store = run_store
         self.catalog = catalog
         self.env = env
+        self.code_gate: CodeGate | None = None
         self._live: dict[str, _LiveRun] = {}
         self._subs: dict[str, set[asyncio.Queue]] = {}
         self._drivers: set[asyncio.Task] = set()
@@ -131,6 +134,13 @@ class RunManager:
         self.on_run_finished: Hook | None = None
         self.on_guard_tripped: Hook | None = None
         self.on_waiting_input: Hook | None = None
+
+    async def _code_gate(self, nid, iteration, node_type, config, inputs) -> bool:
+        if self.code_gate is not None and any(
+            not self.code_gate.is_approved(t) for t in node_type.code_texts(config)
+        ):
+            raise NodeError("code waits for the owner's approval")
+        return True
 
     # --- lifecycle ---------------------------------------------------------
 
@@ -159,6 +169,7 @@ class RunManager:
             concurrency=snapshot.settings.concurrency,
             max_iterations_per_node=snapshot.settings.max_iterations_per_node,
             store_value=lambda n, i, port, v: self.run_store.put_blob(live.run_id, n, i, port, v),
+            gate=self._code_gate,
         )
         if step:
             live.step_mode = True

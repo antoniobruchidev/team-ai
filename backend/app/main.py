@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api import login, models, nodes, operator, runs, telegram, workflows, ws
 from app.api.identity import principal
 from app.config import Settings, get_settings
+from app.engine.codegate import CodeGate, node_texts
 from app.engine.runner import RunManager
 from app.nodes.builtin import register_builtin
 from app.nodes.registry import Registry
@@ -49,6 +50,21 @@ async def lifespan(app: FastAPI):
         manager.on_operator_answered = wake.on_operator_answered
         manager.on_run_finished = wake.on_run_finished
         manager.on_waiting_input = wake.on_waiting_input
+        gate = CodeGate()
+        await gate.load(run_store)
+        if await run_store.tg_state_get("code_gate_seeded") is None:
+            # Code already on disk at the first start was the owner's: approve it once.
+            for row in app.state.workflow_store.list():
+                try:
+                    wf = app.state.workflow_store.load(row["slug"])
+                except (OSError, ValueError):
+                    continue
+                await gate.approve(
+                    [t for _, texts in node_texts(wf, app.state.registry) for t in texts], "seed"
+                )
+            await run_store.tg_state_set("code_gate_seeded", "1")
+        app.state.code_gate = gate
+        manager.code_gate = gate
         app.state.run_manager = manager
         app.state.wake = wake
         app.state.operator = OperatorService(settings, app.state.tokens, run_store, Launcher())

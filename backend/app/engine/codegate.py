@@ -1,0 +1,62 @@
+"""Operator-written code runs only once its exact text is approved.
+
+Approval is by hash of the text. The owner's saves approve, code already on disk at the first
+start is approved (seed), anything else waits. Templates are sandboxed, so they are not code.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from typing import Iterable
+
+from app.engine.graph import Workflow
+from app.nodes.registry import Registry
+from app.store.runs import RunStore
+
+
+def code_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+class CodeGate:
+    def __init__(self) -> None:
+        self._store: RunStore | None = None
+        self._approved: set[str] = set()
+
+    async def load(self, run_store: RunStore) -> None:
+        self._store = run_store
+        self._approved = await run_store.code_approved_all()
+
+    def is_approved(self, text: str) -> bool:
+        return code_hash(text) in self._approved
+
+    async def approve(self, texts: Iterable[str], via: str) -> None:
+        hashes = sorted({code_hash(t) for t in texts})
+        if not hashes:
+            return
+        await self._store.code_approve(hashes, via)
+        self._approved.update(hashes)
+
+    def unapproved(self, wf: Workflow, registry: Registry) -> dict[str, list[str]]:
+        out: dict[str, list[str]] = {}
+        for node, texts in node_texts(wf, registry):
+            waiting = [t for t in texts if not self.is_approved(t)]
+            if waiting:
+                out[node] = waiting
+        return out
+
+    async def approve_workflow(self, wf: Workflow, registry: Registry, via: str) -> None:
+        await self.approve([t for _, texts in node_texts(wf, registry) for t in texts], via)
+
+
+def node_texts(wf: Workflow, registry: Registry) -> list[tuple[str, list[str]]]:
+    """(node id, code texts) for every node that has code; nodes that do not parse are skipped."""
+    rows = []
+    for n in wf.nodes:
+        try:
+            texts = registry.get(n.type).code_texts(registry.parse_config(n.type, n.config))
+        except Exception:  # noqa: BLE001 - validate() reports unknown types and bad configs
+            continue
+        if texts:
+            rows.append((n.id, texts))
+    return rows

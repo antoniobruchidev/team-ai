@@ -2,13 +2,34 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ValidationError
 
 from app.api.identity import Principal, principal, require_owner, require_same_slug, require_write
-from app.engine.graph import Workflow, validate
+from app.engine.graph import ValidationIssue, Workflow, validate
 
 router = APIRouter()
 
 
 class CreateRequest(BaseModel):
     name: str
+
+
+def _with_waiting(request: Request, wf: Workflow, issues):
+    """The issues plus one warning per node whose code the owner has not approved yet."""
+    state = request.app.state
+    waiting = state.code_gate.unapproved(wf, state.registry)
+    return wf, [
+        *issues,
+        *(
+            ValidationIssue(
+                level="warning", node_id=nid,
+                message="code waits for the owner's approval: propose it",
+            )
+            for nid in waiting
+        ),
+    ]
+
+
+async def _approve_owner_code(request: Request, wf: Workflow, p: Principal) -> None:
+    if p.kind == "owner":
+        await request.app.state.code_gate.approve_workflow(wf, request.app.state.registry, "owner")
 
 
 def _result(wf: Workflow, issues) -> dict:
@@ -26,18 +47,21 @@ def list_workflows(request: Request, p: Principal = Depends(principal)) -> list[
 
 
 @router.post("/workflows", status_code=201, dependencies=[Depends(require_owner)])
-def create_workflow(body: CreateRequest, request: Request) -> dict:
+async def create_workflow(
+    body: CreateRequest, request: Request, p: Principal = Depends(principal)
+) -> dict:
     try:
         wf = request.app.state.workflow_store.create(body.name)
     except FileExistsError:
         raise HTTPException(409, "workflow already exists")
     except ValueError as exc:
         raise HTTPException(422, str(exc))
+    await _approve_owner_code(request, wf, p)
     return wf.model_dump(mode="json")
 
 
 @router.post("/workflows/import", status_code=201, dependencies=[Depends(require_owner)])
-async def import_workflow(request: Request) -> dict:
+async def import_workflow(request: Request, p: Principal = Depends(principal)) -> dict:
     """A workflow file opened in the browser, stored under a free slug made from its name."""
     try:
         wf = Workflow.model_validate(await request.json())
@@ -50,6 +74,7 @@ async def import_workflow(request: Request) -> dict:
         wf = request.app.state.workflow_store.add(wf)
     except ValueError as exc:
         raise HTTPException(422, str(exc))
+    await _approve_owner_code(request, wf, p)
     return wf.model_dump(mode="json")
 
 
@@ -61,7 +86,7 @@ async def get_workflow(slug: str, request: Request, p: Principal = Depends(princ
         raise HTTPException(404, "workflow not found")
     if p.via == "remote":  # opening a workflow on the phone selects it for unrouted Telegram messages
         await request.app.state.run_store.tg_state_set("last_selected", slug)
-    return _result(*validate(wf, request.app.state.registry))
+    return _result(*_with_waiting(request, *validate(wf, request.app.state.registry)))
 
 
 @router.put("/workflows/{slug}", dependencies=[Depends(require_write())])
@@ -88,12 +113,13 @@ async def put_workflow(
         raise HTTPException(400, {"issues": [i.model_dump() for i in issues]})
     wf = wf.model_copy(update={"revision": stored.revision + 1})
     store.save(wf)
+    await _approve_owner_code(request, wf, p)
     doc = wf.model_dump(mode="json")
     request.app.state.workflow_bus.publish(
         slug,
         {"type": "workflow_changed", "revision": wf.revision, "by": p.kind, "workflow": doc},
     )
-    return _result(wf, issues)
+    return _result(*_with_waiting(request, wf, issues))
 
 
 @router.delete("/workflows/{slug}", status_code=204, dependencies=[Depends(require_owner)])

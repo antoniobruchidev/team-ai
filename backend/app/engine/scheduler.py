@@ -30,6 +30,9 @@ from app.store.runs import RunStatus
 
 Emit = Callable[[EventType, dict, "str | None", "int | None"], Awaitable[None]]
 StoreValue = Callable[[str, int, str, Any], Awaitable[Any]]
+# (node id, iteration, type, config, inputs) -> run it? Raises NodeError to fail the node;
+# False finishes the node with no outputs and propagates nothing.
+Gate = Callable[[str, int, NodeType, Any, dict], Awaitable[bool]]
 
 log = logging.getLogger(__name__)
 
@@ -45,7 +48,9 @@ class Scheduler:
         concurrency: int = 4,
         max_iterations_per_node: int = 20,
         store_value: StoreValue | None = None,
+        gate: Gate | None = None,
     ) -> None:
+        self._gate = gate
         self._make_ctx = make_ctx
         self._emit = emit
         self._max_iter = max_iterations_per_node
@@ -402,6 +407,11 @@ class Scheduler:
                 # Events carry store_value'd (possibly blob-ref'd) values; nodes get real ones.
                 stored_in = await self._store(nid, iteration, inputs, prefix="in:")
                 await self._emit("node_started", {"inputs": stored_in}, nid, iteration)
+                if self._gate is not None and not await self._gate(
+                    nid, iteration, node_type, config, inputs
+                ):
+                    await self._emit("node_finished", {"outputs": {}}, nid, iteration)
+                    return
                 ctx = self._make_ctx(nid, iteration)
                 outputs = dict(await node_type.run(ctx, inputs, config) or {})
                 stored = await self._store(nid, iteration, outputs)

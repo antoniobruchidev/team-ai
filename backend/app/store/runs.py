@@ -69,6 +69,9 @@ CREATE TABLE IF NOT EXISTS telegram_messages (
     tg_message_id INTEGER, chat_id INTEGER, reply_to_tg INTEGER,
     workflow_slug TEXT, escalation_id INTEGER, run_id TEXT, created REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS approved_code (
+    hash TEXT PRIMARY KEY, approved_at REAL NOT NULL, via TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS telegram_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS escalations (
     id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL, run_id TEXT,
@@ -523,6 +526,20 @@ class RunStore:
         await self.db.execute(
             "UPDATE telegram_messages SET workflow_slug = ?, escalation_id = ?, run_id = ? WHERE id = ?",
             (slug, escalation_id, run_id, id),
+        )
+        await self.db.commit()
+
+    @_serialized
+    async def code_approved_all(self) -> set[str]:
+        async with self.db.execute("SELECT hash FROM approved_code") as cur:
+            return {row["hash"] async for row in cur}
+
+    @_serialized
+    async def code_approve(self, hashes: list[str], via: str) -> None:
+        now = time.time()
+        await self.db.executemany(
+            "INSERT OR IGNORE INTO approved_code (hash, approved_at, via) VALUES (?, ?, ?)",
+            [(h, now, via) for h in hashes],
         )
         await self.db.commit()
 

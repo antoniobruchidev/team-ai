@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import jinja2
+import jinja2.sandbox
 
 from app.nodes.base import NodeError
 
-_env = jinja2.Environment(
+_env = jinja2.sandbox.SandboxedEnvironment(
     undefined=jinja2.Undefined, autoescape=False, keep_trailing_newline=True
 )
 

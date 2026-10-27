@@ -56,6 +56,9 @@ class Guard(NodeType):
     def ports(self, config):
         return [Port(n, "any", required=False) for n in config.inputs], []
 
+    def code_texts(self, config):
+        return [r.expression for r in config.rules]
+
     async def run(self, ctx, inputs, config):
         state = ctx.run_state()
         if state.get("tripped"):

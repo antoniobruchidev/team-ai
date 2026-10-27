@@ -76,6 +76,10 @@ class NodeType:
     def ports(self, config: BaseModel | None) -> tuple[list[Port], list[Port]]:
         return list(self.inputs), list(self.outputs)
 
+    def code_texts(self, config: BaseModel) -> list[str]:
+        """Texts that run as code and so need the owner's approval first."""
+        return []
+
     async def run(
         self, ctx: RunContext, inputs: dict[str, Any], config: BaseModel
     ) -> dict[str, Any]:
