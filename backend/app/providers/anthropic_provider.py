@@ -16,6 +16,8 @@ def _messages(req: ProviderRequest) -> list[dict]:
             continue
         if m.role == "tool":
             block = {"type": "tool_result", "tool_use_id": m.tool_call_id, "content": m.content}
+            if m.is_error:
+                block["is_error"] = True
             # Parallel tool results go back together in one user turn.
             if out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], list) \
                     and out[-1]["content"][0]["type"] == "tool_result":

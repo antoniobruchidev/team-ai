@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from typing import AsyncIterator
 
 import httpx
@@ -112,6 +113,10 @@ class OpenAICompatProvider:
         calls: list[ToolCall] = []
         for index in sorted(pending):
             slot = pending[index]
+            if not slot["name"]:
+                raise ProviderError(f"tool call {index} has no name")
+            if not slot["id"]:
+                slot["id"] = f"call_{index}_{uuid.uuid4().hex[:8]}"
             raw = "".join(slot["args"]).strip()
             try:
                 args = json.loads(raw) if raw else {}

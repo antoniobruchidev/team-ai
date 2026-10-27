@@ -181,3 +181,42 @@ async def test_fake_script_yields_next_done_per_call():
     assert ev2[-1] == second
     with pytest.raises(ProviderError):
         [e async for e in fake.stream(req)]
+
+
+# ---- Fix round 1
+
+async def test_anthropic_error_tool_result_sets_is_error():
+    captured: dict = {}
+    body = _anthropic_sse([({"type": "text", "text": ""}, ["ok"])], "end_turn")
+    msgs = [Message(role="user", content="q"),
+            Message(role="assistant", content="", tool_calls=CALLS[:2]),
+            Message(role="tool", content="boom", tool_call_id="c1", is_error=True),
+            Message(role="tool", content="fine", tool_call_id="c2")]
+    async for _ in _anthropic(body, captured).stream(ProviderRequest(model="claude-opus-5-5", messages=msgs)):
+        pass
+    assert captured["json"]["messages"][2]["content"] == [
+        {"type": "tool_result", "tool_use_id": "c1", "content": "boom", "is_error": True},
+        {"type": "tool_result", "tool_use_id": "c2", "content": "fine"}]
+
+
+async def test_openai_error_tool_result_is_plain_content():
+    captured: dict = {}
+    body = _oai_sse({"choices": [{"index": 0, "delta": {"content": "x"}, "finish_reason": "stop"}]})
+    msgs = [Message(role="tool", content="boom", tool_call_id="c1", is_error=True)]
+    async for _ in _oai(body, captured).stream(ProviderRequest(model="m", messages=msgs)):
+        pass
+    assert captured["json"]["messages"] == [{"role": "tool", "tool_call_id": "c1", "content": "boom"}]
+
+
+async def test_openai_missing_tool_call_id_is_synthesized():
+    body = _oai_sse(_tc(0, name="get_weather", args="{}"), _tc(1, name="get_weather", args="{}"))
+    done = [e async for e in _oai(body, {}).stream(ProviderRequest(model="m", messages=CONVO[:1], tools=[TOOL]))][-1]
+    ids = [c.id for c in done.tool_calls]
+    assert ids[0].startswith("call_0_") and ids[1].startswith("call_1_") and ids[0] != ids[1]
+
+
+async def test_openai_tool_call_without_name_is_provider_error():
+    body = _oai_sse(_tc(0, id="a", args="{}"))
+    with pytest.raises(ProviderError):
+        async for _ in _oai(body, {}).stream(ProviderRequest(model="m", messages=CONVO[:1], tools=[TOOL])):
+            pass

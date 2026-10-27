@@ -22,6 +22,7 @@ class Message(BaseModel):
     content: str
     tool_calls: list[ToolCall] = []  # assistant turns that requested tools
     tool_call_id: str | None = None  # tool turns: the call this result answers
+    is_error: bool = False  # tool turns: the call failed
 
 
 class ProviderRequest(BaseModel):
