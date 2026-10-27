@@ -31,7 +31,7 @@ def test_list_sorted_by_updated(tmp_path):
     os.utime(tmp_path / "old.json", (1000, 1000))
     os.utime(tmp_path / "new.json", (2000, 2000))
     assert [w["slug"] for w in store.list()] == ["new", "old"]
-    assert set(store.list()[0]) == {"slug", "name", "updated_at"}
+    assert set(store.list()[0]) == {"slug", "name", "updated_at", "source", "has_example"}
 
 
 def test_create_includes_operator_node(tmp_path):
@@ -82,6 +82,16 @@ def test_saving_an_example_writes_the_users_copy_and_leaves_the_example(tmp_path
     assert (tmp_path / "ex" / "demo.json").read_text() == before
     assert store.load("demo").name == "Mine now"
     assert [(w["slug"], w["name"]) for w in store.list()] == [("demo", "Mine now")]
+
+
+def test_list_says_which_file_opens_and_whether_an_example_is_behind_it(tmp_path):
+    _example(tmp_path / "ex", "demo", "Demo")
+    _example(tmp_path / "ex", "shipped", "Shipped")
+    store = WorkflowStore(tmp_path / "mine", examples=tmp_path / "ex")
+    store.save(store.load("demo"))
+    store.create("Own")
+    rows = {w["slug"]: (w["source"], w["has_example"]) for w in store.list()}
+    assert rows == {"demo": ("user", True), "shipped": ("example", True), "own": ("user", False)}
 
 
 def test_create_refuses_a_name_an_example_holds(tmp_path):

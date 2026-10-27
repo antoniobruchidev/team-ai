@@ -41,8 +41,11 @@ class WorkflowStore:
         return self._find(slug).exists()
 
     def list(self) -> list[dict]:
+        """Newest first. `source` says which file opens ("user" or "example"); `has_example` that a
+        shipped example has this slug, so deleting the user's copy brings it back."""
         items = {}
-        for folder in (self.examples, self.dir):  # the user's copy replaces the example
+        shipped = {p.stem for p in self.examples.glob("*.json")} if self.examples else set()
+        for folder, source in ((self.examples, "example"), (self.dir, "user")):
             for p in folder.glob("*.json") if folder else ():
                 try:
                     name = json.loads(p.read_text())["name"]
@@ -50,7 +53,8 @@ class WorkflowStore:
                     continue
                 mtime = p.stat().st_mtime
                 updated = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
-                items[p.stem] = (mtime, {"slug": p.stem, "name": name, "updated_at": updated})
+                row = {"slug": p.stem, "name": name, "updated_at": updated, "source": source}
+                items[p.stem] = (mtime, {**row, "has_example": p.stem in shipped})
         return [i for _, i in sorted(items.values(), key=lambda t: t[0], reverse=True)]
 
     def load(self, slug: str) -> Workflow:

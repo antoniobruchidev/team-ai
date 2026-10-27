@@ -98,6 +98,9 @@ async def put_workflow(
 
 @router.delete("/workflows/{slug}", status_code=204, dependencies=[Depends(require_owner)])
 def delete_workflow(slug: str, request: Request) -> Response:
+    state = request.app.state
+    if state.operator.is_running(slug) or slug in state.run_manager.live_by_slug():
+        raise HTTPException(409, "stop the operator and the run first")
     try:
         request.app.state.workflow_store.delete(slug)
     except FileNotFoundError:

@@ -2,17 +2,30 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
-  return { ...actual, api: { createWorkflow: vi.fn(), importWorkflow: vi.fn() } }
+  return { ...actual, api: { createWorkflow: vi.fn(), importWorkflow: vi.fn(), workflows: vi.fn(), deleteWorkflow: vi.fn() } }
 })
 
 import { ApiError, api } from '../api/client'
-import { exportWorkflow, nav, newWorkflow, openWorkflowFile } from '../components/workflowActions'
+import { deleteWorkflow, exportWorkflow, nav, newWorkflow, openWorkflowFile } from '../components/workflowActions'
 import { useToasts } from '../store/toasts'
-import type { Workflow } from '../types'
+import type { Workflow, WorkflowListItem } from '../types'
 
 const WF = { version: 1, name: 'My Flow', slug: 'my-flow', revision: 3, nodes: [], edges: [] } as unknown as Workflow
 
+const row = (slug: string, patch: Partial<WorkflowListItem> = {}): WorkflowListItem => ({
+  slug,
+  name: slug.toUpperCase(),
+  updated_at: '2026-10-27T09:00:00+00:00',
+  operator: false,
+  run: null,
+  source: 'user',
+  has_example: false,
+  ...patch,
+})
+const toasts = () => useToasts.getState().items.map((t) => t.text)
+
 beforeEach(() => {
+  vi.mocked(api.deleteWorkflow).mockReset()
   vi.spyOn(nav, 'go').mockImplementation(() => {})
   useToasts.setState({ items: [] })
 })
@@ -72,5 +85,55 @@ describe('workflow actions', () => {
     expect(download).toBe('my-flow.json')
     expect(JSON.parse(await blobs[0]!.text())).toEqual(WF)
     vi.unstubAllGlobals()
+  })
+
+  it('Delete asks, deletes and opens the most recently edited workflow left', async () => {
+    vi.mocked(api.workflows).mockResolvedValue([row('newest'), row('gone'), row('older')])
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await deleteWorkflow('gone')
+    expect(confirm).toHaveBeenCalledWith('Delete "GONE"? This cannot be undone.')
+    expect(api.deleteWorkflow).toHaveBeenCalledWith('gone')
+    expect(nav.go).toHaveBeenCalledWith('/?workflow=newest')
+  })
+
+  it('Delete of a copy of an example says the example comes back, and reopens it', async () => {
+    vi.mocked(api.workflows).mockResolvedValue([row('demo', { has_example: true }), row('other')])
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await deleteWorkflow('demo')
+    expect(confirm).toHaveBeenCalledWith('Delete your copy of "DEMO"? The example comes back as it shipped.')
+    expect(nav.go).toHaveBeenCalledWith('/?workflow=demo')
+  })
+
+  it('Delete does nothing when not confirmed', async () => {
+    vi.mocked(api.workflows).mockResolvedValue([row('gone')])
+    vi.spyOn(window, 'confirm').mockReturnValue(false)
+    await deleteWorkflow('gone')
+    expect(api.deleteWorkflow).not.toHaveBeenCalled()
+    expect(nav.go).not.toHaveBeenCalled()
+  })
+
+  it('Delete refuses a shipped example without asking', async () => {
+    vi.mocked(api.workflows).mockResolvedValue([row('demo', { source: 'example', has_example: true })])
+    const confirm = vi.spyOn(window, 'confirm')
+    await deleteWorkflow('demo')
+    expect(confirm).not.toHaveBeenCalled()
+    expect(api.deleteWorkflow).not.toHaveBeenCalled()
+    expect(toasts()).toEqual(['"DEMO" is a shipped example; there is nothing of yours to delete.'])
+  })
+
+  it('Delete explains a live workflow', async () => {
+    vi.mocked(api.workflows).mockResolvedValue([row('live', { operator: true })])
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    vi.mocked(api.deleteWorkflow).mockRejectedValue(new ApiError(409, 'stop the operator and the run first'))
+    await deleteWorkflow('live')
+    expect(toasts()).toEqual(['Stop the operator and the run before deleting the workflow.'])
+    expect(nav.go).not.toHaveBeenCalled()
+  })
+
+  it('Delete of the last workflow goes to the start page', async () => {
+    vi.mocked(api.workflows).mockResolvedValue([row('only')])
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await deleteWorkflow('only')
+    expect(nav.go).toHaveBeenCalledWith('/')
   })
 })

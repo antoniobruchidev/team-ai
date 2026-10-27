@@ -6,10 +6,11 @@ vi.mock('../components/workflowActions', () => ({
   newWorkflow: vi.fn(),
   openWorkflowFromDisk: vi.fn(),
   exportWorkflow: vi.fn(),
+  deleteWorkflow: vi.fn(),
 }))
 
 import CanvasMenu from '../components/CanvasMenu'
-import { exportWorkflow, newWorkflow, openWorkflowFromDisk } from '../components/workflowActions'
+import { deleteWorkflow, exportWorkflow, newWorkflow, openWorkflowFromDisk } from '../components/workflowActions'
 import { useWorkflow } from '../store/workflow'
 import type { Workflow } from '../types'
 
@@ -65,11 +66,13 @@ describe('CanvasMenu', () => {
     expect(item('Remove').disabled).toBe(true)
   })
 
-  it('runs the workflow commands; Export exports the workflow on screen', async () => {
+  it('runs the workflow commands; Export and Delete act on the workflow on screen', async () => {
     render(<CanvasMenu x={10} y={10} nodeId={null} onClose={() => {}} />)
     await userEvent.click(item('New…'))
     await userEvent.click(item('Open…'))
     await userEvent.click(item('Export'))
+    await userEvent.click(item('Delete…'))
+    expect(deleteWorkflow).toHaveBeenCalledWith('flow')
     expect(newWorkflow).toHaveBeenCalled()
     expect(openWorkflowFromDisk).toHaveBeenCalled()
     expect(exportWorkflow).toHaveBeenCalledWith(WF)

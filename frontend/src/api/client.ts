@@ -56,6 +56,7 @@ export const api = {
   workflow: (slug: string) => request<WorkflowResult>('GET', `/api/workflows/${enc(slug)}`),
   createWorkflow: (name: string) => request<Workflow>('POST', '/api/workflows', { name }),
   importWorkflow: (doc: unknown) => request<Workflow>('POST', '/api/workflows/import', doc),
+  deleteWorkflow: (slug: string) => request<void>('DELETE', `/api/workflows/${enc(slug)}`),
   saveWorkflow: (wf: Workflow) => request<WorkflowResult>('PUT', `/api/workflows/${enc(wf.slug)}`, wf),
   startRun: (slug: string, opts: StartRunOptions = {}) =>
     request<RunRecord>('POST', `/api/workflows/${enc(slug)}/runs`, opts),

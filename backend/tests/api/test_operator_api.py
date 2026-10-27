@@ -880,3 +880,19 @@ def test_workflow_list_marks_live_operators_and_runs(client):
     client.post(f"/api/runs/{run['id']}/stop")
     client.post("/api/workflows/flow/operator/stop")
     _wait(lambda: {(r["operator"], r["run"]) for r in _listed(client).values()} == {(False, None)})
+
+
+def test_a_live_workflow_cannot_be_deleted(client):
+    _flow(client)
+    human_workflow(client)
+    _start(client)
+    run = start(client, "human")
+    wait_status(client, run["id"], "waiting")
+    assert client.delete("/api/workflows/flow").status_code == 409
+    assert client.delete("/api/workflows/human").status_code == 409
+
+    client.post(f"/api/runs/{run['id']}/stop")
+    client.post("/api/workflows/flow/operator/stop")
+    _wait(lambda: {(r["operator"], r["run"]) for r in _listed(client).values()} == {(False, None)})
+    assert client.delete("/api/workflows/flow").status_code == 204
+    assert client.delete("/api/workflows/human").status_code == 204

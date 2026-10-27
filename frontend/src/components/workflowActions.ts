@@ -65,6 +65,33 @@ export async function openWorkflowFromDisk(): Promise<void> {
   if (file) await openWorkflowFile(file)
 }
 
+/**
+ * Deletes the user's file for `slug` after asking, then opens what is left: the example it was a
+ * copy of, else the most recently edited workflow. A shipped example has no file of the user's.
+ */
+export async function deleteWorkflow(slug: string): Promise<void> {
+  try {
+    const rows = await api.workflows()
+    const row = rows.find((r) => r.slug === slug)
+    if (!row) return
+    if (row.source === 'example') {
+      toast(`"${row.name}" is a shipped example; there is nothing of yours to delete.`)
+      return
+    }
+    const question = row.has_example
+      ? `Delete your copy of "${row.name}"? The example comes back as it shipped.`
+      : `Delete "${row.name}"? This cannot be undone.`
+    if (!window.confirm(question)) return
+    await api.deleteWorkflow(slug)
+    const next = row.has_example ? slug : rows.find((r) => r.slug !== slug)?.slug
+    if (next) openWorkflow(next)
+    else nav.go('/')
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 409) toast('Stop the operator and the run before deleting the workflow.')
+    else toast(`Could not delete the workflow: ${err instanceof Error ? err.message : String(err)}`)
+  }
+}
+
 /** Downloads the workflow as it is on screen, as <slug>.json. */
 export function exportWorkflow(wf: Workflow) {
   const url = URL.createObjectURL(new Blob([JSON.stringify(wf, null, 2)], { type: 'application/json' }))

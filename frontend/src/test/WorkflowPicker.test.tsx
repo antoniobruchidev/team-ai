@@ -12,10 +12,11 @@ vi.mock('../components/workflowActions', () => ({
   newWorkflow: vi.fn(),
   openWorkflowFromDisk: vi.fn(),
   exportWorkflow: vi.fn(),
+  deleteWorkflow: vi.fn(),
 }))
 
 import { api } from '../api/client'
-import { exportWorkflow, newWorkflow, openWorkflowFromDisk } from '../components/workflowActions'
+import { deleteWorkflow, exportWorkflow, newWorkflow, openWorkflowFromDisk } from '../components/workflowActions'
 import { useWorkflow } from '../store/workflow'
 import WorkflowPicker from '../components/WorkflowPicker'
 import type { WorkflowListItem } from '../types'
@@ -26,6 +27,8 @@ const row = (slug: string, patch: Partial<WorkflowListItem> = {}): WorkflowListI
   updated_at: '2026-10-27T09:00:00+00:00',
   operator: false,
   run: null,
+  source: 'user',
+  has_example: false,
   ...patch,
 })
 
@@ -112,7 +115,7 @@ describe('WorkflowPicker', () => {
     expect(await screen.findByText('Failed to load workflows')).toBeTruthy()
   })
 
-  it('offers New, Open and Export of the workflow on screen', async () => {
+  it('offers New, Open, Export and Delete of the workflow on screen', async () => {
     const wf = { slug: 'current', name: 'Current' } as never
     useWorkflow.setState({ workflow: wf })
     render(<WorkflowPicker slug="current" name="Current" onPick={() => {}} />)
@@ -123,6 +126,9 @@ describe('WorkflowPicker', () => {
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Open…' }))
     await open()
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Export' }))
+    await open()
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete…' }))
+    expect(deleteWorkflow).toHaveBeenCalledWith('current')
     expect(newWorkflow).toHaveBeenCalled()
     expect(openWorkflowFromDisk).toHaveBeenCalled()
     expect(exportWorkflow).toHaveBeenCalledWith(wf)

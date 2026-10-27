@@ -49,6 +49,10 @@ export interface WorkflowListItem {
   updated_at: string
   operator: boolean
   run: 'running' | 'waiting' | 'paused' | null
+  /** Which file opens: the user's own, or the shipped example. */
+  source: 'user' | 'example'
+  /** A shipped example has this slug: deleting the user's copy brings it back. */
+  has_example: boolean
 }
 
 export interface Workflow {
