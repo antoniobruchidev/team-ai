@@ -3,7 +3,7 @@ import asyncio
 import time
 
 from fastapi.testclient import TestClient
-from runs_helpers import edge, human_workflow, llm_workflow, loop_workflow, save, start, wait_status
+from runs_helpers import edge, human_workflow, llm_workflow, loop_workflow, save, start, wait_event, wait_status
 
 from app.engine.graph import Node, Workflow
 from app.engine.scheduler import Scheduler
@@ -76,7 +76,8 @@ def test_stop_endpoint_marks_stopped(client):
 def test_human_input_roundtrip_via_api(client):
     human_workflow(client)
     run = start(client, "human")
-    body = wait_status(client, run["id"], "waiting")
+    body = wait_event(client, run["id"], "node_waiting_input")
+    assert body["run"]["status"] == "waiting"
     waiting = [e for e in body["events"] if e["type"] == "node_waiting_input"]
     assert waiting[0]["node_id"] == "ask" and waiting[0]["payload"]["prompt"] == "Approve?"
     bad = client.post(f"/api/runs/{run['id']}/input", json={"node_id": "py", "value": "x"})
@@ -98,7 +99,8 @@ def test_emit_and_done_routes(client):
         operator_config={"inputs": ["brief"], "outputs": ["answer"]},
     )
     run = start(client, "ops")
-    body = wait_status(client, run["id"], "waiting")
+    body = wait_event(client, run["id"], "operator_woken")
+    assert body["run"]["status"] == "waiting"
     woken = [e for e in body["events"] if e["type"] == "operator_woken"]
     assert [(w["node_id"], w["iteration"], w["payload"]) for w in woken] == [
         ("operator", 1, {"port": "brief", "value": "brief me"})

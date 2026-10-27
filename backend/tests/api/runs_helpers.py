@@ -72,6 +72,18 @@ def start(client, slug, **body):
     return r.json()
 
 
+def wait_event(client, run_id, type_, timeout=10.0):
+    """The run's body once an event of type_ is stored. A live run reports `waiting` as soon as
+    the wait opens, a moment before the event saying so is written: wait for the event itself."""
+    deadline = time.monotonic() + timeout
+    while True:
+        body = client.get(f"/api/runs/{run_id}").json()
+        if any(e["type"] == type_ for e in body["events"]):
+            return body
+        assert time.monotonic() < deadline, f"no {type_} event; run is {body['run']['status']}"
+        time.sleep(0.02)
+
+
 def wait_status(client, run_id, *statuses, timeout=10.0):
     deadline = time.monotonic() + timeout
     while True:

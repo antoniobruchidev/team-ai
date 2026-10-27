@@ -13,9 +13,6 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
 
 - **Rename from the UI.** Delete is in the workflow menus; renaming still means editing the
   file.
-- **Flaky `test_emit_and_done_routes`** (`backend/tests/api/test_runs_api.py`, 2026-10-27): failed
-  twice in full runs (passing on the reruns). Not investigated; a guess is a race between the run
-  reaching `waiting` and the `operator_woken` event being recorded.
 
 ## Operator terminal pane
 
