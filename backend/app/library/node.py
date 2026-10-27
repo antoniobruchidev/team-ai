@@ -31,6 +31,9 @@ class LibraryNodeType(NodeType):
     def config_schema(self) -> dict:
         return self.version.spec.config_schema
 
+    def input_descriptions(self) -> dict[str, str]:
+        return {p.name: p.description for p in self.version.spec.inputs}
+
     def library(self) -> dict:
         spec = self.version.spec
         return {

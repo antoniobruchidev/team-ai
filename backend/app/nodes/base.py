@@ -6,6 +6,7 @@ from typing import Any, ClassVar, Literal, Protocol
 from pydantic import BaseModel
 
 from app.engine.events import EventType
+from app.providers.base import ToolSpec
 
 PortType = Literal["text", "json", "list", "documents", "messages", "number", "boolean", "any"]
 
@@ -20,6 +21,16 @@ class Port:
 
 class NodeError(Exception):
     """Raised by a node's run() to fail the node with a user-facing message."""
+
+
+class ToolRefused(Exception):
+    """A tool call that did not run (code not approved, write rejected); the reason goes back
+    to the calling LLM."""
+
+
+def tool_error(exc: Exception) -> str:
+    """The tool result text an LLM gets for a call that refused or failed."""
+    return f"refused: {exc}" if isinstance(exc, ToolRefused) else f"error: {exc}"
 
 
 class RunContext(Protocol):
@@ -62,6 +73,14 @@ class RunContext(Protocol):
         """Record an event for this node; returns once it is stored and its hook has run."""
         ...
 
+    def tools(self) -> list[ToolSpec]:
+        """One per tool edge into this node."""
+        ...
+
+    async def call_tool(self, name: str, arguments: dict) -> dict:
+        """Run the tool named `name` out of band; its outputs, or raises ToolRefused / NodeError."""
+        ...
+
 
 class NodeType:
     family: str
@@ -72,9 +91,14 @@ class NodeType:
     outputs: ClassVar[list[Port]] = []
     Config: type[BaseModel]
     ui: ClassVar[dict] = {}
+    accepts_tools: ClassVar[bool] = False  # takes tool edges into its `tools` handle
 
     def ports(self, config: BaseModel | None) -> tuple[list[Port], list[Port]]:
         return list(self.inputs), list(self.outputs)
+
+    def input_descriptions(self) -> dict[str, str]:
+        """A line per input port saying what it means (an LLM reads them as tool arguments)."""
+        return {}
 
     def config_schema(self) -> dict:
         return self.Config.model_json_schema()

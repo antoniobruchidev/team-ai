@@ -22,6 +22,8 @@ EventType = Literal[
     "acknowledged",
     "write_approval_requested",
     "write_approval_decided",
+    "tool_called",
+    "tool_result",
 ]
 
 

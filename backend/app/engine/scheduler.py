@@ -13,6 +13,10 @@ which closes the wake) or operator_done (closes the wake with no output).
 
 apply() hands a live run a new graph; the loop rebuilds its structure at the next
 launch cycle, keeping the state of nodes still present.
+
+Tool edges carry no values: they offer their source node to an LLM node, which runs
+it out of band (RunManager's NodeContext.call_tool). The scheduler ignores them, and a
+node whose outputs feed only tool edges never fires on its own.
 """
 
 from __future__ import annotations
@@ -23,8 +27,8 @@ from collections import deque
 from typing import Any, Awaitable, Callable
 
 from app.engine.events import EventType
-from app.engine.graph import Workflow, back_edge_ports
-from app.nodes.base import NodeType, RunContext
+from app.engine.graph import Node, Workflow, back_edge_ports
+from app.nodes.base import NodeType, Port, RunContext
 from app.nodes.registry import Registry
 from app.store.runs import RunStatus
 
@@ -90,12 +94,15 @@ class Scheduler:
         """(Re)build the graph structure; run state (values, iterations) is kept apart."""
         registry = self._registry
         self._order = [n.id for n in workflow.nodes]
+        self._nodes: dict[str, Node] = {n.id: n for n in workflow.nodes}
         self._types = {n.id: registry.get(n.type) for n in workflow.nodes}
         self._configs = {n.id: registry.parse_config(n.type, n.config) for n in workflow.nodes}
         self._inputs: dict[str, list[str]] = {}
+        self._in_ports: dict[str, list[Port]] = {}
         required: dict[str, set[str]] = {}
         for n in workflow.nodes:
             ins, _ = self._types[n.id].ports(self._configs[n.id])
+            self._in_ports[n.id] = ins
             self._inputs[n.id] = [p.name for p in ins]
             required[n.id] = {p.name for p in ins if p.required}
         self._goal = next((n.id for n in workflow.nodes if n.type == "goal"), None)
@@ -114,6 +121,14 @@ class Scheduler:
             connected[e.target].add(e.target_port)
         back = back_edge_ports(workflow, registry)
         self._connected = connected
+        self._tool_sources: dict[str, list[str]] = {}
+        for e in workflow.edges:
+            if e.kind == "tool":
+                self._tool_sources.setdefault(e.target, []).append(e.source)
+        feeds_data = {e.source for e in data_edges}
+        self._tool_only = {
+            src for srcs in self._tool_sources.values() for src in srcs if src not in feeds_data
+        }
         self._required = {
             nid: {p for p in connected[nid] & required[nid] if (nid, p) not in back}
             for nid in self._order
@@ -122,7 +137,8 @@ class Scheduler:
     def _sources(self, ids: list[str]) -> list[str]:
         return [
             nid for nid in ids
-            if nid != self._goal and nid != self._operator and not self._connected[nid]
+            if nid != self._goal and nid != self._operator and nid not in self._tool_only
+            and not self._connected[nid]
         ]
 
     def _rebuild(self, phases: deque[list[str]]) -> None:
@@ -215,6 +231,18 @@ class Scheduler:
         if node_id not in self._waiting:
             raise KeyError(node_id)
         return self._schemas[node_id]
+
+    def tool_nodes(self, node_id: str) -> list[Node]:
+        """The nodes wired into node_id by tool edges, in edge order."""
+        return [self._nodes[src] for src in self._tool_sources.get(node_id, []) if src in self._nodes]
+
+    def tool_parts(self, node_id: str) -> tuple[NodeType, Any, list[Port], dict[str, Any], int]:
+        """What a tool call on node_id needs: its type, config, input ports, the values its
+        data-wired inputs hold now (wired ports with no value yet hold None), and its
+        current iteration."""
+        held = {p: self._values.get((node_id, p)) for p in self._connected[node_id]}
+        return (self._types[node_id], self._configs[node_id], self._in_ports[node_id], held,
+                self._iterations[node_id])
 
     def provide_input(self, node_id: str, value: Any, by: str = "owner", message_id: int | None = None) -> None:
         """`by` and `message_id` are recorded on the node_input_received event."""
@@ -391,6 +419,7 @@ class Scheduler:
             for nid in self._order
             if nid != self._goal
             and nid != self._operator
+            and nid not in self._tool_only
             and nid not in self._running
             and self._dirty[nid] & self._connected[nid]
             and all((nid, p) in self._values for p in self._required[nid])

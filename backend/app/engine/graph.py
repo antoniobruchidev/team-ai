@@ -78,8 +78,24 @@ def back_edge_ports(wf: Workflow, registry: Registry) -> set[tuple[str, str]]:
     nodes = {n.id: n for n in wf.nodes}
     incoming: dict[tuple[str, str], list[bool]] = {}
     for e in wf.edges:
+        if e.kind != "data":
+            continue
         incoming.setdefault((e.target, e.target_port), []).append(_is_back_edge(e, nodes))
     return {key for key, flags in incoming.items() if all(flags)}
+
+
+def _tool_edge_problem(edge: Edge, nodes: dict[str, Node], registry: Registry) -> str | None:
+    """Tool edges carry no values: they offer the source node to the target LLM as a tool."""
+    source, target = nodes[edge.source], nodes[edge.target]
+    if source.type in ("goal", "operator"):
+        return f"{source.type} cannot be a tool"
+    if _is_back_edge(edge, nodes):
+        return "a tool edge cannot be a back edge"
+    try:
+        accepts = registry.get(target.type).accepts_tools
+    except KeyError:
+        return None  # unknown type, already reported
+    return None if accepts else f"{target.type} takes no tools"
 
 
 def validate(wf: Workflow, registry: Registry) -> tuple[Workflow, list[ValidationIssue]]:
@@ -134,6 +150,11 @@ def validate(wf: Workflow, registry: Registry) -> tuple[Workflow, list[Validatio
                     level="error", message=f"edge references missing node: {missing}", edge_id=e.id
                 )
             )
+            continue
+        if e.kind == "tool":
+            kept.append(e)
+            if problem := _tool_edge_problem(e, nodes, registry):
+                issues.append(ValidationIssue(level="error", message=problem, edge_id=e.id))
             continue
         if e.source not in ports or e.target not in ports:
             kept.append(e)  # endpoint already reported as an error; ports unknowable

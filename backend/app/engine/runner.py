@@ -10,15 +10,32 @@ from typing import Any, Awaitable, Callable, Mapping
 
 from app.engine.codegate import CodeGate
 from app.engine.events import EventType, RunEvent
-from app.engine.graph import Workflow
+from app.engine.graph import Workflow, slugify
 from app.engine.scheduler import Scheduler
-from app.nodes.base import NodeError
+from app.nodes.base import NodeError, Port, ToolRefused, tool_error
 from app.nodes.registry import Registry
+from app.providers.base import ToolSpec
 from app.providers.catalog import Catalog
 from app.providers.registry import get_provider
 from app.store.runs import RunRecord, RunStore, deref
 
 log = logging.getLogger(__name__)
+
+CODE_WAITS = "code waits for the owner's approval"
+# JSON Schema for each port type, offered to an LLM as a tool argument's type.
+_ARG_SCHEMA = {
+    "text": {"type": "string"}, "number": {"type": "number"}, "boolean": {"type": "boolean"},
+    "list": {"type": "array"}, "documents": {"type": "array"}, "messages": {"type": "array"},
+}
+
+
+def _arg_schema(free: list[Port], descriptions: dict[str, str]) -> dict:
+    props = {
+        p.name: {**_ARG_SCHEMA.get(p.type, {}),
+                 **({"description": descriptions[p.name]} if descriptions.get(p.name) else {})}
+        for p in free
+    }
+    return {"type": "object", "properties": props, "required": [p.name for p in free if p.required]}
 
 
 class RunNotLive(Exception):
@@ -115,6 +132,64 @@ class NodeContext:
     async def event(self, type_: EventType, payload: dict) -> None:
         await self._m._emit_flushed(self._live, type_, payload, self.node_id, self.iteration)
 
+    # --- tools: nodes wired into this one by tool edges ----------------------
+
+    def _tool_names(self) -> list[tuple[str, str]]:
+        """(tool name, node id) per tool edge into this node: the slug of the node's title,
+        else its id, numbered -2, -3... when names repeat."""
+        named: list[tuple[str, str]] = []
+        taken: set[str] = set()
+        for node in self._live.scheduler.tool_nodes(self.node_id):
+            base = slugify(node.title)[:60] or node.id
+            name, n = base, 1
+            while name in taken:
+                n += 1
+                name = f"{base}-{n}"
+            taken.add(name)
+            named.append((name, node.id))
+        return named
+
+    def tools(self) -> list[ToolSpec]:
+        specs = []
+        for name, nid in self._tool_names():
+            node_type, _, ports, held, _ = self._live.scheduler.tool_parts(nid)
+            free = [p for p in ports if p.name not in held]
+            said = node_type.input_descriptions()
+            lines = [f"- {p.name}: {said[p.name]}" for p in free if said.get(p.name)]
+            description = node_type.description + ("\n\nInputs:\n" + "\n".join(lines) if lines else "")
+            specs.append(ToolSpec(name=name, description=description, input_schema=_arg_schema(free, said)))
+        return specs
+
+    async def call_tool(self, name: str, arguments: dict) -> dict:
+        """Run a wired tool node out of band: through the code gate and the write gate, with
+        no node events of its own, no outputs on its edges and no new iteration."""
+        nid = dict(self._tool_names()).get(name)
+        if nid is None:
+            raise NodeError(f"unknown tool {name}")
+        node_type, config, ports, held, iteration = self._live.scheduler.tool_parts(nid)
+        inputs = {p.name: arguments.get(p.name) for p in ports} | held  # wired values win
+        live, store = self._live, self._m.run_store
+        base = {"tool": name, "node_id": nid}
+        args = {k: await store.put_blob(live.run_id, nid, iteration, f"tool_in:{k}", v)
+                for k, v in arguments.items()}
+        await self.event("tool_called", {**base, "arguments": args})
+        try:
+            await self._m._tool_gate(live, nid, iteration, node_type, config, inputs)
+            try:
+                outputs = dict(await node_type.run(
+                    NodeContext(self._m, live, nid, iteration), inputs, config) or {})
+            except NodeError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - a broken tool is the LLM's error to see
+                raise NodeError(str(exc)) from exc
+        except (ToolRefused, NodeError) as exc:
+            await self.event("tool_result", {**base, "error": tool_error(exc)})
+            raise
+        stored = {k: await store.put_blob(live.run_id, nid, iteration, f"tool:{k}", v)
+                  for k, v in outputs.items()}
+        await self.event("tool_result", {**base, "outputs": stored})
+        return outputs
+
 
 Hook = Callable[[_LiveRun, RunEvent], Awaitable[None]]
 
@@ -139,18 +214,36 @@ class RunManager:
         self.on_guard_tripped: Hook | None = None
         self.on_waiting_input: Hook | None = None
 
+    # Every run of a node passes the code gate and, for a write, the owner's decision,
+    # however it is reached: as a step (_gate) or called as a tool (_tool_gate).
+
+    def _code_approved(self, node_type, config) -> bool:
+        return self.code_gate is None or all(
+            self.code_gate.is_approved(t) for t in node_type.code_texts(config)
+        )
+
+    async def _write_decision(self, live: _LiveRun, nid, iteration, node_type, config, inputs):
+        if node_type.effect(config) != "write":
+            return True, None
+        return await self.write_gate(live, nid, iteration, inputs)
+
     async def _gate(self, live: _LiveRun, nid, iteration, node_type, config, inputs) -> bool:
-        if self.code_gate is not None and any(
-            not self.code_gate.is_approved(t) for t in node_type.code_texts(config)
-        ):
-            raise NodeError("code waits for the owner's approval")
-        if node_type.effect(config) == "write":
-            approved, reason = await self.write_gate(live, nid, iteration, inputs)
-            if not approved:  # a rejected step stops the run, as a tripped Guard does
-                live.stopped = True
-                live.scheduler.stop(f"write rejected: {reason or 'by the owner'}")
-                return False
+        if not self._code_approved(node_type, config):
+            raise NodeError(CODE_WAITS)
+        approved, reason = await self._write_decision(live, nid, iteration, node_type, config, inputs)
+        if not approved:  # a rejected step stops the run, as a tripped Guard does
+            live.stopped = True
+            live.scheduler.stop(f"write rejected: {reason or 'by the owner'}")
+            return False
         return True
+
+    async def _tool_gate(self, live: _LiveRun, nid, iteration, node_type, config, inputs) -> None:
+        """Raises ToolRefused: the reason goes back to the LLM and the run goes on."""
+        if not self._code_approved(node_type, config):
+            raise ToolRefused(CODE_WAITS)
+        approved, reason = await self._write_decision(live, nid, iteration, node_type, config, inputs)
+        if not approved:
+            raise ToolRefused(reason or "rejected by the owner")
 
     async def write_gate(
         self, live: _LiveRun, node_id: str, iteration: int | None, inputs: dict
