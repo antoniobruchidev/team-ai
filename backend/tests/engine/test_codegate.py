@@ -61,13 +61,13 @@ async def test_unapproved_python_code_fails_the_node_and_approved_runs(run_store
     status, events = await _run(registry, gate, wf)
     assert status == "failed"
     assert ("node_failed", {"error": WAITING}, "py") in events
-    await gate.approve(["result = 1"], "owner")
+    await gate.approve(["effect:read\nresult = 1"], "owner")
     status, _ = await _run(registry, gate, wf)
     assert status == "completed"
     # the approval is stored, a fresh gate sees it
     again = CodeGate()
     await again.load(run_store)
-    assert again.is_approved("result = 1") and code_hash("result = 1") in await run_store.code_approved_all()
+    assert again.is_approved("effect:read\nresult = 1") and code_hash("effect:read\nresult = 1") in await run_store.code_approved_all()
 
 
 async def test_a_false_gate_finishes_the_node_with_no_outputs(registry):
@@ -98,7 +98,7 @@ def test_code_texts_cover_python_condition_loop_and_guard(registry):
         t = registry.get(type_)
         return t.code_texts(registry.parse_config(type_, config))
 
-    assert texts("python_code", {"code": "x = 1"}) == ["x = 1"]
+    assert texts("python_code", {"code": "x = 1"}) == ["effect:read\nx = 1"]
     assert texts("condition", {"expression": "value > 1"}) == ["value > 1"]
     assert texts("loop", {"until": "iteration > 2"}) == ["iteration > 2"]
     rules = [{"expression": "a", "message": "m"}, {"expression": "b", "message": "n"}]
@@ -111,7 +111,7 @@ async def test_unapproved_lists_only_waiting_texts_per_node(run_store, registry)
     await gate.load(run_store)
     cond = Node(id="c", type="condition", config={"expression": "value"})
     await gate.approve(["value"], "owner")
-    assert gate.unapproved(_wf(PY, cond), registry) == {"py": ["result = 1"]}
+    assert gate.unapproved(_wf(PY, cond), registry) == {"py": ["effect:read\nresult = 1"]}
 
 
 def test_templates_cannot_reach_python_internals():

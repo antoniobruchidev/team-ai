@@ -48,12 +48,12 @@ def test_code_on_disk_at_first_start_is_approved(settings):
     store.save(Workflow(name="Old", slug="old", nodes=[Node(**{**PY, "title": "py"})], edges=[]))
     with TestClient(create_app(settings)) as c:
         gate = c.app.state.code_gate
-        assert gate.is_approved("result = 'hi'")
+        assert gate.is_approved("effect:read\nresult = 'hi'")
     # a text written after the seed is not approved by a restart
     store.save(Workflow(name="New", slug="new", nodes=[
         Node(id="py", type="python_code", config={"code": "result = 2", "inputs": []})], edges=[]))
     with TestClient(create_app(settings)) as c:
-        assert not c.app.state.code_gate.is_approved("result = 2")
+        assert not c.app.state.code_gate.is_approved("effect:read\nresult = 2")
 
 
 def _operator_edits_py(client, operator, slug, code):
@@ -94,7 +94,7 @@ def test_import_by_the_owner_approves_the_file_code(client):
     doc = {**_wf(name="Imported"), "slug": "x"}
     r = client.post("/api/workflows/import", json=doc)
     assert r.status_code == 201, r.text
-    assert client.app.state.code_gate.is_approved("result = 'hi'")
+    assert client.app.state.code_gate.is_approved("effect:read\nresult = 'hi'")
 
 
 def test_owner_put_does_not_approve_operator_code_it_carries_back(client, operator):

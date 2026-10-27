@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS escalations (
     id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL, run_id TEXT,
     text TEXT NOT NULL, created REAL NOT NULL, next_send REAL NOT NULL, interval_s REAL NOT NULL,
     cap_s REAL NOT NULL, sends INTEGER NOT NULL DEFAULT 0, acked_at REAL, acked_via TEXT,
-    last_error TEXT
+    last_error TEXT, kind TEXT NOT NULL DEFAULT 'page', ref INTEGER
 );
 """
 
@@ -161,6 +161,11 @@ class RunStore:
         for column, ddl in (("resumable", "INTEGER NOT NULL DEFAULT 0"), ("os_user", "TEXT")):
             if column not in have:
                 await self._db.execute(f"ALTER TABLE operator_sessions ADD COLUMN {column} {ddl}")
+        async with self._db.execute("PRAGMA table_info(escalations)") as cur:
+            have = {row["name"] for row in await cur.fetchall()}
+        for column, ddl in (("kind", "TEXT NOT NULL DEFAULT 'page'"), ("ref", "INTEGER")):
+            if column not in have:
+                await self._db.execute(f"ALTER TABLE escalations ADD COLUMN {column} {ddl}")
 
     async def close(self) -> None:
         if self._db is not None:
@@ -559,11 +564,11 @@ class RunStore:
 
     @_serialized
     async def esc_add(self, slug: str, run_id: str | None, text: str, interval_s: float, cap_s: float,
-                      now: float) -> int:
+                      now: float, kind: str = "page", ref: int | None = None) -> int:
         cur = await self.db.execute(
-            "INSERT INTO escalations (workflow_slug, run_id, text, created, next_send, interval_s, cap_s)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (slug, run_id, text, now, now, interval_s, cap_s),
+            "INSERT INTO escalations (workflow_slug, run_id, text, created, next_send, interval_s, cap_s, kind, ref)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (slug, run_id, text, now, now, interval_s, cap_s, kind, ref),
         )
         await self.db.commit()
         return cur.lastrowid
@@ -580,6 +585,13 @@ class RunStore:
         if slug is not None:
             sql, args = sql + " AND workflow_slug = ?", (slug,)
         async with self.db.execute(sql + " ORDER BY id DESC", args) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def esc_open_ref(self, kind: str, ref: int) -> list[dict]:
+        async with self.db.execute(
+            "SELECT * FROM escalations WHERE acked_at IS NULL AND kind = ? AND ref = ? ORDER BY id", (kind, ref)
+        ) as cur:
             return [dict(r) for r in await cur.fetchall()]
 
     @_serialized

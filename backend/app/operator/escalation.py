@@ -28,6 +28,18 @@ def escalation_text(slug: str, text: str, run_id: str | None, n: int) -> str:
     return "\n".join(lines)
 
 
+# Callback prefix of the approve/reject buttons per kind.
+DECISION_PREFIX = {"proposal": "prop", "write": "wr"}
+_KIND_BY_PREFIX = {v: k for k, v in DECISION_PREFIX.items()}
+
+
+def _buttons(row: dict) -> list[tuple[str, str]]:
+    prefix = DECISION_PREFIX.get(row.get("kind") or "page")
+    if prefix is None:
+        return [("Acknowledge", f"ack:{row['id']}")]
+    return [("Approve", f"{prefix}:a:{row['ref']}"), ("Reject", f"{prefix}:r:{row['ref']}")]
+
+
 class EscalationService:
     def __init__(self, run_store, telegram, workflow_store, record_event: Callable[..., Awaitable[None]], *,
                  clock: Callable[[], float] = time.time, tick_s: float = 5.0):
@@ -38,6 +50,8 @@ class EscalationService:
         self.clock = clock
         self.tick_s = tick_s
         self._background: set[asyncio.Task] = set()
+        # (kind, ref, approved), set by whoever owns proposals and write approvals.
+        self.on_decision: Callable[[str, int, bool], Awaitable[None]] | None = None
 
     def _timing(self, slug: str) -> tuple[int, int]:
         try:
@@ -49,15 +63,17 @@ class EscalationService:
         return (int(cfg.get("escalation_interval_s", DEFAULT_INTERVAL_S)),
                 int(cfg.get("escalation_cap_s", DEFAULT_CAP_S)))
 
-    async def _create(self, slug: str, text: str, run_id: str | None) -> dict:
+    async def _create(self, slug: str, text: str, run_id: str | None, kind: str = "page",
+                      ref: int | None = None) -> dict:
         interval, cap = self._timing(slug)
-        id = await self.run_store.esc_add(slug, run_id, text, interval, cap, self.clock())
+        id = await self.run_store.esc_add(slug, run_id, text, interval, cap, self.clock(), kind, ref)
         if run_id is not None:
             await self.record_event(run_id, "notified", {"escalation_id": id, "text": text, "escalate": True})
         return await self.run_store.esc_get(id)
 
-    async def open(self, slug: str, text: str, run_id: str | None = None) -> int:
-        row = await self._create(slug, text, run_id)
+    async def open(self, slug: str, text: str, run_id: str | None = None, *, kind: str = "page",
+                   ref: int | None = None) -> int:
+        row = await self._create(slug, text, run_id, kind, ref)
         await self._send(row)
         return row["id"]
 
@@ -76,7 +92,7 @@ class EscalationService:
             await self.telegram.send(
                 escalation_text(row["workflow_slug"], row["text"], row["run_id"], row["sends"] + 1),
                 slug=row["workflow_slug"], escalation_id=row["id"], run_id=row["run_id"],
-                buttons=[("Acknowledge", f"ack:{row['id']}")],
+                buttons=_buttons(row),
             )
         except asyncio.CancelledError:
             raise
@@ -124,6 +140,11 @@ class EscalationService:
             await self.record_event(row["run_id"], "acknowledged", {"escalation_id": id, "via": via})
         return True
 
+    async def close_ref(self, kind: str, ref: int, via: str) -> None:
+        """The decision behind a proposal or write page is made: stop paging for it."""
+        for row in await self.run_store.esc_open_ref(kind, ref):
+            await self.ack(row["id"], via)
+
     async def ack_workflow(self, slug: str, via: str) -> int:
         acked = 0
         for row in await self.run_store.esc_open(slug):
@@ -154,3 +175,7 @@ class EscalationService:
         kind, _, arg = data.partition(":")
         if kind == "ack" and arg.isdigit():
             await self.ack(int(arg), "telegram")
+        elif kind in _KIND_BY_PREFIX and self.on_decision is not None:
+            verdict, _, ref = arg.partition(":")
+            if verdict in ("a", "r") and ref.isdigit():
+                await self.on_decision(_KIND_BY_PREFIX[kind], int(ref), verdict == "a")

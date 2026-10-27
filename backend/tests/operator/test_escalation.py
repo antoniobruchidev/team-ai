@@ -288,3 +288,82 @@ async def test_pairing_pages_the_undelivered_escalations_at_once(esc, tg, clock)
     assert [m["text"].split("\n")[0] for m in tg.sent] == ["[flow] delivered", "[flow] x"]
     row = await esc.run_store.esc_get(1)
     assert row["sends"] == 1 and row["next_send"] == 420
+
+
+async def test_a_proposal_page_has_approve_and_reject_buttons(esc, tg):
+    id = await esc.open("flow", "Approve node X?", kind="proposal", ref=7)
+    assert tg.sent[0]["buttons"] == [("Approve", "prop:a:7"), ("Reject", "prop:r:7")]
+    assert "Approve node X?" in tg.sent[0]["text"]
+    row = await esc.run_store.esc_get(id)
+    assert (row["kind"], row["ref"]) == ("proposal", 7)
+    await esc.open("flow", "Write?", kind="write", ref=9)
+    assert tg.sent[1]["buttons"] == [("Approve", "wr:a:9"), ("Reject", "wr:r:9")]
+    await esc.open("flow", "plain")
+    assert tg.sent[2]["buttons"] == [("Acknowledge", "ack:3")]
+
+
+async def test_an_approve_button_calls_on_decision_and_stops_paging(esc, tg, clock, events):
+    calls = []
+
+    async def decide(kind, ref, approved):
+        calls.append((kind, ref, approved))
+        await esc.close_ref(kind, ref, "telegram")
+
+    esc.on_decision = decide
+    id = await esc.open("flow", "Approve?", run_id="r1", kind="proposal", ref=7)
+    await esc.on_callback("prop:a:7")
+    assert calls == [("proposal", 7, True)]
+    assert (await esc.run_store.esc_get(id))["acked_via"] == "telegram"
+    assert ("r1", "acknowledged", {"escalation_id": id, "via": "telegram"}) in events
+    clock.t = 10_000
+    await esc.tick()
+    assert len(tg.sent) == 1
+    wid = await esc.open("flow", "Write?", kind="write", ref=2)
+    await esc.on_callback("wr:r:2")
+    assert calls[-1] == ("write", 2, False)
+    assert (await esc.run_store.esc_get(wid))["acked_via"] == "telegram"
+
+
+async def test_close_ref_only_touches_that_kind_and_ref(esc):
+    a = await esc.open("flow", "a", kind="proposal", ref=1)
+    b = await esc.open("flow", "b", kind="write", ref=1)
+    c = await esc.open("flow", "c", kind="proposal", ref=2)
+    await esc.close_ref("proposal", 1, "canvas")
+    assert [r["id"] for r in await esc.run_store.esc_open()] == [c, b]
+    assert (await esc.run_store.esc_get(a))["acked_via"] == "canvas"
+
+
+async def test_decision_data_without_a_handler_or_malformed_is_ignored(esc):
+    await esc.open("flow", "a", kind="proposal", ref=1)
+    await esc.on_callback("prop:a:1")  # no handler set
+    await esc.on_callback("prop:x:1")
+    await esc.on_callback("prop:a:zz")
+    assert len(await esc.run_store.esc_open()) == 1
+
+
+async def test_old_escalation_rows_migrate_to_kind_page(tmp_path):
+    import aiosqlite
+
+    path = tmp_path / "old.sqlite"
+    async with aiosqlite.connect(path) as db:
+        await db.execute(
+            "CREATE TABLE escalations (id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL,"
+            " run_id TEXT, text TEXT NOT NULL, created REAL NOT NULL, next_send REAL NOT NULL,"
+            " interval_s REAL NOT NULL, cap_s REAL NOT NULL, sends INTEGER NOT NULL DEFAULT 0,"
+            " acked_at REAL, acked_via TEXT, last_error TEXT)"
+        )
+        await db.execute(
+            "INSERT INTO escalations (workflow_slug, text, created, next_send, interval_s, cap_s)"
+            " VALUES ('flow', 'old', 1, 1, 300, 1800)"
+        )
+        await db.commit()
+    store = RunStore(path)
+    await store.open()
+    try:
+        row = await store.esc_get(1)
+        assert row["kind"] == "page" and row["ref"] is None
+    finally:
+        await store.close()
+    again = RunStore(path)
+    await again.open()
+    await again.close()

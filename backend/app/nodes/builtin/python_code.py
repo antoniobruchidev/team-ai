@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel
 
 from app.nodes.base import NodeType, Port
@@ -11,6 +13,7 @@ class PythonCodeConfig(BaseModel):
     inputs: list[str] = ["input"]
     outputs: list[str] = ["result"]
     timeout_s: int = 300
+    effect: Literal["read", "write"] = "read"
 
 
 class PythonCode(NodeType):
@@ -29,7 +32,10 @@ class PythonCode(NodeType):
         )
 
     def code_texts(self, config):
-        return [config.code]
+        return [f"effect:{config.effect}\n{config.code}"]
+
+    def effect(self, config):
+        return config.effect
 
     async def run(self, ctx, inputs, config):
         return await run_python(

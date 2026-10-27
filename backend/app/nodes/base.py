@@ -80,6 +80,10 @@ class NodeType:
         """Texts that run as code and so need the owner's approval first."""
         return []
 
+    def effect(self, config: BaseModel) -> Literal["read", "write"]:
+        """Whether the node only reads or can change things outside the run."""
+        return "read"
+
     async def run(
         self, ctx: RunContext, inputs: dict[str, Any], config: BaseModel
     ) -> dict[str, Any]:
