@@ -6,17 +6,20 @@ interface ApprovalsState {
   /** Proposals waiting for the owner: pending, and failed ones (an install that can be retried). */
   proposals: Proposal[]
   error: string | null
-  /** The write approval whose dialog was put away; the node card brings it back. */
-  hiddenWrite: number | null
+  /** Write approvals whose dialog was put away; a node card brings its own back. */
+  hiddenWrites: number[]
+  /** The write a node card asked to see, shown ahead of the others. */
+  focusedWrite: number | null
   refresh: () => Promise<void>
   hideWrite: (approvalId: number) => void
-  showWrite: () => void
+  showWrite: (approvalId: number) => void
 }
 
 export const useApprovals = create<ApprovalsState>((set) => ({
   proposals: [],
   error: null,
-  hiddenWrite: null,
+  hiddenWrites: [],
+  focusedWrite: null,
 
   refresh: async () => {
     try {
@@ -27,6 +30,11 @@ export const useApprovals = create<ApprovalsState>((set) => ({
     }
   },
 
-  hideWrite: (approvalId) => set({ hiddenWrite: approvalId }),
-  showWrite: () => set({ hiddenWrite: null }),
+  hideWrite: (approvalId) =>
+    set((s) => ({
+      hiddenWrites: s.hiddenWrites.includes(approvalId) ? s.hiddenWrites : [...s.hiddenWrites, approvalId],
+      focusedWrite: s.focusedWrite === approvalId ? null : s.focusedWrite,
+    })),
+  showWrite: (approvalId) =>
+    set((s) => ({ hiddenWrites: s.hiddenWrites.filter((id) => id !== approvalId), focusedWrite: approvalId })),
 }))

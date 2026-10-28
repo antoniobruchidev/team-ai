@@ -24,7 +24,7 @@ const feed = (e: RunEvent) => act(() => useRun.setState((s) => applyEvent(s, e, 
 beforeEach(() => {
   vi.mocked(api.decideWrite).mockReset().mockResolvedValue({})
   vi.mocked(api.blob).mockReset()
-  useApprovals.setState({ hiddenWrite: null })
+  useApprovals.setState({ hiddenWrites: [], focusedWrite: null })
   useRun.setState({ ...initialRunData(), run: { id: 'run-1' } as RunRecord, status: 'running' })
   useWorkflow.setState({ workflow: { nodes: [{ id: 'send', title: 'Send mail' }] } } as never)
 })
@@ -56,6 +56,20 @@ describe('WriteApprovalDialog', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
     expect(api.decideWrite).toHaveBeenCalledWith('run-1', 9, true, '')
     expect(useRun.getState().pendingWrites).toEqual([])
+  })
+
+  it('Later is per write: both put away leaves no dialog, a card reopens its own, deciding one keeps the other away', async () => {
+    render(<WriteApprovalDialog />)
+    await feed(request()) // A = 7 on node send
+    await feed({ ...ev('write_approval_requested', { approval_id: 9, inputs: { body: 'second' } }), node_id: 'other' })
+    await userEvent.click(screen.getByRole('button', { name: 'Later' })) // A away, B shows
+    expect(screen.getByText('second')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Later' })) // B away
+    expect(screen.queryByRole('dialog')).toBeNull()
+    act(() => useApprovals.getState().showWrite(9)) // the card of B's node
+    expect(screen.getByText('second')).toBeInTheDocument()
+    await feed(ev('write_approval_decided', { approval_id: 9, approved: true, reason: null, via: 'owner' }))
+    expect(screen.queryByRole('dialog')).toBeNull() // A stays put away
   })
 
   it('a decision for another approval leaves the dialog open', async () => {
@@ -92,7 +106,7 @@ describe('WriteApprovalDialog', () => {
     await feed(request())
     await userEvent.click(screen.getByRole('button', { name: 'Later' }))
     expect(screen.queryByRole('dialog')).toBeNull()
-    act(() => useApprovals.getState().showWrite())
+    act(() => useApprovals.getState().showWrite(7))
     expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 })

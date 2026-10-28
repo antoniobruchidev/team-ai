@@ -36,7 +36,7 @@ function BaseNode({ data, selected }: NodeProps<HarnessFlowNode>) {
   const color = typeof info?.ui.color === 'string' ? info.ui.color : 'var(--mut)'
   const summary = summarize(node.config).split('\n')[0]
   const run = useRun((s) => s.nodes[node.id])
-  const writing = useRun((s) => s.pendingWrites.some((w) => w.nodeId === node.id))
+  const writing = useRun((s) => s.pendingWrites.find((w) => w.nodeId === node.id)?.approvalId)
   const status = run && run.status !== 'idle' ? ` node-${run.status}` : ''
   return (
     <div
@@ -59,8 +59,8 @@ function BaseNode({ data, selected }: NodeProps<HarnessFlowNode>) {
         </div>
       </div>
       {node.type === 'operator' && <OperatorBody outputs={ports.outputs} />}
-      {writing && (
-        <button type="button" className="hnode-approve nodrag" onClick={() => useApprovals.getState().showWrite()}>
+      {writing !== undefined && (
+        <button type="button" className="hnode-approve nodrag" onClick={() => useApprovals.getState().showWrite(writing)}>
           Approve write…
         </button>
       )}

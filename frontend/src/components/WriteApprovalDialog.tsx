@@ -54,8 +54,10 @@ function WriteForm({ pending, runId }: { pending: PendingWrite; runId: string })
 export default function WriteApprovalDialog() {
   const writes = useRun((s) => s.pendingWrites)
   const runId = useRun((s) => s.run?.id)
-  const hidden = useApprovals((s) => s.hiddenWrite)
-  const pending = writes.find((w) => w.approvalId !== hidden) ?? null
+  const hidden = useApprovals((s) => s.hiddenWrites)
+  const focused = useApprovals((s) => s.focusedWrite)
+  const pending =
+    writes.find((w) => w.approvalId === focused) ?? writes.find((w) => !hidden.includes(w.approvalId)) ?? null
   const title = useWorkflow((s) => {
     const node = s.workflow?.nodes.find((n) => n.id === pending?.nodeId)
     return node?.title || pending?.nodeId || ''
