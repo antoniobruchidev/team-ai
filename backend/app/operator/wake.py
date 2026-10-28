@@ -8,7 +8,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
-from app.nodes.builtin.operator import GUARD, INFO_PORTS, PROPOSAL, RUN_END, TELEGRAM, WAITING_INPUT  # noqa: F401
+from app.nodes.builtin.operator import GUARD, INFO_PORTS, PROPOSAL, RUN_END, TELEGRAM, TICKET, WAITING_INPUT  # noqa: F401
 from app.store.bus import Bus
 from app.store.runs import RunStore
 
@@ -60,6 +60,16 @@ def _message(row: dict, mode: str, more: int) -> dict:
         what += "." if value["status"] == "approved" else f": {value['reason'] or 'no reason given'}."
         if value.get("type"):
             what += f" Type: {value['type']}."
+        content = (
+            f"{what} Workflow {slug}. Mode: {mode}. "
+            f"{more} more queued. Informational: there is nothing to emit or mark done for it."
+        )
+    elif port == TICKET:
+        value = json.loads(row["value_json"])
+        if value["event"] == "live":
+            what = f"Ticket {value['id']} is live: {value['pr_title']} ({value['commit'][:7]}). Rebuild your workflow with it."
+        else:
+            what = f"Ticket {value['id']} returned by the owner: {value['notes']}"
         content = (
             f"{what} Workflow {slug}. Mode: {mode}. "
             f"{more} more queued. Informational: there is nothing to emit or mark done for it."

@@ -10,8 +10,9 @@ GUARD = "guard"
 TELEGRAM = "telegram"
 WAITING_INPUT = "waiting_input"
 PROPOSAL = "proposal"
+TICKET = "ticket"
 # Informational wakes: nothing to answer, so delivery closes them and the end of their run does not.
-INFO_PORTS = frozenset({RUN_END, GUARD, TELEGRAM, WAITING_INPUT, PROPOSAL})
+INFO_PORTS = frozenset({RUN_END, GUARD, TELEGRAM, WAITING_INPUT, PROPOSAL, TICKET})
 
 
 class OperatorConfig(BaseModel):

@@ -253,3 +253,14 @@ async def test_waiting_input_wake_text_and_meta_are_exact(wake, bus):
     )
     assert msg["meta"] == {"wake_id": str(wid), "run_id": "r1", "port": "waiting_input", "mode": "edit",
                            "node_id": "ask"}
+
+
+async def test_ticket_wake_texts(wake, bus):
+    q = bus.subscribe("wake:flow")
+    tail = " Workflow flow. Mode: edit. 0 more queued. Informational: there is nothing to emit or mark done for it."
+    await wake.enqueue("flow", "", "ticket", None, {"id": 4, "event": "returned", "notes": "be specific"}, "edit")
+    await wake.enqueue("flow", "", "ticket", None,
+                       {"id": 4, "event": "live", "pr_title": "Fix it", "commit": "abcdef0123456"}, "edit")
+    first, second = _drain(q)
+    assert first["content"] == "Ticket 4 returned by the owner: be specific" + tail
+    assert second["content"] == "Ticket 4 is live: Fix it (abcdef0). Rebuild your workflow with it." + tail.replace("0 more", "1 more")

@@ -37,7 +37,7 @@ def test_help_text_names_restart_behaviour():
     assert "Restarting the backend stops the operator; Start resumes it." in Operator.description
 
 
-@pytest.mark.parametrize("name", ["guard", "telegram", "waiting_input", "run_end"])
+@pytest.mark.parametrize("name", ["guard", "telegram", "waiting_input", "run_end", "proposal", "ticket"])
 def test_reserved_wake_port_names_are_rejected_as_inputs(name):
     with pytest.raises(ValueError, match="reserved"):
         OperatorConfig(inputs=["ok", name])
