@@ -15,6 +15,12 @@ log = logging.getLogger(__name__)
 
 DEFAULT_INTERVAL_S = 300
 DEFAULT_CAP_S = 1800
+MAX_TEXT = 4000  # Telegram refuses a message over 4096 characters
+
+
+def clip(text: str, limit: int) -> str:
+    """At most `limit` characters, cut with an ellipsis."""
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def escalation_text(slug: str, text: str, run_id: str | None, n: int, kind: str = "page") -> str:
@@ -30,6 +36,8 @@ def escalation_text(slug: str, text: str, run_id: str | None, n: int, kind: str 
         lines.append("I will keep messaging until you reply or tap Acknowledge.")
     else:
         lines.append(f"Reminder {n}: I will keep messaging until you acknowledge.")
+    # The page's own text gives way, never the reminder: the message must reach the phone.
+    lines[0] = clip(lines[0], MAX_TEXT - len("\n".join(lines[1:])) - 1)
     return "\n".join(lines)
 
 

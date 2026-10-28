@@ -76,6 +76,8 @@ export interface PendingWrite {
   nodeId: string
   /** The inputs the node would write with; a value may be a blob reference. */
   inputs: Record<string, unknown>
+  /** The node's saved config it would write with (where to: a recipient, a repo). */
+  config: Record<string, unknown>
 }
 
 /** The part of the run state derived from events; what `applyEvent` reduces over. */
@@ -309,8 +311,9 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
     case 'write_approval_requested': {
       if (!id || typeof p.approval_id !== 'number') return state
       const inputs = p.inputs && typeof p.inputs === 'object' ? (p.inputs as Record<string, unknown>) : {}
+      const config = p.config && typeof p.config === 'object' ? (p.config as Record<string, unknown>) : {}
       const rest = state.pendingWrites.filter((w) => w.approvalId !== p.approval_id)
-      return { ...state, pendingWrites: [...rest, { approvalId: p.approval_id, nodeId: id, inputs }] }
+      return { ...state, pendingWrites: [...rest, { approvalId: p.approval_id, nodeId: id, inputs, config }] }
     }
 
     case 'write_approval_decided':

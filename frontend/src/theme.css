@@ -767,6 +767,8 @@ body {
 .pp-why { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow-y: auto; }
 .pp-code { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .pp-scroll { max-height: 40vh; overflow: auto; min-width: 0; }
+.wa-config { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.wa-config-text { margin: 0; max-height: 20vh; overflow: auto; white-space: pre-wrap; word-break: break-all; font-size: 12px; background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; }
 .pp-diff {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

@@ -4,6 +4,14 @@ import { useRun, type PendingWrite } from '../store/run'
 import { useWorkflow } from '../store/workflow'
 import OutputView from './OutputView'
 
+const CONFIG_MAX = 600 // as the phone page cuts it
+
+/** The config as JSON, cut with an ellipsis. */
+function configText(config: Record<string, unknown>): string {
+  const text = JSON.stringify(config, null, 1)
+  return text.length > CONFIG_MAX ? `${text.slice(0, CONFIG_MAX - 1)}…` : text
+}
+
 function WriteForm({ pending, runId }: { pending: PendingWrite; runId: string }) {
   const decideWrite = useRun((s) => s.decideWrite)
   const hide = useApprovals((s) => s.hideWrite)
@@ -24,9 +32,13 @@ function WriteForm({ pending, runId }: { pending: PendingWrite; runId: string })
 
   return (
     <>
-      <div className="hid-prompt">This node wants to write with exactly these inputs.</div>
+      <div className="hid-prompt">This node wants to write with exactly these inputs and this config.</div>
       <div className="pp-scroll">
         <OutputView runId={runId} outputs={pending.inputs} />
+      </div>
+      <div className="wa-config" role="group" aria-label="Config">
+        <span className="sf-label">Config</span>
+        <pre className="wa-config-text">{configText(pending.config)}</pre>
       </div>
       <input
         className="sf-input"

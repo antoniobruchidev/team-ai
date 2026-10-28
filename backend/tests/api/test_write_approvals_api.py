@@ -66,7 +66,7 @@ def test_the_bot_approve_button_decides_the_write(client, fake):
         assert time.monotonic() < deadline, "the write page was not sent"
         time.sleep(0.02)
     page = fake.sent[-1][1]
-    assert page.startswith("[flow] Flow: Send wants to run. Inputs: {\"input\": \"hi\"}")
+    assert page.startswith("[flow] Flow: Send wants to run. Inputs: {\"input\": \"hi\"}. Config: {\"code\": ")
     assert page.endswith("I will keep messaging until you tap Approve or Reject.")
     svc = client.app.state.telegram
     fake.push_callback(chat_id=42, data=f"wr:a:{aid}", callback_id="cbq")
@@ -97,3 +97,29 @@ def test_run_from_here_on_a_write_node_waits(client):
     body = wait_status(client, child["id"], "stopped", "completed", "failed")
     assert body["run"]["status"] == "stopped"
     assert body["events"][-1]["payload"] == {"status": "stopped", "reason": "write rejected: no"}
+
+
+def test_a_write_approval_shows_the_saved_config_of_the_node(client, fake):
+    from test_library_api import SPEC, fake as fake_envs
+
+    fake_envs(client)
+    _pair(client, fake)
+    spec = {**SPEC, "effect": "write", "secrets": [], "code": "out = inputs['text']"}
+    assert client.post("/api/library", json=spec).status_code == 201
+    long_title = "Mailer " * 40
+    save(client, "Flow",
+         [{"id": "src", "type": "text", "config": {"text": "hi"}},
+          {"id": "lib", "type": "lib:shout@1", "title": long_title, "config": {"to": "boss@example.com"}}],
+         [edge(1, "src", "text", "lib", "text"), edge(2, "lib", "out", "goal", "result")])
+    run = start(client, "flow")
+    body = wait_event(client, run["id"], "write_approval_requested")
+    [ev] = [e for e in body["events"] if e["type"] == "write_approval_requested"]
+    assert ev["payload"]["config"] == {"to": "boss@example.com"}
+    deadline = time.monotonic() + 10
+    while not fake.sent or "wants to run" not in fake.sent[-1][1]:
+        assert time.monotonic() < deadline, "the write page was not sent"
+        time.sleep(0.02)
+    page = fake.sent[-1][1]
+    assert page.startswith(f"[flow] Flow: {long_title[:79]}… wants to run. Inputs: {{\"text\": \"hi\"}}. "
+                           f"Config: {{\"to\": \"boss@example.com\"}}")
+    client.post(f"/api/runs/{run['id']}/stop")

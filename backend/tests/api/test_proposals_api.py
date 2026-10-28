@@ -101,7 +101,7 @@ def test_a_code_proposal_approves_exactly_that_code(client, operator):
     pid = r.json()["id"]
     page = client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal")
     assert len(page) == 1 and page[0]["ref"] == pid
-    assert page[0]["text"].startswith("wants to run new code in Shouter. Reach: https://example.com. read. ")
+    assert page[0]["text"].startswith("wants to run new code in Shouter. Effect: read. Reach: https://example.com. ")
     assert "Why: " in page[0]["text"] and "Tap Approve" not in page[0]["text"]
     assert client.post(f"/api/proposals/{pid}/approve").status_code == 200
     ok = start(client, "flow")
@@ -136,8 +136,8 @@ def test_a_node_proposal_adds_the_next_version_and_wakes_the_operator(client, op
     assert r.status_code == 201
     pid = r.json()["id"]
     [page] = client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal")
-    assert page["text"].startswith("wants to add node Shout. Reach: https://example.com. read. Secrets: none. "
-                                   "Packages: requests==2.32.3. Why: ")
+    assert page["text"].startswith("wants to add node Shout. Effect: read. Reach: https://example.com. "
+                                   "Secrets: none. Packages: requests==2.32.3. Why: ")
     assert client.get("/api/library").json() == []
     assert client.post(f"/api/proposals/{pid}/approve").status_code == 200
     [row] = client.get("/api/library").json()
@@ -223,7 +223,7 @@ def test_the_bot_buttons_decide_a_proposal(client, operator, envs, fake):
         assert time.monotonic() < deadline, "the proposal page was not sent"
         time.sleep(0.02)
     assert fake.sent[-1][1].count("tap Approve or Reject") == 1
-    assert fake.sent[-1][1].startswith("[flow] wants to add node Shout. Reach: https://example.com. read. ")
+    assert fake.sent[-1][1].startswith("[flow] wants to add node Shout. Effect: read. Reach: https://example.com. ")
     fake.push_callback(chat_id=42, data=f"prop:a:{pid}", callback_id="c1")
     client.portal.call(fake.drain, svc)
     assert fake.answered[-1] == ("c1", "Approving - installing packages if any...")
@@ -298,7 +298,7 @@ def test_operator_text_cannot_fake_the_page_layout(client, operator):
     r = _propose_node(operator, case={**CASE, "why": why, "reach": "a\nb"}, spec={**SPEC, "title": "T\nU"})
     assert r.status_code == 201
     [page] = client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal")
-    assert "\n" not in page["text"] and "wants to add node T U. Reach: a b." in page["text"]
+    assert "\n" not in page["text"] and "wants to add node T U. Effect: read. Reach: a b." in page["text"]
 
 
 def test_an_owner_post_during_the_install_makes_the_new_name_proposal_terminal(client, operator):
@@ -359,3 +359,33 @@ def test_another_slug_cannot_touch_this_slugs_proposals(client, operator):
 def _propose_code_after_edit(client, operator):
     _operator_edits(client, operator, "result = 'x'")
     return _propose_code(operator).json()["id"]
+
+
+def test_a_reach_over_300_characters_is_refused(client, operator):
+    _flow(client)
+    assert _propose_node(operator, case={**CASE, "reach": "r" * 301}).status_code == 422
+    assert _propose_node(operator, case={**CASE, "reach": "r" * 300}).status_code == 201
+
+
+def test_the_delivered_page_puts_the_risky_facts_first_and_fits_telegram(client, operator, envs, fake):
+    svc = client.app.state.telegram
+    assert client.put("/api/telegram", json={"bot_token": "123:abc"}).status_code == 200
+    fake.push_message(chat_id=42, text=f"/pair {svc.status()['pairing_code']}")
+    client.portal.call(fake.drain, svc)
+    _flow(client)
+    spec = {**SPEC, "title": "T" * 500, "effect": "write",
+            "secrets": [f"SECRET_{i}" for i in range(200)],
+            "packages": [f"package-number-{i}==1.0.{i}" for i in range(200)]}
+    case = {"why": "w" * 5000, "reach": "r" * 300, "effect": "write"}
+    assert _propose_node(operator, case=case, spec=spec).status_code == 201
+    deadline = time.monotonic() + 10
+    while not fake.sent or "wants to add node" not in fake.sent[-1][1]:
+        assert time.monotonic() < deadline, "the proposal page was not sent"
+        time.sleep(0.02)
+    text = fake.sent[-1][1]
+    assert len(text) < 4096
+    assert text.startswith(f"[flow] wants to add node {'T' * 79}…. Effect: write. Reach: {'r' * 300}. Secrets: SECRET_0, ")
+    assert text.index("Effect: write") < text.index("Reach:") < text.index("Secrets:") < text.index("Packages:") < text.index("Why:")
+    why = text[text.index("Why: ") + 5:].split("\n")[0]
+    assert why == "w" * 299 + "…"
+    assert text.endswith("I will keep messaging until you tap Approve or Reject.")

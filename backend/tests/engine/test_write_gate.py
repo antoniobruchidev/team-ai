@@ -91,8 +91,10 @@ async def test_a_write_step_waits_and_runs_on_approve(manager):
     assert manager.overlay(await manager.run_store.get_run(record.id)).status == "waiting"
     aid = req.payload["approval_id"]
     [page] = manager.escalations.opened
-    assert page == {"slug": "flow", "text": "Flow: Send wants to run. Inputs: {\"input\": \"hi\"}",
-                    "run_id": record.id, "kind": "write", "ref": aid}
+    assert page["text"].startswith('Flow: Send wants to run. Inputs: {"input": "hi"}. Config: {"code": ')
+    assert {k: page[k] for k in ("slug", "run_id", "kind", "ref")} == {
+        "slug": "flow", "run_id": record.id, "kind": "write", "ref": aid}
+    assert req.payload["config"]["effect"] == "write"
     await manager.decide_write(record.id, aid, True, None, "canvas")
     run, events = await _finished(manager, record.id)
     assert run.status == "completed" and run.goal_result == "hi!"

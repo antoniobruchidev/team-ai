@@ -12,18 +12,24 @@ from app.library.envs import EnvError
 from app.library.node import publish_version
 from app.library.spec import LibrarySpec
 from app.nodes.builtin.operator import PROPOSAL
+from app.operator.escalation import clip
 
 log = logging.getLogger(__name__)
 
 
-def _flat(text: str) -> str:
-    """One line: operator-supplied text must not fake the layout of the owner's page."""
-    return " ".join(text.split())
+def _flat(text: str, limit: int | None = None) -> str:
+    """One line: operator-supplied text must not fake the layout of the owner's page; with
+    `limit`, cut so the facts after it still reach the phone."""
+    flat = " ".join(text.split())
+    return clip(flat, limit) if limit else flat
+
+
+TITLE_MAX, REACH_MAX, WHY_MAX, SECRETS_MAX, PACKAGES_MAX = 80, 300, 300, 300, 600
 
 
 class Case(BaseModel):
     why: str = Field(min_length=200)
-    reach: str = Field(min_length=1)
+    reach: str = Field(min_length=1, max_length=REACH_MAX)
     effect: Literal["read", "write"]
 
 
@@ -70,7 +76,7 @@ class ProposalService:
         if kind == "code":
             proposal = CodeProposal.model_validate(body)
             title, texts = self._code_target(slug, proposal)
-            what, secrets, packages = f"run new code in {_flat(title)}", [], []
+            what, secrets, packages = f"run new code in {_flat(title, TITLE_MAX)}", [], []
             stored = proposal.model_dump(mode="json")
         elif kind == "node":
             proposal = NodeProposal.model_validate(body)
@@ -81,23 +87,26 @@ class ProposalService:
             if proposal.replaces is None:
                 if latest is not None:
                     raise ProposalError(f"a node named {spec.name} exists: say which version this replaces")
-                what = f"add node {_flat(spec.title)}"
+                what = f"add node {_flat(spec.title, TITLE_MAX)}"
             else:
                 try:
                     self.library.get(spec.name, proposal.replaces)
                 except KeyError:
                     raise ProposalError(f"{spec.name} has no version {proposal.replaces}")
-                what = f"change {_flat(spec.title)} (a new version, replacing v{proposal.replaces})"
+                what = f"change {_flat(spec.title, TITLE_MAX)} (a new version, replacing v{proposal.replaces})"
             texts, secrets, packages = None, spec.secrets, spec.packages
             stored = proposal.model_dump(mode="json")
         else:
             raise ProposalError(f"unknown proposal kind {kind!r}")
         id = await self.run_store.proposal_add(slug, kind, stored, texts)
         case = proposal.case
+        # What it reaches, read or write, secrets and packages first; each field cut, so a long
+        # one can neither bury the others nor stop the page reaching the phone.
         await self.escalations.open(
             slug,
-            f"wants to {what}. Reach: {_flat(case.reach)}. {case.effect}. Secrets: {', '.join(secrets) or 'none'}. "
-            f"Packages: {', '.join(packages) or 'none'}. Why: {_flat(case.why)[:300]}",
+            f"wants to {what}. Effect: {case.effect}. Reach: {_flat(case.reach, REACH_MAX)}. "
+            f"Secrets: {clip(', '.join(secrets), SECRETS_MAX) or 'none'}. "
+            f"Packages: {clip(', '.join(packages), PACKAGES_MAX) or 'none'}. Why: {_flat(case.why, WHY_MAX)}",
             kind="proposal", ref=id,
         )
         return {"id": id, "status": "pending"}

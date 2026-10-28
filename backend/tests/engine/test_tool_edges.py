@@ -241,8 +241,8 @@ async def test_a_write_tool_call_waits_and_a_rejection_goes_back_to_the_llm(mana
     req = await _requested(manager, record.id)
     assert req.node_id == "py" and req.payload["inputs"] == {"input": "one"}
     assert manager.overlay(await manager.run_store.get_run(record.id)).status == "waiting"
-    assert manager.escalations.opened[0]["text"] == (
-        'Flow: Send wants to run (called by Writer as a tool). Inputs: {"input": "one"}')
+    assert manager.escalations.opened[0]["text"].startswith(
+        'Flow: Send wants to run (called by Writer as a tool). Inputs: {"input": "one"}. Config: {"code": ')
     await manager.decide_write(record.id, req.payload["approval_id"], False, "no", "canvas")
     req2 = await _requested(manager, record.id, 2)
     assert req2.payload["inputs"] == {"input": "two"}

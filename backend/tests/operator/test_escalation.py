@@ -386,3 +386,12 @@ async def test_only_approve_and_reject_end_a_write_page(esc, tg, clock):
     clock.t = 10_000
     await esc.tick()
     assert len(tg.sent) == 5  # both decision pages still page
+
+
+def test_escalation_text_stays_below_the_telegram_limit():
+    for kind in ("page", "write", "proposal"):
+        text = escalation_text("flow", "x" * 10_000, "r1", 3, kind)
+        assert len(text) < 4096
+        assert text.startswith("[flow] xxx") and "…" in text
+        assert text.endswith("until you tap Approve or Reject.") or text.endswith("until you acknowledge.")
+        assert "Run r1." in text

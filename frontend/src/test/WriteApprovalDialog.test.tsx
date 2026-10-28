@@ -110,3 +110,16 @@ describe('WriteApprovalDialog', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 })
+
+describe('WriteApprovalDialog config', () => {
+  it('shows the node saved config next to its inputs, capped like them', async () => {
+    render(<WriteApprovalDialog />)
+    await feed(ev('write_approval_requested', {
+      approval_id: 11, inputs: { body: 'hello' }, config: { to: 'boss@example.com', note: 'n'.repeat(2000) },
+    }))
+    const config = screen.getByRole('group', { name: 'Config' })
+    expect(config).toHaveTextContent('"to": "boss@example.com"')
+    expect(config.textContent!.length).toBeLessThan(700)
+    expect(config).toHaveTextContent('…')
+  })
+})

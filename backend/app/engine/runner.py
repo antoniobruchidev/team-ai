@@ -14,6 +14,7 @@ from app.engine.graph import Workflow, slugify
 from app.engine.scheduler import Scheduler
 from app.nodes.base import NodeError, Port, ToolRefused, cut_text, tool_error
 from app.nodes.registry import Registry
+from app.operator.escalation import clip
 from app.providers.base import ToolSpec
 from app.providers.catalog import Catalog
 from app.providers.registry import get_provider
@@ -255,7 +256,9 @@ class RunManager:
                               called_by: str | None = None):
         if node_type.effect(config) != "write":
             return True, None
-        return await self.write_gate(live, nid, iteration, inputs, called_by=called_by)
+        return await self.write_gate(
+            live, nid, iteration, inputs, called_by=called_by, config=config.model_dump(mode="json")
+        )
 
     async def _gate(self, live: _LiveRun, nid, iteration, node_type, config, inputs) -> bool:
         if not self._code_approved(node_type, config):
@@ -281,20 +284,22 @@ class RunManager:
 
     async def write_gate(
         self, live: _LiveRun, node_id: str, iteration: int | None, inputs: dict,
-        *, called_by: str | None = None,
+        *, called_by: str | None = None, config: dict | None = None,
     ) -> tuple[bool, str | None]:
         """Ask the owner, on the canvas and the bot, whether node_id may write with these
-        inputs; returns (approved, reason) once decided. called_by: the LLM node calling it
-        as a tool."""
+        inputs and its saved config (where it writes to: a recipient, a repo); returns
+        (approved, reason) once decided. called_by: the LLM node calling it as a tool."""
+        config = config or {}
         aid = await self.run_store.write_approval_add(live.run_id, live.slug, node_id, iteration, inputs)
 
         def title(nid: str) -> str:
             node = next((n for n in live.workflow.nodes if n.id == nid), None)
-            return (node.title if node is not None else "") or nid
+            return clip(" ".join(((node.title if node is not None else "") or nid).split()), 80)
 
         caller = f" (called by {title(called_by)} as a tool)" if called_by is not None else ""
-        text = (f"{live.workflow.name}: {title(node_id)} wants to run{caller}. "
-                f"Inputs: {json.dumps(inputs, default=str)[:600]}")
+        text = (f"{clip(live.workflow.name, 80)}: {title(node_id)} wants to run{caller}. "
+                f"Inputs: {json.dumps(inputs, default=str)[:600]}. "
+                f"Config: {json.dumps(config, default=str)[:600]}")
 
         async def announce() -> None:
             stored = {
@@ -302,7 +307,8 @@ class RunManager:
                 for port, v in inputs.items()
             }
             await self._emit_flushed(
-                live, "write_approval_requested", {"approval_id": aid, "inputs": stored}, node_id, iteration
+                live, "write_approval_requested", {"approval_id": aid, "inputs": stored, "config": config},
+                node_id, iteration,
             )
             if self.escalations is not None:
                 await self.escalations.open(live.slug, text, live.run_id, kind="write", ref=aid)
