@@ -13,7 +13,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react'
 import { useRun } from '../store/run'
 import { createFlowNodeMapper, toFlowEdges, type HarnessFlowNode, type Measured } from '../store/flow'
-import { TOOL_IN, TOOL_OUT, useWorkflow, type Position } from '../store/workflow'
+import { isValidToolConnection, useWorkflow, type Position } from '../store/workflow'
 import { LIBRARY_SEARCH_ID, NODE_DRAG_MIME } from './Library'
 import HarnessEdge from './edges/HarnessEdge'
 import BaseNode from './nodes/BaseNode'
@@ -172,10 +172,7 @@ export default function Canvas() {
   }, [])
 
   // A tool handle only joins a tools handle (and the store vets the rest on drop).
-  const isValidConnection = useCallback(
-    (c: Edge | Connection) => (c.sourceHandle === TOOL_OUT) === (c.targetHandle === TOOL_IN),
-    [],
-  )
+  const isValidConnection = useCallback((c: Edge | Connection) => isValidToolConnection(c), [])
 
   const onConnect = useCallback((c: Connection) => {
     if (!c.sourceHandle || !c.targetHandle) return

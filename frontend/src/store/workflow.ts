@@ -67,6 +67,11 @@ const PORTS_DEBOUNCE_MS = 300
 export const TOOL_OUT = 'tool'
 export const TOOL_IN = 'tools'
 
+/** Whether a dragged connection joins like with like: a tool handle only meets a tools handle. */
+export function isValidToolConnection(c: { sourceHandle?: string | null; targetHandle?: string | null }): boolean {
+  return (c.sourceHandle === TOOL_OUT) === (c.targetHandle === TOOL_IN)
+}
+
 /** Whether tool edges lead from `from` to `to` (connecting `to` as a tool of `from` would close a cycle). */
 function reachesByTool(edges: WfEdge[], from: string, to: string): boolean {
   const seen = new Set<string>()

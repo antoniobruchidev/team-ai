@@ -16,9 +16,9 @@ export interface NodeTypeInfo {
   outputs: PortInfo[]
   config_schema: Record<string, unknown>
   ui: Record<string, unknown>
-  /** Set on a library node type (`lib:<name>@<v>`); null on every other. */
   /** The card offers a `tools` handle: tool edges may end here (llm_call). */
   accepts_tools?: boolean
+  /** Set on a library node type (`lib:<name>@<v>`); null on every other. */
   library?: { name: string; version: number; effect: 'read' | 'write'; secrets: string[]; packages: string[] } | null
 }
 

@@ -4,7 +4,7 @@ import { isLive, lastNodeRow, useRun } from '../store/run'
 import { useWorkflow } from '../store/workflow'
 import type { LastRun, NodeHistoryEntry, NodeTypeInfo, WfNode } from '../types'
 import OutputView from './OutputView'
-import { fmtClock, fmtCost, fmtDuration, pretty, shortId } from './runpanel/format'
+import { fmtClock, fmtCost, fmtDuration, shortId } from './runpanel/format'
 import SaveToLibrary from './SaveToLibrary'
 import SchemaForm from './SchemaForm'
 import SecretFields from './SecretFields'
@@ -104,7 +104,9 @@ function LastRunView({ slug, nodeId }: { slug: string; nodeId: string }) {
           {last.tool_calls.map((c, i) => (
             <div key={i} className="lr-tool">
               <span className="rp-tool-name">{c.tool}</span> <span className="rp-note">{fmtClock(c.ts)}</span>
-              <pre className="out-pre">{pretty(c.arguments)}</pre>
+              {c.arguments && Object.keys(c.arguments).length > 0 && (
+                <OutputView key={`${last.run_id}:${nodeId}:args${i}`} runId={last.run_id} outputs={c.arguments} />
+              )}
               {c.error !== undefined ? (
                 <div className="out-error">{c.error}</div>
               ) : (

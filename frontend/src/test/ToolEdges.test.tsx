@@ -13,7 +13,7 @@ import BaseNode from '../components/nodes/BaseNode'
 import TimelineTab from '../components/runpanel/TimelineTab'
 import { toFlowEdges } from '../store/flow'
 import { applyEvent, initialRunData, useRun } from '../store/run'
-import { useWorkflow } from '../store/workflow'
+import { isValidToolConnection, useWorkflow } from '../store/workflow'
 import type { EventType, NodeTypeInfo, PortInfo, RunEvent, Workflow } from '../types'
 
 const port = (name: string, type: string, required = true): PortInfo => ({ name, type, required, many: false })
@@ -131,7 +131,48 @@ function ev(t: EventType, nodeId: string, iteration: number, payload: Record<str
 }
 const feed = (e: RunEvent) => act(() => useRun.setState((s) => applyEvent(s, e, (id) => id)))
 
+describe('isValidConnection', () => {
+  it('lets tool join tools and data join data, in either drag direction', () => {
+    const c = (sourceHandle: string, targetHandle: string) => ({ source: 'a', target: 'b', sourceHandle, targetHandle })
+    expect(isValidToolConnection(c('tool', 'tools'))).toBe(true)
+    expect(isValidToolConnection(c('text', 'text'))).toBe(true)
+    expect(isValidToolConnection(c('tool', 'text'))).toBe(false)
+    expect(isValidToolConnection(c('text', 'tools'))).toBe(false)
+  })
+})
+
 describe('timeline tool calls', () => {
+  it('shows a call live under the running LLM step, waiting, with its approval note', async () => {
+    await feed(ev('node_started', 'llm', 1, {}))
+    await feed(ev('tool_called', 'llm', 1, { tool: 'lookup', node_id: 'txt', arguments: { q: 'cats' }, iteration: 1 }))
+    await feed(ev('write_approval_requested', 'txt', 1, { approval_id: 4, inputs: {} }))
+    render(<TimelineTab />)
+    const rows = [...document.querySelectorAll('tbody tr')]
+    expect(rows[0]).toHaveTextContent('llm')
+    expect(rows[0]).toHaveTextContent('running')
+    expect(screen.getByText('lookup').closest('tr')).toHaveTextContent('waiting…')
+    expect(screen.getByText(/write approval requested/)).toBeInTheDocument()
+    await feed(ev('tool_result', 'llm', 1, { tool: 'lookup', node_id: 'txt', iteration: 1, outputs: { text: 'meow' } }))
+    await feed(ev('node_finished', 'llm', 1, { outputs: {} }))
+    expect(document.querySelectorAll('tbody tr')[0]).toHaveTextContent('done') // the provisional row became the real one
+    expect(screen.getAllByText('lookup')).toHaveLength(1)
+  })
+
+  it('pairs results with the oldest open call to the same tool node', async () => {
+    await feed(ev('tool_called', 'llm', 1, { tool: 'lookup', node_id: 'txt', arguments: { q: 'first' }, iteration: 1 }))
+    await feed(ev('tool_called', 'llm', 1, { tool: 'lookup', node_id: 'txt', arguments: { q: 'second' }, iteration: 2 }))
+    await feed(ev('tool_result', 'llm', 1, { tool: 'lookup', node_id: 'txt', iteration: 1, outputs: { text: 'one' } }))
+    const [a, b] = useRun.getState().toolCalls
+    expect([a.done, b.done]).toEqual([true, false])
+  })
+
+  it('caps tool calls and notes', async () => {
+    for (let i = 0; i < 2100; i++) {
+      await act(async () => useRun.setState((s) => applyEvent(s, ev('tool_called', 'llm', 1, { tool: 't', node_id: 'txt', arguments: {}, iteration: i }), (id) => id)))
+    }
+    expect(useRun.getState().toolCalls.length).toBeLessThanOrEqual(2000)
+  })
+
   it('nests tool_called/tool_result and the tool node own log under the LLM step', async () => {
     await feed(ev('node_started', 'llm', 1, {}))
     await feed(ev('tool_called', 'llm', 1, { tool: 'lookup', node_id: 'txt', arguments: { q: 'cats' }, iteration: 1 }))

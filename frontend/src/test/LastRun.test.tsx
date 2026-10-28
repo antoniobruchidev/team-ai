@@ -79,6 +79,40 @@ describe('Last run tab', () => {
     expect(screen.getByText(/boom/)).toBeInTheDocument()
   })
 
+  it('shows the node just selected, not a slower fetch for the previous one', async () => {
+    let resolveA: (r: LastRun | null) => void = () => {}
+    vi.mocked(api.nodeLastRun).mockImplementation((_slug, id) =>
+      id === 'n1' ? new Promise((r) => (resolveA = r)) : Promise.resolve(lastRun({ run_id: 'bbbbbb999' })),
+    )
+    await openTab()
+    await act(async () => useWorkflow.setState({ selectedId: 'llm' }))
+    expect(await screen.findByText(/bbbbbb/)).toBeInTheDocument()
+    await act(async () => resolveA(lastRun({ run_id: 'aaaaaa111' })))
+    expect(screen.queryByText(/aaaaaa/)).toBeNull()
+    expect(screen.getByText(/bbbbbb/)).toBeInTheDocument()
+  })
+
+  it('shows the error when the fetch fails', async () => {
+    vi.mocked(api.nodeLastRun).mockRejectedValue(new Error('server down'))
+    await openTab()
+    expect(await screen.findByText('server down')).toBeInTheDocument()
+  })
+
+  it.each(['node_failed', 'tool_result'] as const)('refetches on %s', async (type) => {
+    await openTab()
+    await screen.findByText('first line')
+    const base = { seq: 1, run_id: 'r', ts: T0, iteration: 3 }
+    const events: RunEvent[] =
+      type === 'node_failed'
+        ? [{ ...base, type, node_id: 'n1', payload: { error: 'x' } }]
+        : [
+            { ...base, type: 'tool_called', node_id: 'llm', payload: { tool: 't', node_id: 'n1', arguments: {}, iteration: 1 } },
+            { ...base, seq: 2, type, node_id: 'llm', payload: { tool: 't', node_id: 'n1', iteration: 1, outputs: {} } },
+          ]
+    for (const e of events) await act(async () => useRun.setState((s) => applyEvent(s, e, (id) => id)))
+    expect(api.nodeLastRun).toHaveBeenCalledTimes(2)
+  })
+
   it('refetches when the selected node finishes in the live run', async () => {
     await openTab()
     await screen.findByText('first line')

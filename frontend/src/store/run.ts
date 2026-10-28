@@ -24,7 +24,7 @@ export interface TimelineRow {
   nodeId: string
   title: string
   iteration: number
-  status: 'done' | 'failed'
+  status: 'done' | 'failed' | 'running' // 'running' only on provisional rows built for display
   durationMs: number
   cost?: number
   tokens?: number
@@ -128,6 +128,7 @@ export const isLive = (s: RunStatus | null | undefined): boolean => !!s && LIVE_
 
 const PREVIEW_CHARS = 160
 const LOG_CAP = 2000
+const CALL_CAP = 2000 // tool calls kept per run, and notes kept per call
 
 export function initialRunData(): RunData {
   return {
@@ -217,7 +218,7 @@ function noteOnOpenCall<S extends RunData>(state: S, e: RunEvent): S {
         ? 'write approval requested'
         : `write ${p.approved === true ? 'approved' : 'rejected'}`
   const toolCalls = [...state.toolCalls]
-  toolCalls[at] = { ...toolCalls[at], notes: [...toolCalls[at].notes, { ts: e.ts, text }] }
+  toolCalls[at] = { ...toolCalls[at], notes: [...toolCalls[at].notes.slice(-(CALL_CAP - 1)), { ts: e.ts, text }] }
   return { ...state, toolCalls }
 }
 
@@ -377,11 +378,12 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
         done: false,
         notes: [],
       }
-      return { ...state, toolCalls: [...state.toolCalls, call] }
+      const toolCalls = state.toolCalls.length >= CALL_CAP ? state.toolCalls.slice(-(CALL_CAP - 1)) : state.toolCalls
+      return { ...state, toolCalls: [...toolCalls, call] }
     }
 
     case 'tool_result': {
-      const at = state.toolCalls.findLastIndex((c) => !c.done && c.llmId === id && c.toolNodeId === String(p.node_id ?? ''))
+      const at = state.toolCalls.findIndex((c) => !c.done && c.llmId === id && c.toolNodeId === String(p.node_id ?? ''))
       if (at < 0) return state
       const toolCalls = [...state.toolCalls]
       const error = typeof p.error === 'string' ? p.error : undefined
