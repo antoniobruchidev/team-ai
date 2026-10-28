@@ -1,0 +1,164 @@
+import { useEffect, useRef, useState } from 'react'
+import { api } from '../../api/client'
+import { ClipRecorder } from './recorder'
+
+type Phase = 'idle' | 'recording' | 'review' | 'sending'
+type Clip = { blob: Blob; url: string; secs: number }
+
+const fmt = (secs: number) => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`
+
+/** The phone's red record button: record, review, then send. Nothing leaves the phone before Send. */
+export default function Recorder({
+  slug,
+  running,
+  before,
+}: {
+  slug: string
+  running: boolean
+  /** Runs before a recording starts (Task 7 sends Esc here). */
+  before?: () => Promise<void>
+}) {
+  const [phase, setPhase] = useState<Phase>('idle')
+  const [secs, setSecs] = useState(0)
+  const [clip, setClip] = useState<Clip | null>(null)
+  const [note, setNote] = useState('')
+  const [error, setError] = useState('')
+  const rec = useRef<ClipRecorder | null>(null)
+  const startedAt = useRef(0)
+  const busy = useRef(false)
+  const urlRef = useRef<string | null>(null)
+  const audio = useRef<HTMLAudioElement>(null)
+
+  const secure = window.isSecureContext
+  const reason = !secure ? 'HTTPS is needed for the microphone' : !running ? 'the operator is not running' : ''
+
+  useEffect(
+    () => () => {
+      rec.current?.dispose()
+      if (urlRef.current) URL.revokeObjectURL(urlRef.current)
+    },
+    [],
+  )
+
+  useEffect(() => {
+    if (phase !== 'recording') return
+    const id = setInterval(() => setSecs(Math.floor((Date.now() - startedAt.current) / 1000)), 250)
+    return () => clearInterval(id)
+  }, [phase])
+
+  const drop = () => {
+    if (urlRef.current) URL.revokeObjectURL(urlRef.current)
+    urlRef.current = null
+    setClip(null)
+  }
+
+  const stop = async () => {
+    const r = rec.current
+    if (!r || busy.current) return
+    busy.current = true
+    const elapsed = Math.min(300, Math.round((Date.now() - startedAt.current) / 1000))
+    const blob = await r.stop()
+    rec.current = null
+    busy.current = false
+    if (!blob) {
+      setPhase('idle')
+      return
+    }
+    const url = URL.createObjectURL(blob)
+    urlRef.current = url
+    setClip({ blob, url, secs: elapsed })
+    setPhase('review')
+  }
+
+  const start = async () => {
+    if (busy.current || reason) return
+    busy.current = true
+    setError('')
+    setNote('')
+    const r = new ClipRecorder(() => void stop())
+    try {
+      await before?.()
+      await r.start()
+    } catch (e) {
+      r.dispose()
+      busy.current = false
+      setError(`Microphone unavailable: ${e instanceof Error ? e.message : String(e)}`)
+      setPhase('idle')
+      return
+    }
+    rec.current = r
+    startedAt.current = Date.now()
+    setSecs(0)
+    busy.current = false
+    setPhase('recording')
+  }
+
+  const send = async () => {
+    if (!clip || busy.current) return
+    busy.current = true
+    setError('')
+    setPhase('sending')
+    try {
+      const { text } = await api.sendVoice(slug, clip.blob)
+      drop()
+      setNote(text ? `sent: "${text}"` : 'nothing heard')
+      setPhase('idle')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+      setPhase('review')
+    } finally {
+      busy.current = false
+    }
+  }
+
+  const discard = () => {
+    drop()
+    setError('')
+    setPhase('idle')
+  }
+
+  const play = () => {
+    void audio.current?.play()?.catch(() => undefined)
+  }
+
+  if (phase === 'recording') {
+    return (
+      <>
+        <button type="button" className="rec on" aria-label="Stop" onClick={() => void stop()} />
+        <div className="rec-timer">● {fmt(secs)}</div>
+        <div className="rec-hint">Tap to stop · stops by itself at 5:00</div>
+      </>
+    )
+  }
+
+  if (phase === 'review' || phase === 'sending') {
+    const sending = phase === 'sending'
+    return (
+      <>
+        {clip && <audio ref={audio} src={clip.url} preload="auto" />}
+        <div className="rec-hint">{fmt(clip?.secs ?? 0)} recorded · nothing uploaded yet</div>
+        {error && <div className="opnode-error">{error}</div>}
+        <div className="rec-btns">
+          <button type="button" className="rec-bad" disabled={sending} onClick={discard}>
+            Discard
+          </button>
+          <button type="button" disabled={sending} onClick={play}>
+            ▶ Play
+          </button>
+          <button type="button" className="rec-send" disabled={sending} onClick={() => void send()}>
+            {sending ? 'Sending…' : 'Send'}
+          </button>
+        </div>
+      </>
+    )
+  }
+
+  return (
+    <>
+      {note && <div className="rec-hint">{note}</div>}
+      {error && <div className="opnode-error">{error}</div>}
+      <button type="button" className="rec" aria-label="Record" disabled={!!reason} onClick={() => void start()} />
+      <div className="rec-hint">{reason || 'Tap to talk'}</div>
+    </>
+  )
+}

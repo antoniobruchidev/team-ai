@@ -37,12 +37,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const res = await fetch(path, {
-    method,
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  })
+async function parse<T>(res: Response): Promise<T> {
   const text = await res.text()
   if (!res.ok) {
     let detail: unknown = text
@@ -55,6 +50,24 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     throw new ApiError(res.status, detail)
   }
   return (text ? JSON.parse(text) : undefined) as T
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  return parse<T>(res)
+}
+
+/** A clip's file name for the backend, which picks the format from the extension. */
+function clipName(blob: Blob): string {
+  const t = blob.type.toLowerCase()
+  if (t.includes('mp4')) return 'clip.mp4'
+  if (t.includes('ogg')) return 'clip.ogg'
+  if (t.includes('wav')) return 'clip.wav'
+  return 'clip.webm'
 }
 
 const enc = encodeURIComponent
@@ -114,6 +127,16 @@ export const api = {
     request<NodeHistoryEntry[]>('GET', `/api/workflows/${enc(slug)}/nodes/${enc(nodeId)}/history`),
   nodeLastRun: (slug: string, nodeId: string) =>
     request<LastRun | null>('GET', `/api/workflows/${enc(slug)}/nodes/${enc(nodeId)}/last-run`),
+  /** Sends a recorded clip to the operator; answers the text that was heard ('' when nothing was). */
+  sendVoice: async (slug: string, blob: Blob) => {
+    const form = new FormData()
+    form.append('audio', blob, clipName(blob))
+    const res = await fetch(`/api/workflows/${enc(slug)}/operator/voice`, { method: 'POST', body: form })
+    return parse<{ text: string }>(res)
+  },
+  /** Presses a menu key in the operator's terminal: '1'-'9' or 'esc'. */
+  sendKey: (slug: string, key: string) =>
+    request<void>('POST', `/api/workflows/${enc(slug)}/operator/key`, { key }),
   operator: (slug: string) => request<OperatorStatus>('GET', `/api/workflows/${enc(slug)}/operator`),
   startOperator: (slug: string) =>
     request<OperatorStatus>('POST', `/api/workflows/${enc(slug)}/operator/start`),

@@ -3,10 +3,11 @@ import { DISCONNECTED_NOTE, useOperator } from '../../store/operator'
 import { useWorkflow } from '../../store/workflow'
 import TerminalPane from '../TerminalPane'
 import WorkflowPicker from '../WorkflowPicker'
+import Recorder from './Recorder'
 import type { PhoneViewName } from './usePhone'
 
 /** The phone layout: the picker on top, the operator's pane full screen and read-only, and a
- *  footer. The footer is a render prop and gets the pane's visible rows and the workflow slug. */
+ *  footer, the recorder unless a render prop replaces it. The prop gets the pane's visible rows and the workflow slug. */
 export default function PhoneView({
   setView,
   footer,
@@ -31,6 +32,7 @@ export default function PhoneView({
 
   if (!slug) return <div className="phone-view" />
   const running = state !== 'stopped'
+  const canTalk = loaded && running && state !== 'disconnected'
 
   return (
     <div className="phone-view">
@@ -68,7 +70,7 @@ export default function PhoneView({
           </>
         )}
       </div>
-      <div className="phone-foot">{footer?.(lines, slug)}</div>
+      <div className="phone-foot">{footer ? footer(lines, slug) : <Recorder slug={slug} running={canTalk} />}</div>
     </div>
   )
 }
