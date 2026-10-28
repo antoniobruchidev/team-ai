@@ -95,6 +95,8 @@ async def lifespan(app: FastAPI):
         app.state.operator.clear_leftovers()
         app.state.telegram = TelegramService(settings, run_store)
         app.state.github = GitHubService(settings)
+        for id in await app.state.tickets.reset_stranded():
+            log.warning("ticket %s was left sending by a crash; reopened", id)
         escalations = EscalationService(run_store, app.state.telegram, app.state.workflow_store, manager.record_event)
         app.state.escalations = escalations
         manager.escalations = escalations

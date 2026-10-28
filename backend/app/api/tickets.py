@@ -1,7 +1,10 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.api.identity import Principal, principal, require_owner, require_same_slug
+from app.github.service import GitHubError, issue_text
 from app.nodes.builtin.operator import TICKET
 from app.store.tickets import TicketError, TicketLimit, TicketNotFound, TicketStateError
 
@@ -22,6 +25,10 @@ class Revision(BaseModel):
 
 class ReturnBody(BaseModel):
     notes: str
+
+
+class SendBody(BaseModel):
+    auth: Literal["subscription", "api"]
 
 
 class DismissBody(BaseModel):
@@ -97,3 +104,35 @@ async def revise_ticket(
     if p.kind != "operator":
         raise HTTPException(403, "operators revise tickets")
     return await _review(request.app.state.tickets.revise(slug, id, body.title, body.body))
+
+
+@router.get("/tickets/{id}/outgoing")
+async def outgoing(
+    id: int, request: Request, auth: Literal["subscription", "api"] | None = None, _: Principal = Depends(require_owner),
+) -> dict:
+    """Exactly what Send would post, for the confirmation."""
+    try:
+        ticket = request.app.state.tickets.get(id)
+    except TicketNotFound:
+        raise HTTPException(404, "no such ticket")
+    auth = auth or (await request.app.state.github.status())["default_auth"]
+    title, body = issue_text(ticket)
+    return {"title": title, "body": body, "labels": [f"claude:{auth}"]}
+
+
+@router.post("/tickets/{id}/send")
+async def send_ticket(id: int, body: SendBody, request: Request, _: Principal = Depends(require_owner)) -> dict:
+    github, tickets = request.app.state.github, request.app.state.tickets
+    if not (await github.status())["configured"]:
+        raise HTTPException(409, "GitHub is not set up")
+    await _review(tickets.begin_send(id))  # the lock: a second send finds the ticket `sending` and is refused
+    try:
+        title, text = issue_text(tickets.get(id))
+        url = await github.create_issue(title, text, [f"claude:{body.auth}"])
+    except GitHubError as exc:
+        await tickets.abort_send(id)
+        raise HTTPException(502, {"error": "github_failed", "message": str(exc)})
+    except BaseException:
+        await tickets.abort_send(id)
+        raise
+    return await _review(tickets.finish_send(id, url, body.auth))

@@ -258,3 +258,16 @@ async def test_malformed_history_is_listed_as_unreadable(tmp_path, tail):
     assert [(r["id"], r["status"]) for r in rows] == [(2, "unreadable"), (1, "open")]
     with pytest.raises(TicketNotFound):
         await t.edit(2, "x", "y")
+
+
+async def test_reset_stranded_reopens_sending_tickets(tmp_path):
+    t = TicketStore(tmp_path)
+    for _ in range(3):
+        await t.file("flow", "x", "bug", "b", None)
+    await t.begin_send(1)
+    await t.begin_send(3)
+    await t.begin_send(2)
+    await t.finish_send(2, "https://github.com/o/r/issues/5", "api")
+    assert await t.reset_stranded() == [1, 3]
+    assert [r["status"] for r in sorted(t.list(), key=lambda r: r["id"])] == ["open", "sent", "open"]
+    assert await t.reset_stranded() == []

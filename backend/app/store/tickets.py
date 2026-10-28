@@ -306,6 +306,17 @@ class TicketStore:
             t["status"] = "open"
             return self._save(t)
 
+    async def reset_stranded(self) -> list[int]:
+        """Reopen tickets a crash left in `sending`: no issue was recorded for them."""
+        async with self._lock:
+            ids = []
+            for row in reversed(self._rows()):
+                if row.get("status") == "sending":
+                    row["status"] = "open"
+                    self._save(row)
+                    ids.append(row["id"])
+            return ids
+
     async def mark_merged(self, id: int, pr_url: str, pr_title: str, merge_commit: str) -> dict:
         pr_url = _github_url("pr", pr_url)
         if not COMMIT.fullmatch(merge_commit):
