@@ -4,7 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api/client'
 import Recorder from '../components/phone/Recorder'
 
-const track = vi.hoisted(() => ({ stop: vi.fn() }))
+const track = vi.hoisted(() => ({
+  stop: vi.fn(),
+  listeners: {} as Record<string, () => void>,
+  addEventListener(ev: string, fn: () => void) {
+    this.listeners[ev] = fn
+  },
+}))
 
 class FakeRecorder {
   static instances: FakeRecorder[] = []
@@ -13,6 +19,7 @@ class FakeRecorder {
   state = 'inactive'
   ondataavailable: ((e: { data: Blob }) => void) | null = null
   onstop: (() => void) | null = null
+  onerror: (() => void) | null = null
   constructor(_s: unknown, opts?: { mimeType?: string }) {
     this.mimeType = opts?.mimeType ?? ''
     FakeRecorder.instances.push(this)
@@ -32,6 +39,7 @@ const getUserMedia = vi.fn()
 beforeEach(() => {
   FakeRecorder.instances = []
   track.stop.mockClear()
+  track.listeners = {}
   getUserMedia.mockReset()
   getUserMedia.mockResolvedValue({ getTracks: () => [track] })
   vi.stubGlobal('MediaRecorder', FakeRecorder)
@@ -54,7 +62,7 @@ async function record() {
 describe('Recorder', () => {
   it('test_tap_records_and_shows_timer', async () => {
     render(<Recorder slug="wf" running />)
-    expect(screen.getByText('Tap to talk')).toBeTruthy()
+    expect(screen.getByText('Tap to talk · keyboard off')).toBeTruthy()
     await record()
     expect(screen.getByText(/● 0:00/)).toBeTruthy()
     expect(screen.getByText('Tap to stop · stops by itself at 5:00')).toBeTruthy()
@@ -111,7 +119,7 @@ describe('Recorder', () => {
     await record()
     await userEvent.click(screen.getByRole('button', { name: 'Stop' }))
     await userEvent.click(await screen.findByRole('button', { name: 'Discard' }))
-    expect(screen.getByText('Tap to talk')).toBeTruthy()
+    expect(screen.getByText('Tap to talk · keyboard off')).toBeTruthy()
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:clip')
   })
 
@@ -136,18 +144,75 @@ describe('Recorder', () => {
     expect(screen.getByRole('button', { name: 'Record' })).toBeTruthy()
   })
 
-  it('runs before() ahead of the recording', async () => {
+  it('runs before() once per Send, ahead of sendVoice', async () => {
     const order: string[] = []
     const before = vi.fn(async () => {
       order.push('before')
     })
-    getUserMedia.mockImplementation(async () => {
-      order.push('mic')
-      return { getTracks: () => [track] }
+    vi.spyOn(api, 'sendVoice').mockImplementation(async () => {
+      order.push('send')
+      return { text: 'x' }
     })
     render(<Recorder slug="wf" running before={before} />)
     await record()
-    expect(order).toEqual(['before', 'mic'])
+    expect(before).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Send' }))
+    await screen.findByText('sent: "x"')
+    expect(order).toEqual(['before', 'send'])
+  })
+
+  it('keeps the clip and skips sendVoice when before() rejects', async () => {
+    const send = vi.spyOn(api, 'sendVoice')
+    render(<Recorder slug="wf" running before={async () => Promise.reject(new Error('Esc failed'))} />)
+    await record()
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Send' }))
+    expect(await screen.findByText('Esc failed')).toBeTruthy()
+    expect(screen.queryByText(/Microphone unavailable/)).toBeNull()
+    expect(send).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy()
+  })
+
+  it('stops the stream when unmounted while getUserMedia is pending', async () => {
+    let resolve!: (s: unknown) => void
+    getUserMedia.mockReturnValue(new Promise((r) => (resolve = r)))
+    const { unmount } = render(<Recorder slug="wf" running />)
+    await userEvent.click(screen.getByRole('button', { name: 'Record' }))
+    unmount()
+    await act(async () => {
+      resolve({ getTracks: () => [track] })
+    })
+    expect(track.stop).toHaveBeenCalled()
+    expect(FakeRecorder.instances).toHaveLength(0)
+  })
+
+  it('lets the browser choose when isTypeSupported is missing', async () => {
+    vi.stubGlobal('MediaRecorder', class extends FakeRecorder {})
+    ;(MediaRecorder as unknown as Record<string, unknown>).isTypeSupported = undefined
+    render(<Recorder slug="wf" running />)
+    await record()
+    expect(FakeRecorder.instances[0].mimeType).toBe('')
+  })
+
+  it('goes to review with the data when the recorder errors', async () => {
+    render(<Recorder slug="wf" running />)
+    await record()
+    const r = FakeRecorder.instances[0]
+    r.ondataavailable?.({ data: new Blob(['abc'], { type: 'audio/webm' }) })
+    act(() => r.onerror?.())
+    expect(await screen.findByText(/recorded · nothing uploaded yet/)).toBeTruthy()
+    expect(screen.getByText(/Recording stopped/)).toBeTruthy()
+    expect(track.stop).toHaveBeenCalled()
+  })
+
+  it('goes to idle with a message when the microphone ends without data', async () => {
+    render(<Recorder slug="wf" running />)
+    await record()
+    act(() => track.listeners.ended?.())
+    expect(await screen.findByText(/Recording stopped/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Record' })).toBeTruthy()
+    expect(track.stop).toHaveBeenCalled()
   })
 
   it('releases the microphone when unmounted mid-recording', async () => {

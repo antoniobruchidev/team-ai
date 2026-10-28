@@ -15,7 +15,7 @@ export default function Recorder({
 }: {
   slug: string
   running: boolean
-  /** Runs before a recording starts (Task 7 sends Esc here). */
+  /** Runs at Send, just before the clip is uploaded (Task 7 sends Esc here). */
   before?: () => Promise<void>
 }) {
   const [phase, setPhase] = useState<Phase>('idle')
@@ -52,6 +52,13 @@ export default function Recorder({
     setClip(null)
   }
 
+  const toReview = (blob: Blob, elapsed: number) => {
+    const url = URL.createObjectURL(blob)
+    urlRef.current = url
+    setClip({ blob, url, secs: elapsed })
+    setPhase('review')
+  }
+
   const stop = async () => {
     const r = rec.current
     if (!r || busy.current) return
@@ -64,33 +71,43 @@ export default function Recorder({
       setPhase('idle')
       return
     }
-    const url = URL.createObjectURL(blob)
-    urlRef.current = url
-    setClip({ blob, url, secs: elapsed })
-    setPhase('review')
+    toReview(blob, elapsed)
   }
 
-  const start = async () => {
+  const start = () => {
     if (busy.current || reason) return
     busy.current = true
     setError('')
     setNote('')
-    const r = new ClipRecorder(() => void stop())
-    try {
-      await before?.()
-      await r.start()
-    } catch (e) {
-      r.dispose()
-      busy.current = false
-      setError(`Microphone unavailable: ${e instanceof Error ? e.message : String(e)}`)
-      setPhase('idle')
-      return
-    }
+    const r = new ClipRecorder(
+      () => void stop(),
+      (blob) => {
+        // The browser ended the recording by itself (microphone revoked, recorder error).
+        rec.current = null
+        const elapsed = Math.min(300, Math.round((Date.now() - startedAt.current) / 1000))
+        if (blob) toReview(blob, elapsed)
+        else setPhase('idle')
+        setError('Recording stopped unexpectedly')
+      },
+    )
     rec.current = r
-    startedAt.current = Date.now()
-    setSecs(0)
-    busy.current = false
-    setPhase('recording')
+    // getUserMedia must be called inside the tap itself, or iOS drops the user gesture.
+    r.start().then(
+      () => {
+        busy.current = false
+        if (rec.current !== r) return
+        startedAt.current = Date.now()
+        setSecs(0)
+        setPhase('recording')
+      },
+      (e: unknown) => {
+        r.dispose()
+        busy.current = false
+        if (rec.current === r) rec.current = null
+        setError(`Microphone unavailable: ${e instanceof Error ? e.message : String(e)}`)
+        setPhase('idle')
+      },
+    )
   }
 
   const send = async () => {
@@ -99,6 +116,7 @@ export default function Recorder({
     setError('')
     setPhase('sending')
     try {
+      await before?.()
       const { text } = await api.sendVoice(slug, clip.blob)
       drop()
       setNote(text ? `sent: "${text}"` : 'nothing heard')
@@ -157,8 +175,8 @@ export default function Recorder({
     <>
       {note && <div className="rec-hint">{note}</div>}
       {error && <div className="opnode-error">{error}</div>}
-      <button type="button" className="rec" aria-label="Record" disabled={!!reason} onClick={() => void start()} />
-      <div className="rec-hint">{reason || 'Tap to talk'}</div>
+      <button type="button" className="rec" aria-label="Record" disabled={!!reason} onClick={start} />
+      <div className="rec-hint">{reason || 'Tap to talk · keyboard off'}</div>
     </>
   )
 }

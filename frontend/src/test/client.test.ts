@@ -78,4 +78,34 @@ describe('api client', () => {
     expect((err as ApiError).status).toBe(409)
     expect((err as ApiError).detail).toEqual({ used_by: ['wf-a', 'wf-b'] })
   })
+
+  it('sendVoice posts FormData with an audio field named by the blob type', async () => {
+    const fn = mockFetch(200, { text: 'hi' })
+    for (const [type, name] of [
+      ['audio/webm;codecs=opus', 'clip.webm'],
+      ['audio/mp4', 'clip.mp4'],
+      ['', 'clip.webm'],
+    ]) {
+      await api.sendVoice('my wf', new Blob(['a'], { type }))
+      const [url, init] = fn.mock.calls.at(-1)!
+      expect(url).toBe('/api/workflows/my%20wf/operator/voice')
+      const file = (init.body as FormData).get('audio') as File
+      expect(file.name).toBe(name)
+      fn.mockResolvedValue(new Response(JSON.stringify({ text: 'hi' })))
+    }
+  })
+
+  it('sendVoice throws the backend detail', async () => {
+    mockFetch(409, { detail: 'a clip is already being transcribed' })
+    const err = await api.sendVoice('w', new Blob(['a'])).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ApiError)
+    expect((err as ApiError).message).toBe('a clip is already being transcribed')
+  })
+
+  it('sendKey posts the key', async () => {
+    const fn = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+    globalThis.fetch = fn as unknown as typeof fetch
+    await api.sendKey('w', 'esc')
+    expect(fn.mock.calls[0][1].body).toBe(JSON.stringify({ key: 'esc' }))
+  })
 })

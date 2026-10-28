@@ -5,6 +5,7 @@ const MIME_TYPES = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm']
 
 /** The first container the browser can record, or undefined to let it choose. */
 export function pickMime(): string | undefined {
+  if (typeof MediaRecorder.isTypeSupported !== 'function') return undefined
   return MIME_TYPES.find((t) => MediaRecorder.isTypeSupported(t))
 }
 
@@ -16,10 +17,13 @@ export class ClipRecorder {
   private dead = false
   private done: ((clip: Blob | null) => void) | null = null
 
-  /** onLimit runs when the 5:00 cap is hit; the owner then calls stop(). */
   private onLimit: () => void
-  constructor(onLimit: () => void) {
+  private onFail: (clip: Blob | null) => void
+  /** onLimit runs at the 5:00 cap (the owner then calls stop()); onFail runs when the browser
+   *  ends the recording itself, with whatever was captured (null if nothing). */
+  constructor(onLimit: () => void, onFail: (clip: Blob | null) => void) {
     this.onLimit = onLimit
+    this.onFail = onFail
   }
 
   get active(): boolean {
@@ -47,6 +51,8 @@ export class ClipRecorder {
       this.done?.(clip)
       this.done = null
     }
+    rec.onerror = () => this.fail()
+    stream.getTracks().forEach((t) => t.addEventListener('ended', () => this.fail()))
     rec.start()
     this.limit = setTimeout(this.onLimit, MAX_RECORD_MS)
   }
@@ -59,6 +65,22 @@ export class ClipRecorder {
       this.done = resolve
       rec.stop()
     })
+  }
+
+  private fail(): void {
+    const rec = this.rec
+    if (!rec || this.dead) return
+    const type = rec.mimeType || 'audio/webm'
+    const clip = this.chunks.length ? new Blob(this.chunks, { type }) : null
+    rec.onstop = null
+    rec.onerror = null
+    if (rec.state !== 'inactive') rec.stop()
+    this.release()
+    if (this.done) {
+      // A stop() is already waiting for the clip; it handles the result.
+      this.done(clip)
+      this.done = null
+    } else this.onFail(clip)
   }
 
   /** Throws the recording away and releases the microphone. */
