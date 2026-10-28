@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import library, login, models, nodes, operator, proposals, runs, secrets, telegram, workflows, ws
+from app.api import library, login, models, nodes, operator, proposals, runs, secrets, telegram, tickets, workflows, ws
 from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate, node_texts
@@ -28,6 +28,7 @@ from app.operator.wake import WakeService
 from app.providers.catalog import Catalog
 from app.store.bus import Bus
 from app.store.runs import RunStore
+from app.store.tickets import TicketStore
 from app.store.secrets import SecretStore
 from app.store.workflows import WorkflowStore
 from app.tokens import TokenStore
@@ -176,7 +177,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.library = LibraryStore(settings.data_dir / "library")
     app.state.library_envs = LibraryEnvs(settings.data_dir / "library-envs")
     app.state.library_lock = asyncio.Lock()
-    for module in (workflows, nodes, models, runs, operator, telegram, secrets, library, proposals):
+    app.state.tickets = TicketStore(app.state.settings.tickets_dir)
+    for module in (workflows, nodes, models, runs, operator, telegram, secrets, library, proposals, tickets):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(ws.router)
     app.include_router(operator.ws_router)
