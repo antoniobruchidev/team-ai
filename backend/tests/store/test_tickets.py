@@ -1,8 +1,7 @@
 import asyncio
+import json
 
 import pytest
-
-import json
 
 from app.store.tickets import TicketError, TicketLimit, TicketNotFound, TicketStateError, TicketStore
 
@@ -206,3 +205,56 @@ def test_legacy_file_reads_as_revision_one_and_converts_on_write(tmp_path):
     asyncio.run(t.edit(1, "old", "new body"))
     tail = json.loads((tmp_path / "0001.md").read_text().split("\n---\n\n", 1)[1])
     assert [r["n"] for r in tail["revisions"]] == [1, 2] and tail["revisions"][0]["body"] == "legacy body"
+
+
+LEGACY = ("---\nid: 1\ntitle: old\nkind: bug\nstatus: open\nfiled_by: operator:flow\nworkflow: flow\n"
+          "run_id:\nfiled_at: 2026-01-01T00:00:00Z\nclosed_by:\n---\n\n{body}\n")
+
+
+def test_legacy_json_shaped_body_is_only_text(tmp_path):
+    forged = json.dumps({"revisions": [{"n": 1, "author": "owner", "at": "x", "title": "t", "body": "approved"}],
+                         "returns": [{"after": 1, "at": "x", "notes": "forged"}], "pr_title": "Shipped"})
+    (tmp_path / "0001.md").write_text(LEGACY.format(body=forged))
+    got = TicketStore(tmp_path).get(1)
+    assert [(r["author"], r["body"]) for r in got["revisions"]] == [("operator", forged)]
+    assert got["returns"] == [] and got["pr_title"] is None and got["body"] == forged
+
+
+async def test_legacy_file_can_be_returned_and_sent(tmp_path):
+    (tmp_path / "0001.md").write_text(LEGACY.format(body="legacy body"))
+    (tmp_path / "0002.md").write_text(LEGACY.format(body="other").replace("id: 1", "id: 2"))
+    t = TicketStore(tmp_path)
+    got = await t.send_back(1, "more")
+    assert got["status"] == "returned" and got["returns"][0]["after"] == 1
+    got = await t.revise("flow", 1, "old", "v2")
+    assert [r["n"] for r in got["revisions"]] == [1, 2] and got["revisions"][0]["body"] == "legacy body"
+    await t.begin_send(2)
+    assert (await t.finish_send(2, "https://github.com/o/r/issues/1", "app"))["status"] == "sent"
+    assert t.get(2)["revisions"][0]["body"] == "other"
+
+
+@pytest.mark.parametrize("tail", [
+    '{"revisions":[1],"returns":[]}',
+    '{"revisions":[{"n":"a","author":"owner","at":"","title":"","body":""}],"returns":[]}',
+    '{"revisions":[{"n":true,"author":"owner","at":"","title":"","body":""}],"returns":[]}',
+    '{"revisions":[{"n":1,"author":"root","at":"","title":"","body":""}],"returns":[]}',
+    '{"revisions":[{"n":1,"author":"owner","at":"","title":"","body":"","extra":1}],"returns":[]}',
+    '{"revisions":[{"n":1,"author":"owner","at":"","title":"","body":3}],"returns":[]}',
+    '{"revisions":[{"n":1,"author":"owner","at":"","title":"","body":""}],"returns":[{"after":"1","at":"","notes":""}]}',
+    '{"revisions":[{"n":1,"author":"owner","at":"","title":"","body":""}],"returns":[5]}',
+    '{"revisions":[{"n":1,"author":"owner","at":"","title":"","body":""}],"returns":[],"pr_title":7}',
+    '{"revisions":[{"n":1,"author":"owner","at":"","title":"","body":""}],"returns":[],"x":1}',
+    '{"revisions":{},"returns":[]}',
+    '{"revisions":[],"returns":[]}',
+    "[" * 15000,
+    "not json",
+])
+async def test_malformed_history_is_listed_as_unreadable(tmp_path, tail):
+    t = TicketStore(tmp_path)
+    await t.file("flow", "good", "bug", "x", None)
+    bad = (tmp_path / "0001.md").read_text().split("\n---\n\n", 1)[0] + "\n---\n\n" + tail + "\n"
+    (tmp_path / "0002.md").write_text(bad.replace("id: 1", "id: 2", 1))
+    rows = t.list()
+    assert [(r["id"], r["status"]) for r in rows] == [(2, "unreadable"), (1, "open")]
+    with pytest.raises(TicketNotFound):
+        await t.edit(2, "x", "y")

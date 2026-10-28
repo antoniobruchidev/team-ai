@@ -17,7 +17,7 @@ COUNTED = ("open", "returned", "sending")  # states that count toward MAX_OPEN
 GITHUB_URL = re.compile(r"https://github\.com/\S+")
 COMMIT = re.compile(r"[0-9a-fA-F]{7,40}")
 FIELDS = ("id", "title", "kind", "status", "filed_by", "workflow", "run_id", "filed_at", "closed_by",
-          "issue", "pr", "merge_commit", "auth", "dismissed", "pr_closed_unmerged")
+          "format", "issue", "pr", "merge_commit", "auth", "dismissed", "pr_closed_unmerged")
 REQUIRED = ("id", "title", "kind", "status", "workflow")
 
 
@@ -62,23 +62,39 @@ def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _history(rest: str) -> dict | None:
-    """The part after the header is one JSON object; anything else is a legacy plain-text body."""
+def _is(value, kind: type) -> bool:
+    return isinstance(value, kind) and not isinstance(value, bool)
+
+
+def _history(rest: str) -> dict:
+    """A format-2 tail is one JSON object of exactly the shapes the store writes; anything else is unreadable."""
     try:
         data = json.loads(rest)
-    except ValueError:
-        return None
-    if isinstance(data, dict) and isinstance(data.get("revisions"), list) and isinstance(data.get("returns"), list):
-        return data
-    return None
+    except (ValueError, RecursionError):
+        raise ValueError("bad ticket history") from None
+    if not isinstance(data, dict) or not {"revisions", "returns"} <= data.keys() <= {"revisions", "returns", "pr_title"}:
+        raise ValueError("bad ticket history")
+    if not isinstance(data.get("pr_title", ""), str):
+        raise ValueError("bad pr_title")
+    for r in data["revisions"] if isinstance(data["revisions"], list) else [None]:
+        if not (isinstance(r, dict) and r.keys() == {"n", "author", "at", "title", "body"} and _is(r["n"], int)
+                and r["author"] in ("operator", "owner")
+                and all(isinstance(r[k], str) for k in ("at", "title", "body"))):
+            raise ValueError("bad revision")
+    for r in data["returns"] if isinstance(data["returns"], list) else [None]:
+        if not (isinstance(r, dict) and r.keys() == {"after", "at", "notes"} and _is(r["after"], int)
+                and isinstance(r["at"], str) and isinstance(r["notes"], str)):
+            raise ValueError("bad return")
+    return data
 
 
 def _ticket(name: str, text: str) -> dict:
     header, rest = _parse(text)
     if any(k not in header for k in REQUIRED):
         raise ValueError("missing header field")
-    data = _history(rest)
-    if data is None:  # legacy: the body is revision 1 by the operator
+    if header.get("format") == "2":
+        data = _history(rest)
+    else:  # legacy: the whole tail is revision 1's body by the operator, never parsed
         data = {"revisions": [{"n": 1, "author": "operator", "at": header.get("filed_at", ""),
                                "title": header["title"], "body": rest}], "returns": []}
     revisions = data["revisions"]
@@ -103,6 +119,7 @@ def _ticket(name: str, text: str) -> dict:
 def _render(t: dict) -> str:
     """Header values are one-line fields the store validated; all free text lives in the JSON object."""
     values = {k: t.get(k) for k in FIELDS}
+    values["format"] = "2"
     values["pr_closed_unmerged"] = "true" if t.get("pr_closed_unmerged") else ""
     header = "".join(f"{k}: {values[k] if values[k] is not None else ''}\n".replace(": \n", ":\n") for k in FIELDS)
     data = {"revisions": t["revisions"], "returns": t["returns"]}
@@ -144,7 +161,7 @@ class TicketStore:
         for name in self._names():
             try:
                 rows.append(_ticket(name, (self.dir / name).read_text()))
-            except (ValueError, OSError):  # UnicodeDecodeError is a ValueError
+            except (ValueError, OSError, RecursionError):  # UnicodeDecodeError is a ValueError
                 rows.append(_unreadable(name))
         rows.sort(key=lambda r: r["id"], reverse=True)
         return rows
