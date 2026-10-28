@@ -4,7 +4,7 @@ import { useTickets } from '../store/tickets'
 import { useWindows } from '../store/windows'
 import type { GitHubStatus, Ticket, TicketAuth, TicketOutgoing, TicketRevision, TicketRow } from '../types'
 import FloatingWindow from './FloatingWindow'
-import GitHubDialog from './GitHubDialog'
+import GitHubDialog, { EXPOSED } from './GitHubDialog'
 import { lineDiff } from './lineDiff'
 import Markdown from './Markdown'
 
@@ -234,7 +234,7 @@ function TicketView({
 
       {error && <div className="tk-error">{error}</div>}
 
-      {mode === 'view' && (ticket.status === 'open' || ticket.status === 'returned') && (
+      {mode === 'view' && (ticket.status === 'open' || ticket.status === 'returned' || ticket.status === 'sent') && (
         <div className="tk-actions">
           {ticket.status === 'open' && (
             <>
@@ -271,6 +271,7 @@ function SendDialog({ ticket, onClose, onSent }: { ticket: Ticket; onClose: () =
   const [error, setError] = useState<string | null>(null)
   const [setup, setSetup] = useState(false)
   const configured = github?.configured ?? false
+  const ready = configured && !github?.exposed
 
   useEffect(() => {
     api.github().then(
@@ -280,7 +281,7 @@ function SendDialog({ ticket, onClose, onSent }: { ticket: Ticket; onClose: () =
   }, [])
 
   useEffect(() => {
-    if (!configured) return
+    if (!ready) return
     let stale = false
     api.outgoingTicket(id, auth).then(
       (o) => !stale && setOut(o),
@@ -289,7 +290,7 @@ function SendDialog({ ticket, onClose, onSent }: { ticket: Ticket; onClose: () =
     return () => {
       stale = true
     }
-  }, [id, auth, configured, reload])
+  }, [id, auth, ready, reload])
 
   // the text on screen belongs to the other switch position: drop it until the new one arrives
   const flip = (next: TicketAuth) => {
@@ -331,7 +332,8 @@ function SendDialog({ ticket, onClose, onSent }: { ticket: Ticket; onClose: () =
             </div>
           </>
         )}
-        {configured && (
+        {configured && github?.exposed && <div className="tk-error">{EXPOSED}</div>}
+        {ready && (
           <>
             <fieldset className="tg-field">
               <legend>Run Claude with</legend>
@@ -355,12 +357,14 @@ function SendDialog({ ticket, onClose, onSent }: { ticket: Ticket; onClose: () =
                 <pre className="tk-outgoing-body">{out.body}</pre>
               </div>
             )}
-            <div>`main` must be protected on GitHub: pull requests only, with your review.</div>
+            <div>
+              <code>main</code> must be protected on GitHub: pull requests only, with your review.
+            </div>
           </>
         )}
         {error && <div className="tk-error">{error}</div>}
         <div className="hid-actions">
-          {configured && (
+          {ready && (
             <button type="button" disabled={busy || !out} onClick={() => void send()}>
               Send
             </button>

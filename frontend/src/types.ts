@@ -225,6 +225,8 @@ export interface GitHubStatus {
   repo: string | null
   default_auth: TicketAuth
   error: string | null
+  /** The operator shares the owner's OS user: the backend refuses a token and Send. */
+  exposed: boolean
 }
 
 export interface WorkflowChanged {

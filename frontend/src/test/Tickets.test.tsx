@@ -26,7 +26,7 @@ beforeEach(() => {
   vi.mocked(api.editTicket).mockReset()
   vi.mocked(api.returnTicket).mockReset()
   vi.mocked(api.dismissTicket).mockReset()
-  vi.mocked(api.github).mockReset().mockResolvedValue({ configured: true, repo: 'o/r', default_auth: 'subscription', error: null })
+  vi.mocked(api.github).mockReset().mockResolvedValue({ configured: true, repo: 'o/r', default_auth: 'subscription', error: null, exposed: false })
   vi.mocked(api.outgoingTicket).mockReset()
   vi.mocked(api.sendTicket).mockReset()
   useTickets.setState({ rows: [], error: null })
@@ -142,7 +142,7 @@ describe('Tickets', () => {
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
     expect(screen.getByText(/pull request was closed without merging/)).toBeInTheDocument()
-    expect(buttons()).toEqual(['Back', 'Close'])
+    expect(buttons()).toEqual(['Back', 'Close', 'Dismiss'])
   })
 
   it('also links the pull request of a sent ticket whose pull request was closed', async () => {
@@ -170,7 +170,10 @@ describe('Tickets', () => {
       expect(pre.querySelector('b')).toBeNull()
       expect(within(dlg).getByText('T2b')).toBeInTheDocument()
       expect(within(dlg).getByText('claude:subscription')).toBeInTheDocument()
-      expect(within(dlg).getByText('`main` must be protected on GitHub: pull requests only, with your review.')).toBeInTheDocument()
+      const reminder = within(dlg).getByText(
+        (_, el) => el?.tagName === 'DIV' && el.textContent === 'main must be protected on GitHub: pull requests only, with your review.',
+      )
+      expect(reminder.querySelector('code')?.textContent).toBe('main')
       expect((within(dlg).getByRole('radio', { name: 'Subscription' }) as HTMLInputElement).checked).toBe(true)
     })
 
@@ -188,14 +191,14 @@ describe('Tickets', () => {
     })
 
     it('starts on the saved default', async () => {
-      vi.mocked(api.github).mockResolvedValue({ configured: true, repo: 'o/r', default_auth: 'api', error: null })
+      vi.mocked(api.github).mockResolvedValue({ configured: true, repo: 'o/r', default_auth: 'api', error: null, exposed: false })
       const dlg = await start()
       await within(dlg).findByText('claude:api')
       expect(api.outgoingTicket).toHaveBeenCalledWith(2, 'api')
     })
 
     it('explains when GitHub is not set up and opens the GitHub dialog instead of Send', async () => {
-      vi.mocked(api.github).mockResolvedValue({ configured: false, repo: null, default_auth: 'subscription', error: null })
+      vi.mocked(api.github).mockResolvedValue({ configured: false, repo: null, default_auth: 'subscription', error: null, exposed: false })
       const dlg = await start()
       expect(await within(dlg).findByText(/GitHub is not set up/)).toBeInTheDocument()
       expect(within(dlg).queryByRole('button', { name: 'Send' })).toBeNull()
@@ -224,6 +227,25 @@ describe('Tickets', () => {
       expect(api.sendTicket).toHaveBeenCalledTimes(1)
       await userEvent.click(within(dlg).getByRole('button', { name: 'Send' }))
       expect(api.sendTicket).toHaveBeenLastCalledWith(2, 'subscription', 9)
+    })
+
+    it('shows why instead of Send while the operator runs as the owner', async () => {
+      vi.mocked(api.github).mockResolvedValue({ configured: true, repo: 'o/r', default_auth: 'subscription', error: null, exposed: true })
+      const dlg = await start()
+      expect(
+        await within(dlg).findByText('the operator must run as its own OS user: see scripts/setup-operator-user.sh'),
+      ).toBeInTheDocument()
+      expect(within(dlg).queryByRole('button', { name: 'Send' })).toBeNull()
+      expect(api.outgoingTicket).not.toHaveBeenCalled()
+    })
+
+    it('shows the message and keeps Send disabled when the ticket is no longer open', async () => {
+      vi.mocked(api.outgoingTicket).mockRejectedValue(new ApiError(409, 'ticket 2 is sent, not open'))
+      await openTicket(full('open'))
+      await userEvent.click(screen.getByRole('button', { name: 'Send to Claude' }))
+      const dlg = await screen.findByRole('dialog', { name: 'Send to Claude' })
+      expect(await within(dlg).findByText('ticket 2 is sent, not open')).toBeInTheDocument()
+      expect(within(dlg).getByRole('button', { name: 'Send' })).toBeDisabled()
     })
 
     it('Cancel closes without sending', async () => {
@@ -285,6 +307,16 @@ describe('Tickets', () => {
     expect(api.returnTicket).toHaveBeenCalledWith(2, 'please add a repro')
     expect(await screen.findByText(/waiting for the operator/)).toBeInTheDocument()
     expect(screen.getByText('please add a repro')).toBeInTheDocument()
+  })
+
+  it('dismisses a sent ticket', async () => {
+    await openTicket(full('sent', { issue: 'https://github.com/o/r/issues/5', pr_closed_unmerged: true }))
+    await userEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    await userEvent.type(screen.getByLabelText('Reason'), 'pull request closed')
+    vi.mocked(api.dismissTicket).mockResolvedValue(full('closed', { dismissed: 'pull request closed' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm dismiss' }))
+    expect(api.dismissTicket).toHaveBeenCalledWith(2, 'pull request closed')
+    expect(await screen.findByText(/Dismissed: pull request closed/)).toBeInTheDocument()
   })
 
   it('dismisses with a reason', async () => {

@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react'
 import { api, apiMessage } from '../api/client'
 import type { GitHubStatus, TicketAuth } from '../types'
 
+/** The backend's refusal while the operator could read the token; shown before the owner tries. */
+export const EXPOSED = 'the operator must run as its own OS user: see scripts/setup-operator-user.sh'
+
 export default function GitHubDialog({ onClose }: { onClose: () => void }) {
   const [status, setStatus] = useState<GitHubStatus | null>(null)
   const [token, setToken] = useState('')
@@ -58,17 +61,21 @@ export default function GitHubDialog({ onClose }: { onClose: () => void }) {
       <div className="hid-dialog" role="dialog" aria-modal="true" aria-label="GitHub">
         <div className="hid-head">GitHub</div>
         {status?.configured ? <div>Repository {status.repo}. A token is set.</div> : status && <div>No token is set.</div>}
-        <label className="tg-field">
-          Token
-          <input
-            type="password"
-            className="sf-input"
-            autoComplete="off"
-            autoFocus
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-          />
-        </label>
+        {status?.exposed ? (
+          <div className="sf-error">{EXPOSED}</div>
+        ) : (
+          <label className="tg-field">
+            Token
+            <input
+              type="password"
+              className="sf-input"
+              autoComplete="off"
+              autoFocus
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+            />
+          </label>
+        )}
         <fieldset className="tg-field">
           <legend>Send to Claude with</legend>
           <label>
