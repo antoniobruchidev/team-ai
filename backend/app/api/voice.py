@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import logging
 import os
@@ -26,10 +27,10 @@ _KEEP = {"\n", "\t"}
 
 
 def paste_bytes(text: str) -> bytes:
-    """The text as one bracketed paste, then Enter. Escapes and other control characters are
+    """The text as one bracketed paste (Enter is written separately). Escapes and other control characters are
     removed first, so nothing in a transcript can end the paste early or act as a keystroke."""
     clean = "".join(c for c in text if c in _KEEP or (ord(c) >= 0x20 and not 0x7F <= ord(c) <= 0x9F))
-    return b"\x1b[200~" + clean.encode() + b"\x1b[201~\r"
+    return b"\x1b[200~" + clean.encode() + b"\x1b[201~"
 
 
 class KeyRequest(BaseModel):
@@ -97,7 +98,15 @@ async def send_voice(slug: str, request: Request) -> dict:
             raise HTTPException(504 if isinstance(e, TranscribeTimeout) else 502, str(e)) from None
         if not text:
             return {"text": ""}
+        # The session can die or restart while a clip is transcribed.
+        if request.app.state.operator.process(slug) is not proc:
+            raise HTTPException(409, "the operator is not running")
         proc.write(paste_bytes(text))
+        # Claude Code can read an Enter in the same chunk as a paste as part of the paste.
+        await asyncio.sleep(0.15)
+        if request.app.state.operator.process(slug) is not proc:
+            raise HTTPException(409, "the operator is not running")
+        proc.write(b"\r")
         request.app.state.replies.note_cause(slug, "owner")
         return {"text": text}
     finally:
@@ -110,7 +119,7 @@ async def send_voice(slug: str, request: Request) -> dict:
 
 
 @router.post("/workflows/{slug}/operator/key", status_code=204, dependencies=[Depends(require_owner)])
-def send_key(slug: str, body: KeyRequest, request: Request) -> Response:
+async def send_key(slug: str, body: KeyRequest, request: Request) -> Response:
     proc = _running(request, slug)
     proc.write(b"\x1b" if body.key == "esc" else body.key.encode())
     request.app.state.replies.note_cause(slug, "owner")

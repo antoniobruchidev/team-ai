@@ -51,19 +51,19 @@ def _voice_dir(client):
 
 
 def test_paste_wraps_and_submits():
-    assert paste_bytes("ciao") == b"\x1b[200~ciao\x1b[201~\r"
+    assert paste_bytes("ciao") == b"\x1b[200~ciao\x1b[201~"
 
 
 def test_paste_strips_escapes():
-    assert paste_bytes("a\x1b[201~b\x07c\n") == b"\x1b[200~a[201~bc\n\x1b[201~\r"
+    assert paste_bytes("a\x1b[201~b\x07c\n") == b"\x1b[200~a[201~bc\n\x1b[201~"
 
 
 def test_paste_strips_c1_controls():
-    assert paste_bytes("a\u009b201~b") == b"\x1b[200~a201~b\x1b[201~\r"
+    assert paste_bytes("a\u009b201~b") == b"\x1b[200~a201~b\x1b[201~"
 
 
 def test_paste_strips_del_and_keeps_tab():
-    assert paste_bytes("a\x7fb\tc") == b"\x1b[200~ab\tc\x1b[201~\r"
+    assert paste_bytes("a\x7fb\tc") == b"\x1b[200~ab\tc\x1b[201~"
 
 
 def test_voice_types_into_pty(client, proc):
@@ -71,7 +71,7 @@ def test_voice_types_into_pty(client, proc):
     r = client.post("/api/workflows/flow/operator/voice", files=_clip())
     assert r.status_code == 200, r.text
     assert r.json() == {"text": "ciao mondo"}
-    assert proc.writes == [b"\x1b[200~ciao mondo\x1b[201~\r"]
+    assert proc.writes == [b"\x1b[200~ciao mondo\x1b[201~", b"\r"]
 
 
 def test_voice_accepts_by_name_when_type_is_odd(client, proc):
@@ -127,7 +127,7 @@ def test_voice_concurrent_409(client, proc):
         gate.set()
         t.join(10)
     assert first["r"].status_code == 200
-    assert len(proc.writes) == 1
+    assert len(proc.writes) == 2
 
 
 def test_voice_not_running_409(client):
@@ -263,3 +263,50 @@ def test_voice_dir_is_0700_even_when_it_existed(settings):
     d.chmod(0o775)
     with TestClient(create_app(settings)):
         assert d.stat().st_mode & 0o777 == 0o700
+
+
+def test_voice_pastes_then_enter_as_two_writes(client, proc):
+    client.app.state.transcriber = FakeTranscriber("ciao")
+    assert client.post("/api/workflows/flow/operator/voice", files=_clip()).status_code == 200
+    assert proc.writes == [b"\x1b[200~ciao\x1b[201~", b"\r"]
+
+
+def test_voice_operator_gone_after_transcribing_409(client, proc):
+    t = FakeTranscriber("ciao")
+    real = t.transcribe
+
+    async def gone(path):
+        text = await real(path)
+        client.app.state.operator.process = lambda slug: None
+        return text
+
+    t.transcribe = gone
+    client.app.state.transcriber = t
+    r = client.post("/api/workflows/flow/operator/voice", files=_clip())
+    assert r.status_code == 409
+    assert r.json()["detail"] == "the operator is not running"
+    assert proc.writes == []
+
+
+def test_voice_operator_replaced_after_transcribing_409(client, proc):
+    t = FakeTranscriber("ciao")
+    real = t.transcribe
+    other = FakeProc()
+
+    async def swapped(path):
+        text = await real(path)
+        client.app.state.operator.process = lambda slug: other
+        return text
+
+    t.transcribe = swapped
+    client.app.state.transcriber = t
+    r = client.post("/api/workflows/flow/operator/voice", files=_clip())
+    assert r.status_code == 409
+    assert proc.writes == [] and other.writes == []
+
+
+def test_send_key_runs_on_the_event_loop():
+    import inspect
+    from app.api.voice import send_key
+
+    assert inspect.iscoroutinefunction(send_key)

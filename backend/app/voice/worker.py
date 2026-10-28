@@ -17,7 +17,7 @@ def transcribe_clip(model, path: str, expect: str | None, fallback: str | None) 
     # A forced language is reported back as detected, so the first pass must
     # auto-detect for the comparison to mean anything.
     text, detected = _transcribe(model, path, None)
-    if expect and detected != expect and fallback:
+    if expect and detected not in (expect, fallback) and fallback:
         text, _ = _transcribe(model, path, fallback)
     return text
 

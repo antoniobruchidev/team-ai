@@ -95,6 +95,14 @@ def test_worker_keeps_first_pass_when_expected_language_detected():
     assert m.calls == [None]
 
 
+def test_worker_keeps_first_pass_when_fallback_language_detected():
+    from app.voice.worker import transcribe_clip
+
+    m = _Model("en")
+    assert transcribe_clip(m, "p", "it", "en") == "ciao mondo"
+    assert m.calls == [None]
+
+
 def test_worker_reruns_with_fallback_when_other_language_detected():
     from app.voice.worker import transcribe_clip
 
