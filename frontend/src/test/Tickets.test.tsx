@@ -65,6 +65,25 @@ describe('Tickets', () => {
     expect(names.sort()).toEqual(['Back', 'Close'])
   })
 
+  it('goes back to the list', async () => {
+    useWindows.setState({ ticketsOpen: true })
+    render(<TicketsBadge />)
+    await userEvent.click(await screen.findByRole('button', { name: /#2 T2/ }))
+    await screen.findByText('bold')
+    await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(screen.queryByRole('button', { name: 'Back' })).toBeNull()
+    expect(screen.queryByText('bold')).toBeNull()
+    expect(screen.getByRole('button', { name: /#1 T1/ })).toBeInTheDocument()
+  })
+
+  it('shows an error when the ticket cannot be fetched', async () => {
+    vi.mocked(api.ticket).mockRejectedValue(new Error('gone'))
+    useWindows.setState({ ticketsOpen: true })
+    render(<TicketsBadge />)
+    await userEvent.click(await screen.findByRole('button', { name: /#2 T2/ }))
+    expect(await screen.findByText(/Could not load the ticket: gone/)).toBeInTheDocument()
+  })
+
   it('shows a load error', async () => {
     vi.mocked(api.tickets).mockRejectedValue(new Error('down'))
     useWindows.setState({ ticketsOpen: true })

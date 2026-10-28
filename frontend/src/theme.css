@@ -921,7 +921,9 @@ body {
 .md th, .md td { border: 1px solid var(--line); padding: 3px 8px; }
 
 /* --- tickets window: list and ticket side by side, one at a time on the phone --- */
-.fw.tk-win { width: 720px; height: 460px; }
+@media (min-width: 641px) {
+  .fw.tk-win { width: 720px; height: 460px; }
+}
 .tk-split { display: flex; gap: 12px; height: 100%; min-height: 0; }
 .tk-list { flex: 0 0 240px; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
 .tk-detail { flex: 1; min-width: 0; overflow: auto; }
