@@ -55,7 +55,12 @@ async def test_repo_refuses_non_github(settings, url, code):
 
 async def test_status_defaults(settings):
     s = await make(settings, ok_repo).status()
-    assert s == {"configured": False, "repo": "acme/widgets", "default_auth": "subscription", "error": None}
+    assert s == {"configured": False, "repo": "acme/widgets", "default_auth": "subscription", "error": None, "exposed": True}
+
+
+async def test_status_is_not_exposed_with_an_operator_os_user(settings):
+    settings.operator_os_user = "harness-operator"
+    assert (await make(settings, ok_repo).status())["exposed"] is False
 
 
 async def test_status_without_a_github_origin(settings):
@@ -72,7 +77,7 @@ async def test_configure_probes_and_stores_the_token(settings):
 
     svc = make(settings, handler)
     s = await svc.configure(TOKEN, "api")
-    assert s == {"configured": True, "repo": "acme/widgets", "default_auth": "api", "error": None}
+    assert s == {"configured": True, "repo": "acme/widgets", "default_auth": "api", "error": None, "exposed": True}
     req = seen[0]
     assert req.method == "GET" and req.url.path == "/repos/acme/widgets"
     assert req.headers["authorization"] == f"Bearer {TOKEN}"
@@ -123,7 +128,7 @@ async def test_create_issue_sends_title_body_labels(settings):
     def handler(request):
         seen.append(request)
         if request.method == "POST":
-            return httpx.Response(201, json={"html_url": "https://github.com/acme/widgets/issues/7"})
+            return httpx.Response(201, json={"html_url": "https://github.com/acme/widgets/issues/7", "labels": [{"name": "claude:api"}]})
         return httpx.Response(200, json={})
 
     svc = make(settings, handler)
@@ -145,6 +150,17 @@ async def test_create_issue_failure_and_no_token(settings, caplog):
     with pytest.raises(GitHubError) as e:
         await svc.create_issue("t", "b", [])
     assert "422" in str(e.value) and TOKEN not in str(e.value) and TOKEN not in caplog.text
+
+
+async def test_create_issue_refuses_a_dropped_label(settings):
+    issue = "https://github.com/acme/widgets/issues/7"
+    svc = stored(settings, lambda r: httpx.Response(201, json={"html_url": issue, "labels": []}))
+    with pytest.raises(GitHubError) as e:
+        await svc.create_issue("t", "b", ["claude:api"])
+    assert str(e.value) == (
+        "GitHub dropped the label claude:api: check the token can set labels and the label exists"
+        f" (issue {issue} was created without it)"
+    )
 
 
 def stored(settings, handler):

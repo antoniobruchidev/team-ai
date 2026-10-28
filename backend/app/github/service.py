@@ -39,6 +39,9 @@ def issue_text(ticket: dict) -> tuple[str, str]:
     return f"Ticket {ticket['id']}: {ticket['title']}", f"{ISSUE_NOTE}\n\n{head}\n\n{ticket['body']}"
 
 
+EXPOSED = "the operator must run as its own OS user: see scripts/setup-operator-user.sh"
+
+
 class GitHubError(Exception):
     """A GitHub failure. The message never contains the token."""
 
@@ -109,6 +112,8 @@ class GitHubService:
         return {
             "configured": self._token_file.is_file(), "repo": repo,
             "default_auth": self._default_auth(), "error": error,
+            # The operator shares the owner's OS user, so its Bash could read the token.
+            "exposed": self._settings.operator_os_user is None,
         }
 
     async def _request(self, token: str, method: str, path: str, **kw) -> httpx.Response:
@@ -173,6 +178,14 @@ class GitHubService:
         url = made.get("html_url") if isinstance(made, dict) else None
         if not isinstance(url, str):
             raise GitHubError("GitHub did not return an issue URL")
+        # GitHub drops a label the token may not set without failing; without it claude.yml never runs.
+        got = {label.get("name") for label in made.get("labels") or [] if isinstance(label, dict)}
+        for label in labels:
+            if label not in got:
+                raise GitHubError(
+                    f"GitHub dropped the label {label}: check the token can set labels and the label exists"
+                    f" (issue {url} was created without it)"
+                )
         return url
 
     @staticmethod

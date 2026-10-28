@@ -14,7 +14,7 @@ from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate, node_texts
 from app.engine.runner import RunManager, RunNotLive
 from app.github.service import GitHubService, _run_git
-from app.github.watch import Watcher, live_check
+from app.github.watch import Watcher, live_check, startup_head
 from app.library.envs import LibraryEnvs
 from app.library.node import LibraryNodeType
 from app.library.proposals import ProposalService
@@ -146,17 +146,25 @@ async def lifespan(app: FastAPI):
                 await escalations.on_guard_tripped(live, event)
 
         manager.on_guard_tripped = on_guard_tripped
-        watcher = Watcher(app.state.tickets, app.state.github)
+        app.state.git = _run_git
+        # The running code is this commit until the next restart, whatever `git pull` does meanwhile.
+        app.state.startup_head = await startup_head(_run_git)
+
+        async def check_live():
+            try:
+                await live_check(app.state.tickets, app.state.git, wake, run_store, app.state.startup_head)
+            except Exception:  # noqa: BLE001 - a failed check must not stop the app
+                log.exception("live check failed")
+
+        app.state.check_live = check_live
+        watcher = Watcher(app.state.tickets, app.state.github, on_changed=check_live)
         resend: asyncio.Task | None = None
         timer: asyncio.Task | None = None
         try:
             resend = asyncio.create_task(wake.run_resend_loop())
             timer = asyncio.create_task(escalations.run_loop())
             await app.state.telegram.start()
-            try:
-                await live_check(app.state.tickets, _run_git, wake, run_store)
-            except Exception:  # noqa: BLE001 - a failed check must not stop the app
-                log.exception("live check failed")
+            await check_live()
             watcher.start()
             yield
             await app.state.operator.shutdown()

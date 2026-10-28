@@ -279,7 +279,7 @@ class TicketStore:
             raise TicketError(f"reason must be 1 to {REASON_MAX} characters")
         async with self._lock:
             t = self._load(id)
-            self._expect(t, "open", "returned")
+            self._expect(t, "open", "returned", "sent")  # sent: its pull request closed unmerged, or never came
             t["status"], t["dismissed"] = "closed", reason
             return self._save(t)
 

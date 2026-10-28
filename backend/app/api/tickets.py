@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.api.identity import Principal, principal, require_owner, require_same_slug
-from app.github.service import GitHubError, issue_text
+from app.github.service import EXPOSED, GitHubError, issue_text
 from app.github.watch import poll_once
 from app.nodes.builtin.operator import TICKET
 from app.store.tickets import TicketError, TicketLimit, TicketNotFound, TicketStateError
@@ -70,7 +70,10 @@ async def list_tickets(request: Request, p: Principal = Depends(principal)) -> l
 
 @router.post("/tickets/refresh")
 async def refresh_tickets(request: Request, _: Principal = Depends(require_owner)) -> list[int]:
-    return await poll_once(request.app.state.tickets, request.app.state.github)
+    changed = await poll_once(request.app.state.tickets, request.app.state.github)
+    if changed:  # a pull request merged since startup may already be in the running checkout
+        await request.app.state.check_live()
+    return changed
 
 
 @router.get("/tickets/{id}")
@@ -122,6 +125,8 @@ async def outgoing(
         ticket = request.app.state.tickets.get(id)
     except TicketNotFound:
         raise HTTPException(404, "no such ticket")
+    if ticket["status"] != "open":
+        raise HTTPException(409, f"ticket {id} is {ticket['status']}, not open")
     auth = auth or (await request.app.state.github.status())["default_auth"]
     title, body = issue_text(ticket)
     return {"title": title, "body": body, "labels": [f"claude:{auth}"], "revision": ticket["revisions"][-1]["n"]}
@@ -130,8 +135,11 @@ async def outgoing(
 @router.post("/tickets/{id}/send")
 async def send_ticket(id: int, body: SendBody, request: Request, _: Principal = Depends(require_owner)) -> dict:
     github, tickets = request.app.state.github, request.app.state.tickets
-    if not (await github.status())["configured"]:
+    status = await github.status()
+    if not status["configured"]:
         raise HTTPException(409, "GitHub is not set up")
+    if status["exposed"]:
+        raise HTTPException(409, EXPOSED)
     await _review(tickets.begin_send(id, body.revision))  # the lock: a second send finds `sending`, a stale revision is refused
     try:
         title, text = issue_text(tickets.get(id))

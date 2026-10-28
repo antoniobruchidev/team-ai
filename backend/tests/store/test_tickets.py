@@ -271,3 +271,13 @@ async def test_reset_stranded_reopens_sending_tickets(tmp_path):
     assert await t.reset_stranded() == [1, 3]
     assert [r["status"] for r in sorted(t.list(), key=lambda r: r["id"])] == ["open", "sent", "open"]
     assert await t.reset_stranded() == []
+
+
+async def test_a_sent_ticket_can_be_dismissed(tmp_path):
+    t = TicketStore(tmp_path)
+    await t.file("flow", "x", "bug", "b", None)
+    await t.begin_send(1)
+    await t.finish_send(1, "https://github.com/o/r/issues/5", "api")
+    await t.mark_pr_closed(1, "https://github.com/o/r/pull/6")
+    got = await t.dismiss(1, "the pull request was closed")
+    assert got["status"] == "closed" and got["dismissed"] == "the pull request was closed"

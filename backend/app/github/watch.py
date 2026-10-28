@@ -51,23 +51,35 @@ async def poll_once(tickets, github) -> list[int]:
     return changed
 
 
-async def live_check(tickets, git: Git, wake, run_store) -> list[int]:
-    """Close the merged tickets whose merge commit is in the running checkout and wake their operators."""
+async def startup_head(git: Git) -> str | None:
+    """The commit the running code was started from; None when this is not a git checkout."""
+    try:
+        code, out = await git(["rev-parse", "HEAD"])
+    except OSError:
+        return None
+    return (out.strip() or None) if code == 0 else None
+
+
+async def live_check(tickets, git: Git, wake, run_store, head: str | None) -> list[int]:
+    """Close the merged tickets whose merge commit is in `head`, the running checkout, and wake their operators."""
+    if head is None:
+        log.info("live check skipped: the backend did not start from a git checkout")
+        return []
     closed = []
     for row in tickets.list():
         if row["status"] != "merged" or not row.get("merge_commit"):
             continue
         commit = row["merge_commit"]
         try:
-            code, _ = await git(["merge-base", "--is-ancestor", commit, "HEAD"])
+            code, _ = await git(["merge-base", "--is-ancestor", commit, head])
         except OSError as exc:
             log.info("live check skipped: git is not available (%s)", type(exc).__name__)
             return closed
         if code == 1:  # not an ancestor: not live yet
             continue
-        if code != 0:  # not a checkout, or the commit is unknown here
-            log.info("live check skipped: git exited %s", code)
-            return closed
+        if code != 0:  # the commit is unknown here (not fetched yet): not live yet
+            log.info("ticket %s: live check skipped, git exited %s", row["id"], code)
+            continue
         try:
             slug = row["workflow"]
             mode = (await run_store.get_workflow_settings(slug))["operator_mode"]
@@ -83,10 +95,16 @@ async def live_check(tickets, git: Git, wake, run_store) -> list[int]:
 
 
 class Watcher:
-    """Polls GitHub every `interval` seconds while it is configured; never raises out of its loop."""
+    """Polls GitHub every `interval` seconds while it is configured; never raises out of its loop.
 
-    def __init__(self, tickets, github, interval: float = INTERVAL):
+    `on_changed` runs after a poll that changed a ticket: a pull request merged since startup may already be live.
+    """
+
+    def __init__(
+        self, tickets, github, interval: float = INTERVAL, on_changed: Callable[[], Awaitable[None]] | None = None,
+    ):
         self._tickets, self._github, self._interval = tickets, github, interval
+        self._on_changed = on_changed
         self._task: asyncio.Task | None = None
 
     def start(self) -> None:
@@ -102,7 +120,8 @@ class Watcher:
         while True:
             try:
                 if (await self._github.status())["configured"]:
-                    await poll_once(self._tickets, self._github)
+                    if await poll_once(self._tickets, self._github) and self._on_changed is not None:
+                        await self._on_changed()
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001

@@ -163,7 +163,10 @@ def issues(client):
             posted.pop()
             return httpx.Response(500, json={"message": "boom"})
         posted.append(json.loads(request.content))
-        return httpx.Response(201, json={"html_url": f"https://github.com/acme/widgets/issues/{len(posted)}"})
+        return httpx.Response(201, json={
+            "html_url": f"https://github.com/acme/widgets/issues/{len(posted)}",
+            "labels": [{"name": n} for n in posted[-1]["labels"]],
+        })
 
     async def git(args):
         return 0, "git@github.com:acme/widgets.git\n"
@@ -172,6 +175,7 @@ def issues(client):
     svc._git = git
     svc._token_file.parent.mkdir(parents=True, exist_ok=True)
     svc._token_file.write_text("ghp_SECRETTOKEN123")
+    client.app.state.settings.operator_os_user = "harness-operator"  # sending is refused otherwise
     return posted
 
 
@@ -256,3 +260,83 @@ def test_outgoing_names_the_revision_and_send_refuses_a_stale_one(client, operat
 def test_refresh_is_owner_only_and_polls(client, operator):
     assert operator.post("/api/tickets/refresh").status_code == 403
     assert client.post("/api/tickets/refresh").json() == []
+
+
+def test_send_is_refused_while_the_operator_shares_the_owner_user(client, operator, issues):
+    _filed(client, operator)
+    client.app.state.settings.operator_os_user = None
+    r = client.post("/api/tickets/1/send", json={"auth": "api", "revision": 1})
+    assert r.status_code == 409
+    assert r.json()["detail"] == "the operator must run as its own OS user: see scripts/setup-operator-user.sh"
+    assert issues == [] and client.get("/api/tickets/1").json()["status"] == "open"
+
+
+def test_outgoing_only_for_an_open_ticket(client, operator, issues):
+    _filed(client, operator)
+    client.post("/api/tickets/1/return", json={"notes": "n"})
+    r = client.get("/api/tickets/1/outgoing")
+    assert r.status_code == 409 and r.json()["detail"] == "ticket 1 is returned, not open"
+    client.post("/api/workflows/flow/tickets/1/revise", json=R, headers=operator.headers)
+    assert client.get("/api/tickets/1/outgoing").status_code == 200
+    client.post("/api/tickets/1/send", json={"auth": "api", "revision": 2})
+    r = client.get("/api/tickets/1/outgoing")
+    assert r.status_code == 409 and r.json()["detail"] == "ticket 1 is sent, not open"
+
+
+def test_a_dropped_label_fails_the_send_and_keeps_the_ticket_open(client, operator, issues):
+    import httpx
+    _filed(client, operator)
+    client.app.state.github._transport = httpx.MockTransport(
+        lambda r: httpx.Response(201, json={"html_url": "https://github.com/acme/widgets/issues/1", "labels": []})
+    )
+    r = client.post("/api/tickets/1/send", json={"auth": "api", "revision": 1})
+    assert r.status_code == 502 and "dropped the label claude:api" in r.json()["detail"]["message"]
+    assert client.get("/api/tickets/1").json()["status"] == "open"
+
+
+def test_dismiss_a_sent_ticket(client, operator, issues):
+    _filed(client, operator)
+    client.post("/api/tickets/1/send", json={"auth": "api", "revision": 1})
+    r = client.post("/api/tickets/1/dismiss", json={"reason": "the pull request was closed"})
+    assert r.status_code == 200 and r.json()["status"] == "closed"
+
+
+class MergingGitHub:
+    """GitHub faked at the service seam: issue 11's pull request is merged."""
+
+    async def status(self):
+        return {"configured": True}
+
+    async def closing_pull_request(self, number):
+        return {"url": "https://github.com/acme/widgets/pull/7", "title": "Fix it", "merged": True, "merge_commit": "abc1234def"}
+
+
+def _sent_by_poll(client, operator, ancestor):
+    _filed(client, operator)
+    store = client.app.state.tickets
+    asyncio.run(store.begin_send(1))
+    asyncio.run(store.finish_send(1, "https://github.com/acme/widgets/issues/11", "api"))
+    seen = []
+
+    async def git(args):
+        seen.append(args)
+        return (0 if ancestor else 1), ""
+
+    client.app.state.github, client.app.state.git = MergingGitHub(), git
+    client.app.state.startup_head = "f00dface"
+    assert client.post("/api/tickets/refresh").json() == [1]
+    return seen
+
+
+def test_a_ticket_merged_after_startup_is_closed_against_the_startup_head(client, operator):
+    seen = _sent_by_poll(client, operator, ancestor=True)
+    assert seen == [["merge-base", "--is-ancestor", "abc1234def", "f00dface"]]
+    assert client.get("/api/tickets/1").json()["status"] == "closed"
+    [row] = asyncio.run(client.app.state.run_store.wakes_open("flow"))
+    assert json.loads(row["value_json"]) == {"id": 1, "event": "live", "pr_title": "Fix it", "commit": "abc1234def"}
+
+
+def test_a_ticket_merged_after_startup_stays_merged_when_not_in_the_startup_head(client, operator):
+    _sent_by_poll(client, operator, ancestor=False)
+    assert client.get("/api/tickets/1").json()["status"] == "merged"
+    assert asyncio.run(client.app.state.run_store.wakes_open("flow")) == []

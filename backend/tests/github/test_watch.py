@@ -4,11 +4,12 @@ import json
 import pytest
 
 from app.github.service import GitHubError
-from app.github.watch import Watcher, live_check, poll_once
+from app.github.watch import Watcher, live_check, poll_once, startup_head
 from app.store.tickets import TicketStore
 
 PR = "https://github.com/acme/widgets/pull/7"
 COMMIT = "abc1234def5678"
+HEAD = "f00dfacef00dface"  # the checkout the backend started from
 
 
 async def _sent(store, n):
@@ -117,9 +118,9 @@ def test_live_check_closes_and_wakes_when_the_commit_is_in_head(store):
 
     async def go():
         await _merged(store)
-        assert await live_check(store, fake_git(0, seen), wake, FakeRuns()) == [1]
+        assert await live_check(store, fake_git(0, seen), wake, FakeRuns(), HEAD) == [1]
     asyncio.run(go())
-    assert seen == [["merge-base", "--is-ancestor", COMMIT, "HEAD"]]
+    assert seen == [["merge-base", "--is-ancestor", COMMIT, HEAD]]
     t = store.get(1)
     assert t["status"] == "closed" and t["closed_by"] == COMMIT
     [(slug, run_id, port, node, value, mode)] = wake.calls
@@ -132,7 +133,7 @@ def test_live_check_leaves_merged_when_not_an_ancestor(store):
 
     async def go():
         await _merged(store)
-        assert await live_check(store, fake_git(1), wake, FakeRuns()) == []
+        assert await live_check(store, fake_git(1), wake, FakeRuns(), HEAD) == []
     asyncio.run(go())
     assert store.get(1)["status"] == "merged" and wake.calls == []
 
@@ -145,22 +146,55 @@ def test_live_check_without_git_changes_nothing(store):
 
     async def go():
         await _merged(store)
-        assert await live_check(store, git, wake, FakeRuns()) == []
+        assert await live_check(store, git, wake, FakeRuns(), HEAD) == []
     asyncio.run(go())
     assert store.get(1)["status"] == "merged" and wake.calls == []
 
 
-def test_live_check_logs_one_line_when_git_cannot_answer(store, caplog):
-    wake = FakeWake()
+def test_live_check_logs_one_line_without_a_startup_head(store, caplog):
+    wake, seen = FakeWake(), []
 
     async def go():
         await _merged(store, 1)
         await _merged(store, 2)
-        assert await live_check(store, fake_git(128), wake, FakeRuns()) == []  # not a checkout
+        assert await live_check(store, fake_git(0, seen), wake, FakeRuns(), None) == []  # not a checkout
     with caplog.at_level("INFO", logger="app.github.watch"):
         asyncio.run(go())
     assert [r for r in caplog.records if "live check skipped" in r.getMessage()].__len__() == 1
-    assert store.get(1)["status"] == "merged" and store.get(2)["status"] == "merged" and wake.calls == []
+    assert seen == [] and wake.calls == []
+    assert store.get(1)["status"] == "merged" and store.get(2)["status"] == "merged"
+
+
+def test_an_unknown_commit_does_not_stop_the_next_ticket(store, caplog):
+    wake = FakeWake()
+
+    async def git(args):
+        return (128 if args[2] == "0000000deadbeef" else 0), ""
+
+    async def go():
+        await _sent(store, 1)
+        await store.mark_merged(1, PR, "Not fetched", "0000000deadbeef")
+        await _sent(store, 2)
+        await store.mark_merged(2, PR, "Fix the thing", COMMIT)
+        assert await live_check(store, git, wake, FakeRuns(), HEAD) == [2]
+    with caplog.at_level("INFO", logger="app.github.watch"):
+        asyncio.run(go())
+    assert store.get(1)["status"] == "merged" and store.get(2)["status"] == "closed"
+    assert [c[4]["id"] for c in wake.calls] == [2]
+    assert "ticket 1" in caplog.text
+
+
+def test_startup_head_is_the_checked_out_commit_or_none():
+    async def git(args):
+        assert args == ["rev-parse", "HEAD"]
+        return 0, f"{HEAD}\n"
+
+    async def missing(args):
+        raise FileNotFoundError("git")
+
+    assert asyncio.run(startup_head(git)) == HEAD
+    assert asyncio.run(startup_head(fake_git(128))) is None
+    assert asyncio.run(startup_head(missing)) is None
 
 
 def test_a_failing_wake_keeps_the_ticket_merged_and_the_next_one_closes(store, caplog):
@@ -175,7 +209,7 @@ def test_a_failing_wake_keeps_the_ticket_merged_and_the_next_one_closes(store, c
     async def go():
         await _merged(store, 1)
         await _merged(store, 2)
-        assert await live_check(store, fake_git(0), wake, FakeRuns()) == [2]
+        assert await live_check(store, fake_git(0), wake, FakeRuns(), HEAD) == [2]
     asyncio.run(go())
     assert store.get(1)["status"] == "merged" and store.get(2)["status"] == "closed"
     assert [c[4]["id"] for c in wake.calls] == [2]
@@ -242,3 +276,19 @@ def test_watcher_polls_and_survives_errors(store):
         await w.stop()
         assert store.get(1)["status"] == "merged"
     asyncio.run(go())
+
+
+def test_watcher_runs_the_live_check_after_a_poll_that_changed_something(store):
+    checks = []
+
+    async def check_live():
+        checks.append(store.get(1)["status"])
+
+    async def go():
+        await _sent(store, 1)
+        w = Watcher(store, FakeGitHub({11: merged()}), interval=0.01, on_changed=check_live)
+        w.start()
+        await asyncio.sleep(0.1)
+        await w.stop()
+    asyncio.run(go())
+    assert checks == ["merged"]  # once: later polls change nothing
