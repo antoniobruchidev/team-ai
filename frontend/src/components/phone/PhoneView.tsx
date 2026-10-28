@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api } from '../../api/client'
 import { DISCONNECTED_NOTE, useOperator } from '../../store/operator'
 import { useWorkflow } from '../../store/workflow'
@@ -82,19 +82,47 @@ export default function PhoneView({
  *  Say it keeps one Recorder mounted until its send finishes or is dropped, even after Esc clears the menu. */
 export function PhoneFooter({ slug, lines, running }: { slug: string; lines: string[]; running: boolean }) {
   const [sayIt, setSayIt] = useState(false)
+  const [sent, setSent] = useState('')
+  const latest = useRef(lines)
+  useEffect(() => {
+    latest.current = lines
+  })
   // Compare menus by content, so the screen's 150 ms ticks do not rebuild the buttons.
   const sig = JSON.stringify(parseMenu(lines))
   const menu = useMemo(() => JSON.parse(sig) as ReturnType<typeof parseMenu>, [sig])
 
+  const scope = `${slug}|${running}`
+  const [seenScope, setSeenScope] = useState(scope)
+  if (seenScope !== scope) {
+    setSeenScope(scope)
+    setSayIt(false)
+    setSent('')
+  }
+
+  useEffect(() => {
+    if (!sent) return
+    const id = setTimeout(() => setSent(''), 4000)
+    return () => clearTimeout(id)
+  }, [sent])
+
   if (menu && running && !sayIt) {
-    return <Choices slug={slug} choices={menu} onSayIt={() => setSayIt(true)} />
+    return (
+      <>
+        {sent && <div className="rec-hint">{sent}</div>}
+        <Choices slug={slug} choices={menu} onSayIt={() => setSayIt(true)} />
+      </>
+    )
   }
   return (
     <Recorder
       slug={slug}
       running={running}
-      before={sayIt ? () => api.sendKey(slug, 'esc') : undefined}
-      onDone={() => setSayIt(false)}
+      // Esc only closes a menu that is still on screen when Send is tapped.
+      before={sayIt ? async () => { if (parseMenu(latest.current)) await api.sendKey(slug, 'esc') } : undefined}
+      onDone={(note) => {
+        setSayIt(false)
+        setSent(note ?? '')
+      }}
       onCancel={sayIt ? () => setSayIt(false) : undefined}
     />
   )

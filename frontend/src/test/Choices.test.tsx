@@ -55,9 +55,10 @@ const menuLines = [
 describe('Choices', () => {
   it('test_tap_sends_key', async () => {
     const send = vi.spyOn(api, 'sendKey').mockResolvedValue(undefined)
-    render(<Choices slug="wf" choices={choices} onSayIt={vi.fn()} />)
+    const { rerender } = render(<Choices slug="wf" choices={choices} onSayIt={vi.fn()} />)
     await userEvent.click(screen.getByRole('button', { name: /Yes, and don't ask again/ }))
     expect(send).toHaveBeenCalledWith('wf', '2')
+    rerender(<Choices slug="wf" choices={[...choices]} onSayIt={vi.fn()} />)
     await userEvent.click(screen.getByRole('button', { name: 'Esc' }))
     expect(send).toHaveBeenLastCalledWith('wf', 'esc')
   })
@@ -72,7 +73,8 @@ describe('Choices', () => {
     await userEvent.click(screen.getByRole('button', { name: /^3/ }))
     expect(send).toHaveBeenCalledTimes(1)
     done()
-    await waitFor(() => expect((screen.getByRole('button', { name: /^3/ }) as HTMLButtonElement).disabled).toBe(false))
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1))
+    expect((screen.getByRole('button', { name: /^3/ }) as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('shows an error when the key send fails and re-enables the buttons', async () => {
@@ -81,6 +83,27 @@ describe('Choices', () => {
     await userEvent.click(screen.getByRole('button', { name: /^1/ }))
     expect(await screen.findByText('operator not running')).toBeTruthy()
     expect((screen.getByRole('button', { name: /^1/ }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('keeps the buttons locked after a successful send until the menu changes', async () => {
+    const send = vi.spyOn(api, 'sendKey').mockResolvedValue(undefined)
+    const { rerender } = render(<Choices slug="wf" choices={choices} onSayIt={vi.fn()} />)
+    await userEvent.click(screen.getByRole('button', { name: /^1/ }))
+    await userEvent.click(screen.getByRole('button', { name: /^1/ }))
+    expect(send).toHaveBeenCalledTimes(1)
+    expect((screen.getByRole('button', { name: 'Esc' }) as HTMLButtonElement).disabled).toBe(true)
+    rerender(<Choices slug="wf" choices={[...choices]} onSayIt={vi.fn()} />)
+    await userEvent.click(screen.getByRole('button', { name: /^2/ }))
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  it('clears the error when the menu changes', async () => {
+    vi.spyOn(api, 'sendKey').mockRejectedValue(new Error('boom'))
+    const { rerender } = render(<Choices slug="wf" choices={choices} onSayIt={vi.fn()} />)
+    await userEvent.click(screen.getByRole('button', { name: /^1/ }))
+    expect(await screen.findByText('boom')).toBeTruthy()
+    rerender(<Choices slug="wf" choices={[{ key: '1', label: 'A' }, { key: '2', label: 'B' }]} onSayIt={vi.fn()} />)
+    expect(screen.queryByText('boom')).toBeNull()
   })
 
   it('Say it calls onSayIt and sends no key', async () => {
@@ -130,6 +153,44 @@ describe('PhoneFooter', () => {
     finish({ text: 'do it differently' })
     expect(await screen.findByText('sent: "do it differently"')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Record' })).toBeTruthy()
+  })
+
+  it('Say it sends no Esc when the menu is gone at Send time, and a retry does not re-send it', async () => {
+    const key = vi.spyOn(api, 'sendKey').mockResolvedValue(undefined)
+    const voice = vi.spyOn(api, 'sendVoice').mockResolvedValue({ text: 'hi' })
+    const { rerender } = render(<PhoneFooter slug="wf" lines={menuLines} running />)
+    await userEvent.click(screen.getByRole('button', { name: /Say it/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Record' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Stop' }))
+    rerender(<PhoneFooter slug="wf" lines={['> ']} running />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Send' }))
+    expect(await screen.findByText('sent: "hi"')).toBeTruthy()
+    expect(key).not.toHaveBeenCalled()
+    expect(voice).toHaveBeenCalledTimes(1)
+  })
+
+  it('resets Say it when the slug changes or the operator stops', async () => {
+    const { rerender } = render(<PhoneFooter slug="wf" lines={menuLines} running />)
+    await userEvent.click(screen.getByRole('button', { name: /Say it/ }))
+    expect(screen.queryByRole('button', { name: 'Esc' })).toBeNull()
+    rerender(<PhoneFooter slug="other" lines={menuLines} running />)
+    expect(screen.getByRole('button', { name: 'Esc' })).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: /Say it/ }))
+    rerender(<PhoneFooter slug="other" lines={menuLines} running={false} />)
+    rerender(<PhoneFooter slug="other" lines={menuLines} running />)
+    expect(screen.getByRole('button', { name: 'Esc' })).toBeTruthy()
+  })
+
+  it('keeps the sent note above the choices when the menu is still up', async () => {
+    vi.spyOn(api, 'sendKey').mockResolvedValue(undefined)
+    vi.spyOn(api, 'sendVoice').mockResolvedValue({ text: 'go on' })
+    render(<PhoneFooter slug="wf" lines={menuLines} running />)
+    await userEvent.click(screen.getByRole('button', { name: /Say it/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Record' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Stop' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Send' }))
+    expect(await screen.findByText('sent: "go on"')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Esc' })).toBeTruthy()
   })
 
   it('Back returns from Say it to the choices while the menu is still up', async () => {

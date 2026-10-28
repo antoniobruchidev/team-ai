@@ -19,8 +19,8 @@ export default function Recorder({
   running: boolean
   /** Runs at Send, just before the clip is uploaded (Task 7 sends Esc here). */
   before?: () => Promise<void>
-  /** Called after a successful send or a discard. */
-  onDone?: () => void
+  /** Called after a successful send (with the note shown) or a discard. */
+  onDone?: (sent?: string) => void
   /** When given, the idle view offers a Back button that calls it. */
   onCancel?: () => void
 }) {
@@ -125,9 +125,10 @@ export default function Recorder({
       await before?.()
       const { text } = await api.sendVoice(slug, clip.blob)
       drop()
-      setNote(text ? `sent: "${text}"` : 'nothing heard')
+      const sent = text ? `sent: "${text}"` : 'nothing heard'
+      setNote(sent)
       setPhase('idle')
-      onDone?.()
+      onDone?.(sent)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
       setPhase('review')

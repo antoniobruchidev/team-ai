@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { api } from '../../api/client'
 import type { MenuChoice } from './menu'
 
@@ -12,19 +12,31 @@ export default function Choices({
   choices: MenuChoice[]
   onSayIt: () => void
 }) {
+  // Locked while a key is in flight, and after it succeeds until the menu on screen changes,
+  // so a second tap cannot answer whatever prompt comes next.
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const inFlight = useRef(false)
+
+  const [seen, setSeen] = useState(choices)
+  if (seen !== choices) {
+    setSeen(choices)
+    setBusy(false)
+    setError('')
+  }
 
   const press = async (key: string) => {
-    if (busy) return
+    if (inFlight.current || busy) return
+    inFlight.current = true
     setBusy(true)
     setError('')
     try {
       await api.sendKey(slug, key)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
-    } finally {
       setBusy(false)
+    } finally {
+      inFlight.current = false
     }
   }
 
