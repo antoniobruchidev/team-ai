@@ -12,11 +12,17 @@ export default function Recorder({
   slug,
   running,
   before,
+  onDone,
+  onCancel,
 }: {
   slug: string
   running: boolean
   /** Runs at Send, just before the clip is uploaded (Task 7 sends Esc here). */
   before?: () => Promise<void>
+  /** Called after a successful send or a discard. */
+  onDone?: () => void
+  /** When given, the idle view offers a Back button that calls it. */
+  onCancel?: () => void
 }) {
   const [phase, setPhase] = useState<Phase>('idle')
   const [secs, setSecs] = useState(0)
@@ -121,6 +127,7 @@ export default function Recorder({
       drop()
       setNote(text ? `sent: "${text}"` : 'nothing heard')
       setPhase('idle')
+      onDone?.()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
       setPhase('review')
@@ -133,6 +140,7 @@ export default function Recorder({
     drop()
     setError('')
     setPhase('idle')
+    onDone?.()
   }
 
   const play = () => {
@@ -177,6 +185,11 @@ export default function Recorder({
       {error && <div className="opnode-error">{error}</div>}
       <button type="button" className="rec" aria-label="Record" disabled={!!reason} onClick={start} />
       <div className="rec-hint">{reason || 'Tap to talk · keyboard off'}</div>
+      {onCancel && (
+        <button type="button" onClick={onCancel}>
+          Back
+        </button>
+      )}
     </>
   )
 }

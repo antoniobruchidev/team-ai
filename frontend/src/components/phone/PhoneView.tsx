@@ -1,8 +1,11 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { api } from '../../api/client'
 import { DISCONNECTED_NOTE, useOperator } from '../../store/operator'
 import { useWorkflow } from '../../store/workflow'
 import TerminalPane from '../TerminalPane'
 import WorkflowPicker from '../WorkflowPicker'
+import Choices from './Choices'
+import { parseMenu } from './menu'
 import Recorder from './Recorder'
 import type { PhoneViewName } from './usePhone'
 
@@ -70,7 +73,29 @@ export default function PhoneView({
           </>
         )}
       </div>
-      <div className="phone-foot">{footer ? footer(lines, slug) : <Recorder slug={slug} running={canTalk} />}</div>
+      <div className="phone-foot">{footer ? footer(lines, slug) : <PhoneFooter slug={slug} lines={lines} running={canTalk} />}</div>
     </div>
+  )
+}
+
+/** The default footer: the choice buttons while a menu is on screen, otherwise the recorder.
+ *  Say it keeps one Recorder mounted until its send finishes or is dropped, even after Esc clears the menu. */
+export function PhoneFooter({ slug, lines, running }: { slug: string; lines: string[]; running: boolean }) {
+  const [sayIt, setSayIt] = useState(false)
+  // Compare menus by content, so the screen's 150 ms ticks do not rebuild the buttons.
+  const sig = JSON.stringify(parseMenu(lines))
+  const menu = useMemo(() => JSON.parse(sig) as ReturnType<typeof parseMenu>, [sig])
+
+  if (menu && running && !sayIt) {
+    return <Choices slug={slug} choices={menu} onSayIt={() => setSayIt(true)} />
+  }
+  return (
+    <Recorder
+      slug={slug}
+      running={running}
+      before={sayIt ? () => api.sendKey(slug, 'esc') : undefined}
+      onDone={() => setSayIt(false)}
+      onCancel={sayIt ? () => setSayIt(false) : undefined}
+    />
   )
 }
