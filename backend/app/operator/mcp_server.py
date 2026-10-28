@@ -36,8 +36,8 @@ INSTRUCTIONS = (
     "reached the operator node; answer each one with emit(run_id, port, value) to put a value "
     "on an operator output port, or done(run_id) when you have nothing to add. Graph edits "
     "(add_node, update_node, remove_node, connect, disconnect) are saved through the same "
-    "revisioned path the canvas uses. In monitor mode only the read tools exist: report and "
-    "relay to the owner, and never work around a refused call, since only the owner can switch "
+    "revisioned path the canvas uses. In monitor mode only the read tools, notify, relay and file_ticket exist: report "
+    "to the owner, and never work around a refused call, since only the owner can switch "
     "the mode, from the canvas. Code you write runs only after the owner approves it: propose it "
     "(propose_code, propose_node) and wait for the proposal wake."
 )
@@ -124,6 +124,18 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                     "packages and last run.", _schema(), False),
     "get_proposal": ("A proposal's status (pending, approved, rejected, failed) and its outcome.",
                      _schema({"id": _INT}, ("id",)), False),
+    "file_ticket": (
+        "Report to the owner something only a change to the harness itself can fix: a harness bug, "
+        "or an ability no library node can give (it needs the canvas, the engine or these tools to "
+        "change). The owner reads it; filing makes nothing happen. title one line, at most 120 "
+        "characters; body: what you tried, what happened, the run id, your guess at the cause "
+        "marked as a guess.",
+        _schema({"title": _STR, "kind": {"type": "string", "enum": ["bug", "capability"]},
+                 "body": _STR, "run_id": _STR}, ("title", "kind", "body")),
+        False,
+    ),
+    "list_tickets": ("The tickets you have filed on this workflow.", _schema(), False),
+    "get_ticket": ("One ticket you filed, by id.", _schema({"id": _INT}, ("id",)), False),
     "propose_code": (
         "Ask the owner to approve the code of a Python node already saved in the graph. Nothing "
         "runs until approved; the answer arrives as a proposal wake. effect must equal the node's "
@@ -486,6 +498,19 @@ class HarnessMcp:
 
     async def tool_get_proposal(self, id: int) -> dict:
         return await self._req("GET", f"/api/proposals/{int(id)}")
+
+    async def tool_file_ticket(self, title: str, kind: str, body: str,
+                               run_id: str | None = None) -> dict:
+        payload = {"title": title, "kind": kind, "body": body}
+        if run_id is not None:
+            payload["run_id"] = run_id
+        return await self._req("POST", f"{self._wf_path}/tickets", json=payload)
+
+    async def tool_list_tickets(self) -> Any:
+        return await self._req("GET", "/api/tickets")
+
+    async def tool_get_ticket(self, id: int) -> dict:
+        return await self._req("GET", f"/api/tickets/{int(id)}")
 
     async def tool_propose_code(self, node_id: str, why: str, reach: str, effect: str) -> dict:
         return await self._req("POST", f"{self._wf_path}/proposals", json={

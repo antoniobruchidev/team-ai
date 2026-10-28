@@ -513,3 +513,21 @@ async def test_get_library_and_get_proposal_are_reads(api, owner):
         assert not got.get("isError"), got
         pid = _text(got)["id"]
         assert _text(await s.call("get_proposal", id=pid))["status"] == "pending"
+
+
+async def test_ticket_tools_are_listed_in_monitor(api, owner):
+    await _save(owner, [])
+    await _monitor(owner)
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        names = {t["name"] for t in (await s.request("tools/list"))["result"]["tools"]}
+        assert {"file_ticket", "list_tickets", "get_ticket"} <= names
+        out = _text(await s.call("file_ticket", title="Wrong line", kind="bug", body="b", run_id="r1"))
+        assert out["id"] == 1 and out["run_id"] == "r1"
+        assert [t["id"] for t in _text(await s.call("list_tickets"))] == [1]
+        assert _text(await s.call("get_ticket", id=1))["body"] == "b"
+
+
+async def test_file_ticket_posts_to_the_workflow_path():
+    rec = _Recorder()
+    await HarnessMcp(rec, "flow", None).tool_file_ticket("t", "bug", "b")
+    assert rec.calls == [("POST", "/api/workflows/flow/tickets", {"title": "t", "kind": "bug", "body": "b"})]

@@ -44,6 +44,9 @@ Proposals (write): `propose_code(node_id, why, reach, effect)` and
 reach, config_schema?, secrets?, packages?, replaces?)`. See "Building what the
 goal needs".
 
+Tickets (read-only flag, so present in `monitor` too): `file_ticket(title,
+kind, body, run_id?)`, `list_tickets()` and `get_ticket(id)`. See "Tickets".
+
 Away mode, available in `edit` and in `monitor`: `notify(text, escalate=false,
 run_id?)` and `relay(run_id, node_id, message_id)`. See "Away mode" below.
 
@@ -185,6 +188,22 @@ Python node you already saved in the graph, whose code is not yet approved.
   (often a package install error) stays open: the owner may simply retry it,
   or you fix the cause and propose again. `get_proposal(id)` shows the current state.
 
+## Tickets
+
+File a ticket when only a change to the harness itself can fix the problem:
+a harness bug, or an ability no library node can give because it needs the
+canvas, the engine or these tools to change. If a library node can do it,
+propose that node instead; it is always the answer when it can.
+
+`file_ticket(title, kind, body, run_id?)`: `kind` is `bug` or `capability`.
+The title is one line, at most 120 characters. The body says what you tried,
+what happened and the run id; give your guess at the cause, and mark it as a
+guess.
+
+The owner reads tickets and decides. Filing makes nothing happen: keep working
+with what you have, and do not wait for an answer. `list_tickets` and
+`get_ticket(id)` show what you filed.
+
 ## Live runs
 
 A running run keeps the graph it started with. After you change a node that a
@@ -200,8 +219,8 @@ you cannot.
 - In `edit` you may do everything above.
 - In `monitor` every write tool is absent from your tool list and the API
   refuses writes with the reason `monitor_mode`. You read, you watch runs,
-  you tell the owner what you see in the pane, and you may `notify` and
-  `relay`; nothing else. Do not look for another way to make a change: the
+  you tell the owner what you see in the pane, and you may `notify`, `relay`
+  and `file_ticket`; nothing else. Do not look for another way to make a change: the
   refusal means the owner wants their hands on the graph while they are away.
   Say so, and wait.
 
