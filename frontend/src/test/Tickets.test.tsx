@@ -190,6 +190,17 @@ describe('Tickets', () => {
       expect(await screen.findByRole('link', { name: /issue/i })).toBeInTheDocument()
     })
 
+    it('updates the open detail to sent, with the issue link, once the send succeeds', async () => {
+      vi.mocked(api.sendTicket).mockResolvedValue({ ...full('sent'), issue: 'https://github.com/o/r/issues/5' })
+      const dlg = await start()
+      await within(dlg).findByText(/Body with/)
+      await userEvent.click(within(dlg).getByRole('button', { name: 'Send' }))
+      const link = await screen.findByRole('link', { name: 'Issue on GitHub' })
+      expect(link).toHaveAttribute('href', 'https://github.com/o/r/issues/5')
+      expect(screen.getByText(/· sent ·/)).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Send to Claude' })).toBeNull()
+    })
+
     it('starts on the saved default', async () => {
       vi.mocked(api.github).mockResolvedValue({ configured: true, repo: 'o/r', default_auth: 'api', error: null, exposed: false })
       const dlg = await start()
