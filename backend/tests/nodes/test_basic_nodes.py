@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 from app.nodes.builtin import register_builtin
 from app.nodes.builtin.condition import Condition
+from app.nodes.builtin.display import Display
 from app.nodes.builtin.goal import Goal
 from app.nodes.builtin.human_input import HumanInput
 from app.nodes.builtin.loop import Loop
@@ -109,3 +110,8 @@ async def test_loop_done_at_max_even_if_until_errors():
         node.Config(until="score >= 8", max=3),
     )
     assert out == {"done": "v", "iteration": 3}
+
+
+async def test_display_records_its_input_and_outputs_nothing():
+    node = Display()
+    assert await node.run(make_ctx(), {"markdown": "# hi"}, node.Config()) == {}

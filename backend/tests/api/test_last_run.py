@@ -1,4 +1,4 @@
-from runs_helpers import edge, save, start, wait_status
+from runs_helpers import edge, save, start, wait_event, wait_status
 
 from app.engine.events import RunEvent
 from app.engine.graph import Workflow
@@ -20,6 +20,25 @@ def test_last_run_of_a_python_node_has_its_logs_outputs_and_times(client):
     assert last["started_at"] <= last["logs"][0]["ts"] <= last["finished_at"]
     assert client.get("/api/workflows/lr/nodes/txt/last-run").json()["outputs"] == {"text": "hi"}
     assert client.get("/api/workflows/lr/nodes/ghost/last-run").json() is None
+
+
+def test_last_run_returns_the_display_input_while_the_run_waits(client):
+    save(client, "Disp", [
+        {"id": "txt", "type": "text", "config": {"text": "# Hello"}},
+        {"id": "show", "type": "display"},
+        {"id": "ask", "type": "human_input", "config": {"prompt": "Done?"}},
+    ], [edge(1, "txt", "text", "show", "markdown"), edge(2, "txt", "text", "ask", "context"),
+        edge(3, "ask", "value", "goal", "result")])
+    run = start(client, "disp")
+    wait_event(client, run["id"], "node_waiting_input")
+    assert client.get(f"/api/runs/{run['id']}").json()["run"]["status"] == "waiting"
+    last = client.get("/api/workflows/disp/nodes/show/last-run").json()
+    assert last["inputs"] == {"markdown": "# Hello"} and last["status"] == "completed"
+
+
+def test_display_is_in_the_registry_export(client):
+    row = next(n for n in client.get("/api/nodes").json() if n["name"] == "display")
+    assert [p["name"] for p in row["inputs"]] == ["markdown"] and row["outputs"] == []
 
 
 async def _store(tmp_path):

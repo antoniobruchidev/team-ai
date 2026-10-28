@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from app.nodes.builtin.condition import Condition
+from app.nodes.builtin.display import Display
 from app.nodes.builtin.goal import Goal
 from app.nodes.builtin.guard import Guard
 from app.nodes.builtin.human_input import HumanInput
@@ -12,7 +13,7 @@ from app.nodes.builtin.text import Text
 from app.nodes.registry import Registry
 
 # Later tasks append their node classes here.
-BUILTIN_NODES: list[type] = [Goal, Text, Condition, Loop, HumanInput, PythonCode, LlmCall, Operator, Guard]
+BUILTIN_NODES: list[type] = [Goal, Text, Condition, Loop, HumanInput, PythonCode, LlmCall, Operator, Guard, Display]
 
 
 def register_builtin(registry: Registry) -> None:
