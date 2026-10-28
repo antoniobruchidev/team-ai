@@ -13,6 +13,7 @@ from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate, node_texts
 from app.engine.runner import RunManager, RunNotLive
+from app.github.service import GitHubService
 from app.library.envs import LibraryEnvs
 from app.library.node import LibraryNodeType
 from app.library.proposals import ProposalService
@@ -23,7 +24,6 @@ from app.operator.escalation import EscalationService
 from app.operator.launcher import Launcher
 from app.operator.service import OperatorService
 from app.operator.routing import Router
-from app.github.service import GitHubService
 from app.operator.telegram import TelegramService
 from app.operator.wake import WakeService
 from app.providers.catalog import Catalog

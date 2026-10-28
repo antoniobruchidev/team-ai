@@ -12,12 +12,12 @@ import httpx
 from app.config import Settings
 from app.tokens import _write_secret
 
-log = logging.getLogger(__name__)
 # httpx logs every request URL at INFO; keep it quiet so nothing about a call lands in the logs.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 AUTHS = ("subscription", "api")
 REPO_ROOT = Path(__file__).resolve().parents[3]  # the directory holding backend/
+_WS = re.compile(r"\s")
 _REMOTE = re.compile(
     r"^(?:https?://(?:[^@/]+@)?github\.com/|ssh://git@github\.com/|git@github\.com:)"
     r"(?P<owner>[\w.-]+)/(?P<name>[\w.-]+?)(?:\.git)?/?$"
@@ -26,6 +26,14 @@ _REMOTE = re.compile(
 
 class GitHubError(Exception):
     """A GitHub failure. The message never contains the token."""
+
+
+def _clean_token(raw: str) -> str:
+    """The token as sent in a header; anything that could echo into an exception is refused."""
+    token = raw.strip()
+    if not token or not token.isascii() or not token.isprintable() or _WS.search(token):
+        raise GitHubError("token has invalid characters")
+    return token
 
 
 async def _run_git(args: list[str]) -> tuple[int, str]:
@@ -62,9 +70,10 @@ class GitHubService:
 
     def _stored_token(self) -> str | None:
         try:
-            return self._token_file.read_text().strip() or None
-        except OSError:
+            raw = self._token_file.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
             return None
+        return _clean_token(raw) if raw.strip() else None
 
     async def repo(self) -> tuple[str, str]:
         code, out = await self._git(["remote", "get-url", "origin"])
@@ -97,7 +106,7 @@ class GitHubService:
                 transport=self._transport, base_url=self._settings.github_api_base.rstrip("/"), timeout=20.0,
             ) as client:
                 return await client.request(method, path, headers=headers, **kw)
-        except httpx.HTTPError as e:
+        except (httpx.HTTPError, ValueError) as e:  # UnicodeError is a ValueError
             # Never format the exception itself: some carry request details.
             raise GitHubError(f"GitHub unreachable ({type(e).__name__})") from None
 
@@ -120,6 +129,7 @@ class GitHubService:
     async def configure(self, token: str, default_auth: str) -> dict:
         if default_auth not in AUTHS:
             raise GitHubError(f"unknown default_auth: {default_auth!r}")
+        token = _clean_token(token)
         owner, name = await self.repo()
         r = await self._request(token, "GET", f"/repos/{owner}/{name}")
         if r.status_code // 100 != 2:
@@ -161,6 +171,8 @@ class GitHubService:
         """The pull request that closed the issue, merged or not; None while none is closed."""
         owner, name = await self.repo()
         base = f"/repos/{owner}/{name}"
+        prefix = f"claude/issue-{issue_number}-"
+        closes = re.compile(rf"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#{issue_number}\b", re.I)
         events = await self._api("GET", f"{base}/issues/{issue_number}/timeline", params={"per_page": 100})
         for event in reversed(events if isinstance(events, list) else []):
             issue = ((event.get("source") or {}).get("issue") or {}) if event.get("event") == "cross-referenced" else {}
@@ -168,13 +180,15 @@ class GitHubService:
             if not isinstance(number, int) or "pull_request" not in issue:
                 continue
             pull = await self._api("GET", f"{base}/pulls/{number}")
-            if isinstance(pull, dict) and (pull.get("merged_at") is not None or pull.get("state") == "closed"):
+            if not isinstance(pull, dict) or not (pull.get("merged_at") is not None or pull.get("state") == "closed"):
+                continue
+            # A pull request that only mentions the issue is not the one that closed it.
+            if str((pull.get("head") or {}).get("ref", "")).startswith(prefix) or closes.search(pull.get("body") or ""):
                 return self._summary(pull)
         pulls = await self._api(
             "GET", f"{base}/pulls",
             params={"state": "closed", "per_page": 50, "sort": "updated", "direction": "desc"},
         )
-        prefix = f"claude/issue-{issue_number}-"
         for pull in pulls if isinstance(pulls, list) else []:
             if str((pull.get("head") or {}).get("ref", "")).startswith(prefix):
                 return self._summary(pull)

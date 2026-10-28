@@ -56,3 +56,11 @@ def test_operator_token_is_refused_everywhere(client, gh):
     assert op.put("/api/github", json={"token": TOKEN, "default_auth": "api"}).status_code == 403
     assert op.delete("/api/github").status_code == 403
     assert client.get("/api/github").json()["configured"] is False
+
+
+def test_non_ascii_token_is_a_400_not_a_500(client, gh, caplog):
+    bad = "ghp_SECRET\u201dTOKEN"
+    r = client.put("/api/github", json={"token": bad, "default_auth": "api"})
+    assert r.status_code == 400
+    assert r.json()["detail"] == {"error": "github_rejected", "message": "token has invalid characters"}
+    assert "SECRET" not in r.text and "SECRET" not in caplog.text

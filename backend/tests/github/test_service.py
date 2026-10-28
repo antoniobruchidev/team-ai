@@ -154,7 +154,7 @@ def stored(settings, handler):
 
 
 async def test_closing_pull_request_from_the_timeline(settings):
-    pr = {"html_url": "https://github.com/acme/widgets/pull/9", "title": "Fix it", "merged_at": "2026-10-28T10:00:00Z",
+    pr = {"html_url": "https://github.com/acme/widgets/pull/9", "title": "Fix it", "head": {"ref": "claude/issue-7-x"}, "merged_at": "2026-10-28T10:00:00Z",
           "merge_commit_sha": "abcdef1234567"}
 
     def handler(request):
@@ -178,7 +178,7 @@ async def test_closing_pull_request_open_pull_is_none(settings):
             return httpx.Response(200, json=[
                 {"event": "cross-referenced", "source": {"issue": {"number": 9, "pull_request": {}}}}])
         if request.url.path == "/repos/acme/widgets/pulls/9":
-            return httpx.Response(200, json={"state": "open", "html_url": "u", "title": "t", "merged_at": None,
+            return httpx.Response(200, json={"state": "open", "head": {"ref": "claude/issue-7-x"}, "html_url": "u", "title": "t", "merged_at": None,
                                              "merge_commit_sha": None})
         return httpx.Response(200, json=[])
 
@@ -205,6 +205,97 @@ async def test_closing_pull_request_branch_fallback(settings):
 
 async def test_closing_pull_request_none_while_nothing_closed(settings):
     def handler(request):
+        return httpx.Response(200, json=[])
+
+    assert await stored(settings, handler).closing_pull_request(7) is None
+
+
+BAD = "ghp_SECRET\u201dTOKEN"
+
+
+@pytest.mark.parametrize("bad", [BAD, "ghp abc", "ghp\tabc", "   ", "ghp_\x00abc"])
+async def test_invalid_token_characters_are_refused(settings, caplog, bad):
+    caplog.set_level(logging.DEBUG)
+    svc = make(settings, ok_repo)
+    with pytest.raises(GitHubError) as e:
+        await svc.configure(bad, "api")
+    assert str(e.value) == "token has invalid characters"
+    assert "SECRET" not in repr(e.value) and "SECRET" not in caplog.text
+    assert not (settings.tokens_dir / "github_token").exists()
+
+
+async def test_invalid_stored_token_is_refused_on_use(settings, caplog):
+    settings.tokens_dir.mkdir(parents=True, exist_ok=True)
+    (settings.tokens_dir / "github_token").write_text(BAD, encoding="utf-8")
+    with pytest.raises(GitHubError) as e:
+        await make(settings, ok_repo).create_issue("t", "b", [])
+    assert str(e.value) == "token has invalid characters" and "SECRET" not in repr(e.value) + caplog.text
+
+
+async def test_configure_strips_the_token(settings):
+    await make(settings, ok_repo).configure(f" {TOKEN}\n", "api")
+    assert (settings.tokens_dir / "github_token").read_text() == TOKEN
+
+
+async def test_value_errors_from_httpx_are_reduced_to_the_type(settings, caplog):
+    def boom(request):
+        raise ValueError(f"bad {request.headers['authorization']}")
+
+    with pytest.raises(GitHubError) as e:
+        await make(settings, boom).configure(TOKEN, "api")
+    assert TOKEN not in repr(e.value) + caplog.text and "ValueError" in str(e.value)
+
+
+def pull(number, ref, body="", merged=True):
+    return {"number": number, "html_url": f"https://github.com/acme/widgets/pull/{number}", "title": f"PR {number}",
+            "state": "closed", "head": {"ref": ref}, "body": body,
+            "merged_at": "2026-10-28T10:00:00Z" if merged else None, "merge_commit_sha": f"sha{number}0000"}
+
+
+def xref(n):
+    return {"event": "cross-referenced", "source": {"issue": {"number": n, "pull_request": {}}}}
+
+
+async def test_unrelated_cross_referencing_pull_is_not_the_closer(settings):
+    def handler(request):
+        if request.url.path.endswith("/timeline"):
+            return httpx.Response(200, json=[xref(9)])
+        if request.url.path == "/repos/acme/widgets/pulls/9":
+            return httpx.Response(200, json=pull(9, "feature/other", "see #7 for context"))
+        return httpx.Response(200, json=[])
+
+    assert await stored(settings, handler).closing_pull_request(7) is None
+
+
+async def test_unrelated_cross_reference_falls_through_to_the_claude_branch(settings):
+    def handler(request):
+        if request.url.path.endswith("/timeline"):
+            return httpx.Response(200, json=[xref(9)])
+        if request.url.path == "/repos/acme/widgets/pulls/9":
+            return httpx.Response(200, json=pull(9, "feature/other", "see #7"))
+        return httpx.Response(200, json=[pull(12, "claude/issue-7-abc")])
+
+    got = await stored(settings, handler).closing_pull_request(7)
+    assert got["url"].endswith("/pull/12")
+
+
+@pytest.mark.parametrize("body", ["Closes #7", "fixes #7.", "This RESOLVES #7"])
+async def test_timeline_pull_that_closes_the_issue_by_keyword(settings, body):
+    def handler(request):
+        if request.url.path.endswith("/timeline"):
+            return httpx.Response(200, json=[xref(9)])
+        return httpx.Response(200, json=pull(9, "feature/x", body))
+
+    got = await stored(settings, handler).closing_pull_request(7)
+    assert got["url"].endswith("/pull/9")
+
+
+async def test_keyword_for_another_issue_does_not_match(settings):
+    def handler(request):
+        if request.url.path.endswith("/timeline"):
+            return httpx.Response(200, json=[xref(9)])
+        if request.url.path == "/repos/acme/widgets/pulls/9":
+            return httpx.Response(200, json=pull(9, "feature/x", "Closes #70"))
         return httpx.Response(200, json=[])
 
     assert await stored(settings, handler).closing_pull_request(7) is None
