@@ -389,3 +389,52 @@ def test_the_delivered_page_puts_the_risky_facts_first_and_fits_telegram(client,
     why = text[text.index("Why: ") + 5:].split("\n")[0]
     assert why == "w" * 299 + "…"
     assert text.endswith("I will keep messaging until you tap Approve or Reject.")
+
+
+def test_approving_again_after_a_shutdown_between_publish_and_decide_publishes_once(client, operator, envs):
+    """The version is published, then the backend stops before the proposal is marked decided:
+    the next Approve finds the version made for this proposal and does not publish another."""
+    _flow(client)
+    store = client.app.state.run_store
+
+    async def undecide(pid):
+        await store.db.execute("UPDATE proposals SET status = 'pending', decided_at = NULL WHERE id = ?", (pid,))
+        await store.db.commit()
+
+    first = _propose_node(operator).json()["id"]
+    assert client.post(f"/api/proposals/{first}/approve").json()["status"] == "approved"
+    client.portal.call(undecide, first)
+    again = client.post(f"/api/proposals/{first}/approve").json()
+    assert again["status"] == "approved" and again["result"] == {"type": "lib:shout@1", "version": 1}
+    assert [r["version"] for r in client.get("/api/library").json()] == [1]
+    # a new version that replaces v1, interrupted the same way, is not published twice either
+    second = _propose_node(operator, replaces=1).json()["id"]
+    assert client.post(f"/api/proposals/{second}/approve").json()["status"] == "approved"
+    client.portal.call(undecide, second)
+    assert client.post(f"/api/proposals/{second}/approve").json()["result"] == {"type": "lib:shout@2", "version": 2}
+    assert sorted(r["version"] for r in client.get("/api/library").json()) == [1, 2]
+
+
+def _add_lib_node(client, slug):
+    doc = client.get(f"/api/workflows/{slug}").json()["workflow"]
+    doc["nodes"].append({"id": "lib", "type": "lib:shout@1", "config": {}, "position": {"x": 0, "y": 0}})
+    assert client.put(f"/api/workflows/{slug}", json=doc).status_code == 200
+
+
+def test_the_operator_sees_only_its_own_workflow_in_the_library(client, operator, envs):
+    _flow(client)
+    client.post("/api/workflows", json={"name": "Other"})
+    other = client.app.state.tokens.issue_operator("other")
+    r = client.post("/api/workflows/other/proposals", headers={"Authorization": f"Bearer {other}"},
+                    json={"kind": "node", "case": {**CASE, "reach": "secret.other.example"}, "spec": SPEC})
+    assert r.status_code == 201, r.text
+    assert client.post(f"/api/proposals/{r.json()['id']}/approve").json()["status"] == "approved"
+    _add_lib_node(client, "other")
+    owner_row = client.get("/api/library").json()[0]
+    assert owner_row["used_by"] == ["other"] and owner_row["proposal"]["case"]["reach"]
+    [row] = operator.get("/api/library").json()
+    assert row["used_by"] == [] and row["proposal"] is None
+    assert "secret.other.example" not in operator.get("/api/library/shout/1").text
+    _add_lib_node(client, "flow")
+    assert client.get("/api/library").json()[0]["used_by"] == ["flow", "other"]
+    assert operator.get("/api/library").json()[0]["used_by"] == ["flow"]

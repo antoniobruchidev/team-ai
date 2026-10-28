@@ -213,6 +213,12 @@ class ProposalService:
         proposal = NodeProposal.model_validate(row["body"])
         spec = proposal.spec
         async with self.library_lock:
+            # Published already, and the backend stopped before the decision was stored: the
+            # proposal id in the version makes approving again a no-op instead of a second version.
+            done = next((v for v in self.library.versions()
+                         if v.spec.name == spec.name and (v.proposal or {}).get("id") == row["id"]), None)
+            if done is not None:
+                return {"type": done.type_key, "version": done.version}
             await self.envs.ensure(spec.packages)
             # Checked again after the install, with no await before the publish.
             if proposal.replaces is None:
@@ -225,7 +231,7 @@ class ProposalService:
                     raise ProposalError(f"{spec.name} v{proposal.replaces} no longer exists")
             version = publish_version(
                 self.library, self.envs, self.registry, self.secrets, spec,
-                proposal={"case": proposal.case.model_dump(), "replaces": proposal.replaces},
+                proposal={"id": row["id"], "case": proposal.case.model_dump(), "replaces": proposal.replaces},
                 proposed_by=f"operator:{row['workflow_slug']}", proposed_at=row["created"], approved_by="owner",
             )
         return {"type": version.type_key, "version": version.version}

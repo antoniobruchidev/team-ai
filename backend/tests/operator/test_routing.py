@@ -171,3 +171,23 @@ async def test_owner_messages_never_ack_a_write_page(router, store, esc, wake):
     assert json.loads(w["value_json"])["escalation_id"] is None
     assert (await store.esc_get(write))["acked_at"] is None
     assert [r["id"] for r in await store.esc_due(10_000)] == [write]  # still paging
+
+
+async def test_text_to_a_decision_page_says_text_does_not_decide(router, store, tg):
+    from app.operator.routing import TEXT_DOES_NOT_DECIDE
+
+    write = await store.esc_add("flow", "r1", "Write?", 300, 1800, 0.0, "write", 4)
+    await store.tg_add("out", "[flow] Write?", tg_message_id=777, slug="flow", escalation_id=write, run_id="r1")
+    assert await router.route(await inbound(store, "yes", reply_to_tg=777)) == "flow"
+    assert tg.sent[-1] == f"Routed to flow. {TEXT_DOES_NOT_DECIDE}"
+    # a plain message while only decision pages are open
+    assert await router.route(await inbound(store, "yes")) is None
+    assert tg.sent[-1] == f"{NO_ROUTE} {TEXT_DOES_NOT_DECIDE}"
+    assert TEXT_DOES_NOT_DECIDE == "Approve or reject with the buttons; text does not decide."
+
+
+async def test_a_plain_page_reply_gets_no_decision_hint(router, store, tg):
+    await store.esc_add("flow", "r1", "Write?", 300, 1800, 0.0, "proposal", 4)
+    await open_esc(store, "flow", "r2")
+    assert await router.route(await inbound(store, "on it")) == "flow"
+    assert tg.sent[-1] == "Routed to flow."

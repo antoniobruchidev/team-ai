@@ -248,9 +248,10 @@ class RunManager:
     # however it is reached: as a step (_gate) or called as a tool (_tool_gate).
 
     def _code_approved(self, node_type, config) -> bool:
-        return self.code_gate is None or all(
-            self.code_gate.is_approved(t) for t in node_type.code_texts(config)
-        )
+        texts = node_type.code_texts(config)
+        if texts and self.code_gate is None:  # fails closed: no gate approves nothing
+            return False
+        return all(self.code_gate.is_approved(t) for t in texts)
 
     async def _write_decision(self, live: _LiveRun, nid, iteration, node_type, config, inputs,
                               called_by: str | None = None):
@@ -260,15 +261,17 @@ class RunManager:
             live, nid, iteration, inputs, called_by=called_by, config=config.model_dump(mode="json")
         )
 
-    async def _gate(self, live: _LiveRun, nid, iteration, node_type, config, inputs) -> bool:
+    async def _gate(self, live: _LiveRun, nid, iteration, node_type, config, inputs) -> str | None:
+        """None: the node runs. A reason: the write was rejected; the node fails with it."""
         if not self._code_approved(node_type, config):
             raise NodeError(CODE_WAITS)
         approved, reason = await self._write_decision(live, nid, iteration, node_type, config, inputs)
         if not approved:  # a rejected step stops the run, as a tripped Guard does
+            why = f"write rejected: {reason or 'by the owner'}"
             live.stopped = True
-            live.scheduler.stop(f"write rejected: {reason or 'by the owner'}")
-            return False
-        return True
+            live.scheduler.stop(why)
+            return why
+        return None
 
     async def _tool_gate(
         self, live: _LiveRun, nid, iteration, node_type, config, inputs, *, called_by: str
@@ -502,6 +505,14 @@ class RunManager:
 
     def is_live(self, run_id: str) -> bool:
         return run_id in self._live
+
+    def live_using_type(self, type_name: str) -> list[str]:
+        """Ids of live runs whose graph has a node of this type."""
+        return sorted(
+            live.run_id for live in self._live.values()
+            if live.scheduler.status in ("running", "waiting", "paused")
+            and any(n.type == type_name for n in live.workflow.nodes)
+        )
 
     def live_by_slug(self) -> dict[str, str]:
         """The scheduler status (running, waiting, paused) of each workflow's live run."""

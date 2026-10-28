@@ -34,9 +34,10 @@ from app.store.runs import RunStatus
 
 Emit = Callable[[EventType, dict, "str | None", "int | None"], Awaitable[None]]
 StoreValue = Callable[[str, int, str, Any], Awaitable[Any]]
-# (node id, iteration, type, config, inputs) -> run it? Raises NodeError to fail the node;
-# False finishes the node with no outputs and propagates nothing.
-Gate = Callable[[str, int, NodeType, Any, dict], Awaitable[bool]]
+# (node id, iteration, type, config, inputs) -> None to run it. Raises NodeError to fail the
+# node; a reason (a rejected write) fails the node with it, propagates nothing and leaves the
+# run's outcome to the gate (it stops the run).
+Gate = Callable[[str, int, NodeType, Any, dict], Awaitable["str | None"]]
 
 log = logging.getLogger(__name__)
 
@@ -465,10 +466,10 @@ class Scheduler:
                 # Events carry store_value'd (possibly blob-ref'd) values; nodes get real ones.
                 stored_in = await self._store(nid, iteration, inputs, prefix="in:")
                 await self._emit("node_started", {"inputs": stored_in}, nid, iteration)
-                if self._gate is not None and not await self._gate(
-                    nid, iteration, node_type, config, inputs
-                ):
-                    await self._emit("node_finished", {"outputs": {}}, nid, iteration)
+                if self._gate is not None and (
+                    refused := await self._gate(nid, iteration, node_type, config, inputs)
+                ) is not None:
+                    await self._emit("node_failed", {"error": refused}, nid, iteration)
                     return
                 ctx = self._make_ctx(nid, iteration)
                 outputs = dict(await node_type.run(ctx, inputs, config) or {})

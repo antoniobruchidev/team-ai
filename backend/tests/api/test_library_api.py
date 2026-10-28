@@ -161,3 +161,27 @@ def test_a_bad_or_duplicate_version_file_does_not_stop_startup(settings):
     with TestClient(create_app(settings)) as c2:
         names = [t.name for t in c2.app.state.registry.all()]
         assert names.count("lib:shout@1") == 1
+
+
+def test_delete_refuses_a_version_a_live_run_uses(client):
+    fake(client)
+    client.put("/api/secrets/TOK", json={"value": "t"})
+    client.post("/api/library", json=SPEC)
+    save(
+        client, "Uses",
+        [{"id": "ask", "type": "human_input", "config": {"prompt": "go?"}},
+         {"id": "lib", "type": "lib:shout@1", "config": {}}],
+        [edge(1, "ask", "value", "lib", "text"), edge(2, "lib", "out", "goal", "result")],
+    )
+    run = start(client, "uses")
+    wait_status(client, run["id"], "waiting")
+    # the saved workflow no longer uses it, the live run's graph still does
+    doc = client.get("/api/workflows/uses").json()["workflow"]
+    doc["nodes"] = [n for n in doc["nodes"] if n["id"] != "lib"]
+    doc["edges"] = []
+    assert client.put("/api/workflows/uses", json=doc).status_code == 200
+    r = client.delete("/api/library/shout/1")
+    assert r.status_code == 409 and r.json() == {"used_by": [f"run {run['id']}"]}
+    client.post(f"/api/runs/{run['id']}/stop")
+    wait_status(client, run["id"], "stopped", "failed", "completed")
+    assert client.delete("/api/library/shout/1").status_code == 204

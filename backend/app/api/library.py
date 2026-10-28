@@ -3,7 +3,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
-from app.api.identity import Principal, require_owner
+from app.api.identity import Principal, principal, require_owner
 from app.library.envs import EnvError, pins_key
 from app.library.node import publish_version
 from app.library.spec import LibrarySpec
@@ -12,20 +12,30 @@ from app.nodes.builtin.python_code import PythonCode, PythonCodeConfig
 router = APIRouter()
 
 
+def _proposal_for(p: Principal, version) -> dict | None:
+    """The case of a proposal; an operator sees only those of its own workflow."""
+    if p.kind == "operator" and version.proposed_by != f"operator:{p.slug}":
+        return None
+    return version.proposal
+
+
 @router.get("/library")
-async def list_library(request: Request) -> list[dict]:
+async def list_library(request: Request, p: Principal = Depends(principal)) -> list[dict]:
     state = request.app.state
     ran = await state.run_store.library_last_ran()
     set_names = state.secrets.names()
     rows = []
     for v in state.library.versions():
         spec = v.spec
+        used_by = state.workflow_store.using_type(v.type_key)
+        if p.kind == "operator":  # its token is bound to one workflow: no other workflow's names
+            used_by = [s for s in used_by if s == p.slug]
         rows.append({
             "name": spec.name, "version": v.version, "type": v.type_key, "title": spec.title,
             "description": spec.description, "effect": spec.effect,
             "secrets": [{"name": n, "set": n in set_names} for n in spec.secrets],
-            "packages": spec.packages, "used_by": state.workflow_store.using_type(v.type_key),
-            "last_ran": ran.get(v.type_key), "proposal": v.proposal,
+            "packages": spec.packages, "used_by": used_by,
+            "last_ran": ran.get(v.type_key), "proposal": _proposal_for(p, v),
             "proposed_by": v.proposed_by, "approved_at": v.approved_at,
         })
     return rows
@@ -51,11 +61,12 @@ async def create_version(spec: LibrarySpec, request: Request, p: Principal = Dep
 
 
 @router.get("/library/{name}/{version}")
-async def get_version(name: str, version: int, request: Request) -> dict:
+async def get_version(name: str, version: int, request: Request, p: Principal = Depends(principal)) -> dict:
     try:
-        return request.app.state.library.get(name, version).model_dump(mode="json")
+        found = request.app.state.library.get(name, version)
     except KeyError:
         raise HTTPException(404, "no such library version")
+    return {**found.model_dump(mode="json"), "proposal": _proposal_for(p, found)}
 
 
 @router.delete("/library/{name}/{version}", status_code=204)
@@ -67,7 +78,8 @@ async def delete_version(
         found = state.library.get(name, version)
     except KeyError:
         raise HTTPException(404, "no such library version")
-    used = state.workflow_store.using_type(found.type_key)
+    used = [*state.workflow_store.using_type(found.type_key),
+            *(f"run {r}" for r in state.run_manager.live_using_type(found.type_key))]
     if used:
         return JSONResponse({"used_by": used}, status_code=409)
     state.library.delete(name, version)

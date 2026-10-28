@@ -115,8 +115,12 @@ async def test_a_rejected_write_step_stops_the_run_with_the_reason(manager):
     assert run.status == "stopped"
     assert events[-1].type == "run_finished" and events[-1].payload == {"status": "stopped",
                                                                        "reason": "write rejected: no"}
-    [done] = [e for e in events if e.type == "node_finished" and e.node_id == "py"]
-    assert done.payload == {"outputs": {}}
+    # recorded as failed with the reason, on the node and in its Last run, never completed
+    assert not any(e.type == "node_finished" and e.node_id == "py" for e in events)
+    [failed] = [e for e in events if e.type == "node_failed" and e.node_id == "py"]
+    assert failed.payload == {"error": "write rejected: no"}
+    last = await manager.run_store.node_last_run("flow", "py")
+    assert last["status"] == "failed" and last["error"] == "write rejected: no"
     assert (await manager.run_store.write_approval_get(aid))["status"] == "rejected"
 
 
@@ -165,3 +169,13 @@ async def test_a_stopped_run_does_not_announce_an_approval(manager):
     with pytest.raises(asyncio.CancelledError):
         await sched.wait_approval("py", 1, announce)
     assert announced == [] and sched.status != "waiting"
+
+
+async def test_no_code_gate_fails_closed(manager):
+    manager.code_gate = None
+    record = await manager.start(_wf("read"))
+    run, events = await _finished(manager, record.id)
+    assert run.status == "failed"
+    [failed] = [e for e in events if e.type == "node_failed" and e.node_id == "py"]
+    assert "approval" in failed.payload["error"]
+    assert not any(e.type == "node_finished" and e.node_id == "py" for e in events)

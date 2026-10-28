@@ -70,14 +70,14 @@ async def test_unapproved_python_code_fails_the_node_and_approved_runs(run_store
     assert again.is_approved("effect:read\nresult = 1") and code_hash("effect:read\nresult = 1") in await run_store.code_approved_all()
 
 
-async def test_a_false_gate_finishes_the_node_with_no_outputs(registry):
+async def test_a_refusing_gate_fails_the_node_with_the_reason(registry):
     events = []
 
     async def emit(type_, payload, node_id, iteration):
         events.append((type_, payload, node_id))
 
     async def no(*a):
-        return False
+        return "write rejected: no"
 
     ctx = lambda nid, it: SimpleNamespace(  # noqa: E731
         node_id=nid, iteration=it, goal=None, log=lambda *a, **k: None, cancelled=lambda: False
@@ -88,9 +88,10 @@ async def test_a_false_gate_finishes_the_node_with_no_outputs(registry):
         edges=[Edge(id="e1", source="py", source_port="result", target="down", target_port="input")],
     )
     status = await Scheduler(wf, registry, ctx, emit, gate=no).run()
-    assert ("node_finished", {"outputs": {}}, "py") in events
+    assert ("node_failed", {"error": "write rejected: no"}, "py") in events
+    assert not any(t == "node_finished" for t, _, _ in events)
     assert not any(n == "down" for _, _, n in events)
-    assert status == "completed"
+    assert status == "completed"  # the outcome is the gate's (a rejected write stops the run)
 
 
 def test_code_texts_cover_python_condition_loop_and_guard(registry):

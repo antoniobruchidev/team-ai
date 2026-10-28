@@ -34,6 +34,7 @@ def test_add_never_overwrites(tmp_path, monkeypatch):
     store = LibraryStore(tmp_path)
     add(store)
     monkeypatch.setattr(store, "_numbers", lambda name: [])  # a stale view: next is v1 again
+    monkeypatch.setattr(store, "_highest", lambda name: 0)
     with pytest.raises(FileExistsError):
         add(store)
     assert store.get("gh-issues", 1).spec.code == "out = 1"
@@ -53,3 +54,16 @@ def test_names_and_versions_are_checked_and_files_must_match_their_path(tmp_path
     with pytest.raises(KeyError):
         store.get("other", 1)
     assert [v.spec.name for v in store.versions()] == ["gh-issues"]
+
+
+def test_a_deleted_version_number_is_never_reused(tmp_path):
+    store = LibraryStore(tmp_path)
+    add(store, code="out = 1")
+    add(store, code="out = 2")
+    store.delete("gh-issues", 2)
+    assert add(store, code="out = 3").version == 3
+    store.delete("gh-issues", 3)
+    store.delete("gh-issues", 1)
+    assert store.versions() == [] and store.latest("gh-issues") is None
+    # the high-water mark survives a new store on the same folder (a restart)
+    assert add(LibraryStore(tmp_path), code="out = 4").version == 4
