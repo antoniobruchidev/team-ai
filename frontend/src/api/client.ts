@@ -17,6 +17,8 @@ import type {
   StartRunOptions,
   TelegramStatus,
   Ticket,
+  TicketAuth,
+  TicketOutgoing,
   TicketRow,
   Workflow,
   WorkflowListItem,
@@ -81,6 +83,16 @@ export const api = {
     request<Proposal[]>('GET', status ? `/api/proposals?status=${status}` : '/api/proposals'),
   tickets: () => request<TicketRow[]>('GET', '/api/tickets'),
   ticket: (id: number) => request<Ticket>('GET', `/api/tickets/${id}`),
+  editTicket: (id: number, title: string, body: string) =>
+    request<Ticket>('PUT', `/api/tickets/${id}`, { title, body }),
+  returnTicket: (id: number, notes: string) => request<Ticket>('POST', `/api/tickets/${id}/return`, { notes }),
+  dismissTicket: (id: number, reason: string) => request<Ticket>('POST', `/api/tickets/${id}/dismiss`, { reason }),
+  outgoingTicket: (id: number, auth: TicketAuth) =>
+    request<TicketOutgoing>('GET', `/api/tickets/${id}/outgoing?auth=${enc(auth)}`),
+  sendTicket: (id: number, auth: TicketAuth, revision: number) =>
+    request<Ticket>('POST', `/api/tickets/${id}/send`, { auth, revision }),
+  /** Asks GitHub about the sent tickets; answers the ids that changed. */
+  refreshTickets: () => request<number[]>('POST', '/api/tickets/refresh'),
   proposal: (id: number) => request<Proposal>('GET', `/api/proposals/${id}`),
   approveProposal: (id: number) => request<Proposal>('POST', `/api/proposals/${id}/approve`),
   rejectProposal: (id: number, reason: string) =>

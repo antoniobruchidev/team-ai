@@ -312,6 +312,39 @@ export interface TicketRow {
   closed_by?: string | null
 }
 
+export interface TicketRevision {
+  n: number
+  author: 'operator' | 'owner'
+  at: string
+  title: string
+  body: string
+}
+
+export interface TicketReturn {
+  after: number
+  at: string
+  notes: string
+}
+
+export type TicketAuth = 'subscription' | 'api'
+
 export interface Ticket extends TicketRow {
   body?: string
+  issue?: string | null
+  pr?: string | null
+  merge_commit?: string | null
+  auth?: TicketAuth | null
+  dismissed?: string | null
+  pr_closed_unmerged?: boolean
+  pr_title?: string | null
+  revisions?: TicketRevision[]
+  returns?: TicketReturn[]
+}
+
+/** What goes to GitHub for a ticket, and the revision it was built from. */
+export interface TicketOutgoing {
+  title: string
+  body: string
+  labels: string[]
+  revision: number
 }

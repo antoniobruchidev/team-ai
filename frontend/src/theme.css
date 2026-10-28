@@ -945,3 +945,9 @@ body {
   .tk-win:not(.tk-selected) .tk-detail { display: none; }
   .tk-back { display: inline-block; margin-bottom: 6px; }
 }
+.tk-form { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.tk-form label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--mut); }
+.tk-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.tk-state { margin: 6px 0; }
+.tk-revisions h4 { margin: 12px 0 4px; }
+.tk-rev-list { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
