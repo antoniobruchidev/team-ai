@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
 // Shared by every open window; a pointerdown bumps the window above the rest.
@@ -17,7 +17,6 @@ function layer(): HTMLElement {
 }
 
 const HEADER_PX = 40
-const KEEP_PX = 80
 
 export default function FloatingWindow({
   title,
@@ -34,7 +33,11 @@ export default function FloatingWindow({
 }) {
   const [pos, setPos] = useState({ left: 80, top: 80 })
   const [z, setZ] = useState(() => ++topZ)
+  const win = useRef<HTMLDivElement>(null)
   const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null)
+
+  // focus on open so Escape works without a click first
+  useEffect(() => win.current?.focus({ preventScroll: true }), [])
 
   const raise = (e: PointerEvent<HTMLElement>) => {
     setZ(++topZ)
@@ -52,7 +55,8 @@ export default function FloatingWindow({
     const d = drag.current
     if (!d) return
     // keep the header, and its Close button, inside the viewport
-    const left = Math.min(Math.max(d.left + e.clientX - d.x, KEEP_PX - 480), window.innerWidth - KEEP_PX)
+    const maxLeft = Math.max(0, window.innerWidth - (win.current?.offsetWidth ?? 0))
+    const left = Math.min(Math.max(d.left + e.clientX - d.x, 0), maxLeft)
     const top = Math.min(Math.max(d.top + e.clientY - d.y, 0), window.innerHeight - HEADER_PX)
     setPos({ left, top })
   }
@@ -62,6 +66,7 @@ export default function FloatingWindow({
 
   return createPortal(
     <div
+      ref={win}
       role="dialog"
       aria-label={title}
       className={`fw${className ? ` ${className}` : ''}`}

@@ -55,10 +55,20 @@ describe('FloatingWindow', () => {
     fireEvent.pointerDown(header, { clientX: 100, clientY: 100, pointerId: 1, button: 0 })
     fireEvent.pointerMove(header, { clientX: -5000, clientY: -5000, pointerId: 1 })
     expect(parseFloat(win.style.top)).toBe(0)
-    expect(parseFloat(win.style.left)).toBeGreaterThanOrEqual(-400)
+    expect(parseFloat(win.style.left)).toBe(0)
+    Object.defineProperty(win, 'offsetWidth', { configurable: true, value: 300 })
     fireEvent.pointerMove(header, { clientX: 99999, clientY: 99999, pointerId: 1 })
+    expect(parseFloat(win.style.left) + 300).toBe(window.innerWidth)
     expect(parseFloat(win.style.top)).toBeLessThan(window.innerHeight)
     expect(parseFloat(win.style.left)).toBeLessThan(window.innerWidth)
+  })
+
+  it('has focus when opened, so Escape closes it without a click', () => {
+    const onClose = vi.fn()
+    render(<FloatingWindow title="F" onClose={onClose}>x</FloatingWindow>)
+    expect(screen.getByRole('dialog', { name: 'F' })).toHaveFocus()
+    fireEvent.keyDown(document.activeElement as Element, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledOnce()
   })
 
   it('closes on Escape', () => {
