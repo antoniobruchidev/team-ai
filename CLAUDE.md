@@ -34,4 +34,4 @@ Stage 2a plan to a local session.
 
 Node library plan: `docs/superpowers/plans/2026-10-27-harness-canvas-node-library.md`
 against spec `docs/superpowers/specs/2026-10-27-harness-canvas-node-library-design.md`.
-All tasks done on `feat/node-library`, pending merge. Next: `docs/superpowers/followups.md`.
+Merged to main 2026-10-28. Next: `docs/superpowers/followups.md`.
