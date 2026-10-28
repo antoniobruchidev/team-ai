@@ -865,8 +865,10 @@ body {
 }
 
 /* --- floating window (non-modal) and rendered markdown --- */
+#fw-layer { position: fixed; inset: 0; z-index: 40; pointer-events: none; }
+#fw-layer > .fw { pointer-events: auto; }
 .fw {
-  position: fixed;
+  position: absolute;
   width: 480px;
   height: 360px;
   min-width: 260px;

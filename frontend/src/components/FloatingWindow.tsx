@@ -1,7 +1,23 @@
-import { useRef, useState, type PointerEvent, type ReactNode } from 'react'
+import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 
 // Shared by every open window; a pointerdown bumps the window above the rest.
-let topZ = 40
+let topZ = 0
+
+// One fixed layer holds every window. Its own stacking context sits below the
+// modal overlays (z-index 50), however many times windows are raised inside it.
+function layer(): HTMLElement {
+  let el = document.getElementById('fw-layer')
+  if (!el) {
+    el = document.createElement('div')
+    el.id = 'fw-layer'
+    document.body.appendChild(el)
+  }
+  return el
+}
+
+const HEADER_PX = 40
+const KEEP_PX = 80
 
 export default function FloatingWindow({
   title,
@@ -20,7 +36,13 @@ export default function FloatingWindow({
   const [z, setZ] = useState(() => ++topZ)
   const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null)
 
-  const raise = () => setZ(++topZ)
+  const raise = (e: PointerEvent<HTMLElement>) => {
+    setZ(++topZ)
+    e.currentTarget.focus({ preventScroll: true })
+  }
+  const onKey = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.key === 'Escape') onClose()
+  }
   const onDown = (e: PointerEvent<HTMLElement>) => {
     if ((e.target as HTMLElement).closest('button')) return
     drag.current = { x: e.clientX, y: e.clientY, left: pos.left, top: pos.top }
@@ -28,19 +50,25 @@ export default function FloatingWindow({
   }
   const onMove = (e: PointerEvent<HTMLElement>) => {
     const d = drag.current
-    if (d) setPos({ left: d.left + e.clientX - d.x, top: d.top + e.clientY - d.y })
+    if (!d) return
+    // keep the header, and its Close button, inside the viewport
+    const left = Math.min(Math.max(d.left + e.clientX - d.x, KEEP_PX - 480), window.innerWidth - KEEP_PX)
+    const top = Math.min(Math.max(d.top + e.clientY - d.y, 0), window.innerHeight - HEADER_PX)
+    setPos({ left, top })
   }
   const onUp = () => {
     drag.current = null
   }
 
-  return (
+  return createPortal(
     <div
       role="dialog"
       aria-label={title}
       className={`fw${className ? ` ${className}` : ''}`}
       style={{ left: pos.left, top: pos.top, zIndex: z }}
+      tabIndex={-1}
       onPointerDown={raise}
+      onKeyDown={onKey}
     >
       <header className="fw-head" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
         <span className="fw-title">{title}</span>
@@ -48,6 +76,7 @@ export default function FloatingWindow({
         <button type="button" onClick={onClose}>Close</button>
       </header>
       <div className="fw-body">{children}</div>
-    </div>
+    </div>,
+    layer(),
   )
 }

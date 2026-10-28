@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -45,5 +46,36 @@ describe('FloatingWindow', () => {
     fireEvent.pointerDown(b)
     fireEvent.pointerDown(a)
     expect(Number(a.style.zIndex)).toBeGreaterThan(Number(b.style.zIndex))
+  })
+
+  it('keeps the header inside the viewport when dragged away', () => {
+    render(<FloatingWindow title="T" onClose={() => {}}>x</FloatingWindow>)
+    const win = screen.getByRole('dialog', { name: 'T' })
+    const header = screen.getByText('T').closest('.fw-head') as HTMLElement
+    fireEvent.pointerDown(header, { clientX: 100, clientY: 100, pointerId: 1, button: 0 })
+    fireEvent.pointerMove(header, { clientX: -5000, clientY: -5000, pointerId: 1 })
+    expect(parseFloat(win.style.top)).toBe(0)
+    expect(parseFloat(win.style.left)).toBeGreaterThanOrEqual(-400)
+    fireEvent.pointerMove(header, { clientX: 99999, clientY: 99999, pointerId: 1 })
+    expect(parseFloat(win.style.top)).toBeLessThan(window.innerHeight)
+    expect(parseFloat(win.style.left)).toBeLessThan(window.innerWidth)
+  })
+
+  it('closes on Escape', () => {
+    const onClose = vi.fn()
+    render(<FloatingWindow title="E" onClose={onClose}>x</FloatingWindow>)
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'E' }), { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('lives in a layer below the modal overlays however often it is raised', () => {
+    render(<FloatingWindow title="L" onClose={() => {}}>x</FloatingWindow>)
+    const win = screen.getByRole('dialog', { name: 'L' })
+    for (let i = 0; i < 100; i++) fireEvent.pointerDown(win)
+    const layer = win.parentElement as HTMLElement
+    expect(layer.id).toBe('fw-layer')
+    const css = readFileSync('src/theme.css', 'utf8')
+    const z = (sel: string) => Number(new RegExp(`${sel}\\s*\\{[^}]*?z-index:\\s*(\\d+)`).exec(css)?.[1])
+    expect(z('#fw-layer')).toBeLessThan(z('\\.hid-overlay'))
   })
 })

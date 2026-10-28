@@ -1,7 +1,8 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import Markdown, { renderMarkdown } from '../components/Markdown'
+import Markdown from '../components/Markdown'
+import { renderMarkdown, sanitizeHtml } from '../components/markdown'
 
 afterEach(cleanup)
 
@@ -55,6 +56,17 @@ describe('renderMarkdown', () => {
   it('does not leak the link hook to other DOMPurify users', async () => {
     const { default: DOMPurify } = await import('dompurify')
     expect(DOMPurify.sanitize('<a href="https://a.example">x</a>')).not.toMatch(/target/)
+  })
+})
+
+describe('sanitizeHtml', () => {
+  it('strips everything marked would not emit, even from raw HTML', () => {
+    const html = sanitizeHtml(
+      '<img src="https://x/a.png"><video poster="https://x/p"></video><p id="a" name="b" style="background:url(https://x)">t</p>' +
+        '<form action="https://x"><button>go</button></form><svg onload="x()"></svg><a href="https://ok.example" id="z">l</a>',
+    )
+    expect(html).not.toMatch(/<img|<video|<form|<svg|<button|style=|id=|name=|poster|action/)
+    expect(html).toMatch(/href="https:\/\/ok\.example"/)
   })
 })
 
