@@ -104,6 +104,48 @@ It is re-sent with growing gaps (5 min, doubling, up to 30 min by default; the o
 
 A Guard watches values and stops the run when a rule trips. Its config lists `inputs` (the names of its input ports, wired from the values to watch) and `rules`, each with an `expression` over those names (e.g. `cost > 5`, evaluated like a Condition expression), a `message`, and optionally `window_s` and `count` (both or neither): the rule trips when the expression is true `count` times within `window_s` seconds (by default once). The first trip is the only one per run: it stops the run with the reason `guard:<message>`, wakes the operator with a `guard` wake, and pages you over Telegram until you acknowledge.
 
+## Node library
+
+The library holds code nodes that every workflow can use. Each one has a name, ports, settings, declared secrets, declared packages, an `effect` (`read` or `write`) and a description. The description is also what an LLM reads when the node is wired to it as a tool.
+
+- **Versions.** A version never changes once saved. A new save makes the next version beside the old ones, and both stay placeable. A placed node keeps its type, `lib:<name>@<v>` (e.g. `lib:github-issues@2`), so a new version never alters a workflow that did not choose it. A node on an older version says so on its card, with a `Use vN` button (an ordinary edit; the operator can do the same through `update_node`).
+- **Save to library.** The Python node's sidebar has `Save to library`: it turns the snippet into a library version straight away, since the code is yours. The operator cannot save to the library; it proposes (see Approvals).
+- **Library view.** From the palette: every node and version with its effect, secrets (and whether each is set), packages, the workflows that use it, when it last ran, and the proposal it came with. `Delete` removes a version. It is refused while any workflow uses it, your own or a shipped example (the 409 names them). Deleting is yours alone; the operator has no delete.
+- **Packages.** Pins must be exact, `name==version`. Each distinct set of pins gets its own virtualenv under `data/library-envs/`, shared by every version with the same pins, so v2 can bump a pin while v1 keeps its own. Each install command (creating the venv, `pip install`) is given 600 s. A failed install shows its output on the proposal or save. Deleting a version removes the environments no remaining version uses. A version with no packages runs on the backend's own Python.
+- **A package's install step is code too.** `pip install` can run the package's own build code, and that runs outside the node's subprocess, as you. That is why packages are approved together with the node: read the pins before you approve.
+
+Library code runs in a killable subprocess like the Python node's, with `inputs`, `goal`, `config` and `secrets` in its namespace. It is not sandboxed (see Security).
+
+## Approvals
+
+Code the operator wrote runs only once you approve it. Code you write yourself does not wait.
+
+- **A code proposal** (`propose_code`, for the code of a Python node the operator saved in the graph) approves exactly the submitted code. Edit it afterwards and it waits again; the same text copied elsewhere needs nothing new. The proposal's `effect` must equal the node's saved `effect`.
+- **A node proposal** (`propose_node`) adds a library node or a new version. Approving installs its packages first; if the install fails the proposal shows the error and stays open, and `Approve` again retries it. A node approval waits while another library save or install is in progress.
+- **What counts as approved.** Your own saves approve only the code they introduce (not the rest of the workflow). Importing or creating a workflow approves the whole file. Builtin defaults are approved at every start. A node whose code is not approved refuses to run (its card says `code waits for approval`) but can still be placed and wired. Deleting `data/runs.sqlite` (a database reset) forgets all approvals; at the next start every workflow on disk is approved again, because it is your machine and your files, so reset only when you trust what is in `data/workflows/`.
+- **Where proposals arrive.** As a page on Telegram with `Approve` / `Reject` under it, leading with what it reaches, read or write, secrets and packages, and re-sent until you answer. And on the canvas: the `Proposals` badge in the top bar opens the full case with the code (a diff for a new version) and `Approve` / `Reject` with an optional reason. A rejection's reason goes to the operator. Only these buttons decide: the operator's `answer` and a relayed message never approve anything. In `monitor` the proposal tools do not exist.
+- **Writes ask every time.** Every run of a node whose `effect` is `write` waits for you, with the exact inputs, on the canvas and on Telegram, however the node is reached: as a step or as an LLM's tool call. `Approve` runs it. `Reject` on a step stops the run with the reason (`write rejected: ...`). `Reject` on a tool call returns "refused" with your reason to the LLM and the run continues. The Python node has an `effect` setting, `read` by default.
+
+## Secrets
+
+A library node declares secret names (`GITHUB_TOKEN`). The node's sidebar shows one field per name, write-only: once set it shows `set` and `Replace`, never the value. A node with an unset secret says so on its card, and a run of it fails until you set it.
+
+- Stored in `~/.config/harness/secrets.json` (mode 600), outside the repo and `data/`. Workflows hold names only, so Export and the operator's `get_workflow` carry none.
+- Shared by name: setting `GITHUB_TOKEN` once serves every node and workflow that declares it.
+- A run hands a node only the secrets it declares. The node's logs, outputs and errors are masked (`***`) before they are stored or shown, each line of a multi-line value too. Values under 4 characters are not masked. Masking does not stop code that deliberately encodes a value; your approval is what covers that.
+- The operator never sees a value, but with the operator running as you it could read the file from disk. The secret fields say so; run the operator as its own OS user (above) to put the file out of its reach.
+
+## Tools for LLM nodes
+
+Any node can be a tool. Wire its `as tool` handle to an LLM node's `tools` handle.
+
+- The LLM is offered only the nodes wired to it, named after the node's title, described by the node's description.
+- Inputs you wired on the tool node are fixed; its free inputs become the tool's parameters (library nodes describe each one).
+- The LLM node loops: call, run the tool, feed the result back, up to `max_tool_rounds` (default 8), then it fails.
+- A tool edge that forms a cycle (a node its own tool, two LLM nodes each other's) is refused, and so is a tool edge into a node that takes no tools.
+- Tool calls show in the run's timeline under the LLM's step, with arguments and results, live. The node sidebar's `Last run` tab shows a node's last run: start and end, inputs, outputs, timestamped log lines and tool calls.
+- Wiring a tool is an ordinary edit. A tool is gated like a step: unapproved code is refused, and a `write` tool waits for you.
+
 ## Production
 
 Production (backend serves the built UI):
@@ -140,7 +182,7 @@ Expected: iteration 1 echoes the brief (no "price") and scores 6, so the loop re
 
 ## Security
 
-The Python node runs its code in an unsandboxed, killable subprocess with your user's permissions; only run workflows you trust. Condition and Loop expressions are evaluated with Python `eval` behind a builtin whitelist and are NOT sandboxed, so they carry the same trust level as the Python node.
+The Python node and library nodes run their code in an unsandboxed, killable subprocess with your user's permissions; only run workflows you trust. Approval is the only gate: once you approve operator-written code (or a package, whose install step also runs as you), it runs as you and can read the owner token and your files until the sandbox stage. Read what you approve. Condition and Loop expressions are evaluated with Python `eval` behind a builtin whitelist and are NOT sandboxed, so they carry the same trust level as the Python node.
 
 ## Adding a node type
 
@@ -149,8 +191,7 @@ Create one file under `backend/app/nodes/builtin/`, subclass `NodeType` (set `fa
 ## Stage 2 / follow-ups
 
 - Stage 2b: Guards, Telegram escalation through a harness bot, owner relay, remote token, operator as its own OS user
-- Agent node with tools
 - classify / rank / evaluate nodes
 - OpenAI native provider
 - Local ROCm provider
-- Sandboxing for the Python node
+- Sandboxing for the Python node and library nodes (next)

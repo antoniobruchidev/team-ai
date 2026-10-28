@@ -32,5 +32,6 @@ Stage 2a plan to a local session.
 
 ## Current work
 
-Stage 2a plan: `docs/superpowers/plans/2026-10-26-harness-canvas-stage2a-operator-core.md`
-against spec `docs/superpowers/specs/2026-10-26-harness-canvas-stage2-operator-design.md`.
+Node library plan: `docs/superpowers/plans/2026-10-27-harness-canvas-node-library.md`
+against spec `docs/superpowers/specs/2026-10-27-harness-canvas-node-library-design.md`.
+All tasks done on `feat/node-library`, pending merge. Next: `docs/superpowers/followups.md`.

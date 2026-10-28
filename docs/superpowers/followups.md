@@ -21,3 +21,13 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
   approval page both reached the operator in the walk-through). Probable cause: a startup
   race, since the harness-operator cannot write `__pycache__` into the repo and its MCP
   server compiles from source on every start. Not verified.
+
+## Node library
+
+- **Sandbox, next stage.** Library and Python code, and package install steps, run as the
+  backend's user. Library code already goes through one execution path (`run_python`) for the
+  sandbox to wrap.
+- **Prompt-injection detection node.** Until it exists, every write call waiting for the owner
+  is the filter.
+- **A trust switch per workflow** (or per node) to skip the write approval for a node the owner
+  trusts.
