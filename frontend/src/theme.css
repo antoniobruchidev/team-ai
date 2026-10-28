@@ -863,3 +863,57 @@ body {
   font: inherit;
   cursor: pointer;
 }
+
+/* --- floating window (non-modal) and rendered markdown --- */
+.fw {
+  position: fixed;
+  width: 480px;
+  height: 360px;
+  min-width: 260px;
+  min-height: 140px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  resize: both;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+}
+.fw-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--panel2);
+  border-bottom: 1px solid var(--line);
+  cursor: move;
+  user-select: none;
+  touch-action: none;
+}
+.fw-title { font-weight: 600; }
+.fw-sub { color: var(--mut); font-size: 12px; flex: 1; }
+.fw-head button {
+  margin-left: auto;
+  background: transparent;
+  color: var(--txt);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 2px 10px;
+  font: inherit;
+  cursor: pointer;
+}
+.fw-body { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; }
+@media (max-width: 640px) {
+  .fw { inset: 0 !important; width: auto; height: auto; max-width: none; max-height: none; resize: none; border-radius: 0; }
+  .fw-head { cursor: default; }
+}
+.md { line-height: 1.5; overflow-wrap: anywhere; }
+.md > :first-child { margin-top: 0; }
+.md a { color: var(--acc); }
+.md pre { background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 8px; overflow-x: auto; }
+.md code { font-family: ui-monospace, monospace; font-size: 0.9em; }
+.md table { border-collapse: collapse; }
+.md th, .md td { border: 1px solid var(--line); padding: 3px 8px; }
