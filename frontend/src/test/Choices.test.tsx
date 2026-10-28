@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api/client'
@@ -95,6 +95,33 @@ describe('Choices', () => {
     rerender(<Choices slug="wf" choices={[...choices]} onSayIt={vi.fn()} />)
     await userEvent.click(screen.getByRole('button', { name: /^2/ }))
     expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  it('unlocks after 1.5 s even when the same menu is still showing', async () => {
+    vi.useFakeTimers()
+    try {
+      const send = vi.spyOn(api, 'sendKey').mockResolvedValue(undefined)
+      render(<Choices slug="wf" choices={choices} onSayIt={vi.fn()} />)
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /^1/ }))
+      })
+      expect(send).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000)
+      })
+      fireEvent.click(screen.getByRole('button', { name: /^1/ }))
+      expect(send).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500)
+      })
+      expect((screen.getByRole('button', { name: 'Esc' }) as HTMLButtonElement).disabled).toBe(false)
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /^1/ }))
+      })
+      expect(send).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('clears the error when the menu changes', async () => {
