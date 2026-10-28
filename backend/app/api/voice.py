@@ -98,6 +98,7 @@ async def send_voice(slug: str, request: Request) -> dict:
         if not text:
             return {"text": ""}
         proc.write(paste_bytes(text))
+        request.app.state.replies.note_cause(slug, "owner")
         return {"text": text}
     finally:
         busy.discard(slug)
@@ -112,4 +113,5 @@ async def send_voice(slug: str, request: Request) -> dict:
 def send_key(slug: str, body: KeyRequest, request: Request) -> Response:
     proc = _running(request, slug)
     proc.write(b"\x1b" if body.key == "esc" else body.key.encode())
+    request.app.state.replies.note_cause(slug, "owner")
     return Response(status_code=204)

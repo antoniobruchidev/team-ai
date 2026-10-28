@@ -1,0 +1,60 @@
+import json
+import sys
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.main import create_app
+from conftest import OperatorClient
+from test_operator_api import CHANNEL, _wait
+
+URL = "/api/workflows/flow/operator/reply"
+
+
+@pytest.fixture
+def settings(tmp_path):
+    return Settings(
+        workflows_dir=tmp_path / "wf", data_dir=tmp_path / "data", env_file=tmp_path / ".env",
+        tokens_dir=tmp_path / "tokens", operator_hosts=["127.0.0.1", "::1", "testclient"],
+        claude_sessions_dir=tmp_path / "sessions", claude_projects_dir=tmp_path / "projects",
+        claude_command=[sys.executable, "-c", "pass"],
+    )
+
+
+@pytest.fixture
+def client(settings):
+    with TestClient(create_app(settings)) as c:
+        c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+        yield c
+
+
+def test_reply_route_operator_same_slug_only(client):
+    mine = OperatorClient(client, "flow")
+    assert mine.post(URL, json={"text": "hi"}).status_code == 204
+    assert OperatorClient(client, "other").post(URL, json={"text": "no"}).status_code == 403
+    assert client.post(URL, json={"text": "no"}).status_code == 403  # the owner token
+    assert [r["text"] for r in client.app.state.replies.list("flow")] == ["hi"]
+
+
+def test_reply_text_limit(client):
+    mine = OperatorClient(client, "flow")
+    assert mine.post(URL, json={"text": "x" * 100_000}).status_code == 204
+    assert mine.post(URL, json={"text": "x" * 100_001}).status_code == 422
+
+
+def test_replies_list_owner_only(client):
+    OperatorClient(client, "flow").post(URL, json={"text": "hi"})
+    r = client.get("/api/workflows/flow/operator/replies")
+    assert r.status_code == 200 and [x["text"] for x in r.json()] == ["hi"]
+    assert OperatorClient(client, "flow").get("/api/workflows/flow/operator/replies").status_code == 403
+
+
+def test_delivered_ack_notes_wake_cause(client):
+    wake = client.app.state.wake
+    wid = client.portal.call(wake.enqueue, "flow", "r1", "guard", 1, {"why": "x"}, "edit")
+    with OperatorClient(client, "flow").websocket_connect(CHANNEL) as ws:
+        ws.receive_text()
+        ws.send_text(json.dumps({"type": "delivered", "id": wid}))
+        _wait(lambda: client.app.state.replies._causes.get("flow"))
+    assert client.app.state.replies._causes["flow"] == {"guard"}

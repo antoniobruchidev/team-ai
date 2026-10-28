@@ -234,3 +234,29 @@ def test_voice_upload_closed_on_error(client, proc, monkeypatch):
     assert closed == ["clip.webm"]
     assert client.post("/api/workflows/flow/operator/voice", files=_clip(name="a.exe", kind="x/y")).status_code == 415
     assert closed == ["clip.webm", "a.exe"]
+
+
+def test_voice_and_key_note_owner_cause(client, proc):
+    client.app.state.transcriber = FakeTranscriber("ciao")
+    replies = client.app.state.replies
+    assert client.post("/api/workflows/flow/operator/voice", files=_clip()).status_code == 200
+    assert replies._causes["flow"] == {"owner"}
+    replies._causes.clear()
+    assert client.post("/api/workflows/flow/operator/key", json={"key": "1"}).status_code == 204
+    assert replies._causes["flow"] == {"owner"}
+
+
+def test_voice_empty_transcript_notes_no_cause(client, proc):
+    client.app.state.transcriber = FakeTranscriber("")
+    client.post("/api/workflows/flow/operator/voice", files=_clip())
+    assert not client.app.state.replies._causes.get("flow")
+
+
+def test_voice_dir_is_0700_even_when_it_existed(settings):
+    from fastapi.testclient import TestClient
+    from app.main import create_app
+    d = settings.tokens_dir / "voice"
+    d.mkdir(parents=True, mode=0o775)
+    d.chmod(0o775)
+    with TestClient(create_app(settings)):
+        assert d.stat().st_mode & 0o777 == 0o700

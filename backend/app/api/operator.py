@@ -3,8 +3,8 @@ import json
 import logging
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, Field
 
 from app.api.identity import Principal, principal_ws, require_owner, require_same_slug
 from app.operator.telegram import NotPaired, TelegramError
@@ -13,6 +13,15 @@ from app.operator.wake import bus_key as wake_bus_key
 log = logging.getLogger(__name__)
 
 router = APIRouter()
+_same_slug = require_same_slug()
+
+
+def require_operator_of_slug(p: Principal = Depends(_same_slug)) -> Principal:
+    if p.kind != "operator":
+        raise HTTPException(403, "operator only")
+    return p
+
+
 ws_router = APIRouter()
 
 
@@ -64,6 +73,21 @@ async def notify(slug: str, body: NotifyRequest, request: Request) -> dict:
 async def ack_escalations(slug: str, request: Request, p: Principal = Depends(require_owner)) -> dict:
     via = "remote" if p.via == "remote" else "canvas"
     return {"acked": await request.app.state.escalations.ack_workflow(slug, via)}
+
+
+class ReplyRequest(BaseModel):
+    text: str = Field(max_length=100_000)
+
+
+@router.post("/workflows/{slug}/operator/reply", status_code=204, dependencies=[Depends(require_operator_of_slug)])
+async def post_reply(slug: str, body: ReplyRequest, request: Request) -> Response:
+    await request.app.state.replies.add(slug, body.text)
+    return Response(status_code=204)
+
+
+@router.get("/workflows/{slug}/operator/replies", dependencies=[Depends(require_owner)])
+async def list_replies(slug: str, request: Request) -> list[dict]:
+    return request.app.state.replies.list(slug)
 
 
 @router.post("/workflows/{slug}/operator/start", status_code=202)
@@ -155,6 +179,10 @@ async def _channel_acks(ws: WebSocket, wake, service) -> None:
             frame = json.loads(msg.get("text") or "")
             if frame["type"] == "delivered":
                 ok = await wake.mark_delivered(int(frame["id"]), slug=slug)
+                if ok:
+                    row = await wake.run_store.wake_get(int(frame["id"]))
+                    if row is not None:
+                        ws.app.state.replies.note_wake(slug, row["port"], json.loads(row["value_json"] or "null"))
             elif frame["type"] == "seen_run":
                 ok = await wake.seen_run(slug, str(frame["run_id"]))
             elif frame["type"] == "session":
