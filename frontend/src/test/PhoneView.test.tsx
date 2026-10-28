@@ -1,0 +1,177 @@
+import { act, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { renderHook } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { api } from '../api/client'
+import PhoneView from '../components/phone/PhoneView'
+import { usePhone } from '../components/phone/usePhone'
+import { useOperator } from '../store/operator'
+import { useWorkflow } from '../store/workflow'
+import type { OperatorStatus, Workflow } from '../types'
+
+const term = vi.hoisted(() => ({
+  write: vi.fn((_data: unknown, done?: () => void) => done?.()),
+  resize: vi.fn(),
+  onData: vi.fn(),
+  open: vi.fn(),
+  dispose: vi.fn(),
+  loadAddon: vi.fn(),
+  parser: { registerOscHandler: vi.fn() },
+  buffer: { active: { length: 0, viewportY: 0, getLine: ((): unknown => undefined) as (i: number) => unknown } },
+  textarea: undefined as unknown as HTMLTextAreaElement,
+  cols: 40,
+  rows: 3,
+}))
+
+vi.mock('@xterm/xterm', () => ({
+  Terminal: function Terminal() {
+    return term
+  },
+}))
+vi.mock('@xterm/addon-fit', () => ({
+  FitAddon: function FitAddon() {
+    return { fit: vi.fn() }
+  },
+}))
+vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
+
+class FakeSocket {
+  static instances: FakeSocket[] = []
+  static OPEN = 1
+  OPEN = 1
+  readyState = 1
+  binaryType = ''
+  onmessage: ((m: { data: unknown }) => void) | null = null
+  onclose: (() => void) | null = null
+  send = vi.fn()
+  close = vi.fn()
+  url: string
+  constructor(url: string) {
+    this.url = url
+    FakeSocket.instances.push(this)
+  }
+}
+
+function mockWidth(matches: boolean) {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn((query: string) => ({
+      matches,
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })),
+  )
+}
+
+const start = vi.fn()
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  localStorage.clear()
+  FakeSocket.instances = []
+  vi.stubGlobal('WebSocket', FakeSocket)
+  term.textarea = document.createElement('textarea')
+  term.buffer.active = { length: 0, viewportY: 0, getLine: () => undefined }
+  vi.spyOn(api, 'workflows').mockResolvedValue([])
+  useWorkflow.setState({ workflow: { slug: 'demo', name: 'Demo' } as Workflow })
+  useOperator.setState({
+    status: { mode: 'edit', state: 'idle' } as OperatorStatus,
+    load: vi.fn(),
+    startPolling: vi.fn(),
+    stopPolling: vi.fn(),
+    start,
+  })
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+describe('usePhone', () => {
+  it('test_phone_width_shows_phone_view', () => {
+    mockWidth(true)
+    const { result } = renderHook(() => usePhone())
+    expect(result.current.phone).toBe(true)
+    expect(result.current.view).toBe('phone')
+    expect(window.matchMedia).toHaveBeenCalledWith('(max-width: 640px)')
+  })
+
+  it('is not a phone on a wide screen', () => {
+    mockWidth(false)
+    expect(renderHook(() => usePhone()).result.current.phone).toBe(false)
+  })
+
+  it('test_canvas_switch_remembered', () => {
+    mockWidth(true)
+    const first = renderHook(() => usePhone())
+    act(() => first.result.current.setView('canvas'))
+    expect(first.result.current.view).toBe('canvas')
+    expect(localStorage.getItem('harness.phoneView')).toBe('canvas')
+    first.unmount()
+    expect(renderHook(() => usePhone()).result.current.view).toBe('canvas')
+  })
+
+  it('defaults to the phone view when storage throws', () => {
+    mockWidth(true)
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('blocked')
+    })
+    expect(renderHook(() => usePhone()).result.current.view).toBe('phone')
+    vi.restoreAllMocks()
+  })
+})
+
+describe('PhoneView', () => {
+  it('shows the picker, the Canvas switch and the footer slot with the lines and slug', async () => {
+    const setView = vi.fn()
+    const footer = vi.fn((lines: string[], slug: string) => <div>{`footer ${slug} ${lines.length}`}</div>)
+    render(<PhoneView setView={setView} footer={footer} />)
+    expect(screen.getByText('Demo')).toBeTruthy()
+    expect(screen.getByText('footer demo 0')).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Canvas' }))
+    expect(setView).toHaveBeenCalledWith('canvas')
+  })
+
+  it('test_readonly_pane_sends_no_input', () => {
+    render(<PhoneView setView={vi.fn()} />)
+    const sock = FakeSocket.instances[0]!
+    expect(term.textarea.readOnly).toBe(true)
+    expect(term.textarea.getAttribute('inputmode')).toBe('none')
+    const handler = term.onData.mock.calls[0]?.[0] as ((d: string) => void) | undefined
+    handler?.('x')
+    expect(sock.send).not.toHaveBeenCalledWith(new TextEncoder().encode('x'))
+  })
+
+  it('passes the viewport rows to the footer, throttled', () => {
+    vi.useFakeTimers()
+    const rows = ['a', 'b', 'c', 'd', 'e']
+    term.buffer.active = {
+      length: rows.length,
+      viewportY: 2,
+      getLine: (i: number) => ({ translateToString: () => rows[i]! }),
+    }
+    const footer = vi.fn((lines: string[]) => <div>{lines.join('|')}</div>)
+    render(<PhoneView setView={vi.fn()} footer={footer} />)
+    const sock = FakeSocket.instances[0]!
+    act(() => sock.onmessage?.({ data: new ArrayBuffer(0) }))
+    act(() => {
+      vi.advanceTimersByTime(200)
+    })
+    expect(screen.getByText('c|d|e')).toBeTruthy()
+  })
+
+  it('test_start_shown_when_not_running', async () => {
+    useOperator.setState({ status: { mode: 'edit', state: 'stopped' } as OperatorStatus })
+    render(<PhoneView setView={vi.fn()} />)
+    expect(FakeSocket.instances).toHaveLength(0)
+    await userEvent.click(screen.getByRole('button', { name: 'Start operator' }))
+    expect(start).toHaveBeenCalledWith('demo')
+  })
+
+  it('hides Start while the operator runs', () => {
+    render(<PhoneView setView={vi.fn()} />)
+    expect(screen.queryByRole('button', { name: 'Start operator' })).toBeNull()
+  })
+})

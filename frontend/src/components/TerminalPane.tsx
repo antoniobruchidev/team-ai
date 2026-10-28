@@ -57,7 +57,34 @@ async function copyText(text: string): Promise<void> {
 }
 
 /** Floating window over the canvas showing the operator's Claude Code session. */
-export default function TerminalPane({ slug, popout }: { slug: string; popout: boolean }) {
+const SCREEN_THROTTLE_MS = 150
+
+/** The rows the terminal shows right now, top to bottom. */
+function viewportRows(term: Terminal): string[] {
+  const buf = term.buffer.active
+  const rows: string[] = []
+  for (let i = buf.viewportY; i < buf.viewportY + term.rows; i++) {
+    rows.push(buf.getLine(i)?.translateToString(true) ?? '')
+  }
+  return rows
+}
+
+interface TerminalPaneProps {
+  slug: string
+  popout: boolean
+  /** Shows the session without sending keystrokes, and keeps the soft keyboard down. */
+  readOnly?: boolean
+  /** Fills its container instead of floating over the canvas. */
+  fill?: boolean
+  /** Called after output is written (at most every 150 ms) with the visible rows. */
+  onScreen?: (lines: string[]) => void
+}
+
+export default function TerminalPane({ slug, popout, readOnly, fill, onScreen }: TerminalPaneProps) {
+  const onScreenRef = useRef(onScreen)
+  useEffect(() => {
+    onScreenRef.current = onScreen
+  }, [onScreen])
   const mode = useOperator((s) => s.status?.mode)
   const status = useOperator((s) => s.status)
   const togglePane = useOperator((s) => s.togglePane)
@@ -85,6 +112,18 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
     term.loadAddon(fit)
     term.open(body)
     termRef.current = term
+    if (readOnly && term.textarea) {
+      term.textarea.readOnly = true
+      term.textarea.setAttribute('inputmode', 'none')
+    }
+    let screenTimer: ReturnType<typeof setTimeout> | null = null
+    const scheduleScreen = () => {
+      if (!onScreenRef.current || screenTimer !== null) return
+      screenTimer = setTimeout(() => {
+        screenTimer = null
+        onScreenRef.current?.(viewportRows(term))
+      }, SCREEN_THROTTLE_MS)
+    }
     // Claude Code draws its own selection and copies it with OSC 52 ("c;<base64>").
     term.parser.registerOscHandler(52, (data) => {
       const text = osc52Text(data)
@@ -116,28 +155,32 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
         const size = (JSON.parse(m.data) as { size?: [number, number] }).size
         if (size) term.resize(size[0], size[1])
       } else if (m.data instanceof ArrayBuffer) {
-        if (replayed) term.write(new Uint8Array(m.data))
+        if (replayed) term.write(new Uint8Array(m.data), scheduleScreen)
         else
           term.write(new Uint8Array(m.data), () => {
             replayed = true // the first binary frame is the scrollback
             doFit()
+            scheduleScreen()
           })
       }
     }
-    term.onData((d) => {
-      if (ws.readyState === WebSocket.OPEN) ws.send(encoder.encode(d))
-    })
+    if (!readOnly) {
+      term.onData((d) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(encoder.encode(d))
+      })
+    }
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(doFit)
     observer?.observe(body)
 
     return () => {
+      if (screenTimer !== null) clearTimeout(screenTimer)
       observer?.disconnect()
       ws.onclose = null
       ws.close()
       term.dispose()
       termRef.current = null
     }
-  }, [slug])
+  }, [slug, readOnly])
 
   const copy = async () => {
     const term = termRef.current
@@ -193,7 +236,7 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
     grip.addEventListener('pointerup', up)
   }
 
-  const style: CSSProperties = popout
+  const style: CSSProperties = popout || fill
     ? {}
     : box
       ? { left: box.x, top: box.y, width: size.w, height: size.h }
@@ -202,10 +245,11 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
   return (
     <div
       ref={rootRef}
-      className={popout ? 'termpane popout' : 'termpane'}
+      className={popout ? 'termpane popout' : fill ? 'termpane fill' : 'termpane'}
       style={style}
       onKeyDown={(e) => e.stopPropagation()}
     >
+      {!fill && (
       <div className="termpane-title" onPointerDown={drag}>
         <span>{`Operator · ${slug} · ${mode ?? '…'}`}</span>
         <button onClick={() => void copy()} title="Copy the whole transcript (drag to copy a part)">
@@ -222,9 +266,10 @@ export default function TerminalPane({ slug, popout }: { slug: string; popout: b
         )}
         {!popout && <button onClick={togglePane}>Close</button>}
       </div>
-      <div className="termpane-caption">{modeLimit(status)}</div>
+      )}
+      {!fill && <div className="termpane-caption">{modeLimit(status)}</div>}
       <div className="termpane-body" ref={bodyRef} />
-      {!popout && <div className="termpane-grip" onPointerDown={resize} />}
+      {!popout && !fill && <div className="termpane-grip" onPointerDown={resize} />}
     </div>
   )
 }

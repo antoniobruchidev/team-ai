@@ -12,6 +12,8 @@ import RunPanel from './components/RunPanel'
 import Toasts from './components/Toasts'
 import TerminalPane from './components/TerminalPane'
 import TopBar from './components/TopBar'
+import PhoneView from './components/phone/PhoneView'
+import { usePhone } from './components/phone/usePhone'
 import { useOperator } from './store/operator'
 import { isLive, useRun } from './store/run'
 import { useWorkflow } from './store/workflow'
@@ -40,6 +42,7 @@ export default function App() {
   const booted = useRef(false)
   const [error, setError] = useState<string | null>(null)
   const [needsLogin, setNeedsLogin] = useState(false)
+  const { phone, view, setView } = usePhone()
   const paneOpen = useOperator((s) => s.paneOpen)
   const slug = useWorkflow((s) => s.workflow?.slug)
   const popoutSlug =
@@ -67,8 +70,15 @@ export default function App() {
 
   if (popoutSlug) return <TerminalPane slug={popoutSlug} popout />
 
+  if (phone && view === 'phone' && !needsLogin && !error) return <PhoneView setView={setView} />
+
   return (
     <>
+      {phone && (
+        <button type="button" className="phone-back" onClick={() => setView('phone')}>
+          Phone view
+        </button>
+      )}
       <TopBar />
       <div className="workspace">
         <Library />

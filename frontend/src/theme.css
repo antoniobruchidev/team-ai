@@ -964,3 +964,41 @@ body {
 .tk-rev-list { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
 .tk-outgoing { display: flex; flex-direction: column; gap: 6px; }
 .tk-outgoing-body { margin: 0; max-height: 40vh; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+
+/* --- phone layout --- */
+.phone-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.phone-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.phone-top .wf-picker { flex: 1; }
+.phone-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
+.phone-start { flex: 1; display: flex; align-items: center; justify-content: center; }
+.phone-foot {
+  flex: none;
+  min-height: 120px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+}
+.termpane.fill {
+  position: static;
+  flex: 1;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.phone-back { display: none; }
+@media (max-width: 640px) {
+  .phone-back { display: block; position: fixed; right: 8px; bottom: 8px; z-index: 30; }
+}
