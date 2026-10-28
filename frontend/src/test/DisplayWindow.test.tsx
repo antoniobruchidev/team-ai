@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../api/client', async (importOriginal) => {
@@ -159,6 +159,23 @@ describe('Display windows', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('collapses to its header, keeps the content, and marks a value that arrives meanwhile', async () => {
+    act(() => useWindows.getState().openDisplay('d1'))
+    render(<DisplayWindows />)
+    await screen.findByRole('heading', { name: 'Hi' })
+    const dialog = screen.getByRole('dialog')
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse' }))
+    expect(dialog).toHaveClass('fw-collapsed')
+    expect(screen.getByRole('heading', { name: 'Hi' })).toBeInTheDocument() // still mounted
+    vi.mocked(api.nodeLastRun).mockResolvedValue(lastRun('# Second', { run_id: 'r2', finished_at: T0 + 60 }))
+    finish('d1', 'r2', 1)
+    await screen.findByRole('heading', { name: 'Second' })
+    expect(dialog).toHaveClass('fw-marked')
+    fireEvent.click(screen.getByRole('button', { name: 'Expand' }))
+    expect(dialog).not.toHaveClass('fw-collapsed')
+    expect(dialog).not.toHaveClass('fw-marked')
   })
 
   it('shows the error when the first fetch fails', async () => {

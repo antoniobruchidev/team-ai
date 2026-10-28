@@ -908,10 +908,19 @@ body {
   font: inherit;
   cursor: pointer;
 }
+.fw-head .fw-collapse + button { margin-left: 0; }
 .fw-body { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; }
 @media (max-width: 640px) {
   .fw { inset: 0 !important; width: auto; height: auto; max-width: none; max-height: none; resize: none; border-radius: 0; }
   .fw-head { cursor: default; }
+  /* collapsed: a bar across the top; the operator pane below stays usable */
+  .fw.fw-collapsed { inset: 0 0 auto 0 !important; height: auto; box-shadow: none; }
+  .fw-collapsed .fw-body { display: none; }
+  .fw-collapsed .fw-head { border-bottom: 0; }
+  .fw-marked .fw-title::after { content: ' \2022'; color: var(--acc); }
+}
+@media (min-width: 641px) {
+  .fw-collapse { display: none; }
 }
 .md { line-height: 1.5; overflow-wrap: anywhere; }
 .md > :first-child { margin-top: 0; }

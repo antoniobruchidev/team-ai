@@ -37,12 +37,15 @@ export default function FloatingWindow({
   subtitle,
   onClose,
   className,
+  collapse,
   children,
 }: {
   title: string
   subtitle?: string
   onClose: () => void
   className?: string
+  /** Phone only: adds a Collapse/Expand button; collapsed, the window shrinks to its header bar (the body stays mounted). */
+  collapse?: { collapsed: boolean; onToggle: () => void; marked?: boolean }
   children: ReactNode
 }) {
   const [pos, setPos] = useState(() => nextOpenPosition())
@@ -83,7 +86,7 @@ export default function FloatingWindow({
       ref={win}
       role="dialog"
       aria-label={title}
-      className={`fw nokey${className ? ` ${className}` : ''}`}
+      className={`fw nokey${className ? ` ${className}` : ''}${collapse?.collapsed ? ' fw-collapsed' : ''}${collapse?.marked ? ' fw-marked' : ''}`}
       style={{ left: pos.left, top: pos.top, zIndex: z }}
       tabIndex={-1}
       onPointerDown={raise}
@@ -92,6 +95,11 @@ export default function FloatingWindow({
       <header className="fw-head" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
         <span className="fw-title">{title}</span>
         {subtitle && <span className="fw-sub">{subtitle}</span>}
+        {collapse && (
+          <button type="button" className="fw-collapse" aria-expanded={!collapse.collapsed} onClick={collapse.onToggle}>
+            {collapse.collapsed ? 'Expand' : 'Collapse'}
+          </button>
+        )}
         <button type="button" onClick={onClose}>Close</button>
       </header>
       <div className="fw-body">{children}</div>

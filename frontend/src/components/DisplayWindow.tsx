@@ -38,6 +38,15 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
 
   const [shown, setShown] = useState<Shown | null>(null)
   const loaded = useRef(false)
+  const [collapsed, setCollapsed] = useState(false)
+  const [marked, setMarked] = useState(false) // a new value arrived while collapsed
+  const seen = useRef<number | null>(null)
+
+  useEffect(() => {
+    const at = shown?.finishedAt ?? null
+    if (at !== seen.current && seen.current !== null && collapsed) setMarked(true)
+    seen.current = at
+  }, [shown?.finishedAt, collapsed])
 
   // Fetches on open, then once per newly reached done (doneKey changes); leaving done does not refetch.
   useEffect(() => {
@@ -73,7 +82,12 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
 
   const when = shown?.finishedAt != null ? new Date(shown.finishedAt * 1000).toLocaleString() : undefined
   return (
-    <FloatingWindow title={title} subtitle={when} onClose={() => closeDisplay(nodeId)}>
+    <FloatingWindow
+      title={title}
+      subtitle={when}
+      onClose={() => closeDisplay(nodeId)}
+      collapse={{ collapsed, marked, onToggle: () => { setCollapsed(!collapsed); setMarked(false) } }}
+    >
       {shown === null ? null : shown.error ? (
         <p className="insp-muted">Could not load: {shown.error}</p>
       ) : shown.text === null ? (
