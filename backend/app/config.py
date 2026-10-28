@@ -44,6 +44,14 @@ class Settings(BaseSettings):
     operator_claude: Path | None = None  # None: <that user's home>/.local/bin/claude
     operator_python: Path | None = None  # runs the MCP server; None: the backend's own python
     operator_kill: str = "/usr/bin/kill"
+    # Phone voice: a local faster-whisper worker run under its own Python.
+    voice_python: Path = Path.home() / ".local/share/eyeball-voice/bin/python"
+    voice_model: str = "Systran/faster-whisper-large-v3"
+    voice_device: str = "cuda"
+    voice_compute_type: str = "float16"
+    voice_expect_language: str = "it"
+    voice_fallback_language: str = "en"
+    voice_timeout_s: float = 60.0
 
 
 @lru_cache
