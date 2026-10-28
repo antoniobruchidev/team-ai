@@ -9,3 +9,7 @@ def test_tests_never_default_to_the_real_tokens_dir():
 
 def test_tests_never_read_the_real_env_file():
     assert Settings.model_config["env_file"] is None
+
+
+def test_default_tickets_dir_is_not_the_real_one():
+    assert Settings().tickets_dir != Path.home() / ".local" / "share" / "harness" / "tickets"

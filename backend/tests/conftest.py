@@ -11,12 +11,14 @@ Settings.model_config["env_file"] = None
 @pytest.fixture(autouse=True, scope="session")
 def _no_real_tokens_dir(tmp_path_factory):
     """An app booted on the default tokens_dir revokes the live operators' tokens in ~/.config/harness."""
-    field = Settings.model_fields["tokens_dir"]
-    real = field.default
-    field.default = tmp_path_factory.mktemp("default-tokens")
+    fields = {"tokens_dir": "default-tokens", "tickets_dir": "default-tickets"}
+    real = {name: Settings.model_fields[name].default for name in fields}
+    for name, folder in fields.items():
+        Settings.model_fields[name].default = tmp_path_factory.mktemp(folder)
     Settings.model_rebuild(force=True)
     yield
-    field.default = real
+    for name, value in real.items():
+        Settings.model_fields[name].default = value
     Settings.model_rebuild(force=True)
 
 
@@ -24,7 +26,8 @@ def _no_real_tokens_dir(tmp_path_factory):
 def settings(tmp_path):
     return Settings(
         workflows_dir=tmp_path / "wf", data_dir=tmp_path / "data", env_file=tmp_path / ".env",
-        tokens_dir=tmp_path / "tokens", operator_hosts=["127.0.0.1", "::1", "testclient"],
+        tokens_dir=tmp_path / "tokens", tickets_dir=tmp_path / "tickets",
+        operator_hosts=["127.0.0.1", "::1", "testclient"],
     )
 
 

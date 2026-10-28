@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     # Client hosts an operator token is accepted from (never through a proxy).
     operator_hosts: list[str] = ["127.0.0.1", "::1"]
     tokens_dir: Path = Path.home() / ".config" / "harness"
+    # Tickets the operators file (markdown, one per file), outside the repo.
+    tickets_dir: Path = Path.home() / ".local" / "share" / "harness" / "tickets"
     telegram_api_base: str = "https://api.telegram.org"
     claude_command: list[str] = ["claude"]
     claude_sessions_dir: Path = Path.home() / ".claude" / "sessions"
