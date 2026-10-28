@@ -33,6 +33,6 @@ Stage 2a plan to a local session.
 
 ## Current work
 
-Node library plan: `docs/superpowers/plans/2026-10-27-harness-canvas-node-library.md`
-against spec `docs/superpowers/specs/2026-10-27-harness-canvas-node-library-design.md`.
-Merged to main 2026-10-28. Next: `docs/superpowers/followups.md`.
+Display node and tickets plan: `docs/superpowers/plans/2026-10-28-harness-canvas-display-and-tickets.md`
+against spec `docs/superpowers/specs/2026-10-28-harness-canvas-display-and-tickets-design.md`.
+In progress on `feat/display-and-tickets`. Next: `docs/superpowers/followups.md`.

@@ -88,6 +88,14 @@ if [ -e "$OWNER_TOKEN" ]; then
 else
   echo "note: $OWNER_TOKEN does not exist yet (the backend creates it); not checked"
 fi
+TICKETS="${HARNESS_TICKETS_DIR:-$OWNER_HOME/.local/share/harness/tickets}"
+if [ -e "$TICKETS" ]; then
+  if sudo -u "$OP_USER" test -r "$TICKETS"; then
+    echo "$OP_USER can read $TICKETS" >&2; exit 1
+  fi
+else
+  echo "note: $TICKETS does not exist yet (the backend creates it); not checked"
+fi
 
 # 8. The one sudo rule, validated before it is moved into place (sudo skips dot files, so the
 #    temporary one is never read).
