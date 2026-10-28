@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import time
 from collections import deque
@@ -20,6 +21,7 @@ class ReplyService:
         self._causes: dict[str, set[str]] = {}
         self._replies: dict[str, deque[dict]] = {}
         self._next_id = 1
+        self._buzzes: set[asyncio.Task] = set()
 
     def note_cause(self, slug: str, cause: str) -> None:
         self._causes.setdefault(slug, set()).add(cause)
@@ -40,13 +42,29 @@ class ReplyService:
         self._replies.setdefault(slug, deque(maxlen=self._keep)).append(row)
         if row["notable"]:
             self._bus.publish(slug, {"type": "operator_reply", "reply": row})
-            try:
-                await self._telegram.send(f"Reply from {slug}", slug=slug)
-            except NotPaired:
-                log.info("reply buzz for %s skipped: telegram is not paired", slug)
-            except TelegramError as exc:
-                log.warning("reply buzz for %s failed: %s", slug, exc)
+            task = asyncio.get_running_loop().create_task(self._buzz(slug))
+            self._buzzes.add(task)
+            task.add_done_callback(self._buzzes.discard)
         return row
+
+    async def _buzz(self, slug: str) -> None:
+        """Telegram is slow and may fail: never part of the reply itself."""
+        try:
+            await self._telegram.send(f"Reply from {slug}", slug=slug)
+        except NotPaired:
+            log.info("reply buzz for %s skipped: telegram is not paired", slug)
+        except TelegramError as exc:
+            log.warning("reply buzz for %s failed: %s", slug, exc)
+        except Exception:
+            log.exception("reply buzz for %s failed", slug)
+
+    async def drain(self) -> None:
+        """Waits for the buzzes in flight (for tests)."""
+        while self._buzzes:
+            await asyncio.gather(*self._buzzes, return_exceptions=True)
+
+    def pending_causes(self, slug: str) -> set[str]:
+        return set(self._causes.get(slug, ()))
 
     def list(self, slug: str) -> list[dict]:
         return list(self._replies.get(slug, ()))

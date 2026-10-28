@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 from app.operator.replies import ReplyService
@@ -27,6 +29,7 @@ async def test_owner_cause_is_notable_and_buzzes(parts):
     q = bus.subscribe("flow")
     svc.note_cause("flow", "owner")
     row = await svc.add("flow", "hello")
+    await svc.drain()
     assert row["notable"] and row["causes"] == ["owner"] and row["text"] == "hello"
     assert q.get_nowait() == {"type": "operator_reply", "reply": row}
     assert tg.sent == [("Reply from flow", "flow")]
@@ -37,6 +40,7 @@ async def test_run_end_wake_is_silent_no_buzz_no_publish(parts):
     q = bus.subscribe("flow")
     svc.note_wake("flow", "run_end", {"x": 1})
     row = await svc.add("flow", "done")
+    await svc.drain()
     assert not row["notable"]
     assert q.empty() and tg.sent == []
     assert svc.list("flow") == [row]
@@ -48,6 +52,7 @@ async def test_ticket_live_notable_returned_silent(parts):
     assert (await svc.add("flow", "a"))["notable"]
     svc.note_wake("flow", "ticket", {"event": "returned"})
     assert not (await svc.add("flow", "b"))["notable"]
+    await svc.drain()
     assert len(tg.sent) == 1
 
 
@@ -80,6 +85,7 @@ async def test_buzz_text_never_contains_reply(parts):
     svc, _, tg = parts
     svc.note_cause("flow", "owner")
     await svc.add("flow", "SECRET reply body")
+    await svc.drain()
     assert tg.sent == [("Reply from flow", "flow")]
 
 
@@ -90,6 +96,7 @@ async def test_telegram_failures_are_ignored(error):
     q = bus.subscribe("flow")
     svc.note_cause("flow", "owner")
     row = await svc.add("flow", "hi")
+    await svc.drain()
     assert row["notable"] and not q.empty()
 
 
@@ -97,3 +104,38 @@ async def test_not_paired_is_ignored():
     svc = ReplyService(Bus(), FakeTelegram(NotPaired("x")))
     svc.note_cause("flow", "owner")
     assert (await svc.add("flow", "hi"))["text"] == "hi"
+    await svc.drain()
+
+
+async def test_unexpected_send_error_never_fails_add(caplog):
+    bus = Bus()
+    svc = ReplyService(bus, FakeTelegram(RuntimeError("boom")))
+    q = bus.subscribe("flow")
+    svc.note_cause("flow", "owner")
+    row = await svc.add("flow", "hi")
+    await svc.drain()
+    assert row["text"] == "hi" and not q.empty()
+    assert "boom" in caplog.text
+
+
+async def test_add_returns_before_a_slow_send_completes():
+    class Slow(FakeTelegram):
+        async def send(self, text, *, slug=None, **kw):
+            await asyncio.sleep(0.2)
+            await super().send(text, slug=slug)
+
+    tg = Slow()
+    svc = ReplyService(Bus(), tg)
+    svc.note_cause("flow", "owner")
+    await svc.add("flow", "hi")
+    assert tg.sent == []
+    await svc.drain()
+    assert tg.sent == [("Reply from flow", "flow")]
+
+
+def test_pending_causes_is_a_copy(parts):
+    svc, *_ = parts
+    svc.note_cause("flow", "owner")
+    got = svc.pending_causes("flow")
+    got.add("x")
+    assert svc.pending_causes("flow") == {"owner"} and svc.pending_causes("none") == set()

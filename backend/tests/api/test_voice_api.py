@@ -240,16 +240,19 @@ def test_voice_and_key_note_owner_cause(client, proc):
     client.app.state.transcriber = FakeTranscriber("ciao")
     replies = client.app.state.replies
     assert client.post("/api/workflows/flow/operator/voice", files=_clip()).status_code == 200
-    assert replies._causes["flow"] == {"owner"}
-    replies._causes.clear()
+    assert replies.pending_causes("flow") == {"owner"}
+
+
+def test_key_notes_owner_cause(client, proc):
+    replies = client.app.state.replies
     assert client.post("/api/workflows/flow/operator/key", json={"key": "1"}).status_code == 204
-    assert replies._causes["flow"] == {"owner"}
+    assert replies.pending_causes("flow") == {"owner"}
 
 
 def test_voice_empty_transcript_notes_no_cause(client, proc):
     client.app.state.transcriber = FakeTranscriber("")
     client.post("/api/workflows/flow/operator/voice", files=_clip())
-    assert not client.app.state.replies._causes.get("flow")
+    assert not client.app.state.replies.pending_causes("flow")
 
 
 def test_voice_dir_is_0700_even_when_it_existed(settings):

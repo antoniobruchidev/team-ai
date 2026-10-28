@@ -56,5 +56,34 @@ def test_delivered_ack_notes_wake_cause(client):
     with OperatorClient(client, "flow").websocket_connect(CHANNEL) as ws:
         ws.receive_text()
         ws.send_text(json.dumps({"type": "delivered", "id": wid}))
-        _wait(lambda: client.app.state.replies._causes.get("flow"))
-    assert client.app.state.replies._causes["flow"] == {"guard"}
+        _wait(lambda: client.app.state.replies.pending_causes("flow"))
+    assert client.app.state.replies.pending_causes("flow") == {"guard"}
+
+
+def test_reply_returns_204_when_telegram_blows_up(client):
+    class Boom:
+        async def send(self, *a, **k):
+            raise RuntimeError("boom")
+
+    client.app.state.replies._telegram = Boom()
+    client.app.state.replies.note_cause("flow", "owner")
+    assert OperatorClient(client, "flow").post(URL, json={"text": "hi"}).status_code == 204
+    assert [r["text"] for r in client.app.state.replies.list("flow")] == ["hi"]
+
+
+def test_delivered_ack_with_malformed_value_notes_cause_with_none(client, caplog):
+    wake = client.app.state.wake
+    wid = client.portal.call(wake.enqueue, "flow", "r1", "guard", 1, {"why": "x"}, "edit")
+
+    async def corrupt():
+        db = client.app.state.run_store.db
+        await db.execute("UPDATE wake_queue SET value_json = ? WHERE id = ?", ("{not json", wid))
+        await db.commit()
+
+    with OperatorClient(client, "flow").websocket_connect(CHANNEL) as ws:
+        ws.receive_text()
+        client.portal.call(corrupt)  # after the replay, which cannot read a corrupt value
+        ws.send_text(json.dumps({"type": "delivered", "id": wid}))
+        _wait(lambda: client.app.state.replies.pending_causes("flow"))
+    assert client.app.state.replies.pending_causes("flow") == {"guard"}
+    assert "malformed" in caplog.text

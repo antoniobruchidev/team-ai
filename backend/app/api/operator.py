@@ -182,7 +182,12 @@ async def _channel_acks(ws: WebSocket, wake, service) -> None:
                 if ok:
                     row = await wake.run_store.wake_get(int(frame["id"]))
                     if row is not None:
-                        ws.app.state.replies.note_wake(slug, row["port"], json.loads(row["value_json"] or "null"))
+                        try:
+                            value = json.loads(row["value_json"] or "null")
+                        except ValueError:
+                            log.warning("channel %s: wake %s has a malformed value", slug, frame["id"])
+                            value = None
+                        ws.app.state.replies.note_wake(slug, row["port"], value)
             elif frame["type"] == "seen_run":
                 ok = await wake.seen_run(slug, str(frame["run_id"]))
             elif frame["type"] == "session":
