@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../api/client', async (importOriginal) => {
@@ -172,7 +172,7 @@ describe('Display windows', () => {
     vi.mocked(api.nodeLastRun).mockResolvedValue(lastRun('# Second', { run_id: 'r2', finished_at: T0 + 60 }))
     finish('d1', 'r2', 1)
     await screen.findByRole('heading', { name: 'Second' })
-    expect(dialog).toHaveClass('fw-marked')
+    await waitFor(() => expect(dialog).toHaveClass('fw-marked')) // the dot comes one render after the value
     fireEvent.click(screen.getByRole('button', { name: 'Expand' }))
     expect(dialog).not.toHaveClass('fw-collapsed')
     expect(dialog).not.toHaveClass('fw-marked')
