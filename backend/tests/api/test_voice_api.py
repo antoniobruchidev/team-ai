@@ -1,0 +1,193 @@
+import threading
+
+import pytest
+
+from app.api.voice import paste_bytes
+from app.voice.transcriber import TranscribeError
+
+
+class FakeProc:
+    def __init__(self):
+        self.writes: list[bytes] = []
+
+    def write(self, data: bytes) -> None:
+        self.writes.append(data)
+
+
+class FakeTranscriber:
+    def __init__(self, text="ciao", error=None, gate=None, entered=None):
+        self.text, self.error, self.gate, self.entered = text, error, gate, entered
+        self.paths = []
+
+    async def transcribe(self, path):
+        assert path.is_file()
+        self.paths.append(path)
+        if self.entered:
+            self.entered.set()
+        if self.gate:
+            import asyncio
+            await asyncio.get_running_loop().run_in_executor(None, self.gate.wait, 10)
+        if self.error:
+            raise self.error
+        return self.text
+
+    async def aclose(self):
+        pass
+
+
+@pytest.fixture
+def proc(client):
+    p = FakeProc()
+    client.app.state.operator.process = lambda slug: p if slug == "flow" else None
+    return p
+
+
+def _clip(size=100, name="clip.webm", kind="audio/webm"):
+    return {"audio": (name, b"x" * size, kind)}
+
+
+def _voice_dir(client):
+    return client.app.state.settings.tokens_dir / "voice"
+
+
+def test_paste_wraps_and_submits():
+    assert paste_bytes("ciao") == b"\x1b[200~ciao\x1b[201~\r"
+
+
+def test_paste_strips_escapes():
+    assert paste_bytes("a\x1b[201~b\x07c\n") == b"\x1b[200~a[201~bc\n\x1b[201~\r"
+
+
+def test_paste_strips_del_and_keeps_tab():
+    assert paste_bytes("a\x7fb\tc") == b"\x1b[200~ab\tc\x1b[201~\r"
+
+
+def test_voice_types_into_pty(client, proc):
+    client.app.state.transcriber = FakeTranscriber("ciao mondo")
+    r = client.post("/api/workflows/flow/operator/voice", files=_clip())
+    assert r.status_code == 200, r.text
+    assert r.json() == {"text": "ciao mondo"}
+    assert proc.writes == [b"\x1b[200~ciao mondo\x1b[201~\r"]
+
+
+def test_voice_accepts_by_name_when_type_is_odd(client, proc):
+    client.app.state.transcriber = FakeTranscriber()
+    r = client.post("/api/workflows/flow/operator/voice", files=_clip(name="a.m4a", kind="application/octet-stream"))
+    assert r.status_code == 200
+
+
+def test_voice_rejects_other_types(client, proc):
+    client.app.state.transcriber = FakeTranscriber()
+    r = client.post("/api/workflows/flow/operator/voice", files=_clip(name="a.exe", kind="application/x-msdownload"))
+    assert r.status_code == 415
+    assert proc.writes == []
+
+
+def test_voice_empty_writes_nothing(client, proc):
+    client.app.state.transcriber = FakeTranscriber("")
+    r = client.post("/api/workflows/flow/operator/voice", files=_clip())
+    assert r.status_code == 200 and r.json() == {"text": ""}
+    assert proc.writes == []
+
+
+def test_voice_too_big_413(client, proc):
+    client.app.state.transcriber = FakeTranscriber()
+    r = client.post("/api/workflows/flow/operator/voice", files=_clip(size=10 * 1024 * 1024 + 1))
+    assert r.status_code == 413
+    assert proc.writes == []
+    assert not client.app.state.transcriber.paths
+    assert list(_voice_dir(client).iterdir()) == []
+    # The slot is free again afterwards.
+    assert client.post("/api/workflows/flow/operator/voice", files=_clip()).status_code == 200
+
+
+def test_voice_huge_stream_413_without_trusting_content_length(client, proc):
+    client.app.state.transcriber = FakeTranscriber()
+    r = client.post("/api/workflows/flow/operator/voice", files=_clip(size=11 * 1024 * 1024))
+    assert r.status_code == 413
+
+
+def test_voice_concurrent_409(client, proc):
+    gate, entered = threading.Event(), threading.Event()
+    client.app.state.transcriber = FakeTranscriber(gate=gate, entered=entered)
+    first = {}
+    t = threading.Thread(
+        target=lambda: first.update(r=client.post("/api/workflows/flow/operator/voice", files=_clip()))
+    )
+    t.start()
+    try:
+        assert entered.wait(10)
+        r = client.post("/api/workflows/flow/operator/voice", files=_clip())
+        assert r.status_code == 409 and r.json()["detail"] == "a clip is already being transcribed"
+    finally:
+        gate.set()
+        t.join(10)
+    assert first["r"].status_code == 200
+    assert len(proc.writes) == 1
+
+
+def test_voice_not_running_409(client):
+    r = client.post("/api/workflows/flow/operator/voice", files=_clip())
+    assert r.status_code == 409 and r.json()["detail"] == "the operator is not running"
+
+
+def test_voice_operator_token_403(client, operator, proc):
+    assert operator.post("/api/workflows/flow/operator/voice", files=_clip()).status_code == 403
+
+
+@pytest.mark.parametrize("message,status", [("transcriber timed out", 504), ("transcriber failed: boom", 502)])
+def test_voice_transcribe_errors(client, proc, message, status):
+    client.app.state.transcriber = FakeTranscriber(error=TranscribeError(message))
+    r = client.post("/api/workflows/flow/operator/voice", files=_clip())
+    assert r.status_code == status
+    assert proc.writes == []
+    assert list(_voice_dir(client).iterdir()) == []
+
+
+def test_voice_temp_file_deleted_on_success_and_error(client, proc):
+    t = FakeTranscriber("ok")
+    client.app.state.transcriber = t
+    assert client.post("/api/workflows/flow/operator/voice", files=_clip()).status_code == 200
+    assert t.paths and not t.paths[0].exists()
+    assert list(_voice_dir(client).iterdir()) == []
+    client.app.state.transcriber = FakeTranscriber(error=TranscribeError("transcriber failed: x"))
+    assert client.post("/api/workflows/flow/operator/voice", files=_clip()).status_code == 502
+    assert list(_voice_dir(client).iterdir()) == []
+
+
+def test_voice_dir_is_private(client):
+    assert _voice_dir(client).stat().st_mode & 0o777 == 0o700
+
+
+def test_voice_temp_file_is_private(client, proc):
+    seen = {}
+
+    class Spy(FakeTranscriber):
+        async def transcribe(self, path):
+            seen["mode"] = path.stat().st_mode & 0o777
+            return "x"
+
+    client.app.state.transcriber = Spy()
+    client.post("/api/workflows/flow/operator/voice", files=_clip())
+    assert seen["mode"] == 0o600
+
+
+def test_key_digit_and_esc(client, proc):
+    for key in ("1", "9", "esc"):
+        assert client.post("/api/workflows/flow/operator/key", json={"key": key}).status_code == 204
+    assert proc.writes == [b"1", b"9", b"\x1b"]
+
+
+@pytest.mark.parametrize("key", ["0", "10", "a", "", "enter", "\x03"])
+def test_key_rejects_other_422(client, proc, key):
+    assert client.post("/api/workflows/flow/operator/key", json={"key": key}).status_code == 422
+    assert proc.writes == []
+
+
+def test_key_not_running_409(client):
+    assert client.post("/api/workflows/flow/operator/key", json={"key": "1"}).status_code == 409
+
+
+def test_key_operator_token_403(client, operator, proc):
+    assert operator.post("/api/workflows/flow/operator/key", json={"key": "1"}).status_code == 403
+    assert proc.writes == []

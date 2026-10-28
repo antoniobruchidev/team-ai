@@ -1,0 +1,114 @@
+import asyncio
+import contextlib
+import logging
+import os
+import tempfile
+from pathlib import Path
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel
+from starlette.formparsers import MultiPartException, MultiPartParser
+
+from app.api.identity import require_owner
+from app.voice.transcriber import TranscribeError
+
+log = logging.getLogger(__name__)
+router = APIRouter()
+
+MAX_CLIP = 10 * 1024 * 1024
+_ENVELOPE = 64 * 1024  # multipart framing around the clip
+_EXTENSIONS = {".webm", ".mp4", ".m4a", ".ogg", ".wav"}
+_TYPES = {
+    "audio/webm", "video/webm", "audio/mp4", "video/mp4", "audio/m4a", "audio/x-m4a",
+    "audio/ogg", "application/ogg", "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave",
+}
+_KEEP = {"\n", "\t"}
+
+
+def paste_bytes(text: str) -> bytes:
+    """The text as one bracketed paste, then Enter. Escapes and other control characters are
+    removed first, so nothing in a transcript can end the paste early or act as a keystroke."""
+    clean = "".join(c for c in text if c in _KEEP or (ord(c) >= 0x20 and ord(c) != 0x7F))
+    return b"\x1b[200~" + clean.encode() + b"\x1b[201~\r"
+
+
+class KeyRequest(BaseModel):
+    key: Literal["1", "2", "3", "4", "5", "6", "7", "8", "9", "esc"]
+
+
+def _running(request: Request, slug: str):
+    proc = request.app.state.operator.process(slug)
+    if proc is None:
+        raise HTTPException(409, "the operator is not running")
+    return proc
+
+
+async def _capped(request: Request):
+    """The request body, refused as soon as it passes the limit whatever Content-Length said."""
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > MAX_CLIP + _ENVELOPE:
+            raise HTTPException(413, "the clip is larger than 10 MB")
+        yield chunk
+
+
+def _voice_dir(request: Request) -> Path:
+    d = request.app.state.settings.tokens_dir / "voice"
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return d
+
+
+@router.post("/workflows/{slug}/operator/voice", dependencies=[Depends(require_owner)])
+async def send_voice(slug: str, request: Request) -> dict:
+    proc = _running(request, slug)
+    busy: set[str] = request.app.state.voice_busy
+    if slug in busy:
+        raise HTTPException(409, "a clip is already being transcribed")
+    busy.add(slug)
+    path: str | None = None
+    try:
+        parser = MultiPartParser(request.headers, _capped(request), max_part_size=MAX_CLIP)
+        try:
+            form = await parser.parse()
+        except MultiPartException as e:
+            raise HTTPException(422, e.message) from None
+        upload = form.get("audio")
+        if upload is None or isinstance(upload, str):
+            raise HTTPException(422, "the audio field is missing")
+        name = (upload.filename or "").lower()
+        kind = (upload.content_type or "").split(";")[0].strip().lower()
+        if kind not in _TYPES and os.path.splitext(name)[1] not in _EXTENSIONS:
+            raise HTTPException(415, "unsupported audio type")
+        suffix = os.path.splitext(name)[1] if os.path.splitext(name)[1] in _EXTENSIONS else ".webm"
+        fd, path = tempfile.mkstemp(suffix=suffix, dir=_voice_dir(request))  # mkstemp opens 0600
+        size = 0
+        with os.fdopen(fd, "wb") as out:
+            while chunk := await upload.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_CLIP:
+                    raise HTTPException(413, "the clip is larger than 10 MB")
+                out.write(chunk)
+        await upload.close()
+        try:
+            text = await request.app.state.transcriber.transcribe(Path(path))
+        except TranscribeError as e:
+            log.warning("voice clip for %s failed: %s", slug, e)
+            raise HTTPException(504 if "timed out" in str(e) else 502, str(e)) from None
+        if not text:
+            return {"text": ""}
+        proc.write(paste_bytes(text))
+        return {"text": text}
+    finally:
+        busy.discard(slug)
+        if path is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+
+
+@router.post("/workflows/{slug}/operator/key", status_code=204, dependencies=[Depends(require_owner)])
+def send_key(slug: str, body: KeyRequest, request: Request) -> Response:
+    proc = _running(request, slug)
+    proc.write(b"\x1b" if body.key == "esc" else body.key.encode())
+    return Response(status_code=204)

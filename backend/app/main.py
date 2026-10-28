@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import github, library, login, models, nodes, operator, proposals, runs, secrets, telegram, tickets, workflows, ws
+from app.api import github, library, login, models, nodes, operator, proposals, runs, secrets, telegram, tickets, voice, workflows, ws
 from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate, node_texts
@@ -34,6 +34,7 @@ from app.store.tickets import TicketStore
 from app.store.secrets import SecretStore
 from app.store.workflows import WorkflowStore
 from app.tokens import TokenStore
+from app.voice.transcriber import Transcriber
 
 log = logging.getLogger(__name__)
 
@@ -95,6 +96,9 @@ async def lifespan(app: FastAPI):
         app.state.operator = OperatorService(settings, app.state.tokens, run_store, Launcher())
         app.state.operator.clear_leftovers()
         app.state.telegram = TelegramService(settings, run_store)
+        (settings.tokens_dir / "voice").mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(settings.tokens_dir / "voice", 0o700)
+        app.state.transcriber = Transcriber(settings)
         app.state.github = GitHubService(settings)
         for id in await app.state.tickets.reset_stranded():
             log.warning("ticket %s was left sending by a crash; reopened", id)
@@ -178,6 +182,7 @@ async def lifespan(app: FastAPI):
         finally:
             # The pager first (its timer and in-flight first sends use the bot), then the bot.
             await watcher.stop()
+            await app.state.transcriber.aclose()
             await _cancel(timer)
             await proposal_service.close()
             await escalations.close()
@@ -202,8 +207,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.library = LibraryStore(settings.data_dir / "library")
     app.state.library_envs = LibraryEnvs(settings.data_dir / "library-envs")
     app.state.library_lock = asyncio.Lock()
+    app.state.voice_busy = set()
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)
-    for module in (workflows, nodes, models, runs, operator, telegram, github, secrets, library, proposals, tickets):
+    for module in (workflows, nodes, models, runs, operator, telegram, github, secrets, library, proposals, tickets, voice):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(ws.router)
     app.include_router(operator.ws_router)
