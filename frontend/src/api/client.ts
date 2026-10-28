@@ -42,7 +42,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     let detail: unknown = text
     try {
       const parsed = JSON.parse(text)
-      detail = parsed && typeof parsed === 'object' && 'detail' in parsed ? parsed.detail : text
+      if (parsed && typeof parsed === 'object') detail = 'detail' in parsed ? parsed.detail : parsed
     } catch {
       // non-JSON body: keep raw text
     }

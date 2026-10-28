@@ -67,4 +67,15 @@ describe('api client', () => {
     expect(init.method).toBe('PUT')
     expect(JSON.parse(init.body)).toEqual({ mode: 'monitor' })
   })
+
+  it('keeps a JSON error body without a detail key as the detail', async () => {
+    mockFetch(409, { used_by: ['wf-a', 'wf-b'] })
+    const err = await api.deleteLibraryVersion('shout', 1).then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect(err).toBeInstanceOf(ApiError)
+    expect((err as ApiError).status).toBe(409)
+    expect((err as ApiError).detail).toEqual({ used_by: ['wf-a', 'wf-b'] })
+  })
 })

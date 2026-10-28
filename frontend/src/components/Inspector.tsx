@@ -173,15 +173,15 @@ export default function Inspector() {
         {tab === 'Config' &&
           (info ? (
             <>
-            <SchemaForm
-              key={node.id}
-              schema={info.config_schema}
-              value={node.config}
-              widgets={widgets}
-              variables={variables}
-              onChange={(patch) => updateConfig(node.id, patch)}
-            />
-            {!!info.library?.secrets.length && <SecretFields key={node.id} names={info.library.secrets} />}
+              <SchemaForm
+                key={node.id}
+                schema={info.config_schema}
+                value={node.config}
+                widgets={widgets}
+                variables={variables}
+                onChange={(patch) => updateConfig(node.id, patch)}
+              />
+              {!!info.library?.secrets.length && <SecretFields key={node.id} names={info.library.secrets} />}
             </>
           ) : (
             <div className="insp-muted">Unknown node type “{node.type}”</div>

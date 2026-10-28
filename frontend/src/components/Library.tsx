@@ -34,10 +34,16 @@ function Item({ t, label }: { t: NodeTypeInfo; label: string }) {
   )
 }
 
-/** Library nodes: the latest version of each by name, its older versions (newest first) beside it. */
-function libraryEntries(types: NodeTypeInfo[]) {
+/**
+ * Library nodes with a version in `matching`: the true latest version of each by name, its older
+ * versions (newest first) beside it, whatever the search matched.
+ */
+function libraryEntries(matching: NodeTypeInfo[], all: NodeTypeInfo[]) {
+  const names = new Set(matching.map((t) => t.library!.name))
   const byName = new Map<string, NodeTypeInfo[]>()
-  for (const t of types) byName.set(t.library!.name, [...(byName.get(t.library!.name) ?? []), t])
+  for (const t of all) {
+    if (t.library && names.has(t.library.name)) byName.set(t.library.name, [...(byName.get(t.library.name) ?? []), t])
+  }
   return [...byName.values()]
     .map((all) => all.sort((a, b) => b.library!.version - a.library!.version))
     .sort((a, b) => a[0].title.localeCompare(b[0].title))
@@ -81,7 +87,7 @@ export default function Library() {
         <div key={family} className="library-group">
           <div className="library-family">{family}</div>
           {family === 'library'
-            ? libraryEntries(types.filter((t) => t.library)).map(([latest, ...older]) => (
+            ? libraryEntries(types.filter((t) => t.library), registry).map(([latest, ...older]) => (
                 <div key={latest.library!.name}>
                   <Item t={latest} label={`${latest.title} v${latest.library!.version}`} />
                   {older.length > 0 && (

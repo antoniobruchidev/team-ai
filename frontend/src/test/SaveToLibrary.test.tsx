@@ -91,6 +91,42 @@ describe('SaveToLibrary', () => {
     expect(useWorkflow.getState().workflow!.nodes[0].type).toBe('python_code')
   })
 
+  it('shows the messages of a pydantic 422', async () => {
+    vi.mocked(api.createLibraryVersion).mockRejectedValue(
+      new ApiError(422, [{ msg: 'Value error, name must be a slug' }, { msg: 'Value error, bad pin' }]),
+    )
+    render(<SaveToLibrary node={NODE} onClose={() => {}} />)
+    await type('Description', 'd')
+    await type('Input text', 'x')
+    await type('Input n', 'y')
+    await userEvent.click(screen.getByRole('button', { name: 'Save to library' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Value error, name must be a slug')
+    expect(alert).toHaveTextContent('Value error, bad pin')
+  })
+
+  it('keeps the wires whose ports the library node has', async () => {
+    const wf = useWorkflow.getState().workflow!
+    const other = { ...NODE, id: 'src', type: 'text', config: {} }
+    const edge = (id: string, source: string, sp: string, target: string, tp: string) => ({
+      id, source, source_port: sp, target, target_port: tp, kind: 'data' as const, back: false,
+    })
+    useWorkflow.setState({
+      workflow: {
+        ...wf,
+        nodes: [NODE, other],
+        edges: [edge('keep', 'src', 'text', 'py1', 'text'), edge('drop', 'src', 'text', 'py1', 'n')],
+      },
+    })
+    render(<SaveToLibrary node={NODE} onClose={() => {}} />)
+    await type('Description', 'd')
+    await type('Input text', 'x')
+    await type('Input n', 'y')
+    await userEvent.click(screen.getByRole('button', { name: 'Save to library' }))
+    await waitFor(() => expect(useWorkflow.getState().workflow!.nodes[0].type).toBe('lib:make-loud@1'))
+    expect(useWorkflow.getState().workflow!.edges.map((e) => e.id)).toEqual(['keep'])
+  })
+
   it('does not post without a description for the node and each input', async () => {
     render(<SaveToLibrary node={NODE} onClose={() => {}} />)
     expect(screen.getByRole('button', { name: 'Save to library' })).toBeDisabled()

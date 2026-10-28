@@ -47,6 +47,17 @@ describe('palette library family', () => {
     expect(olderItems).toEqual(['Shout v2', 'Shout v1'])
   })
 
+  it('keeps the true latest version as the headline while searching', async () => {
+    useWorkflow.setState({
+      registry: [{ ...lib(1), title: 'Bark' }, { ...lib(2), title: 'Yell' }],
+    })
+    render(<Library />)
+    await userEvent.type(screen.getByPlaceholderText('Search nodes…'), 'bark')
+    const group = screen.getByText('library').closest('.library-group') as HTMLElement
+    const items = [...group.querySelectorAll('.library-item')].filter((e) => !e.closest('details')).map((e) => e.textContent)
+    expect(items).toEqual(['Yell v2'])
+  })
+
   it('drags a library version by its type key', () => {
     render(<Library />)
     const item = screen.getByText('Shout v3').closest('.library-item')!

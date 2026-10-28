@@ -10,7 +10,7 @@ vi.mock('../components/CodeEditor', () => ({
   default: ({ value }: { value: string }) => <pre data-testid="code">{value}</pre>,
 }))
 
-import { ApiError, api } from '../api/client'
+import { api } from '../api/client'
 import LibraryView from '../components/LibraryView'
 import { useLibrary } from '../store/library'
 import type { LibraryRow } from '../types'
@@ -77,7 +77,12 @@ describe('LibraryView', () => {
   })
 
   it('names who uses a version when the server answers 409', async () => {
-    vi.mocked(api.deleteLibraryVersion).mockRejectedValue(new ApiError(409, { used_by: ['late-wf'] }))
+    // the real client over a mocked fetch: the 409 body carries no `detail` key
+    const actual = await vi.importActual<typeof import('../api/client')>('../api/client')
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ used_by: ['late-wf'] }), { status: 409 }),
+    ) as unknown as typeof fetch
+    vi.mocked(api.deleteLibraryVersion).mockImplementation(actual.api.deleteLibraryVersion)
     render(<LibraryView onClose={() => {}} />)
     const v1 = await card(/Shout v1/)
     await userEvent.click(within(v1).getByRole('button', { name: 'Delete' }))
