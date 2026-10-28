@@ -296,3 +296,22 @@ export interface Proposal {
   decided_at: number | null
   via: string | null
 }
+
+/** A row of the tickets list; an unreadable file has only `id` (null when the name has no number), `file` and the status. */
+export interface TicketRow {
+  id: number | null
+  file: string
+  status: string
+  unreadable?: true
+  title?: string
+  kind?: string
+  filed_by?: string
+  workflow?: string
+  run_id?: string | null
+  filed_at?: string
+  closed_by?: string | null
+}
+
+export interface Ticket extends TicketRow {
+  body?: string
+}

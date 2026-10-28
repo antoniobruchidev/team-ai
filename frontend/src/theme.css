@@ -919,3 +919,26 @@ body {
 .md code { font-family: ui-monospace, monospace; font-size: 0.9em; }
 .md table { border-collapse: collapse; }
 .md th, .md td { border: 1px solid var(--line); padding: 3px 8px; }
+
+/* --- tickets window: list and ticket side by side, one at a time on the phone --- */
+.fw.tk-win { width: 720px; height: 460px; }
+.tk-split { display: flex; gap: 12px; height: 100%; min-height: 0; }
+.tk-list { flex: 0 0 240px; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
+.tk-detail { flex: 1; min-width: 0; overflow: auto; }
+.tk-row {
+  display: flex; flex-direction: column; gap: 2px; text-align: left;
+  background: transparent; color: var(--txt); border: 1px solid var(--line);
+  border-radius: 4px; padding: 5px 8px; font: inherit; cursor: pointer;
+}
+.tk-row-on { border-color: var(--acc); }
+.tk-row-meta, .tk-meta, .tk-empty { color: var(--mut); font-size: 12px; }
+.tk-unreadable { color: var(--mut); border: 1px dashed var(--line); border-radius: 4px; padding: 5px 8px; overflow-wrap: anywhere; }
+.tk-error { color: #f66; font-size: 12px; margin-bottom: 6px; }
+.tk-ticket h3 { margin: 8px 0 4px; overflow-wrap: anywhere; }
+.tk-back { display: none; }
+@media (max-width: 640px) {
+  .tk-list { flex: 1; }
+  .tk-selected .tk-list { display: none; }
+  .tk-win:not(.tk-selected) .tk-detail { display: none; }
+  .tk-back { display: inline-block; margin-bottom: 6px; }
+}

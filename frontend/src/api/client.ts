@@ -16,6 +16,8 @@ import type {
   SecretsResponse,
   StartRunOptions,
   TelegramStatus,
+  Ticket,
+  TicketRow,
   Workflow,
   WorkflowListItem,
   WorkflowResult,
@@ -77,6 +79,8 @@ export const api = {
     request<Record<string, never>>('POST', `/api/runs/${enc(id)}/input`, { node_id: nodeId, value }),
   proposals: (status?: ProposalStatus) =>
     request<Proposal[]>('GET', status ? `/api/proposals?status=${status}` : '/api/proposals'),
+  tickets: () => request<TicketRow[]>('GET', '/api/tickets'),
+  ticket: (id: number) => request<Ticket>('GET', `/api/tickets/${id}`),
   proposal: (id: number) => request<Proposal>('GET', `/api/proposals/${id}`),
   approveProposal: (id: number) => request<Proposal>('POST', `/api/proposals/${id}/approve`),
   rejectProposal: (id: number, reason: string) =>

@@ -3,6 +3,7 @@ import { isLive, useRun } from '../store/run'
 import { useWorkflow } from '../store/workflow'
 import ProposalsBadge from './Proposals'
 import TelegramDialog from './TelegramDialog'
+import TicketsBadge from './Tickets'
 import WorkflowPicker from './WorkflowPicker'
 import { fmtElapsed, shortId } from './runpanel/format'
 
@@ -212,6 +213,7 @@ export default function TopBar() {
         </button>
         {slug && <RunsMenu slug={slug} onError={setError} />}
         <ProposalsBadge />
+        <TicketsBadge />
         <button type="button" onClick={() => setTelegramOpen(true)} aria-haspopup="dialog">
           Telegram
         </button>
