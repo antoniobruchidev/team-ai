@@ -81,7 +81,6 @@ def test_one_github_error_does_not_block_the_others(store, caplog):
         await _sent(store, 2)
         gh = FakeGitHub({11: GitHubError("boom"), 12: merged()})
         assert await poll_once(store, gh) == [2]
-        assert gh.asked == [11, 12] or sorted(gh.asked) == [11, 12]
         assert store.get(1)["status"] == "sent" and store.get(2)["status"] == "merged"
     asyncio.run(go())
     assert "boom" in caplog.text
@@ -138,7 +137,7 @@ def test_live_check_leaves_merged_when_not_an_ancestor(store):
     assert store.get(1)["status"] == "merged" and wake.calls == []
 
 
-def test_live_check_without_git_changes_nothing(store, caplog):
+def test_live_check_without_git_changes_nothing(store):
     async def git(args):
         raise FileNotFoundError("git")
 
@@ -147,9 +146,72 @@ def test_live_check_without_git_changes_nothing(store, caplog):
     async def go():
         await _merged(store)
         assert await live_check(store, git, wake, FakeRuns()) == []
-        assert await live_check(store, fake_git(128), wake, FakeRuns()) == []  # not a checkout
     asyncio.run(go())
     assert store.get(1)["status"] == "merged" and wake.calls == []
+
+
+def test_live_check_logs_one_line_when_git_cannot_answer(store, caplog):
+    wake = FakeWake()
+
+    async def go():
+        await _merged(store, 1)
+        await _merged(store, 2)
+        assert await live_check(store, fake_git(128), wake, FakeRuns()) == []  # not a checkout
+    with caplog.at_level("INFO", logger="app.github.watch"):
+        asyncio.run(go())
+    assert [r for r in caplog.records if "live check skipped" in r.getMessage()].__len__() == 1
+    assert store.get(1)["status"] == "merged" and store.get(2)["status"] == "merged" and wake.calls == []
+
+
+def test_a_failing_wake_keeps_the_ticket_merged_and_the_next_one_closes(store, caplog):
+    class Wake(FakeWake):
+        async def enqueue(self, slug, run_id, port, node, value, mode):
+            if value["id"] == 1:
+                raise RuntimeError("no such workflow")
+            await super().enqueue(slug, run_id, port, node, value, mode)
+
+    wake = Wake()
+
+    async def go():
+        await _merged(store, 1)
+        await _merged(store, 2)
+        assert await live_check(store, fake_git(0), wake, FakeRuns()) == [2]
+    asyncio.run(go())
+    assert store.get(1)["status"] == "merged" and store.get(2)["status"] == "closed"
+    assert [c[4]["id"] for c in wake.calls] == [2]
+    assert "ticket 1" in caplog.text
+
+
+def test_poll_skips_a_merged_pull_request_without_a_commit(store, caplog):
+    async def go():
+        await _sent(store, 1)
+        assert await poll_once(store, FakeGitHub({11: merged(None)})) == []
+    asyncio.run(go())
+    assert store.get(1)["status"] == "sent"
+    [record] = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert record.exc_info is None
+
+
+def test_poll_is_quiet_when_a_concurrent_poll_got_there_first(store, caplog):
+    class Racing(FakeGitHub):
+        async def closing_pull_request(self, number):
+            await store.mark_merged(1, PR, "x", COMMIT)  # the other poller wins between read and write
+            return merged()
+
+    async def go():
+        await _sent(store, 1)
+        assert await poll_once(store, Racing({})) == []
+    asyncio.run(go())
+    assert caplog.records == []
+
+
+def test_poll_does_nothing_when_github_is_not_configured(store):
+    async def go():
+        await _sent(store, 1)
+        gh = FakeGitHub({11: merged()}, configured=False)
+        assert await poll_once(store, gh) == []
+        assert gh.asked == []
+    asyncio.run(go())
 
 
 def test_watcher_sleeps_when_github_is_not_configured(store):
