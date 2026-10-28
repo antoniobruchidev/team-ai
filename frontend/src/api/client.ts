@@ -1,4 +1,5 @@
 import type {
+  GitHubStatus,
   LastRun,
   ModelsResponse,
   NodeHistoryEntry,
@@ -126,10 +127,22 @@ export const api = {
   configureTelegram: (botToken: string) =>
     request<TelegramStatus>('PUT', '/api/telegram', { bot_token: botToken }),
   forgetTelegram: () => request<void>('DELETE', '/api/telegram'),
+  github: () => request<GitHubStatus>('GET', '/api/github'),
+  configureGitHub: (token: string | undefined, defaultAuth: TicketAuth) =>
+    request<GitHubStatus>('PUT', '/api/github', { token, default_auth: defaultAuth }),
+  forgetGitHub: () => request<void>('DELETE', '/api/github'),
   applyToRun: (runId: string) =>
     request<{ revision: number }>('POST', `/api/runs/${enc(runId)}/apply`),
   emit: (runId: string, port: string, value: unknown, iteration?: number) =>
     request<Record<string, never>>('POST', `/api/runs/${enc(runId)}/emit`, { port, value, iteration }),
   done: (runId: string, iteration?: number) =>
     request<Record<string, never>>('POST', `/api/runs/${enc(runId)}/done`, { iteration }),
+}
+
+/** The text to show for a failed call: the server's `message` when the body has one. */
+export const apiMessage = (err: unknown): string => {
+  if (err instanceof ApiError && err.detail && typeof err.detail === 'object' && 'message' in err.detail) {
+    return String((err.detail as { message: unknown }).message)
+  }
+  return err instanceof Error ? err.message : String(err)
 }

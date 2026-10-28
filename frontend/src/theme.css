@@ -951,3 +951,5 @@ body {
 .tk-state { margin: 6px 0; }
 .tk-revisions h4 { margin: 12px 0 4px; }
 .tk-rev-list { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
+.tk-outgoing { display: flex; flex-direction: column; gap: 6px; }
+.tk-outgoing-body { margin: 0; max-height: 40vh; overflow: auto; white-space: pre-wrap; word-break: break-word; }

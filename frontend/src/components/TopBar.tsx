@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { isLive, useRun } from '../store/run'
 import { useWorkflow } from '../store/workflow'
 import ProposalsBadge from './Proposals'
+import GitHubDialog from './GitHubDialog'
 import TelegramDialog from './TelegramDialog'
 import TicketsBadge from './Tickets'
 import WorkflowPicker from './WorkflowPicker'
@@ -169,6 +170,7 @@ export default function TopBar() {
   const live = isLive(runStatus)
   const [error, setError] = useState<string | null>(null)
   const [telegramOpen, setTelegramOpen] = useState(false)
+  const [githubOpen, setGithubOpen] = useState(false)
   const runError = useRun((s) => s.error)
   const shownError = error ?? runError
 
@@ -217,8 +219,12 @@ export default function TopBar() {
         <button type="button" onClick={() => setTelegramOpen(true)} aria-haspopup="dialog">
           Telegram
         </button>
+        <button type="button" onClick={() => setGithubOpen(true)} aria-haspopup="dialog">
+          GitHub
+        </button>
       </div>
       {telegramOpen && <TelegramDialog onClose={() => setTelegramOpen(false)} />}
+      {githubOpen && <GitHubDialog onClose={() => setGithubOpen(false)} />}
     </div>
   )
 }

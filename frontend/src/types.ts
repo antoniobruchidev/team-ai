@@ -220,6 +220,13 @@ export interface TelegramStatus {
   error: string | null
 }
 
+export interface GitHubStatus {
+  configured: boolean
+  repo: string | null
+  default_auth: TicketAuth
+  error: string | null
+}
+
 export interface WorkflowChanged {
   type: 'workflow_changed'
   revision: number

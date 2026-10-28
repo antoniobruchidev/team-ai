@@ -1,13 +1,13 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
-  return { ...actual, api: { tickets: vi.fn(), ticket: vi.fn(), refreshTickets: vi.fn(), editTicket: vi.fn(), returnTicket: vi.fn(), dismissTicket: vi.fn() } }
+  return { ...actual, api: { tickets: vi.fn(), ticket: vi.fn(), refreshTickets: vi.fn(), editTicket: vi.fn(), returnTicket: vi.fn(), dismissTicket: vi.fn(), github: vi.fn(), configureGitHub: vi.fn(), forgetGitHub: vi.fn(), outgoingTicket: vi.fn(), sendTicket: vi.fn() } }
 })
 
-import { api } from '../api/client'
+import { ApiError, api } from '../api/client'
 import TicketsBadge from '../components/Tickets'
 import { useTickets } from '../store/tickets'
 import { useWindows } from '../store/windows'
@@ -26,6 +26,9 @@ beforeEach(() => {
   vi.mocked(api.editTicket).mockReset()
   vi.mocked(api.returnTicket).mockReset()
   vi.mocked(api.dismissTicket).mockReset()
+  vi.mocked(api.github).mockReset().mockResolvedValue({ configured: true, repo: 'o/r', default_auth: 'subscription', error: null })
+  vi.mocked(api.outgoingTicket).mockReset()
+  vi.mocked(api.sendTicket).mockReset()
   useTickets.setState({ rows: [], error: null })
   useWindows.setState({ displays: [], ticketsOpen: false })
 })
@@ -140,6 +143,95 @@ describe('Tickets', () => {
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
     expect(screen.getByText(/pull request was closed without merging/)).toBeInTheDocument()
     expect(buttons()).toEqual(['Back', 'Close'])
+  })
+
+  it('also links the pull request of a sent ticket whose pull request was closed', async () => {
+    await openTicket(full('sent', { issue: 'https://github.com/o/r/issues/5', pr: 'https://github.com/o/r/pull/9', pr_closed_unmerged: true }))
+    expect(screen.getByRole('link', { name: /pull request on github/i })).toHaveAttribute('href', 'https://github.com/o/r/pull/9')
+  })
+
+  describe('Send to Claude', () => {
+    const out = (auth: string, revision: number, body = 'Body with **stars** and <b>tags</b>\n  indented') => ({
+      title: 'T2b', body, labels: [`claude:${auth}`], revision,
+    })
+    const start = async () => {
+      vi.mocked(api.outgoingTicket).mockImplementation(async (_id, auth) => out(auth, auth === 'api' ? 8 : 7))
+      await openTicket(full('open'))
+      await userEvent.click(screen.getByRole('button', { name: 'Send to Claude' }))
+      return screen.findByRole('dialog', { name: 'Send to Claude' })
+    }
+
+    it('shows exactly what will be posted, as plain text, with the reminder', async () => {
+      const dlg = await start()
+      expect(api.outgoingTicket).toHaveBeenCalledWith(2, 'subscription')
+      const pre = await within(dlg).findByText(/Body with/)
+      expect(pre.tagName).toBe('PRE')
+      expect(pre.textContent).toBe('Body with **stars** and <b>tags</b>\n  indented')
+      expect(pre.querySelector('b')).toBeNull()
+      expect(within(dlg).getByText('T2b')).toBeInTheDocument()
+      expect(within(dlg).getByText('claude:subscription')).toBeInTheDocument()
+      expect(within(dlg).getByText('`main` must be protected on GitHub: pull requests only, with your review.')).toBeInTheDocument()
+      expect((within(dlg).getByRole('radio', { name: 'Subscription' }) as HTMLInputElement).checked).toBe(true)
+    })
+
+    it('refetches when the switch flips and sends the new revision with the chosen auth', async () => {
+      vi.mocked(api.sendTicket).mockResolvedValue({ ...full('sent'), issue: 'https://github.com/o/r/issues/5' })
+      const dlg = await start()
+      await within(dlg).findByText(/Body with/)
+      await userEvent.click(within(dlg).getByRole('radio', { name: 'API key' }))
+      expect(await within(dlg).findByText('claude:api')).toBeInTheDocument()
+      expect(api.outgoingTicket).toHaveBeenLastCalledWith(2, 'api')
+      await userEvent.click(within(dlg).getByRole('button', { name: 'Send' }))
+      await waitFor(() => expect(api.sendTicket).toHaveBeenCalledWith(2, 'api', 8))
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Send to Claude' })).toBeNull())
+      expect(await screen.findByRole('link', { name: /issue/i })).toBeInTheDocument()
+    })
+
+    it('starts on the saved default', async () => {
+      vi.mocked(api.github).mockResolvedValue({ configured: true, repo: 'o/r', default_auth: 'api', error: null })
+      const dlg = await start()
+      await within(dlg).findByText('claude:api')
+      expect(api.outgoingTicket).toHaveBeenCalledWith(2, 'api')
+    })
+
+    it('explains when GitHub is not set up and opens the GitHub dialog instead of Send', async () => {
+      vi.mocked(api.github).mockResolvedValue({ configured: false, repo: null, default_auth: 'subscription', error: null })
+      const dlg = await start()
+      expect(await within(dlg).findByText(/GitHub is not set up/)).toBeInTheDocument()
+      expect(within(dlg).queryByRole('button', { name: 'Send' })).toBeNull()
+      await userEvent.click(within(dlg).getByRole('button', { name: 'Set up GitHub' }))
+      expect(await screen.findByRole('dialog', { name: 'GitHub' })).toBeInTheDocument()
+    })
+
+    it("shows GitHub's message on a 502 and leaves the dialog and ticket open", async () => {
+      vi.mocked(api.sendTicket).mockRejectedValue(new ApiError(502, { error: 'github_failed', message: 'GitHub said 500' }))
+      const dlg = await start()
+      await within(dlg).findByText(/Body with/)
+      await userEvent.click(within(dlg).getByRole('button', { name: 'Send' }))
+      expect(await within(dlg).findByText('GitHub said 500')).toBeInTheDocument()
+      expect(screen.getByRole('dialog', { name: 'Send to Claude' })).toBeInTheDocument()
+      expect(api.sendTicket).toHaveBeenCalledTimes(1)
+    })
+
+    it('on a stale revision shows the message, refetches and does not resend', async () => {
+      vi.mocked(api.sendTicket).mockRejectedValue(new ApiError(409, 'the ticket changed since you confirmed'))
+      const dlg = await start()
+      await within(dlg).findByText(/Body with/)
+      vi.mocked(api.outgoingTicket).mockResolvedValue(out('subscription', 9, 'newer text'))
+      await userEvent.click(within(dlg).getByRole('button', { name: 'Send' }))
+      expect(await within(dlg).findByText('the ticket changed since you confirmed')).toBeInTheDocument()
+      expect(await within(dlg).findByText('newer text')).toBeInTheDocument()
+      expect(api.sendTicket).toHaveBeenCalledTimes(1)
+      await userEvent.click(within(dlg).getByRole('button', { name: 'Send' }))
+      expect(api.sendTicket).toHaveBeenLastCalledWith(2, 'subscription', 9)
+    })
+
+    it('Cancel closes without sending', async () => {
+      const dlg = await start()
+      await userEvent.click(within(dlg).getByRole('button', { name: 'Cancel' }))
+      expect(screen.queryByRole('dialog', { name: 'Send to Claude' })).toBeNull()
+      expect(api.sendTicket).not.toHaveBeenCalled()
+    })
   })
 
   it('does not link a URL outside github.com', async () => {

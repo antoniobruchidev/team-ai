@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ApiError, api } from '../api/client'
+import { ApiError, api, apiMessage } from '../api/client'
 import { useTickets } from '../store/tickets'
 import { useWindows } from '../store/windows'
-import type { Ticket, TicketRevision, TicketRow } from '../types'
+import type { GitHubStatus, Ticket, TicketAuth, TicketOutgoing, TicketRevision, TicketRow } from '../types'
 import FloatingWindow from './FloatingWindow'
+import GitHubDialog from './GitHubDialog'
 import { lineDiff } from './lineDiff'
 import Markdown from './Markdown'
 
@@ -103,7 +104,7 @@ function TicketView({
 }: {
   ticket: Ticket
   onChanged: (t: Ticket) => void
-  onSend?: (t: Ticket) => void
+  onSend: () => void
 }) {
   const [mode, setMode] = useState<Mode>('view')
   const [title, setTitle] = useState(ticket.title ?? '')
@@ -162,6 +163,7 @@ function TicketView({
       {ticket.status === 'sent' && (
         <div className="tk-state">
           <GitHubLink url={ticket.issue}>Issue on GitHub</GitHubLink>
+          <GitHubLink url={ticket.pr}>Pull request on GitHub</GitHubLink>
           {ticket.pr_closed_unmerged && <p>the pull request was closed without merging</p>}
         </div>
       )}
@@ -242,7 +244,7 @@ function TicketView({
               <button type="button" onClick={() => go('return')}>
                 Send back
               </button>
-              <button type="button" disabled={!onSend} onClick={() => onSend?.(ticket)}>
+              <button type="button" onClick={onSend}>
                 Send to Claude
               </button>
             </>
@@ -258,12 +260,127 @@ function TicketView({
   )
 }
 
-function TicketsWindow({ onClose, onSend }: { onClose: () => void; onSend?: (t: Ticket) => void }) {
+/** Shows exactly what Send would post and the auth it goes with; sends the revision the owner saw. */
+function SendDialog({ ticket, onClose, onSent }: { ticket: Ticket; onClose: () => void; onSent: (t: Ticket) => void }) {
+  const id = ticket.id as number
+  const [github, setGithub] = useState<GitHubStatus | null>(null)
+  const [auth, setAuth] = useState<TicketAuth>('subscription')
+  const [out, setOut] = useState<TicketOutgoing | null>(null)
+  const [reload, setReload] = useState(0)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [setup, setSetup] = useState(false)
+  const configured = github?.configured ?? false
+
+  useEffect(() => {
+    api.github().then(
+      (g) => (setGithub(g), setAuth(g.default_auth)),
+      (err: unknown) => setError(apiMessage(err)),
+    )
+  }, [])
+
+  useEffect(() => {
+    if (!configured) return
+    let stale = false
+    api.outgoingTicket(id, auth).then(
+      (o) => !stale && setOut(o),
+      (err: unknown) => !stale && setError(apiMessage(err)),
+    )
+    return () => {
+      stale = true
+    }
+  }, [id, auth, configured, reload])
+
+  // the text on screen belongs to the other switch position: drop it until the new one arrives
+  const flip = (next: TicketAuth) => {
+    setOut(null)
+    setAuth(next)
+  }
+
+  const send = async () => {
+    if (!out) return
+    setBusy(true)
+    setError(null)
+    try {
+      onSent(await api.sendTicket(id, auth, out.revision))
+    } catch (err) {
+      setError(apiMessage(err))
+      // a stale revision: show what the ticket says now; the owner confirms again
+      if (err instanceof ApiError && err.status === 409) {
+        setOut(null)
+        setReload((n) => n + 1)
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (setup) return <GitHubDialog onClose={onClose} />
+
+  return (
+    <div className="hid-overlay">
+      <div className="hid-dialog" role="dialog" aria-modal="true" aria-label="Send to Claude">
+        <div className="hid-head">Send to Claude</div>
+        {github && !configured && (
+          <>
+            <div>GitHub is not set up. Add a token and the repository before sending.</div>
+            <div className="hid-actions">
+              <button type="button" onClick={() => setSetup(true)}>
+                Set up GitHub
+              </button>
+            </div>
+          </>
+        )}
+        {configured && (
+          <>
+            <fieldset className="tg-field">
+              <legend>Run Claude with</legend>
+              <label>
+                <input type="radio" name="send-auth" disabled={busy} checked={auth === 'subscription'} onChange={() => flip('subscription')} />
+                Subscription
+              </label>
+              <label>
+                <input type="radio" name="send-auth" disabled={busy} checked={auth === 'api'} onChange={() => flip('api')} />
+                API key
+              </label>
+            </fieldset>
+            {out && (
+              <div className="tk-outgoing">
+                <strong>{out.title}</strong>
+                <div>
+                  {out.labels.map((l) => (
+                    <code key={l}>{l}</code>
+                  ))}
+                </div>
+                <pre className="tk-outgoing-body">{out.body}</pre>
+              </div>
+            )}
+            <div>`main` must be protected on GitHub: pull requests only, with your review.</div>
+          </>
+        )}
+        {error && <div className="tk-error">{error}</div>}
+        <div className="hid-actions">
+          {configured && (
+            <button type="button" disabled={busy || !out} onClick={() => void send()}>
+              Send
+            </button>
+          )}
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function TicketsWindow({ onClose }: { onClose: () => void }) {
   const rows = useTickets((s) => s.rows)
   const error = useTickets((s) => s.error)
   const [selected, setSelected] = useState<number | null>(null)
   const [ticket, setTicket] = useState<Ticket | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
+  const [sending, setSending] = useState(false)
   const list = useMemo(() => ordered(rows), [rows])
 
   useEffect(() => void useTickets.getState().sync(), [])
@@ -292,54 +409,67 @@ function TicketsWindow({ onClose, onSend }: { onClose: () => void; onSend?: (t: 
   }
 
   return (
-    <FloatingWindow title="Tickets" onClose={onClose} className={`tk-win${selected !== null ? ' tk-selected' : ''}`}>
-      {error && <div className="tk-error">Could not load tickets: {error}</div>}
-      <div className="tk-split">
-        <div className="tk-list">
-          {list.length === 0 && !error && <div className="tk-empty">No tickets</div>}
-          {list.map((r) =>
-            r.unreadable || r.id === null ? (
-              <div key={r.file} className="tk-row tk-unreadable">
-                {r.file} · unreadable
-              </div>
-            ) : (
-              <button
-                key={r.id}
-                type="button"
-                className={`tk-row${r.id === selected ? ' tk-row-on' : ''}`}
-                onClick={() => pick(r.id as number)}
-              >
-                <span className="tk-row-title">
-                  #{r.id} {r.title}
-                </span>
-                <span className="tk-row-meta">
-                  {[r.kind, r.workflow, when(r.filed_at), r.status].filter(Boolean).join(' · ')}
-                </span>
-              </button>
-            ),
-          )}
-        </div>
-        {selected !== null && (
-          <div className="tk-detail">
-            <button type="button" className="tk-back" onClick={back}>
-              Back
-            </button>
-            {failed && <div className="tk-error">Could not load the ticket: {failed}</div>}
-            {ticket && (
-              <TicketView
-                key={`${ticket.id}-${ticket.status}-${ticket.revisions?.length ?? 0}`}
-                ticket={ticket}
-                onSend={onSend}
-                onChanged={(t) => {
-                  setTicket(t)
-                  void useTickets.getState().refresh()
-                }}
-              />
+    <>
+      <FloatingWindow title="Tickets" onClose={onClose} className={`tk-win${selected !== null ? ' tk-selected' : ''}`}>
+        {error && <div className="tk-error">Could not load tickets: {error}</div>}
+        <div className="tk-split">
+          <div className="tk-list">
+            {list.length === 0 && !error && <div className="tk-empty">No tickets</div>}
+            {list.map((r) =>
+              r.unreadable || r.id === null ? (
+                <div key={r.file} className="tk-row tk-unreadable">
+                  {r.file} · unreadable
+                </div>
+              ) : (
+                <button
+                  key={r.id}
+                  type="button"
+                  className={`tk-row${r.id === selected ? ' tk-row-on' : ''}`}
+                  onClick={() => pick(r.id as number)}
+                >
+                  <span className="tk-row-title">
+                    #{r.id} {r.title}
+                  </span>
+                  <span className="tk-row-meta">
+                    {[r.kind, r.workflow, when(r.filed_at), r.status].filter(Boolean).join(' · ')}
+                  </span>
+                </button>
+              ),
             )}
           </div>
-        )}
-      </div>
-    </FloatingWindow>
+          {selected !== null && (
+            <div className="tk-detail">
+              <button type="button" className="tk-back" onClick={back}>
+                Back
+              </button>
+              {failed && <div className="tk-error">Could not load the ticket: {failed}</div>}
+              {ticket && (
+                <TicketView
+                  key={`${ticket.id}-${ticket.status}-${ticket.revisions?.length ?? 0}`}
+                  ticket={ticket}
+                  onSend={() => setSending(true)}
+                  onChanged={(t) => {
+                    setTicket(t)
+                    void useTickets.getState().refresh()
+                  }}
+                />
+              )}
+            </div>
+          )}
+        </div>
+      </FloatingWindow>
+      {sending && ticket && (
+        <SendDialog
+          ticket={ticket}
+          onClose={() => setSending(false)}
+          onSent={(t) => {
+            setSending(false)
+            setTicket(t)
+            void useTickets.getState().refresh()
+          }}
+        />
+      )}
+    </>
   )
 }
 
