@@ -164,8 +164,8 @@ Python node you already saved in the graph, whose code is not yet approved.
 - **The case.** `why` (at least 200 characters, one paragraph) says the goal,
   what is missing, how the graph changes, and what you already tried. The
   owner decides from the phone, so write it to stand alone.
-- **`reach` and `effect`.** State plainly what the code touches (hosts, files,
-  accounts) and whether it only reads (`read`) or changes something outside
+- **`reach` and `effect`.** State plainly, in at most 300 characters (422
+  beyond), what the code touches (hosts, files, accounts) and whether it only reads (`read`) or changes something outside
   the harness (`write`). A `propose_code` effect must equal the node's saved
   `effect`, else 422. A `write` node waits for the owner on every run, not
   only the first.
