@@ -115,3 +115,11 @@ async def test_loop_done_at_max_even_if_until_errors():
 async def test_display_records_its_input_and_outputs_nothing():
     node = Display()
     assert await node.run(make_ctx(), {"markdown": "# hi"}, node.Config()) == {}
+
+
+async def test_display_with_buttons_waits_for_a_click_and_emits_it():
+    node = Display()
+    ctx = make_ctx(answer="next")
+    out = await node.run(ctx, {"markdown": "# s1"}, node.Config(buttons=["previous", "next"]))
+    assert out == {"action": "next"}
+    assert ctx.asked == [("# s1", {"type": "string", "enum": ["previous", "next"]})]

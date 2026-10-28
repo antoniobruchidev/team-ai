@@ -38,7 +38,7 @@ def test_last_run_returns_the_display_input_while_the_run_waits(client):
 
 def test_display_is_in_the_registry_export(client):
     row = next(n for n in client.get("/api/nodes").json() if n["name"] == "display")
-    assert [p["name"] for p in row["inputs"]] == ["markdown"] and row["outputs"] == []
+    assert [p["name"] for p in row["inputs"]] == ["markdown"] and [p["name"] for p in row["outputs"]] == ["action"]
 
 
 async def _store(tmp_path):

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
-  return { ...actual, api: { nodeLastRun: vi.fn(), blob: vi.fn() } }
+  return { ...actual, api: { nodeLastRun: vi.fn(), blob: vi.fn(), provideInput: vi.fn() } }
 })
 
 import { api } from '../api/client'
@@ -176,6 +176,23 @@ describe('Display windows', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Expand' }))
     expect(dialog).not.toHaveClass('fw-collapsed')
     expect(dialog).not.toHaveClass('fw-marked')
+  })
+
+  it('shows the waiting text with its buttons and sends the clicked label back', async () => {
+    vi.mocked(api.provideInput).mockReset().mockResolvedValue({})
+    act(() => useWindows.getState().openDisplay('d1'))
+    render(<DisplayWindows />)
+    await screen.findByRole('heading', { name: 'Hi' })
+    act(() =>
+      useRun.setState({
+        run: { id: 'r1' } as never,
+        pendingInput: { nodeId: 'd1', iteration: 1, prompt: '# Section 2', schema: { type: 'string', enum: ['previous', 'next'] } },
+      }),
+    )
+    expect(screen.getByRole('heading', { name: 'Section 2' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'next' }))
+    await act(async () => {})
+    expect(api.provideInput).toHaveBeenCalledWith('r1', 'd1', 'next')
   })
 
   it('shows the error when the first fetch fails', async () => {

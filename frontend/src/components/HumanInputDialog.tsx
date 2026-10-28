@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useRun, type PendingInput } from '../store/run'
+import { useWindows } from '../store/windows'
 import { useWorkflow } from '../store/workflow'
 
 function InputForm({ pending }: { pending: PendingInput }) {
@@ -70,7 +71,8 @@ export default function HumanInputDialog() {
     const node = s.workflow?.nodes.find((n) => n.id === pending?.nodeId)
     return node?.title || pending?.nodeId || ''
   })
-  if (!pending) return null
+  const inWindow = useWindows((s) => !!pending && Array.isArray(pending.schema.enum) && s.displays.includes(pending.nodeId))
+  if (!pending || inWindow) return null // a Display's buttons are answered in its open window
   return (
     <div className="hid-overlay">
       <div className="hid-dialog" role="dialog" aria-modal="true" aria-label="Human input">

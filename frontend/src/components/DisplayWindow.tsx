@@ -80,6 +80,19 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
     }
   }, [slug, nodeId, doneKey])
 
+  const pending = useRun((s) => (s.pendingInput?.nodeId === nodeId ? s.pendingInput : null))
+  const provideInput = useRun((s) => s.provideInput)
+  const [sendError, setSendError] = useState<string | null>(null)
+  const options = Array.isArray(pending?.schema.enum) ? (pending.schema.enum as unknown[]).map(String) : []
+  const send = async (label: string) => {
+    setSendError(null)
+    try {
+      await provideInput(label)
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
   const when = shown?.finishedAt != null ? new Date(shown.finishedAt * 1000).toLocaleString() : undefined
   return (
     <FloatingWindow
@@ -88,13 +101,23 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
       onClose={() => closeDisplay(nodeId)}
       collapse={{ collapsed, marked, onToggle: () => { setCollapsed(!collapsed); setMarked(false) } }}
     >
-      {shown === null ? null : shown.error ? (
+      {pending && options.length > 0 ? (
+        <Markdown text={pending.prompt} />
+      ) : shown === null ? null : shown.error ? (
         <p className="insp-muted">Could not load: {shown.error}</p>
       ) : shown.text === null ? (
         <p className="insp-muted">Nothing to show yet: run the workflow.</p>
       ) : (
         <Markdown text={shown.text} />
       )}
+      {options.length > 0 && (
+        <div className="hid-actions">
+          {options.map((o) => (
+            <button key={o} type="button" onClick={() => send(o)}>{o}</button>
+          ))}
+        </div>
+      )}
+      {sendError && <div className="sf-error">{sendError}</div>}
     </FloatingWindow>
   )
 }

@@ -6,17 +6,29 @@ from app.nodes.base import NodeType, Port
 
 
 class DisplayConfig(BaseModel):
-    pass
+    buttons: list[str] = []
 
 
 class Display(NodeType):
     family = "output"
     name = "display"
     title = "Display"
-    description = "Shows markdown to the owner in a window on the canvas. Wire the output you want them to read into it."
+    description = (
+        "Shows markdown to the owner in a window on the canvas. Wire the output you want them to read into it. "
+        "With `buttons` set (e.g. [\"previous\", \"next\"]) the window shows those buttons and the node waits "
+        "for a click, then emits the button's label on `action`."
+    )
     inputs = [Port("markdown", "text")]
+    outputs = [Port("action", "text")]
     Config = DisplayConfig
     ui = {"color": "#5fd0a5"}
 
     async def run(self, ctx, inputs, config):
-        return {}  # the input is the step's record; the window reads it from the last-run route
+        # without buttons the input is the step's record; the window reads it from the last-run route
+        if not config.buttons:
+            return {}
+        text = inputs.get("markdown")
+        shown = text if isinstance(text, str) else ""
+        # the prompt carries the text so the window can show it while the node waits
+        action = await ctx.wait_input(shown, {"type": "string", "enum": list(config.buttons)})
+        return {"action": action}

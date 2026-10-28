@@ -120,6 +120,8 @@ Library code runs in a killable subprocess like the Python node's, with `inputs`
 
 A Display node has one `markdown` input. Click its card and a floating window opens with the latest value rendered as markdown and the time it arrived; the window updates when the node gets a new value in a live run, and a run finishing opens nothing. Windows drag by their header, resize, and several can stay open together. The value is rendered safely: raw HTML such as `<script>` or `<img onerror>` does not run and loads nothing. On a phone the window fills the screen.
 
+Optionally set the node's `buttons` config (e.g. `["previous", "next"]`): the window then shows those buttons, the node waits for a click and emits the clicked label on its `action` output (text), so wiring `action` to an operator input pages through a document without a Human input step. If the window is closed, the usual input dialog asks instead.
+
 ## Tickets
 
 The operator files a ticket (`file_ticket`) to report something only a change to the harness itself can fix: a harness bug (`bug`) or an ability no library node can give (`capability`). Filing makes nothing happen; you read it. The backend writes each one as a numbered markdown file (`0001.md`, ...) into the folder named by `HARNESS_TICKETS_DIR`. That folder is outside the repo, is not in git, and is private to you (mode 700), and the operator's OS user cannot read it. The `Tickets` badge next to `Proposals` in the top bar shows the open count and opens a read-only window: open tickets first, and a click renders one as markdown. The canvas has no control that changes a ticket.
