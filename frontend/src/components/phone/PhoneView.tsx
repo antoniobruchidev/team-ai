@@ -2,10 +2,12 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api } from '../../api/client'
 import { DISCONNECTED_NOTE, useOperator } from '../../store/operator'
 import { useWorkflow } from '../../store/workflow'
+import DisplayWindows from '../DisplayWindow'
 import TerminalPane from '../TerminalPane'
 import WorkflowPicker from '../WorkflowPicker'
 import Choices from './Choices'
 import { parseMenu } from './menu'
+import { usePhoneDisplays, useTopHeight } from './phoneDisplays'
 import Replies from './Replies'
 import Recorder from './Recorder'
 
@@ -28,6 +30,8 @@ export default function PhoneView({
   const [listening, setListening] = useState(false)
   const [recording, setRecording] = useState(false)
   const [slot, setSlot] = useState<HTMLElement | null>(null)
+  const topRef = useTopHeight()
+  usePhoneDisplays()
 
   useEffect(() => {
     if (!slug) return
@@ -44,7 +48,7 @@ export default function PhoneView({
 
   return (
     <div className="phone-view">
-      <div className="phone-top">
+      <div className="phone-top" ref={topRef}>
         <WorkflowPicker slug={slug} name={name} />
       </div>
       <Replies slug={slug} slot={slot} disabled={recording} onListening={setListening} />
@@ -85,6 +89,7 @@ export default function PhoneView({
           <PhoneFooter key={slug} slug={slug} lines={lines} running={canTalk} onBusy={setRecording} />
         )}
       </div>
+      <DisplayWindows />
     </div>
   )
 }

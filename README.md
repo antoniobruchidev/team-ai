@@ -62,7 +62,7 @@ At phone width (640px and below) the page shows the phone view instead of the ca
 - the operator's terminal full screen, read-only, with the keyboard off;
 - a red record button in the footer.
 
-The phone always gets this layout; the canvas is for the desktop.
+The phone always gets this layout; the canvas is for the desktop. A Display node with `buttons` that is waiting for a click opens its window on the phone by itself, below the picker; Collapse shrinks it to a bar so the operator pane is usable again.
 
 - **Recording.** Tap to record and tap again to stop. Recording stops by itself at 5:00. Then pick `Discard`, `Play` or `Send`. Nothing is uploaded before `Send`.
 - **Transcription.** The clip is transcribed on this machine and typed into the operator's session as one paste followed by Enter. The footer shows what was heard. Speak Italian, English or both; the operator always answers in English.

@@ -866,7 +866,8 @@ body {
 
 /* --- floating window (non-modal) and rendered markdown --- */
 /* above the canvas, below every menu, dropdown and toast (20 and up) and the modals (50) */
-#fw-layer { position: fixed; inset: 0; z-index: 10; pointer-events: none; }
+/* on the phone view the layer starts below the top bar, so the picker stays reachable */
+#fw-layer { position: fixed; inset: var(--phone-top-h, 0px) 0 0 0; z-index: 10; pointer-events: none; }
 #fw-layer > .fw { pointer-events: auto; }
 .fw {
   position: absolute;

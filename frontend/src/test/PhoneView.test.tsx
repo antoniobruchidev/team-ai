@@ -7,6 +7,8 @@ import TerminalPane from '../components/TerminalPane'
 import PhoneView from '../components/phone/PhoneView'
 import { usePhone } from '../components/phone/usePhone'
 import { useOperator } from '../store/operator'
+import { initialRunData, useRun } from '../store/run'
+import { useWindows } from '../store/windows'
 import { useWorkflow } from '../store/workflow'
 import type { OperatorStatus, Workflow } from '../types'
 
@@ -80,7 +82,7 @@ beforeEach(() => {
   term.buffer.active = { length: 0, baseY: 0, viewportY: 0, getLine: () => undefined }
   vi.spyOn(api, 'workflows').mockResolvedValue([])
   vi.spyOn(api, 'replies').mockResolvedValue([])
-  useWorkflow.setState({ workflow: { slug: 'demo', name: 'Demo' } as Workflow })
+  useWorkflow.setState({ workflow: { slug: 'demo', name: 'Demo', nodes: [] } as unknown as Workflow })
   useOperator.setState({
     status: { mode: 'edit', state: 'idle' } as OperatorStatus,
     load: vi.fn(),
@@ -213,7 +215,7 @@ describe('PhoneView', () => {
     expect(screen.getByRole('button', { name: 'Esc' })).toBeTruthy()
     // workflow B's screen has not arrived yet
     term.buffer.active = { length: 0, baseY: 0, viewportY: 0, getLine: () => undefined }
-    act(() => useWorkflow.setState({ workflow: { slug: 'other', name: 'Other' } as Workflow }))
+    act(() => useWorkflow.setState({ workflow: { slug: 'other', name: 'Other', nodes: [] } as unknown as Workflow }))
     expect(screen.queryByRole('button', { name: 'Esc' })).toBeNull()
     expect(screen.queryByRole('button', { name: /^1\s*Yes$/ })).toBeNull()
     expect(sendKey).not.toHaveBeenCalled()
@@ -231,6 +233,19 @@ describe('PhoneView', () => {
   it('hides Start while the operator runs', () => {
     render(<PhoneView />)
     expect(screen.queryByRole('button', { name: 'Start operator' })).toBeNull()
+  })
+
+  it('opens a Display window with its buttons when the node waits for a click', async () => {
+    vi.spyOn(api, 'nodeLastRun').mockResolvedValue(null)
+    useRun.setState(initialRunData())
+    useWindows.setState({ displays: [] })
+    useWorkflow.setState({
+      workflow: { slug: 'demo', name: 'Demo', nodes: [{ id: 'd1', type: 'display', title: 'Doc', position: { x: 0, y: 0 }, config: {} }] } as unknown as Workflow,
+    })
+    render(<PhoneView />)
+    act(() => useRun.setState({ pendingInput: { nodeId: 'd1', iteration: 1, prompt: 'Page 1', schema: { type: 'string', enum: ['previous', 'next'] } } }))
+    expect(await screen.findByRole('dialog', { name: 'Doc' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'next' })).toBeInTheDocument()
   })
 })
 
