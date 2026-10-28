@@ -1,0 +1,66 @@
+name: Claude ticket session
+
+# Runs Claude Code on an issue the harness backend opened for a ticket.
+# Only `opened`: the backend sets the label at creation, and a `labeled`
+# trigger would start a second session for the same issue.
+on:
+  issues:
+    types: [opened]
+
+jobs:
+  claude:
+    if: >-
+      github.event.issue.user.login == github.repository_owner &&
+      contains(github.event.issue.body, '@claude') &&
+      (
+        (contains(toJSON(github.event.issue.labels.*.name), '"claude:subscription"') &&
+         !contains(toJSON(github.event.issue.labels.*.name), '"claude:api"')) ||
+        (contains(toJSON(github.event.issue.labels.*.name), '"claude:api"') &&
+         !contains(toJSON(github.event.issue.labels.*.name), '"claude:subscription"'))
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install backend
+        run: |
+          python -m venv backend/.venv
+          backend/.venv/bin/pip install -e "backend[dev]"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install frontend
+        run: npm ci
+        working-directory: frontend
+
+      # The session never pushes to main: branch protection enforces it, and
+      # the issue note says so. It works on claude/issue-<n>-... and opens the PR.
+      - name: Claude (subscription)
+        if: contains(toJSON(github.event.issue.labels.*.name), '"claude:subscription"')
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          trigger_phrase: "@claude"
+          claude_args: |
+            --allowedTools "Bash(scripts/test.sh:*),Bash(scripts/test-web.sh:*),Bash(gh pr create:*),Bash(git:*)"
+
+      - name: Claude (API key)
+        if: contains(toJSON(github.event.issue.labels.*.name), '"claude:api"')
+        uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          trigger_phrase: "@claude"
+          claude_args: |
+            --allowedTools "Bash(scripts/test.sh:*),Bash(scripts/test-web.sh:*),Bash(gh pr create:*),Bash(git:*)"

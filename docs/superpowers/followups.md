@@ -39,3 +39,8 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
   the same filename, so traceback looks the line up in the bootstrap's source. Fix: compile the
   node code under its own filename (e.g. `compile(code, "<node>", "exec")`) and register its
   text in `linecache` so the right line prints.
+
+## Tickets
+
+- **Codespaces node (brainstorm next).** A node that runs work in a GitHub Codespace.
+- **A crash between GitHub creating the issue and the backend recording it** can leave the ticket `open`, so a resend makes a second issue. Record the intent before the request, or look for an existing issue first.
