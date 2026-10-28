@@ -36,7 +36,7 @@ INSTRUCTIONS = (
     "reached the operator node; answer each one with emit(run_id, port, value) to put a value "
     "on an operator output port, or done(run_id) when you have nothing to add. Graph edits "
     "(add_node, update_node, remove_node, connect, disconnect) are saved through the same "
-    "revisioned path the canvas uses. In monitor mode only the read tools, notify, relay and file_ticket exist: report "
+    "revisioned path the canvas uses. In monitor mode only the read tools, notify, relay, file_ticket and revise_ticket exist: report "
     "to the owner, and never work around a refused call, since only the owner can switch "
     "the mode, from the canvas. Code you write runs only after the owner approves it: propose it "
     "(propose_code, propose_node) and wait for the proposal wake."
@@ -132,6 +132,12 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
         "marked as a guess.",
         _schema({"title": _STR, "kind": {"type": "string", "enum": ["bug", "capability"]},
                  "body": _STR, "run_id": _STR}, ("title", "kind", "body")),
+        False,
+    ),
+    "revise_ticket": (
+        "Answer a ticket the owner returned to you: read the notes in get_ticket, then send the "
+        "whole revised title and body. Only for this workflow's tickets while they are returned.",
+        _schema({"id": _INT, "title": _STR, "body": _STR}, ("id", "title", "body")),
         False,
     ),
     "list_tickets": ("The tickets you have filed on this workflow.", _schema(), False),
@@ -505,6 +511,10 @@ class HarnessMcp:
         if run_id is not None:
             payload["run_id"] = run_id
         return await self._req("POST", f"{self._wf_path}/tickets", json=payload)
+
+    async def tool_revise_ticket(self, id: int, title: str, body: str) -> dict:
+        return await self._req("POST", f"{self._wf_path}/tickets/{int(id)}/revise",
+                               json={"title": title, "body": body})
 
     async def tool_list_tickets(self) -> Any:
         return await self._req("GET", "/api/tickets")

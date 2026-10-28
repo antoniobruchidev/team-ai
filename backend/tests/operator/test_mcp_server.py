@@ -531,3 +531,32 @@ async def test_file_ticket_posts_to_the_workflow_path():
     rec = _Recorder()
     await HarnessMcp(rec, "flow", None).tool_file_ticket("t", "bug", "b")
     assert rec.calls == [("POST", "/api/workflows/flow/tickets", {"title": "t", "kind": "bug", "body": "b"})]
+
+
+async def test_revise_ticket_is_listed_in_monitor(api, owner):
+    await _save(owner, [])
+    await _monitor(owner)
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        names = {t["name"] for t in (await s.request("tools/list"))["result"]["tools"]}
+        assert "revise_ticket" in names
+
+
+async def test_revise_ticket_posts_to_the_workflow_path():
+    rec = _Recorder()
+    await HarnessMcp(rec, "flow", None).tool_revise_ticket(3, "t", "b")
+    assert rec.calls == [("POST", "/api/workflows/flow/tickets/3/revise", {"title": "t", "body": "b"})]
+
+
+async def test_returned_ticket_is_revised_and_comes_back_open(api, owner):
+    await _save(owner, [])
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        await s.call("file_ticket", title="Wrong line", kind="bug", body="b")
+        res = await s.call("revise_ticket", id=1, title="Better", body="b2")
+        assert res["isError"] and "409" in json.dumps(res)  # still open
+        r = await owner.post("/api/tickets/1/return", json={"notes": "be specific"})
+        assert r.status_code == 200, r.text
+        got = _text(await s.call("get_ticket", id=1))
+        assert got["status"] == "returned" and got["returns"]
+        out = _text(await s.call("revise_ticket", id=1, title="Better", body="b2"))
+        assert out["status"] == "open" and out["title"] == "Better"
+        assert _text(await s.call("get_ticket", id=1))["body"] == "b2"
