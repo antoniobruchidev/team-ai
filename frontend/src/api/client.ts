@@ -72,6 +72,15 @@ function clipName(blob: Blob): string {
 
 const enc = encodeURIComponent
 
+/** One reply the operator captured; `at` is epoch seconds. Ids restart after a backend restart. */
+export interface OperatorReply {
+  id: number
+  at: number
+  text: string
+  notable: boolean
+  causes: string[]
+}
+
 export const api = {
   nodes: () => request<NodeTypeInfo[]>('GET', '/api/nodes'),
   ports: (type: string, config: Record<string, unknown>) =>
@@ -135,6 +144,7 @@ export const api = {
     return parse<{ text: string }>(res)
   },
   /** Presses a menu key in the operator's terminal: '1'-'9' or 'esc'. */
+  replies: (slug: string) => request<OperatorReply[]>('GET', `/api/workflows/${enc(slug)}/operator/replies`),
   sendKey: (slug: string, key: string) =>
     request<void>('POST', `/api/workflows/${enc(slug)}/operator/key`, { key }),
   operator: (slug: string) => request<OperatorStatus>('GET', `/api/workflows/${enc(slug)}/operator`),

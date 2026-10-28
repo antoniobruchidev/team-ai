@@ -1022,3 +1022,10 @@ body {
 .choice { text-align: left; border-radius: 10px; padding: 9px 12px; background: var(--panel2); border: 1px solid var(--line); font-size: 13px; }
 .choice b { color: var(--run); margin-right: 6px; }
 .choice:disabled { opacity: 0.5; }
+
+/* --- phone reply banner --- */
+.reply-banner { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; background: var(--panel2); border-bottom: 1px solid var(--line); font-size: 13px; }
+.reply-banner button { border-radius: 10px; padding: 6px 12px; background: var(--acc); color: #06121f; border-color: var(--acc); font-weight: 600; }
+.reply-phrase { color: var(--run); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reply-slot, .reply-controls { display: flex; gap: 8px; width: 100%; }
+.reply-controls button { flex: 1; border-radius: 10px; padding: 10px 6px; font-size: 13px; }

@@ -1,3 +1,4 @@
+import type { OperatorReply } from './client'
 import type { RunEvent, WorkflowChanged } from '../types'
 
 /** `eof`: the server finished the stream; `gave_up`: reconnecting failed too many times. */
@@ -159,6 +160,31 @@ export function connectWorkflow(
       return true
     },
     onClose,
+    pongIsHealthy: true,
+    onOpen: (reconnect) => {
+      if (reconnect) onReconnect?.()
+    },
+  })
+}
+
+/**
+ * Streams the operator's notable replies (`operator_reply`) from the workflow socket. This opens
+ * its own socket rather than sharing the store's, which only forwards `workflow_changed`.
+ * `onReconnect` fires after a drop, since the stream has no replay.
+ */
+export function connectReplies(
+  slug: string,
+  onReply: (r: OperatorReply) => void,
+  onReconnect?: () => void,
+): RunConnection {
+  return connectSocket({
+    url: () => workflowSocketUrl(slug),
+    onData: (data) => {
+      const m = data as { type?: string; reply?: OperatorReply }
+      if (m.type === 'operator_reply' && m.reply && typeof m.reply.id === 'number') onReply(m.reply)
+      return true
+    },
+    onClose: () => {},
     pongIsHealthy: true,
     onOpen: (reconnect) => {
       if (reconnect) onReconnect?.()

@@ -65,6 +65,9 @@ function mockWidth(matches: boolean) {
   )
 }
 
+/** The terminal sockets; the replies banner opens a workflow socket of its own. */
+const termSockets = () => FakeSocket.instances.filter((s) => s.url.includes('/terminal'))
+
 const start = vi.fn()
 const stop = vi.fn()
 
@@ -76,6 +79,7 @@ beforeEach(() => {
   term.textarea = document.createElement('textarea')
   term.buffer.active = { length: 0, viewportY: 0, getLine: () => undefined }
   vi.spyOn(api, 'workflows').mockResolvedValue([])
+  vi.spyOn(api, 'replies').mockResolvedValue([])
   useWorkflow.setState({ workflow: { slug: 'demo', name: 'Demo' } as Workflow })
   useOperator.setState({
     status: { mode: 'edit', state: 'idle' } as OperatorStatus,
@@ -150,13 +154,13 @@ describe('PhoneView', () => {
     expect(term.onData).toHaveBeenCalledTimes(1)
     const handler = term.onData.mock.calls[0]![0] as (d: string) => void
     handler('x')
-    expect(FakeSocket.instances[0]!.send).toHaveBeenCalledWith(new TextEncoder().encode('x'))
+    expect(termSockets()[0]!.send).toHaveBeenCalledWith(new TextEncoder().encode('x'))
   })
 
   it('starts no screen timer after unmount', () => {
     vi.useFakeTimers()
     const { unmount } = render(<PhoneView setView={vi.fn()} />)
-    const sock = FakeSocket.instances[0]!
+    const sock = termSockets()[0]!
     act(() => sock.onmessage?.({ data: new ArrayBuffer(0) }))
     expect(vi.getTimerCount()).toBeGreaterThan(0)
     unmount()
@@ -196,7 +200,7 @@ describe('PhoneView', () => {
     }
     const footer = vi.fn((lines: string[]) => <div>{lines.join('|')}</div>)
     render(<PhoneView setView={vi.fn()} footer={footer} />)
-    const sock = FakeSocket.instances[0]!
+    const sock = termSockets()[0]!
     act(() => sock.onmessage?.({ data: new ArrayBuffer(0) }))
     act(() => {
       vi.advanceTimersByTime(200)
@@ -207,7 +211,7 @@ describe('PhoneView', () => {
   it('test_start_shown_when_not_running', async () => {
     useOperator.setState({ status: { mode: 'edit', state: 'stopped' } as OperatorStatus })
     render(<PhoneView setView={vi.fn()} />)
-    expect(FakeSocket.instances).toHaveLength(0)
+    expect(termSockets()).toHaveLength(0)
     await userEvent.click(screen.getByRole('button', { name: 'Start operator' }))
     expect(start).toHaveBeenCalledWith('demo')
   })

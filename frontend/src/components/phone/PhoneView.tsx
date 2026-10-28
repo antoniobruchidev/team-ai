@@ -6,6 +6,7 @@ import TerminalPane from '../TerminalPane'
 import WorkflowPicker from '../WorkflowPicker'
 import Choices from './Choices'
 import { parseMenu } from './menu'
+import Replies from './Replies'
 import Recorder from './Recorder'
 import type { PhoneViewName } from './usePhone'
 
@@ -24,6 +25,8 @@ export default function PhoneView({
   const state = useOperator((s) => s.status?.state ?? 'stopped')
   const error = useOperator((s) => s.error)
   const [lines, setLines] = useState<string[]>([])
+  const [listening, setListening] = useState(false)
+  const [slot, setSlot] = useState<HTMLElement | null>(null)
 
   useEffect(() => {
     if (!slug) return
@@ -45,6 +48,7 @@ export default function PhoneView({
           Canvas
         </button>
       </div>
+      <Replies slug={slug} slot={slot} onListening={setListening} />
       <div className="phone-pane">
         {!loaded ? (
           <div className="phone-start">
@@ -73,7 +77,15 @@ export default function PhoneView({
           </>
         )}
       </div>
-      <div className="phone-foot">{footer ? footer(lines, slug) : <PhoneFooter slug={slug} lines={lines} running={canTalk} />}</div>
+      <div className="phone-foot">
+        {listening ? (
+          <div className="reply-slot" ref={setSlot} />
+        ) : footer ? (
+          footer(lines, slug)
+        ) : (
+          <PhoneFooter slug={slug} lines={lines} running={canTalk} />
+        )}
+      </div>
     </div>
   )
 }
