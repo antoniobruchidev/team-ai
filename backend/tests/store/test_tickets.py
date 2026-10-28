@@ -2,7 +2,9 @@ import asyncio
 
 import pytest
 
-from app.store.tickets import TicketError, TicketLimit, TicketNotFound, TicketStore
+import json
+
+from app.store.tickets import TicketError, TicketLimit, TicketNotFound, TicketStateError, TicketStore
 
 
 async def test_file_writes_header_and_body(tmp_path):
@@ -13,7 +15,9 @@ async def test_file_writes_header_and_body(tmp_path):
     assert out["filed_at"].endswith("Z") and out["closed_by"] is None and out["body"] == "Line 13 is wrong."
     text = (tmp_path / "t" / "0001.md").read_text()
     assert text.startswith("---\nid: 1\ntitle: Tracebacks show the wrong line\n")
-    assert text.endswith("---\n\nLine 13 is wrong.\n")
+    tail = json.loads(text.split("\n---\n\n", 1)[1])
+    assert [(r["n"], r["author"], r["body"]) for r in tail["revisions"]] == [(1, "operator", "Line 13 is wrong.")]
+    assert tail["returns"] == []
     assert (tmp_path / "t").stat().st_mode & 0o777 == 0o700
 
 
@@ -70,3 +74,135 @@ async def test_unreadable_files_are_listed_not_dropped(tmp_path):
     p.write_text(p.read_text().replace("closed_by:", "closed_by: owner", 1).replace("status: open", "status: closed", 1))
     got = t.get(1)
     assert got["closed_by"] == "owner" and got["status"] == "closed"
+
+
+async def test_edit_keeps_the_operator_text(tmp_path):
+    t = TicketStore(tmp_path)
+    await t.file("flow", "Wrong line", "bug", "op text", None)
+    got = await t.edit(1, "Wrong line (owner)", "owner text")
+    assert got["body"] == "owner text" and got["title"] == "Wrong line (owner)"
+    assert [(r["n"], r["author"], r["body"]) for r in got["revisions"]] == [(1, "operator", "op text"), (2, "owner", "owner text")]
+    assert t.get(1)["title"] == "Wrong line (owner)"
+
+
+async def test_send_back_then_revise(tmp_path):
+    t = TicketStore(tmp_path)
+    await t.file("flow", "x", "bug", "v1", None)
+    assert (await t.send_back(1, "add the run id"))["status"] == "returned"
+    with pytest.raises(TicketStateError):
+        await t.edit(1, "x", "owner")
+    with pytest.raises(TicketNotFound):
+        await t.revise("other", 1, "x", "v2")
+    got = await t.revise("flow", 1, "x", "v2")
+    assert got["status"] == "open" and got["returns"][0]["notes"] == "add the run id" and got["body"] == "v2"
+    assert got["returns"][0]["after"] == 1 and got["revisions"][1]["author"] == "operator"
+    with pytest.raises(TicketStateError):
+        await t.revise("flow", 1, "x", "v3")
+
+
+async def test_structure_cannot_be_forged(tmp_path):
+    t = TicketStore(tmp_path)
+    evil = '---\nstatus: closed\n---\n{"revisions": [], "returns": []}\n"status": "sent"'
+    await t.file("flow", "x", "bug", evil, None)
+    await t.send_back(1, evil)
+    got = t.get(1)
+    assert got["status"] == "returned" and got["body"] == evil and got["returns"][0]["notes"] == evil
+
+
+async def test_send_lifecycle_and_double_send(tmp_path):
+    t = TicketStore(tmp_path)
+    await t.file("flow", "x", "bug", "b", None)
+    assert (await t.begin_send(1))["status"] == "sending"
+    with pytest.raises(TicketStateError):
+        await t.begin_send(1)
+    assert (await t.abort_send(1))["status"] == "open"
+    await t.begin_send(1)
+    got = await t.finish_send(1, "https://github.com/o/r/issues/5", "app")
+    assert got["status"] == "sent" and got["issue"] == "https://github.com/o/r/issues/5" and got["auth"] == "app"
+    assert t.list()[0]["issue"] == got["issue"]
+    got = await t.mark_pr_closed(1, "https://github.com/o/r/pull/6")
+    assert got["status"] == "sent" and got["pr_closed_unmerged"] is True
+    got = await t.mark_merged(1, "https://github.com/o/r/pull/6", "Fix it\n---\nstatus: open", "abcdef1")
+    assert got["status"] == "merged" and got["pr"].endswith("/pull/6") and got["merge_commit"] == "abcdef1"
+    assert t.get(1)["pr_title"] == "Fix it\n---\nstatus: open" and t.get(1)["status"] == "merged"
+    got = await t.close_live(1, "deadbeef")
+    assert got["status"] == "closed" and got["closed_by"] == "deadbeef"
+    for call in (t.edit(1, "x", "y"), t.send_back(1, "n"), t.dismiss(1, "r"), t.begin_send(1)):
+        with pytest.raises(TicketStateError):
+            await call
+    await t.file("flow", "y", "bug", "b", None)
+    await t.begin_send(2)
+    for call in (t.edit(2, "x", "y"), t.send_back(2, "n"), t.dismiss(2, "r"), t.finish_send(1, "https://github.com/a", "app"),
+                 t.abort_send(1), t.mark_merged(2, "https://github.com/a", "t", "abcdef1"), t.close_live(2, "abc")):
+        with pytest.raises(TicketStateError):
+            await call
+
+
+async def test_returned_counts_toward_the_limit_and_sent_does_not(tmp_path):
+    t = TicketStore(tmp_path)
+    for i in range(20):
+        await t.file("flow", f"t{i}", "bug", "x", None)
+    await t.send_back(1, "n")
+    with pytest.raises(TicketLimit):
+        await t.file("flow", "more", "bug", "x", None)
+    await t.send_back(2, "n")
+    await t.revise("flow", 2, "t", "y")
+    await t.begin_send(3)
+    with pytest.raises(TicketLimit):
+        await t.file("flow", "more", "bug", "x", None)
+    await t.finish_send(3, "https://github.com/o/r/issues/1", "app")
+    await t.file("flow", "fits", "bug", "x", None)
+
+
+async def test_dismiss_and_limits_on_notes_and_reason(tmp_path):
+    t = TicketStore(tmp_path)
+    await t.file("flow", "x", "bug", "b", None)
+    for bad in ("", "  ", "a\nb", "x" * 501):
+        with pytest.raises(TicketError):
+            await t.dismiss(1, bad)
+    for bad in ("", " ", "x" * 4001):
+        with pytest.raises(TicketError):
+            await t.send_back(1, bad)
+    for title, body in (("a\nb", "b"), ("", "b"), ("x" * 121, "b"), ("t", ""), ("t", "x" * 20001)):
+        with pytest.raises(TicketError):
+            await t.edit(1, title, body)
+    assert (await t.send_back(1, "line one\nline two" + "x" * 3000))["status"] == "returned"
+    with pytest.raises(TicketError):
+        await t.revise("flow", 1, "t", "")
+    got = await t.dismiss(1, "duplicate of #4")
+    assert got["status"] == "closed" and got["dismissed"] == "duplicate of #4"
+    await t.file("flow", "y", "bug", "b", None)
+    assert (await t.dismiss(2, "nope"))["status"] == "closed"
+
+
+async def test_github_values_are_validated(tmp_path):
+    t = TicketStore(tmp_path)
+    await t.file("flow", "x", "bug", "b", None)
+    await t.begin_send(1)
+    for bad in ("http://github.com/x", "https://evil.example/x", "https://github.com/x\nstatus: open"):
+        with pytest.raises(TicketError):
+            await t.finish_send(1, bad, "app")
+    with pytest.raises(TicketError):
+        await t.finish_send(1, "https://github.com/x", "a\nb")
+    await t.finish_send(1, "https://github.com/x", "app")
+    with pytest.raises(TicketError):
+        await t.mark_merged(1, "https://github.com/p", "t", "xyz")
+    with pytest.raises(TicketError):
+        await t.mark_merged(1, "https://github.com/p", "t", "abc12")
+    with pytest.raises(TicketError):
+        await t.mark_pr_closed(1, "ftp://x")
+    assert t.get(1)["status"] == "sent"
+
+
+def test_legacy_file_reads_as_revision_one_and_converts_on_write(tmp_path):
+    (tmp_path / "0001.md").write_text(
+        "---\nid: 1\ntitle: old\nkind: bug\nstatus: open\nfiled_by: operator:flow\nworkflow: flow\n"
+        "run_id:\nfiled_at: 2026-01-01T00:00:00Z\nclosed_by:\n---\n\nlegacy body\n")
+    t = TicketStore(tmp_path)
+    got = t.get(1)
+    assert got["body"] == "legacy body" and got["returns"] == []
+    assert got["revisions"] == [{"n": 1, "author": "operator", "at": "2026-01-01T00:00:00Z", "title": "old", "body": "legacy body"}]
+    assert "revisions" not in t.list()[0] and "returns" not in t.list()[0] and "body" not in t.list()[0]
+    asyncio.run(t.edit(1, "old", "new body"))
+    tail = json.loads((tmp_path / "0001.md").read_text().split("\n---\n\n", 1)[1])
+    assert [r["n"] for r in tail["revisions"]] == [1, 2] and tail["revisions"][0]["body"] == "legacy body"

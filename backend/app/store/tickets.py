@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import re
 import tempfile
@@ -10,7 +11,13 @@ MAX_OPEN = 20
 TITLE_MAX = 120
 BODY_MAX = 20000
 TICKET_FILE = re.compile(r"^(\d+)\.md$")
-FIELDS = ("id", "title", "kind", "status", "filed_by", "workflow", "run_id", "filed_at", "closed_by")
+NOTES_MAX = 4000
+REASON_MAX = 500
+COUNTED = ("open", "returned", "sending")  # states that count toward MAX_OPEN
+GITHUB_URL = re.compile(r"https://github\.com/\S+")
+COMMIT = re.compile(r"[0-9a-fA-F]{7,40}")
+FIELDS = ("id", "title", "kind", "status", "filed_by", "workflow", "run_id", "filed_at", "closed_by",
+          "issue", "pr", "merge_commit", "auth", "dismissed", "pr_closed_unmerged")
 REQUIRED = ("id", "title", "kind", "status", "workflow")
 
 
@@ -19,6 +26,10 @@ class TicketError(ValueError):
 
 
 class TicketLimit(TicketError):
+    pass
+
+
+class TicketStateError(TicketError):
     pass
 
 
@@ -47,17 +58,57 @@ def _parse(text: str) -> tuple[dict[str, str], str]:
     return header, body.removeprefix("\n").removesuffix("\n")
 
 
+def _now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _history(rest: str) -> dict | None:
+    """The part after the header is one JSON object; anything else is a legacy plain-text body."""
+    try:
+        data = json.loads(rest)
+    except ValueError:
+        return None
+    if isinstance(data, dict) and isinstance(data.get("revisions"), list) and isinstance(data.get("returns"), list):
+        return data
+    return None
+
+
 def _ticket(name: str, text: str) -> dict:
-    header, body = _parse(text)
+    header, rest = _parse(text)
     if any(k not in header for k in REQUIRED):
         raise ValueError("missing header field")
+    data = _history(rest)
+    if data is None:  # legacy: the body is revision 1 by the operator
+        data = {"revisions": [{"n": 1, "author": "operator", "at": header.get("filed_at", ""),
+                               "title": header["title"], "body": rest}], "returns": []}
+    revisions = data["revisions"]
+    if not revisions:
+        raise ValueError("no revisions")
+    pr_title = data.get("pr_title")
     return {
         "id": int(header["id"]), "title": header["title"], "kind": header["kind"],
         "status": header["status"], "filed_by": header.get("filed_by", ""),
         "workflow": header["workflow"], "run_id": header.get("run_id") or None,
         "filed_at": header.get("filed_at", ""), "closed_by": header.get("closed_by") or None,
-        "file": name, "body": body,
+        "issue": header.get("issue") or None, "pr": header.get("pr") or None,
+        "merge_commit": header.get("merge_commit") or None, "auth": header.get("auth") or None,
+        "dismissed": header.get("dismissed") or None,
+        "pr_closed_unmerged": header.get("pr_closed_unmerged") == "true",
+        "pr_title": pr_title if isinstance(pr_title, str) else None,
+        "file": name, "body": revisions[-1].get("body", ""),
+        "revisions": revisions, "returns": data["returns"],
     }
+
+
+def _render(t: dict) -> str:
+    """Header values are one-line fields the store validated; all free text lives in the JSON object."""
+    values = {k: t.get(k) for k in FIELDS}
+    values["pr_closed_unmerged"] = "true" if t.get("pr_closed_unmerged") else ""
+    header = "".join(f"{k}: {values[k] if values[k] is not None else ''}\n".replace(": \n", ":\n") for k in FIELDS)
+    data = {"revisions": t["revisions"], "returns": t["returns"]}
+    if t.get("pr_title") is not None:
+        data["pr_title"] = t["pr_title"]
+    return f"---\n{header}---\n\n{json.dumps(data, indent=2, ensure_ascii=False)}\n"
 
 
 def _unreadable(name: str) -> dict:
@@ -70,8 +121,14 @@ def _one_line(label: str, value: str) -> str:
     return value.strip()
 
 
+def _github_url(label: str, value: str) -> str:
+    if not GITHUB_URL.fullmatch(value):
+        raise TicketError(f"{label} must be a https://github.com/ URL")
+    return value
+
+
 class TicketStore:
-    """Tickets are markdown files in a folder outside the repo: a header the store writes, then a body."""
+    """Tickets are files in a folder outside the repo: a header the store writes, then a JSON object holding the text."""
 
     def __init__(self, directory: Path):
         self.dir = directory
@@ -128,27 +185,143 @@ class TicketStore:
             self.dir.mkdir(parents=True, exist_ok=True)
             self.dir.chmod(0o700)
             open_count = sum(1 for r in self._rows()
-                             if r.get("workflow") == slug and r["status"] == "open")
+                             if r.get("workflow") == slug and r["status"] in COUNTED)
             if open_count >= MAX_OPEN:
                 raise TicketLimit(f"{slug} already has {MAX_OPEN} open tickets")
             number = self._next_id()
             name = f"{number:04d}.md"
-            values = {
-                "id": str(number), "title": title, "kind": kind, "status": "open",
-                "filed_by": f"operator:{slug}", "workflow": slug, "run_id": run_id or "",
-                "filed_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "closed_by": "",
+            filed_at = _now()
+            ticket = {
+                "id": number, "title": title, "kind": kind, "status": "open",
+                "filed_by": f"operator:{slug}", "workflow": slug, "run_id": run_id,
+                "filed_at": filed_at, "closed_by": None,
+                "revisions": [{"n": 1, "author": "operator", "at": filed_at, "title": title,
+                               "body": body.rstrip("\n")}],
+                "returns": [],
             }
-            header = "".join(f"{k}: {values[k]}\n".replace(": \n", ":\n") for k in FIELDS)
-            text = f"---\n{header}---\n\n{body.rstrip(chr(10))}\n"
+            text = _render(ticket)
             self._write_atomic(self.dir / name, text, exclusive=True)
             self._write_atomic(self.dir / ".last", f"{number}\n", exclusive=False)
             return _ticket(name, text)
+
+    def _load(self, id: int) -> dict:
+        try:
+            return self.get(id)
+        except (ValueError, OSError):
+            raise TicketNotFound(id) from None
+
+    def _save(self, t: dict) -> dict:
+        text = _render(t)
+        self._write_atomic(self.dir / t["file"], text, exclusive=False)
+        return _ticket(t["file"], text)
+
+    def _expect(self, t: dict, *states: str) -> None:
+        if t["status"] not in states:
+            raise TicketStateError(f"ticket {t['id']} is {t['status']}, not {' or '.join(states)}")
+
+    def _revise(self, t: dict, author: str, title: str, body: str) -> None:
+        title = _one_line("title", title)
+        if not title or len(title) > TITLE_MAX:
+            raise TicketError(f"title must be 1 to {TITLE_MAX} characters")
+        if not body.strip() or len(body) > BODY_MAX:
+            raise TicketError(f"body must be 1 to {BODY_MAX} characters")
+        t["revisions"].append({"n": t["revisions"][-1]["n"] + 1, "author": author, "at": _now(),
+                               "title": title, "body": body.rstrip("\n")})
+        t["title"] = title
+
+    async def edit(self, id: int, title: str, body: str) -> dict:
+        async with self._lock:
+            t = self._load(id)
+            self._expect(t, "open")
+            self._revise(t, "owner", title, body)
+            return self._save(t)
+
+    async def send_back(self, id: int, notes: str) -> dict:
+        if not notes.strip() or len(notes) > NOTES_MAX:
+            raise TicketError(f"notes must be 1 to {NOTES_MAX} characters")
+        async with self._lock:
+            t = self._load(id)
+            self._expect(t, "open")
+            t["returns"].append({"after": t["revisions"][-1]["n"], "at": _now(), "notes": notes})
+            t["status"] = "returned"
+            return self._save(t)
+
+    async def revise(self, slug: str, id: int, title: str, body: str) -> dict:
+        async with self._lock:
+            t = self._load(id)
+            if t["workflow"] != slug:
+                raise TicketNotFound(id)
+            self._expect(t, "returned")
+            self._revise(t, "operator", title, body)
+            t["status"] = "open"
+            return self._save(t)
+
+    async def dismiss(self, id: int, reason: str) -> dict:
+        reason = _one_line("reason", reason)
+        if not reason or len(reason) > REASON_MAX:
+            raise TicketError(f"reason must be 1 to {REASON_MAX} characters")
+        async with self._lock:
+            t = self._load(id)
+            self._expect(t, "open", "returned")
+            t["status"], t["dismissed"] = "closed", reason
+            return self._save(t)
+
+    async def begin_send(self, id: int) -> dict:
+        async with self._lock:
+            t = self._load(id)
+            self._expect(t, "open")
+            t["status"] = "sending"
+            return self._save(t)
+
+    async def finish_send(self, id: int, issue_url: str, auth: str) -> dict:
+        issue_url = _github_url("issue", issue_url)
+        auth = _one_line("auth", auth)
+        async with self._lock:
+            t = self._load(id)
+            self._expect(t, "sending")
+            t["status"], t["issue"], t["auth"] = "sent", issue_url, auth or None
+            return self._save(t)
+
+    async def abort_send(self, id: int) -> dict:
+        async with self._lock:
+            t = self._load(id)
+            self._expect(t, "sending")
+            t["status"] = "open"
+            return self._save(t)
+
+    async def mark_merged(self, id: int, pr_url: str, pr_title: str, merge_commit: str) -> dict:
+        pr_url = _github_url("pr", pr_url)
+        if not COMMIT.fullmatch(merge_commit):
+            raise TicketError("merge_commit must be 7 to 40 hex characters")
+        async with self._lock:
+            t = self._load(id)
+            self._expect(t, "sent")
+            t["status"], t["pr"], t["pr_title"], t["merge_commit"] = "merged", pr_url, pr_title, merge_commit
+            return self._save(t)
+
+    async def mark_pr_closed(self, id: int, pr_url: str) -> dict:
+        pr_url = _github_url("pr", pr_url)
+        async with self._lock:
+            t = self._load(id)
+            self._expect(t, "sent")
+            t["pr"], t["pr_closed_unmerged"] = pr_url, True
+            return self._save(t)
+
+    async def close_live(self, id: int, commit: str) -> dict:
+        commit = _one_line("commit", commit)
+        if not commit:
+            raise TicketError("commit must not be empty")
+        async with self._lock:
+            t = self._load(id)
+            self._expect(t, "merged")
+            t["status"], t["closed_by"] = "closed", commit
+            return self._save(t)
 
     def list(self, slug: str | None = None) -> list[dict]:
         rows = self._rows()
         if slug is not None:
             rows = [r for r in rows if r.get("workflow") == slug]
-        return [{k: v for k, v in r.items() if k != "body"} for r in rows]
+        return [{k: v for k, v in r.items() if k not in ("body", "revisions", "returns")} for r in rows]
 
     def get(self, id: int) -> dict:
         name = f"{id:04d}.md"
