@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api import library, login, models, nodes, operator, proposals, runs, secrets, telegram, workflows, ws
 from app.api.identity import principal
 from app.config import Settings, get_settings
-from app.engine.codegate import CodeGate
+from app.engine.codegate import CodeGate, node_texts
 from app.engine.runner import RunManager, RunNotLive
 from app.library.envs import LibraryEnvs
 from app.library.node import LibraryNodeType
@@ -68,6 +68,8 @@ async def lifespan(app: FastAPI):
         gate = CodeGate()
         await gate.load(run_store)
         await gate.approve_builtin_defaults(app.state.registry)
+        for wf in app.state.workflow_store.examples_all():  # tracked in the repo: the owner's, as a pull changed them
+            await gate.approve([t for _, texts in node_texts(wf, app.state.registry) for t in texts], "example")
         if await run_store.tg_state_get("code_gate_seeded") is None:
             # Code already on disk at the first start was the owner's: approve it once.
             for row in app.state.workflow_store.list():
@@ -77,6 +79,12 @@ async def lifespan(app: FastAPI):
                     continue
                 await gate.approve_workflow(wf, app.state.registry, "seed")
             await run_store.tg_state_set("code_gate_seeded", "1")
+        for row in app.state.workflow_store.list():  # what is left unapproved on disk is seen
+            try:
+                wf = app.state.workflow_store.load(row["slug"])
+            except (OSError, ValueError):
+                continue
+            await gate.record_unapproved(wf, app.state.registry)
         app.state.code_gate = gate
         manager.code_gate = gate
         app.state.run_manager = manager

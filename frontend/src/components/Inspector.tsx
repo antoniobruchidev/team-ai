@@ -188,6 +188,10 @@ export default function Inspector() {
   const runLive = useRun((s) => isLive(s.status))
   const [runError, setRunError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  // Like the card's notice: the operator's code only its proposal may approve, never a library version.
+  const codeWaits = useWorkflow((s) =>
+    s.issues.some((i) => i.node_id === s.selectedId && i.message.startsWith('code waits for')),
+  )
 
   const inputNames = (livePorts ?? info)?.inputs.map((p) => p.name).join('\n') ?? ''
   const variables = useMemo(() => [...new Set([...inputNames.split('\n').filter(Boolean), 'goal'])], [inputNames])
@@ -285,9 +289,16 @@ export default function Inspector() {
             Run this node
           </button>
           {node.type === 'python_code' && (
-            <button onClick={() => setSaving(true)} title="Publish this code as a reusable library node">
+            <button
+              onClick={() => setSaving(true)}
+              disabled={codeWaits}
+              title="Publish this code as a reusable library node"
+            >
               Save to library…
             </button>
+          )}
+          {node.type === 'python_code' && codeWaits && (
+            <span className="insp-muted">Code waits for approval: approve its proposal first</span>
           )}
           <button onClick={duplicate} disabled={node.type === 'goal' || node.type === 'operator'}>
             Duplicate

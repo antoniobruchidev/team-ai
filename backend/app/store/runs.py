@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS telegram_messages (
 CREATE TABLE IF NOT EXISTS approved_code (
     hash TEXT PRIMARY KEY, approved_at REAL NOT NULL, via TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS code_seen (hash TEXT PRIMARY KEY, seen_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS telegram_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS escalations (
     id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL, run_id TEXT,
@@ -670,6 +671,24 @@ class RunStore:
             "INSERT OR IGNORE INTO approved_code (hash, approved_at, via) VALUES (?, ?, ?)",
             [(h, now, via) for h in hashes],
         )
+        await self.db.commit()
+
+    @_serialized
+    async def code_seen_all(self) -> set[str]:
+        async with self.db.execute("SELECT hash FROM code_seen") as cur:
+            return {row["hash"] async for row in cur}
+
+    @_serialized
+    async def code_seen_add(self, hashes: list[str]) -> None:
+        now = time.time()
+        await self.db.executemany(
+            "INSERT OR IGNORE INTO code_seen (hash, seen_at) VALUES (?, ?)", [(h, now) for h in hashes]
+        )
+        await self.db.commit()
+
+    @_serialized
+    async def code_seen_forget(self, hashes: list[str]) -> None:
+        await self.db.executemany("DELETE FROM code_seen WHERE hash = ?", [(h,) for h in hashes])
         await self.db.commit()
 
     @_serialized

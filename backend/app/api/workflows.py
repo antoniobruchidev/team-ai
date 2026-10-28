@@ -30,9 +30,12 @@ def _with_waiting(request: Request, wf: Workflow, issues):
 async def _approve_owner_code(
     request: Request, wf: Workflow, p: Principal, stored: Workflow | None = None
 ) -> None:
+    """After every save: the owner's introduced code is approved (never a text seen unapproved),
+    and whatever is still unapproved is remembered as seen."""
+    gate, registry = request.app.state.code_gate, request.app.state.registry
     if p.kind == "owner":
-        gate, registry = request.app.state.code_gate, request.app.state.registry
         await gate.approve_workflow(wf, registry, "owner", stored=stored)
+    await gate.record_unapproved(wf, registry)
 
 
 def _result(wf: Workflow, issues) -> dict:

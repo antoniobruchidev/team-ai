@@ -60,6 +60,16 @@ class WorkflowStore:
     def load(self, slug: str) -> Workflow:
         return ensure_operator(Workflow.model_validate_json(self._find(slug).read_text()))
 
+    def examples_all(self) -> list[Workflow]:
+        """The shipped examples as tracked in the repo (not the user's copies that shadow them)."""
+        found = []
+        for p in sorted(self.examples.glob("*.json")) if self.examples else ():
+            try:
+                found.append(Workflow.model_validate_json(p.read_text()))
+            except (OSError, ValueError):
+                continue
+        return found
+
     def save(self, wf: Workflow) -> None:
         path = self._path(wf.slug)
         text = json.dumps(wf.model_dump(mode="json"), indent=2, sort_keys=True)

@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -6,6 +6,11 @@ vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
   return { ...actual, api: { createLibraryVersion: vi.fn(), library: vi.fn(), nodes: vi.fn(), ports: vi.fn() } }
 })
+vi.mock('../components/CodeEditor', () => ({
+  default: ({ value, readOnly }: { value: string; readOnly?: boolean }) => (
+    <pre data-testid="code" data-readonly={String(!!readOnly)}>{value}</pre>
+  ),
+}))
 
 import { ApiError, api } from '../api/client'
 import SaveToLibrary from '../components/SaveToLibrary'
@@ -130,5 +135,29 @@ describe('SaveToLibrary', () => {
   it('does not post without a description for the node and each input', async () => {
     render(<SaveToLibrary node={NODE} onClose={() => {}} />)
     expect(screen.getByRole('button', { name: 'Save to library' })).toBeDisabled()
+  })
+})
+
+describe('Save to library and unapproved code', () => {
+  it('shows the code it publishes, read-only', () => {
+    render(<SaveToLibrary node={NODE} onClose={() => {}} />)
+    const code = within(screen.getByRole('group', { name: 'Code' })).getByTestId('code')
+    expect(code).toHaveTextContent("result = inputs['text'].upper()")
+    expect(code).toHaveAttribute('data-readonly', 'true')
+  })
+
+  it('is disabled with a note while the node card says code waits for approval', async () => {
+    const { default: Inspector } = await import('../components/Inspector')
+    const PY: NodeTypeInfo = { ...NEW_TYPE, name: 'python_code', family: 'code', library: null }
+    useWorkflow.setState({
+      registry: [PY],
+      selectedId: 'py1',
+      issues: [{ level: 'warning', node_id: 'py1', edge_id: null, message: "code waits for the owner's approval: propose it" }],
+    })
+    render(<Inspector />)
+    expect(screen.getByRole('button', { name: 'Save to library…' })).toBeDisabled()
+    expect(screen.getByText('Code waits for approval: approve its proposal first')).toBeInTheDocument()
+    useWorkflow.setState({ issues: [] })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save to library…' })).toBeEnabled())
   })
 })

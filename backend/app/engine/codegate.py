@@ -2,6 +2,11 @@
 
 Approval is by hash of the text. The owner's saves approve, code already on disk at the first
 start is approved (seed), anything else waits. Templates are sandboxed, so they are not code.
+
+Every text a saved workflow held while it was not approved is remembered as "seen": an owner
+save, create, import or library version never approves it, so the owner cannot launder the
+operator's code by carrying it back (a canvas merge, an Export then Import). Only a decided
+proposal approves a seen text.
 """
 
 from __future__ import annotations
@@ -22,13 +27,23 @@ class CodeGate:
     def __init__(self) -> None:
         self._store: RunStore | None = None
         self._approved: set[str] = set()
+        self._seen: set[str] = set()
 
     async def load(self, run_store: RunStore) -> None:
         self._store = run_store
         self._approved = await run_store.code_approved_all()
+        self._seen = await run_store.code_seen_all()
 
     def is_approved(self, text: str) -> bool:
         return code_hash(text) in self._approved
+
+    def is_seen(self, text: str) -> bool:
+        """True when a saved workflow held this text while it was not approved."""
+        return code_hash(text) in self._seen
+
+    def waits(self, text: str) -> bool:
+        """Seen unapproved and still not approved: only its proposal may approve it."""
+        return self.is_seen(text) and not self.is_approved(text)
 
     async def approve(self, texts: Iterable[str], via: str) -> None:
         hashes = sorted({code_hash(t) for t in texts})
@@ -36,6 +51,19 @@ class CodeGate:
             return
         await self._store.code_approve(hashes, via)
         self._approved.update(hashes)
+        seen = [h for h in hashes if h in self._seen]
+        if seen:
+            await self._store.code_seen_forget(seen)
+            self._seen.difference_update(seen)
+
+    async def record_unapproved(self, wf: Workflow, registry: Registry) -> None:
+        """Remember every text of this saved document that is not approved."""
+        hashes = sorted({
+            code_hash(t) for texts in self.unapproved(wf, registry).values() for t in texts
+        } - self._seen)
+        if hashes:
+            await self._store.code_seen_add(hashes)
+            self._seen.update(hashes)
 
     def unapproved(self, wf: Workflow, registry: Registry) -> dict[str, list[str]]:
         out: dict[str, list[str]] = {}
@@ -48,10 +76,13 @@ class CodeGate:
     async def approve_workflow(
         self, wf: Workflow, registry: Registry, via: str, *, stored: Workflow | None = None
     ) -> None:
-        """Approve the document's code texts; with `stored`, only those it introduces."""
+        """Approve the document's code texts; with `stored`, only those it introduces. A text
+        seen unapproved is never approved here, only by its proposal."""
         had = {t for _, texts in node_texts(stored, registry) for t in texts} if stored else set()
         await self.approve(
-            [t for _, texts in node_texts(wf, registry) for t in texts if t not in had], via
+            [t for _, texts in node_texts(wf, registry) for t in texts
+             if t not in had and not self.is_seen(t)],
+            via,
         )
 
     async def approve_builtin_defaults(self, registry: Registry) -> None:

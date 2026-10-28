@@ -3,6 +3,7 @@ import { ApiError, api } from '../api/client'
 import { useLibrary } from '../store/library'
 import { useWorkflow } from '../store/workflow'
 import type { WfNode } from '../types'
+import { ReadOnlyCode } from './Proposals'
 
 const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
 const names = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
@@ -30,6 +31,7 @@ export default function SaveToLibrary({ node, onClose }: { node: WfNode; onClose
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const code = typeof node.config.code === 'string' ? node.config.code : ''
   const ready = !!name && !!title.trim() && !!description.trim() && inputs.every((n) => described[n]?.trim())
 
   const save = async () => {
@@ -46,7 +48,7 @@ export default function SaveToLibrary({ node, onClose }: { node: WfNode; onClose
         secrets: words(secrets, /[\s,]+/),
         packages: words(packages, /\n/),
         effect,
-        code: typeof node.config.code === 'string' ? node.config.code : '',
+        code,
       })
       await useWorkflow.getState().loadRegistry()
       useWorkflow.getState().retypeNode(node.id, `lib:${name}@${made.version}`, {})
@@ -63,6 +65,10 @@ export default function SaveToLibrary({ node, onClose }: { node: WfNode; onClose
       <div className="hid-dialog pp-dialog stl-dialog" role="dialog" aria-modal="true" aria-label="Save to library">
         <div className="hid-head">Save to library</div>
         <div className="sf">
+          <div className="sf-field" role="group" aria-label="Code">
+            <span className="sf-label">Code</span>
+            <ReadOnlyCode text={code} />
+          </div>
           <label className="sf-field">
             <span className="sf-label">Title</span>
             <input className="sf-input" aria-label="Title" value={title} onChange={(e) => setTitle(e.target.value)} />

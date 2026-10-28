@@ -134,3 +134,100 @@ def test_default_builtin_condition_placed_by_the_operator_runs(client, operator)
     assert operator.put(f"/api/workflows/{wf['slug']}", json=wf).status_code == 200
     run = start(client, wf["slug"])
     assert wait_status(client, run["id"], "completed", "failed")["run"]["status"] == "completed"
+
+
+X = "effect:read\nresult = 'X'"
+X_CODE = "result = 'X'"
+
+
+def _set_py(doc, code):
+    for n in doc["nodes"]:
+        if n["id"] == "py":
+            n["config"]["code"] = code
+    return doc
+
+
+def test_owner_save_never_approves_operator_code_seen_unapproved(client, operator):
+    """The final review's C1: the canvas merge keeps the owner's whole node, still carrying the
+    operator's code X, after the operator moved on to X2; the owner's save must not approve X."""
+    wf, r = _operator_put(client, operator, {**PY, "config": {"code": X_CODE, "inputs": []}})
+    assert r.status_code == 200, r.text
+    owner_copy = client.get(f"/api/workflows/{wf['slug']}").json()["workflow"]  # baseline holds X
+    stored = client.get(f"/api/workflows/{wf['slug']}").json()["workflow"]
+    assert operator.put(f"/api/workflows/{wf['slug']}", json=_set_py(stored, "result = 'X2'")).status_code == 200
+    # the owner's stale save gets a 409, the merge keeps its whole node A (code X) and saves again
+    for n in owner_copy["nodes"]:
+        if n["id"] == "py":
+            n["title"] = "retitled"
+    assert client.put(f"/api/workflows/{wf['slug']}", json=owner_copy).status_code == 409
+    owner_copy["revision"] = client.get(f"/api/workflows/{wf['slug']}").json()["workflow"]["revision"]
+    r = client.put(f"/api/workflows/{wf['slug']}", json=owner_copy)
+    assert r.status_code == 200, r.text
+    assert not client.app.state.code_gate.is_approved(X)
+    assert WAIT in r.json()["issues"]
+    run = start(client, wf["slug"])
+    body = wait_status(client, run["id"], "completed", "failed")
+    assert body["run"]["status"] == "failed"
+
+
+def test_import_never_approves_operator_code_seen_unapproved(client, operator):
+    _operator_put(client, operator, {**PY, "config": {"code": X_CODE, "inputs": []}})
+    doc = {**_wf({**PY, "config": {"code": X_CODE, "inputs": []}}, name="Imported"), "slug": "x"}
+    r = client.post("/api/workflows/import", json=doc)
+    assert r.status_code == 201, r.text
+    assert not client.app.state.code_gate.is_approved(X)
+    issues = client.get(f"/api/workflows/{r.json()['slug']}").json()["issues"]
+    assert WAIT in issues
+
+
+def test_library_post_of_code_seen_unapproved_is_409(client, operator):
+    from test_library_api import SPEC, fake
+
+    fake(client)
+    _operator_put(client, operator, {**PY, "config": {"code": X_CODE, "inputs": []}})
+    for effect in ("read", "write"):
+        r = client.post("/api/library", json={**SPEC, "code": X_CODE, "effect": effect, "secrets": []})
+        assert r.status_code == 409, r.text
+        assert r.json() == {"error": "code_waits_for_approval"}
+    assert client.get("/api/library").json() == []
+    # code nobody saw unapproved still publishes
+    assert client.post("/api/library", json={**SPEC, "code": "out = 'fresh'", "secrets": []}).status_code == 201
+
+
+def test_a_decided_proposal_approves_code_seen_unapproved(client, operator):
+    wf, _ = _operator_put(client, operator, {**PY, "config": {"code": X_CODE, "inputs": []}})
+    gate = client.app.state.code_gate
+    assert gate.is_seen(X)
+    case = {"why": "w" * 200, "reach": "nothing", "effect": "read"}
+    r = operator.post(f"/api/workflows/{wf['slug']}/proposals", json={"kind": "code", "node_id": "py", "case": case})
+    assert r.status_code == 201, r.text
+    assert client.post(f"/api/proposals/{r.json()['id']}/approve").json()["status"] == "approved"
+    assert gate.is_approved(X) and not gate.is_seen(X)
+
+
+def test_texts_left_unapproved_at_start_are_seen(settings):
+    from app.engine.graph import Node, Workflow
+    from app.store.workflows import WorkflowStore
+
+    with TestClient(create_app(settings)):
+        pass  # the seed runs on an empty store
+    store = WorkflowStore(settings.data_dir / "workflows", examples=settings.workflows_dir)
+    store.save(Workflow(name="New", slug="new", nodes=[
+        Node(id="py", type="python_code", config={"code": X_CODE, "inputs": []})], edges=[]))
+    with TestClient(create_app(settings)) as c:
+        assert c.app.state.code_gate.is_seen(X) and not c.app.state.code_gate.is_approved(X)
+
+
+def test_shipped_examples_are_approved_at_every_start(settings):
+    import json as _json
+
+    settings.workflows_dir.mkdir(parents=True, exist_ok=True)
+    with TestClient(create_app(settings)):
+        pass  # the seed ran before the example changed
+    example = {"name": "Ex", "slug": "ex", "nodes": [
+        {"id": "py", "type": "python_code", "config": {"code": "result = 'pulled'", "inputs": []}}], "edges": []}
+    (settings.workflows_dir / "ex.json").write_text(_json.dumps(example))
+    with TestClient(create_app(settings)) as c:
+        gate = c.app.state.code_gate
+        assert gate.is_approved("effect:read\nresult = 'pulled'")
+        assert not gate.is_seen("effect:read\nresult = 'pulled'")

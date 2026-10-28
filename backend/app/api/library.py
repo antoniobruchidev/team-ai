@@ -7,6 +7,7 @@ from app.api.identity import Principal, require_owner
 from app.library.envs import EnvError, pins_key
 from app.library.node import publish_version
 from app.library.spec import LibrarySpec
+from app.nodes.builtin.python_code import PythonCode, PythonCodeConfig
 
 router = APIRouter()
 
@@ -33,6 +34,10 @@ async def list_library(request: Request) -> list[dict]:
 @router.post("/library", status_code=201)
 async def create_version(spec: LibrarySpec, request: Request, p: Principal = Depends(require_owner)) -> dict:
     state = request.app.state
+    # The code of a Python node the operator wrote: only its proposal may approve it.
+    if any(state.code_gate.waits(t) for e in ("read", "write")
+           for t in PythonCode().code_texts(PythonCodeConfig(code=spec.code, effect=e))):
+        return JSONResponse({"error": "code_waits_for_approval"}, status_code=409)
     async with state.library_lock:  # one publish at a time with the operator's approved proposals
         try:
             await state.library_envs.ensure(spec.packages)
