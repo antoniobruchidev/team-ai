@@ -31,3 +31,11 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
   is the filter.
 - **A trust switch per workflow** (or per node) to skip the write approval for a node the owner
   trusts.
+- **Tracebacks show the wrong source line** (2026-10-28, run bbc152327688,
+  `lib:read-markdown@1`). An error raised at line 13 of the node's code showed
+  `self._real.write("LOG " + line + "\n")` for that frame: the line number is right, the text
+  is line 13 of the runner's `BOOTSTRAP`. Cause (checked in `subprocess_runner.py`): the
+  bootstrap runs as `<string>` and `exec(payload["code"], ns)` compiles the node code under
+  the same filename, so traceback looks the line up in the bootstrap's source. Fix: compile the
+  node code under its own filename (e.g. `compile(code, "<node>", "exec")`) and register its
+  text in `linecache` so the right line prints.
