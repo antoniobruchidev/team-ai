@@ -12,6 +12,7 @@ import {
 } from '@xyflow/react'
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react'
 import { useRun } from '../store/run'
+import { useWindows } from '../store/windows'
 import { createFlowNodeMapper, toFlowEdges, type HarnessFlowNode, type Measured } from '../store/flow'
 import { isValidToolConnection, useWorkflow, type Position } from '../store/workflow'
 import { LIBRARY_SEARCH_ID, NODE_DRAG_MIME } from './Library'
@@ -166,6 +167,10 @@ export default function Canvas() {
     setCanvasMenu({ x: e.clientX, y: e.clientY, nodeId: null })
   }, [])
 
+  const onNodeClick = useCallback((_e: MouseEvent, node: HarnessFlowNode) => {
+    if (node.data.node.type === 'display') useWindows.getState().openDisplay(node.id)
+  }, [])
+
   const onNodeContextMenu = useCallback((e: MouseEvent, node: { id: string }) => {
     e.preventDefault()
     setCanvasMenu({ x: e.clientX, y: e.clientY, nodeId: node.id })
@@ -221,6 +226,7 @@ export default function Canvas() {
           onEdgeContextMenu={onEdgeContextMenu}
           onPaneContextMenu={onPaneContextMenu}
           onNodeContextMenu={onNodeContextMenu}
+          onNodeClick={onNodeClick}
           onConnect={onConnect}
           isValidConnection={isValidConnection}
           deleteKeyCode={['Delete', 'Backspace']}

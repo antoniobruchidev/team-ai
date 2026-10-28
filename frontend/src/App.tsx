@@ -2,6 +2,7 @@ import { ReactFlowProvider } from '@xyflow/react'
 import { useEffect, useRef, useState } from 'react'
 import { ApiError, api } from './api/client'
 import Canvas from './components/Canvas'
+import DisplayWindows from './components/DisplayWindow'
 import HumanInputDialog from './components/HumanInputDialog'
 import WriteApprovalDialog from './components/WriteApprovalDialog'
 import Inspector from './components/Inspector'
@@ -89,6 +90,7 @@ export default function App() {
       <RunPanel />
       <HumanInputDialog />
       <WriteApprovalDialog />
+      <DisplayWindows />
     </>
   )
 }
