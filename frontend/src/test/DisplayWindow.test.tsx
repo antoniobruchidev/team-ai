@@ -115,4 +115,43 @@ describe('Display windows', () => {
     act(() => useWorkflow.setState({ workflow: { slug: 'other', nodes: [wfNode('d2', 'Summary')] } as never }))
     expect(useWindows.getState().displays).toEqual([])
   })
+
+  it('does not refetch when the node leaves done', async () => {
+    act(() => useWindows.getState().openDisplay('d1'))
+    render(<DisplayWindows />)
+    await screen.findByRole('heading', { name: 'Hi' })
+    finish('d1', 'r1', 1)
+    await act(async () => {})
+    const calls = vi.mocked(api.nodeLastRun).mock.calls.length
+    act(() => useRun.setState({ nodes: { d1: { status: 'running', iteration: 2, chunks: '' } } }))
+    await act(async () => {})
+    expect(api.nodeLastRun).toHaveBeenCalledTimes(calls)
+  })
+
+  it('retries while the last run is still the previous one', async () => {
+    vi.useFakeTimers()
+    try {
+      act(() => useWindows.getState().openDisplay('d1'))
+      render(<DisplayWindows />)
+      await act(async () => {})
+      vi.mocked(api.nodeLastRun).mockReset()
+        .mockResolvedValueOnce(lastRun('# Old'))
+        .mockResolvedValue(lastRun('# New', { run_id: 'r2' }))
+      finish('d1', 'r2', 1)
+      await act(async () => {})
+      expect(screen.queryByRole('heading', { name: 'New' })).toBeNull()
+      await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+      expect(screen.getByRole('heading', { name: 'New' })).toBeInTheDocument()
+      expect(api.nodeLastRun).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows the error when the first fetch fails', async () => {
+    vi.mocked(api.nodeLastRun).mockRejectedValue(new Error('boom'))
+    act(() => useWindows.getState().openDisplay('d1'))
+    render(<DisplayWindows />)
+    expect(await screen.findByText(/boom/)).toBeInTheDocument()
+  })
 })

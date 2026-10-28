@@ -19,7 +19,11 @@ function asMarkdown(value: unknown): string {
 interface Shown {
   text: string | null // null: nothing to show yet
   finishedAt: number | null
+  error?: string
 }
+
+const RETRIES = 5
+const RETRY_MS = 200
 
 function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
   const title = useWorkflow((s) => s.workflow?.nodes.find((n) => n.id === nodeId)?.title) ?? nodeId
@@ -29,22 +33,33 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
   const doneKey = live?.status === 'done' && runId ? `${runId}:${live.iteration}` : null
 
   const [shown, setShown] = useState<Shown | null>(null)
+  const loaded = useRef(false)
 
-  // doneKey only changes when this node finishes a new (run, iteration), so this fetches once per finish
+  // Fetches on open, then once per newly reached done (doneKey changes); leaving done does not refetch.
   useEffect(() => {
+    if (doneKey === null && loaded.current) return
     let stale = false
     void (async () => {
       try {
-        const last = await api.nodeLastRun(slug, nodeId)
+        // node_finished reaches the canvas before the node's io is stored, so the first answer
+        // can still be the previous run: retry until it matches the finish we saw
+        let last = await api.nodeLastRun(slug, nodeId)
+        for (let i = 1; doneKey !== null && i < RETRIES && !stale && `${last?.run_id}:${last?.iteration}` !== doneKey; i++) {
+          await new Promise((r) => setTimeout(r, RETRY_MS))
+          if (!stale) last = await api.nodeLastRun(slug, nodeId)
+        }
+        if (stale) return
         const raw = last?.inputs?.markdown
         if (!last || raw === undefined || raw === null) {
-          if (!stale) setShown({ text: null, finishedAt: null })
-          return
+          setShown({ text: null, finishedAt: null })
+        } else {
+          const value = isBlob(raw) ? (await api.blob(last.run_id, raw.$blob)).value : raw
+          if (stale) return
+          setShown({ text: asMarkdown(value), finishedAt: last.finished_at })
         }
-        const value = isBlob(raw) ? (await api.blob(last.run_id, raw.$blob)).value : raw
-        if (!stale) setShown({ text: asMarkdown(value), finishedAt: last.finished_at })
-      } catch {
-        // keep what is shown; the next run finishing refetches
+        loaded.current = true
+      } catch (err) {
+        if (!stale) setShown((prev) => prev?.text != null ? prev : { text: null, finishedAt: null, error: err instanceof Error ? err.message : String(err) })
       }
     })()
     return () => {
@@ -55,7 +70,9 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
   const when = shown?.finishedAt != null ? new Date(shown.finishedAt * 1000).toLocaleString() : undefined
   return (
     <FloatingWindow title={title} subtitle={when} onClose={() => closeDisplay(nodeId)}>
-      {shown === null ? null : shown.text === null ? (
+      {shown === null ? null : shown.error ? (
+        <p className="insp-muted">Could not load: {shown.error}</p>
+      ) : shown.text === null ? (
         <p className="insp-muted">Nothing to show yet: run the workflow.</p>
       ) : (
         <Markdown text={shown.text} />
