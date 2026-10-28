@@ -14,6 +14,7 @@ export default function Recorder({
   before,
   onDone,
   onCancel,
+  onBusy,
 }: {
   slug: string
   running: boolean
@@ -23,6 +24,8 @@ export default function Recorder({
   onDone?: (sent?: string) => void
   /** When given, the idle view offers a Back button that calls it. */
   onCancel?: () => void
+  /** Called with true from recording until the clip is sent or discarded, and false again. */
+  onBusy?: (busy: boolean) => void
 }) {
   const [phase, setPhase] = useState<Phase>('idle')
   const [secs, setSecs] = useState(0)
@@ -37,6 +40,15 @@ export default function Recorder({
 
   const secure = window.isSecureContext
   const reason = !secure ? 'HTTPS is needed for the microphone' : !running ? 'the operator is not running' : ''
+
+  const busyCb = useRef(onBusy)
+  useEffect(() => {
+    busyCb.current = onBusy
+  })
+  useEffect(() => {
+    busyCb.current?.(phase !== 'idle')
+  }, [phase])
+  useEffect(() => () => busyCb.current?.(false), [])
 
   useEffect(
     () => () => {

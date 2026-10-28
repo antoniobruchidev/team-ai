@@ -170,12 +170,14 @@ export function connectWorkflow(
 /**
  * Streams the operator's notable replies (`operator_reply`) from the workflow socket. This opens
  * its own socket rather than sharing the store's, which only forwards `workflow_changed`.
- * `onReconnect` fires after a drop, since the stream has no replay.
+ * `onReconnect` fires after a drop, since the stream has no replay. After the reconnect budget
+ * is spent it stops retrying and calls `onClose('gave_up')`.
  */
 export function connectReplies(
   slug: string,
   onReply: (r: OperatorReply) => void,
   onReconnect?: () => void,
+  onClose?: (reason: CloseReason) => void,
 ): RunConnection {
   return connectSocket({
     url: () => workflowSocketUrl(slug),
@@ -184,7 +186,7 @@ export function connectReplies(
       if (m.type === 'operator_reply' && m.reply && typeof m.reply.id === 'number') onReply(m.reply)
       return true
     },
-    onClose: () => {},
+    onClose: (reason) => onClose?.(reason),
     pongIsHealthy: true,
     onOpen: (reconnect) => {
       if (reconnect) onReconnect?.()

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { connectRun, connectWorkflow } from '../api/ws'
+import { connectReplies, connectRun, connectWorkflow } from '../api/ws'
 import type { Workflow } from '../types'
 
 class FakeSocket {
@@ -135,5 +135,25 @@ describe('connectRun on the shared lifecycle', () => {
     last().receive('pong')
     last().drop()
     expect(onClose).toHaveBeenCalledWith('gave_up')
+  })
+})
+
+describe('connectReplies', () => {
+  it('passes operator_reply, ignores others, and stops retrying after gave_up', () => {
+    const onReply = vi.fn()
+    const onClose = vi.fn()
+    connectReplies('w', onReply, undefined, onClose)
+    last().receive({ type: 'workflow_changed' })
+    last().receive({ type: 'operator_reply', reply: { id: 1, at: 2, text: 't', notable: true, causes: [] } })
+    expect(onReply).toHaveBeenCalledTimes(1)
+    for (let i = 0; i < 10; i++) {
+      last().drop()
+      vi.advanceTimersByTime(1000)
+    }
+    last().drop()
+    expect(onClose).toHaveBeenCalledWith('gave_up')
+    const n = FakeSocket.all.length
+    vi.advanceTimersByTime(10_000)
+    expect(FakeSocket.all).toHaveLength(n)
   })
 })

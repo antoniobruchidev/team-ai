@@ -239,3 +239,18 @@ describe('Recorder', () => {
     expect(screen.getByText(/5:00 recorded · nothing uploaded yet/)).toBeTruthy()
   })
 })
+
+describe('onBusy', () => {
+  it('reports busy from recording until the clip is discarded', async () => {
+    const onBusy = vi.fn()
+    render(<Recorder slug="w" running onBusy={onBusy} />)
+    expect(onBusy).toHaveBeenLastCalledWith(false)
+    await record()
+    expect(onBusy).toHaveBeenLastCalledWith(true)
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    await screen.findByRole('button', { name: 'Discard' })
+    expect(onBusy).toHaveBeenLastCalledWith(true)
+    await userEvent.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(onBusy).toHaveBeenLastCalledWith(false)
+  })
+})

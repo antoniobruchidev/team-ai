@@ -26,6 +26,7 @@ export default function PhoneView({
   const error = useOperator((s) => s.error)
   const [lines, setLines] = useState<string[]>([])
   const [listening, setListening] = useState(false)
+  const [recording, setRecording] = useState(false)
   const [slot, setSlot] = useState<HTMLElement | null>(null)
 
   useEffect(() => {
@@ -48,7 +49,7 @@ export default function PhoneView({
           Canvas
         </button>
       </div>
-      <Replies slug={slug} slot={slot} onListening={setListening} />
+      <Replies slug={slug} slot={slot} disabled={recording} onListening={setListening} />
       <div className="phone-pane">
         {!loaded ? (
           <div className="phone-start">
@@ -83,7 +84,7 @@ export default function PhoneView({
         ) : footer ? (
           footer(lines, slug)
         ) : (
-          <PhoneFooter slug={slug} lines={lines} running={canTalk} />
+          <PhoneFooter slug={slug} lines={lines} running={canTalk} onBusy={setRecording} />
         )}
       </div>
     </div>
@@ -92,7 +93,18 @@ export default function PhoneView({
 
 /** The default footer: the choice buttons while a menu is on screen, otherwise the recorder.
  *  Say it keeps one Recorder mounted until its send finishes or is dropped, even after Esc clears the menu. */
-export function PhoneFooter({ slug, lines, running }: { slug: string; lines: string[]; running: boolean }) {
+export function PhoneFooter({
+  slug,
+  lines,
+  running,
+  onBusy,
+}: {
+  slug: string
+  lines: string[]
+  running: boolean
+  /** True while the recorder is recording, reviewing or sending. */
+  onBusy?: (busy: boolean) => void
+}) {
   const [sayIt, setSayIt] = useState(false)
   const [sent, setSent] = useState('')
   const latest = useRef(lines)
@@ -129,6 +141,7 @@ export function PhoneFooter({ slug, lines, running }: { slug: string; lines: str
     <Recorder
       slug={slug}
       running={running}
+      onBusy={onBusy}
       // Esc only closes a menu that is still on screen when Send is tapped.
       before={sayIt ? async () => { if (parseMenu(latest.current)) await api.sendKey(slug, 'esc') } : undefined}
       onDone={(note) => {

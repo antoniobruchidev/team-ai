@@ -221,3 +221,36 @@ describe('PhoneView', () => {
     expect(screen.queryByRole('button', { name: 'Start operator' })).toBeNull()
   })
 })
+
+describe('Listen while recording', () => {
+  it('is disabled and the recording survives', async () => {
+    class Rec {
+      static isTypeSupported = () => true
+      mimeType = 'audio/webm'
+      state = 'inactive'
+      ondataavailable: unknown = null
+      onstop: unknown = null
+      onerror: unknown = null
+      start() {
+        this.state = 'recording'
+      }
+      stop() {}
+    }
+    vi.stubGlobal('MediaRecorder', Rec)
+    vi.stubGlobal('isSecureContext', true)
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn(), addEventListener: vi.fn() }] }) },
+      configurable: true,
+    })
+    vi.stubGlobal('speechSynthesis', { speak: vi.fn(), cancel: vi.fn(), getVoices: () => [] })
+    vi.stubGlobal('SpeechSynthesisUtterance', function U() {})
+    vi.spyOn(api, 'replies').mockResolvedValue([{ id: 1, at: Date.now() / 1000, text: 'Hi.', notable: true, causes: [] }])
+    render(<PhoneView setView={vi.fn()} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Record' }))
+    await screen.findByText(/Tap to stop/)
+    const listen = (await screen.findByRole('button', { name: /Listen/ })) as HTMLButtonElement
+    expect(listen.disabled).toBe(true)
+    await userEvent.click(listen)
+    expect(screen.getByText(/Tap to stop/)).toBeTruthy()
+  })
+})

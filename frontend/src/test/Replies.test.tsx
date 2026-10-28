@@ -38,15 +38,21 @@ const synth = {
   getVoices: vi.fn(() => []),
 }
 const finish = () => act(() => spoken[spoken.length - 1].onend?.())
+/** speak() is deferred one tick after cancel(). */
+const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 5)) })
+const tap = async (name: RegExp | string) => {
+  await userEvent.click(screen.getByRole('button', { name }))
+  await flush()
+}
 
 const now = () => Date.now() / 1000
 const reply = (id: number, text: string, notable = true, at = now() - 42): OperatorReply => ({ id, at, text, notable, causes: [] })
 
-function Host({ slug = 'wf' }: { slug?: string }) {
+function Host({ slug = 'wf', disabled = false }: { slug?: string; disabled?: boolean }) {
   const [slot, setSlot] = useState<HTMLElement | null>(null)
   return (
     <>
-      <Replies slug={slug} slot={slot} onListening={() => {}} />
+      <Replies slug={slug} slot={slot} disabled={disabled} onListening={() => {}} />
       <div ref={setSlot} />
     </>
   )
@@ -89,7 +95,7 @@ describe('Replies', () => {
   it('test_listen_starts_only_on_tap', async () => {
     await show([reply(1, 'Hello there. Second one.')])
     expect(synth.speak).not.toHaveBeenCalled()
-    await userEvent.click(screen.getByRole('button', { name: /Listen/ }))
+    await tap(/Listen/)
     expect(synth.cancel).toHaveBeenCalled()
     expect(spoken.map((u) => u.text)).toEqual(['Hello there.'])
     expect(spoken[0].lang).toBe('en-US')
@@ -100,18 +106,20 @@ describe('Replies', () => {
 
   it('test_continue_after_code_pause', async () => {
     await show([reply(1, 'Intro.\n\n```\nx\n```\n\nOutro.')])
-    await userEvent.click(screen.getByRole('button', { name: /Listen/ }))
+    await tap(/Listen/)
     finish() // Intro.
+    await flush()
     expect(spoken[spoken.length - 1].text).toBe('See code block 1.')
     finish()
+    await flush()
     expect(spoken).toHaveLength(2)
-    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await tap('Continue')
     expect(spoken[spoken.length - 1].text).toBe('Outro.')
   })
 
   it('test_close_marks_heard', async () => {
     await show([reply(7, 'Hi.', true, 5)])
-    await userEvent.click(screen.getByRole('button', { name: /Listen/ }))
+    await tap(/Listen/)
     await userEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(screen.queryByText(/New reply/)).toBeNull()
     expect(JSON.parse(localStorage.getItem('harness.heard.wf') ?? '[]')).toEqual(['7:5'])
@@ -130,12 +138,81 @@ describe('Replies', () => {
     const spy = vi.spyOn(api, 'replies').mockResolvedValue([reply(1, 'Hi.')])
     const { rerender } = render(<Host slug="a" />)
     await act(async () => {})
-    await userEvent.click(screen.getByRole('button', { name: /Listen/ }))
+    await tap(/Listen/)
     synth.cancel.mockClear()
     rerender(<Host slug="b" />)
     await act(async () => {})
     expect(synth.cancel).toHaveBeenCalled()
     expect(spy).toHaveBeenCalledWith('b')
     expect(screen.getByRole('button', { name: /Listen/ })).toBeTruthy()
+  })
+
+  it('disables Listen while the recorder is busy', async () => {
+    vi.spyOn(api, 'replies').mockResolvedValue([reply(1, 'Hi.')])
+    render(<Host disabled />)
+    await act(async () => {})
+    const b = screen.getByRole('button', { name: /Listen/ }) as HTMLButtonElement
+    expect(b.disabled).toBe(true)
+    await userEvent.click(b)
+    await flush()
+    expect(synth.speak).not.toHaveBeenCalled()
+  })
+
+  it('shows no banner for older unheard replies after the newest is closed', async () => {
+    await show([reply(1, 'old'), reply(2, 'new')])
+    await tap(/Listen/)
+    await tap('Close')
+    expect(screen.queryByText(/New reply/)).toBeNull()
+  })
+
+  it('a speech error stops playback, keeps the banner and does not mark heard', async () => {
+    await show([reply(1, 'Hi there.')])
+    await tap(/Listen/)
+    act(() => spoken[0].onerror?.())
+    expect(screen.getByText(/Couldn't play the reply/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Listen/ })).toBeTruthy()
+    expect(localStorage.getItem('harness.heard.wf')).toBeNull()
+  })
+
+  it('a stale onend after Close or Skip starts nothing', async () => {
+    await show([reply(1, 'One. Two.\n\n```\nx\n```')])
+    await tap(/Listen/)
+    const first = spoken[0]
+    await tap('Skip')
+    const n = spoken.length
+    act(() => first.onend?.())
+    await flush()
+    expect(spoken).toHaveLength(n)
+    expect(spoken[n - 1].text).toBe('See code block 1.')
+    const cur = spoken[n - 1]
+    await tap('Close')
+    act(() => cur.onend?.())
+    await flush()
+    expect(spoken).toHaveLength(n)
+  })
+
+  it('Replay restarts from the first part', async () => {
+    await show([reply(1, 'One.\n\n```\nx\n```\n\nTwo.')])
+    await tap(/Listen/)
+    finish()
+    await flush()
+    await tap(/Replay/)
+    expect(spoken[spoken.length - 1].text).toBe('One.')
+  })
+
+  it('Skip moves to the next part', async () => {
+    await show([reply(1, 'One.\n\n```\nx\n```\n\nTwo.')])
+    await tap(/Listen/)
+    await tap('Skip')
+    expect(spoken[spoken.length - 1].text).toBe('See code block 1.')
+  })
+
+  it('prefers an en-US voice, then any English one', async () => {
+    const gb = { lang: 'en-GB' }, us = { lang: 'en-US' }
+    synth.getVoices.mockReturnValue([gb, us] as never)
+    await show([reply(1, 'Hi.')])
+    await tap(/Listen/)
+    expect(spoken[0].voice).toBe(us)
+    synth.getVoices.mockReturnValue([])
   })
 })

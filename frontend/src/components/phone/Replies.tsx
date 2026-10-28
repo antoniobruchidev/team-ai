@@ -42,14 +42,25 @@ interface Play {
 
 /** Shows "New reply · ▶ Listen" for the newest unheard notable reply and reads it aloud on tap.
  *  Playback controls render into `slot` (the phone footer); `onListening` tells the view when to show it. */
-export default function Replies(props: { slug: string; slot: HTMLElement | null; onListening: (on: boolean) => void }) {
+export default function Replies(props: { slug: string; slot: HTMLElement | null; disabled: boolean; onListening: (on: boolean) => void }) {
   return <RepliesFor key={props.slug} {...props} />
 }
 
-function RepliesFor({ slug, slot, onListening }: { slug: string; slot: HTMLElement | null; onListening: (on: boolean) => void }) {
+function RepliesFor({
+  slug,
+  slot,
+  disabled,
+  onListening,
+}: {
+  slug: string
+  slot: HTMLElement | null
+  disabled: boolean
+  onListening: (on: boolean) => void
+}) {
   const [replies, setReplies] = useState<OperatorReply[]>([])
   const [heard, setHeard] = useState<string[]>(() => readHeard(slug))
   const [play, setPlay] = useState<Play | null>(null)
+  const [failed, setFailed] = useState(false)
   const [, tick] = useState(0)
   const stop = useRef<() => void>(() => {})
   const cur = useRef<Play | null>(null)
@@ -110,25 +121,36 @@ function RepliesFor({ slug, slot, onListening }: { slug: string; slot: HTMLEleme
         return
       }
       const part = parts[i]
+      const fail = () => {
+        stop.current()
+        cur.current = null
+        setPlay(null)
+        setFailed(true)
+      }
       const set = (phrase: string, waiting: boolean) => {
         cur.current = { reply, parts, i, phrase, waiting }
         setPlay(cur.current)
       }
       set('', false)
       if ('say' in part) {
-        stop.current = speakText(part.say, (ph) => set(ph, false), () => run(reply, parts, i + 1))
+        stop.current = speakText(part.say, (ph) => set(ph, false), () => run(reply, parts, i + 1), fail)
       } else {
         const text = pauseText(part)
-        stop.current = speakText(text, (ph) => set(ph, false), () => set(text, true))
+        stop.current = speakText(text, (ph) => set(ph, false), () => set(text, true), fail)
       }
     },
     [close],
   )
 
-  const listen = (r: OperatorReply) => run(r, speakParts(r.text), 0)
+  const listen = (r: OperatorReply) => {
+    setFailed(false)
+    run(r, speakParts(r.text), 0)
+  }
   const step = (to: number) => cur.current && run(cur.current.reply, cur.current.parts, to)
 
-  const banner = [...replies].reverse().find((r) => r.notable && !heard.includes(replyKey(r)))
+  // Only the newest notable reply counts: closing it must not bring back an older one.
+  const newest = [...replies].reverse().find((r) => r.notable)
+  const banner = newest && !heard.includes(replyKey(newest)) ? newest : undefined
   const shown = play?.reply ?? banner
   if (!shown) return null
 
@@ -139,9 +161,9 @@ function RepliesFor({ slug, slot, onListening }: { slug: string; slot: HTMLEleme
           <span className="reply-phrase">{play.phrase ? `🔊 "${play.phrase}"` : '🔊'}</span>
         ) : (
           <>
-            <span>New reply · {ageText(shown.at)}</span>
+            <span>{failed ? "Couldn't play the reply" : `New reply · ${ageText(shown.at)}`}</span>
             {canSpeak() && (
-              <button type="button" onClick={() => listen(shown)}>
+              <button type="button" disabled={disabled} onClick={() => listen(shown)}>
                 ▶ Listen
               </button>
             )}
