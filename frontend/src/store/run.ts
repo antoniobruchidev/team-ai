@@ -24,7 +24,7 @@ export interface TimelineRow {
   nodeId: string
   title: string
   iteration: number
-  status: 'done' | 'failed' | 'running' // 'running' only on provisional rows built for display
+  status: 'done' | 'failed' | 'running' | 'stopped' // the last two only on provisional rows built for display
   durationMs: number
   cost?: number
   tokens?: number

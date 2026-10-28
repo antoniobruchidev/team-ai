@@ -16,7 +16,7 @@ function useColorFor() {
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 const isEmptyRecord = (v: unknown) => isRecord(v) && Object.keys(v).length === 0
 
-function ToolCallRows({ runId, call }: { runId: string | undefined; call: ToolCall }) {
+function ToolCallRows({ runId, call, stopped }: { runId: string | undefined; call: ToolCall; stopped: boolean }) {
   const args = call.arguments === undefined || isEmptyRecord(call.arguments) ? '' : pretty(call.arguments)
   return (
     <>
@@ -29,7 +29,7 @@ function ToolCallRows({ runId, call }: { runId: string | undefined; call: ToolCa
           ) : (
             args && <pre className="out-pre">{args}</pre>
           )}
-          {!call.done && <div className="rp-note">waiting…</div>}
+          {!call.done && <div className="rp-note">{stopped ? 'stopped' : 'waiting…'}</div>}
           {call.error !== undefined && <div className="out-error">{call.error}</div>}
           {call.outputs &&
             Object.entries(call.outputs).map(([port, value]) => (
@@ -74,10 +74,18 @@ export default function TimelineTab() {
     return n?.title || registry.find((t) => t.name === n?.type)?.title || id
   }
   const rows: TimelineRow[] = [...timeline]
-  for (const [nodeId, n] of Object.entries(nodes)) {
-    if (n.status !== 'running' && n.status !== 'waiting') continue
-    if (!toolCalls.some((c) => c.llmId === nodeId && c.iteration === n.iteration)) continue
-    rows.push({ nodeId, title: titleOf(nodeId), iteration: n.iteration, status: 'running', durationMs: 0 })
+  const isLiveStep = (nodeId: string, iteration: number) => {
+    const n = nodes[nodeId]
+    return !!n && n.iteration === iteration && (n.status === 'running' || n.status === 'waiting')
+  }
+  // A step with calls but no finished row is still running, or the run ended under it (stopped).
+  const seen = new Set(timeline.filter((r) => r.kind !== 'note').map((r) => `${r.nodeId}:${r.iteration}`))
+  for (const c of toolCalls) {
+    const key = `${c.llmId}:${c.iteration}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    const status = isLiveStep(c.llmId, c.iteration) ? 'running' : 'stopped'
+    rows.push({ nodeId: c.llmId, title: titleOf(c.llmId), iteration: c.iteration, status, durationMs: 0 })
   }
   if (!rows.length) {
     return (
@@ -112,14 +120,14 @@ export default function TimelineTab() {
                 <span className={`pill pill-${r.status}`}>{r.status}</span>
                 {r.note && r.status === 'done' && <span className="rp-note"> {r.note}</span>}
               </td>
-              <td>{r.status === 'running' ? '–' : fmtDuration(r.durationMs)}</td>
+              <td>{r.status === 'running' || r.status === 'stopped' ? '–' : fmtDuration(r.durationMs)}</td>
               <td>{r.cost !== undefined ? fmtCost(r.cost) : '–'}</td>
             </tr>,
             ...(r.kind === 'note'
               ? []
               : toolCalls
                   .filter((c) => c.llmId === r.nodeId && c.iteration === r.iteration)
-                  .map((c, j) => <ToolCallRows key={`${i}:${j}`} runId={run?.id} call={c} />)),
+                  .map((c, j) => <ToolCallRows key={`${i}:${j}`} runId={run?.id} call={c} stopped={r.status === 'stopped'} />)),
           ])}
         </tbody>
       </table>

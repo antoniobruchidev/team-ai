@@ -158,6 +158,17 @@ describe('timeline tool calls', () => {
     expect(screen.getAllByText('lookup')).toHaveLength(1)
   })
 
+  it('a stopped run keeps the step row and its calls, an unanswered call says stopped', async () => {
+    await feed(ev('node_started', 'llm', 1, {}))
+    await feed(ev('tool_called', 'llm', 1, { tool: 'lookup', node_id: 'txt', arguments: {}, iteration: 1 }))
+    await feed(ev('run_finished', 'llm', 1, { status: 'stopped' }))
+    render(<TimelineTab />)
+    expect(document.querySelectorAll('tbody tr')[0]).toHaveTextContent('stopped')
+    const call = screen.getByText('lookup').closest('tr')!
+    expect(call).toHaveTextContent('stopped')
+    expect(call).not.toHaveTextContent('waiting…')
+  })
+
   it('pairs results with the oldest open call to the same tool node', async () => {
     await feed(ev('tool_called', 'llm', 1, { tool: 'lookup', node_id: 'txt', arguments: { q: 'first' }, iteration: 1 }))
     await feed(ev('tool_called', 'llm', 1, { tool: 'lookup', node_id: 'txt', arguments: { q: 'second' }, iteration: 2 }))
