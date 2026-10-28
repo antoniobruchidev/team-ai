@@ -48,6 +48,8 @@ export interface WorkflowState {
   duplicateNode: (id: string) => string | null
   moveNode: (id: string, position: Position) => void
   updateConfig: (id: string, patch: Record<string, unknown>) => void
+  /** Changes a node's type in place (id, position and wires whose ports exist stay); `config` defaults to its own. */
+  retypeNode: (id: string, type: string, config?: Record<string, unknown>) => void
   setTitle: (id: string, title: string) => void
   setNotes: (id: string, notes: string) => void
   connect: (edge: EdgeRequest) => boolean
@@ -133,6 +135,23 @@ function vanishedPort(e: WfEdge, nodeId: string, ports: NodePorts): string | nul
   return null
 }
 
+/** The edges whose port on `nodeId` still exists, and one warning per edge dropped. */
+function dropVanishedEdges(edges: WfEdge[], nodeId: string, ports: NodePorts) {
+  const pruned: ValidationIssue[] = []
+  const kept = edges.filter((e) => {
+    const port = vanishedPort(e, nodeId, ports)
+    if (port === null) return true
+    pruned.push({
+      level: 'warning',
+      message: `removed edge ${e.id}: port ${port} no longer exists`,
+      node_id: null,
+      edge_id: e.id,
+    })
+    return false
+  })
+  return { kept, pruned }
+}
+
 // Client-side warnings (spec section 13: pruned edges) kept across saves until the next open.
 let localIssues: ValidationIssue[] = []
 let saveTimer: ReturnType<typeof setTimeout> | null = null
@@ -213,18 +232,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     const wf = get().workflow
     if (!wf || !wf.nodes.some((n) => n.id === node.id)) return
     set({ portsByNode: { ...get().portsByNode, [node.id]: ports } })
-    const pruned: ValidationIssue[] = []
-    const kept = wf.edges.filter((e) => {
-      const port = vanishedPort(e, node.id, ports)
-      if (port === null) return true
-      pruned.push({
-        level: 'warning',
-        message: `removed edge ${e.id}: port ${port} no longer exists`,
-        node_id: null,
-        edge_id: e.id,
-      })
-      return false
-    })
+    const { kept, pruned } = dropVanishedEdges(wf.edges, node.id, ports)
     if (pruned.length) {
       localIssues = [...localIssues, ...pruned]
       set({ issues: [...get().issues, ...pruned] })
@@ -427,6 +435,28 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
         nodes: w.nodes.map((n) => (n.id === id ? { ...n, config: { ...n.config, ...patch } } : n)),
       }))
       schedulePortsRefresh(id)
+    },
+
+    retypeNode: (id, type, config) => {
+      const wf = get().workflow
+      const node = wf?.nodes.find((n) => n.id === id)
+      const info = get().registry.find((t) => t.name === type)
+      if (!wf || !node || !info) return
+      const { kept, pruned } = dropVanishedEdges(wf.edges, id, { inputs: info.inputs, outputs: info.outputs })
+      cancelPortsRefresh(id)
+      portsSeq[id] = (portsSeq[id] ?? 0) + 1 // an in-flight refresh was for the old type
+      const rest = { ...get().portsByNode }
+      delete rest[id] // the new type's registry ports apply until a refresh says otherwise
+      if (pruned.length) {
+        localIssues = [...localIssues, ...pruned]
+        set({ issues: [...get().issues, ...pruned] })
+      }
+      set({ portsByNode: rest })
+      edit((w) => ({
+        ...w,
+        nodes: w.nodes.map((n) => (n.id === id ? { ...n, type, config: config ?? n.config } : n)),
+        edges: kept,
+      }))
     },
 
     setTitle: (id, title) => patchNode(id, { title }),

@@ -4,6 +4,7 @@ import type { PortInfo } from '../../types'
 import type { HarnessFlowNode } from '../../store/flow'
 import { useApprovals } from '../../store/approvals'
 import { useRun } from '../../store/run'
+import NodeNotices from './NodeNotices'
 import OperatorBody from './OperatorBody'
 
 function summarize(config: Record<string, unknown>): string {
@@ -58,6 +59,7 @@ function BaseNode({ data, selected }: NodeProps<HarnessFlowNode>) {
           {ports.outputs.map((p) => renderPort(p, 'out'))}
         </div>
       </div>
+      <NodeNotices node={node} info={info} />
       {node.type === 'operator' && <OperatorBody outputs={ports.outputs} />}
       {writing !== undefined && (
         <button type="button" className="hnode-approve nodrag" onClick={() => useApprovals.getState().showWrite(writing)}>

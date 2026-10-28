@@ -225,7 +225,7 @@ body {
   padding: 8px 12px;
   border-top: 1px solid var(--line);
 }
-.insp-actions { display: flex; gap: 6px; }
+.insp-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .insp-actions button {
   background: var(--panel2);
   color: var(--txt);
@@ -783,3 +783,68 @@ body {
   cursor: pointer;
 }
 .pp-was { color: var(--run); margin-left: 6px; }
+
+/* --- node library --- */
+.library-open { margin-top: 10px; width: 100%; }
+.library-older { margin-left: 14px; }
+.library-older summary { color: var(--mut); font-size: 11px; cursor: pointer; padding: 2px 0; }
+.hnode-notices { display: flex; flex-direction: column; gap: 3px; margin: 4px 8px 6px; }
+.hnode-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--run);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.hnode-notice button {
+  background: transparent;
+  color: var(--acc);
+  border: 1px solid var(--acc);
+  border-radius: 4px;
+  padding: 0 6px;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.secret-fields { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.secret-field { display: flex; flex-direction: column; gap: 4px; }
+.secret-name { font-size: 12px; overflow-wrap: anywhere; }
+.secret-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.secret-row .sf-input { flex: 1 1 120px; min-width: 0; }
+.lv-version {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 10px;
+  min-width: 0;
+}
+.lv-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.lv-title { font-weight: 600; overflow-wrap: anywhere; }
+.lv-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.lv-actions button {
+  background: var(--panel2);
+  color: var(--txt);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 3px 10px;
+  font: inherit;
+  cursor: pointer;
+}
+.lv-actions button.pp-reject { background: var(--err); color: #0b1220; border-color: var(--err); }
+.lv-actions button:disabled { opacity: 0.45; cursor: default; }
+.stl-dialog { max-height: calc(100dvh - 32px); overflow-y: auto; }
+.stl-error { white-space: pre-wrap; max-height: 30vh; overflow-y: auto; }
+.insp-section { color: var(--mut); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
+.library-open {
+  background: var(--panel2);
+  color: var(--txt);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 5px 8px;
+  font: inherit;
+  cursor: pointer;
+}

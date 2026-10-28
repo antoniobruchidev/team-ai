@@ -5,7 +5,9 @@ import { useWorkflow } from '../store/workflow'
 import type { NodeHistoryEntry, NodeTypeInfo, WfNode } from '../types'
 import OutputView from './OutputView'
 import { fmtCost, fmtDuration, shortId } from './runpanel/format'
+import SaveToLibrary from './SaveToLibrary'
 import SchemaForm from './SchemaForm'
+import SecretFields from './SecretFields'
 
 const TABS = ['Config', 'Last output', 'History', 'Notes'] as const
 type Tab = (typeof TABS)[number]
@@ -116,6 +118,7 @@ export default function Inspector() {
   const lastRunId = useRun((s) => s.run?.id ?? s.runs[0]?.id ?? null)
   const runLive = useRun((s) => isLive(s.status))
   const [runError, setRunError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
 
   const inputNames = (livePorts ?? info)?.inputs.map((p) => p.name).join('\n') ?? ''
   const variables = useMemo(() => [...new Set([...inputNames.split('\n').filter(Boolean), 'goal'])], [inputNames])
@@ -169,6 +172,7 @@ export default function Inspector() {
       <div className="insp-body">
         {tab === 'Config' &&
           (info ? (
+            <>
             <SchemaForm
               key={node.id}
               schema={info.config_schema}
@@ -177,6 +181,8 @@ export default function Inspector() {
               variables={variables}
               onChange={(patch) => updateConfig(node.id, patch)}
             />
+            {!!info.library?.secrets.length && <SecretFields key={node.id} names={info.library.secrets} />}
+            </>
           ) : (
             <div className="insp-muted">Unknown node type “{node.type}”</div>
           ))}
@@ -209,11 +215,17 @@ export default function Inspector() {
           >
             Run this node
           </button>
+          {node.type === 'python_code' && (
+            <button onClick={() => setSaving(true)} title="Publish this code as a reusable library node">
+              Save to library…
+            </button>
+          )}
           <button onClick={duplicate} disabled={node.type === 'goal' || node.type === 'operator'}>
             Duplicate
           </button>
         </div>
       </div>
+      {saving && <SaveToLibrary node={node} onClose={() => setSaving(false)} />}
     </div>
   )
 }

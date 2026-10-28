@@ -16,6 +16,8 @@ export interface NodeTypeInfo {
   outputs: PortInfo[]
   config_schema: Record<string, unknown>
   ui: Record<string, unknown>
+  /** Set on a library node type (`lib:<name>@<v>`); null on every other. */
+  library?: { name: string; version: number; effect: 'read' | 'write'; secrets: string[]; packages: string[] } | null
 }
 
 export interface WfNode {
@@ -217,10 +219,42 @@ export interface LibrarySpec {
   name: string
   title: string
   description: string
+  inputs?: { name: string; type: string; description: string }[]
+  outputs?: { name: string; type: string }[]
+  config_schema?: Record<string, unknown>
   effect: 'read' | 'write'
   secrets: string[]
   packages: string[]
   code: string
+}
+
+export interface SecretStatus {
+  name: string
+  set: boolean
+}
+
+export interface SecretsResponse {
+  secrets: SecretStatus[]
+  /** The operator runs as the owner's OS user and could read the secrets file. */
+  exposed: boolean
+}
+
+/** A row of GET /api/library. */
+export interface LibraryRow {
+  name: string
+  version: number
+  type: string
+  title: string
+  description: string
+  effect: 'read' | 'write'
+  secrets: SecretStatus[]
+  packages: string[]
+  /** Slugs of the saved workflows with a node of this version. */
+  used_by: string[]
+  last_ran: number | null
+  proposal: { case: ProposalCase; replaces: number | null } | null
+  proposed_by: string
+  approved_at: number
 }
 
 export interface LibraryVersionFull {

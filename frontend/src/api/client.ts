@@ -1,6 +1,8 @@
 import type {
   ModelsResponse,
   NodeHistoryEntry,
+  LibraryRow,
+  LibrarySpec,
   LibraryVersionFull,
   NodeTypeInfo,
   OperatorMode,
@@ -10,6 +12,7 @@ import type {
   ProposalStatus,
   RunDetail,
   RunRecord,
+  SecretsResponse,
   StartRunOptions,
   TelegramStatus,
   Workflow,
@@ -77,6 +80,12 @@ export const api = {
     request<Proposal>('POST', `/api/proposals/${id}/reject`, { reason }),
   libraryVersion: (name: string, version: number) =>
     request<LibraryVersionFull>('GET', `/api/library/${enc(name)}/${version}`),
+  library: () => request<LibraryRow[]>('GET', '/api/library'),
+  createLibraryVersion: (spec: LibrarySpec) => request<LibraryVersionFull>('POST', '/api/library', spec),
+  deleteLibraryVersion: (name: string, version: number) =>
+    request<void>('DELETE', `/api/library/${enc(name)}/${version}`),
+  secrets: () => request<SecretsResponse>('GET', '/api/secrets'),
+  putSecret: (name: string, value: string) => request<void>('PUT', `/api/secrets/${enc(name)}`, { value }),
   decideWrite: (runId: string, approvalId: number, approve: boolean, reason: string) =>
     request<Record<string, never>>('POST', `/api/runs/${enc(runId)}/approvals/${approvalId}`, { approve, reason }),
   blob: (runId: string, blobId: string) =>

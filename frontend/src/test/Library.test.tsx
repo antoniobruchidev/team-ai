@@ -1,0 +1,64 @@
+import { cleanup, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('../api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/client')>()
+  return { ...actual, api: { library: vi.fn(), secrets: vi.fn() } }
+})
+vi.mock('../components/LibraryView', () => ({
+  default: ({ onClose }: { onClose: () => void }) => (
+    <div role="dialog" aria-label="Node library">
+      <button onClick={onClose}>close view</button>
+    </div>
+  ),
+}))
+
+import { api } from '../api/client'
+import Library from '../components/Library'
+import { useWorkflow } from '../store/workflow'
+import type { NodeTypeInfo } from '../types'
+
+const t = (name: string, title: string, family: string, library: NodeTypeInfo['library'] = null): NodeTypeInfo => ({
+  name, family, title, description: '', inputs: [], outputs: [], config_schema: {}, ui: {}, library,
+})
+const lib = (version: number) =>
+  t(`lib:shout@${version}`, 'Shout', 'library', { name: 'shout', version, effect: 'read', secrets: [], packages: [] })
+
+beforeEach(() => {
+  vi.mocked(api.library).mockResolvedValue([])
+  useWorkflow.setState({
+    registry: [t('text', 'Text', 'context'), lib(1), lib(3), lib(2), t('lib:other@1', 'Other', 'library', {
+      name: 'other', version: 1, effect: 'write', secrets: [], packages: [],
+    })],
+  })
+})
+afterEach(cleanup)
+
+describe('palette library family', () => {
+  it('lists the latest version of each library node and puts older ones under a disclosure', () => {
+    render(<Library />)
+    const group = screen.getByText('library').closest('.library-group') as HTMLElement
+    const items = [...group.querySelectorAll('.library-item')].filter((e) => !e.closest('details')).map((e) => e.textContent)
+    expect(items).toEqual(['Other v1', 'Shout v3'])
+    const older = within(group).getByText('Older versions of Shout')
+    expect(older.closest('details')).not.toHaveAttribute('open')
+    const olderItems = [...older.closest('details')!.querySelectorAll('.library-item')].map((e) => e.textContent)
+    expect(olderItems).toEqual(['Shout v2', 'Shout v1'])
+  })
+
+  it('drags a library version by its type key', () => {
+    render(<Library />)
+    const item = screen.getByText('Shout v3').closest('.library-item')!
+    const data: Record<string, string> = {}
+    const dataTransfer = { setData: (k: string, v: string) => (data[k] = v), effectAllowed: '' }
+    item.dispatchEvent(Object.assign(new Event('dragstart', { bubbles: true }), { dataTransfer }))
+    expect(data['application/harness-node']).toBe('lib:shout@3')
+  })
+
+  it('opens the library view from a button', async () => {
+    render(<Library />)
+    await userEvent.click(screen.getByRole('button', { name: 'Library…' }))
+    expect(screen.getByRole('dialog', { name: 'Node library' })).toBeInTheDocument()
+  })
+})

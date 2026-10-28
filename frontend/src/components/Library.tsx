@@ -1,20 +1,56 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useLibrary } from '../store/library'
 import { useWorkflow } from '../store/workflow'
 import type { NodeTypeInfo } from '../types'
+import LibraryView from './LibraryView'
 
 export const LIBRARY_SEARCH_ID = 'library-search'
 export const NODE_DRAG_MIME = 'application/harness-node'
 
-const FAMILY_ORDER = ['goal', 'context', 'inference', 'classify', 'code', 'external', 'control', 'evaluate']
+const FAMILY_ORDER = ['goal', 'context', 'inference', 'classify', 'code', 'external', 'control', 'evaluate', 'library']
 
 function familyRank(family: string): number {
   const i = FAMILY_ORDER.indexOf(family)
   return i === -1 ? FAMILY_ORDER.length : i
 }
 
+function Item({ t, label }: { t: NodeTypeInfo; label: string }) {
+  return (
+    <div
+      className="library-item"
+      draggable
+      title={t.description}
+      onDragStart={(e) => {
+        e.dataTransfer.setData(NODE_DRAG_MIME, t.name)
+        e.dataTransfer.effectAllowed = 'move'
+      }}
+    >
+      <span
+        className="library-swatch"
+        style={{ background: typeof t.ui.color === 'string' ? t.ui.color : 'var(--mut)' }}
+      />
+      {label}
+    </div>
+  )
+}
+
+/** Library nodes: the latest version of each by name, its older versions (newest first) beside it. */
+function libraryEntries(types: NodeTypeInfo[]) {
+  const byName = new Map<string, NodeTypeInfo[]>()
+  for (const t of types) byName.set(t.library!.name, [...(byName.get(t.library!.name) ?? []), t])
+  return [...byName.values()]
+    .map((all) => all.sort((a, b) => b.library!.version - a.library!.version))
+    .sort((a, b) => a[0].title.localeCompare(b[0].title))
+}
+
 export default function Library() {
   const registry = useWorkflow((s) => s.registry)
   const [query, setQuery] = useState('')
+  const [viewOpen, setViewOpen] = useState(false)
+  const refreshLibrary = useLibrary((s) => s.refresh)
+  useEffect(() => {
+    void refreshLibrary()
+  }, [refreshLibrary])
 
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -44,27 +80,28 @@ export default function Library() {
       {groups.map(([family, types]) => (
         <div key={family} className="library-group">
           <div className="library-family">{family}</div>
-          {types.map((t) => (
-            <div
-              key={t.name}
-              className="library-item"
-              draggable
-              title={t.description}
-              onDragStart={(e) => {
-                e.dataTransfer.setData(NODE_DRAG_MIME, t.name)
-                e.dataTransfer.effectAllowed = 'move'
-              }}
-            >
-              <span
-                className="library-swatch"
-                style={{ background: typeof t.ui.color === 'string' ? t.ui.color : 'var(--mut)' }}
-              />
-              {t.title}
-            </div>
-          ))}
+          {family === 'library'
+            ? libraryEntries(types.filter((t) => t.library)).map(([latest, ...older]) => (
+                <div key={latest.library!.name}>
+                  <Item t={latest} label={`${latest.title} v${latest.library!.version}`} />
+                  {older.length > 0 && (
+                    <details className="library-older">
+                      <summary>{`Older versions of ${latest.title}`}</summary>
+                      {older.map((t) => (
+                        <Item key={t.name} t={t} label={`${t.title} v${t.library!.version}`} />
+                      ))}
+                    </details>
+                  )}
+                </div>
+              ))
+            : types.map((t) => <Item key={t.name} t={t} label={t.title} />)}
         </div>
       ))}
       {groups.length === 0 && <div className="library-empty">No matching nodes</div>}
+      <button type="button" className="library-open" onClick={() => setViewOpen(true)}>
+        Library…
+      </button>
+      {viewOpen && <LibraryView onClose={() => setViewOpen(false)} />}
     </div>
   )
 }

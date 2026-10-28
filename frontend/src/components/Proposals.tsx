@@ -8,7 +8,7 @@ import { lineDiff } from './lineDiff'
 const POLL_MS = 15_000
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
-function SideBySide({ before, after, from, to }: { before: string; after: string; from: string; to: string }) {
+export function SideBySide({ before, after, from, to }: { before: string; after: string; from: string; to: string }) {
   const rows = lineDiff(before, after)
   return (
     <div className="pp-diff" role="table" aria-label="Code changes">
@@ -26,7 +26,7 @@ function SideBySide({ before, after, from, to }: { before: string; after: string
 
 const lineCount = (text: string) => text.split('\n').length
 
-function ReadOnlyCode({ text }: { text: string }) {
+export function ReadOnlyCode({ text }: { text: string }) {
   return <CodeEditor value={text} language="python" onChange={() => {}} readOnly height={Math.min(320, 20 + lineCount(text) * 18)} />
 }
 
