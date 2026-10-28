@@ -14,6 +14,18 @@ for line in sys.stdin:
     elif name == "die.wav":
         sys.stderr.write("boom: out of memory\n")
         sys.exit(3)
+    elif name == "null.wav":
+        print("null", flush=True)
+    elif name == "big.wav":
+        print(json.dumps({"text": "x" * 2_000_000}), flush=True)
+    elif name == "noisy.wav":
+        sys.stderr.write("warning line\n" * 20000)  # far over a 64 KB pipe
+        sys.stderr.flush()
+        print(json.dumps({"text": "quiet now"}), flush=True)
+    elif name == "hang.wav":
+        sys.stderr.write("stuck loading shard 3\n")
+        sys.stderr.flush()
+        time.sleep(30)
     elif name == "silence.wav":
         print(json.dumps({"text": "  "}), flush=True)
     elif name == "pid.wav":

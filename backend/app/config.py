@@ -52,6 +52,8 @@ class Settings(BaseSettings):
     voice_expect_language: str = "it"
     voice_fallback_language: str = "en"
     voice_timeout_s: float = 60.0
+    # Extra allowance for the first call after a worker start (the model loads then).
+    voice_load_timeout_s: float = 180.0
 
 
 @lru_cache

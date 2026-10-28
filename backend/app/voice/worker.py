@@ -14,7 +14,9 @@ def _transcribe(model, path: str, language: str | None) -> tuple[str, str]:
 
 
 def transcribe_clip(model, path: str, expect: str | None, fallback: str | None) -> str:
-    text, detected = _transcribe(model, path, expect or None)
+    # A forced language is reported back as detected, so the first pass must
+    # auto-detect for the comparison to mean anything.
+    text, detected = _transcribe(model, path, None)
     if expect and detected != expect and fallback:
         text, _ = _transcribe(model, path, fallback)
     return text
