@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import library, login, models, nodes, operator, proposals, runs, secrets, telegram, tickets, workflows, ws
+from app.api import github, library, login, models, nodes, operator, proposals, runs, secrets, telegram, tickets, workflows, ws
 from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate, node_texts
@@ -23,6 +23,7 @@ from app.operator.escalation import EscalationService
 from app.operator.launcher import Launcher
 from app.operator.service import OperatorService
 from app.operator.routing import Router
+from app.github.service import GitHubService
 from app.operator.telegram import TelegramService
 from app.operator.wake import WakeService
 from app.providers.catalog import Catalog
@@ -93,6 +94,7 @@ async def lifespan(app: FastAPI):
         app.state.operator = OperatorService(settings, app.state.tokens, run_store, Launcher())
         app.state.operator.clear_leftovers()
         app.state.telegram = TelegramService(settings, run_store)
+        app.state.github = GitHubService(settings)
         escalations = EscalationService(run_store, app.state.telegram, app.state.workflow_store, manager.record_event)
         app.state.escalations = escalations
         manager.escalations = escalations
@@ -178,7 +180,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.library_envs = LibraryEnvs(settings.data_dir / "library-envs")
     app.state.library_lock = asyncio.Lock()
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)
-    for module in (workflows, nodes, models, runs, operator, telegram, secrets, library, proposals, tickets):
+    for module in (workflows, nodes, models, runs, operator, telegram, github, secrets, library, proposals, tickets):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(ws.router)
     app.include_router(operator.ws_router)

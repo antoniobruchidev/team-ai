@@ -1,0 +1,181 @@
+"""The owner's GitHub access: one token, the repo behind `origin`, and the few REST calls tickets need."""
+
+import asyncio
+import json
+import logging
+import re
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+
+import httpx
+
+from app.config import Settings
+from app.tokens import _write_secret
+
+log = logging.getLogger(__name__)
+# httpx logs every request URL at INFO; keep it quiet so nothing about a call lands in the logs.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
+AUTHS = ("subscription", "api")
+REPO_ROOT = Path(__file__).resolve().parents[3]  # the directory holding backend/
+_REMOTE = re.compile(
+    r"^(?:https?://(?:[^@/]+@)?github\.com/|ssh://git@github\.com/|git@github\.com:)"
+    r"(?P<owner>[\w.-]+)/(?P<name>[\w.-]+?)(?:\.git)?/?$"
+)
+
+
+class GitHubError(Exception):
+    """A GitHub failure. The message never contains the token."""
+
+
+async def _run_git(args: list[str]) -> tuple[int, str]:
+    proc = await asyncio.create_subprocess_exec(
+        "git", *args, cwd=REPO_ROOT, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+    )
+    out, _ = await proc.communicate()
+    return proc.returncode or 0, out.decode(errors="replace")
+
+
+class GitHubService:
+    def __init__(
+        self, settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None,
+        git: Callable[[list[str]], Awaitable[tuple[int, str]]] | None = None,
+    ):
+        self._settings = settings
+        self._transport = transport
+        self._git = git or _run_git
+
+    @property
+    def _token_file(self) -> Path:
+        return self._settings.tokens_dir / "github_token"
+
+    @property
+    def _config_file(self) -> Path:
+        return self._settings.tokens_dir / "github.json"
+
+    def _default_auth(self) -> str:
+        try:
+            auth = json.loads(self._config_file.read_text()).get("default_auth")
+        except (OSError, ValueError, AttributeError):
+            return "subscription"
+        return auth if auth in AUTHS else "subscription"
+
+    def _stored_token(self) -> str | None:
+        try:
+            return self._token_file.read_text().strip() or None
+        except OSError:
+            return None
+
+    async def repo(self) -> tuple[str, str]:
+        code, out = await self._git(["remote", "get-url", "origin"])
+        url = out.strip()
+        if code != 0 or not url:
+            raise GitHubError("this checkout has no origin remote")
+        m = _REMOTE.match(url)
+        if m is None:
+            raise GitHubError("origin is not a GitHub repository")
+        return m["owner"], m["name"]
+
+    async def status(self) -> dict:
+        repo, error = None, None
+        try:
+            repo = "/".join(await self.repo())
+        except GitHubError as e:
+            error = str(e)
+        return {
+            "configured": self._token_file.is_file(), "repo": repo,
+            "default_auth": self._default_auth(), "error": error,
+        }
+
+    async def _request(self, token: str, method: str, path: str, **kw) -> httpx.Response:
+        headers = {
+            "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        try:
+            async with httpx.AsyncClient(
+                transport=self._transport, base_url=self._settings.github_api_base.rstrip("/"), timeout=20.0,
+            ) as client:
+                return await client.request(method, path, headers=headers, **kw)
+        except httpx.HTTPError as e:
+            # Never format the exception itself: some carry request details.
+            raise GitHubError(f"GitHub unreachable ({type(e).__name__})") from None
+
+    async def _api(self, method: str, path: str, **kw) -> object:
+        token = self._stored_token()
+        if token is None:
+            raise GitHubError("no GitHub token configured")
+        r = await self._request(token, method, path, **kw)
+        if r.status_code // 100 != 2:
+            raise GitHubError(f"GitHub answered {r.status_code}")
+        try:
+            return r.json()
+        except ValueError:
+            raise GitHubError("GitHub sent an unreadable answer") from None
+
+    def _write_config(self, auth: str) -> None:
+        self._config_file.parent.mkdir(parents=True, exist_ok=True)
+        _write_secret(self._config_file, json.dumps({"default_auth": auth}))
+
+    async def configure(self, token: str, default_auth: str) -> dict:
+        if default_auth not in AUTHS:
+            raise GitHubError(f"unknown default_auth: {default_auth!r}")
+        owner, name = await self.repo()
+        r = await self._request(token, "GET", f"/repos/{owner}/{name}")
+        if r.status_code // 100 != 2:
+            raise GitHubError(f"GitHub refused the token: {r.status_code}")
+        _write_secret(self._token_file, token)
+        self._write_config(default_auth)
+        return await self.status()
+
+    async def set_default_auth(self, auth: str) -> dict:
+        if auth not in AUTHS:
+            raise GitHubError(f"unknown default_auth: {auth!r}")
+        if not self._token_file.is_file():
+            raise GitHubError("no GitHub token configured")
+        self._write_config(auth)
+        return await self.status()
+
+    async def forget(self) -> None:
+        self._token_file.unlink(missing_ok=True)
+        self._config_file.unlink(missing_ok=True)
+
+    async def create_issue(self, title: str, body: str, labels: list[str]) -> str:
+        owner, name = await self.repo()
+        made = await self._api(
+            "POST", f"/repos/{owner}/{name}/issues", json={"title": title, "body": body, "labels": labels},
+        )
+        url = made.get("html_url") if isinstance(made, dict) else None
+        if not isinstance(url, str):
+            raise GitHubError("GitHub did not return an issue URL")
+        return url
+
+    @staticmethod
+    def _summary(pull: dict) -> dict:
+        return {
+            "url": pull.get("html_url"), "title": pull.get("title"),
+            "merged": pull.get("merged_at") is not None, "merge_commit": pull.get("merge_commit_sha"),
+        }
+
+    async def closing_pull_request(self, issue_number: int) -> dict | None:
+        """The pull request that closed the issue, merged or not; None while none is closed."""
+        owner, name = await self.repo()
+        base = f"/repos/{owner}/{name}"
+        events = await self._api("GET", f"{base}/issues/{issue_number}/timeline", params={"per_page": 100})
+        for event in reversed(events if isinstance(events, list) else []):
+            issue = ((event.get("source") or {}).get("issue") or {}) if event.get("event") == "cross-referenced" else {}
+            number = issue.get("number")
+            if not isinstance(number, int) or "pull_request" not in issue:
+                continue
+            pull = await self._api("GET", f"{base}/pulls/{number}")
+            if isinstance(pull, dict) and (pull.get("merged_at") is not None or pull.get("state") == "closed"):
+                return self._summary(pull)
+        pulls = await self._api(
+            "GET", f"{base}/pulls",
+            params={"state": "closed", "per_page": 50, "sort": "updated", "direction": "desc"},
+        )
+        prefix = f"claude/issue-{issue_number}-"
+        for pull in pulls if isinstance(pulls, list) else []:
+            if str((pull.get("head") or {}).get("ref", "")).startswith(prefix):
+                return self._summary(pull)
+        return None
