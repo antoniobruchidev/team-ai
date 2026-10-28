@@ -17,6 +17,8 @@ export interface NodeTypeInfo {
   config_schema: Record<string, unknown>
   ui: Record<string, unknown>
   /** Set on a library node type (`lib:<name>@<v>`); null on every other. */
+  /** The card offers a `tools` handle: tool edges may end here (llm_call). */
+  accepts_tools?: boolean
   library?: { name: string; version: number; effect: 'read' | 'write'; secrets: string[]; packages: string[] } | null
 }
 
@@ -109,6 +111,8 @@ export type EventType =
   | 'write_approval_requested'
   | 'write_approval_decided'
   | 'log'
+  | 'tool_called'
+  | 'tool_result'
   | 'usage'
   | 'operator_woken'
   | 'operator_emitted'
@@ -174,6 +178,22 @@ export interface NodeHistoryEntry {
   finished_at: number | null
   usage: Record<string, unknown> | null
   outputs: Record<string, unknown> | null
+}
+
+/** `GET /api/workflows/{slug}/nodes/{id}/last-run`: the node's latest finished execution. */
+export interface LastRun {
+  run_id: string
+  iteration: number
+  status: string
+  started_at: number | null
+  finished_at: number | null
+  inputs: Record<string, unknown> | null
+  outputs: Record<string, unknown> | null
+  error: string | null
+  logs: { ts: number; level: string; message: string }[]
+  tool_calls: { ts: number; tool: string; arguments: Record<string, unknown>; outputs?: Record<string, unknown>; error?: string }[]
+  /** The LLM node that called this one as a tool, if it ran that way. */
+  called_by: string | null
 }
 
 export type OperatorMode = 'edit' | 'monitor'

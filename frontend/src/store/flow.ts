@@ -91,7 +91,7 @@ export function createFlowNodeMapper() {
 export function loopLanes(workflow: Workflow): Record<string, number> {
   const x = new Map(workflow.nodes.map((n) => [n.id, n.position.x]))
   const spans = workflow.edges
-    .filter((e) => x.has(e.source) && x.has(e.target) && x.get(e.target)! <= x.get(e.source)!)
+    .filter((e) => e.kind !== 'tool' && x.has(e.source) && x.has(e.target) && x.get(e.target)! <= x.get(e.source)!)
     .map((e) => ({ id: e.id, from: x.get(e.target)!, to: x.get(e.source)! }))
     .sort((a, b) => a.from - b.from || a.to - b.to || a.id.localeCompare(b.id))
   const laneEnd: number[] = [] // rightmost x occupied per lane
@@ -116,7 +116,7 @@ export function toFlowEdges(workflow: Workflow | null, selectedEdges: Set<string
     sourceHandle: e.source_port,
     target: e.target,
     targetHandle: e.target_port,
-    className: isBackEdge(e, workflow) ? 'edge-back' : undefined,
+    className: e.kind === 'tool' ? 'edge-tool' : isBackEdge(e, workflow) ? 'edge-back' : undefined,
     selected: selectedEdges.has(e.id),
   }))
 }

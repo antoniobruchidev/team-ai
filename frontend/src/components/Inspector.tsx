@@ -2,14 +2,14 @@ import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api/client'
 import { isLive, lastNodeRow, useRun } from '../store/run'
 import { useWorkflow } from '../store/workflow'
-import type { NodeHistoryEntry, NodeTypeInfo, WfNode } from '../types'
+import type { LastRun, NodeHistoryEntry, NodeTypeInfo, WfNode } from '../types'
 import OutputView from './OutputView'
-import { fmtCost, fmtDuration, shortId } from './runpanel/format'
+import { fmtClock, fmtCost, fmtDuration, pretty, shortId } from './runpanel/format'
 import SaveToLibrary from './SaveToLibrary'
 import SchemaForm from './SchemaForm'
 import SecretFields from './SecretFields'
 
-const TABS = ['Config', 'Last output', 'History', 'Notes'] as const
+const TABS = ['Config', 'Last run', 'History', 'Notes'] as const
 type Tab = (typeof TABS)[number]
 
 function TitleInput({ node, info }: { node: WfNode; info: NodeTypeInfo | undefined }) {
@@ -35,19 +35,86 @@ function TitleInput({ node, info }: { node: WfNode; info: NodeTypeInfo | undefin
   )
 }
 
-function LastOutput({ nodeId }: { nodeId: string }) {
-  const runId = useRun((s) => s.run?.id)
-  const byIter = useRun((s) => s.outputs[nodeId])
-  const iterations = byIter ? Object.keys(byIter).map(Number) : []
-  if (!runId || !iterations.length) return <div className="insp-muted">No output in the current run</div>
-  const last = Math.max(...iterations)
+const fmtDateTime = (ts: number | null) => (ts == null ? '–' : new Date(ts * 1000).toLocaleString())
+
+/** The node's latest finished execution from the server; refetched when it finishes in the live run. */
+function LastRunView({ slug, nodeId }: { slug: string; nodeId: string }) {
+  const [last, setLast] = useState<LastRun | null | undefined>(undefined)
+  const [error, setError] = useState<string | null>(null)
+  // Changes whenever the node finishes or fails an iteration, or a tool call to it returns.
+  const finished = useRun((s) => {
+    const n = s.nodes[nodeId]
+    const settled = n && (n.status === 'done' || n.status === 'failed')
+    const calls = s.toolCalls.filter((c) => c.toolNodeId === nodeId && c.done).length
+    return `${settled ? `${n.iteration}:${n.status}` : ''}|${calls}`
+  })
+  const title = useWorkflow((s) => {
+    const caller = last?.called_by
+    return caller ? (s.workflow?.nodes.find((n) => n.id === caller)?.title || caller) : ''
+  })
+  useEffect(() => {
+    let cancelled = false
+    api
+      .nodeLastRun(slug, nodeId)
+      .then((r) => {
+        if (cancelled) return
+        setLast(r)
+        setError(null)
+      })
+      .catch((err: unknown) => !cancelled && setError(err instanceof Error ? err.message : String(err)))
+    return () => {
+      cancelled = true
+    }
+  }, [slug, nodeId, finished])
+  if (error) return <div className="sf-error">{error}</div>
+  if (last === undefined) return <div className="insp-muted">loading…</div>
+  if (last === null) return <div className="insp-muted">No runs yet</div>
   return (
-    <>
+    <div className="last-run">
       <div className="insp-muted">
-        run #{shortId(runId)} · iteration {last}
+        run #{shortId(last.run_id)} · iteration {last.iteration}
       </div>
-      <OutputView key={`${runId}:${nodeId}:${last}`} runId={runId} outputs={byIter[last]} />
-    </>
+      {last.called_by && <div className="lr-called">Called as a tool by {title}</div>}
+      <div className="lr-meta">
+        <span className={`pill pill-${last.status}`}>{last.status}</span>
+        <span>started {fmtDateTime(last.started_at)}</span>
+        <span>ended {fmtDateTime(last.finished_at)}</span>
+      </div>
+      {last.error && <div className="sf-error">{last.error}</div>}
+      <div className="out-port-name">Inputs</div>
+      <OutputView key={`${last.run_id}:${nodeId}:in`} runId={last.run_id} outputs={last.inputs ?? {}} />
+      <div className="out-port-name">Outputs</div>
+      <OutputView key={`${last.run_id}:${nodeId}:out`} runId={last.run_id} outputs={last.outputs ?? {}} />
+      {last.logs.length > 0 && (
+        <>
+          <div className="out-port-name">Log</div>
+          <div className="rp-log">
+            {last.logs.map((l, i) => (
+              <div key={i} className={`rp-logline lvl-${l.level}`}>
+                <span className="rp-note">{fmtClock(l.ts)}</span>
+                <span>{l.message}</span>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+      {last.tool_calls.length > 0 && (
+        <>
+          <div className="out-port-name">Tool calls</div>
+          {last.tool_calls.map((c, i) => (
+            <div key={i} className="lr-tool">
+              <span className="rp-tool-name">{c.tool}</span> <span className="rp-note">{fmtClock(c.ts)}</span>
+              <pre className="out-pre">{pretty(c.arguments)}</pre>
+              {c.error !== undefined ? (
+                <div className="out-error">{c.error}</div>
+              ) : (
+                <OutputView key={`${last.run_id}:${nodeId}:tool${i}`} runId={last.run_id} outputs={c.outputs ?? {}} />
+              )}
+            </div>
+          ))}
+        </>
+      )}
+    </div>
   )
 }
 
@@ -186,7 +253,7 @@ export default function Inspector() {
           ) : (
             <div className="insp-muted">Unknown node type “{node.type}”</div>
           ))}
-        {tab === 'Last output' && <LastOutput nodeId={node.id} />}
+        {tab === 'Last run' && slug && <LastRunView key={node.id} slug={slug} nodeId={node.id} />}
         {tab === 'History' && slug && <History key={node.id} slug={slug} nodeId={node.id} />}
         {tab === 'Notes' && (
           <textarea

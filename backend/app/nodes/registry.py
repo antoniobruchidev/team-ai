@@ -46,6 +46,7 @@ class Registry:
                 "config_schema": t.config_schema(),
                 "ui": t.ui,
                 "library": t.library(),
+                "accepts_tools": t.accepts_tools,
             }
             for t in self._types.values()
         ]

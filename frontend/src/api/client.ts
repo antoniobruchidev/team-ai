@@ -1,4 +1,5 @@
 import type {
+  LastRun,
   ModelsResponse,
   NodeHistoryEntry,
   LibraryRow,
@@ -92,6 +93,8 @@ export const api = {
     request<{ value: unknown }>('GET', `/api/runs/${enc(runId)}/blobs/${enc(blobId)}`),
   nodeHistory: (slug: string, nodeId: string) =>
     request<NodeHistoryEntry[]>('GET', `/api/workflows/${enc(slug)}/nodes/${enc(nodeId)}/history`),
+  nodeLastRun: (slug: string, nodeId: string) =>
+    request<LastRun | null>('GET', `/api/workflows/${enc(slug)}/nodes/${enc(nodeId)}/last-run`),
   operator: (slug: string) => request<OperatorStatus>('GET', `/api/workflows/${enc(slug)}/operator`),
   startOperator: (slug: string) =>
     request<OperatorStatus>('POST', `/api/workflows/${enc(slug)}/operator/start`),

@@ -83,3 +83,13 @@ def test_parse_config_validation_error():
         reg.parse_config("switch", {"labels": "not-a-list"})
     with pytest.raises(ValidationError):
         reg.ports_for("switch", {})
+
+
+def test_export_reports_accepts_tools():
+    from app.nodes.builtin import register_builtin
+
+    reg = Registry()
+    register_builtin(reg)
+    rows = {r["name"]: r for r in reg.export()}
+    assert rows["llm_call"]["accepts_tools"] is True
+    assert rows["goal"]["accepts_tools"] is False

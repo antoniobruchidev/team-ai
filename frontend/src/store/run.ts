@@ -41,6 +41,23 @@ export interface LogLine {
   message: string
 }
 
+/** One tool call an LLM node made: the tool node ran inside the LLM's step. */
+export interface ToolCall {
+  /** The calling LLM node and its iteration; the call renders under that step. */
+  llmId: string
+  iteration: number
+  /** The tool's name as the model saw it, and the node that ran it. */
+  tool: string
+  toolNodeId: string
+  arguments: unknown
+  /** Set by tool_result: the outputs (blob references allowed) or the error. */
+  done: boolean
+  outputs?: Record<string, unknown>
+  error?: string
+  /** The tool node's own log lines and write approvals while the call was open. */
+  notes: { ts: number; text: string }[]
+}
+
 export interface OpenWake {
   port: string
   iteration: number
@@ -68,6 +85,7 @@ export interface RunData {
   nodes: Record<string, NodeRunState>
   timeline: TimelineRow[]
   log: LogLine[]
+  toolCalls: ToolCall[]
   outputs: Record<string, Record<number, Record<string, unknown>>>
   cost: number
   tokensIn: number
@@ -118,6 +136,7 @@ export function initialRunData(): RunData {
     nodes: {},
     timeline: [],
     log: [],
+    toolCalls: [],
     outputs: {},
     cost: 0,
     tokensIn: 0,
@@ -184,8 +203,29 @@ export function costByNode(timeline: TimelineRow[]): [string, { title: string; r
 export const lastNodeRow = (timeline: TimelineRow[], nodeId: string): TimelineRow | undefined =>
   timeline.findLast((r) => r.nodeId === nodeId && r.kind !== 'note')
 
+/** A tool node's log and write-approval events land on that node, not on the LLM that called it;
+ * while a call to it is open they are also kept with the call so the timeline can show them there. */
+function noteOnOpenCall<S extends RunData>(state: S, e: RunEvent): S {
+  if (!e.node_id) return state
+  const at = state.toolCalls.findLastIndex((c) => !c.done && c.toolNodeId === e.node_id)
+  if (at < 0) return state
+  const p = e.payload ?? {}
+  const text =
+    e.type === 'log'
+      ? `${String(p.level ?? 'info')}: ${String(p.message ?? '')}`
+      : e.type === 'write_approval_requested'
+        ? 'write approval requested'
+        : `write ${p.approved === true ? 'approved' : 'rejected'}`
+  const toolCalls = [...state.toolCalls]
+  toolCalls[at] = { ...toolCalls[at], notes: [...toolCalls[at].notes, { ts: e.ts, text }] }
+  return { ...state, toolCalls }
+}
+
 /** Pure reducer: folds one run event into the run state. */
 export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (nodeId: string) => string): S {
+  if (e.type === 'log' || e.type === 'write_approval_requested' || e.type === 'write_approval_decided') {
+    state = noteOnOpenCall(state, e)
+  }
   const id = e.node_id
   const p = e.payload ?? {}
   const node = id ? state.nodes[id] : undefined
@@ -324,6 +364,33 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
       const line: LogLine = { ts: e.ts, level: String(p.level ?? 'info'), nodeId: id, message: String(p.message ?? '') }
       const log = state.log.length >= LOG_CAP ? [...state.log.slice(-(LOG_CAP - 1)), line] : [...state.log, line]
       return { ...state, log }
+    }
+
+    case 'tool_called': {
+      if (!id) return state
+      const call: ToolCall = {
+        llmId: id,
+        iteration: e.iteration ?? 1,
+        tool: String(p.tool ?? ''),
+        toolNodeId: String(p.node_id ?? ''),
+        arguments: p.arguments,
+        done: false,
+        notes: [],
+      }
+      return { ...state, toolCalls: [...state.toolCalls, call] }
+    }
+
+    case 'tool_result': {
+      const at = state.toolCalls.findLastIndex((c) => !c.done && c.llmId === id && c.toolNodeId === String(p.node_id ?? ''))
+      if (at < 0) return state
+      const toolCalls = [...state.toolCalls]
+      const error = typeof p.error === 'string' ? p.error : undefined
+      toolCalls[at] = {
+        ...toolCalls[at],
+        done: true,
+        ...(error !== undefined ? { error } : { outputs: (p.outputs ?? {}) as Record<string, unknown> }),
+      }
+      return { ...state, toolCalls }
     }
 
     case 'operator_woken':

@@ -1,5 +1,6 @@
 import { BaseEdge, getBezierPath, useInternalNode, type EdgeProps } from '@xyflow/react'
 import { memo } from 'react'
+import { TOOL_OUT } from '../../store/workflow'
 import { LOOP_GAP, isBackward, loopPath } from './path'
 
 /**
@@ -21,11 +22,12 @@ function HarnessEdge({
   style,
   interactionWidth,
   data,
+  sourceHandleId,
 }: EdgeProps) {
   const src = useInternalNode(source)
   const tgt = useInternalNode(target)
   let path: string
-  if (isBackward(sourceX, targetX)) {
+  if (isBackward(sourceX, targetX) && sourceHandleId !== TOOL_OUT) {
     const bottom = (n: typeof src) =>
       n ? n.internals.positionAbsolute.y + (n.measured.height ?? 0) : Number.NEGATIVE_INFINITY
     const belowY = Math.max(bottom(src), bottom(tgt), sourceY, targetY) + LOOP_GAP

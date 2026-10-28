@@ -1,7 +1,7 @@
-import { isLive, useRun } from '../../store/run'
+import { isLive, useRun, type ToolCall } from '../../store/run'
 import { PortValue } from '../OutputView'
 import { useWorkflow } from '../../store/workflow'
-import { fmtCost, fmtDuration } from './format'
+import { fmtClock, fmtCost, fmtDuration, pretty } from './format'
 
 function useColorFor() {
   const workflow = useWorkflow((s) => s.workflow)
@@ -13,7 +13,39 @@ function useColorFor() {
   }
 }
 
+function ToolCallRows({ runId, call }: { runId: string | undefined; call: ToolCall }) {
+  const args = call.arguments === undefined ? '' : pretty(call.arguments)
+  return (
+    <>
+      <tr className="rp-tool-row">
+        <td colSpan={5}>
+          <span className="rp-tool-name">{call.tool}</span>
+          {call.toolNodeId && <span className="rp-note"> ({call.toolNodeId})</span>}
+          {args && <pre className="out-pre">{args}</pre>}
+          {!call.done && <div className="rp-note">running…</div>}
+          {call.error !== undefined && <div className="out-error">{call.error}</div>}
+          {call.outputs &&
+            Object.entries(call.outputs).map(([port, value]) => (
+              <div key={port} className="out-port">
+                <div className="out-port-name">{port}</div>
+                {runId ? <PortValue runId={runId} value={value} /> : <pre className="out-pre">{pretty(value)}</pre>}
+              </div>
+            ))}
+        </td>
+      </tr>
+      {call.notes.map((n, i) => (
+        <tr key={i} className="rp-tool-row rp-tool-note">
+          <td colSpan={5}>
+            <span className="rp-note">{fmtClock(n.ts)}</span> {n.text}
+          </td>
+        </tr>
+      ))}
+    </>
+  )
+}
+
 export default function TimelineTab() {
+  const toolCalls = useRun((s) => s.toolCalls)
   const timeline = useRun((s) => s.timeline)
   const run = useRun((s) => s.run)
   const status = useRun((s) => s.status)
@@ -47,7 +79,7 @@ export default function TimelineTab() {
           </tr>
         </thead>
         <tbody>
-          {timeline.map((r, i) => (
+          {timeline.map((r, i) => [
             <tr key={i} title={r.note}>
               <td>
                 <span className="rp-dot" style={{ background: colorFor(r.nodeId) }} />
@@ -60,8 +92,13 @@ export default function TimelineTab() {
               </td>
               <td>{fmtDuration(r.durationMs)}</td>
               <td>{r.cost !== undefined ? fmtCost(r.cost) : '–'}</td>
-            </tr>
-          ))}
+            </tr>,
+            ...(r.kind === 'note'
+              ? []
+              : toolCalls
+                  .filter((c) => c.llmId === r.nodeId && c.iteration === r.iteration)
+                  .map((c, j) => <ToolCallRows key={`${i}:${j}`} runId={run?.id} call={c} />)),
+          ])}
         </tbody>
       </table>
     </>

@@ -64,7 +64,25 @@ const SAVE_DEBOUNCE_MS = 500
 const CONFLICT_RETRY_MS = 2000 // after two 409s in a row: back off, then save the merge again
 const PORTS_DEBOUNCE_MS = 300
 
+export const TOOL_OUT = 'tool'
+export const TOOL_IN = 'tools'
+
+/** Whether tool edges lead from `from` to `to` (connecting `to` as a tool of `from` would close a cycle). */
+function reachesByTool(edges: WfEdge[], from: string, to: string): boolean {
+  const seen = new Set<string>()
+  const todo = [from]
+  while (todo.length) {
+    const id = todo.pop()!
+    if (id === to) return true
+    if (seen.has(id)) continue
+    seen.add(id)
+    for (const e of edges) if (e.kind === 'tool' && e.source === id) todo.push(e.target)
+  }
+  return false
+}
+
 export function isBackEdge(edge: WfEdge, workflow: Workflow): boolean {
+  if (edge.kind === 'tool') return false
   if (edge.back) return true
   const src = workflow.nodes.find((n) => n.id === edge.source)
   return src?.type === 'loop' && edge.source_port === 'retry'
@@ -130,6 +148,7 @@ function newId(type: string, taken: Set<string>): string {
  * that node prunes its own edges when its refresh lands.
  */
 function vanishedPort(e: WfEdge, nodeId: string, ports: NodePorts): string | null {
+  if (e.kind === 'tool') return null // tool handles are fixed on the card, not config-derived ports
   if (e.target === nodeId && !ports.inputs.some((p) => p.name === e.target_port)) return e.target_port
   if (e.source === nodeId && !ports.outputs.some((p) => p.name === e.source_port)) return e.source_port
   return null
@@ -196,6 +215,22 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     const node = get().workflow?.nodes.find((n) => n.id === id)
     const info = node && get().registry.find((t) => t.name === node.type)
     return info ? { inputs: info.inputs, outputs: info.outputs } : undefined
+  }
+
+  /** A tool edge: `tool` handle into a `tools` handle of a node type that accepts tools. */
+  const connectTool = (req: EdgeRequest): boolean => {
+    const wf = get().workflow
+    if (!wf || req.source_port !== TOOL_OUT || req.target_port !== TOOL_IN) return false
+    const src = wf.nodes.find((n) => n.id === req.source)
+    const tgt = wf.nodes.find((n) => n.id === req.target)
+    if (!src || !tgt || src.id === tgt.id) return false
+    if (src.type === 'goal' || src.type === 'operator') return false
+    if (!get().registry.find((t) => t.name === tgt.type)?.accepts_tools) return false
+    const id = `${req.source}:${req.source_port}->${req.target}:${req.target_port}`
+    if (wf.edges.some((e) => e.id === id)) return false
+    if (reachesByTool(wf.edges, req.target, req.source)) return false
+    edit((w) => ({ ...w, edges: [...w.edges, { id, ...req, kind: 'tool', back: false }] }))
+    return true
   }
 
   const scheduleSave = (delayMs = SAVE_DEBOUNCE_MS) => {
@@ -466,6 +501,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     connect: (req) => {
       const wf = get().workflow
       if (!wf) return false
+      if (req.source_port === TOOL_OUT || req.target_port === TOOL_IN) return connectTool(req)
       const src = portsOf(req.source)?.outputs.find((p) => p.name === req.source_port)
       const tgt = portsOf(req.target)?.inputs.find((p) => p.name === req.target_port)
       if (!src || !tgt) return false
@@ -488,7 +524,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     },
 
     toggleBack: (id) => {
-      if (!get().workflow?.edges.some((e) => e.id === id)) return
+      if (!get().workflow?.edges.some((e) => e.id === id && e.kind !== 'tool')) return
       edit((w) => ({ ...w, edges: w.edges.map((e) => (e.id === id ? { ...e, back: !e.back } : e)) }))
     },
 

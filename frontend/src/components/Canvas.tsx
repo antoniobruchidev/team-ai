@@ -13,7 +13,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react'
 import { useRun } from '../store/run'
 import { createFlowNodeMapper, toFlowEdges, type HarnessFlowNode, type Measured } from '../store/flow'
-import { useWorkflow, type Position } from '../store/workflow'
+import { TOOL_IN, TOOL_OUT, useWorkflow, type Position } from '../store/workflow'
 import { LIBRARY_SEARCH_ID, NODE_DRAG_MIME } from './Library'
 import HarnessEdge from './edges/HarnessEdge'
 import BaseNode from './nodes/BaseNode'
@@ -171,6 +171,12 @@ export default function Canvas() {
     setCanvasMenu({ x: e.clientX, y: e.clientY, nodeId: node.id })
   }, [])
 
+  // A tool handle only joins a tools handle (and the store vets the rest on drop).
+  const isValidConnection = useCallback(
+    (c: Edge | Connection) => (c.sourceHandle === TOOL_OUT) === (c.targetHandle === TOOL_IN),
+    [],
+  )
+
   const onConnect = useCallback((c: Connection) => {
     if (!c.sourceHandle || !c.targetHandle) return
     useWorkflow.getState().connect({
@@ -219,6 +225,7 @@ export default function Canvas() {
           onPaneContextMenu={onPaneContextMenu}
           onNodeContextMenu={onNodeContextMenu}
           onConnect={onConnect}
+          isValidConnection={isValidConnection}
           deleteKeyCode={['Delete', 'Backspace']}
           snapToGrid
           snapGrid={[8, 8]}

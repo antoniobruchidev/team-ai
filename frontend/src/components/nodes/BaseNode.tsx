@@ -4,6 +4,7 @@ import type { PortInfo } from '../../types'
 import type { HarnessFlowNode } from '../../store/flow'
 import { useApprovals } from '../../store/approvals'
 import { useRun } from '../../store/run'
+import { TOOL_IN, TOOL_OUT } from '../../store/workflow'
 import NodeNotices from './NodeNotices'
 import OperatorBody from './OperatorBody'
 
@@ -38,6 +39,7 @@ function BaseNode({ data, selected }: NodeProps<HarnessFlowNode>) {
   const summary = summarize(node.config).split('\n')[0]
   const run = useRun((s) => s.nodes[node.id])
   const writing = useRun((s) => s.pendingWrites.find((w) => w.nodeId === node.id)?.approvalId)
+  const canBeTool = node.type !== 'goal' && node.type !== 'operator'
   const status = run && run.status !== 'idle' ? ` node-${run.status}` : ''
   return (
     <div
@@ -59,6 +61,18 @@ function BaseNode({ data, selected }: NodeProps<HarnessFlowNode>) {
           {ports.outputs.map((p) => renderPort(p, 'out'))}
         </div>
       </div>
+      {canBeTool && (
+        <Handle type="source" position={Position.Top} id={TOOL_OUT} className="hhandle tool" title="offer this node as a tool to an LLM" />
+      )}
+      {info?.accepts_tools && (
+        <Handle type="target" position={Position.Bottom} id={TOOL_IN} className="hhandle tool" title="tools: attach tool nodes" />
+      )}
+      {(canBeTool || info?.accepts_tools) && (
+        <div className="hnode-tools">
+          <span>{info?.accepts_tools ? 'tools' : ''}</span>
+          <span>{canBeTool ? 'as tool' : ''}</span>
+        </div>
+      )}
       <NodeNotices node={node} info={info} />
       {node.type === 'operator' && <OperatorBody outputs={ports.outputs} />}
       {writing !== undefined && (
