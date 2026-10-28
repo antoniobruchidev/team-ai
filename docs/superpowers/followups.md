@@ -47,3 +47,6 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
 - **Edit has no revision guard.** Two tabs editing one ticket overwrite each other without either seeing it. Send the base revision and answer 409 on a mismatch, as Send does.
 - **An open ticket detail does not refresh.** Only the list polls, so a detail keeps showing `returned` after the operator revises, or `sent` after the poll marks it merged, until the owner picks the ticket again.
 - **The GitHub token probe does not check the Issues write permission.** A read-only token is accepted and fails at the first Send.
+- **A token stored before the operator got its own OS user stays readable** by the operator's Bash until the owner presses Forget; the GitHub dialog refuses new tokens then but does not suggest Forget.
+- **`Bash(git push origin claude/*)` also matches `claude/x:other`**, which pushes to (or deletes) another unprotected branch. Branch protection still guards `main`; a push wrapper that checks the refspec would close it.
+- **The first real Send to Claude is the end-to-end test** of the workflow: issue, session, a pull request opened by Claude's app (not a link), your approval, merge, pull, closed and woken.

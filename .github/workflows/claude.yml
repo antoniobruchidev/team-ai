@@ -47,27 +47,28 @@ jobs:
 
       # The session never pushes to main: branch protection enforces it, and
       # the issue note says so. It works on claude/issue-<n>-... and opens the PR
-      # itself with `gh` (GH_TOKEN), so the PR author is github-actions[bot] and
-      # the owner can approve it. Git is allowed only by named subcommands: a
+      # itself with `gh pr create` (the action authenticates `gh` as Claude's app),
+      # so the PR author is the app's bot and the owner can approve it. The
+      # action's own issue prompt asks for a "Create PR" link instead, which would
+      # make the owner the author, hence the appended system prompt.
+      # Git is allowed only by named subcommands: a
       # bare `git` would allow `-c` options that run any command.
       - name: Claude (subscription)
         if: contains(toJSON(github.event.issue.labels.*.name), '"claude:subscription"')
         uses: anthropics/claude-code-action@d70510b174a1244958df0b03166a54912811f3e6 # v1.0.264
-        env:
-          GH_TOKEN: ${{ github.token }}
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           trigger_phrase: "@claude"
           claude_args: |
             --allowedTools "Bash(scripts/test.sh:*),Bash(scripts/test-web.sh:*),Bash(gh pr create:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git commit:*),Bash(git checkout -b claude/*),Bash(git switch -c claude/*),Bash(git push origin claude/*),Bash(git push -u origin claude/*)"
+            --append-system-prompt "When your change is committed and pushed, open the pull request yourself with gh pr create, with Closes #<issue number> in its body. Never post a link for someone else to create it."
 
       - name: Claude (API key)
         if: contains(toJSON(github.event.issue.labels.*.name), '"claude:api"')
         uses: anthropics/claude-code-action@d70510b174a1244958df0b03166a54912811f3e6 # v1.0.264
-        env:
-          GH_TOKEN: ${{ github.token }}
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           trigger_phrase: "@claude"
           claude_args: |
             --allowedTools "Bash(scripts/test.sh:*),Bash(scripts/test-web.sh:*),Bash(gh pr create:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git commit:*),Bash(git checkout -b claude/*),Bash(git switch -c claude/*),Bash(git push origin claude/*),Bash(git push -u origin claude/*)"
+            --append-system-prompt "When your change is committed and pushed, open the pull request yourself with gh pr create, with Closes #<issue number> in its body. Never post a link for someone else to create it."

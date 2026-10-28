@@ -150,11 +150,16 @@ async def lifespan(app: FastAPI):
         # The running code is this commit until the next restart, whatever `git pull` does meanwhile.
         app.state.startup_head = await startup_head(_run_git)
 
+        # The Watcher and a refresh can both finish a poll at once; one check at a time keeps
+        # the wake (sent before close_live) from going out twice for one ticket.
+        live_lock = asyncio.Lock()
+
         async def check_live():
-            try:
-                await live_check(app.state.tickets, app.state.git, wake, run_store, app.state.startup_head)
-            except Exception:  # noqa: BLE001 - a failed check must not stop the app
-                log.exception("live check failed")
+            async with live_lock:
+                try:
+                    await live_check(app.state.tickets, app.state.git, wake, run_store, app.state.startup_head)
+                except Exception:  # noqa: BLE001 - a failed check must not stop the app
+                    log.exception("live check failed")
 
         app.state.check_live = check_live
         watcher = Watcher(app.state.tickets, app.state.github, on_changed=check_live)
