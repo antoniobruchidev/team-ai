@@ -3,7 +3,7 @@ import threading
 import pytest
 
 from app.api.voice import paste_bytes
-from app.voice.transcriber import TranscribeError
+from app.voice.transcriber import TranscribeError, TranscribeTimeout
 
 
 class FakeProc:
@@ -56,6 +56,10 @@ def test_paste_wraps_and_submits():
 
 def test_paste_strips_escapes():
     assert paste_bytes("a\x1b[201~b\x07c\n") == b"\x1b[200~a[201~bc\n\x1b[201~\r"
+
+
+def test_paste_strips_c1_controls():
+    assert paste_bytes("a\u009b201~b") == b"\x1b[200~a201~b\x1b[201~\r"
 
 
 def test_paste_strips_del_and_keeps_tab():
@@ -135,9 +139,16 @@ def test_voice_operator_token_403(client, operator, proc):
     assert operator.post("/api/workflows/flow/operator/voice", files=_clip()).status_code == 403
 
 
-@pytest.mark.parametrize("message,status", [("transcriber timed out", 504), ("transcriber failed: boom", 502)])
-def test_voice_transcribe_errors(client, proc, message, status):
-    client.app.state.transcriber = FakeTranscriber(error=TranscribeError(message))
+@pytest.mark.parametrize(
+    "error,status",
+    [
+        (TranscribeTimeout("transcriber timed out"), 504),
+        (TranscribeError("transcriber failed: boom"), 502),
+        (TranscribeError("transcriber failed: Connection timed out"), 502),
+    ],
+)
+def test_voice_transcribe_errors(client, proc, error, status):
+    client.app.state.transcriber = FakeTranscriber(error=error)
     r = client.post("/api/workflows/flow/operator/voice", files=_clip())
     assert r.status_code == status
     assert proc.writes == []
@@ -191,3 +202,35 @@ def test_key_not_running_409(client):
 def test_key_operator_token_403(client, operator, proc):
     assert operator.post("/api/workflows/flow/operator/key", json={"key": "1"}).status_code == 403
     assert proc.writes == []
+
+
+def test_voice_slot_released_after_502(client, proc):
+    client.app.state.transcriber = FakeTranscriber(error=TranscribeError("transcriber failed: x"))
+    assert client.post("/api/workflows/flow/operator/voice", files=_clip()).status_code == 502
+    client.app.state.transcriber = FakeTranscriber("ok")
+    assert client.post("/api/workflows/flow/operator/voice", files=_clip()).status_code == 200
+
+
+def test_voice_missing_audio_field_422(client, proc):
+    client.app.state.transcriber = FakeTranscriber()
+    r = client.post("/api/workflows/flow/operator/voice", files={"other": ("a.webm", b"x", "audio/webm")})
+    assert r.status_code == 422
+    assert proc.writes == []
+
+
+def test_voice_upload_closed_on_error(client, proc, monkeypatch):
+    from starlette.datastructures import UploadFile
+
+    closed = []
+    real = UploadFile.close
+
+    async def spy(self):
+        closed.append(self.filename)
+        await real(self)
+
+    monkeypatch.setattr(UploadFile, "close", spy)
+    client.app.state.transcriber = FakeTranscriber(error=TranscribeError("transcriber failed: x"))
+    assert client.post("/api/workflows/flow/operator/voice", files=_clip()).status_code == 502
+    assert closed == ["clip.webm"]
+    assert client.post("/api/workflows/flow/operator/voice", files=_clip(name="a.exe", kind="x/y")).status_code == 415
+    assert closed == ["clip.webm", "a.exe"]

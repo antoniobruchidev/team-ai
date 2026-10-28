@@ -97,7 +97,6 @@ async def lifespan(app: FastAPI):
         app.state.operator.clear_leftovers()
         app.state.telegram = TelegramService(settings, run_store)
         (settings.tokens_dir / "voice").mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.chmod(settings.tokens_dir / "voice", 0o700)
         app.state.transcriber = Transcriber(settings)
         app.state.github = GitHubService(settings)
         for id in await app.state.tickets.reset_stranded():

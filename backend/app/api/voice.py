@@ -1,4 +1,3 @@
-import asyncio
 import contextlib
 import logging
 import os
@@ -11,7 +10,7 @@ from pydantic import BaseModel
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from app.api.identity import require_owner
-from app.voice.transcriber import TranscribeError
+from app.voice.transcriber import TranscribeError, TranscribeTimeout
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -29,7 +28,7 @@ _KEEP = {"\n", "\t"}
 def paste_bytes(text: str) -> bytes:
     """The text as one bracketed paste, then Enter. Escapes and other control characters are
     removed first, so nothing in a transcript can end the paste early or act as a keystroke."""
-    clean = "".join(c for c in text if c in _KEEP or (ord(c) >= 0x20 and ord(c) != 0x7F))
+    clean = "".join(c for c in text if c in _KEEP or (ord(c) >= 0x20 and not 0x7F <= ord(c) <= 0x9F))
     return b"\x1b[200~" + clean.encode() + b"\x1b[201~\r"
 
 
@@ -68,6 +67,7 @@ async def send_voice(slug: str, request: Request) -> dict:
         raise HTTPException(409, "a clip is already being transcribed")
     busy.add(slug)
     path: str | None = None
+    form = None
     try:
         parser = MultiPartParser(request.headers, _capped(request), max_part_size=MAX_CLIP)
         try:
@@ -90,18 +90,19 @@ async def send_voice(slug: str, request: Request) -> dict:
                 if size > MAX_CLIP:
                     raise HTTPException(413, "the clip is larger than 10 MB")
                 out.write(chunk)
-        await upload.close()
         try:
             text = await request.app.state.transcriber.transcribe(Path(path))
         except TranscribeError as e:
             log.warning("voice clip for %s failed: %s", slug, e)
-            raise HTTPException(504 if "timed out" in str(e) else 502, str(e)) from None
+            raise HTTPException(504 if isinstance(e, TranscribeTimeout) else 502, str(e)) from None
         if not text:
             return {"text": ""}
         proc.write(paste_bytes(text))
         return {"text": text}
     finally:
         busy.discard(slug)
+        if form is not None:
+            await form.close()
         if path is not None:
             with contextlib.suppress(OSError):
                 os.unlink(path)

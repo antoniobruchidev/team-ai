@@ -18,6 +18,10 @@ class TranscribeError(Exception):
     pass
 
 
+class TranscribeTimeout(TranscribeError):
+    pass
+
+
 class Transcriber:
     """Keeps one faster-whisper worker loaded; calls are serialised."""
 
@@ -120,7 +124,7 @@ class Transcriber:
             except asyncio.TimeoutError:
                 await self._kill()
                 tail = self._stderr_tail()
-                raise TranscribeError(
+                raise TranscribeTimeout(
                     "transcriber timed out" + (f": {tail}" if tail else "")) from None
             except TranscribeError:
                 raise
