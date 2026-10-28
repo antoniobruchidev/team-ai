@@ -35,4 +35,4 @@ Stage 2a plan to a local session.
 
 Ticket review plan: `docs/superpowers/plans/2026-10-28-harness-canvas-ticket-review.md`
 against spec `docs/superpowers/specs/2026-10-28-harness-canvas-ticket-review-design.md`,
-on branch `feat/ticket-review`.
+Merged to main 2026-10-28. Next: the Codespaces node brainstorm, then `docs/superpowers/followups.md`.
