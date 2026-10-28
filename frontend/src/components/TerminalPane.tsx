@@ -58,11 +58,11 @@ async function copyText(text: string): Promise<void> {
 
 const SCREEN_THROTTLE_MS = 150
 
-/** The rows the terminal shows right now, top to bottom. */
-function viewportRows(term: Terminal): string[] {
+/** The live screen, top to bottom: the bottom page of the buffer, wherever the user has scrolled. */
+function liveRows(term: Terminal): string[] {
   const buf = term.buffer.active
   const rows: string[] = []
-  for (let i = buf.viewportY; i < buf.viewportY + term.rows; i++) {
+  for (let i = buf.baseY; i < buf.baseY + term.rows; i++) {
     rows.push(buf.getLine(i)?.translateToString(true) ?? '')
   }
   return rows
@@ -75,7 +75,7 @@ interface TerminalPaneProps {
   readOnly?: boolean
   /** Fills its container instead of floating over the canvas. */
   fill?: boolean
-  /** Called after output is written (at most every 150 ms) with the visible rows. */
+  /** Called after output is written (at most every 150 ms) with the live screen rows. */
   onScreen?: (lines: string[]) => void
 }
 
@@ -122,7 +122,7 @@ export default function TerminalPane({ slug, popout, readOnly, fill, onScreen }:
       if (disposed || !onScreenRef.current || screenTimer !== null) return
       screenTimer = setTimeout(() => {
         screenTimer = null
-        onScreenRef.current?.(viewportRows(term))
+        onScreenRef.current?.(liveRows(term))
       }, SCREEN_THROTTLE_MS)
     }
     // Claude Code draws its own selection and copies it with OSC 52 ("c;<base64>").

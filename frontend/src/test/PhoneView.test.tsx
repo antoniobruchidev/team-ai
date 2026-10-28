@@ -18,7 +18,7 @@ const term = vi.hoisted(() => ({
   dispose: vi.fn(),
   loadAddon: vi.fn(),
   parser: { registerOscHandler: vi.fn() },
-  buffer: { active: { length: 0, viewportY: 0, getLine: ((): unknown => undefined) as (i: number) => unknown } },
+  buffer: { active: { length: 0, baseY: 0, viewportY: 0, getLine: ((): unknown => undefined) as (i: number) => unknown } },
   textarea: undefined as unknown as HTMLTextAreaElement,
   cols: 40,
   rows: 3,
@@ -77,7 +77,7 @@ beforeEach(() => {
   FakeSocket.instances = []
   vi.stubGlobal('WebSocket', FakeSocket)
   term.textarea = document.createElement('textarea')
-  term.buffer.active = { length: 0, viewportY: 0, getLine: () => undefined }
+  term.buffer.active = { length: 0, baseY: 0, viewportY: 0, getLine: () => undefined }
   vi.spyOn(api, 'workflows').mockResolvedValue([])
   vi.spyOn(api, 'replies').mockResolvedValue([])
   useWorkflow.setState({ workflow: { slug: 'demo', name: 'Demo' } as Workflow })
@@ -190,12 +190,13 @@ describe('PhoneView', () => {
     expect(screen.getByText('boom')).toBeTruthy()
   })
 
-  it('passes the viewport rows to the footer, throttled', () => {
+  it('passes the live screen rows to the footer, throttled, even when scrolled up', () => {
     vi.useFakeTimers()
     const rows = ['a', 'b', 'c', 'd', 'e']
     term.buffer.active = {
       length: rows.length,
-      viewportY: 2,
+      baseY: 2,
+      viewportY: 0, // the user has scrolled to the top
       getLine: (i: number) => ({ translateToString: () => rows[i]! }),
     }
     const footer = vi.fn((lines: string[]) => <div>{lines.join('|')}</div>)
@@ -206,6 +207,32 @@ describe('PhoneView', () => {
       vi.advanceTimersByTime(200)
     })
     expect(screen.getByText('c|d|e')).toBeTruthy()
+  })
+
+  it('drops the old workflow menu when the slug switches', async () => {
+    vi.useFakeTimers()
+    const menu = ['Do you want to run it?', '❯ 1. Yes', '  2. No', '', 'Esc to cancel']
+    term.rows = 5
+    term.buffer.active = {
+      length: 5,
+      baseY: 0,
+      viewportY: 0,
+      getLine: (i: number) => ({ translateToString: () => menu[i]! }),
+    }
+    const sendKey = vi.spyOn(api, 'sendKey').mockResolvedValue(undefined as never)
+    render(<PhoneView setView={vi.fn()} />)
+    act(() => termSockets()[0]!.onmessage?.({ data: new ArrayBuffer(0) }))
+    act(() => {
+      vi.advanceTimersByTime(200)
+    })
+    expect(screen.getByRole('button', { name: 'Esc' })).toBeTruthy()
+    // workflow B's screen has not arrived yet
+    term.buffer.active = { length: 0, baseY: 0, viewportY: 0, getLine: () => undefined }
+    act(() => useWorkflow.setState({ workflow: { slug: 'other', name: 'Other' } as Workflow }))
+    expect(screen.queryByRole('button', { name: 'Esc' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^1\s*Yes$/ })).toBeNull()
+    expect(sendKey).not.toHaveBeenCalled()
+    term.rows = 3
   })
 
   it('test_start_shown_when_not_running', async () => {

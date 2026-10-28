@@ -10,6 +10,8 @@ import Replies from './Replies'
 import Recorder from './Recorder'
 import type { PhoneViewName } from './usePhone'
 
+const NO_LINES: string[] = []
+
 /** The phone layout: the picker on top, the operator's pane full screen and read-only, and a
  *  footer, the recorder unless a render prop replaces it. The prop gets the pane's visible rows and the workflow slug. */
 export default function PhoneView({
@@ -24,7 +26,8 @@ export default function PhoneView({
   const loaded = useOperator((s) => s.status !== null)
   const state = useOperator((s) => s.status?.state ?? 'stopped')
   const error = useOperator((s) => s.error)
-  const [lines, setLines] = useState<string[]>([])
+  // The screen is kept with the slug it came from, so a switch never shows the old menu.
+  const [screen, setScreen] = useState<{ slug: string; lines: string[] }>()
   const [listening, setListening] = useState(false)
   const [recording, setRecording] = useState(false)
   const [slot, setSlot] = useState<HTMLElement | null>(null)
@@ -38,6 +41,7 @@ export default function PhoneView({
   }, [slug])
 
   if (!slug) return <div className="phone-view" />
+  const lines = screen?.slug === slug ? screen.lines : NO_LINES
   const running = state !== 'stopped'
   const canTalk = loaded && running && state !== 'disconnected'
 
@@ -66,7 +70,7 @@ export default function PhoneView({
               </div>
             )}
             {running ? (
-              <TerminalPane slug={slug} popout={false} readOnly fill onScreen={setLines} />
+              <TerminalPane key={slug} slug={slug} popout={false} readOnly fill onScreen={(l) => setScreen({ slug, lines: l })} />
             ) : (
               <div className="phone-start">
                 <button type="button" onClick={() => void useOperator.getState().start(slug)}>
@@ -84,7 +88,7 @@ export default function PhoneView({
         ) : footer ? (
           footer(lines, slug)
         ) : (
-          <PhoneFooter slug={slug} lines={lines} running={canTalk} onBusy={setRecording} />
+          <PhoneFooter key={slug} slug={slug} lines={lines} running={canTalk} onBusy={setRecording} />
         )}
       </div>
     </div>

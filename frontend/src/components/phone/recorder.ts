@@ -53,7 +53,7 @@ export class ClipRecorder {
     }
     rec.onerror = () => this.fail()
     stream.getTracks().forEach((t) => t.addEventListener('ended', () => this.fail()))
-    rec.start()
+    rec.start(1000) // a timeslice, so audio already captured survives a recording the browser ends
     this.limit = setTimeout(this.onLimit, MAX_RECORD_MS)
   }
 

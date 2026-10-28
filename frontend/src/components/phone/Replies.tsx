@@ -60,7 +60,8 @@ function RepliesFor({
   const [replies, setReplies] = useState<OperatorReply[]>([])
   const [heard, setHeard] = useState<string[]>(() => readHeard(slug))
   const [play, setPlay] = useState<Play | null>(null)
-  const [failed, setFailed] = useState(false)
+  const [failedKey, setFailedKey] = useState<string | null>(null)
+  const [offline, setOffline] = useState(false)
   const [, tick] = useState(0)
   const stop = useRef<() => void>(() => {})
   const cur = useRef<Play | null>(null)
@@ -77,6 +78,7 @@ function RepliesFor({
       slug,
       (r) => setReplies((rows) => (rows.some((x) => replyKey(x) === replyKey(r)) ? rows : [...rows, r])),
       () => void refetch(),
+      (reason) => reason === 'gave_up' && live && setOffline(true),
     )
     const timer = setInterval(() => tick((n) => n + 1), 5000)
     return () => {
@@ -125,7 +127,7 @@ function RepliesFor({
         stop.current()
         cur.current = null
         setPlay(null)
-        setFailed(true)
+        setFailedKey(replyKey(reply))
       }
       const set = (phrase: string, waiting: boolean) => {
         cur.current = { reply, parts, i, phrase, waiting }
@@ -143,7 +145,7 @@ function RepliesFor({
   )
 
   const listen = (r: OperatorReply) => {
-    setFailed(false)
+    setFailedKey(null)
     run(r, speakParts(r.text), 0)
   }
   const step = (to: number) => cur.current && run(cur.current.reply, cur.current.parts, to)
@@ -152,24 +154,38 @@ function RepliesFor({
   const newest = [...replies].reverse().find((r) => r.notable)
   const banner = newest && !heard.includes(replyKey(newest)) ? newest : undefined
   const shown = play?.reply ?? banner
-  if (!shown) return null
+  if (!shown && !offline) return null
+  const failed = shown !== undefined && failedKey === replyKey(shown)
 
   return (
     <>
+      {offline && <div className="rec-hint">live replies stopped — reload</div>}
+      {shown && (
       <div className="reply-banner">
         {play ? (
           <span className="reply-phrase">{play.phrase ? `🔊 "${play.phrase}"` : '🔊'}</span>
         ) : (
           <>
             <span>{failed ? "Couldn't play the reply" : `New reply · ${ageText(shown.at)}`}</span>
-            {canSpeak() && (
+            {canSpeak() ? (
               <button type="button" disabled={disabled} onClick={() => listen(shown)}>
                 ▶ Listen
               </button>
+            ) : (
+              <>
+                <span className="opnode-note">no voice on this browser</span>
+                <button type="button" disabled>
+                  ▶ Listen
+                </button>
+                <button type="button" onClick={() => markHeard(shown)}>
+                  Close
+                </button>
+              </>
             )}
           </>
         )}
       </div>
+      )}
       {play &&
         slot &&
         createPortal(

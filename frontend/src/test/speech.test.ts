@@ -34,6 +34,10 @@ describe('speakParts', () => {
   it('strips emphasis underscores at word boundaries only', () => {
     expect(speakParts('__strong__ and _soft_ end')).toEqual([{ say: 'strong and soft end' }])
   })
+  it('keeps a lone asterisk between spaces and strips attached ones', () => {
+    expect(speakParts('Compute 5 * 3 now')).toEqual([{ say: 'Compute 5 * 3 now' }])
+    expect(speakParts('a* and *b')).toEqual([{ say: 'a and b' }])
+  })
   it('skips rules and stray pipes', () => {
     expect(speakParts('Hi.\n\n---\n\nA | B')).toEqual([{ say: 'Hi.\nA B' }])
   })

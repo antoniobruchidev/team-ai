@@ -24,7 +24,9 @@ class FakeRecorder {
     this.mimeType = opts?.mimeType ?? ''
     FakeRecorder.instances.push(this)
   }
-  start() {
+  startArgs: unknown[] = []
+  start(...args: unknown[]) {
+    this.startArgs = args
     this.state = 'recording'
   }
   stop() {
@@ -237,6 +239,14 @@ describe('Recorder', () => {
       await vi.advanceTimersByTimeAsync(1_500)
     })
     expect(screen.getByText(/5:00 recorded · nothing uploaded yet/)).toBeTruthy()
+  })
+})
+
+describe('timeslice', () => {
+  it('starts the recorder with a 1 s timeslice so an ended recording keeps its audio', async () => {
+    render(<Recorder slug="wf" running />)
+    await record()
+    expect(FakeRecorder.instances[0]!.startArgs).toEqual([1000])
   })
 })
 

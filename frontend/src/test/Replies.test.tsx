@@ -69,6 +69,7 @@ beforeEach(() => {
   vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance)
 })
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -172,6 +173,40 @@ describe('Replies', () => {
     expect(screen.getByText(/Couldn't play the reply/)).toBeTruthy()
     expect(screen.getByRole('button', { name: /Listen/ })).toBeTruthy()
     expect(localStorage.getItem('harness.heard.wf')).toBeNull()
+  })
+
+  it('clears the failure note when a newer reply arrives', async () => {
+    await show([reply(1, 'Hi there.')])
+    await tap(/Listen/)
+    act(() => spoken[0].onerror?.())
+    expect(screen.getByText(/Couldn't play the reply/)).toBeTruthy()
+    act(() => FakeSocket.instances[0].onmessage?.({ data: JSON.stringify({ type: 'operator_reply', reply: reply(2, 'Fresh.', true, now()) }) }))
+    expect(screen.queryByText(/Couldn't play the reply/)).toBeNull()
+    expect(screen.getByText(/New reply/)).toBeTruthy()
+  })
+
+  it('says live replies stopped when the socket gives up', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(api, 'replies').mockResolvedValue([])
+    render(<Host />)
+    await act(async () => {})
+    for (let i = 0; i < 30; i++) {
+      act(() => {
+        FakeSocket.instances[FakeSocket.instances.length - 1].onclose?.()
+        vi.advanceTimersByTime(40000)
+      })
+    }
+    expect(screen.getByText(/live replies stopped — reload/)).toBeTruthy()
+  })
+
+  it('offers Close and a disabled Listen when the browser has no voice', async () => {
+    vi.stubGlobal('speechSynthesis', undefined)
+    await show([reply(1, 'Hi there.')])
+    expect(screen.getByRole('button', { name: /Listen/ }).hasAttribute('disabled')).toBe(true)
+    expect(screen.getByText('no voice on this browser')).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.queryByText(/New reply/)).toBeNull()
+    expect(localStorage.getItem('harness.heard.wf')).toContain('1:')
   })
 
   it('a stale onend after Close or Skip starts nothing', async () => {
