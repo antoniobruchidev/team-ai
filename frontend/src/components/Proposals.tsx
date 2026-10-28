@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ApiError, api } from '../api/client'
 import { useApprovals } from '../store/approvals'
+import { useWorkflow } from '../store/workflow'
 import type { LibrarySpec, Proposal } from '../types'
 import CodeEditor from './CodeEditor'
 import { lineDiff } from './lineDiff'
@@ -135,6 +136,7 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
     setError(null)
     try {
       const after = approve ? await api.approveProposal(id) : await api.rejectProposal(id, reason)
+      if (after.status === 'approved') void useWorkflow.getState().followApprovals() // even if the list missed it
       await refresh()
       if (after.status === 'failed') setProposal(after) // the installer error stays on screen, Approve again
       else onClose()

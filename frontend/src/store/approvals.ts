@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { api } from '../api/client'
 import type { Proposal } from '../types'
+import { useWorkflow } from './workflow'
 
 interface ApprovalsState {
   /** Proposals waiting for the owner: pending, and failed ones (an install that can be retried). */
@@ -15,7 +16,7 @@ interface ApprovalsState {
   showWrite: (approvalId: number) => void
 }
 
-export const useApprovals = create<ApprovalsState>((set) => ({
+export const useApprovals = create<ApprovalsState>((set, get) => ({
   proposals: [],
   error: null,
   hiddenWrites: [],
@@ -24,7 +25,11 @@ export const useApprovals = create<ApprovalsState>((set) => ({
   refresh: async () => {
     try {
       const [pending, failed] = await Promise.all([api.proposals('pending'), api.proposals('failed')])
+      const open = new Set([...pending, ...failed].map((p) => p.id))
+      // One left the list: decided, on the canvas or the phone. An approval adds a library type or approves code.
+      const settled = get().proposals.some((p) => !open.has(p.id))
       set({ proposals: [...pending, ...failed].sort((a, b) => b.id - a.id), error: null })
+      if (settled) void useWorkflow.getState().followApprovals()
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) })
     }

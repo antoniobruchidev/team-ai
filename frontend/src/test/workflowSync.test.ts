@@ -5,7 +5,7 @@ vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
   return {
     ...actual,
-    api: { nodes: vi.fn(), ports: vi.fn(), workflow: vi.fn(), saveWorkflow: vi.fn() },
+    api: { nodes: vi.fn(), ports: vi.fn(), workflow: vi.fn(), saveWorkflow: vi.fn(), workflowWaiting: vi.fn() },
   }
 })
 vi.mock('../api/ws', () => ({ connectWorkflow: vi.fn(() => ({ close: vi.fn() })) }))
@@ -88,6 +88,7 @@ beforeEach(() => {
     const t = REGISTRY.find((r) => r.name === type)!
     return { inputs: t.inputs, outputs: t.outputs }
   })
+  mocked.workflowWaiting.mockResolvedValue({ nodes: [] })
   // A real server bumps the revision on every successful save.
   mocked.saveWorkflow.mockImplementation(async (wf) => ({
     workflow: { ...structuredClone(wf), revision: wf.revision + 1 }, issues: [],
@@ -330,6 +331,38 @@ describe('remote changes', () => {
     const onClose = calls[calls.length - 1][2] as (r: CloseReason) => void
     onClose('gave_up')
     expect(toastTexts()).toEqual(['Lost live sync with the graph; reload to resync'])
+  })
+})
+
+const WAITS = (node_id: string) => ({
+  level: 'warning' as const, node_id, edge_id: null, message: "code waits for the owner's approval: propose it",
+})
+
+describe('code waits notice and registry follow live changes', () => {
+  it('a remote change brings the notice of code that waits', async () => {
+    await setup()
+    mocked.workflowWaiting.mockResolvedValue({ nodes: ['t1'] })
+    onChange()({ type: 'workflow_changed', revision: 4, by: 'operator', workflow: { ...base(), revision: 4 } })
+    await vi.waitFor(() => expect(useWorkflow.getState().issues).toContainEqual(WAITS('t1')))
+    expect(mocked.workflowWaiting).toHaveBeenCalledWith('w')
+  })
+
+  it('refreshWaiting drops the notice once the code is approved, keeping other issues', async () => {
+    await setup()
+    const other = { level: 'warning' as const, node_id: 't1', edge_id: null, message: 'something else' }
+    useWorkflow.setState({ issues: [WAITS('t1'), other] })
+    mocked.workflowWaiting.mockResolvedValue({ nodes: [] })
+    await useWorkflow.getState().refreshWaiting()
+    expect(useWorkflow.getState().issues).toEqual([other])
+  })
+
+  it('a remote document with a type the registry does not know reloads the registry', async () => {
+    await setup()
+    mocked.nodes.mockClear()
+    const wf = { ...base(), revision: 4 }
+    wf.nodes = [...wf.nodes, { id: 'lib', type: 'lib:web-search@1', title: '', position: { x: 0, y: 0 }, config: {} }]
+    onChange()({ type: 'workflow_changed', revision: 4, by: 'operator', workflow: wf })
+    await vi.waitFor(() => expect(mocked.nodes).toHaveBeenCalled())
   })
 })
 

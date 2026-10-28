@@ -231,3 +231,15 @@ def test_shipped_examples_are_approved_at_every_start(settings):
         gate = c.app.state.code_gate
         assert gate.is_approved("effect:read\nresult = 'pulled'")
         assert not gate.is_seen("effect:read\nresult = 'pulled'")
+
+
+def test_waiting_lists_the_nodes_whose_code_waits(client, operator):
+    wf, _ = _operator_put(client, operator, {**PY, "config": {"code": X_CODE, "inputs": []}})
+    assert client.get(f"/api/workflows/{wf['slug']}/waiting").json() == {"nodes": ["py"]}
+    assert operator.get(f"/api/workflows/{wf['slug']}/waiting").status_code == 200
+    case = {"why": "w" * 200, "reach": "nothing", "effect": "read"}
+    pid = operator.post(f"/api/workflows/{wf['slug']}/proposals",
+                        json={"kind": "code", "node_id": "py", "case": case}).json()["id"]
+    client.post(f"/api/proposals/{pid}/approve")
+    assert client.get(f"/api/workflows/{wf['slug']}/waiting").json() == {"nodes": []}
+    assert client.get("/api/workflows/nope/waiting").status_code == 404

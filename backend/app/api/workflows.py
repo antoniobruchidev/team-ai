@@ -95,6 +95,17 @@ async def get_workflow(slug: str, request: Request, p: Principal = Depends(princ
     return _result(*_with_waiting(request, *validate(wf, request.app.state.registry)))
 
 
+@router.get("/workflows/{slug}/waiting", dependencies=[Depends(require_same_slug())])
+def get_waiting(slug: str, request: Request) -> dict:
+    """The nodes whose code waits for the owner's approval, for a canvas that follows live changes."""
+    try:
+        wf = request.app.state.workflow_store.load(slug)
+    except FileNotFoundError:
+        raise HTTPException(404, "workflow not found")
+    state = request.app.state
+    return {"nodes": list(state.code_gate.unapproved(wf, state.registry))}
+
+
 @router.put("/workflows/{slug}", dependencies=[Depends(require_write())])
 async def put_workflow(
     slug: str, request: Request, p: Principal = Depends(principal)

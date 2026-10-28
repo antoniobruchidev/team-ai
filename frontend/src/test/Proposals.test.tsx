@@ -12,6 +12,8 @@ vi.mock('../api/client', async (importOriginal) => {
       approveProposal: vi.fn(),
       rejectProposal: vi.fn(),
       libraryVersion: vi.fn(),
+      nodes: vi.fn(),
+      workflowWaiting: vi.fn(),
     },
   }
 })
@@ -25,6 +27,7 @@ import { ApiError, api } from '../api/client'
 import { lineDiff } from '../components/lineDiff'
 import Proposals from '../components/Proposals'
 import { useApprovals } from '../store/approvals'
+import { useWorkflow } from '../store/workflow'
 import type { Proposal } from '../types'
 
 const CASE = { why: 'because '.repeat(30), reach: 'api.example.com', effect: 'read' as const }
@@ -192,5 +195,34 @@ describe('lineDiff', () => {
       { left: '', right: null, kind: 'del' },
       { left: null, right: 'x', kind: 'add' },
     ])
+  })
+})
+
+describe('a decided proposal reloads what the canvas knows', () => {
+  beforeEach(() => {
+    vi.mocked(api.nodes).mockResolvedValue([])
+    vi.mocked(api.workflowWaiting).mockResolvedValue({ nodes: [] })
+    useWorkflow.setState({ workflow: { slug: 'wf', nodes: [], edges: [] } as never })
+  })
+
+  it('reloads the registry and the waiting code when a proposal leaves the list (decided on the phone)', async () => {
+    serve([node(2)])
+    await useApprovals.getState().refresh()
+    expect(api.nodes).not.toHaveBeenCalled()
+    serve([])
+    await useApprovals.getState().refresh()
+    await waitFor(() => expect(api.nodes).toHaveBeenCalled())
+    expect(api.workflowWaiting).toHaveBeenCalledWith('wf')
+  })
+
+  it('reloads the registry when the canvas approves', async () => {
+    serve([node(2)])
+    vi.mocked(api.proposal).mockResolvedValue(node(2))
+    vi.mocked(api.approveProposal).mockResolvedValue(node(2, { status: 'approved' }))
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add node Shout/ }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(api.nodes).toHaveBeenCalled())
   })
 })

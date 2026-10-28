@@ -61,6 +61,8 @@ export const api = {
   models: () => request<ModelsResponse>('GET', '/api/models'),
   workflows: () => request<WorkflowListItem[]>('GET', '/api/workflows'),
   workflow: (slug: string) => request<WorkflowResult>('GET', `/api/workflows/${enc(slug)}`),
+  /** The nodes whose code waits for the owner's approval. */
+  workflowWaiting: (slug: string) => request<{ nodes: string[] }>('GET', `/api/workflows/${enc(slug)}/waiting`),
   createWorkflow: (name: string) => request<Workflow>('POST', '/api/workflows', { name }),
   importWorkflow: (doc: unknown) => request<Workflow>('POST', '/api/workflows/import', doc),
   deleteWorkflow: (slug: string) => request<void>('DELETE', `/api/workflows/${enc(slug)}`),

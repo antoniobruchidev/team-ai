@@ -41,6 +41,10 @@ export interface WorkflowState {
   saving: boolean
   portsByNode: Record<string, NodePorts>
   loadRegistry: () => Promise<void>
+  /** Re-reads which nodes' code waits for approval and updates their notices. */
+  refreshWaiting: () => Promise<void>
+  /** After a proposal is decided: new library types and newly approved code. */
+  followApprovals: () => Promise<void>
   open: (slug: string) => Promise<void>
   addNode: (type: string, position: Position) => string
   removeNode: (id: string) => void
@@ -175,6 +179,14 @@ function dropVanishedEdges(edges: WfEdge[], nodeId: string, ports: NodePorts) {
   })
   return { kept, pruned }
 }
+
+const WAITS = 'code waits for' // the backend's warning on a node whose code is not approved
+const waitsIssue = (nodeId: string): ValidationIssue => ({
+  level: 'warning',
+  node_id: nodeId,
+  edge_id: null,
+  message: "code waits for the owner's approval: propose it",
+})
 
 // Client-side warnings (spec section 13: pruned edges) kept across saves until the next open.
 let localIssues: ValidationIssue[] = []
@@ -388,6 +400,24 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
       set({ registry: await api.nodes() })
     },
 
+    refreshWaiting: async () => {
+      const slug = get().workflow?.slug
+      if (!slug) return
+      let nodes: string[]
+      try {
+        nodes = (await api.workflowWaiting(slug)).nodes
+      } catch {
+        return // the next save or change catches up
+      }
+      if (get().workflow?.slug !== slug) return
+      const rest = get().issues.filter((i) => !i.message.startsWith(WAITS))
+      set({ issues: [...rest, ...nodes.map(waitsIssue)] })
+    },
+
+    followApprovals: async () => {
+      await Promise.all([get().loadRegistry().catch(() => {}), get().refreshWaiting()])
+    },
+
     open: async (slug) => {
       cancelPendingSave()
       cancelPortsRefresh()
@@ -553,6 +583,11 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
       const before = baseline ?? wf
       adoptRemote(get().dirty ? wf : m.workflow, m.workflow)
       useToasts.getState().push(`${m.by} ${describeChange(before, m.workflow, get().registry)}`)
+      // The card notices follow the server's view of the code, and a placed library type that
+      // this canvas has not seen yet (approved meanwhile) gets its form and secrets.
+      void get().refreshWaiting()
+      const known = new Set(get().registry.map((t) => t.name))
+      if (m.workflow.nodes.some((n) => !known.has(n.type))) void get().loadRegistry().catch(() => {})
     },
   }
 })
