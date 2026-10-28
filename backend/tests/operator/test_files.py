@@ -17,7 +17,8 @@ def test_system_prompt_exact():
 
 
 def _settings(tmp_path, mode):
-    path = files.write_settings(tmp_path / "op", mode, tmp_path / "tokens", tmp_path / "tickets")
+    path = files.write_settings(tmp_path / "op", mode, tmp_path / "tokens", tmp_path / "tickets",
+                                mcp_config=tmp_path / "mcp.json", python=Path("/py"))
     assert path == tmp_path / "op" / f"settings-{mode}.json"
     return json.loads(path.read_text())["permissions"]
 
@@ -99,7 +100,8 @@ def test_operator_files_are_group_readable_only_with_an_os_user(tmp_path):
     for settings, perm in ((Settings(), 0o600), (Settings(operator_os_user="harness-operator"), 0o640)):
         mode = files.file_mode(settings)
         assert mode == perm
-        sf = files.write_settings(tmp_path / str(perm), "edit", tmp_path / "tokens", tmp_path / "tickets", mode)
+        sf = files.write_settings(tmp_path / str(perm), "edit", tmp_path / "tokens", tmp_path / "tickets", mode,
+                                mcp_config=tmp_path / "mcp.json", python=Path("/py"))
         mcp = files.write_mcp_config(tmp_path / str(perm), "http://x", "tok", "flow", Path("/py"), mode)
         assert sf.stat().st_mode & 0o777 == perm
         assert mcp.stat().st_mode & 0o777 == perm

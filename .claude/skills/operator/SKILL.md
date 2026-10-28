@@ -246,6 +246,9 @@ you cannot.
 
 ## Talking to the owner
 
+The owner may speak to you by voice, in Italian, English or both; the text arrives typed
+into your session. Always answer in English.
+
 The owner reads the pane. Be brief. When you change the graph, say what you
 changed in one line: which node, which edge, why. When a wake arrives, say how
 you answered it. If a tool refuses, show the refusal verbatim.

@@ -3,6 +3,7 @@
 import json
 import os
 import pwd
+import shlex
 import sys
 from pathlib import Path
 
@@ -60,7 +61,8 @@ def _write_private(path: Path, data: dict, perm: int = 0o600) -> Path:
     return path
 
 
-def write_settings(dir: Path, mode: str, tokens_dir: Path, tickets_dir: Path, perm: int = 0o600) -> Path:
+def write_settings(dir: Path, mode: str, tokens_dir: Path, tickets_dir: Path, perm: int = 0o600, *,
+                   mcp_config: Path, python: Path) -> Path:
     # Claude Code reads `//path` as absolute; `/path` would be relative to the settings file.
     abs_tokens = tokens_dir.resolve()
     abs_tickets = tickets_dir.resolve()  # other workflows' tickets: closed to the operator the same way
@@ -73,7 +75,14 @@ def write_settings(dir: Path, mode: str, tokens_dir: Path, tickets_dir: Path, pe
         # Bash cannot be denied per path, and monitor means observe and report;
         # Read, Grep and Glob stay.
         deny.append("Bash")
-    return _write_private(dir / f"settings-{mode}.json", {"permissions": {"allow": list(_ALLOW), "deny": deny}}, perm)
+    # The Stop hook reports each finished reply; it reads the backend URL and token from mcp.json.
+    hook = (f"PYTHONPATH={shlex.quote(str(BACKEND))} {shlex.quote(str(python))} "
+            f"-m app.operator.reply_hook {shlex.quote(str(mcp_config))}")
+    data = {
+        "permissions": {"allow": list(_ALLOW), "deny": deny},
+        "hooks": {"Stop": [{"hooks": [{"type": "command", "command": hook, "timeout": 10}]}]},
+    }
+    return _write_private(dir / f"settings-{mode}.json", data, perm)
 
 
 def write_mcp_config(dir: Path, api_url: str, token: str, slug: str, python: Path, perm: int = 0o600) -> Path:
