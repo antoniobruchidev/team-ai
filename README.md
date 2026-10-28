@@ -212,16 +212,18 @@ The operator files tickets (requests for changes to the harness itself) and you 
 
 - **Edit** changes the ticket text; each edit is a new revision.
 - **Send back** returns the ticket to the operator with your notes, and the operator revises it.
-- **Send to Claude** opens a GitHub issue on this repo, labelled `claude:subscription` or `claude:api` by the switch in the confirmation. The `claude.yml` workflow runs Claude Code on the issue, on a `claude/issue-<n>-...` branch, and it opens a pull request that closes the issue. The ticket shows the issue link and becomes `sent`.
-- **Dismiss** closes the ticket with a reason you write.
-- A merged pull request marks the ticket `merged` (checked every 5 minutes and when the window opens). When the merge commit is in the checkout the backend restarts on (pull `main`; `dev.sh` reloads), the ticket closes and its operator is woken with "Rebuild your workflow with it."
+- **Send to Claude** opens a GitHub issue on this repo, labelled `claude:subscription` or `claude:api` by the switch in the confirmation. The `claude.yml` workflow runs Claude Code on the issue, on a `claude/issue-<n>-...` branch, and the session opens the pull request that closes the issue itself, with `gh pr create`. The pull request's author is then `github-actions[bot]`, not you, so you can approve it. The ticket shows the issue link and becomes `sent`.
+- **Dismiss** closes the ticket with a reason you write. It works on a `sent` ticket too, for example when its pull request was closed without merging.
+- A merged pull request marks the ticket `merged` (checked every 5 minutes and when the window opens). When the merge commit is in the checkout the backend started from, the ticket closes and its operator is woken with "Rebuild your workflow with it." Pull `main` and restart the backend. `dev.sh` reloads the backend only when a backend file changes, so after a pull that changes only the frontend or the docs, restart the backend yourself before the ticket can close.
 
 Setup, once:
 
-1. GitHub Pro on your account (branch protection on a private repo needs it).
-2. Branch protection on `main`: changes only through a pull request with your approving review, require review from code owners, no force pushes. `.github/CODEOWNERS` makes `.github/` yours to review. The harness does not verify any of this, so check it yourself: the session is told never to push to `main`, and protection is what enforces it.
-3. Install Claude's GitHub app on the repo (`/install-github-app` in Claude Code).
-4. Actions secrets for the choices you use: `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, bills your subscription) and/or `ANTHROPIC_API_KEY` (billed per use). A run without its secret fails on GitHub and the ticket stays `sent`, with the issue link to look at.
-5. A fine-grained personal access token for this repo only, with Issues read/write and Pull requests read. Enter it in the GitHub dialog; it is stored owner-only and never shown again.
+1. Run the operator as its own OS user (`scripts/setup-operator-user.sh`). Until you do, the operator's Bash could read the GitHub token and post to GitHub without your review, so the GitHub dialog refuses a token and Send is refused.
+2. GitHub Pro on your account (branch protection on a private repo needs it).
+3. Branch protection on `main`: changes only through a pull request with your approving review, require review from code owners, no force pushes, and "Do not allow bypassing the above settings", with no app or bot on the bypass list. `.github/CODEOWNERS` makes `.github/` yours to review. The harness does not verify any of this, so check it yourself: the session is told never to push to `main`, and protection is what enforces it.
+4. In the repo, Settings → Actions → General: turn on "Allow GitHub Actions to create and approve pull requests". Without it the session cannot open its pull request.
+5. Install Claude's GitHub app on the repo (`/install-github-app` in Claude Code).
+6. Actions secrets for the choices you use: `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, bills your subscription) and/or `ANTHROPIC_API_KEY` (billed per use). A run without its secret fails on GitHub and the ticket stays `sent`, with the issue link to look at.
+7. A fine-grained personal access token for this repo only, with Issues read/write and Pull requests read. Enter it in the GitHub dialog; it is stored owner-only and never shown again.
 
 A crash between GitHub creating the issue and the backend recording it can leave the ticket `open`; sending it again would then make a second issue.

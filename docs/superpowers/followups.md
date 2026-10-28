@@ -44,3 +44,6 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
 
 - **Codespaces node (brainstorm next).** A node that runs work in a GitHub Codespace.
 - **A crash between GitHub creating the issue and the backend recording it** can leave the ticket `open`, so a resend makes a second issue. Record the intent before the request, or look for an existing issue first.
+- **Edit has no revision guard.** Two tabs editing one ticket overwrite each other without either seeing it. Send the base revision and answer 409 on a mismatch, as Send does.
+- **An open ticket detail does not refresh.** Only the list polls, so a detail keeps showing `returned` after the operator revises, or `sent` after the poll marks it merged, until the owner picks the ticket again.
+- **The GitHub token probe does not check the Issues write permission.** A read-only token is accepted and fails at the first Send.
