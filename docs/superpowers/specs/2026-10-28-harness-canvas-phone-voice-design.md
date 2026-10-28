@@ -93,8 +93,7 @@ the first spoken message that gets the operator's full reply on the phone.
   - The operator pane (`TerminalPane`) fills the rest of the screen, read-only: no
     keystrokes are sent from it.
   - The canvas is not shown.
-  - (My call: a small control in the header switches back to the canvas view for this
-    session, so the phone is never stuck.)
+  - There is no switch to the canvas on the phone (owner, 2026-10-28: removed after trying it).
 - **Sending text into the session.** This uses the same PTY the terminal websocket writes to
   (`/ws/operator/{slug}/terminal`, owner only), through a new owner-only HTTP route. The route
   takes the audio, transcribes it, and writes the paste to the PTY.

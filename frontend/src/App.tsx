@@ -42,7 +42,7 @@ export default function App() {
   const booted = useRef(false)
   const [error, setError] = useState<string | null>(null)
   const [needsLogin, setNeedsLogin] = useState(false)
-  const { phone, view, setView } = usePhone()
+  const { phone } = usePhone()
   const paneOpen = useOperator((s) => s.paneOpen)
   const slug = useWorkflow((s) => s.workflow?.slug)
   const popoutSlug =
@@ -70,15 +70,10 @@ export default function App() {
 
   if (popoutSlug) return <TerminalPane slug={popoutSlug} popout />
 
-  if (phone && view === 'phone' && !needsLogin && !error) return <PhoneView setView={setView} />
+  if (phone && !needsLogin && !error) return <PhoneView />
 
   return (
     <>
-      {phone && !needsLogin && !error && (
-        <button type="button" className="phone-back" onClick={() => setView('phone')}>
-          Phone view
-        </button>
-      )}
       <TopBar />
       <div className="workspace">
         <Library />

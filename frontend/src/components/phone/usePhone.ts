@@ -1,24 +1,12 @@
-import { useCallback, useEffect, useState } from 'react'
-
-export type PhoneViewName = 'phone' | 'canvas'
+import { useEffect, useState } from 'react'
 
 const QUERY = '(max-width: 640px)'
-const KEY = 'harness.phoneView'
 
 const isPhone = () => typeof window.matchMedia === 'function' && window.matchMedia(QUERY).matches
 
-function remembered(): PhoneViewName {
-  try {
-    return localStorage.getItem(KEY) === 'canvas' ? 'canvas' : 'phone'
-  } catch {
-    return 'phone'
-  }
-}
-
-/** Whether the screen is phone width, and which layout the owner chose there. */
-export function usePhone(): { phone: boolean; view: PhoneViewName; setView: (v: PhoneViewName) => void } {
+/** Whether the screen is phone width; the phone always gets the phone layout. */
+export function usePhone(): { phone: boolean } {
   const [phone, setPhone] = useState(isPhone)
-  const [view, setViewState] = useState<PhoneViewName>(remembered)
 
   useEffect(() => {
     if (typeof window.matchMedia !== 'function') return
@@ -28,14 +16,5 @@ export function usePhone(): { phone: boolean; view: PhoneViewName; setView: (v: 
     return () => mq.removeEventListener('change', onChange)
   }, [])
 
-  const setView = useCallback((v: PhoneViewName) => {
-    setViewState(v)
-    try {
-      localStorage.setItem(KEY, v)
-    } catch {
-      // private window: the choice lasts until the page closes
-    }
-  }, [])
-
-  return { phone, view, setView }
+  return { phone }
 }

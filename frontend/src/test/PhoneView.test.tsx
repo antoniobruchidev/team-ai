@@ -102,7 +102,6 @@ describe('usePhone', () => {
     mockWidth(true)
     const { result } = renderHook(() => usePhone())
     expect(result.current.phone).toBe(true)
-    expect(result.current.view).toBe('phone')
     expect(window.matchMedia).toHaveBeenCalledWith('(max-width: 640px)')
   })
 
@@ -111,39 +110,25 @@ describe('usePhone', () => {
     expect(renderHook(() => usePhone()).result.current.phone).toBe(false)
   })
 
-  it('test_canvas_switch_remembered', () => {
+  it('ignores a canvas choice saved by an earlier version', () => {
     mockWidth(true)
-    const first = renderHook(() => usePhone())
-    act(() => first.result.current.setView('canvas'))
-    expect(first.result.current.view).toBe('canvas')
-    expect(localStorage.getItem('harness.phoneView')).toBe('canvas')
-    first.unmount()
-    expect(renderHook(() => usePhone()).result.current.view).toBe('canvas')
-  })
-
-  it('defaults to the phone view when storage throws', () => {
-    mockWidth(true)
-    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
-      throw new Error('blocked')
-    })
-    expect(renderHook(() => usePhone()).result.current.view).toBe('phone')
-    vi.restoreAllMocks()
+    localStorage.setItem('harness.phoneView', 'canvas')
+    expect(renderHook(() => usePhone()).result.current.phone).toBe(true)
+    localStorage.removeItem('harness.phoneView')
   })
 })
 
 describe('PhoneView', () => {
-  it('shows the picker, the Canvas switch and the footer slot with the lines and slug', async () => {
-    const setView = vi.fn()
+  it('shows the picker and the footer slot with the lines and slug, and no Canvas switch', () => {
     const footer = vi.fn((lines: string[], slug: string) => <div>{`footer ${slug} ${lines.length}`}</div>)
-    render(<PhoneView setView={setView} footer={footer} />)
+    render(<PhoneView footer={footer} />)
     expect(screen.getByText('Demo')).toBeTruthy()
     expect(screen.getByText('footer demo 0')).toBeTruthy()
-    await userEvent.click(screen.getByRole('button', { name: 'Canvas' }))
-    expect(setView).toHaveBeenCalledWith('canvas')
+    expect(screen.queryByRole('button', { name: 'Canvas' })).toBeNull()
   })
 
   it('test_readonly_pane_sends_no_input', () => {
-    render(<PhoneView setView={vi.fn()} />)
+    render(<PhoneView />)
     expect(term.onData).not.toHaveBeenCalled()
     expect(term.textarea.readOnly).toBe(true)
     expect(term.textarea.getAttribute('inputmode')).toBe('none')
@@ -159,7 +144,7 @@ describe('PhoneView', () => {
 
   it('starts no screen timer after unmount', () => {
     vi.useFakeTimers()
-    const { unmount } = render(<PhoneView setView={vi.fn()} />)
+    const { unmount } = render(<PhoneView />)
     const sock = termSockets()[0]!
     act(() => sock.onmessage?.({ data: new ArrayBuffer(0) }))
     expect(vi.getTimerCount()).toBeGreaterThan(0)
@@ -171,7 +156,7 @@ describe('PhoneView', () => {
 
   it('shows the disconnected message and a Stop control', async () => {
     useOperator.setState({ status: { mode: 'edit', state: 'disconnected' } as OperatorStatus })
-    render(<PhoneView setView={vi.fn()} />)
+    render(<PhoneView />)
     expect(screen.getByText(/harness tools stopped answering/)).toBeTruthy()
     await userEvent.click(screen.getByRole('button', { name: 'Stop operator' }))
     expect(stop).toHaveBeenCalledWith('demo')
@@ -179,14 +164,14 @@ describe('PhoneView', () => {
 
   it('shows Loading and no Start while the status is not loaded', () => {
     useOperator.setState({ status: null })
-    render(<PhoneView setView={vi.fn()} />)
+    render(<PhoneView />)
     expect(screen.getByText('Loading…')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Start operator' })).toBeNull()
   })
 
   it('shows a failed Start', () => {
     useOperator.setState({ status: { mode: 'edit', state: 'stopped' } as OperatorStatus, error: 'boom' })
-    render(<PhoneView setView={vi.fn()} />)
+    render(<PhoneView />)
     expect(screen.getByText('boom')).toBeTruthy()
   })
 
@@ -200,7 +185,7 @@ describe('PhoneView', () => {
       getLine: (i: number) => ({ translateToString: () => rows[i]! }),
     }
     const footer = vi.fn((lines: string[]) => <div>{lines.join('|')}</div>)
-    render(<PhoneView setView={vi.fn()} footer={footer} />)
+    render(<PhoneView footer={footer} />)
     const sock = termSockets()[0]!
     act(() => sock.onmessage?.({ data: new ArrayBuffer(0) }))
     act(() => {
@@ -220,7 +205,7 @@ describe('PhoneView', () => {
       getLine: (i: number) => ({ translateToString: () => menu[i]! }),
     }
     const sendKey = vi.spyOn(api, 'sendKey').mockResolvedValue(undefined as never)
-    render(<PhoneView setView={vi.fn()} />)
+    render(<PhoneView />)
     act(() => termSockets()[0]!.onmessage?.({ data: new ArrayBuffer(0) }))
     act(() => {
       vi.advanceTimersByTime(200)
@@ -237,14 +222,14 @@ describe('PhoneView', () => {
 
   it('test_start_shown_when_not_running', async () => {
     useOperator.setState({ status: { mode: 'edit', state: 'stopped' } as OperatorStatus })
-    render(<PhoneView setView={vi.fn()} />)
+    render(<PhoneView />)
     expect(termSockets()).toHaveLength(0)
     await userEvent.click(screen.getByRole('button', { name: 'Start operator' }))
     expect(start).toHaveBeenCalledWith('demo')
   })
 
   it('hides Start while the operator runs', () => {
-    render(<PhoneView setView={vi.fn()} />)
+    render(<PhoneView />)
     expect(screen.queryByRole('button', { name: 'Start operator' })).toBeNull()
   })
 })
@@ -272,7 +257,7 @@ describe('Listen while recording', () => {
     vi.stubGlobal('speechSynthesis', { speak: vi.fn(), cancel: vi.fn(), getVoices: () => [] })
     vi.stubGlobal('SpeechSynthesisUtterance', function U() {})
     vi.spyOn(api, 'replies').mockResolvedValue([{ id: 1, at: Date.now() / 1000, text: 'Hi.', notable: true, causes: [] }])
-    render(<PhoneView setView={vi.fn()} />)
+    render(<PhoneView />)
     await userEvent.click(await screen.findByRole('button', { name: 'Record' }))
     await screen.findByText(/Tap to stop/)
     const listen = (await screen.findByRole('button', { name: /Listen/ })) as HTMLButtonElement

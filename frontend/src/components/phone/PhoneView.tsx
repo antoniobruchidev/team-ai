@@ -8,17 +8,14 @@ import Choices from './Choices'
 import { parseMenu } from './menu'
 import Replies from './Replies'
 import Recorder from './Recorder'
-import type { PhoneViewName } from './usePhone'
 
 const NO_LINES: string[] = []
 
 /** The phone layout: the picker on top, the operator's pane full screen and read-only, and a
  *  footer, the recorder unless a render prop replaces it. The prop gets the pane's visible rows and the workflow slug. */
 export default function PhoneView({
-  setView,
   footer,
 }: {
-  setView: (v: PhoneViewName) => void
   footer?: (lines: string[], slug: string) => ReactNode
 }) {
   const slug = useWorkflow((s) => s.workflow?.slug)
@@ -49,9 +46,6 @@ export default function PhoneView({
     <div className="phone-view">
       <div className="phone-top">
         <WorkflowPicker slug={slug} name={name} />
-        <button type="button" onClick={() => setView('canvas')}>
-          Canvas
-        </button>
       </div>
       <Replies slug={slug} slot={slot} disabled={recording} onListening={setListening} />
       <div className="phone-pane">

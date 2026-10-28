@@ -968,6 +968,9 @@ body {
 /* --- phone layout --- */
 .phone-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .phone-top {
+  /* Its own layer above the pane, so the picker's list opens over the terminal. */
+  position: relative;
+  z-index: 40;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -997,10 +1000,6 @@ body {
   border: 0;
   border-radius: 0;
   box-shadow: none;
-}
-.phone-back { display: none; }
-@media (max-width: 640px) {
-  .phone-back { display: block; position: fixed; right: 8px; bottom: 8px; z-index: 30; }
 }
 .phone-notice { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .phone-start { flex-direction: column; gap: 8px; }
