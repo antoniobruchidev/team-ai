@@ -50,3 +50,12 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
 - **A token stored before the operator got its own OS user stays readable** by the operator's Bash until the owner presses Forget; the GitHub dialog refuses new tokens then but does not suggest Forget.
 - **`Bash(git push origin claude/*)` also matches `claude/x:other`**, which pushes to (or deletes) another unprotected branch. Branch protection still guards `main`; a push wrapper that checks the refspec would close it.
 - **The first real Send to Claude is the end-to-end test** of the workflow: issue, session, a pull request opened by Claude's app (not a link), your approval, merge, pull, closed and woken.
+
+## Phone voice
+
+- **Wake causes never expire.** A voice message that gets no reply leaves an `owner` cause pending, so the next unrelated reply buzzes. Clear causes when the operator stops or restarts.
+- **The wake replay in `wake.py` parses `value_json` without a guard.** A corrupt row breaks the channel replay. The backend writes that column itself, so this is unlikely.
+- **Desktop dialogs are not on the phone.** The human-input and write-approval dialogs, toasts and Display windows show only on the canvas. On the phone the operator handles them.
+- **The Stop hook's transcript fallback** (used only when `last_assistant_message` is missing) does not skip sidechain entries and can read a transcript that lags.
+- **The transcriber's stderr drain stops** on a single stderr line over 1 MB with no newline. The timeout kill recovers.
+- **An indented hint directly under a menu's last choice** is joined onto that choice's label.

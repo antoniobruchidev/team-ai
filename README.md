@@ -55,6 +55,34 @@ scripts/login.sh --remote --base https://<machine>.<tailnet>.ts.net
 
 Open the printed URL on the phone. If another server already holds port 443 on the machine, serve on a free port instead (`tailscale serve --bg --https=7443 7440`, then `--base https://<machine>.<tailnet>.ts.net:7443`), and allow that port to the machine in the tailnet's access controls: a connection the policy does not allow shows only as "This site can't be reached", and as `Drop: ... no rules matched` in `journalctl -u tailscaled`. If the phone is lost, run `python -m app.tokens rotate-remote` (from `backend/`, with the venv) and sign in again.
 
+### Talking to the operator from the phone
+
+At phone width (640px and below) the page shows the phone view instead of the canvas:
+- the workflow picker at the top;
+- the operator's terminal full screen, read-only, with the keyboard off;
+- a red record button in the footer.
+
+`Canvas` in the header switches to the canvas, and `Phone view` switches back.
+
+- **Recording.** Tap to record and tap again to stop. Recording stops by itself at 5:00. Then pick `Discard`, `Play` or `Send`. Nothing is uploaded before `Send`.
+- **Transcription.** The clip is transcribed on this machine and typed into the operator's session as one paste followed by Enter. The footer shows what was heard. Speak Italian, English or both; the operator always answers in English.
+- **Menus.** When the session shows a numbered menu, such as a permission prompt, the footer shows one button per choice, plus `Esc` and `Say it`. `Say it` records an answer and sends Esc first.
+- **Replies.** When a turn answered you, or a wake that needs you (`guard`, `waiting_input`, a ticket gone live), the page shows `New reply · ▶ Listen`. If Telegram is paired, the bot also sends the fixed line `Reply from <workflow>`, never the reply text. Listen reads the reply aloud with the phone's own English voice, pausing at each code block or table until you tap `Continue`. Replies are kept in memory only, the last 20 per workflow, and are lost on a backend restart.
+
+The microphone needs https, so use the Tailscale address above (`tailscale serve --bg --https=7443 7440`). Rebuild the frontend after pulling (`cd frontend && npm run build`). Restart a running operator once so it picks up the Stop hook that reports its replies.
+
+Transcription runs faster-whisper in a separate Python. The defaults reuse Eyeball's GPU environment and the model already in the Hugging Face cache, which loads offline. Override any of these in `.env`:
+
+| Setting | Default |
+|---|---|
+| `HARNESS_VOICE_PYTHON` | `~/.local/share/eyeball-voice/bin/python` |
+| `HARNESS_VOICE_MODEL` | `Systran/faster-whisper-large-v3` |
+| `HARNESS_VOICE_DEVICE` / `HARNESS_VOICE_COMPUTE_TYPE` | `cuda` / `float16` |
+| `HARNESS_VOICE_EXPECT_LANGUAGE` / `HARNESS_VOICE_FALLBACK_LANGUAGE` | `it` / `en` |
+| `HARNESS_VOICE_TIMEOUT_S` / `HARNESS_VOICE_LOAD_TIMEOUT_S` | `60` / `180` (extra for the first clip, while the model loads) |
+
+A clip may be at most 10 MB, and each workflow transcribes one clip at a time. The audio is written to a private temporary file for the length of the request only.
+
 ## Operator
 
 Every workflow has one **Operator** node: a resident Claude Code session that owns the graph. Start it from the node; a terminal pane opens on the canvas (pop it out for a phone). Drag over the session's output to copy it (Claude Code selects the text itself and the pane puts it on the clipboard); the pane's `Copy all` button copies the whole transcript. Wire values into the operator's input ports and the session wakes on them; the run shows `waiting` until the operator answers with `emit` or `done`. The operator changes the graph through the `harness` MCP tools and the canvas follows live. Its skill is `.claude/skills/operator/SKILL.md`.
