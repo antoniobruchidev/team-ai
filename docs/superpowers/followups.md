@@ -59,3 +59,7 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
 - **The Stop hook's transcript fallback** (used only when `last_assistant_message` is missing) does not skip sidechain entries and can read a transcript that lags.
 - **The transcriber's stderr drain stops** on a single stderr line over 1 MB with no newline. The timeout kill recovers.
 - **An indented hint directly under a menu's last choice** is joined onto that choice's label.
+- **A voice message sent mid-turn may tag the wrong reply.** Causes collect per workflow and are cleared by the next reply. If Claude Code runs the queued message as a separate turn, the turn that actually answers it is silent. Check in the live test; if so, carry an `owner` cause over to the next reply.
+- **The transcriber lock wait has no limit**, and **buzzes in flight are not drained at shutdown**.
+- **`python -m` puts the repo root first on the import path** for both the Stop hook and the MCP server. `-P` would fix it, but needs Python 3.11 or later in the operator venv.
+- **A key press can land between a clip's paste and its Enter.** The two writes are 150 ms apart. A key press only comes from an owner tap.

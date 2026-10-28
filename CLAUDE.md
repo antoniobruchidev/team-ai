@@ -33,6 +33,6 @@ Stage 2a plan to a local session.
 
 ## Current work
 
-Ticket review plan: `docs/superpowers/plans/2026-10-28-harness-canvas-ticket-review.md`
-against spec `docs/superpowers/specs/2026-10-28-harness-canvas-ticket-review-design.md`,
-Merged to main 2026-10-28. Next: the Codespaces node brainstorm, then `docs/superpowers/followups.md`.
+Phone voice plan: `docs/superpowers/plans/2026-10-28-harness-canvas-phone-voice.md`
+against spec `docs/superpowers/specs/2026-10-28-harness-canvas-phone-voice-design.md`,
+built on `feat/phone-voice`; the live phone check (and its benchmark) is pending. Next: the Codespaces node brainstorm, then `docs/superpowers/followups.md`.
