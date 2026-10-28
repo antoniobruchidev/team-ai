@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 from app.api.identity import Principal, principal, require_owner, require_same_slug
 from app.github.service import GitHubError, issue_text
+from app.github.watch import poll_once
 from app.nodes.builtin.operator import TICKET
 from app.store.tickets import TicketError, TicketLimit, TicketNotFound, TicketStateError
 
@@ -29,6 +30,7 @@ class ReturnBody(BaseModel):
 
 class SendBody(BaseModel):
     auth: Literal["subscription", "api"]
+    revision: int
 
 
 class DismissBody(BaseModel):
@@ -64,6 +66,11 @@ async def file_ticket(
 @router.get("/tickets")
 async def list_tickets(request: Request, p: Principal = Depends(principal)) -> list[dict]:
     return request.app.state.tickets.list(p.slug if p.kind == "operator" else None)
+
+
+@router.post("/tickets/refresh")
+async def refresh_tickets(request: Request, _: Principal = Depends(require_owner)) -> list[int]:
+    return await poll_once(request.app.state.tickets, request.app.state.github)
 
 
 @router.get("/tickets/{id}")
@@ -117,7 +124,7 @@ async def outgoing(
         raise HTTPException(404, "no such ticket")
     auth = auth or (await request.app.state.github.status())["default_auth"]
     title, body = issue_text(ticket)
-    return {"title": title, "body": body, "labels": [f"claude:{auth}"]}
+    return {"title": title, "body": body, "labels": [f"claude:{auth}"], "revision": ticket["revisions"][-1]["n"]}
 
 
 @router.post("/tickets/{id}/send")
@@ -125,7 +132,7 @@ async def send_ticket(id: int, body: SendBody, request: Request, _: Principal = 
     github, tickets = request.app.state.github, request.app.state.tickets
     if not (await github.status())["configured"]:
         raise HTTPException(409, "GitHub is not set up")
-    await _review(tickets.begin_send(id))  # the lock: a second send finds the ticket `sending` and is refused
+    await _review(tickets.begin_send(id, body.revision))  # the lock: a second send finds `sending`, a stale revision is refused
     try:
         title, text = issue_text(tickets.get(id))
         url = await github.create_issue(title, text, [f"claude:{body.auth}"])

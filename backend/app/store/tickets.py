@@ -283,10 +283,13 @@ class TicketStore:
             t["status"], t["dismissed"] = "closed", reason
             return self._save(t)
 
-    async def begin_send(self, id: int) -> dict:
+    async def begin_send(self, id: int, revision: int | None = None) -> dict:
+        """Take the send lock; with `revision`, only if that is still the latest one the owner confirmed."""
         async with self._lock:
             t = self._load(id)
             self._expect(t, "open")
+            if revision is not None and revision != t["revisions"][-1]["n"]:
+                raise TicketStateError("the ticket changed since you confirmed")
             t["status"] = "sending"
             return self._save(t)
 

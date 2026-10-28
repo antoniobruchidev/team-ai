@@ -13,7 +13,8 @@ from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate, node_texts
 from app.engine.runner import RunManager, RunNotLive
-from app.github.service import GitHubService
+from app.github.service import GitHubService, _run_git
+from app.github.watch import Watcher, live_check
 from app.library.envs import LibraryEnvs
 from app.library.node import LibraryNodeType
 from app.library.proposals import ProposalService
@@ -145,18 +146,25 @@ async def lifespan(app: FastAPI):
                 await escalations.on_guard_tripped(live, event)
 
         manager.on_guard_tripped = on_guard_tripped
+        watcher = Watcher(app.state.tickets, app.state.github)
         resend: asyncio.Task | None = None
         timer: asyncio.Task | None = None
         try:
             resend = asyncio.create_task(wake.run_resend_loop())
             timer = asyncio.create_task(escalations.run_loop())
             await app.state.telegram.start()
+            try:
+                await live_check(app.state.tickets, _run_git, wake, run_store)
+            except Exception:  # noqa: BLE001 - a failed check must not stop the app
+                log.exception("live check failed")
+            watcher.start()
             yield
             await app.state.operator.shutdown()
             app.state.workflow_bus.publish_all({"type": "eof"})
             await app.state.run_manager.shutdown()
         finally:
             # The pager first (its timer and in-flight first sends use the bot), then the bot.
+            await watcher.stop()
             await _cancel(timer)
             await proposal_service.close()
             await escalations.close()

@@ -178,7 +178,7 @@ def issues(client):
 def test_send_creates_one_issue_with_the_note(client, operator, issues):
     _filed(client, operator)
     client.put("/api/tickets/1", json={"title": "Better", "body": "better body"})
-    r = client.post("/api/tickets/1/send", json={"auth": "api"})
+    r = client.post("/api/tickets/1/send", json={"auth": "api", "revision": 2})
     assert r.status_code == 200
     assert r.json()["status"] == "sent" and r.json()["auth"] == "api"
     assert r.json()["issue"] == "https://github.com/acme/widgets/issues/1"
@@ -191,9 +191,10 @@ def test_send_creates_one_issue_with_the_note(client, operator, issues):
 
 def test_send_rejects_unknown_auth_and_operators(client, operator, issues):
     _filed(client, operator)
-    assert client.post("/api/tickets/1/send", json={"auth": "free"}).status_code == 422
+    assert client.post("/api/tickets/1/send", json={"auth": "free", "revision": 1}).status_code == 422
     assert client.post("/api/tickets/1/send", json={}).status_code == 422
-    assert operator.post("/api/tickets/1/send", json={"auth": "api"}).status_code == 403
+    assert client.post("/api/tickets/1/send", json={"auth": "api"}).status_code == 422  # revision is required
+    assert operator.post("/api/tickets/1/send", json={"auth": "api", "revision": 1}).status_code == 403
     assert operator.get("/api/tickets/1/outgoing").status_code == 403
     assert client.get("/api/tickets/1/outgoing?auth=free").status_code == 422
     assert client.get("/api/tickets/1").json()["status"] == "open" and issues == []
@@ -203,7 +204,7 @@ def test_concurrent_sends_create_one_issue(client, operator, issues):
     from concurrent.futures import ThreadPoolExecutor
     _filed(client, operator)
     with ThreadPoolExecutor(2) as pool:
-        results = list(pool.map(lambda _: client.post("/api/tickets/1/send", json={"auth": "api"}), range(2)))
+        results = list(pool.map(lambda _: client.post("/api/tickets/1/send", json={"auth": "api", "revision": 1}), range(2)))
     assert sorted(r.status_code for r in results) == [200, 409]
     assert len(issues) == 1
 
@@ -211,22 +212,22 @@ def test_concurrent_sends_create_one_issue(client, operator, issues):
 def test_github_failure_leaves_the_ticket_open(client, operator, issues):
     _filed(client, operator)
     issues.append("fail")
-    r = client.post("/api/tickets/1/send", json={"auth": "subscription"})
+    r = client.post("/api/tickets/1/send", json={"auth": "subscription", "revision": 1})
     assert r.status_code == 502
     assert r.json()["detail"]["error"] == "github_failed" and "500" in r.json()["detail"]["message"]
     assert client.get("/api/tickets/1").json()["status"] == "open"
-    assert client.post("/api/tickets/1/send", json={"auth": "subscription"}).status_code == 200
+    assert client.post("/api/tickets/1/send", json={"auth": "subscription", "revision": 1}).status_code == 200
 
 
 def test_send_without_github_is_409(client, operator):
     _filed(client, operator)
-    r = client.post("/api/tickets/1/send", json={"auth": "api"})
+    r = client.post("/api/tickets/1/send", json={"auth": "api", "revision": 1})
     assert r.status_code == 409 and r.json()["detail"] == "GitHub is not set up"
     assert client.get("/api/tickets/1").json()["status"] == "open"
 
 
 def test_send_unknown_ticket_is_404(client, issues):
-    assert client.post("/api/tickets/9/send", json={"auth": "api"}).status_code == 404
+    assert client.post("/api/tickets/9/send", json={"auth": "api", "revision": 1}).status_code == 404
     assert client.get("/api/tickets/9/outgoing").status_code == 404
 
 
@@ -235,5 +236,23 @@ def test_outgoing_equals_what_is_posted(client, operator, issues):
     out = client.get("/api/tickets/1/outgoing?auth=api").json()
     assert out["labels"] == ["claude:api"]
     assert client.get("/api/tickets/1/outgoing").json()["labels"] == ["claude:subscription"]  # the configured default
-    client.post("/api/tickets/1/send", json={"auth": "api"})
+    client.post("/api/tickets/1/send", json={"auth": "api", "revision": 1})
+    assert out.pop("revision") == 1
     assert out == {k: issues[0][k] for k in ("title", "body", "labels")}
+
+
+def test_outgoing_names_the_revision_and_send_refuses_a_stale_one(client, operator, issues):
+    _filed(client, operator)
+    out = client.get("/api/tickets/1/outgoing").json()
+    assert out["revision"] == 1
+    client.put("/api/tickets/1", json=R)  # the ticket changes after the owner confirmed
+    r = client.post("/api/tickets/1/send", json={"auth": "api", "revision": out["revision"]})
+    assert r.status_code == 409 and r.json()["detail"] == "the ticket changed since you confirmed"
+    assert issues == [] and client.get("/api/tickets/1").json()["status"] == "open"
+    assert client.get("/api/tickets/1/outgoing").json()["revision"] == 2
+    assert client.post("/api/tickets/1/send", json={"auth": "api", "revision": 2}).status_code == 200
+
+
+def test_refresh_is_owner_only_and_polls(client, operator):
+    assert operator.post("/api/tickets/refresh").status_code == 403
+    assert client.post("/api/tickets/refresh").json() == []
