@@ -56,7 +56,6 @@ async function copyText(text: string): Promise<void> {
   focused?.focus() // give the keyboard back to the terminal
 }
 
-/** Floating window over the canvas showing the operator's Claude Code session. */
 const SCREEN_THROTTLE_MS = 150
 
 /** The rows the terminal shows right now, top to bottom. */
@@ -80,6 +79,7 @@ interface TerminalPaneProps {
   onScreen?: (lines: string[]) => void
 }
 
+/** Floating window over the canvas showing the operator's Claude Code session. */
 export default function TerminalPane({ slug, popout, readOnly, fill, onScreen }: TerminalPaneProps) {
   const onScreenRef = useRef(onScreen)
   useEffect(() => {
@@ -116,9 +116,10 @@ export default function TerminalPane({ slug, popout, readOnly, fill, onScreen }:
       term.textarea.readOnly = true
       term.textarea.setAttribute('inputmode', 'none')
     }
+    let disposed = false
     let screenTimer: ReturnType<typeof setTimeout> | null = null
     const scheduleScreen = () => {
-      if (!onScreenRef.current || screenTimer !== null) return
+      if (disposed || !onScreenRef.current || screenTimer !== null) return
       screenTimer = setTimeout(() => {
         screenTimer = null
         onScreenRef.current?.(viewportRows(term))
@@ -134,6 +135,7 @@ export default function TerminalPane({ slug, popout, readOnly, fill, onScreen }:
     ws.binaryType = 'arraybuffer'
     const encoder = new TextEncoder()
 
+    // A read-only pane still reports its size on purpose: the PTY must match the active client's xterm.
     const sendSize = () => {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ resize: [term.cols, term.rows] }))
     }
@@ -173,7 +175,9 @@ export default function TerminalPane({ slug, popout, readOnly, fill, onScreen }:
     observer?.observe(body)
 
     return () => {
+      disposed = true
       if (screenTimer !== null) clearTimeout(screenTimer)
+      screenTimer = null
       observer?.disconnect()
       ws.onclose = null
       ws.close()
@@ -250,19 +254,19 @@ export default function TerminalPane({ slug, popout, readOnly, fill, onScreen }:
       onKeyDown={(e) => e.stopPropagation()}
     >
       {!fill && (
-      <div className="termpane-title" onPointerDown={drag}>
-        <span>{`Operator · ${slug} · ${mode ?? '…'}`}</span>
-        <button onClick={() => void copy()} title="Copy the whole transcript (drag to copy a part)">
-          {copied ? 'Copied' : 'Copy all'}
-        </button>
-        {!popout && (
-          <button
-            onClick={() =>
-              window.open(`/?workflow=${encodeURIComponent(slug)}&pane=terminal`, '_blank')
-            }
-          >
-            Pop out
+        <div className="termpane-title" onPointerDown={drag}>
+          <span>{`Operator · ${slug} · ${mode ?? '…'}`}</span>
+          <button onClick={() => void copy()} title="Copy the whole transcript (drag to copy a part)">
+            {copied ? 'Copied' : 'Copy all'}
           </button>
+          {!popout && (
+            <button
+              onClick={() =>
+                window.open(`/?workflow=${encodeURIComponent(slug)}&pane=terminal`, '_blank')
+              }
+            >
+              Pop out
+            </button>
         )}
         {!popout && <button onClick={togglePane}>Close</button>}
       </div>

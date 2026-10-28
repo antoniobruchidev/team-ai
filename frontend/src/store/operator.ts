@@ -10,6 +10,10 @@ const POLL_MS = 3000
 export const MODE_LIMIT_2A =
   'In 2a the operator runs as your OS user: a session that deliberately reads the owner token past its deny rules becomes the owner.'
 
+/** Shown when the session runs but its harness MCP server went away. */
+export const DISCONNECTED_NOTE =
+  'Its harness tools stopped answering, so wakes cannot reach it. Stop and start the operator.'
+
 /** What bounds the operator: its own OS user when there is one, else the 2a hole. */
 export const modeLimit = (status: OperatorStatus | null): string =>
   status?.os_user

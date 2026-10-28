@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { useOperator } from '../../store/operator'
+import { DISCONNECTED_NOTE, useOperator } from '../../store/operator'
 import { useWorkflow } from '../../store/workflow'
 import TerminalPane from '../TerminalPane'
 import WorkflowPicker from '../WorkflowPicker'
@@ -16,7 +16,9 @@ export default function PhoneView({
 }) {
   const slug = useWorkflow((s) => s.workflow?.slug)
   const name = useWorkflow((s) => s.workflow?.name ?? '')
+  const loaded = useOperator((s) => s.status !== null)
   const state = useOperator((s) => s.status?.state ?? 'stopped')
+  const error = useOperator((s) => s.error)
   const [lines, setLines] = useState<string[]>([])
 
   useEffect(() => {
@@ -39,14 +41,31 @@ export default function PhoneView({
         </button>
       </div>
       <div className="phone-pane">
-        {running ? (
-          <TerminalPane slug={slug} popout={false} readOnly fill onScreen={setLines} />
-        ) : (
+        {!loaded ? (
           <div className="phone-start">
-            <button type="button" onClick={() => void useOperator.getState().start(slug)}>
-              Start operator
-            </button>
+            <span className="opnode-note">Loading…</span>
           </div>
+        ) : (
+          <>
+            {state === 'disconnected' && (
+              <div className="phone-notice">
+                <div className="opnode-error">{DISCONNECTED_NOTE}</div>
+                <button type="button" onClick={() => void useOperator.getState().stop(slug)}>
+                  Stop operator
+                </button>
+              </div>
+            )}
+            {running ? (
+              <TerminalPane slug={slug} popout={false} readOnly fill onScreen={setLines} />
+            ) : (
+              <div className="phone-start">
+                <button type="button" onClick={() => void useOperator.getState().start(slug)}>
+                  Start operator
+                </button>
+                {error && <div className="opnode-error">{error}</div>}
+              </div>
+            )}
+          </>
         )}
       </div>
       <div className="phone-foot">{footer?.(lines, slug)}</div>

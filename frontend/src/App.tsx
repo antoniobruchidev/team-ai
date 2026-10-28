@@ -74,7 +74,7 @@ export default function App() {
 
   return (
     <>
-      {phone && (
+      {phone && !needsLogin && !error && (
         <button type="button" className="phone-back" onClick={() => setView('phone')}>
           Phone view
         </button>

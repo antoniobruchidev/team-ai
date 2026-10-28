@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { modeLimit, useOperator } from '../../store/operator'
+import { DISCONNECTED_NOTE, modeLimit, useOperator } from '../../store/operator'
 import { useRun } from '../../store/run'
 import { useWorkflow } from '../../store/workflow'
 import type { OperatorMode, PortInfo } from '../../types'
@@ -58,9 +58,7 @@ export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
         ))}
       </div>
       {state === 'disconnected' && (
-        <div className="opnode-error">
-          Its harness tools stopped answering, so wakes cannot reach it. Stop and start the operator.
-        </div>
+        <div className="opnode-error">{DISCONNECTED_NOTE}</div>
       )}
       <div className="opnode-note">{MODE_NOTE[mode]}</div>
       <div className="opnode-note opnode-limit">{modeLimit(status)}</div>

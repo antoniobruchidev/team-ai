@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api/client'
+import TerminalPane from '../components/TerminalPane'
 import PhoneView from '../components/phone/PhoneView'
 import { usePhone } from '../components/phone/usePhone'
 import { useOperator } from '../store/operator'
@@ -65,6 +66,7 @@ function mockWidth(matches: boolean) {
 }
 
 const start = vi.fn()
+const stop = vi.fn()
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -81,6 +83,8 @@ beforeEach(() => {
     startPolling: vi.fn(),
     stopPolling: vi.fn(),
     start,
+    stop,
+    error: null,
   })
 })
 
@@ -136,12 +140,50 @@ describe('PhoneView', () => {
 
   it('test_readonly_pane_sends_no_input', () => {
     render(<PhoneView setView={vi.fn()} />)
-    const sock = FakeSocket.instances[0]!
+    expect(term.onData).not.toHaveBeenCalled()
     expect(term.textarea.readOnly).toBe(true)
     expect(term.textarea.getAttribute('inputmode')).toBe('none')
-    const handler = term.onData.mock.calls[0]?.[0] as ((d: string) => void) | undefined
-    handler?.('x')
-    expect(sock.send).not.toHaveBeenCalledWith(new TextEncoder().encode('x'))
+  })
+
+  it('the desktop pane still registers onData and sends keystrokes', () => {
+    render(<TerminalPane slug="demo" popout={false} />)
+    expect(term.onData).toHaveBeenCalledTimes(1)
+    const handler = term.onData.mock.calls[0]![0] as (d: string) => void
+    handler('x')
+    expect(FakeSocket.instances[0]!.send).toHaveBeenCalledWith(new TextEncoder().encode('x'))
+  })
+
+  it('starts no screen timer after unmount', () => {
+    vi.useFakeTimers()
+    const { unmount } = render(<PhoneView setView={vi.fn()} />)
+    const sock = FakeSocket.instances[0]!
+    act(() => sock.onmessage?.({ data: new ArrayBuffer(0) }))
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+    unmount()
+    const write = term.write.mock.calls.at(-1)![1] as () => void
+    write() // a late write callback
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('shows the disconnected message and a Stop control', async () => {
+    useOperator.setState({ status: { mode: 'edit', state: 'disconnected' } as OperatorStatus })
+    render(<PhoneView setView={vi.fn()} />)
+    expect(screen.getByText(/harness tools stopped answering/)).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Stop operator' }))
+    expect(stop).toHaveBeenCalledWith('demo')
+  })
+
+  it('shows Loading and no Start while the status is not loaded', () => {
+    useOperator.setState({ status: null })
+    render(<PhoneView setView={vi.fn()} />)
+    expect(screen.getByText('Loading…')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Start operator' })).toBeNull()
+  })
+
+  it('shows a failed Start', () => {
+    useOperator.setState({ status: { mode: 'edit', state: 'stopped' } as OperatorStatus, error: 'boom' })
+    render(<PhoneView setView={vi.fn()} />)
+    expect(screen.getByText('boom')).toBeTruthy()
   })
 
   it('passes the viewport rows to the footer, throttled', () => {
