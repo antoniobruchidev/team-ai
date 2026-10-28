@@ -1,0 +1,77 @@
+# Setup and run
+
+TeamAI is a ComfyUI-style canvas for agentic workflows: a FastAPI backend (port 7440) runs the graph and a Vite/React frontend (port 7441 in development) edits and observes it. This page covers installing it, running it, signing in, and running the tests.
+
+## Prerequisites
+
+- Python 3.13 (installed with pyenv)
+- Node 24 via nvm (`source ~/.nvm/nvm.sh`)
+
+## Setup
+
+```bash
+python -m venv backend/.venv
+backend/.venv/bin/pip install -e "backend[dev]"
+cd frontend && source ~/.nvm/nvm.sh && npm ci
+```
+
+Copy `.env.example` to `.env` and fill in the provider keys you need. All are optional; the `fake` provider needs none:
+`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEEPINFRA_API_KEY`, `TOGETHER_API_KEY`, `OPENROUTER_API_KEY`.
+
+## Run in development
+
+Backend with reload on 7440, Vite on 7441:
+
+```bash
+scripts/dev.sh
+```
+
+Open `http://localhost:7441/?workflow=example-loop`. `dev.sh` exports `HARNESS_DATA_DIR=<repo>/data`.
+
+### Where workflows live
+
+Your workflows save themselves on every edit into `data/workflows/` (gitignored). `workflows/` in the repo holds the shipped examples and is never written: editing an example saves your copy into `data/workflows/` under the same name, and from then on your copy is the one opened (delete it to get the example back). Set `HARNESS_USER_WORKFLOWS_DIR` to keep them elsewhere.
+
+### The workflow picker
+
+The workflow name in the top bar opens a picker of every workflow. The live ones (an Operator running, or a run in progress) come first, marked, and the button counts how many other workflows are live. Below the list, and in the canvas's right-click menu (a long-press on a phone):
+
+- `New…` asks for a name and opens an empty workflow.
+- `Open…` picks a workflow file from the computer and saves it as a new workflow (under a free name if the name is taken).
+- `Export` downloads the workflow on screen as `<slug>.json`.
+- `Delete…` asks first, then deletes the workflow on screen and opens the most recently edited one left. On your copy of an example it deletes only your copy, and the example comes back as it shipped. A shipped example itself cannot be deleted, and a workflow with its Operator or a run going is refused until both are stopped.
+
+Right-clicking a block also offers `Duplicate` (a copy beside it, without wires) and `Remove` (same as the `Delete` key). Goal and Operator have neither, since a workflow has one of each.
+
+## Signing in
+
+Nothing is served to a browser or a script without a token, on localhost too. The owner token is created on first start at `~/.config/harness/owner_token` (mode 600, never inside the repo). Print the sign-in URL and open it once; it sets a cookie:
+
+```bash
+scripts/login.sh            # dev UI on 7441
+scripts/login.sh 7440       # production UI served by the backend
+```
+
+For scripts, send it as `Authorization: Bearer $(cat ~/.config/harness/owner_token)`.
+
+To sign in from a phone, see the phone access page.
+
+## Production
+
+The backend can serve the built UI itself:
+
+```bash
+cd frontend && source ~/.nvm/nvm.sh && npm run build
+cd ../backend && HARNESS_DATA_DIR=../data .venv/bin/uvicorn app.main:app --port 7440
+```
+
+Open `http://localhost:7440/?workflow=example-loop`. When `frontend/dist/index.html` exists the backend serves it, with SPA fallback for non-API paths.
+
+## Tests
+
+```bash
+scripts/test.sh                  # backend (pytest), or e.g. scripts/test.sh tests/test_health.py
+scripts/test-web.sh              # frontend (vitest)
+```
+
+Never run `pytest` or `vitest` bare. The scripts cap memory at 3 GB and workers at 4, because the machine crashed on an uncapped suite.

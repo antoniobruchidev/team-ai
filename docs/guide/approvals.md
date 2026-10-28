@@ -1,0 +1,39 @@
+# Approvals
+
+TeamAI is a ComfyUI-style canvas for agentic workflows. Each workflow has an Operator, a resident Claude Code session that can edit the graph and write code. This page explains what you must approve before that code runs.
+
+Code the Operator wrote runs only once you approve it. Code you write yourself does not wait.
+
+## Code proposals
+
+A code proposal (`propose_code`, for the code of a Python node the Operator saved in the graph) approves exactly the submitted code. Edit it afterwards and it waits again; the same text copied elsewhere needs nothing new. The proposal's `effect` must equal the node's saved `effect`.
+
+## Node proposals
+
+A node proposal (`propose_node`) adds a library node or a new version. Approving installs its packages first; if the install fails the proposal shows the error and stays open, and `Approve` again retries it. A node approval waits while another library save or install is in progress.
+
+## What counts as approved
+
+- Your own saves approve only the code they introduce (not the rest of the workflow).
+- Importing or creating a workflow approves the whole file.
+- Builtin defaults and the shipped examples in `workflows/` (as a `git pull` left them) are approved at every start.
+- One exception covers all of these: code a saved workflow ever held while it was not approved (the Operator's code, seen by the backend) is never approved by your save, an import, a new workflow or `Save to library`, even when your canvas carries it back after a merge or you re-import an export holding it. Only its proposal approves it; text you type yourself is new and approves as usual.
+- A node whose code is not approved refuses to run (its card says `code waits for approval`) but can still be placed and wired.
+- Deleting `data/runs.sqlite` (a database reset) forgets all approvals; at the next start every workflow on disk is approved again, because it is your machine and your files, so reset only when you trust what is in `data/workflows/`.
+
+## Where proposals arrive
+
+- **Telegram:** a page with `Approve` / `Reject` under it, re-sent until you answer. It reads `wants to <what>. Effect: <read|write>. Reach: … Secrets: … Packages: … Why: …`, each field cut so the facts before the why always reach the phone: the title at 80 characters, the reach at 300 (a longer reach is refused when proposed), the why at 300, and the whole message below Telegram's 4096 limit. A text reply to a decision page, or a message sent while only decision pages are open, gets "Approve or reject with the buttons; text does not decide."
+- **Canvas:** the `Proposals` badge in the top bar opens the full case with the code (a diff for a new version) and `Approve` / `Reject` with an optional reason. A rejection's reason goes to the Operator.
+
+Only these buttons decide: the Operator's `answer` and a relayed message never approve anything. In `monitor` mode the proposal tools do not exist.
+
+## Writes ask every time
+
+Every run of a node whose `effect` is `write` waits for you, with the exact inputs and the node's saved config next to them (where it writes to: a recipient, a repo; cut at 600 characters like the inputs), on the canvas and on Telegram, however the node is reached: as a step or as an LLM's tool call.
+
+- `Approve` runs it.
+- `Reject` on a step stops the run with the reason (`write rejected: ...`), and the node is recorded `failed` with that reason (its card and `Last run`).
+- `Reject` on a tool call returns "refused" with your reason to the LLM and the run continues.
+
+The Python node has an `effect` setting, `read` by default.
