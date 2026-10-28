@@ -20,13 +20,11 @@ import HarnessEdge from './edges/HarnessEdge'
 import BaseNode from './nodes/BaseNode'
 import CanvasMenu from './CanvasMenu'
 import { useDismiss } from './menuHooks'
+import { isEditable } from './isEditable'
 
 const nodeTypes = { harness: BaseNode }
 const edgeTypes = { harness: HarnessEdge }
 
-const isEditable = (t: EventTarget | null) =>
-  t instanceof HTMLElement &&
-  (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) || !!t.closest('.monaco-editor') || !!t.closest('.termpane'))
 
 /** Right-click menu for one edge. */
 function EdgeMenu({ x, y, edgeId, onClose }: { x: number; y: number; edgeId: string; onClose: () => void }) {

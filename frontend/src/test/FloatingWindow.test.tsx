@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import FloatingWindow from '../components/FloatingWindow'
+import { isEditable } from '../components/isEditable'
 
 afterEach(cleanup)
 
@@ -87,5 +88,45 @@ describe('FloatingWindow', () => {
     const css = readFileSync('src/theme.css', 'utf8')
     const z = (sel: string) => Number(new RegExp(`${sel}\\s*\\{[^}]*?z-index:\\s*(\\d+)`).exec(css)?.[1])
     expect(z('#fw-layer')).toBeLessThan(z('\\.hid-overlay'))
+  })
+
+  it('lives above the canvas but below every menu, dropdown and toast', () => {
+    const css = readFileSync('src/theme.css', 'utf8')
+    const z = (sel: string) => Number(new RegExp(`${sel}\\s*\\{[^}]*?z-index:\\s*(\\d+)`).exec(css)?.[1])
+    for (const sel of ['\\.wf-picker-list', '\\.issues-list', '\\.edge-menu', '\\.runs-list', '\\.toasts']) {
+      expect(z('#fw-layer'), sel).toBeLessThan(z(sel))
+    }
+    expect(z('#fw-layer')).toBeGreaterThan(0)
+  })
+
+  it('keeps its keys from the canvas: nokey for React Flow, and isEditable for the B shortcut', () => {
+    render(<FloatingWindow title="K" onClose={() => {}}><button>inside</button></FloatingWindow>)
+    const win = screen.getByRole('dialog', { name: 'K' })
+    expect(win).toHaveClass('nokey')
+    expect(isEditable(win)).toBe(true)
+    expect(isEditable(screen.getByText('inside'))).toBe(true)
+    expect(isEditable(document.body)).toBe(false)
+  })
+
+  it('cascades each new window from the last and wraps at the viewport edge', () => {
+    const left = (name: string) => parseFloat(screen.getByRole('dialog', { name }).style.left)
+    const top = (name: string) => parseFloat(screen.getByRole('dialog', { name }).style.top)
+    render(
+      <>
+        <FloatingWindow title="A" onClose={() => {}}>a</FloatingWindow>
+        <FloatingWindow title="B" onClose={() => {}}>b</FloatingWindow>
+      </>,
+    )
+    expect(left('B') - left('A')).toBe(24)
+    expect(top('B') - top('A')).toBe(24)
+    const prev = window.innerWidth
+    window.innerWidth = left('B') + 24 + 480 - 1 // the next one would not fit
+    try {
+      render(<FloatingWindow title="C" onClose={() => {}}>c</FloatingWindow>)
+      expect(left('C')).toBe(80)
+      expect(top('C')).toBe(80)
+    } finally {
+      window.innerWidth = prev
+    }
   })
 })

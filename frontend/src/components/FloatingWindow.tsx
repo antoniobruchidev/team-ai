@@ -17,6 +17,20 @@ function layer(): HTMLElement {
 }
 
 const HEADER_PX = 40
+const CASCADE_PX = 24
+const START_PX = 80
+
+// Where the next window opens: 24px down and right of the last one, back at the start when it would leave the viewport.
+let lastOpen: { left: number; top: number } | null = null
+function nextOpenPosition(width = 480, height = 360) {
+  let left = lastOpen ? lastOpen.left + CASCADE_PX : START_PX
+  let top = lastOpen ? lastOpen.top + CASCADE_PX : START_PX
+  if (left + width > window.innerWidth || top + height > window.innerHeight) {
+    left = START_PX
+    top = START_PX
+  }
+  return (lastOpen = { left, top })
+}
 
 export default function FloatingWindow({
   title,
@@ -31,7 +45,7 @@ export default function FloatingWindow({
   className?: string
   children: ReactNode
 }) {
-  const [pos, setPos] = useState({ left: 80, top: 80 })
+  const [pos, setPos] = useState(() => nextOpenPosition())
   const [z, setZ] = useState(() => ++topZ)
   const win = useRef<HTMLDivElement>(null)
   const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null)
@@ -69,7 +83,7 @@ export default function FloatingWindow({
       ref={win}
       role="dialog"
       aria-label={title}
-      className={`fw${className ? ` ${className}` : ''}`}
+      className={`fw nokey${className ? ` ${className}` : ''}`}
       style={{ left: pos.left, top: pos.top, zIndex: z }}
       tabIndex={-1}
       onPointerDown={raise}

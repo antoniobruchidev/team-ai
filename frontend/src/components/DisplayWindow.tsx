@@ -26,7 +26,11 @@ const RETRIES = 5
 const RETRY_MS = 200
 
 function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
-  const title = useWorkflow((s) => s.workflow?.nodes.find((n) => n.id === nodeId)?.title) ?? nodeId
+  // the card's fallback: the node's title, else its type's title
+  const title = useWorkflow((s) => {
+    const node = s.workflow?.nodes.find((n) => n.id === nodeId)
+    return node?.title || s.registry.find((t) => t.name === node?.type)?.title || node?.type || nodeId
+  })
   const closeDisplay = useWindows((s) => s.closeDisplay)
   const runId = useRun((s) => s.run?.id)
   const live = useRun((s) => s.nodes[nodeId])

@@ -40,6 +40,19 @@ const finish = (nodeId: string, runId: string, iteration: number) =>
   })
 
 describe('Display windows', () => {
+  it('titles an untitled node like its card: the type title, else the type', async () => {
+    useWorkflow.setState({
+      workflow: { slug: 'w', nodes: [wfNode('d1', ''), wfNode('d2', '')] } as never,
+      registry: [{ name: 'display', title: 'Display' }] as never,
+    })
+    act(() => useWindows.getState().openDisplay('d1'))
+    render(<DisplayWindows />)
+    expect(await screen.findByRole('dialog', { name: 'Display' })).toBeInTheDocument()
+    expect(screen.getByText('Display', { selector: '.fw-title' })).toBeInTheDocument()
+    act(() => useWorkflow.setState({ registry: [] }))
+    expect(await screen.findByRole('dialog', { name: 'display' })).toBeInTheDocument()
+  })
+
   it('opens only on a click of a Display card', async () => {
     render(<DisplayWindows />)
     finish('d1', 'r1', 1) // a run finishing does not open it

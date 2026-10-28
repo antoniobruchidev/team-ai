@@ -141,7 +141,7 @@ class OperatorService:
             mcp = files.write_mcp_config(
                 work, f"http://127.0.0.1:{self.settings.port}", token, slug, files.python(self.settings), perm
             )
-            sf = files.write_settings(work, mode, self.settings.tokens_dir, perm)
+            sf = files.write_settings(work, mode, self.settings.tokens_dir, self.settings.tickets_dir, perm)
             prompt = files.system_prompt(slug, REPO, mode)
             # The harness variables claude needs are set in mcp.json; none of the backend's leak.
             env = {k: v for k, v in os.environ.items() if not k.startswith("HARNESS_")}

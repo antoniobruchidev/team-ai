@@ -865,7 +865,8 @@ body {
 }
 
 /* --- floating window (non-modal) and rendered markdown --- */
-#fw-layer { position: fixed; inset: 0; z-index: 40; pointer-events: none; }
+/* above the canvas, below every menu, dropdown and toast (20 and up) and the modals (50) */
+#fw-layer { position: fixed; inset: 0; z-index: 10; pointer-events: none; }
 #fw-layer > .fw { pointer-events: auto; }
 .fw {
   position: absolute;

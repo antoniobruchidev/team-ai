@@ -60,10 +60,15 @@ def _write_private(path: Path, data: dict, perm: int = 0o600) -> Path:
     return path
 
 
-def write_settings(dir: Path, mode: str, tokens_dir: Path, perm: int = 0o600) -> Path:
+def write_settings(dir: Path, mode: str, tokens_dir: Path, tickets_dir: Path, perm: int = 0o600) -> Path:
     # Claude Code reads `//path` as absolute; `/path` would be relative to the settings file.
     abs_tokens = tokens_dir.resolve()
-    deny = [*_DENY, f"Read(/{abs_tokens}/**)", f"Edit(/{abs_tokens}/**)"]
+    abs_tickets = tickets_dir.resolve()  # other workflows' tickets: closed to the operator the same way
+    deny = [
+        *_DENY,
+        f"Read(/{abs_tokens}/**)", f"Edit(/{abs_tokens}/**)",
+        f"Read(/{abs_tickets}/**)", f"Edit(/{abs_tickets}/**)",
+    ]
     if mode == "monitor":
         # Bash cannot be denied per path, and monitor means observe and report;
         # Read, Grep and Glob stay.
