@@ -24,6 +24,10 @@ A Display node has one `markdown` input. Click its card and a floating window op
 
 Optionally set the node's `buttons` config (e.g. `["previous", "next"]`). The window then shows those buttons, the node waits for a click and emits the clicked label on its `action` output (text). Wiring `action` to an Operator input pages through a document without a Human input step. If the window is closed, the usual input dialog asks instead; on a phone the window opens by itself.
 
+## Codespace node
+
+A built-in node (family `code`) that starts a throwaway GitHub Codespace on a ref, runs its `commands` there in order, optionally starts a `serve` command and returns a `result` (status, per-command exit code and output tail, and the port's URL), then deletes the Codespace. It is a `write` node: it waits for your approval, and changing its commands or serve settings asks again. Settings, billing and setup are on the [Codespaces](codespaces.md) page.
+
 ## Tools for LLM nodes
 
 Any node can be a tool. Wire its `as tool` handle to an LLM node's `tools` handle.

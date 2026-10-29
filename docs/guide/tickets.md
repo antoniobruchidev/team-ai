@@ -48,6 +48,10 @@ Besides bugs and missing abilities, a ticket can carry a whole feature. This kin
 
 `Approve design` and `Approve plan` are refused the same way when the branch moved since the last approval, that is, when its head is no longer the last commit the backend made there. The ticket goes back to `open`.
 
+### Preview and the Codespace route
+
+A plan ticket with an open pull request shows `Preview`. It starts the pull request's branch in a GitHub Codespace, runs both test suites there and serves a throwaway TeamAI. The ticket shows `Open preview`, the commit and the test result; the phone's browser must be signed in to GitHub. `Stop preview` deletes the Codespace. In `Start build`, the `Codespace` choice runs the build in a Codespace instead of the Routine or Actions. It draws on your subscription allowance and on GitHub Codespaces hours, and it never falls back to another route. Setup, costs and cleanup are on the [Codespaces](codespaces.md) page.
+
 ### Statuses and buttons
 
 - `open`, at stage `design` or `plan`: `Edit`, `Send back`, `Approve design` or `Approve plan`. At the plan stage there is also `Reopen design`.
