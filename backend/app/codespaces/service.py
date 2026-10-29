@@ -140,6 +140,10 @@ class CodespaceService:
         if r.status_code // 100 != 2 and r.status_code != 404:
             raise CodespaceError(f"GitHub answered {r.status_code}")
 
+    async def _guard(self) -> None:
+        if (await self._github.status())["exposed"]:
+            raise CodespaceError(EXPOSED)
+
     async def start(
         self, job: str, ref: str, *, machine: str, minutes: int, keep: bool = False, repo: str | None = None,
     ) -> str:
@@ -149,8 +153,7 @@ class CodespaceService:
             raise CodespaceError("invalid ref")
         if repo is not None and not REPO.match(repo):
             raise CodespaceError("invalid repo")
-        if (await self._github.status())["exposed"]:
-            raise CodespaceError(EXPOSED)
+        await self._guard()
         if repo is None:
             try:
                 repo = "/".join(await self._github.repo())
@@ -165,7 +168,7 @@ class CodespaceService:
                     f"two TeamAI Codespaces are already running: {', '.join(data)}"
                 )
             r = await self._api("POST", f"/repos/{repo}/codespaces", json={
-                "ref": ref, "machine": machine, "display_name": f"teamai-{job}",
+                "ref": ref, "machine": machine, "display_name": f"teamai-{job}"[:48],
                 "idle_timeout_minutes": IDLE_MINUTES,
                 "retention_period_minutes": KEEP_RETENTION_MINUTES if keep else 0,
             })
@@ -175,6 +178,7 @@ class CodespaceService:
             if not isinstance(name, str) or not name:
                 raise CodespaceError("GitHub did not return a Codespace name")
             now = self._clock()
+            data = self._load()  # finish, reap or set_extra may have written during the POST
             data[job] = {"name": name, "job": job, "created_at": now, "deadline": now + minutes * 60, "extra": {}}
             self._save(data)
         try:
@@ -220,6 +224,7 @@ class CodespaceService:
     async def run(
         self, name: str, command: str, *, stdin: str | None = None, timeout_s: float = 3600, push: bool = True,
     ) -> tuple[int, str]:
+        await self._guard()
         token = self._token()
         if not push:
             command = _NO_PUSH + command
@@ -233,6 +238,7 @@ class CodespaceService:
         return code, out.replace(token, "***")
 
     async def keep_awake(self) -> None:
+        await self._guard()
         now = self._clock()
         for rec in self._load().values():
             if rec["deadline"] > now:

@@ -235,3 +235,90 @@ async def test_token_precedence(settings):
     assert svc.token_status() == {"separate": False}
     with pytest.raises(CodespaceError):
         svc.configure_token("bad token")
+
+
+async def test_display_name_is_cut_to_48(settings):
+    f = Fake()
+    await make(settings, f).start("a" * 60, "main", machine="m", minutes=5)
+    name = f.calls[0][2]["display_name"]
+    assert len(name) == 48 and name == ("teamai-" + "a" * 60)[:48]
+
+
+async def test_exposed_refuses_run_and_keep_awake_but_not_cleanup(settings):
+    f = Fake()
+    svc = make(settings, f)
+    await svc.start("j", "main", machine="m", minutes=5)
+    settings.operator_os_user = None
+    with pytest.raises(CodespaceError) as e:
+        await svc.run("cs-1", "ls")
+    assert str(e.value) == EXPOSED
+    with pytest.raises(CodespaceError):
+        await svc.keep_awake()
+    assert f.ssh_calls == []
+    await svc.reap(lambda job: False)
+    assert svc.jobs() == [] and f.paths("DELETE") == ["/user/codespaces/cs-1"]
+    settings.operator_os_user = "operator"
+    await svc.start("k", "main", machine="m", minutes=5)
+    settings.operator_os_user = None
+    await svc.finish("k")
+    assert svc.jobs() == []
+
+
+async def test_change_during_post_survives(settings):
+    f = Fake()
+    svc = make(settings, f)
+    await svc.start("a", "main", machine="m", minutes=5)
+    inner = f.handler
+
+    def handler(request):
+        if request.method == "POST":
+            data = json.loads((settings.data_dir / "codespaces.json").read_text())
+            data["a"]["extra"] = {"login": "kept"}
+            (settings.data_dir / "codespaces.json").write_text(json.dumps(data))
+        return inner(request)
+
+    svc._github._transport = httpx.MockTransport(handler)
+    await svc.start("b", "main", machine="m", minutes=5)
+    assert svc.record("a")["extra"] == {"login": "kept"}
+    assert svc.record("b") is not None
+
+
+async def test_run_redacts_token_in_output(settings):
+    f = Fake()
+    svc = make(settings, f)
+
+    async def ssh(argv, env, stdin, timeout):
+        return 1, f"oops {TOKEN} here"
+
+    svc._ssh = ssh
+    code, out = await svc.run("cs-1", "ls")
+    assert code == 1 and TOKEN not in out and "***" in out
+
+
+async def test_failed_create_leaves_no_record(settings):
+    f = Fake(fail_create=True)
+    svc = make(settings, f)
+    with pytest.raises(CodespaceError):
+        await svc.start("j", "main", machine="m", minutes=5)
+    assert svc.record("j") is None and svc.jobs() == []
+
+
+async def test_failed_delete_keeps_record(settings):
+    f = Fake()
+    svc = make(settings, f)
+    await svc.start("j", "main", machine="m", minutes=5)
+    inner = f.handler
+    svc._github._transport = httpx.MockTransport(
+        lambda r: httpx.Response(500) if r.method == "DELETE" else inner(r)
+    )
+    with pytest.raises(CodespaceError):
+        await svc.finish("j")
+    assert svc.record("j") is not None
+    assert await svc.reap(lambda job: False) == []
+    assert svc.jobs() == ["j"]
+
+
+async def test_token_file_is_owner_only(settings):
+    svc = make(settings, Fake())
+    svc.configure_token("ghp_OTHER")
+    assert stat.S_IMODE((settings.tokens_dir / "codespaces_token").stat().st_mode) == 0o600
