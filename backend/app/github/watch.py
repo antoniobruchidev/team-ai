@@ -53,7 +53,7 @@ async def poll_once(tickets, github, notify: Notify | None = None) -> list[int]:
         except Exception:  # noqa: BLE001 - one bad ticket must not stop the others
             log.exception("ticket %s: poll failed", row["id"])
     for row in tickets.list():
-        if row["kind"] != "plan" or row["status"] != "building" or not row.get("branch"):
+        if row.get("kind") != "plan" or row["status"] != "building" or not row.get("branch"):
             continue
         try:
             if await _follow_branch(tickets, github, row, notify):

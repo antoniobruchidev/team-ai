@@ -372,3 +372,16 @@ def test_a_notify_failure_does_not_stop_the_poll(store, caplog):
         assert await poll_once(store, gh, _notifier([], fail=True)) == [2, 1]
     asyncio.run(go())
     assert "notify" in caplog.text
+
+
+def test_the_plan_poll_skips_an_unreadable_ticket_file(store, tmp_path):
+    calls = []
+
+    async def go():
+        await _building(store)
+        (tmp_path / "tickets" / "0099.md").write_text("\x00 garbage, no front matter")
+        assert any(r.get("unreadable") for r in store.list())
+        assert await poll_once(store, FakeGitHub({BRANCH: _open()}), _notifier(calls)) == [1]
+    asyncio.run(go())
+    assert store.get(1)["pr"] == PR
+    assert calls == [(f"Pull request ready for ticket 1: {PR}", "flow")]
