@@ -503,3 +503,12 @@ async def test_a_bad_design_tail_makes_the_ticket_unreadable(store):
     data["design"] = {"n": "1", "title": "x", "body": "y"}
     path.write_text(head + "\n---\n\n" + json.dumps(data))
     assert store.list()[0]["status"] == "unreadable"
+
+
+async def test_launch_unknown_flattens_a_multi_line_error(store):
+    t = await _planned(store)
+    await store.begin_launch(t["id"])
+    got = await store.launch_unknown(t["id"], "routine", "HTTP 500\r\nTraceback:\n  " + "y" * 400)
+    assert "\n" not in got["launch_error"] and "\r" not in got["launch_error"]
+    assert got["launch_error"].startswith("HTTP 500 Traceback: yyy") and len(got["launch_error"]) == 300
+    assert store.get(t["id"]) == got

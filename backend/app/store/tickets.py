@@ -427,7 +427,7 @@ class TicketStore:
             return self._save(t)
 
     async def launch_unknown(self, id: int, route: str, error: str) -> dict:
-        error = _one_line("error", error)[:LAUNCH_ERROR_MAX]
+        error = " ".join(error.split())[:LAUNCH_ERROR_MAX]
         if route not in ROUTES:
             raise TicketError(f"route must be one of {', '.join(ROUTES)}")
         async with self._lock:
