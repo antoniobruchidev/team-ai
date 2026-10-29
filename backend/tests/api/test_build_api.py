@@ -163,7 +163,7 @@ def launcher(monkeypatch):
     calls = []
     outcome = {"result": ("routine", "https://claude.ai/code/s1")}
 
-    async def fake(ticket, github, routine, auth, *, via="auto"):
+    async def fake(ticket, github, routine, auth, *, via="auto", codespaces=None, claude=None):
         calls.append((ticket["id"], auth, via))
         if isinstance(outcome["result"], Exception):
             raise outcome["result"]

@@ -14,7 +14,7 @@ PLAN_BODY_MAX = 120_000
 DESIGN_APPROVED_NOTE = "Design approved and committed. Write the implementation plan."
 BRANCH = re.compile(r"feat/[a-z0-9][a-z0-9-]{0,60}")
 DOC_PATH = re.compile(r"docs/superpowers/(specs|plans)/[A-Za-z0-9._-]+\.md")
-ROUTES = ("routine", "actions")
+ROUTES = ("routine", "actions", "codespace")
 LAUNCH_ERROR_MAX = 300
 PREVIEW_URL = re.compile(r"^https://([a-z0-9-]+)-7441\.app\.github\.dev/?$")
 PREVIEW_LIVE = ("starting", "ready")
@@ -509,6 +509,14 @@ class TicketStore:
             t["pr"] = pr_url
             self._save(t)
             return True
+
+    async def note_launch_error(self, id: int, text: str) -> dict:
+        text = " ".join(text.split())[:LAUNCH_ERROR_MAX]
+        async with self._lock:
+            t = self._load(id)
+            self._expect(t, "building")
+            t["launch_error"] = text or None
+            return self._save(t)
 
     async def reset_stranded(self) -> list[int]:
         """Reopen tickets a crash left in `sending` or `committing`; a `launching` one may have started a session."""

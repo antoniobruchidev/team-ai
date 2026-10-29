@@ -47,7 +47,7 @@ class ApproveBody(BaseModel):
 
 class BuildBody(BaseModel):
     auth: Literal["subscription", "api"]
-    via: Literal["auto", "actions"] = "auto"
+    via: Literal["auto", "actions", "codespace"] = "auto"
 
 
 class DismissBody(BaseModel):
@@ -124,7 +124,13 @@ async def return_ticket(id: int, body: ReturnBody, request: Request, _: Principa
 
 @router.post("/tickets/{id}/dismiss")
 async def dismiss_ticket(id: int, body: DismissBody, request: Request, _: Principal = Depends(require_owner)) -> dict:
-    return await _review(request.app.state.tickets.dismiss(id, body.reason))
+    row = await _review(request.app.state.tickets.dismiss(id, body.reason))
+    for job in (job_name(id), f"ticket-{id}-build"):
+        try:
+            await request.app.state.codespaces.finish(job)
+        except Exception as exc:  # noqa: BLE001 - the reaper retries
+            log.warning("ticket %s: Codespace %s not deleted (%s)", id, job, type(exc).__name__)
+    return row
 
 
 @router.post("/workflows/{slug}/tickets/{id}/revise")
@@ -266,7 +272,8 @@ async def build_ticket(id: int, body: BuildBody, request: Request, _: Principal 
         if await github.branch_sha(ticket["branch"]) != ticket["plan_commit"]:
             await tickets.abort_launch(id, previous)
             raise HTTPException(409, "the branch moved since the plan was approved")
-        route, url = await launch(ticket, github, request.app.state.routine, body.auth, via=body.via)
+        route, url = await launch(ticket, github, request.app.state.routine, body.auth, via=body.via,
+                                  codespaces=request.app.state.codespaces, claude=request.app.state.claude_token)
     except HTTPException:
         raise
     except LaunchUnknown as exc:

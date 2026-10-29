@@ -60,14 +60,33 @@ async def fail_interrupted_previews(tickets, codespaces) -> list[int]:
     return done
 
 
+NO_PR = "Codespace build ended without a pull request"
+
+
+async def note_ended_builds(tickets, gone: list[str]) -> None:
+    """A build Codespace reaped while its ticket is still `building` with no pull request ran out of time."""
+    for job in gone:
+        m = _TICKET_JOB.match(job)
+        if m is None or m.group(2) != "build":
+            continue
+        try:
+            row = tickets.get(int(m.group(1)))
+            if row["status"] == "building" and row.get("route") == "codespace" and not row.get("pr"):
+                await tickets.note_launch_error(row["id"], NO_PR)
+        except Exception as e:  # noqa: BLE001
+            log.warning("ticket %s: build end not noted (%s)", m.group(1), type(e).__name__)
+
+
 async def sweep(
     codespaces: CodespaceService, tickets, *, awake: bool = False, since: float | None = None,
 ) -> None:
     """One pass; a failure is logged by type only and never raised (messages may hold secrets)."""
     try:
-        await codespaces.reap(make_alive(tickets, codespaces, since))
+        gone = await codespaces.reap(make_alive(tickets, codespaces, since))
     except Exception as e:  # noqa: BLE001
         log.warning("codespace reap failed (%s)", type(e).__name__)
+        gone = []
+    await note_ended_builds(tickets, gone)
     if awake:
         try:
             await codespaces.keep_awake()

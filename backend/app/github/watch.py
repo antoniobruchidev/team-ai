@@ -59,6 +59,7 @@ async def poll_once(tickets, github, notify: Notify | None = None, codespaces=No
             if await _follow_branch(tickets, github, row, notify):
                 changed.append(row["id"])
                 await _stop_preview(tickets, codespaces, row["id"])
+                await _finish_build(tickets, codespaces, row["id"])
         except TicketStateError:  # a concurrent poll recorded it first
             continue
         except GitHubError as exc:
@@ -66,6 +67,16 @@ async def poll_once(tickets, github, notify: Notify | None = None, codespaces=No
         except Exception:  # noqa: BLE001 - one bad ticket must not stop the others
             log.exception("ticket %s: poll failed", row["id"])
     return changed
+
+
+async def _finish_build(tickets, codespaces, id: int) -> None:
+    """Once a codespace-route build has its pull request, its Codespace is done."""
+    if codespaces is None or tickets.get(id).get("route") != "codespace":
+        return
+    try:
+        await codespaces.finish(f"ticket-{id}-build")
+    except Exception as exc:  # noqa: BLE001 - the reaper retries
+        log.warning("ticket %s: build Codespace not deleted (%s)", id, type(exc).__name__)
 
 
 async def _stop_preview(tickets, codespaces, id: int) -> None:
