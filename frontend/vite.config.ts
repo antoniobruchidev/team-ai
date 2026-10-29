@@ -7,6 +7,7 @@ export default defineConfig({
   server: {
     port: 7441,
     strictPort: true,
+    allowedHosts: ['.app.github.dev'],
     proxy: {
       '/api': 'http://localhost:7440',
       '/login': 'http://localhost:7440',

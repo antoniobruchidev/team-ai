@@ -1,0 +1,11 @@
+{
+  "name": "TeamAI",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+  "features": {
+    "ghcr.io/devcontainers/features/python:1": { "version": "3.13" },
+    "ghcr.io/devcontainers/features/node:1": { "version": "22" },
+    "ghcr.io/devcontainers/features/sshd:1": {}
+  },
+  "forwardPorts": [7440, 7441],
+  "postCreateCommand": "bash scripts/cloud-setup.sh --force && npm install -g @anthropic-ai/claude-code"
+}
