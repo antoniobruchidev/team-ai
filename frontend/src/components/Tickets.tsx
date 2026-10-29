@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, api, apiMessage } from '../api/client'
 import { useTickets } from '../store/tickets'
 import { useWindows } from '../store/windows'
-import type { BuildVia, GitHubStatus, RoutineStatus, Ticket, TicketApproval, TicketAuth, TicketOutgoing, TicketRevision, TicketRow } from '../types'
+import type { BuildVia, GitHubStatus, PreviewStatus, RoutineStatus, Ticket, TicketApproval, TicketAuth, TicketOutgoing, TicketRevision, TicketRow } from '../types'
 import FloatingWindow from './FloatingWindow'
 import GitHubDialog, { EXPOSED } from './GitHubDialog'
 import { lineDiff } from './lineDiff'
@@ -33,9 +33,10 @@ const message = (err: unknown) => {
   return err instanceof Error ? err.message : String(err)
 }
 
-/** Only links to GitHub and claude.ai are shown as links; anything else the file holds stays out of the page. */
+/** Only links to GitHub, claude.ai and a preview Codespace (port 7441) are shown as links; anything else the file holds stays out of the page. */
+const PREVIEW_LINK = /^https:\/\/[a-z0-9-]+-7441\.app\.github\.dev\/?(login\?token=[A-Za-z0-9_-]+)?$/
 const linkUrl = (url?: string | null) =>
-  url?.startsWith('https://github.com/') || url?.startsWith('https://claude.ai/') ? url : null
+  url?.startsWith('https://github.com/') || url?.startsWith('https://claude.ai/') || (url && PREVIEW_LINK.test(url)) ? url : null
 
 function GitHubLink({ url, children }: { url?: string | null; children: string }) {
   const href = linkUrl(url)
@@ -44,6 +45,79 @@ function GitHubLink({ url, children }: { url?: string | null; children: string }
       {children}
     </a>
   ) : null
+}
+
+/** Preview of a plan ticket's branch in a Codespace. The login link holds a secret: it is only ever an href. */
+function PreviewPanel({ ticket }: { ticket: Ticket }) {
+  const id = ticket.id as number
+  const [pv, setPv] = useState<PreviewStatus | null>(
+    ticket.preview_status
+      ? { status: ticket.preview_status, url: ticket.preview_url ?? null, login_url: null, commit: ticket.preview_commit ?? null, tests: ticket.preview_tests ?? null }
+      : null,
+  )
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const status = pv?.status ?? null
+
+  useEffect(() => {
+    if (!ticket.preview_status) return
+    let stale = false
+    api.previewStatus(id).then(
+      (p) => !stale && setPv(p),
+      () => undefined,
+    )
+    return () => {
+      stale = true
+    }
+  }, [id, ticket.preview_status])
+
+  useEffect(() => {
+    if (status !== 'starting') return
+    const every = setInterval(() => {
+      api.previewStatus(id).then(setPv, () => undefined)
+    }, 5000)
+    return () => clearInterval(every)
+  }, [id, status])
+
+  const act = async (call: () => Promise<Ticket>) => {
+    setBusy(true)
+    setError(null)
+    try {
+      const t = await call()
+      setPv((old) => ({ status: t.preview_status ?? null, url: t.preview_url ?? null, login_url: old?.login_url ?? null, commit: t.preview_commit ?? null, tests: t.preview_tests ?? null }))
+      if (t.preview_status === 'ready') setPv(await api.previewStatus(id))
+    } catch (err) {
+      setError(message(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="tk-state" data-testid="tk-preview">
+      {status === 'starting' && <p>Preview starting…</p>}
+      {status === 'ready' && (
+        <>
+          <GitHubLink url={pv?.login_url ?? pv?.url}>Open preview</GitHubLink>
+          {pv?.commit && <p>Commit {pv.commit}</p>}
+          {pv?.tests && <p>Tests: {pv.tests}</p>}
+        </>
+      )}
+      {status === 'failed' && <p>Preview failed: {pv?.tests || 'no reason was given'}</p>}
+      {status === 'stopped' && <p>Preview stopped</p>}
+      {error && <div className="tk-error">{error}</div>}
+      {(status === 'starting' || status === 'ready') && (
+        <button type="button" disabled={busy} onClick={() => void act(() => api.stopPreview(id))}>
+          Stop preview
+        </button>
+      )}
+      {status !== 'starting' && status !== 'ready' && (
+        <button type="button" disabled={busy} onClick={() => void act(() => api.previewTicket(id))}>
+          Preview
+        </button>
+      )}
+    </div>
+  )
 }
 
 function Changes({ before, after }: { before: TicketRevision; after: TicketRevision }) {
@@ -243,6 +317,7 @@ function TicketView({
           <GitHubLink url={ticket.pr}>Pull request on GitHub</GitHubLink>
         </div>
       )}
+      {isPlan && !working && ticket.pr && !ticket.pr_closed_unmerged && ticket.status !== 'merged' && <PreviewPanel ticket={ticket} />}
       {isPlan && ticket.status === 'launch_unknown' && (
         <div className="tk-state">
           {ticket.launch_error && <p>{ticket.launch_error}</p>}
@@ -424,6 +499,7 @@ function BuildDialog({ ticket, via, onClose, onStarted }: { ticket: Ticket; via:
   const [auth, setAuth] = useState<TicketAuth>('subscription')
   const picked = useRef(false)
   const [routine, setRoutine] = useState<RoutineStatus | null>(null)
+  const [target, setTarget] = useState<'auto' | 'codespace'>(via === 'codespace' ? 'codespace' : 'auto')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -444,7 +520,7 @@ function BuildDialog({ ticket, via, onClose, onStarted }: { ticket: Ticket; via:
     setBusy(true)
     setError(null)
     try {
-      onStarted(await api.buildTicket(id, auth, via))
+      onStarted(await api.buildTicket(id, auth, via === 'actions' ? via : target))
     } catch (err) {
       setError(apiMessage(err))
       void useTickets.getState().refresh()
@@ -468,7 +544,21 @@ function BuildDialog({ ticket, via, onClose, onStarted }: { ticket: Ticket; via:
             API key
           </label>
         </fieldset>
-        {routine && <div>Route: {via === 'auto' && routine.configured ? 'claude.ai/code routine' : 'GitHub Actions'}</div>}
+        {via !== 'actions' && (
+          <fieldset className="tg-field">
+            <legend>Run on</legend>
+            <label>
+              <input type="radio" name="build-route" disabled={busy} checked={target === 'auto'} onChange={() => setTarget('auto')} />
+              Automatic
+            </label>
+            <label>
+              <input type="radio" name="build-route" disabled={busy} checked={target === 'codespace'} onChange={() => setTarget('codespace')} />
+              Codespace
+            </label>
+          </fieldset>
+        )}
+        {target === 'codespace' && via !== 'actions' && <div>Route: Codespace (draws on your subscription allowance and GitHub Codespaces hours)</div>}
+        {routine && !(target === 'codespace' && via !== 'actions') && <div>Route: {via === 'auto' && routine.configured ? 'claude.ai/code routine' : 'GitHub Actions'}</div>}
         {error && <div className="tk-error">{error}</div>}
         <div className="hid-actions">
           <button type="button" disabled={busy || !routine} onClick={() => void start()}>

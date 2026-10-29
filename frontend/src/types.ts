@@ -355,6 +355,10 @@ export interface Ticket extends TicketRow {
   route?: 'routine' | 'actions' | null
   session_url?: string | null
   launch_error?: string | null
+  preview_url?: string | null
+  preview_commit?: string | null
+  preview_status?: PreviewState | null
+  preview_tests?: string | null
   design?: { n: number; title: string; body: string } | null
   revisions?: TicketRevision[]
   returns?: TicketReturn[]
@@ -368,7 +372,18 @@ export interface TicketApproval {
   revision: number
 }
 
-export type BuildVia = 'auto' | 'actions'
+export type BuildVia = 'auto' | 'actions' | 'codespace'
+
+export type PreviewState = 'starting' | 'ready' | 'failed' | 'stopped'
+
+/** GET /api/tickets/{id}/preview. login_url holds a secret token: use it only as a link target. */
+export interface PreviewStatus {
+  status: PreviewState | null
+  url: string | null
+  login_url: string | null
+  commit: string | null
+  tests: string | null
+}
 
 export interface CodespacesConfig {
   claude_token: boolean

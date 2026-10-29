@@ -18,6 +18,7 @@ import type {
   StartRunOptions,
   TelegramStatus,
   BuildVia,
+  PreviewStatus,
   RoutineStatus,
   CodespacesConfig,
   Ticket,
@@ -123,6 +124,9 @@ export const api = {
   reopenDesign: (id: number) => request<Ticket>('POST', `/api/tickets/${id}/reopen-design`),
   buildTicket: (id: number, auth: TicketAuth, via: BuildVia) =>
     request<Ticket>('POST', `/api/tickets/${id}/build`, { auth, via }),
+  previewTicket: (id: number) => request<Ticket>('POST', `/api/tickets/${id}/preview`),
+  previewStatus: (id: number) => request<PreviewStatus>('GET', `/api/tickets/${id}/preview`),
+  stopPreview: (id: number) => request<Ticket>('POST', `/api/tickets/${id}/preview/stop`),
   /** Asks GitHub about the sent tickets; answers the ids that changed. */
   refreshTickets: () => request<number[]>('POST', '/api/tickets/refresh'),
   proposal: (id: number) => request<Proposal>('GET', `/api/proposals/${id}`),

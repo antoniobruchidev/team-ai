@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
-  return { ...actual, api: { tickets: vi.fn(), ticket: vi.fn(), refreshTickets: vi.fn(), editTicket: vi.fn(), returnTicket: vi.fn(), dismissTicket: vi.fn(), github: vi.fn(), configureGitHub: vi.fn(), forgetGitHub: vi.fn(), outgoingTicket: vi.fn(), sendTicket: vi.fn(), ticketApproval: vi.fn(), approveTicket: vi.fn(), reopenDesign: vi.fn(), buildTicket: vi.fn(), routineStatus: vi.fn() } }
+  return { ...actual, api: { tickets: vi.fn(), ticket: vi.fn(), refreshTickets: vi.fn(), editTicket: vi.fn(), returnTicket: vi.fn(), dismissTicket: vi.fn(), github: vi.fn(), configureGitHub: vi.fn(), forgetGitHub: vi.fn(), outgoingTicket: vi.fn(), sendTicket: vi.fn(), ticketApproval: vi.fn(), approveTicket: vi.fn(), reopenDesign: vi.fn(), buildTicket: vi.fn(), routineStatus: vi.fn(), previewTicket: vi.fn(), previewStatus: vi.fn(), stopPreview: vi.fn() } }
 })
 
 import { ApiError, api } from '../api/client'
@@ -33,6 +33,9 @@ beforeEach(() => {
   vi.mocked(api.approveTicket).mockReset()
   vi.mocked(api.reopenDesign).mockReset()
   vi.mocked(api.buildTicket).mockReset()
+  vi.mocked(api.previewTicket).mockReset()
+  vi.mocked(api.previewStatus).mockReset()
+  vi.mocked(api.stopPreview).mockReset()
   vi.mocked(api.routineStatus).mockReset().mockResolvedValue({ configured: false, routine_id: null })
   useTickets.setState({ rows: [], error: null })
   useWindows.setState({ displays: [], ticketsOpen: false })
@@ -422,11 +425,104 @@ describe('Tickets', () => {
       expect(await within(dlg).findByText(/no runner/)).toBeInTheDocument()
     })
 
+    describe('preview', () => {
+      const PR = 'https://github.com/o/r/pull/3'
+      const URL7441 = 'https://cs1-7441.app.github.dev'
+      const LOGIN = 'https://cs1-7441.app.github.dev/login?token=abc_123-x'
+
+      it('starts a preview from a plan ticket with a pull request', async () => {
+        await openTicket(plan('building', { stage: 'plan', pr: PR }))
+        vi.mocked(api.previewTicket).mockResolvedValue(plan('building', { stage: 'plan', pr: PR, preview_status: 'starting' }))
+        await userEvent.click(screen.getByRole('button', { name: 'Preview' }))
+        expect(api.previewTicket).toHaveBeenCalledWith(2)
+        expect(await screen.findByText('Preview starting…')).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull()
+      })
+
+      it('has no Preview without a pull request', async () => {
+        await openTicket(plan('building', { stage: 'plan' }))
+        expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull()
+      })
+
+      it('shows the existing preview instead of a second Preview button', async () => {
+        vi.mocked(api.previewStatus).mockResolvedValue({ status: 'starting', url: null, login_url: null, commit: null, tests: null })
+        await openTicket(plan('building', { stage: 'plan', pr: PR, preview_status: 'starting' }))
+        expect(screen.getByText('Preview starting…')).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull()
+      })
+
+      it('polls every 5 s while starting and shows the ready preview', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        try {
+          vi.mocked(api.previewStatus).mockResolvedValueOnce({ status: 'starting', url: null, login_url: null, commit: null, tests: null })
+          await openTicket(plan('building', { stage: 'plan', pr: PR, preview_status: 'starting' }))
+          vi.mocked(api.previewStatus).mockResolvedValue({ status: 'ready', url: URL7441, login_url: LOGIN, commit: 'abc1234', tests: 'backend ok, web ok' })
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(5000)
+          })
+          const link = await screen.findByRole('link', { name: 'Open preview' })
+          expect(link).toHaveAttribute('href', LOGIN)
+          expect(screen.getByText(/abc1234/)).toBeInTheDocument()
+          expect(screen.getByText(/backend ok, web ok/)).toBeInTheDocument()
+          expect(screen.getByRole('button', { name: 'Stop preview' })).toBeInTheDocument()
+        } finally {
+          vi.useRealTimers()
+        }
+      })
+
+      it('stops a ready preview', async () => {
+        vi.mocked(api.previewStatus).mockResolvedValue({ status: 'ready', url: URL7441, login_url: LOGIN, commit: 'abc1234', tests: 'ok' })
+        await openTicket(plan('building', { stage: 'plan', pr: PR, preview_status: 'ready', preview_url: URL7441 }))
+        await screen.findByRole('link', { name: 'Open preview' })
+        vi.mocked(api.stopPreview).mockResolvedValue(plan('building', { stage: 'plan', pr: PR, preview_status: 'stopped' }))
+        await userEvent.click(screen.getByRole('button', { name: 'Stop preview' }))
+        expect(api.stopPreview).toHaveBeenCalledWith(2)
+        expect(await screen.findByText('Preview stopped')).toBeInTheDocument()
+        expect(screen.queryByRole('link', { name: 'Open preview' })).toBeNull()
+        expect(screen.getByRole('button', { name: 'Preview' })).toBeInTheDocument()
+      })
+
+      it('shows the error of a failed preview', async () => {
+        vi.mocked(api.previewStatus).mockResolvedValue({ status: 'failed', url: null, login_url: null, commit: null, tests: 'codespace quota exceeded' })
+        await openTicket(plan('building', { stage: 'plan', pr: PR, preview_status: 'failed' }))
+        expect(await screen.findByText(/codespace quota exceeded/)).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Preview' })).toBeInTheDocument()
+      })
+
+      it.each(['https://cs1-7442.app.github.dev', 'http://cs1-7441.app.github.dev', 'https://cs1-7441.app.github.dev.evil.example/', 'https://cs1-7441.app.github.dev/login?token=a b'])(
+        'does not link %s',
+        async (url) => {
+          vi.mocked(api.previewStatus).mockResolvedValue({ status: 'ready', url, login_url: url, commit: 'abc1234', tests: 'ok' })
+          await openTicket(plan('building', { stage: 'plan', pr: PR, preview_status: 'ready' }))
+          await screen.findByText(/abc1234/)
+          expect(screen.queryByRole('link', { name: 'Open preview' })).toBeNull()
+        },
+      )
+
+      it('links the plain preview URL when there is no login link', async () => {
+        vi.mocked(api.previewStatus).mockResolvedValue({ status: 'ready', url: URL7441 + '/', login_url: null, commit: 'abc1234', tests: 'ok' })
+        await openTicket(plan('building', { stage: 'plan', pr: PR, preview_status: 'ready' }))
+        expect(await screen.findByRole('link', { name: 'Open preview' })).toHaveAttribute('href', URL7441 + '/')
+      })
+    })
+
+    it('offers Run on Automatic or Codespace in the build dialog and posts codespace', async () => {
+      await openTicket(plan('approved', { stage: 'plan' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Start build' }))
+      const dlg = await screen.findByRole('dialog', { name: 'Start build' })
+      expect(within(dlg).getByRole('radio', { name: 'Automatic' })).toBeChecked()
+      await userEvent.click(within(dlg).getByRole('radio', { name: 'Codespace' }))
+      expect(within(dlg).getByText('Route: Codespace (draws on your subscription allowance and GitHub Codespaces hours)')).toBeInTheDocument()
+      vi.mocked(api.buildTicket).mockResolvedValue(plan('launching', { stage: 'plan' }))
+      await userEvent.click(within(dlg).getByRole('button', { name: 'Start' }))
+      expect(api.buildTicket).toHaveBeenCalledWith(2, 'subscription', 'codespace')
+    })
+
     it('shows the session and pull request links while building', async () => {
       await openTicket(plan('building', { stage: 'plan', session_url: 'https://claude.ai/code/s1', pr: 'https://github.com/o/r/pull/3' }))
       expect(screen.getByRole('link', { name: /session/i })).toHaveAttribute('href', 'https://claude.ai/code/s1')
       expect(screen.getByRole('link', { name: /pull request/i })).toHaveAttribute('href', 'https://github.com/o/r/pull/3')
-      expect(buttons()).toEqual(['Back', 'Close', 'Dismiss', 'Start build'])
+      expect(buttons()).toEqual(['Back', 'Close', 'Dismiss', 'Preview', 'Start build'])
     })
 
     it('does not link a session outside github.com and claude.ai', async () => {
