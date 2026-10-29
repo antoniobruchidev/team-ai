@@ -17,8 +17,12 @@ _ISSUE = re.compile(r"/issues/(\d+)/?$")
 Git = Callable[[list[str]], Awaitable[tuple[int, str]]]
 
 
-async def poll_once(tickets, github) -> list[int]:
-    """Record the merged (or closed-unmerged) pull request of every sent ticket; the ids that changed."""
+Notify = Callable[[str, str], Awaitable[None]]
+
+
+async def poll_once(tickets, github, notify: Notify | None = None) -> list[int]:
+    """Record the merged (or closed-unmerged) pull request of every sent ticket, and follow each building plan
+    ticket by its branch (`notify` hears when its pull request opens); the ids that changed."""
     if not (await github.status())["configured"]:
         return []
     changed = []
@@ -48,7 +52,44 @@ async def poll_once(tickets, github) -> list[int]:
             log.warning("ticket %s: GitHub check failed: %s", row["id"], exc)
         except Exception:  # noqa: BLE001 - one bad ticket must not stop the others
             log.exception("ticket %s: poll failed", row["id"])
+    for row in tickets.list():
+        if row["kind"] != "plan" or row["status"] != "building" or not row.get("branch"):
+            continue
+        try:
+            if await _follow_branch(tickets, github, row, notify):
+                changed.append(row["id"])
+        except TicketStateError:  # a concurrent poll recorded it first
+            continue
+        except GitHubError as exc:
+            log.warning("ticket %s: GitHub check failed: %s", row["id"], exc)
+        except Exception:  # noqa: BLE001 - one bad ticket must not stop the others
+            log.exception("ticket %s: poll failed", row["id"])
     return changed
+
+
+async def _follow_branch(tickets, github, row, notify: Notify | None) -> bool:
+    """Record the pull request of a building plan ticket's branch; True when the ticket changed."""
+    pull = await github.branch_pull(row["branch"])
+    if pull is None:
+        return False
+    if pull["merged"]:
+        if not pull.get("merge_commit"):
+            log.warning("ticket %s: pull request is merged but GitHub gave no merge commit", row["id"])
+            return False
+        await tickets.mark_merged(row["id"], pull["url"], pull["title"], pull["merge_commit"])
+    elif pull["open"]:
+        if not await tickets.mark_pr_open(row["id"], pull["url"]):
+            return False
+        if notify is not None:
+            try:
+                await notify(f"Pull request ready for ticket {row['id']}: {pull['url']}", row["workflow"])
+            except Exception:  # noqa: BLE001 - the owner missing a buzz must not stop the poll
+                log.exception("ticket %s: notify failed", row["id"])
+    elif not row["pr_closed_unmerged"]:
+        await tickets.mark_pr_closed(row["id"], pull["url"])
+    else:
+        return False
+    return True
 
 
 async def startup_head(git: Git) -> str | None:
@@ -102,9 +143,10 @@ class Watcher:
 
     def __init__(
         self, tickets, github, interval: float = INTERVAL, on_changed: Callable[[], Awaitable[None]] | None = None,
+        notify: Notify | None = None,
     ):
         self._tickets, self._github, self._interval = tickets, github, interval
-        self._on_changed = on_changed
+        self._on_changed, self._notify = on_changed, notify
         self._task: asyncio.Task | None = None
 
     def start(self) -> None:
@@ -120,7 +162,7 @@ class Watcher:
         while True:
             try:
                 if (await self._github.status())["configured"]:
-                    if await poll_once(self._tickets, self._github) and self._on_changed is not None:
+                    if await poll_once(self._tickets, self._github, self._notify) and self._on_changed is not None:
                         await self._on_changed()
             except asyncio.CancelledError:
                 raise

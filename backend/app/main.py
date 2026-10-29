@@ -27,7 +27,7 @@ from app.operator.launcher import Launcher
 from app.operator.service import OperatorService
 from app.operator.routing import Router
 from app.operator.replies import ReplyService
-from app.operator.telegram import TelegramService
+from app.operator.telegram import NotPaired, TelegramError, TelegramService
 from app.operator.wake import WakeService
 from app.providers.catalog import Catalog
 from app.store.bus import Bus
@@ -170,7 +170,15 @@ async def lifespan(app: FastAPI):
                     log.exception("live check failed")
 
         app.state.check_live = check_live
-        watcher = Watcher(app.state.tickets, app.state.github, on_changed=check_live)
+
+        async def ticket_notify(text: str, slug: str) -> None:
+            try:
+                await app.state.telegram.send(text, slug=slug)
+            except (NotPaired, TelegramError):  # not paired, or Telegram is down: the poll still records the pull request
+                log.info("ticket notice not sent: %s", text)
+
+        app.state.ticket_notify = ticket_notify
+        watcher = Watcher(app.state.tickets, app.state.github, on_changed=check_live, notify=ticket_notify)
         resend: asyncio.Task | None = None
         timer: asyncio.Task | None = None
         try:

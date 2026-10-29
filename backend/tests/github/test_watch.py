@@ -25,6 +25,10 @@ class FakeGitHub:
     async def status(self):
         return {"configured": self.configured}
 
+    async def branch_pull(self, branch):
+        self.asked.append(branch)
+        return self.answers.get(branch)
+
     async def closing_pull_request(self, number):
         self.asked.append(number)
         answer = self.answers.get(number)
@@ -292,3 +296,79 @@ def test_watcher_runs_the_live_check_after_a_poll_that_changed_something(store):
         await w.stop()
     asyncio.run(go())
     assert checks == ["merged"]  # once: later polls change nothing
+
+
+BRANCH = "feat/x"
+
+
+async def _building(store):
+    await store.file("flow", "Plan", "plan", "body", None)
+    await store.begin_approve(1, 1)
+    await store.finish_design(1, BRANCH, "docs/superpowers/specs/d.md", "a" * 40)
+    await store.revise("flow", 1, "Plan", "# Plan")
+    await store.begin_approve(1, 2)
+    await store.finish_plan(1, "docs/superpowers/plans/p.md", "b" * 40)
+    await store.begin_launch(1)
+    await store.finish_launch(1, "routine", "https://claude.ai/code/s1")
+
+
+def _notifier(calls, fail=False):
+    async def notify(text, slug):
+        calls.append((text, slug))
+        if fail:
+            raise RuntimeError("telegram down")
+    return notify
+
+
+def _open():
+    return {"url": PR, "title": "Plan", "open": True, "merged": False, "merge_commit": None}
+
+
+def test_poll_records_an_open_plan_pull_once_and_notifies(store):
+    calls = []
+
+    async def go():
+        await _building(store)
+        gh = FakeGitHub({BRANCH: _open()})
+        assert await poll_once(store, gh, _notifier(calls)) == [1]
+        assert await poll_once(store, gh, _notifier(calls)) == []
+    asyncio.run(go())
+    assert store.get(1)["pr"] == PR
+    assert calls == [(f"Pull request ready for ticket 1: {PR}", "flow")]
+
+
+def test_poll_marks_a_plan_ticket_merged(store):
+    wake = FakeWake()
+
+    async def go():
+        await _building(store)
+        pull = {**merged(), "open": False}
+        assert await poll_once(store, FakeGitHub({BRANCH: pull})) == [1]
+        assert store.get(1)["status"] == "merged"
+        assert await live_check(store, fake_git(0, []), wake, FakeRuns(), HEAD) == [1]
+    asyncio.run(go())
+    assert store.get(1)["status"] == "closed"
+    assert wake.calls[0][4]["event"] == "live"
+
+
+def test_poll_records_a_closed_plan_pull(store):
+    closed = {"url": PR, "title": "x", "open": False, "merged": False, "merge_commit": None}
+
+    async def go():
+        await _building(store)
+        gh = FakeGitHub({BRANCH: closed})
+        assert await poll_once(store, gh) == [1]
+        assert await poll_once(store, gh) == []
+    asyncio.run(go())
+    t = store.get(1)
+    assert t["status"] == "building" and t["pr_closed_unmerged"]
+
+
+def test_a_notify_failure_does_not_stop_the_poll(store, caplog):
+    async def go():
+        await _building(store)
+        await _sent(store, 2)
+        gh = FakeGitHub({BRANCH: _open(), 12: merged()})
+        assert await poll_once(store, gh, _notifier([], fail=True)) == [2, 1]
+    asyncio.run(go())
+    assert "notify" in caplog.text

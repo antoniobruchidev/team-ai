@@ -84,7 +84,9 @@ async def list_tickets(request: Request, p: Principal = Depends(principal)) -> l
 
 @router.post("/tickets/refresh")
 async def refresh_tickets(request: Request, _: Principal = Depends(require_owner)) -> list[int]:
-    changed = await poll_once(request.app.state.tickets, request.app.state.github)
+    changed = await poll_once(
+        request.app.state.tickets, request.app.state.github, request.app.state.ticket_notify,
+    )
     if changed:  # a pull request merged since startup may already be in the running checkout
         await request.app.state.check_live()
     return changed
