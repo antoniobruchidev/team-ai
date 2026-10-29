@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     tokens_dir: Path = Path.home() / ".config" / "harness"
     # Tickets the operators file (markdown, one per file), outside the repo.
     tickets_dir: Path = Path.home() / ".local" / "share" / "harness" / "tickets"
+    routine_api_base: str = "https://api.anthropic.com"
     telegram_api_base: str = "https://api.telegram.org"
     github_api_base: str = "https://api.github.com"
     claude_command: list[str] = ["claude"]
