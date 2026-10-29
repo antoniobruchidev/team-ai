@@ -20,7 +20,9 @@ A Guard watches values and stops the run when a rule trips. Its config lists `in
 
 ## Display node
 
-A Display node has one `markdown` input. Click its card and a floating window opens with the latest value rendered as markdown and the time it arrived. The window updates when the node gets a new value in a live run, and a run finishing opens nothing. Windows drag by their header, resize, and several can stay open together. The value is rendered safely: raw HTML such as `<script>` or `<img onerror>` does not run and loads nothing. On a phone the window fills the screen.
+A Display node has one `markdown` input. Click its card and a floating window opens with the latest value rendered as markdown and the time it arrived. The window updates when the node gets a new value in a live run, and a run finishing opens nothing. Windows drag by their header, resize, and several can stay open together. The value is rendered safely: raw HTML such as `<script>` or `<img onerror>` does not run and loads nothing. On a phone the window fills the screen below the workflow picker, and `Collapse` shrinks it to its title bar; the `Display` button in the phone's top bar opens it, since there are no cards to click.
+
+Optionally set the node's `buttons` config (e.g. `["previous", "next"]`). The window then shows those buttons, the node waits for a click and emits the clicked label on its `action` output (text). Wiring `action` to an Operator input pages through a document without a Human input step. If the window is closed, the usual input dialog asks instead; on a phone the window opens by itself.
 
 ## Tools for LLM nodes
 

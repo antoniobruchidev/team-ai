@@ -33,7 +33,6 @@ Run `python -m app.tokens rotate-remote` (from `backend/`, with the venv active)
 
 ## Phone-friendly features
 
-- The Operator's terminal pane can be popped out to fill the phone screen.
-- Display node windows fill the screen on a phone.
-- A long-press on the canvas opens the menu that a right-click opens on a computer.
+- The phone gets its own layout: the workflow picker, the Operator's terminal full screen, and a record button to talk to the Operator by voice. See the phone voice page.
+- Display node windows open from the `Display` button in the top bar and fill the screen below the picker.
 - Telegram pages for approvals and escalations reach the phone too.

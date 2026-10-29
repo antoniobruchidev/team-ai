@@ -23,6 +23,7 @@ Code the Operator writes runs only after the owner approves it, and nodes that w
 
 - Setup and run: install, run, sign in, tests, production.
 - Phone access: reach the UI from a phone through Tailscale.
+- Phone voice: talk to the Operator by voice from the phone.
 - The Operator: the resident Claude Code session, modes, and running it as its own OS user.
 - Telegram: the bot, pairing, pages and escalation.
 - Node library: library nodes, Guard, Display, tools for LLM nodes, adding a node type.

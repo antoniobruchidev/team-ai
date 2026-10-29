@@ -34,7 +34,7 @@ Your workflows save themselves on every edit into `data/workflows/` (gitignored)
 
 ### The workflow picker
 
-The workflow name in the top bar opens a picker of every workflow. The live ones (an Operator running, or a run in progress) come first, marked, and the button counts how many other workflows are live. Below the list, and in the canvas's right-click menu (a long-press on a phone):
+The workflow name in the top bar opens a picker of every workflow. The live ones (an Operator running, or a run in progress) come first, marked, and the button counts how many other workflows are live. Below the list, and in the canvas's right-click menu:
 
 - `New…` asks for a name and opens an empty workflow.
 - `Open…` picks a workflow file from the computer and saves it as a new workflow (under a free name if the name is taken).

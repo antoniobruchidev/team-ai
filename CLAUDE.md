@@ -33,6 +33,6 @@ Stage 2a plan to a local session.
 
 ## Current work
 
-Phone voice plan: `docs/superpowers/plans/2026-10-28-harness-canvas-phone-voice.md`
-against spec `docs/superpowers/specs/2026-10-28-harness-canvas-phone-voice-design.md`,
-built on `feat/phone-voice`; the live phone check (and its benchmark) is pending. Next: the Codespaces node brainstorm, then `docs/superpowers/followups.md`.
+Phone voice is merged (PR #11) and its live round trip worked on the phone; eyeball
+checks #77-85 await the owner. Next: the Codespaces node brainstorm, then
+`docs/superpowers/followups.md`.
