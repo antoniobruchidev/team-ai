@@ -364,3 +364,13 @@ def test_startup_logs_what_happened_to_each_stranded_ticket(settings, caplog):
     assert "ticket 1 was left sending by a crash; reopened" in caplog.text
     assert "ticket 2 was left launching by a crash; marked launch_unknown" in caplog.text
     assert "ticket 3 was left committing by a crash; reopened" in caplog.text
+
+
+def test_build_via_codespace_without_a_claude_token_restores_status(client, operator, fakes):
+    _approved(client, operator, fakes)
+    r = client.post("/api/tickets/1/build", json={"auth": "subscription", "via": "codespace"})
+    assert r.status_code == 502 and r.json()["detail"]["error"] == "launch_failed"
+    assert "no Claude token" in r.json()["detail"]["message"]
+    row = client.app.state.tickets.get(1)
+    assert row["status"] == "approved" and row["route"] is None
+    assert client.app.state.codespaces.jobs() == []

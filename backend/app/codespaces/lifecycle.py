@@ -33,7 +33,7 @@ def make_alive(tickets, codespaces: CodespaceService | None = None, since: float
             return (t.get("preview_status") in ("starting", "ready") and bool(t.get("pr"))
                     and not t.get("pr_closed_unmerged") and not t.get("merge_commit")
                     and t.get("status") != "merged")
-        return t.get("status") == "building" and t.get("route") == "codespace"
+        return t.get("status") == "building" and t.get("route") == "codespace" and not t.get("pr")
 
     return alive
 

@@ -114,18 +114,37 @@ async def test_prompt_is_the_guide_block():
     assert written and block in written[0][2] and fire_text(TICKET) in written[0][2]
 
 
-async def test_no_claude_token_fails_cleanly(tmp_path):
-    store = TicketStore(tmp_path)
-    await store.file("flow", "T", "plan", "b", None)
-    t = store.get(1)
-    t["status"] = "approved"
-    store._save(t)
-    previous = await store.begin_launch(1)
+async def test_no_claude_token_fails_launch():
     svc = FakeService()
     with pytest.raises(LaunchFailed, match="no Claude token for the Codespace route: set it in Codespaces"):
         await launch(TICKET, None, None, "subscription", via="codespace", codespaces=svc, claude=FakeClaude(None))
-    await store.abort_launch(1, previous)
-    assert store.get(1)["status"] == "approved" and svc.calls == []
+    assert svc.calls == []
+
+
+async def test_unreadable_head_has_its_own_message():
+    svc = FakeService()
+    real = svc.run
+
+    async def run(name, command, **kw):
+        if command == "git rev-parse HEAD":
+            return 128, ""
+        return await real(name, command, **kw)
+
+    svc.run = run
+    with pytest.raises(LaunchFailed, match="could not read the branch head in the Codespace"):
+        await launch(TICKET, None, None, "subscription", via="codespace", codespaces=svc, claude=FakeClaude())
+    assert svc.finished == ["ticket-4-build"]
+
+
+async def test_failing_delete_never_masks_the_launch_error():
+    svc = FakeService(head="b" * 40)
+
+    async def boom(job):
+        raise RuntimeError("x")
+
+    svc.finish = boom
+    with pytest.raises(LaunchFailed, match="the branch moved"):
+        await launch(TICKET, None, None, "subscription", via="codespace", codespaces=svc, claude=FakeClaude())
 
 
 async def _building(tmp_path, **extra):
@@ -196,3 +215,36 @@ async def test_dismiss_finishes_both_jobs(tmp_path):
     r = TestClient(app).post("/tickets/1/dismiss", json={"reason": "no"})
     assert r.status_code == 200, r.text
     assert sorted(svc.finished) == ["ticket-1-build", "ticket-1-preview"]
+
+
+async def test_failed_delete_after_pr_is_retried_by_the_reaper(tmp_path):
+    store = await _building(tmp_path)
+    t = store.get(1)
+    t["kind"] = "plan"
+    store._save(t)
+    calls = []
+
+    class Svc(FakeService):
+        async def finish(self, job):
+            calls.append(job)
+            raise RuntimeError("delete failed")
+
+    class GH:
+        async def status(self):
+            return {"configured": True}
+
+        async def branch_pull(self, branch):
+            return {"merged": False, "open": True, "url": "https://github.com/o/r/pull/9"}
+
+    assert await watch.poll_once(store, GH(), None, Svc()) == [1]
+    assert calls == ["ticket-1-build"]
+    assert store.get(1)["pr"]
+    assert lifecycle.make_alive(store)("ticket-1-build") is False  # the reaper deletes it next tick
+
+    class Reaper:
+        async def reap(self, alive):
+            assert not alive("ticket-1-build")
+            return ["ticket-1-build"]
+
+    await lifecycle.sweep(Reaper(), store)
+    assert store.get(1)["launch_error"] is None

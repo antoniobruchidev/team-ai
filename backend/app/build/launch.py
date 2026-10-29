@@ -1,4 +1,5 @@
 """Decides how an approved plan ticket becomes a cloud Claude Code session."""
+import asyncio
 import functools
 import logging
 import re
@@ -76,7 +77,10 @@ async def _codespace_launch(ticket: dict, codespaces, claude) -> tuple[str, str]
         raise LaunchFailed(str(e)) from None
     try:
         code, out = await codespaces.run(name, "git rev-parse HEAD")
-        if code != 0 or out.strip() != ticket["plan_commit"]:
+        if code != 0:
+            await _drop(codespaces, job)
+            raise LaunchFailed("could not read the branch head in the Codespace")
+        if out.strip() != ticket["plan_commit"]:
             await _drop(codespaces, job)
             raise LaunchFailed("the branch moved since the plan was approved")
         text = f"{routine_prompt()}\n\n<routine-fire-payload>\n{fire_text(ticket)}\n</routine-fire-payload>\n"
@@ -105,9 +109,9 @@ async def _codespace_launch(ticket: dict, codespaces, claude) -> tuple[str, str]
 
 async def _drop(codespaces, job: str) -> None:
     try:
-        await codespaces.finish(job)
-    except CodespaceError:
-        pass  # the reaper retries
+        await asyncio.shield(codespaces.finish(job))
+    except (Exception, asyncio.CancelledError):
+        pass  # the reaper retries; never mask the original error
 
 
 async def launch(
