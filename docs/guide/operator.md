@@ -50,3 +50,5 @@ Set `HARNESS_OPERATOR_OS_USER` and `HARNESS_OPERATOR_DIR` together: starting the
 ## Related
 
 The Operator can notify you over Telegram, files tickets for changes to TeamAI itself, and proposes code and nodes that you approve. See the Telegram, Tickets and Approvals pages.
+
+The Operator can also take a whole feature from brainstorm to pull request: you approve a design and a plan, and Claude builds it in the cloud. See "Building a feature with the Operator" on the Tickets page.

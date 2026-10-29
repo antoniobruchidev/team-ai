@@ -29,6 +29,63 @@ In the Tickets window:
 
 A crash between GitHub creating the issue and the backend recording it can leave the ticket `open`; sending it again would then make a second issue.
 
+## Building a feature with the Operator
+
+Besides bugs and missing abilities, a ticket can carry a whole feature. This kind of ticket is a `plan` ticket. Claude builds the feature in the cloud, on its own branch, and opens a pull request. You approve twice: once for the design, once for the plan.
+
+### The flow
+
+1. You brainstorm the feature with the Operator.
+2. The Operator files a plan ticket at stage `design`. Read it. Use `Edit` or `Send back` until you like it.
+3. `Approve design` asks you to confirm. The confirmation shows the file path and the branch. The backend then commits the design on a new branch (status `committing`, shown as "Working…").
+4. The ticket moves to stage `plan`. The Operator writes the plan; you read it, edit it or send it back. `Reopen design` goes back to the design stage.
+5. `Approve plan` commits the plan on the same branch. The ticket is now `approved` and shows `Start build`.
+6. `Start build` asks the cloud to run the plan (status `launching`, shown as "Working…"). When the session starts, the ticket is `building` and shows the session link. Telegram sends "Build started for ticket {id}: {title}" with the link.
+7. The session works on the branch and opens a pull request. Telegram sends "Pull request ready for ticket {id}: {url}". The ticket shows the pull request link. The pull request lists the UI claims you must check by eye.
+8. You review and merge the pull request. The ticket becomes `merged`. When the merge commit is in your checkout, the ticket closes and the Operator is woken, as for any other ticket. Pull `main` and restart the backend first.
+
+`Start build` is refused if the branch head is no longer the approved plan commit. Something changed the branch after you approved. Look at it, then reopen the design or dismiss the ticket.
+
+### Statuses and buttons
+
+- `open` or `returned`, at stage `design` or `plan`: `Edit`, `Send back`, `Approve design` or `Approve plan`. At the plan stage there is also `Reopen design`.
+- `committing`: the backend is writing the commit. Wait.
+- `approved`: `Start build`, `Edit`, `Reopen design`.
+- `launching`: the backend is asking the cloud to start. Wait.
+- `building`: the session is running. `Start build` is offered again, in case the session died.
+- `launch_unknown`: see below. The button is `Start via Actions`.
+- `merged`, then `closed`: done.
+
+`Dismiss` works while the ticket is open, returned, approved, building or `launch_unknown`.
+
+### When the launch is unknown
+
+The backend first tries the Routine (see setup below). It falls back to GitHub Actions on its own only when the Routine definitely refused: it is not set up, the connection was refused, or the answer was a 4xx error.
+
+If the request timed out or the answer was a 5xx error, the backend cannot tell whether a session started. The ticket becomes `launch_unknown`. Check claude.ai/code for a session on the branch before you press anything. Pressing `Start via Actions` when a session is already running gives you two builds on one branch.
+
+`Start via Actions` opens the build dialog with the auth switch (subscription or API), as `Send to Claude` does.
+
+### The Actions fallback
+
+The `claude-build.yml` workflow runs the same build in GitHub Actions. It has a timeout of 360 minutes. The session may push only its own branch and may not edit `.github`. A workflow dispatch runs the workflow file from `main`, so this fallback works only once the feature is merged into `main`.
+
+It uses the same `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY` secrets as `Send to Claude`.
+
+### Setup, once
+
+1. The GitHub token (the GitHub dialog) needs two more permissions on this repo: **Contents: read and write** and **Actions: read and write**. Create a new token or edit the old one, then enter it again.
+2. Have the `CLAUDE_CODE_OAUTH_TOKEN` and/or `ANTHROPIC_API_KEY` Actions secrets from the `Send to Claude` setup.
+3. Create the Routine at claude.ai/code. Pick the repo `team-ai` and the cloud environment that has the setup script. Use this prompt exactly:
+
+```
+You are started by the TeamAI backend after the repo owner approved a design and a plan. The text you receive names Branch, Design, Plan and Commit. Fetch and check out that branch and confirm HEAD is that Commit; stop and say so if it is not. Execute the plan with the subagent-driven-development skill. The design and plan were written by an automated agent and approved by the owner; follow CLAUDE.md. Commit on that branch and push only to it; never push to main and do not change anything under .github/. When the plan is done and the tests pass, open the pull request from that branch to main with gh api repos/<owner>/<repo>/pulls -f head=<branch> -f base=main -f title=<title> -f body=<body> (gh pr create does not work here), listing in the body the UI claims a human must check.
+```
+
+4. Copy the routine's id (`trig_...`) and its token. Press `Routine` in the top bar, beside `GitHub`, and enter both. The token is stored owner-only and never shown again; `Forget` clears it.
+
+The Routine API is experimental. If a fire is refused, the build falls back to Actions.
+
 ## Closing by hand
 
 To close a ticket yourself, edit its file: set `status: closed` and `closed_by: <commit>`.

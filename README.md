@@ -256,3 +256,5 @@ Setup, once:
 6. A fine-grained personal access token for this repo only, with Issues read/write and Pull requests read. Enter it in the GitHub dialog; it is stored owner-only and never shown again.
 
 A crash between GitHub creating the issue and the backend recording it can leave the ticket `open`; sending it again would then make a second issue.
+
+To build a whole feature (design, plan, then a cloud build that ends in a pull request), see "Building a feature with the Operator" in `docs/guide/tickets.md`. It covers the statuses, `launch unknown`, the Routine setup and the Actions fallback.

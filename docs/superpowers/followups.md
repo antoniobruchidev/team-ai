@@ -63,3 +63,8 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
 - **The transcriber lock wait has no limit**, and **buzzes in flight are not drained at shutdown**.
 - **`python -m` puts the repo root first on the import path** for both the Stop hook and the MCP server. `-P` would fix it, but needs Python 3.11 or later in the operator venv.
 - **A key press can land between a clip's paste and its Enter.** The two writes are 150 ms apart. A key press only comes from an owner tap.
+
+## Cloud build
+
+- **Recheck the Routine API version header.** `ROUTINE_API_VERSION` in `backend/app/build/routine.py` targets an experimental API; compare it with https://platform.claude.com/docs/en/api/claude-code/routines-fire.
+- **The Routine prompt lives in the guide** (`docs/guide/tickets.md`, "Building a feature with the Operator"). The prompt is set at claude.ai/code, so a change there is not picked up from the repo; paste the new text into the Routine by hand.
