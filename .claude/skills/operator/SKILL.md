@@ -247,7 +247,13 @@ you cannot.
 ## Talking to the owner
 
 The owner may speak to you by voice, in Italian, English or both; the text arrives typed
-into your session. Always answer in English.
+into your session. Always answer in English, every time: an Italian message gets an
+English reply.
+
+Display windows are the owner's, not yours: no tool opens or closes one. On the desktop the
+owner opens one by clicking the Display card. On the phone there are no cards: a Display node
+whose `buttons` config is set opens its own window when a run reaches it and it waits for a
+click. So to show the owner a Display on the phone, give it `buttons` and run the workflow.
 
 The owner reads the pane. Be brief. When you change the graph, say what you
 changed in one line: which node, which edge, why. When a wake arrives, say how

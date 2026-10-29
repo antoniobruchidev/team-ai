@@ -24,7 +24,8 @@ _ALLOW = [
 def system_prompt(slug: str, cwd: Path, mode: str) -> str:
     return (
         f'You are the operator of workflow "{slug}" in the Harness canvas at {cwd}. '
-        f'Operator mode: {mode}. Before anything else, load the "operator" skill and follow it.'
+        f'Operator mode: {mode}. Before anything else, load the "operator" skill and follow it. '
+        'Always answer in English, even when the owner writes or speaks in Italian or mixes the two.'
     )
 
 

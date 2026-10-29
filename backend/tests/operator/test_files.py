@@ -12,7 +12,8 @@ BACKEND = Path(__file__).resolve().parents[2]
 def test_system_prompt_exact():
     assert files.system_prompt("flow", Path("/repo"), "monitor") == (
         'You are the operator of workflow "flow" in the Harness canvas at /repo. '
-        'Operator mode: monitor. Before anything else, load the "operator" skill and follow it.'
+        'Operator mode: monitor. Before anything else, load the "operator" skill and follow it. '
+        'Always answer in English, even when the owner writes or speaks in Italian or mixes the two.'
     )
 
 
