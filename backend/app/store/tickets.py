@@ -16,6 +16,8 @@ BRANCH = re.compile(r"feat/[a-z0-9][a-z0-9-]{0,60}")
 DOC_PATH = re.compile(r"docs/superpowers/(specs|plans)/[A-Za-z0-9._-]+\.md")
 ROUTES = ("routine", "actions")
 LAUNCH_ERROR_MAX = 300
+PREVIEW_URL = re.compile(r"^https://([a-z0-9-]+)-7441\.app\.github\.dev/?$")
+PREVIEW_LIVE = ("starting", "ready")
 TICKET_FILE = re.compile(r"^(\d+)\.md$")
 NOTES_MAX = 4000
 REASON_MAX = 500
@@ -25,9 +27,10 @@ COMMIT = re.compile(r"[0-9a-fA-F]{7,40}")
 FIELDS = ("id", "title", "kind", "status", "filed_by", "workflow", "run_id", "filed_at", "closed_by",
           "format", "issue", "pr", "merge_commit", "auth", "dismissed", "pr_closed_unmerged",
           "stage", "branch", "design_path", "design_commit", "plan_path", "plan_commit", "head_commit", "route",
-          "session_url", "launch_error")
+          "session_url", "launch_error", "preview_url", "preview_commit", "preview_status", "preview_tests")
 PLAN_FIELDS = ("stage", "branch", "design_path", "design_commit", "plan_path", "plan_commit", "head_commit",
-               "route", "session_url", "launch_error")  # head_commit: the last commit the backend made on the branch
+               "route", "session_url", "launch_error", "preview_url", "preview_commit", "preview_status",
+               "preview_tests")  # head_commit: the last commit the backend made on the branch
 REQUIRED = ("id", "title", "kind", "status", "workflow")
 
 
@@ -446,6 +449,55 @@ class TicketStore:
             self._expect(t, "launching")
             t["status"] = status
             return self._save(t)
+
+    async def begin_preview(self, id: int) -> dict:
+        async with self._lock:
+            t = self._load(id)
+            self._plan(t)
+            if not t.get("pr") or t.get("pr_closed_unmerged") or t["status"] == "merged":
+                raise TicketStateError(f"ticket {t['id']} has no open pull request")
+            if t.get("preview_status") in PREVIEW_LIVE:
+                raise TicketStateError(f"ticket {t['id']} already has a preview")
+            t["preview_status"] = "starting"
+            t["preview_url"] = t["preview_commit"] = t["preview_tests"] = None
+            return self._save(t)
+
+    async def finish_preview(self, id: int, name: str, url: str, commit: str, tests: str) -> dict:
+        url, commit, tests = _one_line("url", url), _one_line("commit", commit), _one_line("tests", tests)
+        m = PREVIEW_URL.match(url)
+        if m is None or m.group(1) != name:
+            raise TicketError("url must be the preview address of the recorded Codespace")
+        if not COMMIT.fullmatch(commit):
+            raise TicketError("commit must be 7 to 40 hex characters")
+        async with self._lock:
+            t = self._load(id)
+            self._plan(t)
+            self._expect_preview(t, "starting")
+            t["preview_status"], t["preview_url"], t["preview_commit"], t["preview_tests"] = (
+                "ready", url, commit, tests or None)
+            return self._save(t)
+
+    def _expect_preview(self, t: dict, *states: str) -> None:
+        if t.get("preview_status") not in states:
+            raise TicketStateError(f"ticket {t['id']} preview is {t.get('preview_status') or 'not started'}")
+
+    async def preview_failed(self, id: int, error: str) -> dict:
+        error = " ".join(error.split())[:LAUNCH_ERROR_MAX]
+        async with self._lock:
+            t = self._load(id)
+            self._plan(t)
+            self._expect_preview(t, "starting", "ready")
+            t["preview_status"], t["preview_url"], t["preview_tests"] = "failed", None, error or None
+            return self._save(t)
+
+    async def stop_preview(self, id: int) -> dict:
+        async with self._lock:
+            t = self._load(id)
+            self._plan(t)
+            if t.get("preview_status") in PREVIEW_LIVE:
+                t["preview_status"], t["preview_url"] = "stopped", None
+                return self._save(t)
+            return t
 
     async def mark_pr_open(self, id: int, pr_url: str) -> bool:
         pr_url = _github_url("pr", pr_url)

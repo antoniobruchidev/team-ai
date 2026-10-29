@@ -1,11 +1,14 @@
+import asyncio
 import logging
 from datetime import UTC, datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from app.api.identity import Principal, principal, require_owner, require_same_slug
+from app.codespaces.service import CodespaceError
+from app.codespaces.preview import job_name, run_preview
 from app.build.launch import LaunchFailed, LaunchUnknown, doc_paths, launch, slug_for
 from app.github.service import EXPOSED, GitHubError, issue_text
 from app.github.watch import poll_once
@@ -86,6 +89,7 @@ async def list_tickets(request: Request, p: Principal = Depends(principal)) -> l
 async def refresh_tickets(request: Request, _: Principal = Depends(require_owner)) -> list[int]:
     changed = await poll_once(
         request.app.state.tickets, request.app.state.github, request.app.state.ticket_notify,
+        request.app.state.codespaces,
     )
     if changed:  # a pull request merged since startup may already be in the running checkout
         await request.app.state.check_live()
@@ -280,3 +284,47 @@ async def build_ticket(id: int, body: BuildBody, request: Request, _: Principal 
     except (NotPaired, TelegramError) as exc:
         log.info("build-started notice for ticket %s not sent: %s", id, exc)
     return row
+
+
+def _preview_view(request: Request, row: dict) -> dict:
+    rec = request.app.state.codespaces.record(job_name(row["id"])) or {}
+    return {"status": row.get("preview_status"), "url": row.get("preview_url"),
+            "login_url": (rec.get("extra") or {}).get("login"), "commit": row.get("preview_commit"),
+            "tests": row.get("preview_tests")}
+
+
+@router.post("/tickets/{id}/preview", status_code=202)
+async def start_preview(id: int, request: Request, response: Response, _: Principal = Depends(require_owner)) -> dict:
+    await _github_ready(request)
+    _plan_ticket(request, id)
+    state, tickets = request.app.state, request.app.state.tickets
+    try:
+        row = await tickets.begin_preview(id)
+    except TicketStateError as exc:
+        row = tickets.get(id)
+        if row.get("preview_status") in ("starting", "ready"):  # pressing Preview again shows the existing one
+            response.status_code = 200
+            return row
+        raise HTTPException(409, str(exc))
+    task = asyncio.create_task(run_preview(id, tickets, state.codespaces, state.ticket_notify))
+    state.preview_tasks[id] = task  # held here so it is not garbage-collected
+    task.add_done_callback(lambda t: state.preview_tasks.pop(id, None) if state.preview_tasks.get(id) is t else None)
+    return row
+
+
+@router.get("/tickets/{id}/preview")
+async def get_preview(id: int, request: Request, _: Principal = Depends(require_owner)) -> dict:
+    return _preview_view(request, _plan_ticket(request, id))
+
+
+@router.post("/tickets/{id}/preview/stop")
+async def stop_preview(id: int, request: Request, _: Principal = Depends(require_owner)) -> dict:
+    _plan_ticket(request, id)
+    task = request.app.state.preview_tasks.pop(id, None)
+    if task is not None:
+        task.cancel()
+    try:
+        await request.app.state.codespaces.finish(job_name(id))
+    except CodespaceError as exc:
+        raise HTTPException(502, {"error": "codespace_failed", "message": str(exc)})
+    return await _review(request.app.state.tickets.stop_preview(id))

@@ -189,7 +189,7 @@ async def lifespan(app: FastAPI):
                 log.info("ticket notice not sent: %s", text)
 
         app.state.ticket_notify = ticket_notify
-        watcher = Watcher(app.state.tickets, app.state.github, on_changed=check_live, notify=ticket_notify)
+        watcher = Watcher(app.state.tickets, app.state.github, on_changed=check_live, notify=ticket_notify, codespaces=app.state.codespaces)
         resend: asyncio.Task | None = None
         timer: asyncio.Task | None = None
         reaper: asyncio.Task | None = None
@@ -239,6 +239,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.library_lock = asyncio.Lock()
     app.state.voice_busy = set()
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)
+    app.state.preview_tasks = {}
     for module in (workflows, nodes, models, runs, operator, telegram, github, secrets, library, proposals, tickets, voice, build, codespaces):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(ws.router)

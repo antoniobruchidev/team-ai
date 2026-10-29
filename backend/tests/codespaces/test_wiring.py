@@ -84,3 +84,19 @@ async def test_startup_sweep_reaps_all_node_jobs():
     svc.created = {"run-new": 150.0}
     await lifecycle.sweep(svc, TICKETS)
     assert svc.deleted == ["run-new"]
+
+
+async def test_real_store_preview_alive_only_with_open_pr(tmp_path):
+    from app.store.tickets import TicketStore
+
+    store = TicketStore(tmp_path)
+    for i in range(3):
+        await store.file("flow", f"t{i}", "plan", "b", None)
+        t = store.get(i + 1)
+        t["status"], t["branch"], t["pr"] = "building", f"feat/t{i}", f"https://github.com/o/r/pull/{i + 1}"
+        store._save(t)
+        await store.begin_preview(i + 1)
+    await store.mark_merged(2, "https://github.com/o/r/pull/2", "t", "a" * 40)
+    await store.mark_pr_closed(3, "https://github.com/o/r/pull/3")
+    alive = lifecycle.make_alive(store)
+    assert [alive(f"ticket-{i}-preview") for i in (1, 2, 3)] == [True, False, False]

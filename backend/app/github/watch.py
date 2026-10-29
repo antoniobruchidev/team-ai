@@ -20,7 +20,7 @@ Git = Callable[[list[str]], Awaitable[tuple[int, str]]]
 Notify = Callable[[str, str], Awaitable[None]]
 
 
-async def poll_once(tickets, github, notify: Notify | None = None) -> list[int]:
+async def poll_once(tickets, github, notify: Notify | None = None, codespaces=None) -> list[int]:
     """Record the merged (or closed-unmerged) pull request of every sent ticket, and follow each building plan
     ticket by its branch (`notify` hears when its pull request opens); the ids that changed."""
     if not (await github.status())["configured"]:
@@ -58,6 +58,7 @@ async def poll_once(tickets, github, notify: Notify | None = None) -> list[int]:
         try:
             if await _follow_branch(tickets, github, row, notify):
                 changed.append(row["id"])
+                await _stop_preview(tickets, codespaces, row["id"])
         except TicketStateError:  # a concurrent poll recorded it first
             continue
         except GitHubError as exc:
@@ -65,6 +66,19 @@ async def poll_once(tickets, github, notify: Notify | None = None) -> list[int]:
         except Exception:  # noqa: BLE001 - one bad ticket must not stop the others
             log.exception("ticket %s: poll failed", row["id"])
     return changed
+
+
+async def _stop_preview(tickets, codespaces, id: int) -> None:
+    """After a merge or an unmerged close the pull request is no longer open: its preview goes."""
+    if codespaces is None:
+        return
+    row = tickets.get(id)
+    if row.get("pr_closed_unmerged") or row["status"] == "merged":
+        try:
+            await codespaces.finish(f"ticket-{id}-preview")
+        except Exception as exc:  # noqa: BLE001 - the reaper retries
+            log.warning("ticket %s: preview Codespace not deleted (%s)", id, type(exc).__name__)
+        await tickets.stop_preview(id)
 
 
 async def _follow_branch(tickets, github, row, notify: Notify | None) -> bool:
@@ -143,10 +157,10 @@ class Watcher:
 
     def __init__(
         self, tickets, github, interval: float = INTERVAL, on_changed: Callable[[], Awaitable[None]] | None = None,
-        notify: Notify | None = None,
+        notify: Notify | None = None, codespaces=None,
     ):
         self._tickets, self._github, self._interval = tickets, github, interval
-        self._on_changed, self._notify = on_changed, notify
+        self._on_changed, self._notify, self._codespaces = on_changed, notify, codespaces
         self._task: asyncio.Task | None = None
 
     def start(self) -> None:
@@ -162,7 +176,7 @@ class Watcher:
         while True:
             try:
                 if (await self._github.status())["configured"]:
-                    if await poll_once(self._tickets, self._github, self._notify) and self._on_changed is not None:
+                    if await poll_once(self._tickets, self._github, self._notify, self._codespaces) and self._on_changed is not None:
                         await self._on_changed()
             except asyncio.CancelledError:
                 raise
