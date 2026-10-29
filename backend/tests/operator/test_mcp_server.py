@@ -527,6 +527,14 @@ async def test_ticket_tools_are_listed_in_monitor(api, owner):
         assert _text(await s.call("get_ticket", id=1))["body"] == "b"
 
 
+async def test_file_ticket_kind_enum_includes_plan(api, owner):
+    await _save(owner, [])
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        tools = (await s.request("tools/list"))["result"]["tools"]
+        tool = next(t for t in tools if t["name"] == "file_ticket")
+        assert tool["inputSchema"]["properties"]["kind"]["enum"] == ["bug", "capability", "plan"]
+
+
 async def test_file_ticket_posts_to_the_workflow_path():
     rec = _Recorder()
     await HarnessMcp(rec, "flow", None).tool_file_ticket("t", "bug", "b")

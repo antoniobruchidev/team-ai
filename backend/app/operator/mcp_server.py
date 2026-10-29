@@ -129,14 +129,16 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
         "or an ability no library node can give (it needs the canvas, the engine or these tools to "
         "change). The owner reads it; filing makes nothing happen. title one line, at most 120 "
         "characters; body: what you tried, what happened, the run id, your guess at the cause "
-        "marked as a guess.",
-        _schema({"title": _STR, "kind": {"type": "string", "enum": ["bug", "capability"]},
+        "marked as a guess. `plan`: a feature the owner asked you to design with them: the body is "
+        "the design (plan tickets allow 120,000 characters).",
+        _schema({"title": _STR, "kind": {"type": "string", "enum": ["bug", "capability", "plan"]},
                  "body": _STR, "run_id": _STR}, ("title", "kind", "body")),
         False,
     ),
     "revise_ticket": (
         "Answer a ticket the owner returned to you: read the notes in get_ticket, then send the "
-        "whole revised title and body. Only for this workflow's tickets while they are returned.",
+        "whole revised title and body. Only for this workflow's tickets while they are returned. "
+        "For a plan ticket after the design approval, send the plan as the body.",
         _schema({"id": _INT, "title": _STR, "body": _STR}, ("id", "title", "body")),
         False,
     ),

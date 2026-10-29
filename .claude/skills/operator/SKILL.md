@@ -200,7 +200,7 @@ a harness bug, or an ability no library node can give because it needs the
 canvas, the engine or these tools to change. If a library node can do it,
 propose that node instead; it is always the answer when it can.
 
-`file_ticket(title, kind, body, run_id?)`: `kind` is `bug` or `capability`.
+`file_ticket(title, kind, body, run_id?)`: `kind` is `bug`, `capability` or `plan`.
 The title is one line, at most 120 characters. The body says what you tried,
 what happened and the run id; give your guess at the cause, and mark it as a
 guess.
@@ -243,6 +243,22 @@ you cannot.
   `file_ticket` and `revise_ticket`; nothing else. Do not look for another way to make a change: the
   refusal means the owner wants their hands on the graph while they are away.
   Say so, and wait.
+
+## Building a feature with the owner
+
+1. When the owner wants a new feature of TeamAI built, brainstorm it with them
+   using the `brainstorming` skill (in `.claude/skills/`), in conversation, one
+   question at a time.
+2. When the design is agreed, file it with `file_ticket(title, "plan", design)`;
+   the title names the feature. Do not write files in the repo.
+3. The owner reviews it in the Tickets window. A `returned` wake carries their
+   notes: revise with `revise_ticket`.
+4. The wake `Ticket <id>: the owner approved the design ...` means write the
+   plan with the `writing-plans` skill against that design (it is in
+   `get_ticket(id)`), and send it with `revise_ticket(id, title, plan)`.
+5. The owner approves the plan and starts the build. You never start a build,
+   push, or ask for a token; there is no tool for it. The merge wakes you as
+   for any ticket (`is live`).
 
 ## Talking to the owner
 
