@@ -76,6 +76,18 @@ async def test_head_mismatch_deletes_before_token():
     assert all(c[1] == "git rev-parse HEAD" for c in svc.calls if c[0] == "run")
 
 
+async def test_head_check_uses_last_line_amid_ssh_noise():
+    svc = FakeService(head="Warning: Permanently added host\nsome stderr noise\n" + SHA)
+    got = await launch(TICKET, None, None, "subscription", via="codespace", codespaces=svc, claude=FakeClaude())
+    assert got[0] == "codespace" and svc.finished == []
+
+
+async def test_head_check_noise_does_not_hide_a_moved_branch():
+    svc = FakeService(head="noise\n" + "b" * 40)
+    with pytest.raises(LaunchFailed, match="the branch moved"):
+        await launch(TICKET, None, None, "subscription", via="codespace", codespaces=svc, claude=FakeClaude())
+
+
 async def test_token_only_on_stdin():
     svc = FakeService()
     await launch(TICKET, None, None, "subscription", via="codespace", codespaces=svc, claude=FakeClaude())
@@ -209,7 +221,7 @@ async def test_dismiss_finishes_both_jobs(tmp_path):
     store = await _building(tmp_path)
     svc = FakeService()
     app = FastAPI()
-    app.state.tickets, app.state.codespaces = store, svc
+    app.state.tickets, app.state.codespaces, app.state.preview_tasks = store, svc, {}
     app.include_router(api.router)
     app.dependency_overrides[api.require_owner] = lambda: None
     r = TestClient(app).post("/tickets/1/dismiss", json={"reason": "no"})

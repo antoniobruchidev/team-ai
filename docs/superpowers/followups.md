@@ -91,9 +91,12 @@ Residuals from the Codespace node, Preview and the build route (see `docs/guide/
 - **The build tool fence allows `gh pr create`**, copied from the Actions workflow, while the Routine prompt tells the agent to open the pull request with `gh api`. A Codespace build may need the prompt adjusted.
 - **A Codespace's own token can push to any branch but `main`.** Previews strip it from their processes; that is not a boundary. The `main` ruleset is.
 - **A missing or corrupt `codespaces.json` loads as empty**, which could make TeamAI forget live Codespaces. The 30-minute idle timeout with retention 0 still deletes them.
-- **`PUT /api/codespaces/config` is not atomic across its two tokens.** A failure on the second leaves the first saved.
 - **The node's same-job pre-check races** when two starts of one job run at once.
-- **Stopping a preview does not await its task.**
 - **Shutdown does not cancel preview tasks.**
 - **The in-Codespace preview start command is untested against a real Codespace.** It assumes ssh lands in the repo root and that the devcontainer's post-create step ran.
+- **Every in-Codespace command assumes `gh codespace ssh` lands in the repo checkout.** Unverified; check on the first real run.
+- **Kept node Codespaces (`keep: true`) are deleted by a backend restart's startup sweep.**
+- **The preview login link is also in the Telegram message history** (`TelegramService.send` saves outgoing text). It only opens a throwaway TeamAI.
+- **Node settings `keep`, `time_limit` and `ref` are not in `code_texts`.** The run-time approval card shows them.
+- **`keep_awake` may wake a Codespace whose delete failed.** The next reap retries the delete.
 - **Fine-grained token permission names and machine names are unverified.** Check GitHub's "Permissions required for fine-grained personal access tokens" page and `gh api repos/<owner>/<repo>/codespaces/machines`, then write them into the guide.

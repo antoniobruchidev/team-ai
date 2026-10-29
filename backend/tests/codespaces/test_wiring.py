@@ -37,8 +37,8 @@ class Svc:
 TICKETS = Tickets([
     {"id": 1, "status": "building", "route": "codespace"},
     {"id": 2, "status": "sent", "preview_status": "stopped", "pr": "https://github.com/o/r/pull/2"},
-    {"id": 3, "status": "sent", "preview_status": "ready", "pr": "https://github.com/o/r/pull/3"},
-    {"id": 4, "status": "sent", "preview_status": "ready", "pr": "https://github.com/o/r/pull/4", "pr_closed_unmerged": True},
+    {"id": 3, "status": "building", "preview_status": "ready", "pr": "https://github.com/o/r/pull/3"},
+    {"id": 4, "status": "building", "preview_status": "ready", "pr": "https://github.com/o/r/pull/4", "pr_closed_unmerged": True},
 ])
 
 
@@ -125,3 +125,82 @@ async def test_interrupted_starting_preview_is_failed_and_deleted(tmp_path):
     assert store.get(1)["preview_status"] == "failed" and store.get(1)["preview_tests"] == lifecycle.INTERRUPTED
     assert store.get(2)["preview_status"] == "ready"
     assert (await store.begin_preview(1))["preview_status"] == "starting"
+
+
+async def test_launching_build_survives_a_tick_but_not_a_restart(tmp_path):
+    from app.store.tickets import TicketStore
+
+    store = TicketStore(tmp_path)
+    await store.file("flow", "t", "plan", "b", None)
+    t = store.get(1)
+    t["status"], t["branch"] = "approved", "feat/t"
+    store._save(t)
+    await store.begin_launch(1)  # status launching, route not yet set
+    svc = Svc(["ticket-1-build"])
+    task = asyncio.create_task(lifecycle.run_loop(svc, store, since=0, tick_s=0))
+    for _ in range(20):
+        await asyncio.sleep(0)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert svc.deleted == []
+    assert await store.reset_stranded() == [1]  # restart: launch_unknown
+    await lifecycle.sweep(svc, store)
+    assert svc.deleted == ["ticket-1-build"]
+
+
+class Reaper(Svc):
+    async def reap(self, alive):
+        gone = [j for j in self.jobs if not alive(j)]
+        self.deleted += gone
+        return gone
+
+
+async def _preview_ticket(store, status="building"):
+    await store.file("flow", "t", "plan", "b", None)
+    t = store.get(1)
+    t["status"], t["branch"], t["pr"] = status, "feat/t", "https://github.com/o/r/pull/1"
+    store._save(t)
+    await store.begin_preview(1)
+    await store.finish_preview(1, "cs", "https://cs-7441.app.github.dev", "a" * 40, "t")
+
+
+async def test_reaped_preview_ends_stopped(tmp_path):
+    from app.store.tickets import TicketStore
+
+    store = TicketStore(tmp_path)
+    await _preview_ticket(store)
+    svc = Reaper(["ticket-1-preview"])
+    store_rows = store.get(1)
+    assert store_rows["preview_status"] == "ready"
+    # deadline reap: the service reports the job gone even though the ticket still wants it
+    class Deadline(Reaper):
+        async def reap(self, alive):
+            return ["ticket-1-preview"]
+
+    await lifecycle.sweep(Deadline([]), store)
+    assert store.get(1)["preview_status"] == "stopped"
+
+
+async def test_rebuild_clearing_pr_stops_preview(tmp_path):
+    from app.store.tickets import TicketStore
+
+    store = TicketStore(tmp_path)
+    await _preview_ticket(store)
+    t = store.get(1)
+    t["pr"] = None  # Start build again: finish_launch clears the pull request
+    store._save(t)
+    svc = Reaper(["ticket-1-preview"])
+    await lifecycle.sweep(svc, store)
+    assert svc.deleted == ["ticket-1-preview"]
+    assert store.get(1)["preview_status"] == "stopped"
+
+
+async def test_preview_of_closed_ticket_is_not_alive(tmp_path):
+    from app.store.tickets import TicketStore
+
+    store = TicketStore(tmp_path)
+    await _preview_ticket(store)
+    t = store.get(1)
+    t["status"] = "closed"
+    store._save(t)
+    assert lifecycle.make_alive(store)("ticket-1-preview") is False

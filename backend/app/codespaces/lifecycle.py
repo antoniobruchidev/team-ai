@@ -30,10 +30,15 @@ def make_alive(tickets, codespaces: CodespaceService | None = None, since: float
         if t is None:
             return False
         if m.group(2) == "preview":
-            return (t.get("preview_status") in ("starting", "ready") and bool(t.get("pr"))
+            return (t.get("preview_status") in ("starting", "ready") and t.get("status") == "building"
+                    and bool(t.get("pr"))
                     and not t.get("pr_closed_unmerged") and not t.get("merge_commit")
                     and t.get("status") != "merged")
-        return t.get("status") == "building" and t.get("route") == "codespace" and not t.get("pr")
+        if t.get("pr"):
+            return False
+        # `launching`: begin_launch has run but finish_launch (which sets the route) has not, and the
+        # Codespace is being created. A restart turns it into launch_unknown, so the startup sweep reaps it.
+        return t.get("status") == "launching" or (t.get("status") == "building" and t.get("route") == "codespace")
 
     return alive
 
@@ -77,6 +82,18 @@ async def note_ended_builds(tickets, gone: list[str]) -> None:
             log.warning("ticket %s: build end not noted (%s)", m.group(1), type(e).__name__)
 
 
+async def note_ended_previews(tickets, gone: list[str]) -> None:
+    """A preview Codespace reaped (deadline, closed ticket, new build) is no longer a live preview."""
+    for job in gone:
+        m = _TICKET_JOB.match(job)
+        if m is None or m.group(2) != "preview":
+            continue
+        try:
+            await tickets.stop_preview(int(m.group(1)))
+        except Exception as e:  # noqa: BLE001
+            log.warning("ticket %s: preview end not noted (%s)", m.group(1), type(e).__name__)
+
+
 async def sweep(
     codespaces: CodespaceService, tickets, *, awake: bool = False, since: float | None = None,
 ) -> None:
@@ -87,6 +104,7 @@ async def sweep(
         log.warning("codespace reap failed (%s)", type(e).__name__)
         gone = []
     await note_ended_builds(tickets, gone)
+    await note_ended_previews(tickets, gone)
     if awake:
         try:
             await codespaces.keep_awake()

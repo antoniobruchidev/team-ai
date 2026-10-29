@@ -322,3 +322,18 @@ async def test_token_file_is_owner_only(settings):
     svc = make(settings, Fake())
     svc.configure_token("ghp_OTHER")
     assert stat.S_IMODE((settings.tokens_dir / "codespaces_token").stat().st_mode) == 0o600
+
+
+async def test_bad_deadline_is_expired_and_cannot_stop_reaping(settings):
+    f = Fake()
+    svc = make(settings, f)
+    await svc.start("good", "main", machine="m", minutes=100)
+    reg = settings.data_dir / "codespaces.json"
+    data = json.loads(reg.read_text())
+    data["nodl"] = {"name": "cs-8", "job": "nodl", "created_at": 0, "extra": {}}
+    data["junk"] = {"name": "cs-9", "job": "junk", "created_at": 0, "deadline": "soon", "extra": {}}
+    reg.write_text(json.dumps(data))
+    await svc.keep_awake()
+    assert [c[0][4] for c in f.ssh_calls] == ["cs-1"]
+    assert sorted(await svc.reap(lambda job: True)) == ["junk", "nodl"]
+    assert svc.jobs() == ["good"]

@@ -252,11 +252,19 @@ class CodespaceService:
             raise CodespaceError(f"gh failed ({type(e).__name__})") from None
         return code, out.replace(token, "***")
 
+    @staticmethod
+    def _expired(rec, now: float) -> bool:
+        """A missing or malformed deadline counts as expired, so one bad record cannot stop all reaping."""
+        try:
+            return not float(rec.get("deadline")) > now
+        except (AttributeError, TypeError, ValueError):
+            return True
+
     async def keep_awake(self) -> None:
         await self._guard()
         now = self._clock()
         for rec in self._load().values():
-            if rec["deadline"] > now:
+            if isinstance(rec, dict) and isinstance(rec.get("name"), str) and not self._expired(rec, now):
                 try:
                     await self.run(rec["name"], "true", timeout_s=60)
                 except CodespaceError:
@@ -266,7 +274,7 @@ class CodespaceService:
         now = self._clock()
         gone = []
         for job, rec in list(self._load().items()):
-            if rec["deadline"] <= now or not alive(job):
+            if self._expired(rec, now) or not alive(job):
                 try:
                     await self.finish(job)
                 except CodespaceError:

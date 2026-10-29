@@ -165,3 +165,59 @@ def test_unsent_notice_never_logs_the_token(client, caplog):
     caplog.set_level(logging.DEBUG)
     asyncio.run(client.app.state.ticket_notify("Preview ready for ticket 1: https://x/login?token=SECRETTOKEN", "flow"))
     assert "SECRETTOKEN" not in caplog.text and "not sent" in caplog.text
+
+
+def test_stop_preview_awaits_the_cancelled_task_before_finish(client, svc):
+    plan(client)
+    order = []
+    release = asyncio.Event()
+
+    async def slow_start(job, ref, **kw):
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            svc.records[job] = {"extra": {}}  # the Codespace gets registered while cancelling
+            order.append("registered")
+            raise
+        return NAME
+
+    real_finish = svc.finish
+
+    async def finish(job):
+        order.append(("finish", job in svc.records))
+        await real_finish(job)
+
+    svc.start, svc.finish = slow_start, finish
+    client.post("/api/tickets/1/preview")
+    r = client.post("/api/tickets/1/preview/stop")
+    assert r.status_code == 200
+    assert order == ["registered", ("finish", True)] and svc.records == {}
+
+
+def test_dismiss_cancels_and_stops_the_preview(client, svc):
+    plan(client)
+    client.post("/api/tickets/1/preview")
+    wait_ready(client)
+    r = client.post("/api/tickets/1/dismiss", json={"reason": "not wanted"})
+    assert r.status_code == 200
+    assert "ticket-1-preview" in svc.finished
+    assert client.app.state.tickets.get(1)["preview_status"] == "stopped"
+
+
+def test_dismiss_during_starting_preview_cancels_task(client, svc):
+    plan(client)
+    release = asyncio.Event()
+    cancelled = []
+
+    async def slow_start(job, ref, **kw):
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            cancelled.append(job)
+            raise
+
+    svc.start = slow_start
+    client.post("/api/tickets/1/preview")
+    assert client.post("/api/tickets/1/dismiss", json={"reason": "no"}).status_code == 200
+    assert cancelled == ["ticket-1-preview"]
+    assert client.app.state.tickets.get(1)["preview_status"] == "stopped"

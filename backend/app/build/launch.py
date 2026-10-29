@@ -80,7 +80,8 @@ async def _codespace_launch(ticket: dict, codespaces, claude) -> tuple[str, str]
         if code != 0:
             await _drop(codespaces, job)
             raise LaunchFailed("could not read the branch head in the Codespace")
-        if out.strip() != ticket["plan_commit"]:
+        lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        if not lines or lines[-1] != ticket["plan_commit"]:  # ssh may print noise before the sha
             await _drop(codespaces, job)
             raise LaunchFailed("the branch moved since the plan was approved")
         text = f"{routine_prompt()}\n\n<routine-fire-payload>\n{fire_text(ticket)}\n</routine-fire-payload>\n"

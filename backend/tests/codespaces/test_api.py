@@ -81,3 +81,10 @@ def test_delete_each(client):
     assert client.delete("/api/codespaces/config/github_token").status_code == 204
     assert client.get("/api/codespaces/config").json() == {"claude_token": False, "separate_github_token": False}
     assert client.delete("/api/codespaces/config/claude_token").status_code == 204
+
+
+def test_put_with_one_bad_token_saves_neither(client, settings):
+    r = client.put("/api/codespaces/config", json={"claude_token": SECRET, "github_token": "bad tokené"})
+    assert r.status_code == 422 and SECRET not in r.text
+    assert not (settings.tokens_dir / "codespace_claude_token").exists()
+    assert not (settings.tokens_dir / "codespaces_token").exists()

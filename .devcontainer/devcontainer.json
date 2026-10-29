@@ -7,5 +7,6 @@
     "ghcr.io/devcontainers/features/sshd:1": {}
   },
   "forwardPorts": [7440, 7441],
+  "waitFor": "postCreateCommand",
   "postCreateCommand": "bash scripts/cloud-setup.sh --force && npm install -g @anthropic-ai/claude-code"
 }

@@ -81,8 +81,10 @@ TeamAI keeps a registry of the Codespaces it made (`codespaces.json` in the data
 - The build tool fence is copied from the Actions workflow and allows `gh pr create`, while the Routine prompt tells the agent to open the pull request with `gh api`. A Codespace build may need the prompt adjusted.
 - A Codespace's own token can push to any branch but `main`. Previews strip it from their processes, but that is not a boundary. See The push gap.
 - A missing or corrupt `codespaces.json` reads as empty. That could make TeamAI forget live Codespaces; the 30-minute idle timeout with retention 0 still deletes them.
-- `PUT /api/codespaces/config` writes the Claude token and then the Codespaces token; it is not atomic across the two. A failure on the second leaves the first saved.
 - The node's check for an existing Codespace of the same job and the start are separate steps; two concurrent starts of one job can race (the limit of two Codespaces holds).
-- Stopping a preview does not wait for its start-up task to finish.
 - Shutting the backend down does not cancel running preview tasks.
-- The command that starts TeamAI inside a preview Codespace is not tested against a real Codespace. It assumes ssh lands in the repo root and that the devcontainer's post-create step has run.
+- Every command run inside a Codespace assumes `gh codespace ssh` lands in the repo checkout. This is unverified; check it on the first real run. The preview start command is also untested against a real Codespace.
+- A node Codespace with `keep: true` is deleted by a backend restart's startup sweep.
+- The preview login link is also stored in the Telegram message history (the send saves outgoing text). It only opens a throwaway TeamAI.
+- The node settings `keep`, `time_limit` and `ref` are not part of the code text; the approval card at run time shows them.
+- The keep-awake pass may wake a Codespace whose delete failed. The next reap retries the delete.

@@ -16,6 +16,7 @@ def test_devcontainer_shape():
         cfg["postCreateCommand"]
         == "bash scripts/cloud-setup.sh --force && npm install -g @anthropic-ai/claude-code"
     )
+    assert cfg["waitFor"] == "postCreateCommand"
     assert "8000" not in text
 
 

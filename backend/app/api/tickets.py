@@ -125,11 +125,19 @@ async def return_ticket(id: int, body: ReturnBody, request: Request, _: Principa
 @router.post("/tickets/{id}/dismiss")
 async def dismiss_ticket(id: int, body: DismissBody, request: Request, _: Principal = Depends(require_owner)) -> dict:
     row = await _review(request.app.state.tickets.dismiss(id, body.reason))
+    task = request.app.state.preview_tasks.pop(id, None)
+    if task is not None:
+        task.cancel()
+        await asyncio.wait({task}, timeout=5)  # bounded: a Codespace created mid-cancel is then registered
     for job in (job_name(id), f"ticket-{id}-build"):
         try:
             await request.app.state.codespaces.finish(job)
         except Exception as exc:  # noqa: BLE001 - the reaper retries
             log.warning("ticket %s: Codespace %s not deleted (%s)", id, job, type(exc).__name__)
+    try:
+        await request.app.state.tickets.stop_preview(id)
+    except Exception as exc:  # noqa: BLE001 - not a plan ticket, or already stopped
+        log.info("ticket %s: preview not stopped (%s)", id, type(exc).__name__)
     return row
 
 
@@ -330,6 +338,7 @@ async def stop_preview(id: int, request: Request, _: Principal = Depends(require
     task = request.app.state.preview_tasks.pop(id, None)
     if task is not None:
         task.cancel()
+        await asyncio.wait({task}, timeout=5)  # bounded: a Codespace created mid-cancel is then registered
     try:
         await request.app.state.codespaces.finish(job_name(id))
     except CodespaceError as exc:
