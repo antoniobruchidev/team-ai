@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, api, apiMessage } from '../api/client'
 import { useTickets } from '../store/tickets'
 import { useWindows } from '../store/windows'
-import type { GitHubStatus, RoutineStatus, Ticket, TicketApproval, TicketAuth, TicketOutgoing, TicketRevision, TicketRow } from '../types'
+import type { BuildVia, GitHubStatus, RoutineStatus, Ticket, TicketApproval, TicketAuth, TicketOutgoing, TicketRevision, TicketRow } from '../types'
 import FloatingWindow from './FloatingWindow'
 import GitHubDialog, { EXPOSED } from './GitHubDialog'
 import { lineDiff } from './lineDiff'
@@ -136,6 +136,7 @@ function ApproveDialog({ ticket, onClose, onApproved }: { ticket: Ticket; onClos
       onApproved(await api.approveTicket(id, approval.revision))
     } catch (err) {
       setError(apiMessage(err))
+      void useTickets.getState().refresh()
     } finally {
       setBusy(false)
     }
@@ -175,7 +176,7 @@ function TicketView({
   ticket: Ticket
   onChanged: (t: Ticket) => void
   onSend: () => void
-  onBuild: () => void
+  onBuild: (via: BuildVia) => void
 }) {
   const [mode, setMode] = useState<Mode>('view')
   const [title, setTitle] = useState(ticket.title ?? '')
@@ -359,7 +360,7 @@ function TicketView({
           )}
           {ticket.status === 'approved' && (
             <>
-              <button type="button" onClick={onBuild}>
+              <button type="button" onClick={() => onBuild('auto')}>
                 Start build
               </button>
               <button type="button" onClick={() => go('edit')}>
@@ -371,12 +372,12 @@ function TicketView({
             </>
           )}
           {ticket.status === 'building' && (
-            <button type="button" onClick={onBuild}>
+            <button type="button" onClick={() => onBuild('auto')}>
               Start build
             </button>
           )}
           {ticket.status === 'launch_unknown' && (
-            <button type="button" disabled={busy} onClick={() => void run(() => api.buildTicket(id, ticket.auth ?? 'subscription', 'actions'))}>
+            <button type="button" onClick={() => onBuild('actions')}>
               Start via Actions
             </button>
           )}
@@ -415,28 +416,35 @@ function TicketView({
 }
 
 /** Starts the build of an approved plan: the auth switch as Send has it, and the route the server will take. */
-function BuildDialog({ ticket, onClose, onStarted }: { ticket: Ticket; onClose: () => void; onStarted: (t: Ticket) => void }) {
+function BuildDialog({ ticket, via, onClose, onStarted }: { ticket: Ticket; via: BuildVia; onClose: () => void; onStarted: (t: Ticket) => void }) {
   const id = ticket.id as number
   const [auth, setAuth] = useState<TicketAuth>('subscription')
+  const picked = useRef(false)
   const [routine, setRoutine] = useState<RoutineStatus | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     api.github().then(
-      (g) => setAuth(g.default_auth),
+      (g) => !picked.current && setAuth(g.default_auth),
       () => undefined,
     )
     api.routineStatus().then(setRoutine, (err: unknown) => setError(apiMessage(err)))
   }, [])
 
+  const pick = (next: TicketAuth) => {
+    picked.current = true
+    setAuth(next)
+  }
+
   const start = async () => {
     setBusy(true)
     setError(null)
     try {
-      onStarted(await api.buildTicket(id, auth, 'auto'))
+      onStarted(await api.buildTicket(id, auth, via))
     } catch (err) {
       setError(apiMessage(err))
+      void useTickets.getState().refresh()
     } finally {
       setBusy(false)
     }
@@ -449,15 +457,15 @@ function BuildDialog({ ticket, onClose, onStarted }: { ticket: Ticket; onClose: 
         <fieldset className="tg-field">
           <legend>Run Claude with</legend>
           <label>
-            <input type="radio" name="build-auth" disabled={busy} checked={auth === 'subscription'} onChange={() => setAuth('subscription')} />
+            <input type="radio" name="build-auth" disabled={busy} checked={auth === 'subscription'} onChange={() => pick('subscription')} />
             Subscription
           </label>
           <label>
-            <input type="radio" name="build-auth" disabled={busy} checked={auth === 'api'} onChange={() => setAuth('api')} />
+            <input type="radio" name="build-auth" disabled={busy} checked={auth === 'api'} onChange={() => pick('api')} />
             API key
           </label>
         </fieldset>
-        {routine && <div>Route: {routine.configured ? 'claude.ai/code routine' : 'GitHub Actions'}</div>}
+        {routine && <div>Route: {via === 'auto' && routine.configured ? 'claude.ai/code routine' : 'GitHub Actions'}</div>}
         {error && <div className="tk-error">{error}</div>}
         <div className="hid-actions">
           <button type="button" disabled={busy || !routine} onClick={() => void start()}>
@@ -597,7 +605,8 @@ function TicketsWindow({ onClose }: { onClose: () => void }) {
   const [ticket, setTicket] = useState<Ticket | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
-  const [building, setBuilding] = useState(false)
+  const [building, setBuilding] = useState<BuildVia | null>(null)
+  const rowStatus = rows.find((r) => r.id === selected)?.status
   const list = useMemo(() => ordered(rows), [rows])
 
   useEffect(() => void useTickets.getState().sync(), [])
@@ -612,7 +621,7 @@ function TicketsWindow({ onClose }: { onClose: () => void }) {
     return () => {
       stale = true
     }
-  }, [selected])
+  }, [selected, rowStatus])
 
   const pick = (id: number) => {
     setTicket(null)
@@ -665,7 +674,7 @@ function TicketsWindow({ onClose }: { onClose: () => void }) {
                   key={`${ticket.id}-${ticket.status}-${ticket.revisions?.length ?? 0}`}
                   ticket={ticket}
                   onSend={() => setSending(true)}
-                  onBuild={() => setBuilding(true)}
+                  onBuild={setBuilding}
                   onChanged={(t) => {
                     setTicket(t)
                     void useTickets.getState().refresh()
@@ -690,9 +699,10 @@ function TicketsWindow({ onClose }: { onClose: () => void }) {
       {building && ticket && (
         <BuildDialog
           ticket={ticket}
-          onClose={() => setBuilding(false)}
+          via={building}
+          onClose={() => setBuilding(null)}
           onStarted={(t) => {
-            setBuilding(false)
+            setBuilding(null)
             setTicket(t)
             void useTickets.getState().refresh()
           }}

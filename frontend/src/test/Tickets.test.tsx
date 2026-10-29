@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -424,14 +424,65 @@ describe('Tickets', () => {
       expect(screen.queryByRole('link')).toBeNull()
     })
 
-    it('offers Start via Actions on launch unknown', async () => {
+    it('offers Start via Actions on launch unknown and asks for the auth', async () => {
       await openTicket(plan('launch_unknown', { stage: 'plan', launch_error: 'timed out' }))
       expect(screen.getByText(/timed out/)).toBeInTheDocument()
       expect(screen.getByText('The session may have started: check claude.ai/code before starting again.')).toBeInTheDocument()
       expect(buttons()).toEqual(['Back', 'Close', 'Dismiss', 'Start via Actions'])
+      vi.mocked(api.routineStatus).mockResolvedValue({ configured: true, routine_id: 'rt_1' })
       vi.mocked(api.buildTicket).mockResolvedValue(plan('launching', { stage: 'plan' }))
       await userEvent.click(screen.getByRole('button', { name: 'Start via Actions' }))
-      expect(api.buildTicket).toHaveBeenCalledWith(2, 'subscription', 'actions')
+      const dlg = await screen.findByRole('dialog', { name: 'Start build' })
+      expect(within(dlg).getByText(/GitHub Actions/)).toBeInTheDocument()
+      await userEvent.click(within(dlg).getByRole('radio', { name: 'API key' }))
+      await userEvent.click(within(dlg).getByRole('button', { name: 'Start' }))
+      expect(api.buildTicket).toHaveBeenCalledWith(2, 'api', 'actions')
+    })
+
+    it('keeps an auth picked before the GitHub status arrives', async () => {
+      let resolve!: (g: Awaited<ReturnType<typeof api.github>>) => void
+      await openTicket(plan('approved', { stage: 'plan' }))
+      vi.mocked(api.github).mockReturnValue(new Promise((r) => (resolve = r)))
+      await userEvent.click(screen.getByRole('button', { name: 'Start build' }))
+      const dlg = await screen.findByRole('dialog', { name: 'Start build' })
+      await userEvent.click(within(dlg).getByRole('radio', { name: 'API key' }))
+      resolve({ configured: true, repo: 'o/r', default_auth: 'subscription', error: null, exposed: false })
+      await waitFor(() => expect(api.github).toHaveBeenCalled())
+      await new Promise((r) => setTimeout(r, 0))
+      expect(within(dlg).getByRole('radio', { name: 'API key' })).toBeChecked()
+    })
+
+    it('refetches the selected ticket when its row status changes', async () => {
+      vi.mocked(api.tickets).mockResolvedValue([{ ...row(2, 'committing'), kind: 'plan' }])
+      await openTicket(plan('committing'))
+      expect(screen.getByText('Working…')).toBeInTheDocument()
+      vi.mocked(api.ticket).mockResolvedValue(plan('approved', { stage: 'plan' }))
+      act(() => useTickets.setState({ rows: [{ ...row(2, 'approved'), kind: 'plan' }] }))
+      expect(await screen.findByRole('button', { name: 'Start build' })).toBeInTheDocument()
+    })
+
+    it('refreshes the rows when a build is refused', async () => {
+      await openTicket(plan('approved', { stage: 'plan' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Start build' }))
+      const dlg = await screen.findByRole('dialog', { name: 'Start build' })
+      await within(dlg).findByText(/GitHub Actions/)
+      const before = vi.mocked(api.tickets).mock.calls.length
+      vi.mocked(api.buildTicket).mockRejectedValue(new ApiError(502, { error: 'launch_unknown', message: 'timed out' }))
+      await userEvent.click(within(dlg).getByRole('button', { name: 'Start' }))
+      await within(dlg).findByText(/timed out/)
+      await waitFor(() => expect(vi.mocked(api.tickets).mock.calls.length).toBeGreaterThan(before))
+    })
+
+    it('refreshes the rows when an approval is refused', async () => {
+      vi.mocked(api.ticketApproval).mockResolvedValue({ stage: 'design', branch: 'plan/x', path: 'docs/d.md', revision: 1 })
+      await openTicket(plan('open'))
+      await userEvent.click(screen.getByRole('button', { name: 'Approve design' }))
+      const dlg = await screen.findByRole('dialog', { name: 'Approve design' })
+      await within(dlg).findByText(/Commits revision/)
+      const before = vi.mocked(api.tickets).mock.calls.length
+      vi.mocked(api.approveTicket).mockRejectedValue(new ApiError(409, 'stale'))
+      await userEvent.click(within(dlg).getByRole('button', { name: 'Approve' }))
+      await waitFor(() => expect(vi.mocked(api.tickets).mock.calls.length).toBeGreaterThan(before))
     })
 
     it('lists approved and launch-unknown plan tickets first', async () => {
