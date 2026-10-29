@@ -67,7 +67,7 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
 ## Cloud build
 
 - **Recheck the Routine API version header.** `ROUTINE_API_VERSION` in `backend/app/build/routine.py` targets an experimental API; compare it with https://platform.claude.com/docs/en/api/claude-code/routines-fire.
-- **The Routine prompt lives in the guide** (`docs/guide/tickets.md`, "Building a feature with the Operator"). The prompt is set at claude.ai/code, so a change there is not picked up from the repo; paste the new text into the Routine by hand.
+- **The Routine prompt lives in the guide** (`docs/guide/routine-prompt.md`). The prompt is set at claude.ai/code, so a change there is not picked up from the repo; paste the new text into the Routine by hand.
 - Deferred from the final review:
   - M5: the first design approval may adopt an existing `feat/<slug>` branch that equals main.
   - `begin_launch` should assert `plan_commit`.

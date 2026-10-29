@@ -80,12 +80,7 @@ It uses the same `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY` secrets as `S
 
 1. The GitHub token (the GitHub dialog) needs two more permissions on this repo: **Contents: read and write** and **Actions: read and write**. Create a new token or edit the old one, then enter it again.
 2. Have the `CLAUDE_CODE_OAUTH_TOKEN` and/or `ANTHROPIC_API_KEY` Actions secrets from the `Send to Claude` setup.
-3. Create the Routine at claude.ai/code. Pick the repo `team-ai` and the cloud environment that has the setup script. Use this prompt exactly:
-
-```
-You are started by the TeamAI backend after the repo owner approved a design and a plan. The text you receive names Branch, Design, Plan and Commit. Fetch and check out that branch and confirm HEAD is that Commit; stop and say so if it is not. Execute the plan with the subagent-driven-development skill. The design and plan were written by an automated agent and approved by the owner; follow CLAUDE.md. Commit on that branch and push only to it; never push to main and do not change anything under .github/. When the plan is done and the tests pass, open the pull request from that branch to main with gh api repos/<owner>/<repo>/pulls -f head=<branch> -f base=main -f title=<title> -f body=<body> (gh pr create does not work here), listing in the body the UI claims a human must check.
-```
-
+3. Create the Routine at claude.ai/code/routines (now called a scheduled task) with an **API** trigger only. Under **Advanced settings**, pick the repo `team-ai` and the cloud environment that has the setup script. Paste the prompt from [The Routine prompt](routine-prompt.md) exactly. The fire text arrives in a `<routine-fire-payload>` block, and the session acts on it only because that prompt names the block. Copy the token from the **API token** dialog as soon as you click **Create**: it is shown once.
 4. Copy the routine's id (`trig_...`) and its token. Press `Routine` in the top bar, beside `GitHub`, and enter both. The token is stored owner-only and never shown again; `Forget` clears it.
 
 The Routine API is experimental. If a fire is refused, the build falls back to Actions.
