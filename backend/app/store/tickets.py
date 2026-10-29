@@ -6,18 +6,28 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-KINDS = ("bug", "capability")
+KINDS = ("bug", "capability", "plan")
 MAX_OPEN = 20
 TITLE_MAX = 120
 BODY_MAX = 20000
+PLAN_BODY_MAX = 120_000
+DESIGN_APPROVED_NOTE = "Design approved and committed. Write the implementation plan."
+BRANCH = re.compile(r"feat/[a-z0-9][a-z0-9-]{0,60}")
+DOC_PATH = re.compile(r"docs/superpowers/(specs|plans)/[A-Za-z0-9._-]+\.md")
+ROUTES = ("routine", "actions")
+LAUNCH_ERROR_MAX = 300
 TICKET_FILE = re.compile(r"^(\d+)\.md$")
 NOTES_MAX = 4000
 REASON_MAX = 500
-COUNTED = ("open", "returned", "sending")  # states that count toward MAX_OPEN
+COUNTED = ("open", "returned", "sending", "committing", "approved", "launching", "launch_unknown")  # states that count toward MAX_OPEN
 GITHUB_URL = re.compile(r"https://github\.com/\S+")
 COMMIT = re.compile(r"[0-9a-fA-F]{7,40}")
 FIELDS = ("id", "title", "kind", "status", "filed_by", "workflow", "run_id", "filed_at", "closed_by",
-          "format", "issue", "pr", "merge_commit", "auth", "dismissed", "pr_closed_unmerged")
+          "format", "issue", "pr", "merge_commit", "auth", "dismissed", "pr_closed_unmerged",
+          "stage", "branch", "design_path", "design_commit", "plan_path", "plan_commit", "route", "session_url",
+          "launch_error")
+PLAN_FIELDS = ("stage", "branch", "design_path", "design_commit", "plan_path", "plan_commit", "route",
+               "session_url", "launch_error")
 REQUIRED = ("id", "title", "kind", "status", "workflow")
 
 
@@ -72,10 +82,14 @@ def _history(rest: str) -> dict:
         data = json.loads(rest)
     except (ValueError, RecursionError):
         raise ValueError("bad ticket history") from None
-    if not isinstance(data, dict) or not {"revisions", "returns"} <= data.keys() <= {"revisions", "returns", "pr_title"}:
+    if not isinstance(data, dict) or not {"revisions", "returns"} <= data.keys() <= {"revisions", "returns", "pr_title", "design"}:
         raise ValueError("bad ticket history")
     if not isinstance(data.get("pr_title", ""), str):
         raise ValueError("bad pr_title")
+    d = data.get("design")
+    if "design" in data and not (isinstance(d, dict) and d.keys() == {"n", "title", "body"} and _is(d["n"], int)
+                                 and isinstance(d["title"], str) and isinstance(d["body"], str)):
+        raise ValueError("bad design")
     for r in data["revisions"] if isinstance(data["revisions"], list) else [None]:
         if not (isinstance(r, dict) and r.keys() == {"n", "author", "at", "title", "body"} and _is(r["n"], int)
                 and r["author"] in ("operator", "owner")
@@ -111,6 +125,7 @@ def _ticket(name: str, text: str) -> dict:
         "dismissed": header.get("dismissed") or None,
         "pr_closed_unmerged": header.get("pr_closed_unmerged") == "true",
         "pr_title": pr_title if isinstance(pr_title, str) else None,
+        **{k: header.get(k) or None for k in PLAN_FIELDS}, "design": data.get("design"),
         "file": name, "body": revisions[-1].get("body", ""),
         "revisions": revisions, "returns": data["returns"],
     }
@@ -125,6 +140,8 @@ def _render(t: dict) -> str:
     data = {"revisions": t["revisions"], "returns": t["returns"]}
     if t.get("pr_title") is not None:
         data["pr_title"] = t["pr_title"]
+    if t.get("design") is not None:
+        data["design"] = t["design"]
     return f"---\n{header}---\n\n{json.dumps(data, indent=2, ensure_ascii=False)}\n"
 
 
@@ -196,8 +213,9 @@ class TicketStore:
             raise TicketError(f"title must be 1 to {TITLE_MAX} characters")
         if kind not in KINDS:
             raise TicketError(f"kind must be one of {', '.join(KINDS)}")
-        if not body.strip() or len(body) > BODY_MAX:
-            raise TicketError(f"body must be 1 to {BODY_MAX} characters")
+        limit = PLAN_BODY_MAX if kind == "plan" else BODY_MAX
+        if not body.strip() or len(body) > limit:
+            raise TicketError(f"body must be 1 to {limit} characters")
         async with self._lock:
             self.dir.mkdir(parents=True, exist_ok=True)
             self.dir.chmod(0o700)
@@ -216,6 +234,8 @@ class TicketStore:
                                "body": body.rstrip("\n")}],
                 "returns": [],
             }
+            if kind == "plan":
+                ticket["stage"] = "design"
             text = _render(ticket)
             self._write_atomic(self.dir / name, text, exclusive=True)
             self._write_atomic(self.dir / ".last", f"{number}\n", exclusive=False)
@@ -240,8 +260,9 @@ class TicketStore:
         title = _one_line("title", title)
         if not title or len(title) > TITLE_MAX:
             raise TicketError(f"title must be 1 to {TITLE_MAX} characters")
-        if not body.strip() or len(body) > BODY_MAX:
-            raise TicketError(f"body must be 1 to {BODY_MAX} characters")
+        limit = PLAN_BODY_MAX if t["kind"] == "plan" else BODY_MAX
+        if not body.strip() or len(body) > limit:
+            raise TicketError(f"body must be 1 to {limit} characters")
         t["revisions"].append({"n": t["revisions"][-1]["n"] + 1, "author": author, "at": _now(),
                                "title": title, "body": body.rstrip("\n")})
         t["title"] = title
@@ -249,8 +270,13 @@ class TicketStore:
     async def edit(self, id: int, title: str, body: str) -> dict:
         async with self._lock:
             t = self._load(id)
-            self._expect(t, "open")
+            if t["kind"] == "plan":
+                self._expect(t, "open", "approved")
+            else:
+                self._expect(t, "open")
             self._revise(t, "owner", title, body)
+            if t["status"] == "approved":  # editing an approved plan drops the approval
+                t["status"], t["plan_commit"] = "open", None
             return self._save(t)
 
     async def send_back(self, id: int, notes: str) -> dict:
@@ -279,7 +305,7 @@ class TicketStore:
             raise TicketError(f"reason must be 1 to {REASON_MAX} characters")
         async with self._lock:
             t = self._load(id)
-            self._expect(t, "open", "returned", "sent")  # sent: its pull request closed unmerged, or never came
+            self._expect(t, "open", "returned", "sent", "approved", "building", "launch_unknown")  # sent: its pull request closed unmerged, or never came
             t["status"], t["dismissed"] = "closed", reason
             return self._save(t)
 
@@ -309,15 +335,141 @@ class TicketStore:
             t["status"] = "open"
             return self._save(t)
 
+    def _plan(self, t: dict) -> None:
+        if t["kind"] != "plan":
+            raise TicketStateError(f"ticket {t['id']} is not a plan")
+
+    async def begin_approve(self, id: int, revision: int) -> dict:
+        async with self._lock:
+            t = self._load(id)
+            self._plan(t)
+            self._expect(t, "open")
+            if revision != t["revisions"][-1]["n"]:
+                raise TicketStateError("the ticket changed since you confirmed")
+            t["status"] = "committing"
+            return self._save(t)
+
+    async def finish_design(self, id: int, branch: str, path: str, commit: str) -> dict:
+        branch, path, commit = _one_line("branch", branch), _one_line("path", path), _one_line("commit", commit)
+        if not BRANCH.fullmatch(branch):
+            raise TicketError("branch must look like feat/some-name")
+        if not DOC_PATH.fullmatch(path):
+            raise TicketError("path must be a docs/superpowers spec or plan .md file")
+        if not COMMIT.fullmatch(commit):
+            raise TicketError("commit must be 7 to 40 hex characters")
+        async with self._lock:
+            t = self._load(id)
+            self._plan(t)
+            self._expect(t, "committing")
+            if t["stage"] != "design":
+                raise TicketStateError(f"ticket {t['id']} is at the {t['stage']} stage, not design")
+            last = t["revisions"][-1]
+            t["branch"], t["design_path"], t["design_commit"] = branch, path, commit
+            t["design"] = {"n": last["n"], "title": last["title"], "body": last["body"]}
+            t["stage"], t["status"] = "plan", "returned"
+            t["returns"].append({"after": last["n"], "at": _now(), "notes": DESIGN_APPROVED_NOTE})
+            return self._save(t)
+
+    async def finish_plan(self, id: int, path: str, commit: str) -> dict:
+        path, commit = _one_line("path", path), _one_line("commit", commit)
+        if not DOC_PATH.fullmatch(path):
+            raise TicketError("path must be a docs/superpowers spec or plan .md file")
+        if not COMMIT.fullmatch(commit):
+            raise TicketError("commit must be 7 to 40 hex characters")
+        async with self._lock:
+            t = self._load(id)
+            self._plan(t)
+            self._expect(t, "committing")
+            if t["stage"] != "plan":
+                raise TicketStateError(f"ticket {t['id']} is at the {t['stage']} stage, not plan")
+            t["plan_path"], t["plan_commit"], t["status"] = path, commit, "approved"
+            return self._save(t)
+
+    async def abort_approve(self, id: int) -> dict:
+        async with self._lock:
+            t = self._load(id)
+            self._expect(t, "committing")
+            t["status"] = "open"
+            return self._save(t)
+
+    async def reopen_design(self, id: int) -> dict:
+        async with self._lock:
+            t = self._load(id)
+            self._plan(t)
+            self._expect(t, "open", "returned", "approved", "launch_unknown")
+            if t["stage"] != "plan" or not t.get("design"):
+                raise TicketStateError(f"ticket {t['id']} has no approved design to reopen")
+            self._revise(t, "owner", t["design"]["title"], t["design"]["body"])
+            t["stage"], t["status"], t["plan_commit"], t["design"] = "design", "open", None, None
+            return self._save(t)
+
+    async def begin_launch(self, id: int) -> str:
+        async with self._lock:
+            t = self._load(id)
+            self._plan(t)
+            self._expect(t, "approved", "building", "launch_unknown")
+            previous = t["status"]
+            t["status"] = "launching"
+            self._save(t)
+            return previous
+
+    async def finish_launch(self, id: int, route: str, session_url: str) -> dict:
+        session_url = _one_line("session_url", session_url)
+        if route not in ROUTES:
+            raise TicketError(f"route must be one of {', '.join(ROUTES)}")
+        if not session_url.startswith(("https://claude.ai/", "https://github.com/")):
+            raise TicketError("session_url must be a https://claude.ai/ or https://github.com/ URL")
+        async with self._lock:
+            t = self._load(id)
+            self._expect(t, "launching")
+            t["status"], t["route"], t["session_url"] = "building", route, session_url
+            t["launch_error"], t["pr"], t["pr_closed_unmerged"] = None, None, False
+            return self._save(t)
+
+    async def launch_unknown(self, id: int, route: str, error: str) -> dict:
+        error = _one_line("error", error)[:LAUNCH_ERROR_MAX]
+        if route not in ROUTES:
+            raise TicketError(f"route must be one of {', '.join(ROUTES)}")
+        async with self._lock:
+            t = self._load(id)
+            self._expect(t, "launching")
+            t["status"], t["route"], t["launch_error"] = "launch_unknown", route, error or None
+            return self._save(t)
+
+    async def abort_launch(self, id: int, status: str) -> dict:
+        if status not in ("approved", "building", "launch_unknown"):
+            raise TicketError("status must be approved, building or launch_unknown")
+        async with self._lock:
+            t = self._load(id)
+            self._expect(t, "launching")
+            t["status"] = status
+            return self._save(t)
+
+    async def mark_pr_open(self, id: int, pr_url: str) -> bool:
+        pr_url = _github_url("pr", pr_url)
+        async with self._lock:
+            t = self._load(id)
+            self._expect(t, "building")
+            if t["pr"]:
+                return False
+            t["pr"] = pr_url
+            self._save(t)
+            return True
+
     async def reset_stranded(self) -> list[int]:
-        """Reopen tickets a crash left in `sending`: no issue was recorded for them."""
+        """Reopen tickets a crash left in `sending` or `committing`; a `launching` one may have started a session."""
         async with self._lock:
             ids = []
             for row in reversed(self._rows()):
-                if row.get("status") == "sending":
+                status = row.get("status")
+                if status in ("sending", "committing"):
                     row["status"] = "open"
-                    self._save(row)
-                    ids.append(row["id"])
+                elif status == "launching":
+                    row["status"], row["launch_error"] = "launch_unknown", "the backend stopped during the launch"
+                else:
+                    continue
+                self._save(row)
+                ids.append(row["id"])
             return ids
 
     async def mark_merged(self, id: int, pr_url: str, pr_title: str, merge_commit: str) -> dict:
@@ -326,7 +478,7 @@ class TicketStore:
             raise TicketError("merge_commit must be 7 to 40 hex characters")
         async with self._lock:
             t = self._load(id)
-            self._expect(t, "sent")
+            self._expect(t, "sent", "building")
             t["status"], t["pr"], t["pr_title"], t["merge_commit"] = "merged", pr_url, pr_title, merge_commit
             return self._save(t)
 
@@ -334,7 +486,7 @@ class TicketStore:
         pr_url = _github_url("pr", pr_url)
         async with self._lock:
             t = self._load(id)
-            self._expect(t, "sent")
+            self._expect(t, "sent", "building")
             t["pr"], t["pr_closed_unmerged"] = pr_url, True
             return self._save(t)
 
@@ -352,7 +504,7 @@ class TicketStore:
         rows = self._rows()
         if slug is not None:
             rows = [r for r in rows if r.get("workflow") == slug]
-        return [{k: v for k, v in r.items() if k not in ("body", "revisions", "returns")} for r in rows]
+        return [{k: v for k, v in r.items() if k not in ("body", "revisions", "returns", "design")} for r in rows]
 
     def get(self, id: int) -> dict:
         name = f"{id:04d}.md"

@@ -3,7 +3,8 @@ import json
 
 import pytest
 
-from app.store.tickets import TicketError, TicketLimit, TicketNotFound, TicketStateError, TicketStore
+from app.store.tickets import (DESIGN_APPROVED_NOTE, TicketError, TicketLimit, TicketNotFound, TicketStateError,
+                               TicketStore)
 
 
 async def test_file_writes_header_and_body(tmp_path):
@@ -281,3 +282,224 @@ async def test_a_sent_ticket_can_be_dismissed(tmp_path):
     await t.mark_pr_closed(1, "https://github.com/o/r/pull/6")
     got = await t.dismiss(1, "the pull request was closed")
     assert got["status"] == "closed" and got["dismissed"] == "the pull request was closed"
+
+
+# ---- plan tickets ----
+
+@pytest.fixture
+def store(tmp_path):
+    return TicketStore(tmp_path / "t")
+
+
+async def _plan(store, body="# Design"):
+    return await store.file("flow", "Codespaces node", "plan", body, None)
+
+
+async def _designed(store):
+    t = await _plan(store)
+    await store.begin_approve(t["id"], 1)
+    return await store.finish_design(t["id"], "feat/codespaces-node", "docs/superpowers/specs/d.md", "a" * 40)
+
+
+async def _planned(store):
+    t = await _designed(store)
+    await store.revise("flow", t["id"], "Codespaces plan", "# Plan")
+    await store.begin_approve(t["id"], 2)
+    return await store.finish_plan(t["id"], "docs/superpowers/plans/p.md", "b" * 40)
+
+
+async def test_file_plan_starts_at_design_with_the_big_limit(store):
+    t = await _plan(store, "x" * 100_000)
+    assert (t["kind"], t["stage"], t["status"]) == ("plan", "design", "open")
+
+
+async def test_bug_keeps_the_small_limit(store):
+    with pytest.raises(TicketError):
+        await store.file("flow", "T", "bug", "x" * 20_001, None)
+
+
+async def test_design_approval_commits_and_returns_to_the_operator(store):
+    t = await _designed(store)
+    assert (t["stage"], t["status"], t["branch"], t["design_commit"]) == ("plan", "returned", "feat/codespaces-node", "a" * 40)
+    assert t["design_path"] == "docs/superpowers/specs/d.md"
+    assert t["design"] == {"n": 1, "title": "Codespaces node", "body": "# Design"}
+    assert t["returns"][-1]["notes"] == DESIGN_APPROVED_NOTE
+
+
+async def test_plan_approval_makes_it_approved(store):
+    t = await _planned(store)
+    assert (t["status"], t["plan_commit"], t["plan_path"]) == ("approved", "b" * 40, "docs/superpowers/plans/p.md")
+
+
+async def test_begin_approve_refuses_a_stale_revision(store):
+    t = await _plan(store)
+    await store.edit(t["id"], "Codespaces node", "# Edited")
+    with pytest.raises(TicketStateError):
+        await store.begin_approve(t["id"], 1)
+
+
+async def test_second_begin_approve_is_refused(store):
+    t = await _plan(store)
+    got = await store.begin_approve(t["id"], 1)
+    assert got["status"] == "committing"
+    with pytest.raises(TicketStateError):
+        await store.begin_approve(t["id"], 1)
+
+
+async def test_begin_approve_refuses_other_kinds(store):
+    t = await store.file("flow", "T", "bug", "x", None)
+    with pytest.raises(TicketStateError):
+        await store.begin_approve(t["id"], 1)
+
+
+async def test_abort_approve_reopens(store):
+    t = await _plan(store)
+    await store.begin_approve(t["id"], 1)
+    assert (await store.abort_approve(t["id"]))["status"] == "open"
+
+
+async def test_bad_branch_path_or_commit_is_refused(store):
+    t = await _plan(store)
+    await store.begin_approve(t["id"], 1)
+    for args in (("main", "docs/superpowers/specs/d.md", "a" * 40),
+                 ("feat/x", "../etc/passwd.md", "a" * 40),
+                 ("feat/x", "docs/superpowers/specs/d.md", "zz")):
+        with pytest.raises(TicketError):
+            await store.finish_design(t["id"], *args)
+
+
+async def test_edit_after_plan_approval_drops_it(store):
+    t = await _planned(store)
+    got = await store.edit(t["id"], "Codespaces plan", "# Plan v2")
+    assert got["status"] == "open" and got["plan_commit"] is None
+
+
+async def test_reopen_design_restores_the_design_for_review(store):
+    t = await _planned(store)
+    got = await store.reopen_design(t["id"])
+    assert (got["stage"], got["status"], got["plan_commit"]) == ("design", "open", None)
+    assert got["revisions"][-1]["author"] == "owner"
+    assert (got["revisions"][-1]["title"], got["body"]) == ("Codespaces node", "# Design")
+    assert got["design"] is None
+    assert (got["branch"], got["design_path"], got["plan_path"]) == (
+        "feat/codespaces-node", "docs/superpowers/specs/d.md", "docs/superpowers/plans/p.md")
+
+
+async def test_launch_cycle(store):
+    t = await _planned(store)
+    assert await store.begin_launch(t["id"]) == "approved"
+    assert (store.get(t["id"]))["status"] == "launching"
+    got = await store.finish_launch(t["id"], "routine", "https://claude.ai/code/s1")
+    assert (got["status"], got["route"], got["session_url"]) == ("building", "routine", "https://claude.ai/code/s1")
+
+
+async def test_second_begin_launch_is_refused(store):
+    t = await _planned(store)
+    await store.begin_launch(t["id"])
+    with pytest.raises(TicketStateError):
+        await store.begin_launch(t["id"])
+
+
+async def test_finish_launch_refuses_other_urls(store):
+    t = await _planned(store)
+    await store.begin_launch(t["id"])
+    with pytest.raises(TicketError):
+        await store.finish_launch(t["id"], "routine", "https://evil.example/x")
+    with pytest.raises(TicketError):
+        await store.finish_launch(t["id"], "carrier-pigeon", "https://claude.ai/code/s1")
+
+
+async def test_launch_unknown_then_relaunch(store):
+    t = await _planned(store)
+    await store.begin_launch(t["id"])
+    got = await store.launch_unknown(t["id"], "actions", "x" * 400)
+    assert (got["status"], got["route"], len(got["launch_error"])) == ("launch_unknown", "actions", 300)
+    assert await store.begin_launch(t["id"]) == "launch_unknown"
+    got = await store.finish_launch(t["id"], "actions", "https://github.com/o/r/actions/runs/1")
+    assert got["status"] == "building" and got["launch_error"] is None
+
+
+async def test_abort_launch_restores_the_status(store):
+    t = await _planned(store)
+    prev = await store.begin_launch(t["id"])
+    assert (await store.abort_launch(t["id"], prev))["status"] == "approved"
+
+
+async def test_mark_pr_open_once(store):
+    t = await _planned(store)
+    await store.begin_launch(t["id"])
+    await store.finish_launch(t["id"], "routine", "https://claude.ai/code/s1")
+    assert await store.mark_pr_open(t["id"], "https://github.com/o/r/pull/3") is True
+    assert await store.mark_pr_open(t["id"], "https://github.com/o/r/pull/4") is False
+    assert store.get(t["id"])["pr"] == "https://github.com/o/r/pull/3"
+
+
+async def _building(store):
+    t = await _planned(store)
+    await store.begin_launch(t["id"])
+    return await store.finish_launch(t["id"], "routine", "https://claude.ai/code/s1")
+
+
+async def test_mark_merged_from_building(store):
+    t = await _building(store)
+    got = await store.mark_merged(t["id"], "https://github.com/o/r/pull/3", "feat", "c" * 40)
+    assert got["status"] == "merged"
+
+
+async def test_mark_pr_closed_from_building(store):
+    t = await _building(store)
+    got = await store.mark_pr_closed(t["id"], "https://github.com/o/r/pull/3")
+    assert got["pr_closed_unmerged"] is True and got["status"] == "building"
+
+
+async def test_dismiss_from_building(store):
+    t = await _building(store)
+    assert (await store.dismiss(t["id"], "not needed"))["status"] == "closed"
+
+
+async def test_reset_stranded_handles_plan_states(store):
+    a = await _plan(store)
+    await store.begin_approve(a["id"], 1)
+    b = await _planned(store)
+    await store.begin_launch(b["id"])
+    assert sorted(await store.reset_stranded()) == sorted([a["id"], b["id"]])
+    assert store.get(a["id"])["status"] == "open"
+    got = store.get(b["id"])
+    assert (got["status"], got["launch_error"]) == ("launch_unknown", "the backend stopped during the launch")
+
+
+async def test_a_plan_ticket_round_trips_through_the_file(store):
+    t = await _plan(store)
+    assert store.get(t["id"]) == t
+    steps = [
+        store.begin_approve(t["id"], 1),
+        store.finish_design(t["id"], "feat/codespaces-node", "docs/superpowers/specs/d.md", "a" * 40),
+        store.reopen_design(t["id"]),
+        store.begin_approve(t["id"], 2),
+        store.abort_approve(t["id"]),
+        store.begin_approve(t["id"], 2),
+        store.finish_design(t["id"], "feat/codespaces-node", "docs/superpowers/specs/d.md", "a" * 40),
+        store.revise("flow", t["id"], "Plan", "# Plan"),
+        store.begin_approve(t["id"], 3),
+        store.finish_plan(t["id"], "docs/superpowers/plans/p.md", "b" * 40),
+        store.begin_launch(t["id"]),
+    ]
+    for step in steps:
+        got = await step
+        if isinstance(got, dict):
+            assert store.get(t["id"]) == got
+
+
+async def test_list_drops_the_design_from_rows(store):
+    await _designed(store)
+    assert "design" not in store.list()[0]
+
+
+async def test_a_bad_design_tail_makes_the_ticket_unreadable(store):
+    t = await _designed(store)
+    path = store.dir / t["file"]
+    head, tail = path.read_text().split("\n---\n\n", 1)
+    data = json.loads(tail)
+    data["design"] = {"n": "1", "title": "x", "body": "y"}
+    path.write_text(head + "\n---\n\n" + json.dumps(data))
+    assert store.list()[0]["status"] == "unreadable"
