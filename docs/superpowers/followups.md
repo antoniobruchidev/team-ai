@@ -81,3 +81,5 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
   - The deny glob in the workflow is only string-tested; confirm it with a live dispatch after merge.
   - The BuildDialog Start button waits for `routineStatus` even for actions.
   - TicketsBadge does not count approved or `launch_unknown` plans.
+  - The head check and the plan commit are not atomic: a push between `branch_sha` and `put_file` ends up under the approved commit. Harden by checking the new commit's parent equals `head_commit`.
+  - The workflow's `commit` input takes 40 lowercase hex only, stricter than the store's pattern; it fails safe.
