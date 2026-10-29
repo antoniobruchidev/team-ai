@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
-  return { ...actual, api: { tickets: vi.fn(), ticket: vi.fn(), refreshTickets: vi.fn(), editTicket: vi.fn(), returnTicket: vi.fn(), dismissTicket: vi.fn(), github: vi.fn(), configureGitHub: vi.fn(), forgetGitHub: vi.fn(), outgoingTicket: vi.fn(), sendTicket: vi.fn() } }
+  return { ...actual, api: { tickets: vi.fn(), ticket: vi.fn(), refreshTickets: vi.fn(), editTicket: vi.fn(), returnTicket: vi.fn(), dismissTicket: vi.fn(), github: vi.fn(), configureGitHub: vi.fn(), forgetGitHub: vi.fn(), outgoingTicket: vi.fn(), sendTicket: vi.fn(), ticketApproval: vi.fn(), approveTicket: vi.fn(), reopenDesign: vi.fn(), buildTicket: vi.fn(), routineStatus: vi.fn() } }
 })
 
 import { ApiError, api } from '../api/client'
@@ -29,6 +29,11 @@ beforeEach(() => {
   vi.mocked(api.github).mockReset().mockResolvedValue({ configured: true, repo: 'o/r', default_auth: 'subscription', error: null, exposed: false })
   vi.mocked(api.outgoingTicket).mockReset()
   vi.mocked(api.sendTicket).mockReset()
+  vi.mocked(api.ticketApproval).mockReset()
+  vi.mocked(api.approveTicket).mockReset()
+  vi.mocked(api.reopenDesign).mockReset()
+  vi.mocked(api.buildTicket).mockReset()
+  vi.mocked(api.routineStatus).mockReset().mockResolvedValue({ configured: false, routine_id: null })
   useTickets.setState({ rows: [], error: null })
   useWindows.setState({ displays: [], ticketsOpen: false })
 })
@@ -351,5 +356,97 @@ describe('Tickets', () => {
     const diff = screen.getByRole('table', { name: 'Changes' })
     expect(diff).toHaveTextContent('first')
     expect(diff).toHaveTextContent('second')
+  })
+
+  describe('plan tickets', () => {
+    const plan = (status: string, extra: Partial<Ticket> = {}): Ticket =>
+      full(status, { kind: 'plan', stage: 'design', branch: null, ...extra })
+
+    it('shows Approve design on an open plan ticket and commits the confirmed revision', async () => {
+      vi.mocked(api.ticketApproval).mockResolvedValue({ stage: 'design', branch: 'plan/x', path: 'docs/d.md', revision: 1 })
+      await openTicket(plan('open'))
+      expect(screen.getByTestId('tk-stage')).toHaveTextContent('Design')
+      expect(buttons()).toEqual(['Approve design', 'Back', 'Close', 'Dismiss', 'Edit', 'Send back'])
+      await userEvent.click(screen.getByRole('button', { name: 'Approve design' }))
+      const dlg = await screen.findByRole('dialog', { name: 'Approve design' })
+      expect(dlg).toHaveTextContent('Commits revision 1 to docs/d.md on plan/x (a -2 suffix is added if that branch already exists).')
+      vi.mocked(api.approveTicket).mockResolvedValue(plan('approved', { branch: 'plan/x' }))
+      await userEvent.click(within(dlg).getByRole('button', { name: 'Approve' }))
+      expect(api.approveTicket).toHaveBeenCalledWith(2, 1)
+      expect(await screen.findByTestId('tk-stage')).toHaveTextContent('Approved')
+    })
+
+    it('shows Approve plan and Reopen design at the plan stage', async () => {
+      await openTicket(plan('open', { stage: 'plan', branch: 'plan/x' }))
+      expect(buttons()).toEqual(['Approve plan', 'Back', 'Close', 'Dismiss', 'Edit', 'Reopen design', 'Send back'])
+      expect(screen.getByTestId('tk-stage')).toHaveTextContent('Plan')
+      expect(screen.getByTestId('tk-stage')).toHaveTextContent('plan/x')
+      vi.mocked(api.reopenDesign).mockResolvedValue(plan('open'))
+      await userEvent.click(screen.getByRole('button', { name: 'Reopen design' }))
+      expect(api.reopenDesign).toHaveBeenCalledWith(2)
+    })
+
+    it('shows Start build on an approved plan and names the routine route when configured', async () => {
+      vi.mocked(api.routineStatus).mockResolvedValue({ configured: true, routine_id: 'rt_1' })
+      await openTicket(plan('approved', { stage: 'plan' }))
+      expect(buttons()).toEqual(['Back', 'Close', 'Dismiss', 'Edit', 'Reopen design', 'Start build'])
+      await userEvent.click(screen.getByRole('button', { name: 'Start build' }))
+      const dlg = await screen.findByRole('dialog', { name: 'Start build' })
+      expect(await within(dlg).findByText(/claude\.ai\/code routine/)).toBeInTheDocument()
+      vi.mocked(api.buildTicket).mockResolvedValue(plan('launching', { stage: 'plan' }))
+      await userEvent.click(within(dlg).getByRole('button', { name: 'Start' }))
+      expect(api.buildTicket).toHaveBeenCalledWith(2, 'subscription', 'auto')
+      expect(await screen.findByText('Working…')).toBeInTheDocument()
+      expect(buttons()).toEqual(['Back', 'Close'])
+    })
+
+    it('names GitHub Actions when no routine is configured', async () => {
+      await openTicket(plan('approved', { stage: 'plan' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Start build' }))
+      const dlg = await screen.findByRole('dialog', { name: 'Start build' })
+      expect(await within(dlg).findByText(/GitHub Actions/)).toBeInTheDocument()
+      await userEvent.click(within(dlg).getByRole('radio', { name: 'API key' }))
+      vi.mocked(api.buildTicket).mockRejectedValue(new ApiError(502, { error: 'launch_failed', message: 'no runner' }))
+      await userEvent.click(within(dlg).getByRole('button', { name: 'Start' }))
+      expect(api.buildTicket).toHaveBeenCalledWith(2, 'api', 'auto')
+      expect(await within(dlg).findByText(/no runner/)).toBeInTheDocument()
+    })
+
+    it('shows the session and pull request links while building', async () => {
+      await openTicket(plan('building', { stage: 'plan', session_url: 'https://claude.ai/code/s1', pr: 'https://github.com/o/r/pull/3' }))
+      expect(screen.getByRole('link', { name: /session/i })).toHaveAttribute('href', 'https://claude.ai/code/s1')
+      expect(screen.getByRole('link', { name: /pull request/i })).toHaveAttribute('href', 'https://github.com/o/r/pull/3')
+      expect(buttons()).toEqual(['Back', 'Close', 'Dismiss', 'Start build'])
+    })
+
+    it('does not link a session outside github.com and claude.ai', async () => {
+      await openTicket(plan('building', { stage: 'plan', session_url: 'https://evil.example/x' }))
+      expect(screen.queryByRole('link')).toBeNull()
+    })
+
+    it('offers Start via Actions on launch unknown', async () => {
+      await openTicket(plan('launch_unknown', { stage: 'plan', launch_error: 'timed out' }))
+      expect(screen.getByText(/timed out/)).toBeInTheDocument()
+      expect(screen.getByText('The session may have started: check claude.ai/code before starting again.')).toBeInTheDocument()
+      expect(buttons()).toEqual(['Back', 'Close', 'Dismiss', 'Start via Actions'])
+      vi.mocked(api.buildTicket).mockResolvedValue(plan('launching', { stage: 'plan' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Start via Actions' }))
+      expect(api.buildTicket).toHaveBeenCalledWith(2, 'subscription', 'actions')
+    })
+
+    it('lists approved and launch-unknown plan tickets first', async () => {
+      vi.mocked(api.tickets).mockResolvedValue([row(5, 'closed'), { ...row(4, 'approved'), kind: 'plan' }, row(3, 'open'), { ...row(2, 'launch_unknown'), kind: 'plan' }, row(1, 'building')])
+      useWindows.setState({ ticketsOpen: true })
+      render(<TicketsBadge />)
+      await screen.findByRole('button', { name: /#4 T4/ })
+      const titles = screen.getAllByRole('button').filter((b) => /^#\d/.test(b.textContent ?? '')).map((b) => b.textContent?.slice(0, 5))
+      expect(titles).toEqual(['#4 T4', '#3 T3', '#2 T2', '#5 T5', '#1 T1'])
+    })
+
+    it('bug tickets keep Send to Claude and show no plan buttons', async () => {
+      await openTicket(full('open'))
+      expect(screen.queryByTestId('tk-stage')).toBeNull()
+      expect(buttons()).toEqual(['Back', 'Close', 'Dismiss', 'Edit', 'Send back', 'Send to Claude'])
+    })
   })
 })

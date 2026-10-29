@@ -3,6 +3,7 @@ import { isLive, useRun } from '../store/run'
 import { useWorkflow } from '../store/workflow'
 import ProposalsBadge from './Proposals'
 import GitHubDialog from './GitHubDialog'
+import RoutineDialog from './RoutineDialog'
 import TelegramDialog from './TelegramDialog'
 import TicketsBadge from './Tickets'
 import WorkflowPicker from './WorkflowPicker'
@@ -171,6 +172,7 @@ export default function TopBar() {
   const [error, setError] = useState<string | null>(null)
   const [telegramOpen, setTelegramOpen] = useState(false)
   const [githubOpen, setGithubOpen] = useState(false)
+  const [routineOpen, setRoutineOpen] = useState(false)
   const runError = useRun((s) => s.error)
   const shownError = error ?? runError
 
@@ -222,9 +224,13 @@ export default function TopBar() {
         <button type="button" onClick={() => setGithubOpen(true)} aria-haspopup="dialog">
           GitHub
         </button>
+        <button type="button" onClick={() => setRoutineOpen(true)} aria-haspopup="dialog">
+          Routine
+        </button>
       </div>
       {telegramOpen && <TelegramDialog onClose={() => setTelegramOpen(false)} />}
       {githubOpen && <GitHubDialog onClose={() => setGithubOpen(false)} />}
+      {routineOpen && <RoutineDialog onClose={() => setRoutineOpen(false)} />}
     </div>
   )
 }

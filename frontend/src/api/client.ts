@@ -17,7 +17,10 @@ import type {
   SecretsResponse,
   StartRunOptions,
   TelegramStatus,
+  BuildVia,
+  RoutineStatus,
   Ticket,
+  TicketApproval,
   TicketAuth,
   TicketOutgoing,
   TicketRow,
@@ -114,6 +117,11 @@ export const api = {
     request<TicketOutgoing>('GET', `/api/tickets/${id}/outgoing?auth=${enc(auth)}`),
   sendTicket: (id: number, auth: TicketAuth, revision: number) =>
     request<Ticket>('POST', `/api/tickets/${id}/send`, { auth, revision }),
+  ticketApproval: (id: number) => request<TicketApproval>('GET', `/api/tickets/${id}/approval`),
+  approveTicket: (id: number, revision: number) => request<Ticket>('POST', `/api/tickets/${id}/approve`, { revision }),
+  reopenDesign: (id: number) => request<Ticket>('POST', `/api/tickets/${id}/reopen-design`),
+  buildTicket: (id: number, auth: TicketAuth, via: BuildVia) =>
+    request<Ticket>('POST', `/api/tickets/${id}/build`, { auth, via }),
   /** Asks GitHub about the sent tickets; answers the ids that changed. */
   refreshTickets: () => request<number[]>('POST', '/api/tickets/refresh'),
   proposal: (id: number) => request<Proposal>('GET', `/api/proposals/${id}`),
@@ -164,6 +172,10 @@ export const api = {
   configureGitHub: (token: string | undefined, defaultAuth: TicketAuth) =>
     request<GitHubStatus>('PUT', '/api/github', { token, default_auth: defaultAuth }),
   forgetGitHub: () => request<void>('DELETE', '/api/github'),
+  routineStatus: () => request<RoutineStatus>('GET', '/api/build/routine'),
+  configureRoutine: (routineId: string, token: string) =>
+    request<RoutineStatus>('PUT', '/api/build/routine', { routine_id: routineId, token }),
+  forgetRoutine: () => request<void>('DELETE', '/api/build/routine'),
   applyToRun: (runId: string) =>
     request<{ revision: number }>('POST', `/api/runs/${enc(runId)}/apply`),
   emit: (runId: string, port: string, value: unknown, iteration?: number) =>

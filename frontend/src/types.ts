@@ -314,6 +314,7 @@ export interface TicketRow {
   unreadable?: true
   title?: string
   kind?: string
+  stage?: 'design' | 'plan' | null
   filed_by?: string
   workflow?: string
   run_id?: string | null
@@ -346,8 +347,32 @@ export interface Ticket extends TicketRow {
   dismissed?: string | null
   pr_closed_unmerged?: boolean
   pr_title?: string | null
+  branch?: string | null
+  design_path?: string | null
+  design_commit?: string | null
+  plan_path?: string | null
+  plan_commit?: string | null
+  route?: 'routine' | 'actions' | null
+  session_url?: string | null
+  launch_error?: string | null
+  design?: { n: number; title: string; body: string } | null
   revisions?: TicketRevision[]
   returns?: TicketReturn[]
+}
+
+/** What approving a plan ticket would commit, and the revision it was built from. */
+export interface TicketApproval {
+  stage: 'design' | 'plan'
+  branch: string
+  path: string
+  revision: number
+}
+
+export type BuildVia = 'auto' | 'actions'
+
+export interface RoutineStatus {
+  configured: boolean
+  routine_id: string | null
 }
 
 /** What goes to GitHub for a ticket, and the revision it was built from. */

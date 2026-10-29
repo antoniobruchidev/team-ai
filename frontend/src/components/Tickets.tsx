@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { ApiError, api, apiMessage } from '../api/client'
 import { useTickets } from '../store/tickets'
 import { useWindows } from '../store/windows'
-import type { GitHubStatus, Ticket, TicketAuth, TicketOutgoing, TicketRevision, TicketRow } from '../types'
+import type { GitHubStatus, RoutineStatus, Ticket, TicketApproval, TicketAuth, TicketOutgoing, TicketRevision, TicketRow } from '../types'
 import FloatingWindow from './FloatingWindow'
 import GitHubDialog, { EXPOSED } from './GitHubDialog'
 import { lineDiff } from './lineDiff'
@@ -17,9 +17,13 @@ const when = (iso?: string) => {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString()
 }
 
-/** Open tickets first; the server already sends newest first, and the sort keeps that order. */
+/** Tickets that wait for the owner: open ones, and plan tickets approved or whose launch is unknown. */
+const needsOwner = (r: TicketRow) =>
+  isOpen(r) || (r.kind === 'plan' && (r.status === 'approved' || r.status === 'launch_unknown'))
+
+/** Tickets that need the owner first; the server already sends newest first, and the sort keeps that order. */
 function ordered(rows: TicketRow[]): TicketRow[] {
-  return [...rows.filter(isOpen), ...rows.filter((r) => !isOpen(r))]
+  return [...rows.filter(needsOwner), ...rows.filter((r) => !needsOwner(r))]
 }
 
 const message = (err: unknown) => {
@@ -29,11 +33,12 @@ const message = (err: unknown) => {
   return err instanceof Error ? err.message : String(err)
 }
 
-/** Only links to GitHub are shown as links; anything else the file holds stays out of the page. */
-const githubUrl = (url?: string | null) => (url?.startsWith('https://github.com/') ? url : null)
+/** Only links to GitHub and claude.ai are shown as links; anything else the file holds stays out of the page. */
+const linkUrl = (url?: string | null) =>
+  url?.startsWith('https://github.com/') || url?.startsWith('https://claude.ai/') ? url : null
 
 function GitHubLink({ url, children }: { url?: string | null; children: string }) {
-  const href = githubUrl(url)
+  const href = linkUrl(url)
   return href ? (
     <a href={href} target="_blank" rel="noopener noreferrer">
       {children}
@@ -95,16 +100,82 @@ function Revisions({ revisions }: { revisions: TicketRevision[] }) {
   )
 }
 
-type Mode = 'view' | 'edit' | 'return' | 'dismiss'
+type Mode = 'view' | 'edit' | 'return' | 'dismiss' | 'approve'
+
+/** The stage line of a plan ticket: where it stands, and the branch once there is one. */
+const stageLabel = (t: Ticket) => {
+  if (t.status === 'approved') return 'Approved'
+  if (t.status === 'building') return 'Building'
+  if (t.status === 'launch_unknown') return 'Launch unknown'
+  return t.stage === 'plan' ? 'Plan' : 'Design'
+}
+
+/** Shows what approving commits, fetched fresh; approves the revision the owner saw. */
+function ApproveDialog({ ticket, onClose, onApproved }: { ticket: Ticket; onClose: () => void; onApproved: (t: Ticket) => void }) {
+  const id = ticket.id as number
+  const [approval, setApproval] = useState<TicketApproval | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let stale = false
+    api.ticketApproval(id).then(
+      (a) => !stale && setApproval(a),
+      (err: unknown) => !stale && setError(apiMessage(err)),
+    )
+    return () => {
+      stale = true
+    }
+  }, [id])
+
+  const approve = async () => {
+    if (!approval) return
+    setBusy(true)
+    setError(null)
+    try {
+      onApproved(await api.approveTicket(id, approval.revision))
+    } catch (err) {
+      setError(apiMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const label = `Approve ${approval?.stage ?? ticket.stage ?? 'design'}`
+  return (
+    <div className="hid-overlay">
+      <div className="hid-dialog" role="dialog" aria-modal="true" aria-label={label}>
+        <div className="hid-head">{label}</div>
+        {approval && (
+          <div>
+            Commits revision {approval.revision} to <code>{approval.path}</code> on <code>{approval.branch}</code> (a <code>-2</code> suffix is
+            added if that branch already exists).
+          </div>
+        )}
+        {error && <div className="tk-error">{error}</div>}
+        <div className="hid-actions">
+          <button type="button" disabled={busy || !approval} onClick={() => void approve()}>
+            Approve
+          </button>
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
 
 function TicketView({
   ticket,
   onChanged,
   onSend,
+  onBuild,
 }: {
   ticket: Ticket
   onChanged: (t: Ticket) => void
   onSend: () => void
+  onBuild: () => void
 }) {
   const [mode, setMode] = useState<Mode>('view')
   const [title, setTitle] = useState(ticket.title ?? '')
@@ -136,6 +207,9 @@ function TicketView({
   }
 
   const last = ticket.returns?.at(-1)
+  const isPlan = ticket.kind === 'plan'
+  const working = isPlan && (ticket.status === 'committing' || ticket.status === 'launching')
+  const id = ticket.id as number
   return (
     <article className="tk-ticket">
       <h3>
@@ -153,6 +227,24 @@ function TicketView({
           .filter(Boolean)
           .join(' · ')}
       </div>
+      {isPlan && (
+        <div className="tk-meta" data-testid="tk-stage">
+          {[stageLabel(ticket), ticket.branch].filter(Boolean).join(' · ')}
+        </div>
+      )}
+      {working && <div className="tk-meta">Working…</div>}
+      {isPlan && ticket.status === 'building' && (
+        <div className="tk-state">
+          <GitHubLink url={ticket.session_url}>Build session</GitHubLink>
+          <GitHubLink url={ticket.pr}>Pull request on GitHub</GitHubLink>
+        </div>
+      )}
+      {isPlan && ticket.status === 'launch_unknown' && (
+        <div className="tk-state">
+          {ticket.launch_error && <p>{ticket.launch_error}</p>}
+          <p>The session may have started: check claude.ai/code before starting again.</p>
+        </div>
+      )}
 
       {ticket.status === 'returned' && (
         <div className="tk-state">
@@ -234,7 +326,69 @@ function TicketView({
 
       {error && <div className="tk-error">{error}</div>}
 
-      {mode === 'view' && (ticket.status === 'open' || ticket.status === 'returned' || ticket.status === 'sent') && (
+      {mode === 'approve' && (
+        <ApproveDialog
+          ticket={ticket}
+          onClose={() => go('view')}
+          onApproved={(t) => {
+            setMode('view')
+            onChanged(t)
+          }}
+        />
+      )}
+
+      {mode === 'view' && isPlan && !working && (
+        <div className="tk-actions">
+          {ticket.status === 'open' && (
+            <>
+              <button type="button" onClick={() => go('edit')}>
+                Edit
+              </button>
+              <button type="button" onClick={() => go('return')}>
+                Send back
+              </button>
+              <button type="button" onClick={() => go('approve')}>
+                {ticket.stage === 'plan' ? 'Approve plan' : 'Approve design'}
+              </button>
+              {ticket.stage === 'plan' && (
+                <button type="button" disabled={busy} onClick={() => void run(() => api.reopenDesign(id))}>
+                  Reopen design
+                </button>
+              )}
+            </>
+          )}
+          {ticket.status === 'approved' && (
+            <>
+              <button type="button" onClick={onBuild}>
+                Start build
+              </button>
+              <button type="button" onClick={() => go('edit')}>
+                Edit
+              </button>
+              <button type="button" disabled={busy} onClick={() => void run(() => api.reopenDesign(id))}>
+                Reopen design
+              </button>
+            </>
+          )}
+          {ticket.status === 'building' && (
+            <button type="button" onClick={onBuild}>
+              Start build
+            </button>
+          )}
+          {ticket.status === 'launch_unknown' && (
+            <button type="button" disabled={busy} onClick={() => void run(() => api.buildTicket(id, ticket.auth ?? 'subscription', 'actions'))}>
+              Start via Actions
+            </button>
+          )}
+          {(ticket.status === 'open' || ticket.status === 'returned' || ticket.status === 'approved' || ticket.status === 'building' || ticket.status === 'launch_unknown') && (
+            <button type="button" onClick={() => go('dismiss')}>
+              Dismiss
+            </button>
+          )}
+        </div>
+      )}
+
+      {mode === 'view' && !isPlan && (ticket.status === 'open' || ticket.status === 'returned' || ticket.status === 'sent') && (
         <div className="tk-actions">
           {ticket.status === 'open' && (
             <>
@@ -257,6 +411,64 @@ function TicketView({
 
       {ticket.revisions && ticket.revisions.length > 0 && <Revisions key={ticket.id} revisions={ticket.revisions} />}
     </article>
+  )
+}
+
+/** Starts the build of an approved plan: the auth switch as Send has it, and the route the server will take. */
+function BuildDialog({ ticket, onClose, onStarted }: { ticket: Ticket; onClose: () => void; onStarted: (t: Ticket) => void }) {
+  const id = ticket.id as number
+  const [auth, setAuth] = useState<TicketAuth>('subscription')
+  const [routine, setRoutine] = useState<RoutineStatus | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    api.github().then(
+      (g) => setAuth(g.default_auth),
+      () => undefined,
+    )
+    api.routineStatus().then(setRoutine, (err: unknown) => setError(apiMessage(err)))
+  }, [])
+
+  const start = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      onStarted(await api.buildTicket(id, auth, 'auto'))
+    } catch (err) {
+      setError(apiMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="hid-overlay">
+      <div className="hid-dialog" role="dialog" aria-modal="true" aria-label="Start build">
+        <div className="hid-head">Start build</div>
+        <fieldset className="tg-field">
+          <legend>Run Claude with</legend>
+          <label>
+            <input type="radio" name="build-auth" disabled={busy} checked={auth === 'subscription'} onChange={() => setAuth('subscription')} />
+            Subscription
+          </label>
+          <label>
+            <input type="radio" name="build-auth" disabled={busy} checked={auth === 'api'} onChange={() => setAuth('api')} />
+            API key
+          </label>
+        </fieldset>
+        {routine && <div>Route: {routine.configured ? 'claude.ai/code routine' : 'GitHub Actions'}</div>}
+        {error && <div className="tk-error">{error}</div>}
+        <div className="hid-actions">
+          <button type="button" disabled={busy || !routine} onClick={() => void start()}>
+            Start
+          </button>
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    </div>
   )
 }
 
@@ -385,6 +597,7 @@ function TicketsWindow({ onClose }: { onClose: () => void }) {
   const [ticket, setTicket] = useState<Ticket | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
+  const [building, setBuilding] = useState(false)
   const list = useMemo(() => ordered(rows), [rows])
 
   useEffect(() => void useTickets.getState().sync(), [])
@@ -452,6 +665,7 @@ function TicketsWindow({ onClose }: { onClose: () => void }) {
                   key={`${ticket.id}-${ticket.status}-${ticket.revisions?.length ?? 0}`}
                   ticket={ticket}
                   onSend={() => setSending(true)}
+                  onBuild={() => setBuilding(true)}
                   onChanged={(t) => {
                     setTicket(t)
                     void useTickets.getState().refresh()
@@ -468,6 +682,17 @@ function TicketsWindow({ onClose }: { onClose: () => void }) {
           onClose={() => setSending(false)}
           onSent={(t) => {
             setSending(false)
+            setTicket(t)
+            void useTickets.getState().refresh()
+          }}
+        />
+      )}
+      {building && ticket && (
+        <BuildDialog
+          ticket={ticket}
+          onClose={() => setBuilding(false)}
+          onStarted={(t) => {
+            setBuilding(false)
             setTicket(t)
             void useTickets.getState().refresh()
           }}
