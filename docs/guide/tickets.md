@@ -40,15 +40,16 @@ Besides bugs and missing abilities, a ticket can carry a whole feature. This kin
 3. `Approve design` asks you to confirm. The confirmation shows the file path and the branch. The backend then commits the design on a new branch (status `committing`, shown as "Working…").
 4. The ticket moves to stage `plan`. The Operator writes the plan; you read it, edit it or send it back. `Reopen design` goes back to the design stage.
 5. `Approve plan` commits the plan on the same branch. The ticket is now `approved` and shows `Start build`.
-6. `Start build` asks the cloud to run the plan (status `launching`, shown as "Working…"). When the session starts, the ticket is `building` and shows the session link. Telegram sends "Build started for ticket {id}: {title}" with the link.
+6. `Start build` asks the cloud to run the plan (status `launching`, shown as "Working…"). When the session starts, the ticket is `building` and shows the session link (for the Actions route, the workflow's Actions page). Telegram sends "Build started for ticket {id}: {title}" with the link.
 7. The session works on the branch and opens a pull request. Telegram sends "Pull request ready for ticket {id}: {url}". The ticket shows the pull request link. The pull request lists the UI claims you must check by eye.
 8. You review and merge the pull request. The ticket becomes `merged`. When the merge commit is in your checkout, the ticket closes and the Operator is woken, as for any other ticket. Pull `main` and restart the backend first.
 
-`Start build` is refused if the branch head is no longer the approved plan commit. Something changed the branch after you approved. Look at it, then reopen the design or dismiss the ticket.
+`Start build` is refused if the branch head is no longer the approved plan commit. Something changed the branch after you approved. Look at it, then dismiss the ticket, or reopen the design if the ticket is still `approved`.
 
 ### Statuses and buttons
 
-- `open` or `returned`, at stage `design` or `plan`: `Edit`, `Send back`, `Approve design` or `Approve plan`. At the plan stage there is also `Reopen design`.
+- `open`, at stage `design` or `plan`: `Edit`, `Send back`, `Approve design` or `Approve plan`. At the plan stage there is also `Reopen design`.
+- `returned`: sent back, waiting for the Operator to revise it. Only `Dismiss`.
 - `committing`: the backend is writing the commit. Wait.
 - `approved`: `Start build`, `Edit`, `Reopen design`.
 - `launching`: the backend is asking the cloud to start. Wait.
