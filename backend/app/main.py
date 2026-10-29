@@ -15,6 +15,7 @@ from app.engine.codegate import CodeGate, node_texts
 from app.engine.runner import RunManager, RunNotLive
 from app.build.routine import RoutineService
 from app.codespaces.claude_token import ClaudeTokenStore
+from app.codespaces import lifecycle as codespace_lifecycle
 from app.codespaces.service import CodespaceService
 from app.github.service import GitHubService, _run_git
 from app.github.watch import Watcher, live_check, startup_head
@@ -23,6 +24,7 @@ from app.library.node import LibraryNodeType
 from app.library.proposals import ProposalService
 from app.library.store import LibraryStore
 from app.nodes.builtin import register_builtin
+from app.nodes.builtin.codespace import CodespaceNode
 from app.nodes.registry import Registry
 from app.operator.escalation import EscalationService
 from app.operator.launcher import Launcher
@@ -108,6 +110,7 @@ async def lifespan(app: FastAPI):
         app.state.routine = RoutineService(settings)
         app.state.claude_token = ClaudeTokenStore(settings)
         app.state.codespaces = CodespaceService(settings, app.state.github)
+        CodespaceNode.service = app.state.codespaces
         stranded = {r["id"]: r["status"] for r in app.state.tickets.list()}
         for id in await app.state.tickets.reset_stranded():
             if stranded.get(id) == "launching":
@@ -189,11 +192,14 @@ async def lifespan(app: FastAPI):
         watcher = Watcher(app.state.tickets, app.state.github, on_changed=check_live, notify=ticket_notify)
         resend: asyncio.Task | None = None
         timer: asyncio.Task | None = None
+        reaper: asyncio.Task | None = None
         try:
             resend = asyncio.create_task(wake.run_resend_loop())
             timer = asyncio.create_task(escalations.run_loop())
             await app.state.telegram.start()
             await check_live()
+            await codespace_lifecycle.sweep(app.state.codespaces, app.state.tickets)
+            reaper = asyncio.create_task(codespace_lifecycle.run_loop(app.state.codespaces, app.state.tickets))
             watcher.start()
             yield
             await app.state.operator.shutdown()
@@ -201,6 +207,7 @@ async def lifespan(app: FastAPI):
             await app.state.run_manager.shutdown()
         finally:
             # The pager first (its timer and in-flight first sends use the bot), then the bot.
+            await _cancel(reaper)
             await watcher.stop()
             await app.state.transcriber.aclose()
             await _cancel(timer)
@@ -209,6 +216,7 @@ async def lifespan(app: FastAPI):
             await app.state.telegram.stop()
             await _cancel(resend)
     finally:
+        CodespaceNode.service = None
         await run_store.close()
 
 

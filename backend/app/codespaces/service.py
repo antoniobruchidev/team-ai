@@ -237,6 +237,18 @@ class CodespaceService:
             raise CodespaceError(f"ssh failed ({type(e).__name__})") from None
         return code, out.replace(token, "***")
 
+    async def gh(self, *args: str, timeout_s: float = 60) -> tuple[int, str]:
+        """Run `gh <args>` on this machine with the Codespaces token (port visibility and the like)."""
+        await self._guard()
+        token = self._token()
+        try:
+            code, out = await self._ssh(["gh", *args], {"GH_TOKEN": token}, None, timeout_s)
+        except CodespaceError:
+            raise
+        except Exception as e:
+            raise CodespaceError(f"gh failed ({type(e).__name__})") from None
+        return code, out.replace(token, "***")
+
     async def keep_awake(self) -> None:
         await self._guard()
         now = self._clock()

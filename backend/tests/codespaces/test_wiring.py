@@ -1,0 +1,68 @@
+import asyncio
+
+from app.codespaces import lifecycle
+from app.codespaces.service import CodespaceError
+
+
+class Tickets:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def list(self):
+        return self.rows
+
+
+class Svc:
+    def __init__(self, jobs):
+        self.jobs, self.deleted, self.awake, self.fail = jobs, [], 0, False
+
+    async def reap(self, alive):
+        if self.fail:
+            raise CodespaceError("boom ghp_SECRET")
+        for j in list(self.jobs):
+            if not alive(j):
+                self.deleted.append(j)
+        return []
+
+    async def keep_awake(self):
+        self.awake += 1
+        if self.fail:
+            raise CodespaceError("boom ghp_SECRET")
+
+
+TICKETS = Tickets([
+    {"id": 1, "status": "building", "route": "codespace"},
+    {"id": 2, "status": "sent", "preview_status": "stopped", "pr": "https://github.com/o/r/pull/2"},
+    {"id": 3, "status": "sent", "preview_status": "ready", "pr": "https://github.com/o/r/pull/3"},
+    {"id": 4, "status": "sent", "preview_status": "ready", "pr": "https://github.com/o/r/pull/4", "pr_closed_unmerged": True},
+])
+
+
+async def test_sweep_keeps_live_jobs():
+    svc = Svc(["ticket-1-build", "ticket-2-preview", "ticket-3-preview", "ticket-4-preview", "ticket-9-build", "run-r-n"])
+    await lifecycle.sweep(svc, TICKETS)
+    assert svc.deleted == ["ticket-2-preview", "ticket-4-preview", "ticket-9-build", "run-r-n"]
+
+
+async def test_sweep_exact_case():
+    svc = Svc(["ticket-1-build", "ticket-2-preview", "run-r-n"])
+    await lifecycle.sweep(svc, TICKETS)
+    assert svc.deleted == ["ticket-2-preview", "run-r-n"]
+
+
+async def test_sweep_swallows_errors(caplog):
+    svc = Svc(["x"])
+    svc.fail = True
+    await lifecycle.sweep(svc, TICKETS, awake=True)
+    assert "SECRET" not in caplog.text and svc.awake == 1
+
+
+async def test_loop_keeps_awake_every_20th_tick_and_survives_errors():
+    svc = Svc([])
+    svc.fail = True
+    task = asyncio.create_task(lifecycle.run_loop(svc, TICKETS, tick_s=0))
+    for _ in range(100):
+        await asyncio.sleep(0)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert task.cancelled() and svc.awake >= 1
