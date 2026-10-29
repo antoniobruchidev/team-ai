@@ -130,3 +130,38 @@ def test_merge_or_close_stops_preview(client, svc, pull):
     assert asyncio.run(go()) == [1]
     assert svc.finished == ["ticket-1-preview"]
     assert client.app.state.tickets.get(1)["preview_status"] == "stopped"
+
+
+def test_login_url_null_before_ready_and_after_finish(client, svc):
+    plan(client)
+    assert client.get("/api/tickets/1/preview").json()["login_url"] is None
+    client.post("/api/tickets/1/preview")
+    wait_ready(client)
+    assert client.get("/api/tickets/1/preview").json()["login_url"] is not None
+    svc.records.clear()  # the reaper or a merge deleted the Codespace
+    assert client.get("/api/tickets/1/preview").json()["login_url"] is None
+
+
+def test_exposed_github_refuses_preview(client, svc):
+    plan(client)
+
+    async def exposed():
+        return {"configured": True, "exposed": True, "default_auth": "subscription"}
+
+    client.app.state.github.status = exposed
+    assert client.post("/api/tickets/1/preview").status_code == 409
+    assert svc.starts == []
+
+
+def test_unsent_notice_never_logs_the_token(client, caplog):
+    import logging
+
+    from app.operator.telegram import NotPaired
+
+    async def boom(text, slug=None):
+        raise NotPaired()
+
+    client.app.state.telegram.send = boom
+    caplog.set_level(logging.DEBUG)
+    asyncio.run(client.app.state.ticket_notify("Preview ready for ticket 1: https://x/login?token=SECRETTOKEN", "flow"))
+    assert "SECRETTOKEN" not in caplog.text and "not sent" in caplog.text

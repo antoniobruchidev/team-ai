@@ -38,6 +38,28 @@ def make_alive(tickets, codespaces: CodespaceService | None = None, since: float
     return alive
 
 
+INTERRUPTED = "preview interrupted by a restart"
+
+
+async def fail_interrupted_previews(tickets, codespaces) -> list[int]:
+    """At startup no preview task survives: a ticket still `starting` is failed and its Codespace deleted."""
+    done = []
+    for row in tickets.list():
+        if row.get("preview_status") != "starting":
+            continue
+        try:
+            await tickets.preview_failed(row["id"], INTERRUPTED)
+        except Exception as e:  # noqa: BLE001
+            log.warning("ticket %s: interrupted preview not marked (%s)", row["id"], type(e).__name__)
+            continue
+        try:
+            await codespaces.finish(f"ticket-{row['id']}-preview")
+        except Exception as e:  # noqa: BLE001 - the sweep retries
+            log.warning("ticket %s: preview Codespace not deleted (%s)", row["id"], type(e).__name__)
+        done.append(row["id"])
+    return done
+
+
 async def sweep(
     codespaces: CodespaceService, tickets, *, awake: bool = False, since: float | None = None,
 ) -> None:

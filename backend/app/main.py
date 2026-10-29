@@ -186,7 +186,7 @@ async def lifespan(app: FastAPI):
             try:
                 await app.state.telegram.send(text, slug=slug)
             except (NotPaired, TelegramError):  # not paired, or Telegram is down: the poll still records the pull request
-                log.info("ticket notice not sent: %s", text)
+                log.info("ticket notice for %s not sent", slug)
 
         app.state.ticket_notify = ticket_notify
         watcher = Watcher(app.state.tickets, app.state.github, on_changed=check_live, notify=ticket_notify, codespaces=app.state.codespaces)
@@ -199,6 +199,7 @@ async def lifespan(app: FastAPI):
             await app.state.telegram.start()
             await check_live()
             process_start = app.state.codespaces.now()
+            await codespace_lifecycle.fail_interrupted_previews(app.state.tickets, app.state.codespaces)
             await codespace_lifecycle.sweep(app.state.codespaces, app.state.tickets)
             reaper = asyncio.create_task(
                 codespace_lifecycle.run_loop(app.state.codespaces, app.state.tickets, since=process_start))

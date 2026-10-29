@@ -100,3 +100,28 @@ async def test_real_store_preview_alive_only_with_open_pr(tmp_path):
     await store.mark_pr_closed(3, "https://github.com/o/r/pull/3")
     alive = lifecycle.make_alive(store)
     assert [alive(f"ticket-{i}-preview") for i in (1, 2, 3)] == [True, False, False]
+
+
+async def test_interrupted_starting_preview_is_failed_and_deleted(tmp_path):
+    from app.store.tickets import TicketStore
+
+    store = TicketStore(tmp_path)
+    for i in range(2):
+        await store.file("flow", f"t{i}", "plan", "b", None)
+        t = store.get(i + 1)
+        t["status"], t["branch"], t["pr"] = "building", f"feat/t{i}", f"https://github.com/o/r/pull/{i + 1}"
+        store._save(t)
+        await store.begin_preview(i + 1)
+    await store.finish_preview(2, "cs", "https://cs-7441.app.github.dev", "a" * 40, "t")
+    svc = Svc([])
+    svc.finish_calls = []
+
+    async def finish(job):
+        svc.finish_calls.append(job)
+
+    svc.finish = finish
+    assert await lifecycle.fail_interrupted_previews(store, svc) == [1]
+    assert svc.finish_calls == ["ticket-1-preview"]
+    assert store.get(1)["preview_status"] == "failed" and store.get(1)["preview_tests"] == lifecycle.INTERRUPTED
+    assert store.get(2)["preview_status"] == "ready"
+    assert (await store.begin_preview(1))["preview_status"] == "starting"
