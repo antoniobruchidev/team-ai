@@ -315,3 +315,158 @@ async def test_keyword_for_another_issue_does_not_match(settings):
         return httpx.Response(200, json=[])
 
     assert await stored(settings, handler).closing_pull_request(7) is None
+
+
+def with_token(settings):
+    from app.tokens import _write_secret
+    _write_secret(settings.tokens_dir / "github_token", TOKEN)
+
+
+MAIN = "a" * 40
+
+
+async def test_branch_sha_reads_the_ref_and_none_on_404(settings):
+    with_token(settings)
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        if request.url.path.endswith("/heads/feat/x"):
+            return httpx.Response(200, json={"object": {"sha": MAIN}})
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    svc = make(settings, handler)
+    assert await svc.branch_sha("feat/x") == MAIN
+    assert seen[0].url.path == "/repos/acme/widgets/git/ref/heads/feat/x"
+    assert await svc.branch_sha("feat/none") is None
+
+
+async def test_create_branch_from_main(settings):
+    with_token(settings)
+    posts = []
+
+    def handler(request):
+        if request.method == "GET":
+            assert request.url.path.endswith("/git/ref/heads/main")
+            return httpx.Response(200, json={"object": {"sha": MAIN}})
+        posts.append(request)
+        return httpx.Response(201, json={})
+
+    assert await make(settings, handler).create_branch("feat/x") == "feat/x"
+    assert posts[0].url.path == "/repos/acme/widgets/git/refs"
+    assert json.loads(posts[0].content) == {"ref": "refs/heads/feat/x", "sha": MAIN}
+
+
+async def test_create_branch_takes_the_next_free_name(settings):
+    with_token(settings)
+    tried = []
+
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"object": {"sha": MAIN}})
+        ref = json.loads(request.content)["ref"]
+        tried.append(ref)
+        if ref == "refs/heads/feat/x":
+            return httpx.Response(422, json={"message": "Reference already exists"})
+        return httpx.Response(201, json={})
+
+    assert await make(settings, handler).create_branch("feat/x") == "feat/x-2"
+    assert tried == ["refs/heads/feat/x", "refs/heads/feat/x-2"]
+
+
+async def test_create_branch_errors_on_other_statuses_and_missing_main(settings):
+    with_token(settings)
+    svc = make(settings, lambda r: httpx.Response(404, json={}))
+    with pytest.raises(GitHubError, match="main"):
+        await svc.create_branch("feat/x")
+
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"object": {"sha": MAIN}})
+        return httpx.Response(403, json={})
+
+    with pytest.raises(GitHubError, match="403") as e:
+        await make(settings, handler).create_branch("feat/x")
+    assert TOKEN not in str(e.value)
+
+
+async def test_put_file_creates_then_updates(settings):
+    import base64
+    with_token(settings)
+    state = {"sha": None}
+    puts = []
+
+    def handler(request):
+        assert request.url.path == "/repos/acme/widgets/contents/docs/a.md"
+        if request.method == "GET":
+            assert request.url.params["ref"] == "feat/x"
+            if state["sha"] is None:
+                return httpx.Response(404, json={})
+            return httpx.Response(200, json={"sha": state["sha"]})
+        puts.append(json.loads(request.content))
+        return httpx.Response(201, json={"commit": {"sha": "c" + str(len(puts))}})
+
+    svc = make(settings, handler)
+    assert await svc.put_file("feat/x", "docs/a.md", "héllo", "add a") == "c1"
+    state["sha"] = "s1"
+    assert await svc.put_file("feat/x", "docs/a.md", "héllo", "update a") == "c2"
+    assert puts[0] == {"message": "add a", "content": base64.b64encode("héllo".encode()).decode(), "branch": "feat/x"}
+    assert puts[1]["sha"] == "s1" and puts[1]["message"] == "update a"
+
+
+async def test_dispatch_posts_inputs_and_accepts_204(settings):
+    with_token(settings)
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(204)
+
+    assert await make(settings, handler).dispatch("build.yml", "feat/x", {"ticket": "7"}) is None
+    assert seen[0].method == "POST"
+    assert seen[0].url.path == "/repos/acme/widgets/actions/workflows/build.yml/dispatches"
+    assert json.loads(seen[0].content) == {"ref": "feat/x", "inputs": {"ticket": "7"}}
+
+
+async def test_dispatch_error_names_the_status_not_the_token(settings):
+    with_token(settings)
+    with pytest.raises(GitHubError) as e:
+        await make(settings, lambda r: httpx.Response(403, json={})).dispatch("build.yml", "feat/x", {})
+    assert str(e.value) == "GitHub answered 403"
+    assert TOKEN not in str(e.value)
+
+
+async def test_branch_pull_maps_the_newest(settings):
+    with_token(settings)
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json=[
+            {"html_url": "https://github.com/acme/widgets/pull/9", "title": "T", "state": "closed",
+             "merged_at": "2026-10-29T00:00:00Z", "merge_commit_sha": "m1"},
+            {"html_url": "old", "title": "Old", "state": "open", "merged_at": None, "merge_commit_sha": None},
+        ])
+
+    got = await make(settings, handler).branch_pull("feat/x")
+    assert got == {"url": "https://github.com/acme/widgets/pull/9", "title": "T", "open": False,
+                   "merged": True, "merge_commit": "m1"}
+    params = seen[0].url.params
+    assert params["head"] == "acme:feat/x" and params["state"] == "all"
+    assert params["sort"] == "created" and params["direction"] == "desc" and params["per_page"] == "10"
+
+
+async def test_branch_pull_none_when_no_pull(settings):
+    with_token(settings)
+    assert await make(settings, lambda r: httpx.Response(200, json=[])).branch_pull("feat/x") is None
+
+
+async def test_branch_pull_open(settings):
+    with_token(settings)
+    pull = {"html_url": "u", "title": "T", "state": "open", "merged_at": None, "merge_commit_sha": None}
+    got = await make(settings, lambda r: httpx.Response(200, json=[pull])).branch_pull("feat/x")
+    assert got["open"] is True and got["merged"] is False
+
+
+async def test_actions_url(settings):
+    assert await make(settings, ok_repo).actions_url("build.yml") == "https://github.com/acme/widgets/actions/workflows/build.yml"

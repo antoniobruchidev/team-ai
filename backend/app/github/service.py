@@ -1,6 +1,7 @@
 """The owner's GitHub access: one token, the repo behind `origin`, and the few REST calls tickets need."""
 
 import asyncio
+import base64
 import json
 import logging
 import re
@@ -130,6 +131,13 @@ class GitHubService:
             # Never format the exception itself: some carry request details.
             raise GitHubError(f"GitHub unreachable ({type(e).__name__})") from None
 
+    async def _raw(self, method: str, path: str, **kw) -> httpx.Response:
+        """One call, token checked, status left to the caller (for a 404, 422 or 204 that means something)."""
+        token = self._stored_token()
+        if token is None:
+            raise GitHubError("no GitHub token configured")
+        return await self._request(token, method, path, **kw)
+
     async def _api(self, method: str, path: str, **kw) -> object:
         token = self._stored_token()
         if token is None:
@@ -221,3 +229,93 @@ class GitHubService:
             if str((pull.get("head") or {}).get("ref", "")).startswith(prefix):
                 return self._summary(pull)
         return None
+
+    @staticmethod
+    def _json(r: httpx.Response) -> object:
+        try:
+            return r.json()
+        except ValueError:
+            raise GitHubError("GitHub sent an unreadable answer") from None
+
+    @staticmethod
+    def _ok(r: httpx.Response) -> None:
+        if r.status_code // 100 != 2:
+            raise GitHubError(f"GitHub answered {r.status_code}")
+
+    async def branch_sha(self, branch: str) -> str | None:
+        """The commit a branch points at; None when the branch does not exist."""
+        owner, name = await self.repo()
+        r = await self._raw("GET", f"/repos/{owner}/{name}/git/ref/heads/{branch}")
+        if r.status_code == 404:
+            return None
+        self._ok(r)
+        data = self._json(r)
+        sha = (data.get("object") or {}).get("sha") if isinstance(data, dict) else None
+        if not isinstance(sha, str):
+            raise GitHubError("GitHub did not return a commit sha")
+        return sha
+
+    async def create_branch(self, base: str) -> str:
+        """Create a branch from main, named `base`, else `base-2` ... `base-20`; returns the name created."""
+        owner, name = await self.repo()
+        main = await self.branch_sha("main")
+        if main is None:
+            raise GitHubError("the repository has no main branch")
+        for n in range(1, 21):
+            branch = base if n == 1 else f"{base}-{n}"
+            r = await self._raw(
+                "POST", f"/repos/{owner}/{name}/git/refs", json={"ref": f"refs/heads/{branch}", "sha": main},
+            )
+            if r.status_code == 422:  # the name is taken
+                continue
+            self._ok(r)
+            return branch
+        raise GitHubError(f"no free branch name from {base} to {base}-20")
+
+    async def put_file(self, branch: str, path: str, text: str, message: str) -> str:
+        """Commit `text` to `path` on `branch`, creating or replacing the file; returns the commit sha."""
+        owner, name = await self.repo()
+        url = f"/repos/{owner}/{name}/contents/{path}"
+        r = await self._raw("GET", url, params={"ref": branch})
+        body: dict = {"message": message, "content": base64.b64encode(text.encode("utf-8")).decode(), "branch": branch}
+        if r.status_code != 404:
+            self._ok(r)
+            existing = self._json(r)
+            sha = existing.get("sha") if isinstance(existing, dict) else None
+            if isinstance(sha, str):
+                body["sha"] = sha
+        r = await self._raw("PUT", url, json=body)
+        self._ok(r)
+        data = self._json(r)
+        commit = (data.get("commit") or {}).get("sha") if isinstance(data, dict) else None
+        if not isinstance(commit, str):
+            raise GitHubError("GitHub did not return a commit sha")
+        return commit
+
+    async def dispatch(self, workflow: str, ref: str, inputs: dict[str, str]) -> None:
+        """Start a workflow_dispatch run of `workflow` on `ref`."""
+        owner, name = await self.repo()
+        r = await self._raw(
+            "POST", f"/repos/{owner}/{name}/actions/workflows/{workflow}/dispatches",
+            json={"ref": ref, "inputs": inputs},
+        )
+        self._ok(r)
+
+    async def branch_pull(self, branch: str) -> dict | None:
+        """The newest pull request from `branch`, open, closed or merged; None when there is none."""
+        owner, name = await self.repo()
+        pulls = await self._api(
+            "GET", f"/repos/{owner}/{name}/pulls",
+            params={"state": "all", "head": f"{owner}:{branch}", "sort": "created", "direction": "desc", "per_page": 10},
+        )
+        if not isinstance(pulls, list) or not pulls or not isinstance(pulls[0], dict):
+            return None
+        pull = pulls[0]
+        return {
+            "url": pull.get("html_url"), "title": pull.get("title"), "open": pull.get("state") == "open",
+            "merged": pull.get("merged_at") is not None, "merge_commit": pull.get("merge_commit_sha"),
+        }
+
+    async def actions_url(self, workflow: str) -> str:
+        owner, name = await self.repo()
+        return f"https://github.com/{owner}/{name}/actions/workflows/{workflow}"
