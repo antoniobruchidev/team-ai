@@ -141,6 +141,8 @@ async def outgoing(
         ticket = request.app.state.tickets.get(id)
     except TicketNotFound:
         raise HTTPException(404, "no such ticket")
+    if ticket["kind"] == "plan":
+        raise HTTPException(409, f"ticket {id} is a plan ticket; it is approved, never sent as an issue")
     if ticket["status"] != "open":
         raise HTTPException(409, f"ticket {id} is {ticket['status']}, not open")
     auth = auth or (await request.app.state.github.status())["default_auth"]
@@ -215,6 +217,10 @@ async def approve_ticket(id: int, body: ApproveBody, request: Request, _: Princi
         ticket = tickets.get(id)
         stage, text = ticket["stage"], ticket["body"] + "\n"
         branch, path = _target(ticket, datetime.now(UTC).strftime("%Y-%m-%d"))
+        if ticket["branch"] and (not ticket["head_commit"] or await github.branch_sha(branch) != ticket["head_commit"]):
+            # Someone else pushed since the backend's last commit: refuse rather than approve what the owner did not read.
+            await tickets.abort_approve(id)
+            raise HTTPException(409, "the branch moved since the last approval")
         if stage == "design":
             if not ticket["branch"]:
                 # A first attempt may have created the branch before its commit failed; reuse it while untouched.
@@ -224,6 +230,8 @@ async def approve_ticket(id: int, body: ApproveBody, request: Request, _: Princi
             commit = await github.put_file(branch, path, text, f"docs: {ticket['title']} design")
         else:
             commit = await github.put_file(branch, path, text, f"docs: {ticket['title']} plan")
+    except HTTPException:
+        raise
     except GitHubError as exc:
         await tickets.abort_approve(id)
         raise HTTPException(502, {"error": "github_failed", "message": str(exc)})

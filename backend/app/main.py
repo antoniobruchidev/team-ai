@@ -104,8 +104,12 @@ async def lifespan(app: FastAPI):
         app.state.transcriber = Transcriber(settings)
         app.state.github = GitHubService(settings)
         app.state.routine = RoutineService(settings)
+        stranded = {r["id"]: r["status"] for r in app.state.tickets.list()}
         for id in await app.state.tickets.reset_stranded():
-            log.warning("ticket %s was left sending by a crash; reopened", id)
+            if stranded.get(id) == "launching":
+                log.warning("ticket %s was left launching by a crash; marked launch_unknown", id)
+            else:
+                log.warning("ticket %s was left %s by a crash; reopened", id, stranded.get(id))
         escalations = EscalationService(run_store, app.state.telegram, app.state.workflow_store, manager.record_event)
         app.state.escalations = escalations
         manager.escalations = escalations

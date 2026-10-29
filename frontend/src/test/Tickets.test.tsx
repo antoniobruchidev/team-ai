@@ -363,17 +363,27 @@ describe('Tickets', () => {
       full(status, { kind: 'plan', stage: 'design', branch: null, ...extra })
 
     it('shows Approve design on an open plan ticket and commits the confirmed revision', async () => {
-      vi.mocked(api.ticketApproval).mockResolvedValue({ stage: 'design', branch: 'plan/x', path: 'docs/d.md', revision: 1 })
+      vi.mocked(api.ticketApproval).mockResolvedValue({ stage: 'design', branch: 'plan/x', path: 'docs/d.md', revision: 2 })
       await openTicket(plan('open'))
       expect(screen.getByTestId('tk-stage')).toHaveTextContent('Design')
       expect(buttons()).toEqual(['Approve design', 'Back', 'Close', 'Dismiss', 'Edit', 'Send back'])
       await userEvent.click(screen.getByRole('button', { name: 'Approve design' }))
       const dlg = await screen.findByRole('dialog', { name: 'Approve design' })
-      expect(dlg).toHaveTextContent('Commits revision 1 to docs/d.md on plan/x (a -2 suffix is added if that branch already exists).')
+      expect(dlg).toHaveTextContent('Commits revision 2 to docs/d.md on plan/x (a -2 suffix is added if that branch already exists).')
       vi.mocked(api.approveTicket).mockResolvedValue(plan('approved', { branch: 'plan/x' }))
       await userEvent.click(within(dlg).getByRole('button', { name: 'Approve' }))
-      expect(api.approveTicket).toHaveBeenCalledWith(2, 1)
+      expect(api.approveTicket).toHaveBeenCalledWith(2, 2)
       expect(await screen.findByTestId('tk-stage')).toHaveTextContent('Approved')
+    })
+
+    it('refuses to approve when the ticket changed since the owner opened it', async () => {
+      vi.mocked(api.ticketApproval).mockResolvedValue({ stage: 'design', branch: 'plan/x', path: 'docs/d.md', revision: 3 })
+      await openTicket(plan('open'))
+      await userEvent.click(screen.getByRole('button', { name: 'Approve design' }))
+      const dlg = await screen.findByRole('dialog', { name: 'Approve design' })
+      expect(await within(dlg).findByText('This ticket changed since you opened it. Go back and reopen it.')).toBeInTheDocument()
+      expect(within(dlg).getByRole('button', { name: 'Approve' })).toBeDisabled()
+      expect(api.approveTicket).not.toHaveBeenCalled()
     })
 
     it('shows Approve plan and Reopen design at the plan stage', async () => {
@@ -474,7 +484,7 @@ describe('Tickets', () => {
     })
 
     it('refreshes the rows when an approval is refused', async () => {
-      vi.mocked(api.ticketApproval).mockResolvedValue({ stage: 'design', branch: 'plan/x', path: 'docs/d.md', revision: 1 })
+      vi.mocked(api.ticketApproval).mockResolvedValue({ stage: 'design', branch: 'plan/x', path: 'docs/d.md', revision: 2 })
       await openTicket(plan('open'))
       await userEvent.click(screen.getByRole('button', { name: 'Approve design' }))
       const dlg = await screen.findByRole('dialog', { name: 'Approve design' })

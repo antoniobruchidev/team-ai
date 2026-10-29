@@ -4,7 +4,8 @@ from app.build.launch import BUILD_WORKFLOW, LaunchFailed, LaunchUnknown, fire_t
 from app.build.routine import RoutineRefused, RoutineUnknown
 from app.github.service import GitHubError
 
-TICKET = {"branch": "feat/x", "design_path": "docs/d.md", "plan_path": "docs/p.md", "plan_commit": "abc123"}
+COMMIT = "abc123" + "0" * 34
+TICKET = {"branch": "feat/x", "design_path": "docs/d.md", "plan_path": "docs/p.md", "plan_commit": COMMIT}
 SESSION = "https://claude.ai/code/session_1"
 ACTIONS = "https://github.com/a/b/actions/workflows/claude-build.yml"
 
@@ -40,7 +41,7 @@ class FakeRoutine:
 
 
 def test_fire_text_format():
-    assert fire_text(TICKET) == "Branch: feat/x\nDesign: docs/d.md\nPlan: docs/p.md\nCommit: abc123"
+    assert fire_text(TICKET) == f"Branch: feat/x\nDesign: docs/d.md\nPlan: docs/p.md\nCommit: {COMMIT}"
 
 
 async def test_launch_fires_the_routine_with_the_fire_text():
@@ -53,7 +54,8 @@ async def test_launch_fires_the_routine_with_the_fire_text():
 async def test_refused_routine_falls_back_to_actions():
     gh, rt = FakeGitHub(), FakeRoutine(error=RoutineRefused("401"))
     assert await launch(TICKET, gh, rt, "subscription") == ("actions", ACTIONS)
-    assert gh.calls == [(BUILD_WORKFLOW, "main", {"branch": "feat/x", "plan": "docs/p.md", "auth": "subscription"})]
+    assert gh.calls == [(BUILD_WORKFLOW, "main",
+                         {"branch": "feat/x", "plan": "docs/p.md", "auth": "subscription", "commit": COMMIT})]
 
 
 async def test_launch_unknown_does_not_fall_back():
@@ -69,6 +71,7 @@ async def test_unconfigured_routine_uses_actions():
     assert (await launch(TICKET, gh, rt, "api"))[0] == "actions"
     assert rt.fired == []
     assert gh.calls[0][2]["auth"] == "api"
+    assert gh.calls[0][2]["commit"] == COMMIT
 
 
 async def test_via_actions_skips_the_routine():
@@ -80,3 +83,13 @@ async def test_via_actions_skips_the_routine():
 async def test_dispatch_failure_is_launch_failed():
     with pytest.raises(LaunchFailed):
         await launch(TICKET, FakeGitHub(fail=True), FakeRoutine(configured=False), "subscription")
+
+
+async def test_a_refusal_is_logged_and_named_when_actions_then_fails(caplog):
+    caplog.set_level("WARNING", logger="app.build.launch")
+    rt = FakeRoutine(error=RoutineRefused("routine refused the fire (HTTP 401)"))
+    with pytest.raises(LaunchFailed) as exc:
+        await launch(TICKET, FakeGitHub(fail=True), rt, "subscription")
+    assert str(exc.value) == "Routine refused (routine refused the fire (HTTP 401)); nope"
+    [record] = [r for r in caplog.records if r.name == "app.build.launch"]
+    assert record.levelname == "WARNING" and "HTTP 401" in record.getMessage()

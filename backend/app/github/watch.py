@@ -82,7 +82,7 @@ async def _follow_branch(tickets, github, row, notify: Notify | None) -> bool:
             return False
         if notify is not None:
             try:
-                await notify(f"Pull request ready for ticket {row['id']}: {pull['url']}", row["workflow"])
+                await notify(f"Pull request ready for ticket {row['id']}: {row['title']}\n{pull['url']}", row["workflow"])
             except Exception:  # noqa: BLE001 - the owner missing a buzz must not stop the poll
                 log.exception("ticket %s: notify failed", row["id"])
     elif not row["pr_closed_unmerged"]:

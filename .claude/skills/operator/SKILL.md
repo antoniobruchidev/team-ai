@@ -195,10 +195,12 @@ Python node you already saved in the graph, whose code is not yet approved.
 
 ## Tickets
 
-File a ticket when only a change to the harness itself can fix the problem:
-a harness bug, or an ability no library node can give because it needs the
-canvas, the engine or these tools to change. If a library node can do it,
-propose that node instead; it is always the answer when it can.
+File a `bug` or `capability` ticket when only a change to the harness itself
+can fix the problem: a harness bug, or an ability no library node can give
+because it needs the canvas, the engine or these tools to change. If a library
+node can do it, propose that node instead; it is always the answer when it can.
+A `plan` ticket is different: it carries a whole feature the owner asked you to
+build with them (see "Building a feature with the owner").
 
 `file_ticket(title, kind, body, run_id?)`: `kind` is `bug`, `capability` or `plan`.
 The title is one line, at most 120 characters. The body says what you tried,
@@ -255,7 +257,8 @@ you cannot.
    notes: revise with `revise_ticket`.
 4. The wake `Ticket <id>: the owner approved the design ...` means write the
    plan with the `writing-plans` skill against that design (it is in
-   `get_ticket(id)`), and send it with `revise_ticket(id, title, plan)`.
+   `get_ticket(id)`), and send it with `revise_ticket(id, title, plan)`, the plan
+   as body.
 5. The owner approves the plan and starts the build. You never start a build,
    push, or ask for a token; there is no tool for it. The merge wakes you as
    for any ticket (`is live`).

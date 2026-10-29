@@ -29,7 +29,8 @@ def test_trigger_is_workflow_dispatch_only():
     trigger = data.get(True) or data.get("on")
     assert list(trigger) == ["workflow_dispatch"]
     inputs = trigger["workflow_dispatch"]["inputs"]
-    assert set(inputs) == {"branch", "plan", "auth"}
+    assert set(inputs) == {"branch", "plan", "auth", "commit"}
+    assert inputs["commit"]["required"] is True and inputs["commit"]["type"] == "string"
     assert inputs["auth"]["type"] == "choice"
     assert inputs["auth"]["options"] == ["subscription", "api"]
 
@@ -49,10 +50,23 @@ def test_first_step_validates_inputs_through_env():
     assert first["env"] == {
         "BRANCH": "${{ inputs.branch }}",
         "PLAN": "${{ inputs.plan }}",
+        "COMMIT": "${{ inputs.commit }}",
     }
     assert "${{" not in first["run"]
     assert "^feat/[a-z0-9][a-z0-9-]{0,60}$" in first["run"]
     assert r"^docs/superpowers/plans/[A-Za-z0-9._-]+\.md$" in first["run"]
+    assert "^[0-9a-f]{40}$" in first["run"]
+    assert '"$COMMIT" =~' in first["run"]
+
+
+def test_the_checkout_must_be_the_approved_commit():
+    steps = _steps()
+    checkout = next(i for i, s in enumerate(steps) if s.get("uses", "").startswith("actions/checkout"))
+    check = steps[checkout + 1]
+    assert check["env"] == {"COMMIT": "${{ inputs.commit }}"}
+    assert "${{" not in check["run"]
+    assert "git rev-parse HEAD" in check["run"] and '"$COMMIT"' in check["run"]
+    assert "exit 1" in check["run"]
 
 
 def test_no_input_interpolated_in_any_run_script():
@@ -104,6 +118,7 @@ def test_prompt_pins_branch_and_forbids_main_and_github_changes():
     for step in _claude_steps():
         prompt = step["with"]["prompt"]
         assert "${{ inputs.plan }}" in prompt
+        assert "${{ inputs.commit }}" in prompt
         assert "git push origin HEAD:${{ inputs.branch }}" in prompt
         assert "never push to main" in prompt
         assert "do not change anything under .github/" in prompt

@@ -334,7 +334,7 @@ def test_poll_records_an_open_plan_pull_once_and_notifies(store):
         assert await poll_once(store, gh, _notifier(calls)) == []
     asyncio.run(go())
     assert store.get(1)["pr"] == PR
-    assert calls == [(f"Pull request ready for ticket 1: {PR}", "flow")]
+    assert calls == [(f"Pull request ready for ticket 1: Plan\n{PR}", "flow")]
 
 
 def test_poll_marks_a_plan_ticket_merged(store):
@@ -384,4 +384,4 @@ def test_the_plan_poll_skips_an_unreadable_ticket_file(store, tmp_path):
         assert await poll_once(store, FakeGitHub({BRANCH: _open()}), _notifier(calls)) == [1]
     asyncio.run(go())
     assert store.get(1)["pr"] == PR
-    assert calls == [(f"Pull request ready for ticket 1: {PR}", "flow")]
+    assert calls == [(f"Pull request ready for ticket 1: Plan\n{PR}", "flow")]

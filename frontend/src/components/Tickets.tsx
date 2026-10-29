@@ -110,9 +110,10 @@ const stageLabel = (t: Ticket) => {
   return t.stage === 'plan' ? 'Plan' : 'Design'
 }
 
-/** Shows what approving commits, fetched fresh; approves the revision the owner saw. */
+/** Shows what approving commits, fetched fresh; approves the revision the owner read in the detail pane. */
 function ApproveDialog({ ticket, onClose, onApproved }: { ticket: Ticket; onClose: () => void; onApproved: (t: Ticket) => void }) {
   const id = ticket.id as number
+  const shown = ticket.revisions?.at(-1)?.n
   const [approval, setApproval] = useState<TicketApproval | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -128,12 +129,13 @@ function ApproveDialog({ ticket, onClose, onApproved }: { ticket: Ticket; onClos
     }
   }, [id])
 
+  const changed = approval !== null && approval.revision !== shown
   const approve = async () => {
-    if (!approval) return
+    if (!approval || changed || shown === undefined) return
     setBusy(true)
     setError(null)
     try {
-      onApproved(await api.approveTicket(id, approval.revision))
+      onApproved(await api.approveTicket(id, shown))
     } catch (err) {
       setError(apiMessage(err))
       void useTickets.getState().refresh()
@@ -153,9 +155,10 @@ function ApproveDialog({ ticket, onClose, onApproved }: { ticket: Ticket; onClos
             added if that branch already exists).
           </div>
         )}
+        {changed && <div className="tk-error">This ticket changed since you opened it. Go back and reopen it.</div>}
         {error && <div className="tk-error">{error}</div>}
         <div className="hid-actions">
-          <button type="button" disabled={busy || !approval} onClick={() => void approve()}>
+          <button type="button" disabled={busy || !approval || changed} onClick={() => void approve()}>
             Approve
           </button>
           <button type="button" onClick={onClose}>

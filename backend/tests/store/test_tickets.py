@@ -512,3 +512,41 @@ async def test_launch_unknown_flattens_a_multi_line_error(store):
     assert "\n" not in got["launch_error"] and "\r" not in got["launch_error"]
     assert got["launch_error"].startswith("HTTP 500 Traceback: yyy") and len(got["launch_error"]) == 300
     assert store.get(t["id"]) == got
+
+
+async def test_head_commit_follows_the_backend_commits(store):
+    t = await _plan(store)
+    assert t["head_commit"] is None
+    t = await _designed(store)
+    assert t["head_commit"] == "a" * 40
+    t = await _planned(store)
+    assert t["head_commit"] == "b" * 40
+
+
+async def test_edit_and_reopen_keep_the_head_commit(store):
+    t = await _planned(store)
+    assert (await store.edit(t["id"], "Codespaces plan", "# Plan v2"))["head_commit"] == "b" * 40
+    got = await store.reopen_design(t["id"])
+    assert got["head_commit"] == "b" * 40 and store.get(t["id"])["head_commit"] == "b" * 40
+
+
+async def test_a_ticket_file_without_head_commit_reads_as_none(store):
+    t = await _designed(store)
+    path = store.dir / t["file"]
+    path.write_text(path.read_text().replace(f"head_commit: {'a' * 40}\n", ""))
+    assert store.get(t["id"])["head_commit"] is None
+
+
+async def test_a_plan_ticket_is_never_sent(store):
+    t = await _plan(store)
+    with pytest.raises(TicketStateError):
+        await store.begin_send(t["id"])
+    assert store.get(t["id"])["status"] == "open"
+
+
+async def test_reopen_design_refuses_launch_unknown(store):
+    t = await _planned(store)
+    await store.begin_launch(t["id"])
+    await store.launch_unknown(t["id"], "routine", "timed out")
+    with pytest.raises(TicketStateError):
+        await store.reopen_design(t["id"])

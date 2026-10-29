@@ -41,10 +41,12 @@ Besides bugs and missing abilities, a ticket can carry a whole feature. This kin
 4. The ticket moves to stage `plan`. The Operator writes the plan; you read it, edit it or send it back. `Reopen design` goes back to the design stage.
 5. `Approve plan` commits the plan on the same branch. The ticket is now `approved` and shows `Start build`.
 6. `Start build` asks the cloud to run the plan (status `launching`, shown as "Working…"). When the session starts, the ticket is `building` and shows the session link (for the Actions route, the workflow's Actions page). Telegram sends "Build started for ticket {id}: {title}" with the link.
-7. The session works on the branch and opens a pull request. Telegram sends "Pull request ready for ticket {id}: {url}". The ticket shows the pull request link. The pull request lists the UI claims you must check by eye.
+7. The session works on the branch and opens a pull request. Telegram sends "Pull request ready for ticket {id}: {title}" with the link. The ticket shows the pull request link. The pull request lists the UI claims you must check by eye.
 8. You review and merge the pull request. The ticket becomes `merged`. When the merge commit is in your checkout, the ticket closes and the Operator is woken, as for any other ticket. Pull `main` and restart the backend first.
 
 `Start build` is refused if the branch head is no longer the approved plan commit. Something changed the branch after you approved. Look at it, then dismiss the ticket, or reopen the design if the ticket is still `approved`.
+
+`Approve design` and `Approve plan` are refused the same way when the branch moved since the last approval, that is, when its head is no longer the last commit the backend made there. The ticket goes back to `open`.
 
 ### Statuses and buttons
 
@@ -54,6 +56,7 @@ Besides bugs and missing abilities, a ticket can carry a whole feature. This kin
 - `approved`: `Start build`, `Edit`, `Reopen design`.
 - `launching`: the backend is asking the cloud to start. Wait.
 - `building`: the session is running. `Start build` is offered again, in case the session died.
+  After a pull request is closed without merging, the branch has moved, so `Start build` is refused: dismiss the ticket and have the Operator file a new one. `Start build` again is only for a session that died before it pushed anything.
 - `launch_unknown`: see below. The button is `Start via Actions`.
 - `merged`, then `closed`: done.
 
@@ -69,7 +72,7 @@ If the request timed out or the answer was a 5xx error, the backend cannot tell 
 
 ### The Actions fallback
 
-The `claude-build.yml` workflow runs the same build in GitHub Actions. It has a timeout of 360 minutes. The session may push only its own branch and may not edit `.github`. A workflow dispatch runs the workflow file from `main`, so this fallback works only once the feature is merged into `main`.
+The `claude-build.yml` workflow runs the same build in GitHub Actions. It has a timeout of 360 minutes. The session may push only its own branch and may not edit `.github`. The job stops before Claude runs unless the branch head is the approved plan commit. A workflow dispatch runs the workflow file from `main`, so this fallback works only once the feature is merged into `main`.
 
 It uses the same `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY` secrets as `Send to Claude`.
 

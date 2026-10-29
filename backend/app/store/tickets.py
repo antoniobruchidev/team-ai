@@ -24,10 +24,10 @@ GITHUB_URL = re.compile(r"https://github\.com/\S+")
 COMMIT = re.compile(r"[0-9a-fA-F]{7,40}")
 FIELDS = ("id", "title", "kind", "status", "filed_by", "workflow", "run_id", "filed_at", "closed_by",
           "format", "issue", "pr", "merge_commit", "auth", "dismissed", "pr_closed_unmerged",
-          "stage", "branch", "design_path", "design_commit", "plan_path", "plan_commit", "route", "session_url",
-          "launch_error")
-PLAN_FIELDS = ("stage", "branch", "design_path", "design_commit", "plan_path", "plan_commit", "route",
-               "session_url", "launch_error")
+          "stage", "branch", "design_path", "design_commit", "plan_path", "plan_commit", "head_commit", "route",
+          "session_url", "launch_error")
+PLAN_FIELDS = ("stage", "branch", "design_path", "design_commit", "plan_path", "plan_commit", "head_commit",
+               "route", "session_url", "launch_error")  # head_commit: the last commit the backend made on the branch
 REQUIRED = ("id", "title", "kind", "status", "workflow")
 
 
@@ -313,6 +313,8 @@ class TicketStore:
         """Take the send lock; with `revision`, only if that is still the latest one the owner confirmed."""
         async with self._lock:
             t = self._load(id)
+            if t["kind"] == "plan":
+                raise TicketStateError(f"ticket {t['id']} is a plan ticket; it is approved, never sent as an issue")
             self._expect(t, "open")
             if revision is not None and revision != t["revisions"][-1]["n"]:
                 raise TicketStateError("the ticket changed since you confirmed")
@@ -364,7 +366,7 @@ class TicketStore:
             if t["stage"] != "design":
                 raise TicketStateError(f"ticket {t['id']} is at the {t['stage']} stage, not design")
             last = t["revisions"][-1]
-            t["branch"], t["design_path"], t["design_commit"] = branch, path, commit
+            t["branch"], t["design_path"], t["design_commit"], t["head_commit"] = branch, path, commit, commit
             t["design"] = {"n": last["n"], "title": last["title"], "body": last["body"]}
             t["stage"], t["status"] = "plan", "returned"
             t["returns"].append({"after": last["n"], "at": _now(), "notes": DESIGN_APPROVED_NOTE})
@@ -382,7 +384,7 @@ class TicketStore:
             self._expect(t, "committing")
             if t["stage"] != "plan":
                 raise TicketStateError(f"ticket {t['id']} is at the {t['stage']} stage, not plan")
-            t["plan_path"], t["plan_commit"], t["status"] = path, commit, "approved"
+            t["plan_path"], t["plan_commit"], t["head_commit"], t["status"] = path, commit, commit, "approved"
             return self._save(t)
 
     async def abort_approve(self, id: int) -> dict:
@@ -396,7 +398,7 @@ class TicketStore:
         async with self._lock:
             t = self._load(id)
             self._plan(t)
-            self._expect(t, "open", "returned", "approved", "launch_unknown")
+            self._expect(t, "open", "returned", "approved")
             if t["stage"] != "plan" or not t.get("design"):
                 raise TicketStateError(f"ticket {t['id']} has no approved design to reopen")
             self._revise(t, "owner", t["design"]["title"], t["design"]["body"])

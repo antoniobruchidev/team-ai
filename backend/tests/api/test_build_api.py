@@ -11,7 +11,6 @@ from app.github.service import GitHubError
 TODAY = datetime.now(UTC).strftime("%Y-%m-%d")
 DESIGN = f"docs/superpowers/specs/{TODAY}-codespaces-node-design.md"
 PLAN = f"docs/superpowers/plans/{TODAY}-codespaces-node.md"
-SHA = "a" * 40
 MAIN = "c" * 40
 
 
@@ -21,6 +20,7 @@ class FakeGitHub:
         self.fail_put = False
         self.configured, self.exposed = True, False
         self.branches = {"main": MAIN}
+        self.commits = 0
 
     async def status(self):
         return {"configured": self.configured, "exposed": self.exposed, "default_auth": "subscription"}
@@ -34,8 +34,10 @@ class FakeGitHub:
         self.calls.append(("put_file", branch, path, text, message))
         if self.fail_put:
             raise GitHubError("boom")
-        self.branches[branch] = SHA
-        return SHA
+        self.commits += 1
+        sha = f"{self.commits:x}" * 40  # each commit gets its own sha
+        self.branches[branch] = sha
+        return sha
 
     async def branch_sha(self, branch):
         return self.branches.get(branch)
@@ -267,3 +269,98 @@ def test_a_retried_design_approval_keeps_its_branch(client, operator, fakes):
     r = client.post("/api/tickets/1/approve", json={"revision": 1})
     assert r.status_code == 200 and r.json()["branch"] == "feat/codespaces-node"
     assert [c for c in fakes.github.calls if c[0] == "create_branch"] == [("create_branch", "feat/codespaces-node")]
+
+
+MOVED = "the branch moved since the last approval"
+
+
+def _designed(client, operator, fakes):
+    _plan_ticket(client, operator, fakes)
+    assert client.post("/api/tickets/1/approve", json={"revision": 1}).status_code == 200
+    assert operator.post("/api/workflows/flow/tickets/1/revise", json={"title": "Codespaces node", "body": "# Plan"}).status_code == 200
+    return client.get("/api/tickets/1").json()
+
+
+def test_approve_plan_refuses_a_foreign_push(client, operator, fakes):
+    t = _designed(client, operator, fakes)
+    fakes.github.branches["feat/codespaces-node"] = "f" * 40
+    r = client.post("/api/tickets/1/approve", json={"revision": t["revisions"][-1]["n"]})
+    assert r.status_code == 409 and r.json()["detail"] == MOVED
+    got = client.get("/api/tickets/1").json()
+    assert got["status"] == "open" and got["plan_commit"] is None
+    assert [c[0] for c in fakes.github.calls] == ["create_branch", "put_file"]
+
+
+def test_approve_plan_moves_head_commit_to_its_commit(client, operator, fakes):
+    t = _designed(client, operator, fakes)
+    assert t["head_commit"] == t["design_commit"] == fakes.github.branches["feat/codespaces-node"]
+    row = _approved_from(client, t)
+    assert row["head_commit"] == row["plan_commit"] == fakes.github.branches["feat/codespaces-node"]
+    assert row["head_commit"] != t["design_commit"]
+
+
+def _approved_from(client, t):
+    r = client.post("/api/tickets/1/approve", json={"revision": t["revisions"][-1]["n"]})
+    assert r.status_code == 200
+    return r.json()
+
+
+def test_design_reapproval_after_reopen_checks_the_head(client, operator, fakes):
+    _plan_ticket(client, operator, fakes)
+    client.post("/api/tickets/1/approve", json={"revision": 1})
+    t = client.post("/api/tickets/1/reopen-design").json()
+    fakes.github.branches["feat/codespaces-node"] = "f" * 40
+    r = client.post("/api/tickets/1/approve", json={"revision": t["revisions"][-1]["n"]})
+    assert r.status_code == 409 and r.json()["detail"] == MOVED
+    assert client.get("/api/tickets/1").json()["status"] == "open"
+    fakes.github.branches["feat/codespaces-node"] = t["head_commit"]
+    row = _approved_from(client, t)
+    assert row["stage"] == "plan" and row["head_commit"] == fakes.github.branches["feat/codespaces-node"]
+    assert [c[0] for c in fakes.github.calls] == ["create_branch", "put_file", "put_file"]
+
+
+def test_approve_refuses_a_ticket_without_head_commit(client, operator, fakes):
+    t = _designed(client, operator, fakes)
+    path = fakes.tickets.dir / t["file"]
+    path.write_text(path.read_text().replace(f"head_commit: {t['head_commit']}\n", ""))
+    assert client.get("/api/tickets/1").json()["head_commit"] is None
+    r = client.post("/api/tickets/1/approve", json={"revision": t["revisions"][-1]["n"]})
+    assert r.status_code == 409 and r.json()["detail"] == MOVED
+    assert client.get("/api/tickets/1").json()["status"] == "open"
+
+
+def test_a_plan_ticket_is_never_sent_as_an_issue(client, operator, fakes):
+    _plan_ticket(client, operator, fakes)
+    assert client.get("/api/tickets/1/outgoing").status_code == 409
+    r = client.post("/api/tickets/1/send", json={"auth": "api", "revision": 1})
+    assert r.status_code == 409
+    assert client.get("/api/tickets/1").json()["status"] == "open"
+
+
+def test_startup_logs_what_happened_to_each_stranded_ticket(settings, caplog):
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+    from app.store.tickets import TicketStore
+
+    store = TicketStore(settings.tickets_dir)
+
+    async def strand():
+        await store.file("flow", "Bug", "bug", "x", None)
+        await store.begin_send(1)
+        await store.file("flow", "Plan", "plan", "# Design", None)
+        await store.begin_approve(2, 1)
+        await store.finish_design(2, "feat/plan", "docs/superpowers/specs/d.md", "a" * 40)
+        await store.revise("flow", 2, "Plan", "# Plan")
+        await store.begin_approve(2, 2)
+        await store.finish_plan(2, "docs/superpowers/plans/p.md", "b" * 40)
+        await store.begin_launch(2)
+        await store.file("flow", "Other", "plan", "# Design", None)
+        await store.begin_approve(3, 1)
+    asyncio.run(strand())
+    caplog.set_level("WARNING", logger="app.main")
+    with TestClient(create_app(settings)):
+        pass
+    assert "ticket 1 was left sending by a crash; reopened" in caplog.text
+    assert "ticket 2 was left launching by a crash; marked launch_unknown" in caplog.text
+    assert "ticket 3 was left committing by a crash; reopened" in caplog.text

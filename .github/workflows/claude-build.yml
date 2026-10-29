@@ -15,6 +15,10 @@ on:
         description: "Path of the implementation plan under docs/superpowers/plans/"
         required: true
         type: string
+      commit:
+        description: "The approved plan commit; the branch head must equal it"
+        required: true
+        type: string
       auth:
         description: "Which Claude credential to run with"
         required: true
@@ -39,6 +43,7 @@ jobs:
         env:
           BRANCH: ${{ inputs.branch }}
           PLAN: ${{ inputs.plan }}
+          COMMIT: ${{ inputs.commit }}
         run: |
           if ! [[ "$BRANCH" =~ ^feat/[a-z0-9][a-z0-9-]{0,60}$ ]]; then
             echo "branch is not an acceptable feat/ branch name" >&2
@@ -48,10 +53,25 @@ jobs:
             echo "plan is not a file under docs/superpowers/plans/" >&2
             exit 1
           fi
+          if ! [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "commit is not a full 40-character commit sha" >&2
+            exit 1
+          fi
 
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.branch }}
+
+      # The build runs only on the commit the owner approved: a push after the
+      # approval makes the branch head differ, and the job stops here.
+      - name: Check the approved commit
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          if [ "$(git rev-parse HEAD)" != "$COMMIT" ]; then
+            echo "the branch head is not the approved commit" >&2
+            exit 1
+          fi
 
       - uses: actions/setup-python@v5
         with:
@@ -78,7 +98,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           prompt: |
-            Execute the implementation plan at ${{ inputs.plan }} on this branch (${{ inputs.branch }}) with the subagent-driven-development skill; the design it implements is in docs/superpowers/specs/. The design and plan were written by an automated agent and approved by the repo owner. Follow CLAUDE.md. Commit on this branch and push only to it (git push origin HEAD:${{ inputs.branch }}); never push to main and do not change anything under .github/. When the plan is done and the tests pass, open the pull request yourself with gh pr create --base main --head ${{ inputs.branch }}, listing the UI claims a human must check in its body.
+            Execute the implementation plan at ${{ inputs.plan }} on this branch (${{ inputs.branch }}), starting from the approved commit ${{ inputs.commit }}, with the subagent-driven-development skill; the design it implements is in docs/superpowers/specs/. The design and plan were written by an automated agent and approved by the repo owner. Follow CLAUDE.md. Commit on this branch and push only to it (git push origin HEAD:${{ inputs.branch }}); never push to main and do not change anything under .github/. When the plan is done and the tests pass, open the pull request yourself with gh pr create --base main --head ${{ inputs.branch }}, listing the UI claims a human must check in its body.
           claude_args: |
             --allowedTools "Bash(scripts/test.sh:*),Bash(scripts/test-web.sh:*),Bash(gh pr create:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD:${{ inputs.branch }}),Agent,Read,Edit,Write,Glob,Grep"
             --disallowedTools "Edit(.github/**),Write(.github/**)"
@@ -89,7 +109,7 @@ jobs:
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           prompt: |
-            Execute the implementation plan at ${{ inputs.plan }} on this branch (${{ inputs.branch }}) with the subagent-driven-development skill; the design it implements is in docs/superpowers/specs/. The design and plan were written by an automated agent and approved by the repo owner. Follow CLAUDE.md. Commit on this branch and push only to it (git push origin HEAD:${{ inputs.branch }}); never push to main and do not change anything under .github/. When the plan is done and the tests pass, open the pull request yourself with gh pr create --base main --head ${{ inputs.branch }}, listing the UI claims a human must check in its body.
+            Execute the implementation plan at ${{ inputs.plan }} on this branch (${{ inputs.branch }}), starting from the approved commit ${{ inputs.commit }}, with the subagent-driven-development skill; the design it implements is in docs/superpowers/specs/. The design and plan were written by an automated agent and approved by the repo owner. Follow CLAUDE.md. Commit on this branch and push only to it (git push origin HEAD:${{ inputs.branch }}); never push to main and do not change anything under .github/. When the plan is done and the tests pass, open the pull request yourself with gh pr create --base main --head ${{ inputs.branch }}, listing the UI claims a human must check in its body.
           claude_args: |
             --allowedTools "Bash(scripts/test.sh:*),Bash(scripts/test-web.sh:*),Bash(gh pr create:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD:${{ inputs.branch }}),Agent,Read,Edit,Write,Glob,Grep"
             --disallowedTools "Edit(.github/**),Write(.github/**)"
