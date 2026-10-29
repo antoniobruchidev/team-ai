@@ -8,11 +8,12 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import github, library, login, models, nodes, operator, proposals, runs, secrets, telegram, tickets, voice, workflows, ws
+from app.api import build, github, library, login, models, nodes, operator, proposals, runs, secrets, telegram, tickets, voice, workflows, ws
 from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate, node_texts
 from app.engine.runner import RunManager, RunNotLive
+from app.build.routine import RoutineService
 from app.github.service import GitHubService, _run_git
 from app.github.watch import Watcher, live_check, startup_head
 from app.library.envs import LibraryEnvs
@@ -102,6 +103,7 @@ async def lifespan(app: FastAPI):
         app.state.replies = ReplyService(app.state.workflow_bus, app.state.telegram)
         app.state.transcriber = Transcriber(settings)
         app.state.github = GitHubService(settings)
+        app.state.routine = RoutineService(settings)
         for id in await app.state.tickets.reset_stranded():
             log.warning("ticket %s was left sending by a crash; reopened", id)
         escalations = EscalationService(run_store, app.state.telegram, app.state.workflow_store, manager.record_event)
@@ -211,7 +213,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.library_lock = asyncio.Lock()
     app.state.voice_busy = set()
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)
-    for module in (workflows, nodes, models, runs, operator, telegram, github, secrets, library, proposals, tickets, voice):
+    for module in (workflows, nodes, models, runs, operator, telegram, github, secrets, library, proposals, tickets, voice, build):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(ws.router)
     app.include_router(operator.ws_router)

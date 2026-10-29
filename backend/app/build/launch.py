@@ -1,8 +1,20 @@
 """Decides how an approved plan ticket becomes a cloud Claude Code session."""
+import re
+
 from app.build.routine import RoutineRefused, RoutineUnknown
 from app.github.service import GitHubError
 
 BUILD_WORKFLOW = "claude-build.yml"
+
+
+def slug_for(title: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40].strip("-")
+    return slug or "feature"
+
+
+def doc_paths(title: str, day: str) -> tuple[str, str]:
+    slug = slug_for(title)
+    return f"docs/superpowers/specs/{day}-{slug}-design.md", f"docs/superpowers/plans/{day}-{slug}.md"
 
 
 class LaunchUnknown(Exception):

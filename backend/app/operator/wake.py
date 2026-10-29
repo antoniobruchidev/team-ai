@@ -68,6 +68,13 @@ def _message(row: dict, mode: str, more: int) -> dict:
         value = json.loads(row["value_json"])
         if value["event"] == "live":
             what = f"Ticket {value['id']} is live: {value['pr_title']} ({value['commit'][:7]}). Rebuild your workflow with it."
+        elif value["event"] == "design_approved":
+            what = (
+                f"Ticket {value['id']}: the owner approved the design and committed it to {value['branch']} "
+                f"as {value['path']}. Write the implementation plan with the writing-plans skill "
+                f"(get_ticket({value['id']}) has the design), then send it with "
+                f"revise_ticket({value['id']}, title, plan)."
+            )
         else:
             what = f"Ticket {value['id']} returned by the owner: {value['notes']}"
         content = (

@@ -1,15 +1,20 @@
+import logging
+from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.api.identity import Principal, principal, require_owner, require_same_slug
+from app.build.launch import LaunchFailed, LaunchUnknown, doc_paths, launch, slug_for
 from app.github.service import EXPOSED, GitHubError, issue_text
 from app.github.watch import poll_once
 from app.nodes.builtin.operator import TICKET
+from app.operator.telegram import NotPaired, TelegramError
 from app.store.tickets import TicketError, TicketLimit, TicketNotFound, TicketStateError
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 
 
 class TicketBody(BaseModel):
@@ -31,6 +36,15 @@ class ReturnBody(BaseModel):
 class SendBody(BaseModel):
     auth: Literal["subscription", "api"]
     revision: int
+
+
+class ApproveBody(BaseModel):
+    revision: int
+
+
+class BuildBody(BaseModel):
+    auth: Literal["subscription", "api"]
+    via: Literal["auto", "actions"] = "auto"
 
 
 class DismissBody(BaseModel):
@@ -151,3 +165,105 @@ async def send_ticket(id: int, body: SendBody, request: Request, _: Principal = 
         await tickets.abort_send(id)
         raise
     return await _review(tickets.finish_send(id, url, body.auth))
+
+
+async def _github_ready(request: Request):
+    github = request.app.state.github
+    status = await github.status()
+    if not status["configured"]:
+        raise HTTPException(409, "GitHub is not set up")
+    if status["exposed"]:
+        raise HTTPException(409, EXPOSED)
+    return github
+
+
+def _plan_ticket(request: Request, id: int) -> dict:
+    try:
+        ticket = request.app.state.tickets.get(id)
+    except TicketNotFound:
+        raise HTTPException(404, "no such ticket")
+    if ticket["kind"] != "plan":
+        raise HTTPException(409, f"ticket {id} is not a plan ticket")
+    return ticket
+
+
+def _target(ticket: dict, day: str) -> tuple[str, str]:
+    """The branch and the document path an approval of this ticket's current stage would use."""
+    design, plan = doc_paths(ticket["title"], day)
+    branch = ticket["branch"] or f"feat/{slug_for(ticket['title'])}"
+    if ticket["stage"] == "design":
+        return branch, ticket["design_path"] or design
+    return branch, ticket["plan_path"] or plan
+
+
+@router.get("/tickets/{id}/approval")
+async def approval(id: int, request: Request, _: Principal = Depends(require_owner)) -> dict:
+    """Where Approve would commit, for the confirmation. The branch may gain a -2 suffix on creation."""
+    await _github_ready(request)
+    ticket = _plan_ticket(request, id)
+    branch, path = _target(ticket, datetime.now(UTC).strftime("%Y-%m-%d"))
+    return {"stage": ticket["stage"], "branch": branch, "path": path, "revision": ticket["revisions"][-1]["n"]}
+
+
+@router.post("/tickets/{id}/approve")
+async def approve_ticket(id: int, body: ApproveBody, request: Request, _: Principal = Depends(require_owner)) -> dict:
+    github, tickets = await _github_ready(request), request.app.state.tickets
+    await _review(tickets.begin_approve(id, body.revision))  # the lock: `committing` until the commit lands or is undone
+    try:
+        ticket = tickets.get(id)
+        stage, text = ticket["stage"], ticket["body"] + "\n"
+        branch, path = _target(ticket, datetime.now(UTC).strftime("%Y-%m-%d"))
+        if stage == "design":
+            if not ticket["branch"]:
+                branch = await github.create_branch(branch)
+            commit = await github.put_file(branch, path, text, f"docs: {ticket['title']} design")
+        else:
+            commit = await github.put_file(branch, path, text, f"docs: {ticket['title']} plan")
+    except GitHubError as exc:
+        await tickets.abort_approve(id)
+        raise HTTPException(502, {"error": "github_failed", "message": str(exc)})
+    except BaseException:
+        await tickets.abort_approve(id)
+        raise
+    if stage == "plan":
+        return await _review(tickets.finish_plan(id, path, commit))
+    row = await _review(tickets.finish_design(id, branch, path, commit))
+    slug = row["workflow"]
+    mode = (await request.app.state.run_store.get_workflow_settings(slug))["operator_mode"]
+    value = {"id": id, "event": "design_approved", "branch": branch, "path": path}
+    await request.app.state.wake.enqueue(slug, "", TICKET, None, value, mode)
+    return row
+
+
+@router.post("/tickets/{id}/reopen-design")
+async def reopen_design(id: int, request: Request, _: Principal = Depends(require_owner)) -> dict:
+    return await _review(request.app.state.tickets.reopen_design(id))
+
+
+@router.post("/tickets/{id}/build")
+async def build_ticket(id: int, body: BuildBody, request: Request, _: Principal = Depends(require_owner)) -> dict:
+    github, tickets = await _github_ready(request), request.app.state.tickets
+    previous = await _review(tickets.begin_launch(id))  # the lock: a second Start finds `launching`
+    try:
+        ticket = tickets.get(id)
+        if await github.branch_sha(ticket["branch"]) != ticket["plan_commit"]:
+            await tickets.abort_launch(id, previous)
+            raise HTTPException(409, "the branch moved since the plan was approved")
+        route, url = await launch(ticket, github, request.app.state.routine, body.auth, via=body.via)
+    except HTTPException:
+        raise
+    except LaunchUnknown as exc:
+        await tickets.launch_unknown(id, exc.route, str(exc))
+        raise HTTPException(502, {"error": "launch_unknown", "message": str(exc)})
+    except (LaunchFailed, GitHubError) as exc:
+        await tickets.abort_launch(id, previous)
+        raise HTTPException(502, {"error": "launch_failed", "message": str(exc)})
+    except BaseException:
+        await tickets.abort_launch(id, previous)
+        raise
+    row = await _review(tickets.finish_launch(id, route, url))
+    try:
+        await request.app.state.telegram.send(f"Build started for ticket {id}: {row['title']}\n{url}", slug=row["workflow"])
+    except (NotPaired, TelegramError) as exc:
+        log.info("build-started notice for ticket %s not sent: %s", id, exc)
+    return row

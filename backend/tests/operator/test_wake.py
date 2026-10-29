@@ -264,3 +264,16 @@ async def test_ticket_wake_texts(wake, bus):
     first, second = _drain(q)
     assert first["content"] == "Ticket 4 returned by the owner: be specific" + tail
     assert second["content"] == "Ticket 4 is live: Fix it (abcdef0). Rebuild your workflow with it." + tail.replace("0 more", "1 more")
+
+
+async def test_design_approved_wake_text(wake, bus):
+    q = bus.subscribe("wake:flow")
+    tail = " Workflow flow. Mode: edit. 0 more queued. Informational: there is nothing to emit or mark done for it."
+    await wake.enqueue("flow", "", "ticket", None, {"id": 4, "event": "design_approved",
+                       "branch": "feat/x", "path": "docs/superpowers/specs/d-x-design.md"}, "edit")
+    [msg] = _drain(q)
+    assert msg["content"] == (
+        "Ticket 4: the owner approved the design and committed it to feat/x as docs/superpowers/specs/d-x-design.md. "
+        "Write the implementation plan with the writing-plans skill (get_ticket(4) has the design), "
+        "then send it with revise_ticket(4, title, plan)." + tail
+    )
