@@ -106,6 +106,9 @@ class CodespaceService:
     def _save(self, data: dict[str, dict]) -> None:
         _write_secret(self._registry, json.dumps(data))
 
+    def now(self) -> float:
+        return self._clock()
+
     def record(self, job: str) -> dict | None:
         return self._load().get(job)
 

@@ -15,6 +15,10 @@ class Tickets:
 class Svc:
     def __init__(self, jobs):
         self.jobs, self.deleted, self.awake, self.fail = jobs, [], 0, False
+        self.created = {}
+
+    def record(self, job):
+        return {"created_at": self.created[job]} if job in self.created else None
 
     async def reap(self, alive):
         if self.fail:
@@ -60,9 +64,23 @@ async def test_sweep_swallows_errors(caplog):
 async def test_loop_keeps_awake_every_20th_tick_and_survives_errors():
     svc = Svc([])
     svc.fail = True
-    task = asyncio.create_task(lifecycle.run_loop(svc, TICKETS, tick_s=0))
+    task = asyncio.create_task(lifecycle.run_loop(svc, TICKETS, since=0, tick_s=0))
     for _ in range(100):
         await asyncio.sleep(0)
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
     assert task.cancelled() and svc.awake >= 1
+
+
+async def test_loop_keeps_node_jobs_started_by_this_process():
+    svc = Svc(["run-new", "run-old", "run-serve"])
+    svc.created = {"run-new": 150.0, "run-old": 50.0, "run-serve": 120.0}
+    await lifecycle.sweep(svc, TICKETS, since=100.0)
+    assert svc.deleted == ["run-old"]  # run-serve (kept until its deadline) survives; reap handles the deadline
+
+
+async def test_startup_sweep_reaps_all_node_jobs():
+    svc = Svc(["run-new"])
+    svc.created = {"run-new": 150.0}
+    await lifecycle.sweep(svc, TICKETS)
+    assert svc.deleted == ["run-new"]

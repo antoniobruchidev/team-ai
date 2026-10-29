@@ -13,19 +13,35 @@ class FakeService:
     def __init__(self, codes=None, run_exc=None):
         self.calls, self.codes, self.run_exc = [], list(codes or []), run_exc
 
+    now_t = 1000.0
+    existing = False
+    start_exc = None
+    gh_code = 0
+    deadline_in = 3600
+
+    def now(self):
+        return self.now_t
+
+    def record(self, job):
+        if self.existing or "start" in self.names():
+            return {"deadline": self.now_t + self.deadline_in}
+        return None
+
     async def start(self, job, ref, **kw):
+        if self.start_exc:
+            raise self.start_exc
         self.calls.append(("start", job, ref, kw))
         return "cs-1"
 
     async def run(self, name, command, **kw):
-        self.calls.append(("run", command))
+        self.calls.append(("run", command, kw.get("timeout_s")))
         if self.run_exc:
             raise self.run_exc
         return (self.codes.pop(0) if self.codes else 0), "out"
 
     async def gh(self, *args, **kw):
         self.calls.append(("gh", args))
-        return 0, ""
+        return self.gh_code, ""
 
     async def finish(self, job):
         self.calls.append(("finish", job))
@@ -107,3 +123,39 @@ async def test_ref_port_overrides_config():
 def test_ports():
     ins, outs = CodespaceNode().ports(None)
     assert [(p.name, p.required) for p in ins] == [("ref", False)] and outs[0].name == "result"
+
+
+async def test_existing_job_error_does_not_finish_other_codespace():
+    svc = FakeService()
+    svc.existing = True
+    svc.start_exc = CodespaceError("job x already has a Codespace")
+    with pytest.raises(NodeError):
+        await node(svc).run(ctx(), {}, CodespaceConfig(commands=["a"]))
+    assert "finish" not in svc.names()
+
+
+async def test_timeouts_bounded_by_deadline():
+    svc = FakeService(codes=[0, 0])
+    svc.deadline_in = 100
+    await node(svc).run(ctx(), {}, CodespaceConfig(commands=["a", "b"], time_limit_minutes=60))
+    assert [c[2] for c in svc.calls if c[0] == "run"] == [100, 100]
+
+
+async def test_no_visibility_call_when_not_public():
+    svc = FakeService()
+    await node(svc).run(ctx(), {}, CodespaceConfig(serve="s", port=3000))
+    assert "gh" not in svc.names()
+
+
+@pytest.mark.parametrize("keep,deleted", [(False, True), (True, False)])
+async def test_failed_visibility_deletes_unless_keep(keep, deleted):
+    svc = FakeService()
+    svc.gh_code = 1
+    out = await node(svc).run(ctx(), {}, CodespaceConfig(serve="s", port=3000, public=True, keep=keep))
+    assert out["status"] == "failed" and out["url"] is None and ("finish" in svc.names()) is deleted
+
+
+async def test_failed_serve_deletes():
+    svc = FakeService(codes=[1])
+    out = await node(svc).run(ctx(), {}, CodespaceConfig(serve="s", port=3000))
+    assert out["status"] == "failed" and "finish" in svc.names() and out["kept"] is False

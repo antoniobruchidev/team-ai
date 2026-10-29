@@ -14,14 +14,18 @@ KEEP_AWAKE_EVERY = 20  # ticks
 _TICKET_JOB = re.compile(r"^ticket-(\d+)-(preview|build)$")
 
 
-def make_alive(tickets) -> Callable[[str], bool]:
-    """True for a job whose ticket still needs it. Node jobs (run-...) never survive a restart."""
+def make_alive(tickets, codespaces: CodespaceService | None = None, since: float | None = None) -> Callable[[str], bool]:
+    """True for a job whose ticket still needs it. A node job (run-...) lives only if this process
+    started it (record created at or after `since`); with no `since` (the startup sweep) none does."""
     rows = {r.get("id"): r for r in tickets.list()}
 
     def alive(job: str) -> bool:
         m = _TICKET_JOB.match(job)
         if m is None:
-            return False
+            if since is None or codespaces is None or not job.startswith("run-"):
+                return False
+            rec = codespaces.record(job)
+            return rec is not None and rec.get("created_at", 0) >= since
         t = rows.get(int(m.group(1)))
         if t is None:
             return False
@@ -34,12 +38,12 @@ def make_alive(tickets) -> Callable[[str], bool]:
     return alive
 
 
-async def sweep(codespaces: CodespaceService, tickets, *, awake: bool = False) -> None:
+async def sweep(
+    codespaces: CodespaceService, tickets, *, awake: bool = False, since: float | None = None,
+) -> None:
     """One pass; a failure is logged by type only and never raised (messages may hold secrets)."""
     try:
-        await codespaces.reap(make_alive(tickets))
-    except CodespaceError as e:
-        log.warning("codespace reap failed (%s)", type(e).__name__)
+        await codespaces.reap(make_alive(tickets, codespaces, since))
     except Exception as e:  # noqa: BLE001
         log.warning("codespace reap failed (%s)", type(e).__name__)
     if awake:
@@ -49,9 +53,11 @@ async def sweep(codespaces: CodespaceService, tickets, *, awake: bool = False) -
             log.warning("codespace keep-awake failed (%s)", type(e).__name__)
 
 
-async def run_loop(codespaces: CodespaceService, tickets, *, tick_s: float = TICK_S) -> None:
+async def run_loop(
+    codespaces: CodespaceService, tickets, *, since: float, tick_s: float = TICK_S,
+) -> None:
     n = 0
     while True:
         await asyncio.sleep(tick_s)
         n += 1
-        await sweep(codespaces, tickets, awake=n % KEEP_AWAKE_EVERY == 0)
+        await sweep(codespaces, tickets, awake=n % KEEP_AWAKE_EVERY == 0, since=since)

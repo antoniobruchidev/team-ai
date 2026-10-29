@@ -198,8 +198,10 @@ async def lifespan(app: FastAPI):
             timer = asyncio.create_task(escalations.run_loop())
             await app.state.telegram.start()
             await check_live()
+            process_start = app.state.codespaces.now()
             await codespace_lifecycle.sweep(app.state.codespaces, app.state.tickets)
-            reaper = asyncio.create_task(codespace_lifecycle.run_loop(app.state.codespaces, app.state.tickets))
+            reaper = asyncio.create_task(
+                codespace_lifecycle.run_loop(app.state.codespaces, app.state.tickets, since=process_start))
             watcher.start()
             yield
             await app.state.operator.shutdown()

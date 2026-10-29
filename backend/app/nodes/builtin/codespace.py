@@ -61,6 +61,7 @@ class CodespaceNode(NodeType):
         results: list[dict] = []
         name = None
         keep_alive = False
+        owned = svc.record(job) is None  # a pre-existing record is another run's Codespace: never delete it
         try:
             try:
                 name = await svc.start(
@@ -68,9 +69,14 @@ class CodespaceNode(NodeType):
                     keep=config.keep, repo=config.repo or None,
                 )
                 ctx.log(f"codespace {name} ready")
+                deadline = (svc.record(job) or {}).get("deadline")
+
+                def left(cap: float) -> float:
+                    return cap if deadline is None else max(1.0, min(cap, deadline - svc.now()))
+
                 failed = False
                 for cmd in config.commands:
-                    code, out = await svc.run(name, cmd, timeout_s=timeout, push=False)
+                    code, out = await svc.run(name, cmd, timeout_s=left(timeout), push=False)
                     results.append({"command": cmd, "exit_code": code, "output_tail": out[-TAIL:]})
                     if code != 0:
                         failed = True
@@ -79,7 +85,7 @@ class CodespaceNode(NodeType):
                 if not failed and config.serve:
                     code, out = await svc.run(
                         name, f"nohup bash -lc {shlex.quote(config.serve)} >/tmp/serve.log 2>&1 &",
-                        timeout_s=60, push=False,
+                        timeout_s=left(60), push=False,
                     )
                     results.append({"command": "serve", "exit_code": code, "output_tail": out[-TAIL:]})
                     failed = code != 0
@@ -106,7 +112,7 @@ class CodespaceNode(NodeType):
             except Exception as e:  # noqa: BLE001 - never format it: it may carry the environment
                 raise NodeError(f"codespace failed ({type(e).__name__})") from None
         finally:
-            if not keep_alive:
+            if owned and not keep_alive:
                 try:
                     await asyncio.shield(svc.finish(job))
                 except (CodespaceError, asyncio.CancelledError):
