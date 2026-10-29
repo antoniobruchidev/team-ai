@@ -34,7 +34,7 @@ const message = (err: unknown) => {
 }
 
 /** Only links to GitHub, claude.ai and a preview Codespace (port 7441) are shown as links; anything else the file holds stays out of the page. */
-const PREVIEW_LINK = /^https:\/\/[a-z0-9-]+-7441\.app\.github\.dev\/?(login\?token=[A-Za-z0-9_-]+)?$/
+const PREVIEW_LINK = /^https:\/\/[a-z0-9-]+-7441\.app\.github\.dev(\/|\/login\?token=[A-Za-z0-9_-]+)?$/
 const linkUrl = (url?: string | null) =>
   url?.startsWith('https://github.com/') || url?.startsWith('https://claude.ai/') || (url && PREVIEW_LINK.test(url)) ? url : null
 
@@ -57,35 +57,50 @@ function PreviewPanel({ ticket }: { ticket: Ticket }) {
   )
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const seq = useRef(0)
   const status = pv?.status ?? null
+
+  /** Fetches the status; a reply older than the latest action (or a cleaned-up effect) is dropped. */
+  const fetchStatus = (isCancelled: () => boolean) => {
+    const mine = seq.current
+    return api.previewStatus(id).then(
+      (p) => {
+        if (!isCancelled() && mine === seq.current) setPv(p)
+      },
+      () => undefined,
+    )
+  }
 
   useEffect(() => {
     if (!ticket.preview_status) return
-    let stale = false
-    api.previewStatus(id).then(
-      (p) => !stale && setPv(p),
-      () => undefined,
-    )
+    let cancelled = false
+    void fetchStatus(() => cancelled)
     return () => {
-      stale = true
+      cancelled = true
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, ticket.preview_status])
 
   useEffect(() => {
     if (status !== 'starting') return
-    const every = setInterval(() => {
-      api.previewStatus(id).then(setPv, () => undefined)
-    }, 5000)
-    return () => clearInterval(every)
+    let cancelled = false
+    const every = setInterval(() => void fetchStatus(() => cancelled), 5000)
+    return () => {
+      cancelled = true
+      clearInterval(every)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, status])
 
   const act = async (call: () => Promise<Ticket>) => {
     setBusy(true)
     setError(null)
+    seq.current += 1
     try {
       const t = await call()
-      setPv((old) => ({ status: t.preview_status ?? null, url: t.preview_url ?? null, login_url: old?.login_url ?? null, commit: t.preview_commit ?? null, tests: t.preview_tests ?? null }))
-      if (t.preview_status === 'ready') setPv(await api.previewStatus(id))
+      seq.current += 1
+      setPv({ status: t.preview_status ?? null, url: t.preview_url ?? null, login_url: null, commit: t.preview_commit ?? null, tests: t.preview_tests ?? null })
+      if (t.preview_status === 'ready') await fetchStatus(() => false)
     } catch (err) {
       setError(message(err))
     } finally {

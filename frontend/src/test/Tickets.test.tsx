@@ -456,15 +456,25 @@ describe('Tickets', () => {
         try {
           vi.mocked(api.previewStatus).mockResolvedValueOnce({ status: 'starting', url: null, login_url: null, commit: null, tests: null })
           await openTicket(plan('building', { stage: 'plan', pr: PR, preview_status: 'starting' }))
-          vi.mocked(api.previewStatus).mockResolvedValue({ status: 'ready', url: URL7441, login_url: LOGIN, commit: 'abc1234', tests: 'backend ok, web ok' })
+          vi.mocked(api.previewStatus).mockClear().mockResolvedValue({ status: 'ready', url: URL7441, login_url: LOGIN, commit: 'abc1234', tests: 'backend ok, web ok' })
           await act(async () => {
-            await vi.advanceTimersByTimeAsync(5000)
+            await vi.advanceTimersByTimeAsync(3000)
+          })
+          // real time also elapsed since the interval started, so pin the 5 s loosely: none at 3 s, one by 5 s
+          expect(api.previewStatus).not.toHaveBeenCalled()
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(2000)
           })
           const link = await screen.findByRole('link', { name: 'Open preview' })
           expect(link).toHaveAttribute('href', LOGIN)
           expect(screen.getByText(/abc1234/)).toBeInTheDocument()
           expect(screen.getByText(/backend ok, web ok/)).toBeInTheDocument()
           expect(screen.getByRole('button', { name: 'Stop preview' })).toBeInTheDocument()
+          expect(api.previewStatus).toHaveBeenCalledTimes(1)
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(20000)
+          })
+          expect(api.previewStatus).toHaveBeenCalledTimes(1)
         } finally {
           vi.useRealTimers()
         }
@@ -482,6 +492,47 @@ describe('Tickets', () => {
         expect(screen.getByRole('button', { name: 'Preview' })).toBeInTheDocument()
       })
 
+      it('drops a poll reply that was in flight when Stop was pressed, and stops polling', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        try {
+          const starting = { status: 'starting' as const, url: null, login_url: null, commit: null, tests: null }
+          vi.mocked(api.previewStatus).mockResolvedValueOnce(starting)
+          await openTicket(plan('building', { stage: 'plan', pr: PR, preview_status: 'starting' }))
+          let late: (v: typeof starting) => void = () => undefined
+          vi.mocked(api.previewStatus).mockClear().mockReturnValue(new Promise((r) => (late = r)))
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(5000)
+          })
+          expect(api.previewStatus).toHaveBeenCalledTimes(1)
+          vi.mocked(api.stopPreview).mockResolvedValue(plan('building', { stage: 'plan', pr: PR, preview_status: 'stopped' }))
+          await userEvent.click(screen.getByRole('button', { name: 'Stop preview' }))
+          expect(await screen.findByText('Preview stopped')).toBeInTheDocument()
+          await act(async () => {
+            late(starting)
+            await vi.advanceTimersByTimeAsync(20000)
+          })
+          expect(screen.getByText('Preview stopped')).toBeInTheDocument()
+          expect(screen.queryByText('Preview starting…')).toBeNull()
+          expect(api.previewStatus).toHaveBeenCalledTimes(1)
+        } finally {
+          vi.useRealTimers()
+        }
+      })
+
+      it('carries no stale login link across a restart when the status fetch fails', async () => {
+        vi.mocked(api.previewStatus).mockResolvedValue({ status: 'ready', url: URL7441, login_url: LOGIN, commit: 'abc1234', tests: 'ok' })
+        await openTicket(plan('building', { stage: 'plan', pr: PR, preview_status: 'ready', preview_url: URL7441 }))
+        await screen.findByRole('link', { name: 'Open preview' })
+        vi.mocked(api.stopPreview).mockResolvedValue(plan('building', { stage: 'plan', pr: PR, preview_status: 'stopped' }))
+        await userEvent.click(screen.getByRole('button', { name: 'Stop preview' }))
+        await screen.findByText('Preview stopped')
+        vi.mocked(api.previewTicket).mockResolvedValue(plan('building', { stage: 'plan', pr: PR, preview_status: 'ready', preview_url: URL7441 }))
+        vi.mocked(api.previewStatus).mockRejectedValue(new Error('down'))
+        await userEvent.click(screen.getByRole('button', { name: 'Preview' }))
+        const link = await screen.findByRole('link', { name: 'Open preview' })
+        expect(link).toHaveAttribute('href', URL7441)
+      })
+
       it('shows the error of a failed preview', async () => {
         vi.mocked(api.previewStatus).mockResolvedValue({ status: 'failed', url: null, login_url: null, commit: null, tests: 'codespace quota exceeded' })
         await openTicket(plan('building', { stage: 'plan', pr: PR, preview_status: 'failed' }))
@@ -489,7 +540,7 @@ describe('Tickets', () => {
         expect(screen.getByRole('button', { name: 'Preview' })).toBeInTheDocument()
       })
 
-      it.each(['https://cs1-7442.app.github.dev', 'http://cs1-7441.app.github.dev', 'https://cs1-7441.app.github.dev.evil.example/', 'https://cs1-7441.app.github.dev/login?token=a b'])(
+      it.each(['https://cs1-7442.app.github.dev', 'http://cs1-7441.app.github.dev', 'https://cs1-7441.app.github.dev.evil.example/', 'https://cs1-7441.app.github.dev/login?token=a b', 'https://x-7441.app.github.devlogin?token=a', 'https://cs1-7441.app.github.dev/x', 'https://cs1-7441.app.github.dev/login?token=a.b'])(
         'does not link %s',
         async (url) => {
           vi.mocked(api.previewStatus).mockResolvedValue({ status: 'ready', url, login_url: url, commit: 'abc1234', tests: 'ok' })
