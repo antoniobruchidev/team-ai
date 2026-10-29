@@ -89,10 +89,12 @@ def test_allowed_tools_are_narrow():
     for step in _claude_steps():
         args = step["with"]["claude_args"]
         m = re.search(r'--allowedTools "([^"]*)"', args)
+        assert m, args
         tools = m.group(1).split(",")
         assert "Bash(git:*)" not in tools
         pushes = [t for t in tools if t.startswith("Bash(git push")]
-        assert pushes == ["Bash(git push origin HEAD:feat/*)"]
+        assert pushes == ["Bash(git push origin HEAD:${{ inputs.branch }})"]
+        assert "feat/*" not in m.group(1)
         assert not any("claude/" in t or "main" in t for t in tools)
         for needed in ("Agent", "Read", "Edit", "Write", "Glob", "Grep"):
             assert needed in tools
@@ -105,3 +107,19 @@ def test_prompt_pins_branch_and_forbids_main_and_github_changes():
         assert "git push origin HEAD:${{ inputs.branch }}" in prompt
         assert "never push to main" in prompt
         assert "do not change anything under .github/" in prompt
+
+
+def test_github_dir_is_disallowed_for_edits():
+    for step in _claude_steps():
+        assert (
+            '--disallowedTools "Edit(.github/**),Write(.github/**)"'
+            in step["with"]["claude_args"]
+        )
+
+
+def test_one_build_per_branch_at_a_time():
+    job = _load()["jobs"]["build"]
+    assert job["concurrency"] == {
+        "group": "claude-build-${{ inputs.branch }}",
+        "cancel-in-progress": False,
+    }
