@@ -4,6 +4,7 @@ import { useWorkflow } from '../store/workflow'
 import ProposalsBadge from './Proposals'
 import GitHubDialog from './GitHubDialog'
 import RoutineDialog from './RoutineDialog'
+import CodespacesDialog from './CodespacesDialog'
 import TelegramDialog from './TelegramDialog'
 import TicketsBadge from './Tickets'
 import WorkflowPicker from './WorkflowPicker'
@@ -173,6 +174,7 @@ export default function TopBar() {
   const [telegramOpen, setTelegramOpen] = useState(false)
   const [githubOpen, setGithubOpen] = useState(false)
   const [routineOpen, setRoutineOpen] = useState(false)
+  const [codespacesOpen, setCodespacesOpen] = useState(false)
   const runError = useRun((s) => s.error)
   const shownError = error ?? runError
 
@@ -227,10 +229,14 @@ export default function TopBar() {
         <button type="button" onClick={() => setRoutineOpen(true)} aria-haspopup="dialog">
           Routine
         </button>
+        <button type="button" onClick={() => setCodespacesOpen(true)} aria-haspopup="dialog">
+          Codespaces
+        </button>
       </div>
       {telegramOpen && <TelegramDialog onClose={() => setTelegramOpen(false)} />}
       {githubOpen && <GitHubDialog onClose={() => setGithubOpen(false)} />}
       {routineOpen && <RoutineDialog onClose={() => setRoutineOpen(false)} />}
+      {codespacesOpen && <CodespacesDialog onClose={() => setCodespacesOpen(false)} />}
     </div>
   )
 }

@@ -370,6 +370,11 @@ export interface TicketApproval {
 
 export type BuildVia = 'auto' | 'actions'
 
+export interface CodespacesConfig {
+  claude_token: boolean
+  separate_github_token: boolean
+}
+
 export interface RoutineStatus {
   configured: boolean
   routine_id: string | null
