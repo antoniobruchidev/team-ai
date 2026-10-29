@@ -980,6 +980,9 @@ body {
   border-bottom: 1px solid var(--line);
 }
 .phone-top .wf-picker { flex: 1; }
+.phone-top .phone-displays { flex: none; }
+.phone-displays .wf-picker-button { border-color: var(--line); padding: 4px 10px; }
+.phone-displays .wf-picker-list { left: auto; right: 0; min-width: 200px; }
 .phone-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
 .phone-start { flex: 1; display: flex; align-items: center; justify-content: center; }
 .phone-foot {

@@ -6,6 +6,7 @@ import DisplayWindows from '../DisplayWindow'
 import TerminalPane from '../TerminalPane'
 import WorkflowPicker from '../WorkflowPicker'
 import Choices from './Choices'
+import DisplayButton from './DisplayButton'
 import { parseMenu } from './menu'
 import { usePhoneDisplays, useTopHeight } from './phoneDisplays'
 import Replies from './Replies'
@@ -50,6 +51,7 @@ export default function PhoneView({
     <div className="phone-view">
       <div className="phone-top" ref={topRef}>
         <WorkflowPicker slug={slug} name={name} />
+        <DisplayButton />
       </div>
       <Replies slug={slug} slot={slot} disabled={recording} onListening={setListening} />
       <div className="phone-pane">
