@@ -12,6 +12,7 @@ TODAY = datetime.now(UTC).strftime("%Y-%m-%d")
 DESIGN = f"docs/superpowers/specs/{TODAY}-codespaces-node-design.md"
 PLAN = f"docs/superpowers/plans/{TODAY}-codespaces-node.md"
 SHA = "a" * 40
+MAIN = "c" * 40
 
 
 class FakeGitHub:
@@ -19,23 +20,25 @@ class FakeGitHub:
         self.calls = []
         self.fail_put = False
         self.configured, self.exposed = True, False
-        self.sha = SHA
+        self.branches = {"main": MAIN}
 
     async def status(self):
         return {"configured": self.configured, "exposed": self.exposed, "default_auth": "subscription"}
 
     async def create_branch(self, base):
         self.calls.append(("create_branch", base))
+        self.branches[base] = MAIN
         return base
 
     async def put_file(self, branch, path, text, message):
         self.calls.append(("put_file", branch, path, text, message))
         if self.fail_put:
             raise GitHubError("boom")
+        self.branches[branch] = SHA
         return SHA
 
     async def branch_sha(self, branch):
-        return self.sha
+        return self.branches.get(branch)
 
 
 class FakeRoutine:
@@ -191,7 +194,7 @@ def test_build_succeeds_when_telegram_is_not_paired(client, operator, fakes, lau
 
 def test_build_refuses_a_moved_branch(client, operator, fakes, launcher):
     _approved(client, operator, fakes)
-    fakes.github.sha = "b" * 40
+    fakes.github.branches["feat/codespaces-node"] = "b" * 40
     r = client.post("/api/tickets/1/build", json={"auth": "api"})
     assert r.status_code == 409 and r.json()["detail"] == "the branch moved since the plan was approved"
     assert client.get("/api/tickets/1").json()["status"] == "approved"
@@ -244,3 +247,23 @@ def test_slug_and_doc_paths():
     assert slug_for("a" * 39 + " b" * 5) == "a" * 39
     assert doc_paths("X y", "2026-10-29") == (
         "docs/superpowers/specs/2026-10-29-x-y-design.md", "docs/superpowers/plans/2026-10-29-x-y.md")
+
+
+def test_routine_setup_with_a_malformed_body_does_not_echo_the_token(client, fakes):
+    r = client.put("/api/build/routine", json={"token": "SECRETTOKEN"})
+    assert r.status_code == 422
+    assert "SECRETTOKEN" not in r.text
+    r = client.put("/api/build/routine", json={"routine_id": 5, "token": "SECRETTOKEN"})
+    assert r.status_code == 422 and "SECRETTOKEN" not in r.text
+    r = client.put("/api/build/routine", content='["SECRETTOKEN"]', headers={"Content-Type": "application/json"})
+    assert r.status_code == 422 and "SECRETTOKEN" not in r.text
+
+
+def test_a_retried_design_approval_keeps_its_branch(client, operator, fakes):
+    _plan_ticket(client, operator, fakes)
+    fakes.github.fail_put = True
+    assert client.post("/api/tickets/1/approve", json={"revision": 1}).status_code == 502
+    fakes.github.fail_put = False
+    r = client.post("/api/tickets/1/approve", json={"revision": 1})
+    assert r.status_code == 200 and r.json()["branch"] == "feat/codespaces-node"
+    assert [c for c in fakes.github.calls if c[0] == "create_branch"] == [("create_branch", "feat/codespaces-node")]

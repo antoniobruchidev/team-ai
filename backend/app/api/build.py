@@ -1,15 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel
-
 from app.api.identity import Principal, require_owner
 from app.github.service import EXPOSED
 
 router = APIRouter()
-
-
-class RoutineBody(BaseModel):
-    routine_id: str
-    token: str
 
 
 @router.get("/build/routine")
@@ -18,11 +11,18 @@ async def routine_status(request: Request, _: Principal = Depends(require_owner)
 
 
 @router.put("/build/routine")
-async def set_routine(body: RoutineBody, request: Request, _: Principal = Depends(require_owner)) -> dict:
+async def set_routine(request: Request, _: Principal = Depends(require_owner)) -> dict:
     if (await request.app.state.github.status())["exposed"]:
         raise HTTPException(409, EXPOSED)
+    # Parsed by hand: FastAPI's own 422 would echo the submitted token back in `input`.
     try:
-        return request.app.state.routine.configure(body.routine_id, body.token)
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict) or not isinstance(body.get("routine_id"), str) or not isinstance(body.get("token"), str):
+        raise HTTPException(422, "routine_id and token are required strings")
+    try:
+        return request.app.state.routine.configure(body["routine_id"], body["token"])
     except ValueError as exc:
         raise HTTPException(422, str(exc))
 

@@ -215,7 +215,10 @@ async def approve_ticket(id: int, body: ApproveBody, request: Request, _: Princi
         branch, path = _target(ticket, datetime.now(UTC).strftime("%Y-%m-%d"))
         if stage == "design":
             if not ticket["branch"]:
-                branch = await github.create_branch(branch)
+                # A first attempt may have created the branch before its commit failed; reuse it while untouched.
+                existing = await github.branch_sha(branch)
+                if existing is None or existing != await github.branch_sha("main"):
+                    branch = await github.create_branch(branch)
             commit = await github.put_file(branch, path, text, f"docs: {ticket['title']} design")
         else:
             commit = await github.put_file(branch, path, text, f"docs: {ticket['title']} plan")
