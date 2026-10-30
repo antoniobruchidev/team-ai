@@ -67,3 +67,16 @@ def test_a_deleted_version_number_is_never_reused(tmp_path):
     assert store.versions() == [] and store.latest("gh-issues") is None
     # the high-water mark survives a new store on the same folder (a restart)
     assert add(LibraryStore(tmp_path), code="out = 4").version == 4
+
+
+def test_rename_proposer(tmp_path):
+    store = LibraryStore(tmp_path)
+    by = lambda who: store.add(make(), proposal=None, proposed_by=who, proposed_at=1.0, approved_by="owner")
+    one, two, mine = by("operator:old"), by("operator:old"), by("owner")
+    assert store.rename_proposer("operator:old", "operator:new") == 2
+    for v in (one, two):
+        got = store.get("gh-issues", v.version)
+        assert got.proposed_by == "operator:new"
+        assert (got.version, got.spec, got.approved_at) == (v.version, v.spec, v.approved_at)
+    assert store.get("gh-issues", mine.version).proposed_by == "owner"
+    assert not list((tmp_path / "gh-issues").glob("*.tmp"))

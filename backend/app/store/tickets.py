@@ -562,6 +562,21 @@ class TicketStore:
             t["status"], t["closed_by"] = "closed", commit
             return self._save(t)
 
+    async def rename_workflow(self, old: str, new: str) -> list[int]:
+        """Points every ticket of workflow `old` at `new`: the header only, the body as written."""
+        changed = []
+        async with self._lock:
+            for row in self._rows():
+                if row.get("unreadable") or row.get("workflow") != old:
+                    continue
+                t = self._load(row["id"])
+                t["workflow"] = new
+                if t.get("filed_by") == f"operator:{old}":
+                    t["filed_by"] = f"operator:{new}"
+                self._save(t)
+                changed.append(t["id"])
+        return changed
+
     def list(self, slug: str | None = None) -> list[dict]:
         rows = self._rows()
         if slug is not None:

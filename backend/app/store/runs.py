@@ -19,6 +19,9 @@ PREVIEW_CHARS = 200
 LAST_RUN_LOGS = 500
 _TERMINAL = ("completed", "failed", "stopped", "interrupted")
 _LIVE = ("running", "waiting", "paused")
+# Every table with a workflow_slug column: what a rename moves.
+_SLUG_TABLES = ("runs", "memory", "workflow_settings", "operator_sessions", "wake_queue",
+                "telegram_messages", "escalations", "write_approvals", "proposals")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -700,6 +703,29 @@ class RunStore:
     async def library_last_ran(self) -> dict[str, float]:
         async with self.db.execute("SELECT type, last_ran FROM library_runs") as cur:
             return {row["type"]: row["last_ran"] async for row in cur}
+
+    @_serialized
+    async def slug_has_rows(self, slug: str) -> bool:
+        """True when any table still holds rows for `slug` (a deleted workflow leaves them)."""
+        for table in _SLUG_TABLES:
+            async with self.db.execute(f"SELECT 1 FROM {table} WHERE workflow_slug = ? LIMIT 1", (slug,)) as cur:
+                if await cur.fetchone() is not None:
+                    return True
+        return False
+
+    @_serialized
+    async def rename_workflow(self, old: str, new: str) -> None:
+        """Moves every row of `old` to `new` in one transaction; run snapshots stay as recorded."""
+        try:
+            for table in _SLUG_TABLES:
+                await self.db.execute(f"UPDATE {table} SET workflow_slug = ? WHERE workflow_slug = ?", (new, old))
+            await self.db.execute(
+                "UPDATE telegram_state SET value = ? WHERE key = 'last_selected' AND value = ?", (new, old)
+            )
+            await self.db.commit()
+        except BaseException:
+            await self.db.rollback()
+            raise
 
     @_serialized
     async def tg_state_get(self, key: str) -> str | None:

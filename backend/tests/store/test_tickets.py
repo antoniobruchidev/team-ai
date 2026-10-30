@@ -550,3 +550,20 @@ async def test_reopen_design_refuses_launch_unknown(store):
     await store.launch_unknown(t["id"], "routine", "timed out")
     with pytest.raises(TicketStateError):
         await store.reopen_design(t["id"])
+
+
+async def test_rename_workflow_rewrites_headers_only(store):
+    a = await store.file("old", "One", "bug", "body one", None)
+    b = await store.file("old", "Two", "capability", "body two", None)
+    other = await store.file("other", "Three", "bug", "body three", None)
+    before = {t["id"]: store.get(t["id"])["revisions"] for t in (a, b)}
+    assert sorted(await store.rename_workflow("old", "new")) == sorted([a["id"], b["id"]])
+    for id in (a["id"], b["id"]):
+        t = store.get(id)
+        assert t["workflow"] == "new" and t["filed_by"] == "operator:new"
+        assert t["revisions"] == before[id]
+    assert store.get(other["id"])["workflow"] == "other"
+
+
+async def test_rename_workflow_without_a_folder(tmp_path):
+    assert await TicketStore(tmp_path / "missing").rename_workflow("old", "new") == []

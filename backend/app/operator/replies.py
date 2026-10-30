@@ -63,6 +63,12 @@ class ReplyService:
         while self._buzzes:
             await asyncio.gather(*self._buzzes, return_exceptions=True)
 
+    def rename(self, old: str, new: str) -> None:
+        """A workflow rename: its replies and pending causes follow it."""
+        for d in (self._replies, self._causes):
+            if old in d:
+                d[new] = d.pop(old)
+
     def pending_causes(self, slug: str) -> set[str]:
         return set(self._causes.get(slug, ()))
 

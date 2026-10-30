@@ -142,3 +142,68 @@ async def test_memory_and_goal_result(store):
     await store.set_status(r.id, "completed", {"answer": 42})
     got = await store.get_run(r.id)
     assert got.goal_result == {"answer": 42} and got.finished_at is not None
+
+
+_MOVED = ("runs", "memory", "workflow_settings", "operator_sessions", "wake_queue",
+          "telegram_messages", "escalations", "write_approvals", "proposals")
+
+
+async def _count(store, table, slug):
+    async with store.db.execute(f"SELECT COUNT(*) FROM {table} WHERE workflow_slug = ?", (slug,)) as cur:
+        return (await cur.fetchone())[0]
+
+
+async def _seed_every_table(store, slug):
+    run = await store.create_run(wf(slug))
+    await store.memory_set(slug, "k", 1)
+    await store.set_operator_mode(slug, "edit", "owner")
+    await store.operator_session_start(slug, 1, "edit", "owner")
+    await store.wake_add(slug, run.id, "in", None, "v")
+    await store.tg_add("out", "hi", slug=slug)
+    await store.esc_add(slug, run.id, "page", 60, 600, 1.0)
+    await store.write_approval_add(run.id, slug, "n", None, {})
+    await store.proposal_add(slug, "graph", {}, None)
+    return run
+
+
+async def test_rename_workflow_moves_every_table(store):
+    run = await _seed_every_table(store, "old")
+    await store.tg_state_set("last_selected", "old")
+    before = (await store.get_run(run.id)).workflow_snapshot
+    await store.rename_workflow("old", "new")
+    for table in _MOVED:
+        assert await _count(store, table, "old") == 0, table
+        assert await _count(store, table, "new") == 1, table
+    assert await store.tg_state_get("last_selected") == "new"
+    assert (await store.get_run(run.id)).workflow_snapshot == before
+
+
+async def test_rename_workflow_leaves_other_last_selected(store):
+    await store.tg_state_set("last_selected", "other")
+    await store.rename_workflow("old", "new")
+    assert await store.tg_state_get("last_selected") == "other"
+
+
+async def test_slug_has_rows(store):
+    assert not await store.slug_has_rows("new")
+    await store.memory_set("new", "k", 1)
+    assert await store.slug_has_rows("new")
+
+
+async def test_rename_workflow_rolls_back_on_error(store, monkeypatch):
+    await _seed_every_table(store, "old")
+    real, calls = store.db.execute, []
+
+    def execute(sql, *args):
+        if sql.startswith("UPDATE"):
+            calls.append(sql)
+            if len(calls) == 3:
+                raise RuntimeError("boom")
+        return real(sql, *args)
+
+    monkeypatch.setattr(store.db, "execute", execute)
+    with pytest.raises(RuntimeError):
+        await store.rename_workflow("old", "new")
+    monkeypatch.undo()
+    for table in _MOVED:
+        assert await _count(store, table, "old") == 1, table

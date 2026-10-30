@@ -93,6 +93,27 @@ class LibraryStore:
             os.replace(mark, folder / _HIGH)
             return record
 
+    def rename_proposer(self, old_by: str, new_by: str) -> int:
+        """Credits `new_by` with the versions `old_by` proposed (a workflow rename); the one
+        rewrite of a stored version, every other field kept."""
+        count = 0
+        with self._lock:
+            for v in self.versions():
+                if v.proposed_by != old_by:
+                    continue
+                folder = self.dir / v.spec.name
+                record = v.model_copy(update={"proposed_by": new_by})
+                fd, tmp = tempfile.mkstemp(dir=folder, suffix=".tmp")
+                try:
+                    with os.fdopen(fd, "w") as f:
+                        f.write(json.dumps(record.model_dump(mode="json"), indent=2, sort_keys=True))
+                    os.replace(tmp, folder / f"v{v.version}.json")
+                except BaseException:
+                    Path(tmp).unlink(missing_ok=True)
+                    raise
+                count += 1
+        return count
+
     def delete(self, name: str, version: int) -> None:
         _checked(name, version)
         with self._lock:

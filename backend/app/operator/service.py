@@ -84,6 +84,10 @@ class OperatorService:
     def _lock(self, slug: str) -> asyncio.Lock:
         return self._locks.setdefault(slug, asyncio.Lock())
 
+    def lock(self, slug: str) -> asyncio.Lock:
+        """The per-slug lock Start and Stop hold; a workflow rename holds it too."""
+        return self._lock(slug)
+
     def _resumable(self, session_id: str, recorded: bool = False) -> bool:
         """True when the session reported it is resumable (`recorded`, from its row) or Claude
         Code has a persisted transcript for this id. A session that booted to idle with no

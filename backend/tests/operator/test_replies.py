@@ -139,3 +139,13 @@ def test_pending_causes_is_a_copy(parts):
     got = svc.pending_causes("flow")
     got.add("x")
     assert svc.pending_causes("flow") == {"owner"} and svc.pending_causes("none") == set()
+
+
+async def test_rename_moves_replies_and_causes(parts):
+    svc, _, _ = parts
+    await svc.add("old", "a reply")
+    svc.note_cause("old", "owner")
+    svc.rename("old", "new")
+    assert [r["text"] for r in svc.list("new")] == ["a reply"]
+    assert svc.list("old") == []
+    assert svc.pending_causes("new") == {"owner"}
