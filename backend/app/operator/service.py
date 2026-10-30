@@ -84,6 +84,9 @@ class OperatorService:
     def _lock(self, slug: str) -> asyncio.Lock:
         return self._locks.setdefault(slug, asyncio.Lock())
 
+    def work_dir(self, slug: str) -> Path:
+        return self._work_dir(slug)
+
     def lock(self, slug: str) -> asyncio.Lock:
         """The per-slug lock Start and Stop hold; a workflow rename holds it too."""
         return self._lock(slug)

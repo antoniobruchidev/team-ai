@@ -1,13 +1,21 @@
+import inspect
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ValidationError
 
 from app.api.identity import Principal, principal, require_owner, require_same_slug, require_write
-from app.engine.graph import ValidationIssue, Workflow, validate
+from app.engine.graph import ValidationIssue, Workflow, slugify, validate
 
+log = logging.getLogger(__name__)
 router = APIRouter()
 
 
 class CreateRequest(BaseModel):
+    name: str
+
+
+class RenameRequest(BaseModel):
     name: str
 
 
@@ -149,3 +157,81 @@ def delete_workflow(slug: str, request: Request) -> Response:
     except FileNotFoundError:
         raise HTTPException(404, "workflow not found")
     return Response(status_code=204)
+
+
+LIVE = "stop the operator and the run first"
+
+
+def _refuse_live(state, slug: str) -> None:
+    if state.operator.is_running(slug) or slug in state.run_manager.live_by_slug() or slug in state.voice_busy:
+        raise HTTPException(409, LIVE)
+
+
+async def _move_the_rest(state, old: str, new: str) -> list[str]:
+    """What follows the committed rename; a step that fails leaves the rename standing and
+    comes back as a warning."""
+    warnings = []
+
+    async def step(warning: str, fn) -> None:
+        try:
+            result = fn()
+            if inspect.isawaitable(result):
+                await result
+        except Exception as exc:
+            log.warning("rename %s -> %s: %s failed: %s", old, new, warning, exc)
+            warnings.append(warning)
+
+    def work_dir() -> None:
+        src, dst = state.operator.work_dir(old), state.operator.work_dir(new)
+        if src.exists() and not dst.exists():
+            src.rename(dst)
+
+    await step(f"tickets still name {old}", lambda: state.tickets.rename_workflow(old, new))
+    await step(f"library versions still credit operator:{old}",
+               lambda: state.library.rename_proposer(f"operator:{old}", f"operator:{new}"))
+    await step(f"the Operator's folder {state.operator.work_dir(old)} was not renamed", work_dir)
+    await step("the old Operator token could not be revoked", lambda: state.tokens.revoke_operator(old))
+    state.replies.rename(old, new)
+    return warnings
+
+
+@router.post("/workflows/{slug}/rename", dependencies=[Depends(require_owner)])
+async def rename_workflow(slug: str, body: RenameRequest, request: Request) -> dict:
+    """Moves the workflow, and everything keyed on its slug, to the slug of the new name."""
+    state = request.app.state
+    store = state.workflow_store
+    row = next((r for r in store.list() if r["slug"] == slug), None)
+    if row is None:
+        raise HTTPException(404, "workflow not found")
+    if row["source"] == "example" or row["has_example"]:
+        raise HTTPException(400, "a shipped example cannot be renamed")
+    name = body.name.strip()
+    new = slugify(name)
+    if not new:
+        raise HTTPException(422, "name must contain letters or digits")
+    async with state.operator.lock(slug):
+        _refuse_live(state, slug)
+        wf = store.load(slug)
+        if new == slug:
+            wf = wf.model_copy(update={"name": name, "revision": wf.revision + 1})
+            store.save(wf)
+            doc = wf.model_dump(mode="json")
+            state.workflow_bus.publish(
+                slug, {"type": "workflow_changed", "revision": wf.revision, "by": "owner", "workflow": doc}
+            )
+            return {"workflow": doc, "warnings": []}
+        if store._exists(new):
+            raise HTTPException(409, "workflow already exists")
+        if await state.run_store.slug_has_rows(new):
+            raise HTTPException(409, "a deleted workflow with that name left its history; pick another name")
+        wf = wf.model_copy(update={"slug": new, "name": name, "revision": wf.revision + 1})
+        store.save(wf)
+        try:
+            await state.run_store.rename_workflow(slug, new)
+        except Exception:
+            log.exception("rename %s -> %s: the database step failed", slug, new)
+            store.delete(new)
+            raise HTTPException(500, "rename failed; nothing was renamed")
+        warnings = await _move_the_rest(state, slug, new)
+        store.delete(slug)
+    return {"workflow": wf.model_dump(mode="json"), "warnings": warnings}

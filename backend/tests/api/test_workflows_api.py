@@ -126,3 +126,107 @@ def test_import_is_for_the_owner_only(api):
     doc = _wf(api)
     op = {"Authorization": f"Bearer {api.app.state.tokens.issue_operator('flow')}"}
     assert api.post("/api/workflows/import", json=doc, headers=op).status_code == 403
+
+
+def _rename(api, slug, name, **kw):
+    return api.post(f"/api/workflows/{slug}/rename", json={"name": name}, **kw)
+
+
+def test_rename_moves_the_workflow_and_its_history(api):
+    _wf(api, "Combo fees")
+    state = api.app.state
+    api.portal.call(state.run_store.memory_set, "combo-fees", "k", 1)
+    ticket = api.portal.call(state.tickets.file, "combo-fees", "A bug", "bug", "body", None)
+    r = _rename(api, "combo-fees", "Condo fees")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["workflow"]["slug"] == "condo-fees" and body["workflow"]["name"] == "Condo fees"
+    assert body["warnings"] == []
+    assert api.get("/api/workflows/combo-fees").status_code == 404
+    assert api.get("/api/workflows/condo-fees").status_code == 200
+    assert api.portal.call(state.run_store.memory_get, "condo-fees", "k") == 1
+    assert state.tickets.get(ticket["id"])["workflow"] == "condo-fees"
+
+
+def test_rename_same_slug_changes_only_the_name(api):
+    before = _wf(api)
+    r = _rename(api, "flow", "FLOW")
+    assert r.status_code == 200
+    wf = r.json()["workflow"]
+    assert (wf["slug"], wf["name"], wf["revision"]) == ("flow", "FLOW", before["revision"] + 1)
+
+
+def test_rename_refuses_live_workflows(api, monkeypatch):
+    _wf(api)
+    monkeypatch.setattr(api.app.state.operator, "is_running", lambda slug: True)
+    r = _rename(api, "flow", "Other")
+    assert r.status_code == 409 and r.json()["detail"] == "stop the operator and the run first"
+    assert api.get("/api/workflows/flow").status_code == 200
+
+
+def test_rename_refuses_while_voice_is_busy(api):
+    _wf(api)
+    api.app.state.voice_busy.add("flow")
+    assert _rename(api, "flow", "Other").status_code == 409
+
+
+def test_rename_refuses_a_taken_name(api):
+    _wf(api)
+    _wf(api, "Other")
+    assert _rename(api, "flow", "Other").status_code == 409
+
+
+def test_rename_refuses_a_slug_with_leftover_history(api):
+    _wf(api)
+    store = api.app.state.run_store
+    api.portal.call(store.memory_set, "new-one", "k", 1)
+    r = _rename(api, "flow", "New one")
+    assert r.status_code == 409
+    assert r.json()["detail"] == "a deleted workflow with that name left its history; pick another name"
+    assert api.get("/api/workflows/flow").status_code == 200
+    assert api.portal.call(store.memory_get, "new-one", "k") == 1
+
+
+def test_rename_refuses_an_empty_name(api):
+    _wf(api)
+    assert _rename(api, "flow", "!!!").status_code == 422
+
+
+def test_rename_refuses_examples_and_their_copies(api, settings):
+    settings.workflows_dir.mkdir(parents=True, exist_ok=True)
+    WorkflowStore(settings.workflows_dir).create("Demo")
+    assert _rename(api, "demo", "Mine").status_code == 400
+    doc = api.get("/api/workflows/demo").json()["workflow"]
+    assert api.put("/api/workflows/demo", json={**doc, "name": "My demo"}).status_code == 200
+    assert _rename(api, "demo", "Mine").status_code == 400
+    assert api.get("/api/workflows/mine").status_code == 404
+
+
+def test_rename_is_for_the_owner_only(api):
+    _wf(api)
+    op = {"Authorization": f"Bearer {api.app.state.tokens.issue_operator('flow')}"}
+    assert _rename(api, "flow", "Other", headers=op).status_code == 403
+
+
+def test_rename_rolls_back_the_new_file_when_the_database_fails(api, monkeypatch, settings):
+    _wf(api, "Combo fees")
+
+    async def boom(old, new):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(api.app.state.run_store, "rename_workflow", boom)
+    assert _rename(api, "combo-fees", "Condo fees").status_code == 500
+    assert not (settings.data_dir / "workflows" / "condo-fees.json").exists()
+    assert api.get("/api/workflows/combo-fees").status_code == 200
+
+
+def test_rename_reports_a_failed_step_as_a_warning(api, monkeypatch):
+    _wf(api, "Combo fees")
+
+    async def boom(old, new):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(api.app.state.tickets, "rename_workflow", boom)
+    r = _rename(api, "combo-fees", "Condo fees")
+    assert r.status_code == 200
+    assert r.json()["warnings"] == ["tickets still name combo-fees"]
