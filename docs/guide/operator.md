@@ -23,12 +23,13 @@ Restarting the backend stops the Operator; Start resumes the same conversation.
 
 `scripts/setup-operator-user.sh` (run with sudo, safe to re-run) does the following:
 
-- creates the system user `harness-operator` (home `/var/lib/harness-operator`);
+- creates the system user `harness-operator` (home `/var/lib/harness-operator`, mode 700, closed to everyone else);
 - copies your current Claude Code binary into its home;
 - gives it a venv for the `harness` MCP server;
 - creates `/var/lib/harness/operator` for the Operator's files (yours, group `harness-operator`, mode 2750);
+- creates `/var/lib/harness/repos` for the Operator's own git repos (the Operator's, group `harness-operator`, mode 2750), adds your user to that group, and gives the Operator a git name and email;
 - closes the repo's `workflows/`, `data/` (creating it, closed, if the backend has not run yet) and `.env` to other users;
-- installs one sudo rule: you may run that copy of `claude` and `/usr/bin/kill` as `harness-operator`, without a password.
+- installs two sudo rules: you may run that copy of `claude` and `/usr/bin/kill` as `harness-operator`, and `git-upload-pack` as `harness-operator`, without a password.
 
 ```bash
 sudo scripts/setup-operator-user.sh            # --owner USER --repo PATH to override
@@ -41,11 +42,30 @@ Add to `.env` and restart the backend:
 HARNESS_OPERATOR_OS_USER=harness-operator
 HARNESS_OPERATOR_DIR=/var/lib/harness/operator
 HARNESS_OPERATOR_PYTHON=/var/lib/harness-operator/mcp-venv/bin/python
+HARNESS_OPERATOR_REPOS=/var/lib/harness/repos
 ```
 
 The first start shows Claude Code's folder trust prompt in the pane; accept it once. The Operator's status shows `os_user`. Stop hangs the session up and, after 5 s, kills the pid the session reported through the same sudo rule. After a Claude Code update, re-run the script to copy the new binary.
 
 Set `HARNESS_OPERATOR_OS_USER` and `HARNESS_OPERATOR_DIR` together: starting the Operator with the first and not the second is refused (409), because the default Operator directory sits under your own token directory, which the Operator's user cannot read.
+
+### The Operator's own repos
+
+Ask the Operator for a project and it creates a git repo for it in `/var/lib/harness/repos`, one per project, and commits as it works. The repos stay on this machine: no GitHub, no remote. After the script, log out and back in (or run `newgrp harness-operator`) so your group membership applies. Then you can browse the folder, and clone a repo into your own storage:
+
+```bash
+git clone --no-local --upload-pack='sudo -n -u harness-operator git-upload-pack' \
+  -c remote.origin.uploadpack='sudo -n -u harness-operator git-upload-pack' \
+  /var/lib/harness/repos/<name> ~/<where you keep it>
+```
+
+The clone saves that command, so a later `git pull` needs nothing extra. A change you want goes to the Operator as a request; only the Operator writes in its repos.
+
+Why not `git config safe.directory`: git refuses to clone a repo another user owns because such a repo can run code as you on clone or pull (CVE-2024-32004). `safe.directory` would switch that off for repos the Operator wrote, and the Operator reads the web. Through the sudo rule, git reads the repo as the Operator, so nothing in it runs as you.
+
+The Operator has no sudo rights. Every sudo rule here lets you run one command as the Operator, never the reverse, and your group membership gives the Operator nothing of yours.
+
+A repo's content is still written by the Operator. Running its scripts or installing its dependencies in your clone runs that code as you: read it first.
 
 ## Related
 
