@@ -54,9 +54,9 @@ Set `HARNESS_OPERATOR_OS_USER` and `HARNESS_OPERATOR_DIR` together: starting the
 Ask the Operator for a project and it creates a git repo for it in `/var/lib/harness/repos`, one per project, and commits as it works. The repos stay on this machine: no GitHub, no remote. After the script, log out and back in (or run `newgrp harness-operator`) so your group membership applies. Then you can browse the folder, and clone a repo into your own storage:
 
 ```bash
-git clone --no-local --upload-pack='sudo -n -u harness-operator git-upload-pack' \
+git clone --upload-pack='sudo -n -u harness-operator git-upload-pack' \
   -c remote.origin.uploadpack='sudo -n -u harness-operator git-upload-pack' \
-  /var/lib/harness/repos/<name> ~/<where you keep it>
+  file:///var/lib/harness/repos/<name> ~/<where you keep it>
 ```
 
 The clone saves that command, so a later `git pull` needs nothing extra. `scripts/clone-operator-repo.sh` does the same for you: it lists the Operator's repos, asks which one, and clones it into `/media/dev/operator-repos/<name>`; run it again with the same name to pull. A change you want goes to the Operator as a request; only the Operator writes in its repos.

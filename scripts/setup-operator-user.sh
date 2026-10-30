@@ -161,7 +161,7 @@ Then restart the backend.
 You ($OWNER) are now in the $OP_USER group: log out and back in, or run
 newgrp $OP_USER, for it to apply. Clone one of the operator's repos with:
 
-git clone --no-local --upload-pack='sudo -n -u $OP_USER git-upload-pack' \\
+git clone --upload-pack='sudo -n -u $OP_USER git-upload-pack' \\
   -c remote.origin.uploadpack='sudo -n -u $OP_USER git-upload-pack' \\
-  $REPOS/<name> ~/<where you keep it>
+  file://$REPOS/<name> ~/<where you keep it>
 DONE

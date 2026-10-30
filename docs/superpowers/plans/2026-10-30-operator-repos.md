@@ -124,9 +124,9 @@ git commit -m "feat(operator): a repos folder of its own, passed with --add-dir 
   - The closing message adds `HARNESS_OPERATOR_REPOS=$REPOS` to the `.env` block, then says to log out and back in (or run `newgrp harness-operator`) for the group, and prints the clone command:
 
     ```
-    git clone --no-local --upload-pack='sudo -n -u harness-operator git-upload-pack' \
+    git clone --upload-pack='sudo -n -u harness-operator git-upload-pack' \
       -c remote.origin.uploadpack='sudo -n -u harness-operator git-upload-pack' \
-      /var/lib/harness/repos/<name> ~/<where you keep it>
+      file:///var/lib/harness/repos/<name> ~/<where you keep it>
     ```
 
 - [ ] **Step 5: Verify.**
@@ -137,9 +137,9 @@ git commit -m "feat(operator): a repos folder of its own, passed with --add-dir 
     ```bash
     sudo -u harness-operator git init -q --shared=0640 /var/lib/harness/repos/smoke
     sudo -u harness-operator git -C /var/lib/harness/repos/smoke commit -q --allow-empty -m one
-    git clone --no-local --upload-pack='sudo -n -u harness-operator git-upload-pack' \
+    git clone --upload-pack='sudo -n -u harness-operator git-upload-pack' \
       -c remote.origin.uploadpack='sudo -n -u harness-operator git-upload-pack' \
-      /var/lib/harness/repos/smoke /tmp/smoke-clone
+      file:///var/lib/harness/repos/smoke /tmp/smoke-clone
     sudo -u harness-operator git -C /var/lib/harness/repos/smoke commit -q --allow-empty -m two
     git -C /tmp/smoke-clone pull -q && git -C /tmp/smoke-clone log --oneline | wc -l
     ```

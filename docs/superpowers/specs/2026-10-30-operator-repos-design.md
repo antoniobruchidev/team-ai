@@ -80,12 +80,13 @@ into their own storage. Nothing goes to GitHub.
    clone:
 
    ```
-   git clone --no-local --upload-pack='sudo -n -u harness-operator git-upload-pack' \
+   git clone --upload-pack='sudo -n -u harness-operator git-upload-pack' \
      -c remote.origin.uploadpack='sudo -n -u harness-operator git-upload-pack' \
-     /var/lib/harness/repos/<name> ~/<where you keep it>
+     file:///var/lib/harness/repos/<name> ~/<where you keep it>
    ```
 
-   `--no-local` makes git use the upload-pack transport instead of copying the files itself;
+   The `file://` URL makes git use the upload-pack transport (never reading the folder itself, so
+   the group is not needed for it);
    `remote.origin.uploadpack` saves the same command in the clone, so `git pull` uses it too.
 
 The Operator gets no new rights from any of this: it is in no admin group, and every sudo rule

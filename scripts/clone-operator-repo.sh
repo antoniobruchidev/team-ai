@@ -39,6 +39,6 @@ if [ -d "$DEST/$NAME/.git" ]; then
 fi
 
 mkdir -p "$DEST"
-git clone --no-local --upload-pack="$UPLOAD_PACK" -c remote.origin.uploadpack="$UPLOAD_PACK" \
-  "$SRC/$NAME" "$DEST/$NAME"
+git clone --upload-pack="$UPLOAD_PACK" -c remote.origin.uploadpack="$UPLOAD_PACK" \
+  "file://$SRC/$NAME" "$DEST/$NAME"
 echo "Cloned to $DEST/$NAME. Run this again with the same name to pull."
