@@ -21,12 +21,16 @@ _ALLOW = [
 ]
 
 
-def system_prompt(slug: str, cwd: Path, mode: str) -> str:
-    return (
+def system_prompt(slug: str, cwd: Path, mode: str, repos: Path | None = None) -> str:
+    prompt = (
         f'You are the operator of workflow "{slug}" in the Harness canvas at {cwd}. '
         f'Operator mode: {mode}. Before anything else, load the "operator" skill and follow it. '
         'Always answer in English, even when the owner writes or speaks in Italian or mixes the two.'
     )
+    if repos:
+        prompt += (f" Your own git repos live in {repos}: one per project, local only, never"
+                   ' pushed (see "Your own repos" in the skill).')
+    return prompt
 
 
 def file_mode(settings: Settings) -> int:
@@ -107,5 +111,6 @@ def argv(settings: Settings, mcp_config: Path, settings_file: Path, prompt: str,
         # The session shows a one-time confirmation for it at startup, in the terminal pane.
         "--dangerously-load-development-channels", f"server:{SERVER_NAME}",
         "--settings", str(settings_file),
+        *(["--add-dir", str(settings.operator_repos_dir)] if settings.operator_repos_dir else []),
         "--append-system-prompt", prompt,
     ] + (["--resume", session_id] if session_id else [])

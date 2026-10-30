@@ -134,3 +134,26 @@ def test_the_os_user_claude_defaults_to_its_home():
 
     me = pwd.getpwuid(os.getuid())
     assert files.command(Settings(operator_os_user=me.pw_name))[-1] == f"{me.pw_dir}/.local/bin/claude"
+
+
+def test_system_prompt_names_the_repos_folder():
+    assert files.system_prompt("flow", Path("/repo"), "edit", Path("/var/lib/harness/repos")) == (
+        files.system_prompt("flow", Path("/repo"), "edit")
+        + " Your own git repos live in /var/lib/harness/repos: one per project, local only, never"
+        ' pushed (see "Your own repos" in the skill).'
+    )
+
+
+def test_argv_adds_the_repos_folder_only_when_set():
+    s = Settings(claude_command=["claude"], operator_repos_dir=Path("/var/lib/harness/repos"))
+    out = files.argv(s, Path("/m.json"), Path("/s.json"), "P", None)
+    assert out == ["claude", "--mcp-config", "/m.json",
+                   "--dangerously-load-development-channels", "server:harness",
+                   "--settings", "/s.json", "--add-dir", "/var/lib/harness/repos",
+                   "--append-system-prompt", "P"]
+    assert "--add-dir" not in files.argv(Settings(claude_command=["claude"]), Path("/m.json"),
+                                         Path("/s.json"), "P", None)
+
+
+def test_repos_dir_defaults_to_unset():
+    assert Settings().operator_repos_dir is None
