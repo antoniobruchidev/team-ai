@@ -4,7 +4,7 @@
 
 **Goal:** Give the Operator a local folder, `/var/lib/harness/repos`, where it creates and commits git repos that the owner clones and pulls through a `git-upload-pack` sudo rule.
 
-**Architecture:** A new optional setting, `operator_repos_dir`, adds `--add-dir` to the Operator's launch and one sentence to its system prompt. `scripts/setup-operator-user.sh` closes the Operator's home, creates the folder, adds the owner to the group and writes the second sudo rule. The `operator` skill and the guide say how the repos are used.
+**Architecture:** A new optional setting, `operator_repos`, adds `--add-dir` to the Operator's launch and one sentence to its system prompt. `scripts/setup-operator-user.sh` closes the Operator's home, creates the folder, adds the owner to the group and writes the second sudo rule. The `operator` skill and the guide say how the repos are used.
 
 **Tech Stack:** Python 3.13 / pydantic-settings (backend), bash (setup script), markdown (skill, guide).
 
@@ -41,7 +41,7 @@
 - Test: `tests/operator/test_files.py`
 
 **Interfaces:**
-- Produces: `Settings.operator_repos_dir: Path | None = None` (env `HARNESS_OPERATOR_REPOS`); `files.system_prompt(slug: str, cwd: Path, mode: str, repos: Path | None = None) -> str`; `files.argv(...)` unchanged in signature, reads `settings.operator_repos_dir`.
+- Produces: `Settings.operator_repos: Path | None = None` (env `HARNESS_OPERATOR_REPOS`); `files.system_prompt(slug: str, cwd: Path, mode: str, repos: Path | None = None) -> str`; `files.argv(...)` unchanged in signature, reads `settings.operator_repos`.
 
 - [ ] **Step 1: Write the failing tests** in `tests/operator/test_files.py`
 
@@ -55,7 +55,7 @@ def test_system_prompt_names_the_repos_folder():
 
 
 def test_argv_adds_the_repos_folder_only_when_set():
-    s = Settings(claude_command=["claude"], operator_repos_dir=Path("/var/lib/harness/repos"))
+    s = Settings(claude_command=["claude"], operator_repos=Path("/var/lib/harness/repos"))
     out = files.argv(s, Path("/m.json"), Path("/s.json"), "P", None)
     assert out == ["claude", "--mcp-config", "/m.json",
                    "--dangerously-load-development-channels", "server:harness",
@@ -66,7 +66,7 @@ def test_argv_adds_the_repos_folder_only_when_set():
 
 
 def test_repos_dir_defaults_to_unset():
-    assert Settings().operator_repos_dir is None
+    assert Settings().operator_repos is None
 ```
 
 `test_system_prompt_exact` and `test_argv_with_and_without_session` stay as they are: they pin the unset case.
@@ -78,10 +78,10 @@ Expected: 3 failures (`unexpected keyword` / `TypeError` / `AttributeError`).
 
 - [ ] **Step 3: Implement**
 
-- `config.py`: `operator_repos_dir: Path | None = None` with a one-line comment: the Operator's own git repos (scripts/setup-operator-user.sh); unset, the Operator has none.
+- `config.py`: `operator_repos: Path | None = None` with a one-line comment: the Operator's own git repos (scripts/setup-operator-user.sh); unset, the Operator has none.
 - `files.system_prompt`: append the sentence from the test, exactly, when `repos` is given.
-- `files.argv`: insert `"--add-dir", str(settings.operator_repos_dir)` right after the `--settings` pair when set.
-- `service.py:145`: pass `self.settings.operator_repos_dir` as `repos`.
+- `files.argv`: insert `"--add-dir", str(settings.operator_repos)` right after the `--settings` pair when set.
+- `service.py:145`: pass `self.settings.operator_repos` as `repos`.
 
 - [ ] **Step 4: Run the suite**
 

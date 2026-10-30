@@ -93,7 +93,7 @@ lets the owner run one command as the Operator, never the reverse.
 
 ## The Operator side
 
-- The backend gets a setting, `operator_repos_dir` (`HARNESS_OPERATOR_REPOS`), unset by
+- The backend gets a setting, `operator_repos` (`HARNESS_OPERATOR_REPOS`), unset by
   default. When set:
   - the Operator is launched with `--add-dir <that path>`, so its file tools work there as they
     do in its working directory;

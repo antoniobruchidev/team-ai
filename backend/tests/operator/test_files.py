@@ -145,7 +145,7 @@ def test_system_prompt_names_the_repos_folder():
 
 
 def test_argv_adds_the_repos_folder_only_when_set():
-    s = Settings(claude_command=["claude"], operator_repos_dir=Path("/var/lib/harness/repos"))
+    s = Settings(claude_command=["claude"], operator_repos=Path("/var/lib/harness/repos"))
     out = files.argv(s, Path("/m.json"), Path("/s.json"), "P", None)
     assert out == ["claude", "--mcp-config", "/m.json",
                    "--dangerously-load-development-channels", "server:harness",
@@ -156,4 +156,10 @@ def test_argv_adds_the_repos_folder_only_when_set():
 
 
 def test_repos_dir_defaults_to_unset():
-    assert Settings().operator_repos_dir is None
+    assert Settings().operator_repos is None
+
+
+def test_repos_dir_is_read_from_harness_operator_repos(monkeypatch):
+    # The name the setup script and the guide print for .env.
+    monkeypatch.setenv("HARNESS_OPERATOR_REPOS", "/var/lib/harness/repos")
+    assert Settings().operator_repos == Path("/var/lib/harness/repos")

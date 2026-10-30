@@ -111,6 +111,6 @@ def argv(settings: Settings, mcp_config: Path, settings_file: Path, prompt: str,
         # The session shows a one-time confirmation for it at startup, in the terminal pane.
         "--dangerously-load-development-channels", f"server:{SERVER_NAME}",
         "--settings", str(settings_file),
-        *(["--add-dir", str(settings.operator_repos_dir)] if settings.operator_repos_dir else []),
+        *(["--add-dir", str(settings.operator_repos)] if settings.operator_repos else []),
         "--append-system-prompt", prompt,
     ] + (["--resume", session_id] if session_id else [])

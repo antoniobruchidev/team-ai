@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     operator_python: Path | None = None  # runs the MCP server; None: the backend's own python
     operator_kill: str = "/usr/bin/kill"
     # The operator's own git repos (scripts/setup-operator-user.sh); unset, it has none.
-    operator_repos_dir: Path | None = None
+    operator_repos: Path | None = None
     # Phone voice: a local faster-whisper worker run under its own Python.
     voice_python: Path = Path.home() / ".local/share/eyeball-voice/bin/python"
     voice_model: str = "Systran/faster-whisper-large-v3"
