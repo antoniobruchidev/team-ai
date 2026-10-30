@@ -9,11 +9,6 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
 - **Export through the phone's share menu** (`navigator.share` with the file) instead of a
   download.
 
-## Workflows
-
-- **Rename from the UI.** Delete is in the workflow menus; renaming still means editing the
-  file.
-
 ## Operator terminal pane
 
 - **`server:harness - no MCP server configured with that name` at startup** (2026-10-26, when

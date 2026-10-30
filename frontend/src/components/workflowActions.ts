@@ -92,6 +92,44 @@ export async function deleteWorkflow(slug: string): Promise<void> {
   }
 }
 
+/** Moves the heard marks of the phone's replies (phone/Replies.tsx) to the renamed slug. */
+function moveHeard(from: string, to: string) {
+  try {
+    const heard = localStorage.getItem(`harness.heard.${from}`)
+    if (heard !== null) localStorage.setItem(`harness.heard.${to}`, heard)
+    localStorage.removeItem(`harness.heard.${from}`)
+  } catch {
+    // storage blocked: the replies only buzz again
+  }
+}
+
+export async function renameWorkflow(slug: string): Promise<void> {
+  try {
+    const row = (await api.workflows()).find((r) => r.slug === slug)
+    if (!row) return
+    if (row.source === 'example' || row.has_example) {
+      toast(`"${row.name}" is a shipped example and cannot be renamed.`)
+      return
+    }
+    const name = window.prompt('New name of the workflow', row.name)?.trim()
+    if (!name || name === row.name) return
+    try {
+      const { workflow, warnings } = await api.renameWorkflow(slug, name)
+      if (workflow.slug !== slug) moveHeard(slug, workflow.slug)
+      if (warnings.length) window.alert(warnings.join('\n'))
+      openWorkflow(workflow.slug)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        toast(err.detail === 'stop the operator and the run first'
+          ? 'Stop the operator and the run before renaming the workflow.'
+          : `A workflow named "${name}" already exists.`)
+      } else throw err
+    }
+  } catch (err) {
+    toast(`Could not rename the workflow: ${err instanceof Error ? err.message : String(err)}`)
+  }
+}
+
 /** Downloads the workflow as it is on screen, as <slug>.json. */
 export function exportWorkflow(wf: Workflow) {
   const url = URL.createObjectURL(new Blob([JSON.stringify(wf, null, 2)], { type: 'application/json' }))

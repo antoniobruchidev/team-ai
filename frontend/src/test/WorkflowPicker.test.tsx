@@ -13,10 +13,11 @@ vi.mock('../components/workflowActions', () => ({
   openWorkflowFromDisk: vi.fn(),
   exportWorkflow: vi.fn(),
   deleteWorkflow: vi.fn(),
+  renameWorkflow: vi.fn(),
 }))
 
 import { api } from '../api/client'
-import { deleteWorkflow, exportWorkflow, newWorkflow, openWorkflowFromDisk } from '../components/workflowActions'
+import { deleteWorkflow, exportWorkflow, newWorkflow, openWorkflowFromDisk, renameWorkflow } from '../components/workflowActions'
 import { useWorkflow } from '../store/workflow'
 import WorkflowPicker from '../components/WorkflowPicker'
 import type { WorkflowListItem } from '../types'
@@ -113,6 +114,17 @@ describe('WorkflowPicker', () => {
     render(<WorkflowPicker slug="current" name="Current" onPick={() => {}} />)
     await userEvent.click(screen.getByRole('button', { name: /Current/ }))
     expect(await screen.findByText('Failed to load workflows')).toBeTruthy()
+  })
+
+  it('offers Rename… right after Delete…, for the workflow on screen', async () => {
+    useWorkflow.setState({ workflow: { slug: 'current', name: 'Current' } as never })
+    render(<WorkflowPicker slug="current" name="Current" onPick={() => {}} />)
+    await userEvent.click(screen.getByRole('button', { name: /Current/ }))
+    await screen.findByRole('menuitem', { name: 'Delete…' })
+    const labels = screen.getAllByRole('menuitem').map((b) => b.textContent)
+    expect(labels[labels.indexOf('Delete…') + 1]).toBe('Rename…')
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Rename…' }))
+    expect(renameWorkflow).toHaveBeenCalledWith('current')
   })
 
   it('offers New, Open, Export and Delete of the workflow on screen', async () => {

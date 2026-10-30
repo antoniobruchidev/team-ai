@@ -2,11 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
-  return { ...actual, api: { createWorkflow: vi.fn(), importWorkflow: vi.fn(), workflows: vi.fn(), deleteWorkflow: vi.fn() } }
+  return { ...actual, api: { createWorkflow: vi.fn(), importWorkflow: vi.fn(), workflows: vi.fn(), deleteWorkflow: vi.fn(), renameWorkflow: vi.fn() } }
 })
 
 import { ApiError, api } from '../api/client'
-import { deleteWorkflow, exportWorkflow, nav, newWorkflow, openWorkflowFile } from '../components/workflowActions'
+import { deleteWorkflow, exportWorkflow, nav, newWorkflow, openWorkflowFile, renameWorkflow } from '../components/workflowActions'
 import { useToasts } from '../store/toasts'
 import type { Workflow, WorkflowListItem } from '../types'
 
@@ -26,6 +26,7 @@ const toasts = () => useToasts.getState().items.map((t) => t.text)
 
 beforeEach(() => {
   vi.mocked(api.deleteWorkflow).mockReset()
+  vi.mocked(api.renameWorkflow).mockReset()
   vi.spyOn(nav, 'go').mockImplementation(() => {})
   useToasts.setState({ items: [] })
 })
@@ -135,5 +136,70 @@ describe('workflow actions', () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     await deleteWorkflow('only')
     expect(nav.go).toHaveBeenCalledWith('/')
+  })
+
+  it('Rename asks with the current name and opens the new slug', async () => {
+    vi.mocked(api.workflows).mockResolvedValue([row('combo')])
+    const prompt = vi.spyOn(window, 'prompt').mockReturnValue('Condo')
+    vi.mocked(api.renameWorkflow).mockResolvedValue({ workflow: { ...WF, slug: 'condo' }, warnings: [] })
+    await renameWorkflow('combo')
+    expect(prompt).toHaveBeenCalledWith('New name of the workflow', 'COMBO')
+    expect(api.renameWorkflow).toHaveBeenCalledWith('combo', 'Condo')
+    expect(nav.go).toHaveBeenCalledWith('/?workflow=condo')
+  })
+
+  it('Rename moves the heard list', async () => {
+    localStorage.setItem('harness.heard.combo', '["1:1"]')
+    vi.mocked(api.workflows).mockResolvedValue([row('combo')])
+    vi.spyOn(window, 'prompt').mockReturnValue('Condo')
+    vi.mocked(api.renameWorkflow).mockResolvedValue({ workflow: { ...WF, slug: 'condo' }, warnings: [] })
+    await renameWorkflow('combo')
+    expect(localStorage.getItem('harness.heard.condo')).toBe('["1:1"]')
+    expect(localStorage.getItem('harness.heard.combo')).toBeNull()
+    localStorage.removeItem('harness.heard.condo')
+  })
+
+  it('Rename does nothing on cancel, blank or the same name', async () => {
+    vi.mocked(api.workflows).mockResolvedValue([row('combo')])
+    vi.spyOn(window, 'prompt').mockReturnValueOnce(null).mockReturnValueOnce('  ').mockReturnValueOnce(' COMBO ')
+    await renameWorkflow('combo')
+    await renameWorkflow('combo')
+    await renameWorkflow('combo')
+    expect(api.renameWorkflow).not.toHaveBeenCalled()
+    expect(nav.go).not.toHaveBeenCalled()
+  })
+
+  it('Rename refuses an example', async () => {
+    vi.mocked(api.workflows).mockResolvedValue([row('ex', { source: 'example' })])
+    const prompt = vi.spyOn(window, 'prompt')
+    await renameWorkflow('ex')
+    expect(prompt).not.toHaveBeenCalled()
+    expect(api.renameWorkflow).not.toHaveBeenCalled()
+    expect(toasts()).toEqual(['"EX" is a shipped example and cannot be renamed.'])
+  })
+
+  it('Rename shows warnings before opening', async () => {
+    vi.mocked(api.workflows).mockResolvedValue([row('combo')])
+    vi.spyOn(window, 'prompt').mockReturnValue('Condo')
+    const order: string[] = []
+    vi.spyOn(window, 'alert').mockImplementation((t) => void order.push(`alert:${t}`))
+    vi.mocked(nav.go).mockImplementation((u) => void order.push(`go:${u}`))
+    vi.mocked(api.renameWorkflow).mockResolvedValue({ workflow: { ...WF, slug: 'condo' }, warnings: ['tickets still name combo'] })
+    await renameWorkflow('combo')
+    expect(order).toEqual(['alert:tickets still name combo', 'go:/?workflow=condo'])
+  })
+
+  it('Rename toasts a live workflow and a taken name', async () => {
+    vi.mocked(api.workflows).mockResolvedValue([row('combo')])
+    vi.spyOn(window, 'prompt').mockReturnValue('Condo')
+    vi.mocked(api.renameWorkflow)
+      .mockRejectedValueOnce(new ApiError(409, 'stop the operator and the run first'))
+      .mockRejectedValueOnce(new ApiError(409, 'workflow already exists'))
+    await renameWorkflow('combo')
+    await renameWorkflow('combo')
+    expect(toasts()).toEqual([
+      'Stop the operator and the run before renaming the workflow.',
+      'A workflow named "Condo" already exists.',
+    ])
   })
 })

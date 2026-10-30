@@ -7,10 +7,11 @@ vi.mock('../components/workflowActions', () => ({
   openWorkflowFromDisk: vi.fn(),
   exportWorkflow: vi.fn(),
   deleteWorkflow: vi.fn(),
+  renameWorkflow: vi.fn(),
 }))
 
 import CanvasMenu from '../components/CanvasMenu'
-import { deleteWorkflow, exportWorkflow, newWorkflow, openWorkflowFromDisk } from '../components/workflowActions'
+import { deleteWorkflow, exportWorkflow, newWorkflow, openWorkflowFromDisk, renameWorkflow } from '../components/workflowActions'
 import { useWorkflow } from '../store/workflow'
 import type { Workflow } from '../types'
 
@@ -58,6 +59,14 @@ describe('CanvasMenu', () => {
     await userEvent.click(item('Remove'))
     expect(removeNode).toHaveBeenCalledWith('txt')
     expect(onClose).toHaveBeenCalledTimes(2)
+  })
+
+  it('offers Rename… right after Delete…, for the workflow on screen', async () => {
+    render(<CanvasMenu x={10} y={10} nodeId={null} onClose={() => {}} />)
+    const labels = screen.getAllByRole('menuitem').map((b) => b.textContent)
+    expect(labels[labels.indexOf('Delete…') + 1]).toBe('Rename…')
+    await userEvent.click(item('Rename…'))
+    expect(renameWorkflow).toHaveBeenCalledWith('flow')
   })
 
   it('greys out the block commands on Goal and Operator', () => {

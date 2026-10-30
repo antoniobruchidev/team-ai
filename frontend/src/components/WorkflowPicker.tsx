@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api/client'
 import { useWorkflow } from '../store/workflow'
 import type { WorkflowListItem } from '../types'
-import { deleteWorkflow, exportWorkflow, newWorkflow, openWorkflow, openWorkflowFromDisk } from './workflowActions'
+import { deleteWorkflow, exportWorkflow, newWorkflow, openWorkflow, openWorkflowFromDisk, renameWorkflow } from './workflowActions'
 
 const OPEN_EVERY_MS = 5_000
 const CLOSED_EVERY_MS = 15_000
@@ -115,6 +115,9 @@ export default function WorkflowPicker({
           </button>
           <button type="button" role="menuitem" className="wf-picker-item" onClick={act(() => deleteWorkflow(slug))}>
             Delete…
+          </button>
+          <button type="button" role="menuitem" className="wf-picker-item" onClick={act(() => renameWorkflow(slug))}>
+            Rename…
           </button>
         </div>
       )}

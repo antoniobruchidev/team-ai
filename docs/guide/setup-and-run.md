@@ -40,6 +40,7 @@ The workflow name in the top bar opens a picker of every workflow. The live ones
 - `Open…` picks a workflow file from the computer and saves it as a new workflow (under a free name if the name is taken).
 - `Export` downloads the workflow on screen as `<slug>.json`.
 - `Delete…` asks first, then deletes the workflow on screen and opens the most recently edited one left. On your copy of an example it deletes only your copy, and the example comes back as it shipped. A shipped example itself cannot be deleted, and a workflow with its Operator or a run going is refused until both are stopped.
+- `Rename…` asks for a new name and moves the workflow to the address made from it, with everything kept: its runs, memory and settings, the Operator's conversation, its tickets and proposals. It is refused while the Operator or a run is going, for a name another workflow already has, and for examples and your copies of them. Old links to the workflow stop working.
 
 Right-clicking a block also offers `Duplicate` (a copy beside it, without wires) and `Remove` (same as the `Delete` key). Goal and Operator have neither, since a workflow has one of each.
 

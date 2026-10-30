@@ -1,7 +1,7 @@
 import { useRef } from 'react'
 import { useWorkflow } from '../store/workflow'
 import { useClamped, useDismiss } from './menuHooks'
-import { deleteWorkflow, exportWorkflow, newWorkflow, openWorkflowFromDisk } from './workflowActions'
+import { deleteWorkflow, exportWorkflow, newWorkflow, openWorkflowFromDisk, renameWorkflow } from './workflowActions'
 
 /** Right-click (long-press on a phone) menu: the workflow's commands, and the block's when one was hit. */
 export default function CanvasMenu({
@@ -54,6 +54,16 @@ export default function CanvasMenu({
         })}
       >
         Delete…
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={run(() => {
+          const wf = useWorkflow.getState().workflow
+          if (wf) return renameWorkflow(wf.slug)
+        })}
+      >
+        Rename…
       </button>
       <div className="menu-sep" />
       <div className="menu-label">{node ? node.title || node.type : 'Block'}</div>
