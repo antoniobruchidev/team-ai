@@ -8,6 +8,7 @@ vi.mock('../api/client', async (importOriginal) => {
 import { ApiError, api } from '../api/client'
 import { deleteWorkflow, exportWorkflow, nav, newWorkflow, openWorkflowFile, renameWorkflow } from '../components/workflowActions'
 import { useToasts } from '../store/toasts'
+import { useWorkflow } from '../store/workflow'
 import type { Workflow, WorkflowListItem } from '../types'
 
 const WF = { version: 1, name: 'My Flow', slug: 'my-flow', revision: 3, nodes: [], edges: [] } as unknown as Workflow
@@ -202,4 +203,43 @@ describe('workflow actions', () => {
       'A workflow named "Condo" already exists.',
     ])
   })
+
+  it('Rename saves unsaved edits first', async () => {
+    vi.mocked(api.workflows).mockResolvedValue([row('combo')])
+    vi.spyOn(window, 'prompt').mockReturnValue('Condo')
+    const order: string[] = []
+    const save = vi.fn(async () => {
+      order.push('save')
+      useWorkflow.setState({ workflow: null, dirty: false })
+    })
+    useWorkflow.setState({ workflow: { ...WF, slug: 'combo' }, dirty: true, save })
+    vi.mocked(api.renameWorkflow).mockImplementation(async () => {
+      order.push('rename')
+      return { workflow: { ...WF, slug: 'condo' }, warnings: [] }
+    })
+    await renameWorkflow('combo')
+    expect(order).toEqual(['save', 'rename'])
+    useWorkflow.setState({ workflow: null, dirty: false })
+  })
+
+  it('Rename stops when the unsaved edits cannot be saved', async () => {
+    vi.mocked(api.workflows).mockResolvedValue([row('combo')])
+    vi.spyOn(window, 'prompt').mockReturnValue('Condo')
+    useWorkflow.setState({ workflow: { ...WF, slug: 'combo' }, dirty: true, save: vi.fn(async () => {}) })
+    await renameWorkflow('combo')
+    expect(api.renameWorkflow).not.toHaveBeenCalled()
+    expect(toasts()).toEqual(['Could not save the workflow before renaming it.'])
+    useWorkflow.setState({ workflow: null, dirty: false })
+  })
+
+  it('Rename shows why a name with leftover history is refused', async () => {
+    vi.mocked(api.workflows).mockResolvedValue([row('combo')])
+    vi.spyOn(window, 'prompt').mockReturnValue('Condo')
+    vi.mocked(api.renameWorkflow).mockRejectedValue(
+      new ApiError(409, 'a deleted workflow with that name left its history; pick another name'),
+    )
+    await renameWorkflow('combo')
+    expect(toasts()).toEqual(['A deleted workflow named "Condo" left its history; pick another name.'])
+  })
 })
+

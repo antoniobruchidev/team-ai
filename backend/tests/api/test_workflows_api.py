@@ -230,3 +230,17 @@ def test_rename_reports_a_failed_step_as_a_warning(api, monkeypatch):
     r = _rename(api, "combo-fees", "Condo fees")
     assert r.status_code == 200
     assert r.json()["warnings"] == ["tickets still name combo-fees"]
+
+
+def test_rename_never_overwrites_a_workflow_that_appeared_meanwhile(api, monkeypatch, settings):
+    _wf(api, "Combo fees")
+    other = _wf(api, "Condo fees")
+    before = (settings.data_dir / "workflows" / "condo-fees.json").read_text()
+    store = api.app.state.workflow_store
+    real = store._exists
+    monkeypatch.setattr(store, "_exists", lambda slug: False if slug == "condo-fees" else real(slug))
+    r = _rename(api, "combo-fees", "Condo fees")
+    assert r.status_code == 409
+    assert (settings.data_dir / "workflows" / "condo-fees.json").read_text() == before
+    assert api.get("/api/workflows/combo-fees").status_code == 200
+    assert other["slug"] == "condo-fees"

@@ -82,6 +82,18 @@ class WorkflowStore:
             Path(tmp).unlink(missing_ok=True)
             raise
 
+    def save_new(self, wf: Workflow) -> None:
+        """Like save, but never over an existing file: FileExistsError if the slug is taken."""
+        path = self._path(wf.slug)
+        text = json.dumps(wf.model_dump(mode="json"), indent=2, sort_keys=True)
+        fd, tmp = tempfile.mkstemp(dir=self.dir, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(text)
+            os.link(tmp, path)  # fails if the file exists, never overwrites
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+
     def create(self, name: str) -> Workflow:
         slug = slugify(name)
         if not slug:

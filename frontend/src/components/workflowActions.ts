@@ -1,5 +1,6 @@
 import { ApiError, api } from '../api/client'
 import { useToasts } from '../store/toasts'
+import { useWorkflow } from '../store/workflow'
 import type { Workflow } from '../types'
 
 /** Page navigation, behind an object so tests can replace it (jsdom cannot navigate). */
@@ -113,6 +114,14 @@ export async function renameWorkflow(slug: string): Promise<void> {
     }
     const name = window.prompt('New name of the workflow', row.name)?.trim()
     if (!name || name === row.name) return
+    const edits = useWorkflow.getState()
+    if (edits.dirty && edits.workflow?.slug === slug) {
+      await edits.save() // an edit still waiting for autosave would land on the old slug
+      if (useWorkflow.getState().dirty) {
+        toast('Could not save the workflow before renaming it.')
+        return
+      }
+    }
     try {
       const { workflow, warnings } = await api.renameWorkflow(slug, name)
       if (workflow.slug !== slug) moveHeard(slug, workflow.slug)
@@ -120,9 +129,9 @@ export async function renameWorkflow(slug: string): Promise<void> {
       openWorkflow(workflow.slug)
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        toast(err.detail === 'stop the operator and the run first'
-          ? 'Stop the operator and the run before renaming the workflow.'
-          : `A workflow named "${name}" already exists.`)
+        if (err.detail === 'stop the operator and the run first') toast('Stop the operator and the run before renaming the workflow.')
+        else if (String(err.detail).startsWith('a deleted workflow')) toast(`A deleted workflow named "${name}" left its history; pick another name.`)
+        else toast(`A workflow named "${name}" already exists.`)
       } else throw err
     }
   } catch (err) {

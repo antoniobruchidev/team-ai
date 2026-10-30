@@ -225,7 +225,10 @@ async def rename_workflow(slug: str, body: RenameRequest, request: Request) -> d
         if await state.run_store.slug_has_rows(new):
             raise HTTPException(409, "a deleted workflow with that name left its history; pick another name")
         wf = wf.model_copy(update={"slug": new, "name": name, "revision": wf.revision + 1})
-        store.save(wf)
+        try:
+            store.save_new(wf)  # a workflow created under `new` meanwhile is never overwritten
+        except FileExistsError:
+            raise HTTPException(409, "workflow already exists")
         try:
             await state.run_store.rename_workflow(slug, new)
         except Exception:
