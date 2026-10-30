@@ -59,7 +59,7 @@ git clone --no-local --upload-pack='sudo -n -u harness-operator git-upload-pack'
   /var/lib/harness/repos/<name> ~/<where you keep it>
 ```
 
-The clone saves that command, so a later `git pull` needs nothing extra. A change you want goes to the Operator as a request; only the Operator writes in its repos.
+The clone saves that command, so a later `git pull` needs nothing extra. `scripts/clone-operator-repo.sh` does the same for you: it lists the Operator's repos, asks which one, and clones it into `/media/dev/operator-repos/<name>`; run it again with the same name to pull. A change you want goes to the Operator as a request; only the Operator writes in its repos.
 
 Why not `git config safe.directory`: git refuses to clone a repo another user owns because such a repo can run code as you on clone or pull (CVE-2024-32004). `safe.directory` would switch that off for repos the Operator wrote, and the Operator reads the web. Through the sudo rule, git reads the repo as the Operator, so nothing in it runs as you.
 
