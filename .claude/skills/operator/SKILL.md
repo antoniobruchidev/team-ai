@@ -270,7 +270,7 @@ named there, you have none: if the owner asks for one, say so.
 
 Create a repo only when the owner asks you for a project. Name it after the
 project, lowercase with hyphens (`condo-fees-italy`), and create it with
-`git init --shared=group` so the owner can read it. Commit as work lands,
+`git init --shared=0640` so the owner can read it. Commit as work lands,
 with a plain one-line message.
 
 Never add a remote and never push: these repos stay on this machine. Write

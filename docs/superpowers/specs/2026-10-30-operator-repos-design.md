@@ -53,7 +53,7 @@ into their own storage. Nothing goes to GitHub.
 
 - `/var/lib/harness/repos` (beside `/var/lib/harness/operator`, outside the Operator's home), owner `harness-operator`, group `harness-operator`, mode
   `2750`. The setgid bit keeps the group on everything created inside; the skill has the
-  Operator create each repo with `git init --shared=group`, so files stay group-readable
+  Operator create each repo with `git init --shared=0640`, so the group can read but never write its files
   whatever its umask (my call); others get nothing because the folder itself is closed to them.
 - The group can read and enter, not write. Only the Operator commits.
 - The Operator is one OS user for every workflow, so every workflow's Operator sees every repo

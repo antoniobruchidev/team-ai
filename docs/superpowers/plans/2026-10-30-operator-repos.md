@@ -17,7 +17,7 @@
 - Operator home `/var/lib/harness-operator`: mode `700`.
 - Sudo rule: `$OWNER ALL=(harness-operator) NOPASSWD: <command -v git-upload-pack>` (this machine: `/usr/bin/git-upload-pack`), in the existing `/etc/sudoers.d/harness-operator`, validated with `visudo -cf`.
 - No `safe.directory` entry is written anywhere.
-- New repos: `git init --shared=group`. No remote is ever added.
+- New repos: `git init --shared=0640`. No remote is ever added.
 - `.env` line: `HARNESS_OPERATOR_REPOS=/var/lib/harness/repos`.
 - No new Claude Code permission rules (`write_settings` is unchanged).
 - The setting applies in both `edit` and `monitor` modes.
@@ -135,7 +135,7 @@ git commit -m "feat(operator): a repos folder of its own, passed with --add-dir 
   - Then a smoke test, as the owner:
 
     ```bash
-    sudo -u harness-operator git init -q --shared=group /var/lib/harness/repos/smoke
+    sudo -u harness-operator git init -q --shared=0640 /var/lib/harness/repos/smoke
     sudo -u harness-operator git -C /var/lib/harness/repos/smoke commit -q --allow-empty -m one
     git clone --no-local --upload-pack='sudo -n -u harness-operator git-upload-pack' \
       -c remote.origin.uploadpack='sudo -n -u harness-operator git-upload-pack' \
@@ -174,7 +174,7 @@ git commit -m "feat(setup): the Operator's repos folder, its home closed, clone 
 
 - [ ] **Step 1: Write the section.** In the skill's voice (second person, short paragraphs). It says:
   - The folder is named in your system prompt. With no folder there, you have no repos: say so if the owner asks for one.
-  - Create a repo only when the owner asks for a project. Name it after the project in lowercase with hyphens (e.g. `condo-fees-italy`). Create it with `git init --shared=group` so the owner can read it.
+  - Create a repo only when the owner asks for a project. Name it after the project in lowercase with hyphens (e.g. `condo-fees-italy`). Create it with `git init --shared=0640` so the owner can read it.
   - Commit as work lands, with a plain one-line message.
   - Never add a remote and never push. Write nowhere else outside the TeamAI checkout.
   - The owner reads a repo by cloning it, so a change they want comes to you as a request. Make it, then commit.
