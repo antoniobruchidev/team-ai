@@ -100,3 +100,7 @@ Residuals from the Codespace node, Preview and the build route (see `docs/guide/
 - **Node settings `keep`, `time_limit` and `ref` are not in `code_texts`.** The run-time approval card shows them.
 - **`keep_awake` may wake a Codespace whose delete failed.** The next reap retries the delete.
 - **Fine-grained token permission names and machine names are unverified.** Check GitHub's "Permissions required for fine-grained personal access tokens" page and `gh api repos/<owner>/<repo>/codespaces/machines`, then write them into the guide.
+
+## Packaging
+
+- **The installer does the Operator setup.** When TeamAI gets an install package, its install step runs what `scripts/setup-operator-user.sh` does: the `harness-operator` user and its closed home, `/var/lib/harness/operator` and `/var/lib/harness/repos`, the owner's group membership, both sudo rules, and the four `HARNESS_OPERATOR_*` lines in `.env`. It asks once which user owns TeamAI (or takes the installing user). Left as first-run steps: the Operator's Claude `/login` and the owner's re-login for the group. Decide whether the package ships its own `claude` for the Operator or keeps the copy step. Running the Operator as the owner then becomes a developer-only mode, so `HARNESS_OPERATOR_REPOS` without `HARNESS_OPERATOR_OS_USER` no longer happens on a normal install.
