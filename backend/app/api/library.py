@@ -19,6 +19,18 @@ def _proposal_for(p: Principal, version) -> dict | None:
     return version.proposal
 
 
+def _python_texts(spec: LibrarySpec) -> set[str]:
+    """The texts a Python node holding this code could have had: either effect, with or without
+    the network and home network, with default limits or the spec's own."""
+    texts = set()
+    for effect in ("read", "write"):
+        for network, lan in ((False, False), (True, False), (True, True)):
+            for limits in ({}, spec.limits):
+                texts.update(PythonCode().code_texts(PythonCodeConfig(
+                    code=spec.code, effect=effect, network=network, lan=lan, limits=limits)))
+    return texts
+
+
 @router.get("/library")
 async def list_library(request: Request, p: Principal = Depends(principal)) -> list[dict]:
     state = request.app.state
@@ -45,8 +57,7 @@ async def list_library(request: Request, p: Principal = Depends(principal)) -> l
 async def create_version(spec: LibrarySpec, request: Request, p: Principal = Depends(require_owner)) -> dict:
     state = request.app.state
     # The code of a Python node the operator wrote: only its proposal may approve it.
-    if any(state.code_gate.waits(t) for e in ("read", "write")
-           for t in PythonCode().code_texts(PythonCodeConfig(code=spec.code, effect=e))):
+    if any(state.code_gate.waits(t) for t in _python_texts(spec)):
         return JSONResponse({"error": "code_waits_for_approval"}, status_code=409)
     async with state.library_lock:  # one publish at a time with the operator's approved proposals
         try:

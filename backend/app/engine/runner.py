@@ -170,6 +170,12 @@ class NodeContext:
                 return []
             wires = storage_wiring(wf, node.id, m.registry)
             texts = texts_for_node(wf, running, m.registry, wires)
+            # The wired Storage nodes' own texts too: an apply may raise a cap while this node
+            # runs again without the Storage node running (and passing the gate) again.
+            by_id = {n.id: n for n in wf.nodes}
+            for sid in sorted({w.storage_id for w in wires}):
+                src = by_id[sid]
+                texts += m.registry.get(src.type).code_texts(m.registry.parse_config(src.type, src.config))
         except NodeError:
             raise
         except Exception:  # noqa: BLE001 - fails closed, as the gate does

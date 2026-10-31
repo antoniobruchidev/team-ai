@@ -332,3 +332,40 @@ async def test_dropped_wire_fails_the_node(manager, sb, monkeypatch):
     monkeypatch.setattr("app.engine.runner.storage_wiring", lambda *a: [])
     assert await _failures(manager, wf) == ["storage media: not mounted"]
     assert sb.calls == []
+
+
+async def test_a_storage_cap_raised_by_an_apply_waits_for_approval(manager, sb, tmp_path):
+    """The Storage node ran with its approved cap; an apply raises it while a code node loops on."""
+    release = tmp_path / "release"
+    slow = (f"import os, time\nwhile not os.path.exists({str(release)!r}):\n    time.sleep(0.02)\n"
+            "result = 1")
+
+    def wf(cap):
+        return Workflow(
+            name="T", slug="t",
+            nodes=[Node(id="s1", type="storage", config={"kind": "managed", "access": "read-write", "cap_gb": cap}),
+                   Node(id="slow", type="python_code", config={"code": slow, "inputs": []}),
+                   Node(id="py", type="python_code", config={"code": "result = 1", "storage": ["media"]}),
+                   Node(id="goal", type="goal", config={"objective": "o"})],
+            edges=[Edge(id="e1", source="s1", source_port="files", target="py", target_port="media"),
+                   Edge(id="e0", source="slow", source_port="result", target="py", target_port="input"),
+                   Edge(id="e2", source="py", source_port="result", target="goal", target_port="result")],
+        )
+
+    await _approve(manager, wf(10))
+    rec = await manager.start(wf(10))
+    for _ in range(2000):
+        events = await manager.run_store.events(rec.id)
+        if any(e.type == "node_finished" and e.node_id == "s1" for e in events) and \
+                any(e.type == "node_started" and e.node_id == "slow" for e in events):
+            break
+        await asyncio.sleep(0.01)
+    await manager.apply(rec.id, wf(500), "operator")
+    release.write_text("go")
+    for _ in range(2000):
+        if not manager.is_live(rec.id):
+            break
+        await asyncio.sleep(0.01)
+    events = await manager.run_store.events(rec.id)
+    fails = [e.payload["error"] for e in events if e.type == "node_failed" and e.node_id == "py"]
+    assert fails == [CODE_WAITS]

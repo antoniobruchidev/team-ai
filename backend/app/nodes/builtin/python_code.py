@@ -30,6 +30,8 @@ class PythonCodeConfig(BaseModel):
     def _storage(self) -> "PythonCodeConfig":
         if self.lan and not self.network:
             raise ValueError("lan needs network")
+        if not all(n.isidentifier() for n in self.storage):  # each names a folder: /storage/<name>
+            raise ValueError("storage names must be identifiers")
         clash = set(self.storage) & set(self.inputs)
         if clash:
             raise ValueError(f"storage names must differ from inputs: {sorted(clash)}")

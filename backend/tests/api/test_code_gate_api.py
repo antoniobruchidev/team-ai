@@ -194,6 +194,20 @@ def test_library_post_of_code_seen_unapproved_is_409(client, operator):
     assert client.post("/api/library", json={**SPEC, "code": "out = 'fresh'", "secrets": []}).status_code == 201
 
 
+def test_library_post_of_code_seen_unapproved_with_network_and_limits_is_409(client, operator):
+    from test_library_api import SPEC, fake
+
+    fake(client)
+    config = {"code": X_CODE, "inputs": [], "network": True, "lan": True, "limits": {"memory_mb": 2048}}
+    _operator_put(client, operator, {**PY, "config": config})
+    asks = {"network": True, "lan": True, "limits": {"memory_mb": 2048}}
+    # as the operator wrote it, or with the home network dropped
+    for spec in ({**SPEC, **asks}, {**SPEC, **asks, "lan": False}):
+        r = client.post("/api/library", json={**spec, "code": X_CODE, "secrets": []})
+        assert r.status_code == 409, r.text
+    assert client.get("/api/library").json() == []
+
+
 def test_a_decided_proposal_approves_code_seen_unapproved(client, operator):
     wf, _ = _operator_put(client, operator, {**PY, "config": {"code": X_CODE, "inputs": []}})
     gate = client.app.state.code_gate

@@ -189,3 +189,16 @@ async def test_lan_reaches_the_sandbox(monkeypatch):
     monkeypatch.setattr(runner, "get_sandbox", lambda: sb)
     await runner.run_python("result = 1", {}, ["result"], 30, lambda m: None, lambda: False, network=True, lan=True)
     assert sb.calls[-1]["network"] is True and sb.calls[-1]["lan"] is True
+
+
+@pytest.mark.parametrize("name", ["../usr", "", "a b", "1x"])
+def test_storage_names_must_be_identifiers(name):
+    with pytest.raises(ValueError, match="identifiers"):
+        PythonCodeConfig(storage=[name])
+
+
+def test_library_storage_input_names_must_be_identifiers():
+    from app.library.spec import LibrarySpec
+    with pytest.raises(ValueError, match="identifiers"):
+        LibrarySpec(name="n", title="t", description="d", effect="read", code="",
+                    inputs=[{"name": "../usr", "type": "storage", "description": "x"}], outputs=[])
