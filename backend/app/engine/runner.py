@@ -173,15 +173,19 @@ class NodeContext:
             # The wired Storage nodes' own texts too: an apply may raise a cap while this node
             # runs again without the Storage node running (and passing the gate) again.
             by_id = {n.id: n for n in wf.nodes}
-            for sid in sorted({w.storage_id for w in wires}):
-                src = by_id[sid]
-                texts += m.registry.get(src.type).code_texts(m.registry.parse_config(src.type, src.config))
+            own = {sid: m.registry.get(by_id[sid].type).code_texts(
+                       m.registry.parse_config(by_id[sid].type, by_id[sid].config))
+                   for sid in sorted({w.storage_id for w in wires})}
         except NodeError:
             raise
         except Exception:  # noqa: BLE001 - fails closed, as the gate does
             raise NodeError(CODE_WAITS) from None
         if m.code_gate is None or not all(m.code_gate.is_approved(t) for t in texts):
             raise NodeError(CODE_WAITS)
+        for sid, storage_texts in own.items():
+            if not all(m.code_gate.is_approved(t) for t in storage_texts):
+                # Its own proposal approves it (node_id = the Storage node), not this node's.
+                raise NodeError(f"{CODE_WAITS}: Storage node {sid} changed; propose it")
         # A storage port whose wire was dropped (say its Storage config cannot be read) never
         # runs with the raw value in its place.
         for port in declared:
@@ -352,7 +356,8 @@ class RunManager:
         if node_type.effect(config) != "write":
             return True, None
         return await self.write_gate(
-            live, nid, iteration, inputs, called_by=called_by, config=config.model_dump(mode="json")
+            live, nid, iteration, inputs, called_by=called_by, config=config.model_dump(mode="json"),
+            network=node_type.network(config),  # what runs: an apply may have changed the live node
         )
 
     async def _gate(self, live: _LiveRun, nid, iteration, node_type, config, inputs) -> str | None:
@@ -390,6 +395,7 @@ class RunManager:
     async def write_gate(
         self, live: _LiveRun, node_id: str, iteration: int | None, inputs: dict,
         *, called_by: str | None = None, config: dict | None = None,
+        network: tuple[bool, bool] | None = None,
     ) -> tuple[bool, str | None]:
         """Ask the owner, on the canvas and the bot, whether node_id may write with these
         inputs and its saved config (where it writes to: a recipient, a repo); returns
@@ -402,7 +408,7 @@ class RunManager:
             return clip(" ".join(((node.title if node is not None else "") or nid).split()), 80)
 
         caller = f" (called by {title(called_by)} as a tool)" if called_by is not None else ""
-        net = self._network_text(live, node_id)
+        net = network_text(*network) if network is not None else self._network_text(live, node_id)
         text = (f"{clip(live.workflow.name, 80)}: {title(node_id)} wants to run{caller}. "
                 f"{net + '. ' if net else ''}"
                 f"Inputs: {json.dumps(inputs, default=str)[:600]}. "

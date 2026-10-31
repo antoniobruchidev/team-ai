@@ -179,3 +179,37 @@ async def test_no_code_gate_fails_closed(manager):
     [failed] = [e for e in events if e.type == "node_failed" and e.node_id == "py"]
     assert "approval" in failed.payload["error"]
     assert not any(e.type == "node_finished" and e.node_id == "py" for e in events)
+
+
+async def test_the_write_page_names_the_network_of_the_bound_config(manager, tmp_path):
+    """p is launched with network on and waits on the slot; an apply turns its network off."""
+    from app.engine.graph import RunSettings
+    release = tmp_path / "release"
+    slow = (f"import os, time\nwhile not os.path.exists({str(release)!r}):\n    time.sleep(0.02)\n"
+            "result = 1")
+    code = "result = 'sent'"
+
+    def wf(network):
+        return Workflow(
+            name="Flow", slug="flow", settings=RunSettings(concurrency=1),
+            nodes=[Node(id="goal", type="goal", config={"objective": "o"}),
+                   Node(id="slow", type="python_code", config={"code": slow, "inputs": []}),
+                   Node(id="p", type="python_code", title="Send",
+                        config={"code": code, "inputs": [], "effect": "write", "network": network})],
+            edges=[Edge(id="e1", source="slow", source_port="result", target="goal", target_port="result")],
+        )
+
+    await manager.code_gate.approve([f"effect:read\n{slow}", f"effect:write\nnetwork:on\n{code}",
+                                     f"effect:write\n{code}"], "owner")
+    rec = await manager.start(wf(True))
+    for _ in range(2000):
+        if any(e.type == "node_started" and e.node_id == "slow" for e in await manager.run_store.events(rec.id)):
+            break
+        await asyncio.sleep(0.01)
+    await manager.apply(rec.id, wf(False), "operator")
+    release.write_text("go")
+    await _until(lambda: any(o["kind"] != "page" or "wants to run" in o["text"]
+                             for o in manager.escalations.opened), timeout=20)
+    [page] = [o for o in manager.escalations.opened if "wants to run" in o["text"]]
+    assert "wants to run. network: on. Inputs:" in page["text"]
+    await manager.stop(rec.id)

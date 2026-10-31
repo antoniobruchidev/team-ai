@@ -212,6 +212,10 @@ scratch space, unless a Storage node is wired to it.
   wiring itself are part of the code's approval text: changing any of them,
   or wiring the code to a different Storage node, asks again. Propose the node
   and wait for the proposal wake.
+- **A Storage node's own change needs its own proposal.** Changing a Storage
+  node's path, access or cap needs a proposal with `node_id` = the Storage
+  node (the code node's proposal does not cover it); until then the code fails
+  with `code waits for the owner's approval: Storage node <id> changed; propose it`.
 - **Some folders are always refused**, even if approved: the home folder and
   anything containing it, `/` and the system folders, TeamAI's token folder,
   the TeamAI checkout with its `.env` and `data/`, the operator's home and

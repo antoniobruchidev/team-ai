@@ -220,3 +220,69 @@ async def test_ready_marker_never_follows_a_planted_link(tmp_path):
     await envs.ensure(["a==1"])
     assert victim.read_text() == "keep"
     assert not (envs._dir(["a==1"]) / ".ready").is_symlink()
+
+
+async def test_console_scripts_named_python_something_are_not_interpreters(tmp_path):
+    """pip may install a console script such as bin/python-dotenv; it is not an interpreter."""
+    async def run(cmd):
+        fake_venv(cmd)
+        if "pip" in cmd:
+            script = Path(cmd[0]).parent / "python-foo"
+            script.write_text("#!/bin/sh\n")
+            script.chmod(0o755)
+        return 0, ""
+
+    envs = LibraryEnvs(tmp_path, run=run)
+    assert Path(await envs.ensure(["a==1"])).resolve() == Path(sys.executable).resolve()
+
+
+def test_the_interpreter_names_checked():
+    from app.sandbox.core import env_interpreter_problem
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        env = Path(d)
+        (env / "bin").mkdir()
+        (env / "bin" / "python").symlink_to(sys.executable)
+        for name in ("python3", "python3.13", "python-foo", "python3-config", "pythonx"):
+            (env / "bin" / name).write_text("")
+        problem = env_interpreter_problem(env, sys.executable)
+        assert problem is not None and problem.startswith("python3 ")
+        for name in ("python3", "python3.13"):
+            (env / "bin" / name).unlink()
+        assert env_interpreter_problem(env, sys.executable) is None
+
+
+async def test_a_ready_marker_planted_as_a_folder_is_an_env_error_or_works(tmp_path):
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep").write_text("keep")
+
+    async def run(cmd):
+        fake_venv(cmd)
+        if "pip" in cmd:
+            ready = Path(cmd[0]).parent.parent / ".ready"
+            ready.mkdir()
+            (ready / "x").write_text("")
+        return 0, ""
+
+    envs = LibraryEnvs(tmp_path / "envs", run=run)
+    await envs.ensure(["a==1"])
+    assert (envs._dir(["a==1"]) / ".ready").is_file()
+    assert (victim / "keep").read_text() == "keep"
+
+
+async def test_a_ready_marker_link_to_a_folder_is_not_followed(tmp_path):
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep").write_text("keep")
+
+    async def run(cmd):
+        fake_venv(cmd)
+        if "pip" in cmd:
+            (Path(cmd[0]).parent.parent / ".ready").symlink_to(victim, target_is_directory=True)
+        return 0, ""
+
+    envs = LibraryEnvs(tmp_path / "envs", run=run)
+    await envs.ensure(["a==1"])
+    assert (victim / "keep").read_text() == "keep"
+    assert (envs._dir(["a==1"]) / ".ready").is_file()

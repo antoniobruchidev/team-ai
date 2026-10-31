@@ -3,9 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Protocol
+
+INTERPRETER = re.compile(r"python(\d+(\.\d+)?)?")  # python, python3, python3.13; not python-dotenv
+
 
 def env_interpreter_problem(venv: Path, base_python: str) -> str | None:
     """Why a virtualenv's interpreters cannot be trusted, or None: every bin/python* must resolve to
@@ -14,7 +18,7 @@ def env_interpreter_problem(venv: Path, base_python: str) -> str | None:
     folder = venv / "bin"
     if folder.is_symlink() or not folder.is_dir():
         return "environment has no interpreter"
-    found = sorted(p for p in folder.iterdir() if p.name.startswith("python"))
+    found = sorted(p for p in folder.iterdir() if INTERPRETER.fullmatch(p.name))
     if not found:
         return "environment has no interpreter"
     for p in found:

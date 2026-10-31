@@ -110,8 +110,16 @@ class LibraryEnvs:
                 shutil.rmtree(env, ignore_errors=True)
                 raise EnvError(out)
             # The installer could have planted .ready as a link to one of the owner's files.
-            ready.unlink(missing_ok=True)
-            os.close(os.open(ready, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644))
+            try:
+                # A link is removed itself, never followed; a real folder is removed with its contents.
+                if ready.is_dir() and not ready.is_symlink():
+                    shutil.rmtree(ready)
+                else:
+                    ready.unlink(missing_ok=True)
+                os.close(os.open(ready, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644))
+            except OSError as exc:
+                shutil.rmtree(env, ignore_errors=True)
+                raise EnvError(f"cannot mark the environment ready: {exc}") from None
         return self.python_for(packages)
 
     def purge(self, keep_keys: set[str]) -> None:

@@ -368,4 +368,4 @@ async def test_a_storage_cap_raised_by_an_apply_waits_for_approval(manager, sb, 
         await asyncio.sleep(0.01)
     events = await manager.run_store.events(rec.id)
     fails = [e.payload["error"] for e in events if e.type == "node_failed" and e.node_id == "py"]
-    assert fails == [CODE_WAITS]
+    assert fails == [f"{CODE_WAITS}: Storage node s1 changed; propose it"]
