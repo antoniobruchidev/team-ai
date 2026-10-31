@@ -98,3 +98,28 @@ def test_the_backend_interpreter_and_claude_folders_refused(settings, monkeypatc
     for p in [Path(sys.prefix), Path(sys.base_prefix), Path(sys.base_prefix) / "lib", Path.home() / ".claude",
               Path.home() / ".claude" / "projects"]:
         assert refused_reason(p, settings) is not None, p
+
+
+def test_hidden_home_folders_refused_visible_ones_allowed(settings):
+    home = Path.home()
+    for p in [home / ".local" / "bin", home / ".ssh", home / ".config" / "systemd" / "user", home / ".nvm",
+              home / ".local" / "share" / "claude", home / ".config"]:
+        assert refused_reason(p, settings) is not None, p
+    for p in [home / "Music", home / "Videos", home / "Documents" / "notes"]:
+        assert refused_reason(p, settings) is None, p
+
+
+def test_a_visible_link_into_a_hidden_home_folder_refused(settings, tmp_path):
+    link = tmp_path / "music"
+    link.symlink_to(Path.home() / ".ssh")
+    assert refused_reason(link, settings) is not None
+
+
+def test_the_claude_command_install_refused(settings, tmp_path):
+    exe = tmp_path / "tools" / "bin" / "claude"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    s = settings.model_copy(update={"claude_command": [str(exe), "--flag"]})
+    for p in [exe.parent, exe.parent / "x", tmp_path / "tools"]:
+        assert refused_reason(p, s) is not None, p

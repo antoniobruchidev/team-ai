@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import pwd
+import shutil
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -40,11 +41,22 @@ def _run_or_served(settings: Settings) -> list[tuple[Path, str]]:
         if exe is not None:
             why = f"this folder holds a program the harness runs ({field})"
             found += [(_install_root(Path(exe)), why), (_install_root(Path(os.path.realpath(exe))), why)]
+    command = list(getattr(settings, "claude_command", None) or [])
+    exe = shutil.which(command[0]) if command else None
+    if exe:
+        why = "this folder holds a program the harness runs (claude_command)"
+        found += [(_install_root(Path(exe)), why), (_install_root(Path(os.path.realpath(exe))), why)]
     for field, folder in (("frontend_dist", settings.frontend_dist), ("models_yaml", Path(settings.models_yaml).parent),
                           ("workflows_dir", settings.workflows_dir)):
         if folder is not None:
             found.append((Path(folder), f"this folder is served or read by the harness ({field})"))
     return found
+
+
+def _hidden_under(p: Path, home: Path) -> bool:
+    """True for a folder under `home` whose first component starts with a dot (~/.ssh, ~/.local,
+    ~/.config: keys, and programs and settings the desktop runs)."""
+    return home in p.parents and p.relative_to(home).parts[0].startswith(".")
 
 
 def refused_reason(path: Path, settings: Settings) -> str | None:
@@ -56,6 +68,8 @@ def refused_reason(path: Path, settings: Settings) -> str | None:
     home = real(Path.home())
     if _inside(home, p):  # the home folder itself, or a folder holding it (this covers "/")
         return "this folder is, or contains, the home folder"
+    if _hidden_under(p, home):
+        return "this folder is inside a hidden folder of the home folder"
     for d in SYSTEM_DIRS:
         if _inside(p, real(d)):
             return f"{d} is a system folder"
