@@ -142,6 +142,10 @@ class NodeType:
         """Errors in the config that can be found without running the node."""
         return []
 
+    def network(self, config: BaseModel) -> tuple[bool, bool]:
+        """(network, lan): whether the node asks for the internet, and for the home network too."""
+        return (False, False)
+
     def effect(self, config: BaseModel) -> Literal["read", "write"]:
         """Whether the node only reads or can change things outside the run."""
         return "read"
@@ -150,3 +154,9 @@ class NodeType:
         self, ctx: RunContext, inputs: dict[str, Any], config: BaseModel
     ) -> dict[str, Any]:
         raise NotImplementedError
+
+
+def network_text(network: bool, lan: bool) -> str:
+    """The words an approval page carries for a node that asks for the network; empty when it does not."""
+    parts = (["network: on"] if network else []) + (["home network: on"] if network and lan else [])
+    return ". ".join(parts)

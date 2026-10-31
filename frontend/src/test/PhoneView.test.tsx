@@ -2,6 +2,7 @@ import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as client from '../api/client'
 import { api } from '../api/client'
 import TerminalPane from '../components/TerminalPane'
 import PhoneView from '../components/phone/PhoneView'
@@ -11,6 +12,11 @@ import { initialRunData, useRun } from '../store/run'
 import { useWindows } from '../store/windows'
 import { useWorkflow } from '../store/workflow'
 import type { OperatorStatus, Workflow } from '../types'
+
+vi.mock('../api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/client')>()
+  return { ...actual, listStorage: vi.fn(), uploadStorage: vi.fn(), deleteStorageFile: vi.fn() }
+})
 
 const term = vi.hoisted(() => ({
   write: vi.fn((_data: unknown, done?: () => void) => done?.()),
@@ -279,5 +285,47 @@ describe('Listen while recording', () => {
     expect(listen.disabled).toBe(true)
     await userEvent.click(listen)
     expect(screen.getByText(/Tap to stop/)).toBeTruthy()
+  })
+})
+
+describe('PhoneView Files button', () => {
+  const store = (id: string, title = '', config: Record<string, unknown> = {}) => ({
+    id, type: 'storage', title, position: { x: 0, y: 0 }, config,
+  })
+  const withNodes = (...nodes: ReturnType<typeof store>[]) =>
+    useWorkflow.setState({ workflow: { slug: 'demo', name: 'Demo', nodes } as unknown as Workflow })
+
+  beforeEach(() => {
+    vi.mocked(client.listStorage).mockReset().mockResolvedValue({
+      files: [{ name: 'a.txt', size: 5, modified: 1000, kind: 'text' }], total: 1, cut: false,
+    })
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response('hi')) as unknown as typeof fetch
+  })
+
+  it('is absent when the workflow has no Storage node', () => {
+    render(<PhoneView footer={() => null} />)
+    expect(screen.queryByRole('button', { name: 'Files' })).toBeNull()
+  })
+
+  it('opens the only Storage node at once, with uploads when it is managed', async () => {
+    withNodes(store('st', 'Inbox'))
+    render(<PhoneView footer={() => null} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Files' }))
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(await screen.findByText('a.txt')).toBeTruthy()
+    expect(client.listStorage).toHaveBeenCalledWith('demo', 'st')
+    expect(screen.getByRole('button', { name: 'Upload' })).toBeTruthy()
+  })
+
+  it('lists several Storage nodes, then shows the one picked; a folder node has no upload', async () => {
+    withNodes(store('st', 'Inbox'), store('fo', 'Photos', { kind: 'folder' }))
+    render(<PhoneView footer={() => null} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Files' }))
+    expect(client.listStorage).not.toHaveBeenCalled()
+    expect(screen.getByRole('menuitem', { name: 'Inbox' })).toBeTruthy()
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Photos' }))
+    expect(await screen.findByText('a.txt')).toBeTruthy()
+    expect(client.listStorage).toHaveBeenCalledWith('demo', 'fo')
+    expect(screen.queryByRole('button', { name: 'Upload' })).toBeNull()
   })
 })

@@ -16,7 +16,7 @@ from app.engine.events import EventType, RunEvent
 from app.engine.graph import Workflow, slugify
 from app.engine.scheduler import Scheduler
 from app.engine.wiring import storage_wiring, texts_for_node
-from app.nodes.base import NodeError, NodeType, Port, StorageMount, ToolRefused, cut_text, tool_error
+from app.nodes.base import network_text, NodeError, NodeType, Port, StorageMount, ToolRefused, cut_text, tool_error
 from app.nodes.registry import Registry
 from app.operator.escalation import clip
 from app.providers.base import ToolSpec
@@ -366,6 +366,14 @@ class RunManager:
         if not approved:
             raise ToolRefused(reason or "rejected by the owner")
 
+    def _network_text(self, live: _LiveRun, node_id: str) -> str:
+        node = next((n for n in live.workflow.nodes if n.id == node_id), None)
+        try:
+            node_type = self.registry.get(node.type)
+            return network_text(*node_type.network(self.registry.parse_config(node.type, node.config)))
+        except Exception:  # noqa: BLE001 - a node that does not parse has nothing to say
+            return ""
+
     async def write_gate(
         self, live: _LiveRun, node_id: str, iteration: int | None, inputs: dict,
         *, called_by: str | None = None, config: dict | None = None,
@@ -381,7 +389,9 @@ class RunManager:
             return clip(" ".join(((node.title if node is not None else "") or nid).split()), 80)
 
         caller = f" (called by {title(called_by)} as a tool)" if called_by is not None else ""
+        net = self._network_text(live, node_id)
         text = (f"{clip(live.workflow.name, 80)}: {title(node_id)} wants to run{caller}. "
+                f"{net + '. ' if net else ''}"
                 f"Inputs: {json.dumps(inputs, default=str)[:600]}. "
                 f"Config: {json.dumps(config, default=str)[:600]}")
 

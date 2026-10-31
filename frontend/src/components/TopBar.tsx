@@ -6,6 +6,7 @@ import GitHubDialog from './GitHubDialog'
 import RoutineDialog from './RoutineDialog'
 import CodespacesDialog from './CodespacesDialog'
 import TelegramDialog from './TelegramDialog'
+import SandboxNotice from './SandboxNotice'
 import TicketsBadge from './Tickets'
 import WorkflowPicker from './WorkflowPicker'
 import { fmtElapsed, shortId } from './runpanel/format'
@@ -198,6 +199,7 @@ export default function TopBar() {
       {name && <span className={`chip chip-${chipClass}`}>{status}</span>}
       <IssuesBadge />
       <RunChip />
+      <SandboxNotice />
       {shownError && (
         <span className="topbar-error" title={shownError}>
           {shownError}

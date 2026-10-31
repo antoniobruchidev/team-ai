@@ -226,3 +226,33 @@ describe('a decided proposal reloads what the canvas knows', () => {
     await waitFor(() => expect(api.nodes).toHaveBeenCalled())
   })
 })
+
+describe('Proposal network text', () => {
+  const open = async (p: Proposal, name: RegExp) => {
+    serve([p])
+    vi.mocked(api.proposal).mockResolvedValue(p)
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name }))
+    await screen.findByLabelText('Reason')
+  }
+
+  it('a library node that asks for network and the LAN shows both lines', async () => {
+    await open(node(1, { body: { case: CASE, spec: { ...SPEC, network: true, lan: true }, replaces: null } }), /add node Shout/)
+    expect(screen.getByText('network: on')).toBeInTheDocument()
+    expect(screen.getByText('home network: on')).toBeInTheDocument()
+  })
+
+  it('a Python code proposal reads the lines from its code text', async () => {
+    await open(code(1, { code: ['effect:read\nnetwork:on\nprint(1)'] }), /run new code/)
+    expect(screen.getByText('network: on')).toBeInTheDocument()
+    expect(screen.queryByText('home network: on')).toBeNull()
+  })
+
+  it('a node without network shows neither line', async () => {
+    await open(code(1), /run new code/)
+    expect(screen.queryByText('network: on')).toBeNull()
+    expect(screen.queryByText('home network: on')).toBeNull()
+  })
+})
+

@@ -1048,3 +1048,4 @@ body {
 .storage-text { margin: 3px 0; max-height: 80px; overflow: hidden; font: 11px/1.35 ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; }
 .storage-actions { display: flex; gap: 8px; align-items: center; }
 .storage-error { color: #b3261e; }
+.pp-network { font-weight: 600; }

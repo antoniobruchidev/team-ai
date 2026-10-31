@@ -12,6 +12,7 @@ from app.engine.wiring import texts_for_node
 from app.library.envs import EnvError
 from app.library.node import publish_version
 from app.library.spec import LibrarySpec
+from app.nodes.base import network_text
 from app.nodes.builtin.operator import PROPOSAL
 from app.operator.escalation import clip
 
@@ -78,6 +79,7 @@ class ProposalService:
             proposal = CodeProposal.model_validate(body)
             title, texts = self._code_target(slug, proposal)
             what, secrets, packages = f"run new code in {_flat(title, TITLE_MAX)}", [], []
+            net = network_text(*self._code_network(slug, proposal))
             stored = proposal.model_dump(mode="json")
         elif kind == "node":
             proposal = NodeProposal.model_validate(body)
@@ -96,6 +98,7 @@ class ProposalService:
                     raise ProposalError(f"{spec.name} has no version {proposal.replaces}")
                 what = f"change {_flat(spec.title, TITLE_MAX)} (a new version, replacing v{proposal.replaces})"
             texts, secrets, packages = None, spec.secrets, spec.packages
+            net = network_text(spec.network, spec.lan)
             stored = proposal.model_dump(mode="json")
         else:
             raise ProposalError(f"unknown proposal kind {kind!r}")
@@ -107,10 +110,16 @@ class ProposalService:
             slug,
             f"wants to {what}. Effect: {case.effect}. Reach: {_flat(case.reach, REACH_MAX)}. "
             f"Secrets: {clip(', '.join(secrets), SECRETS_MAX) or 'none'}. "
-            f"Packages: {clip(', '.join(packages), PACKAGES_MAX) or 'none'}. Why: {_flat(case.why, WHY_MAX)}",
+            f"Packages: {clip(', '.join(packages), PACKAGES_MAX) or 'none'}. "
+            f"{net + '. ' if net else ''}Why: {_flat(case.why, WHY_MAX)}",
             kind="proposal", ref=id,
         )
         return {"id": id, "status": "pending"}
+
+    def _code_network(self, slug: str, proposal: CodeProposal) -> tuple[bool, bool]:
+        wf = self.workflow_store.load(slug)
+        node = next(n for n in wf.nodes if n.id == proposal.node_id)
+        return self.registry.get(node.type).network(self.registry.parse_config(node.type, node.config))
 
     def _code_target(self, slug: str, proposal: CodeProposal) -> tuple[str, list[str]]:
         try:

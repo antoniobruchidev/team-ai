@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api/client'
+import { useWindows } from '../store/windows'
 import { useWorkflow } from '../store/workflow'
 import type { WorkflowListItem } from '../types'
 import { deleteWorkflow, exportWorkflow, newWorkflow, openWorkflow, openWorkflowFromDisk, renameWorkflow } from './workflowActions'
@@ -118,6 +119,14 @@ export default function WorkflowPicker({
           </button>
           <button type="button" role="menuitem" className="wf-picker-item" onClick={act(() => renameWorkflow(slug))}>
             Rename…
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="wf-picker-item"
+            onClick={act(() => useWindows.getState().setLeftoverOpen(true))}
+          >
+            Storage…
           </button>
         </div>
       )}

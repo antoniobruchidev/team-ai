@@ -19,7 +19,7 @@ export interface NodeTypeInfo {
   /** The card offers a `tools` handle: tool edges may end here (llm_call). */
   accepts_tools?: boolean
   /** Set on a library node type (`lib:<name>@<v>`); null on every other. */
-  library?: { name: string; version: number; effect: 'read' | 'write'; secrets: string[]; packages: string[] } | null
+  library?: { name: string; version: number; effect: 'read' | 'write'; secrets: string[]; packages: string[]; network?: boolean; lan?: boolean } | null
 }
 
 export interface WfNode {
@@ -255,6 +255,8 @@ export interface LibrarySpec {
   secrets: string[]
   packages: string[]
   code: string
+  network?: boolean
+  lan?: boolean
 }
 
 export interface SecretStatus {

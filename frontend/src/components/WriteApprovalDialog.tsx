@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useApprovals } from '../store/approvals'
 import { useRun, type PendingWrite } from '../store/run'
 import { useWorkflow } from '../store/workflow'
+import { NetworkLines, networkLinesOfNode } from './NetworkLines'
 import OutputView from './OutputView'
 
 const CONFIG_MAX = 600 // as the phone page cuts it
@@ -30,9 +31,15 @@ function WriteForm({ pending, runId }: { pending: PendingWrite; runId: string })
     }
   }
 
+  const lines = useWorkflow((s) => {
+    const node = s.workflow?.nodes.find((n) => n.id === pending.nodeId)
+    const info = s.registry.find((t) => t.name === node?.type)
+    return networkLinesOfNode(node && { ...node, config: { ...node.config, ...pending.config } }, info).join('\n')
+  })
   return (
     <>
       <div className="hid-prompt">This node wants to write with exactly these inputs and this config.</div>
+      <NetworkLines lines={lines ? lines.split('\n') : []} />
       <div className="pp-scroll">
         <OutputView runId={runId} outputs={pending.inputs} />
       </div>

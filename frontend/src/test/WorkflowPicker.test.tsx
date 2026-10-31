@@ -18,6 +18,7 @@ vi.mock('../components/workflowActions', () => ({
 
 import { api } from '../api/client'
 import { deleteWorkflow, exportWorkflow, newWorkflow, openWorkflowFromDisk, renameWorkflow } from '../components/workflowActions'
+import { useWindows } from '../store/windows'
 import { useWorkflow } from '../store/workflow'
 import WorkflowPicker from '../components/WorkflowPicker'
 import type { WorkflowListItem } from '../types'
@@ -125,6 +126,17 @@ describe('WorkflowPicker', () => {
     expect(labels[labels.indexOf('Delete…') + 1]).toBe('Rename…')
     await userEvent.click(screen.getByRole('menuitem', { name: 'Rename…' }))
     expect(renameWorkflow).toHaveBeenCalledWith('current')
+  })
+
+  it('offers Storage… right after Rename…, which opens the leftover storage', async () => {
+    useWindows.setState({ leftoverOpen: false })
+    render(<WorkflowPicker slug="current" name="Current" onPick={() => {}} />)
+    await userEvent.click(screen.getByRole('button', { name: /Current/ }))
+    await screen.findByRole('menuitem', { name: 'Rename…' })
+    const labels = screen.getAllByRole('menuitem').map((b) => b.textContent)
+    expect(labels[labels.indexOf('Rename…') + 1]).toBe('Storage…')
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Storage…' }))
+    expect(useWindows.getState().leftoverOpen).toBe(true)
   })
 
   it('offers New, Open, Export and Delete of the workflow on screen', async () => {

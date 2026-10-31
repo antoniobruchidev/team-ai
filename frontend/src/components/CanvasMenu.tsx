@@ -1,4 +1,5 @@
 import { useRef } from 'react'
+import { useWindows } from '../store/windows'
 import { useWorkflow } from '../store/workflow'
 import { useClamped, useDismiss } from './menuHooks'
 import { deleteWorkflow, exportWorkflow, newWorkflow, openWorkflowFromDisk, renameWorkflow } from './workflowActions'
@@ -64,6 +65,9 @@ export default function CanvasMenu({
         })}
       >
         Rename…
+      </button>
+      <button type="button" role="menuitem" onClick={run(() => useWindows.getState().setLeftoverOpen(true))}>
+        Storage…
       </button>
       <div className="menu-sep" />
       <div className="menu-label">{node ? node.title || node.type : 'Block'}</div>

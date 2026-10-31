@@ -40,7 +40,12 @@ class LibraryNodeType(NodeType):
         return {
             "name": spec.name, "version": self.version.version, "effect": spec.effect,
             "secrets": spec.secrets, "packages": spec.packages,
+            "network": spec.network, "lan": spec.lan,
         }
+
+    def network(self, config):
+        spec = self.version.spec
+        return (spec.network, spec.lan)
 
     def effect(self, config):
         return self.version.spec.effect

@@ -463,3 +463,58 @@ def test_proposal_covers_wire(client, operator, tmp_path):
     assert any(t.startswith("storage-wire") and "access:read-write" in t for t in texts)
     assert client.post(f"/api/proposals/{r.json()['id']}/approve").status_code == 200
     assert _propose_code(operator).status_code == 422  # already approved
+
+
+def _flow_with(client, **config):
+    py = {**PY, "config": {**PY["config"], **config}}
+    return save(
+        client, "Flow",
+        [{"id": "src", "type": "text", "config": {"text": "hi"}}, py],
+        [edge(1, "src", "text", "py", "input"), edge(2, "py", "result", "goal", "result")],
+    )
+
+
+def _page(client):
+    [page] = client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal")
+    return page["text"]
+
+
+def _operator_save(client, operator, **config):
+    wf = client.get("/api/workflows/flow").json()["workflow"]
+    for n in wf["nodes"]:
+        if n["id"] == "py":
+            n["config"].update(config, code="result = inputs['input'] + '?'")
+    assert operator.put("/api/workflows/flow", json=wf).status_code == 200
+
+
+def test_the_page_says_network_on_and_home_network_on_for_a_code_node(client, operator):
+    _flow_with(client)
+    _operator_save(client, operator, network=True, lan=True)
+    assert _propose_code(operator).status_code == 201
+    text = _page(client)
+    assert "network: on. home network: on. Why: " in text
+
+
+def test_the_page_says_only_network_on_without_lan(client, operator):
+    _flow_with(client)
+    _operator_save(client, operator, network=True)
+    assert _propose_code(operator).status_code == 201
+    text = _page(client)
+    assert "network: on. Why: " in text and "home network" not in text
+
+
+def test_the_page_says_nothing_of_the_network_for_a_node_without_it(client, operator):
+    _flow_with(client)
+    _operator_save(client, operator)
+    assert _propose_code(operator).status_code == 201
+    assert "network" not in _page(client)
+
+
+def test_a_library_proposal_page_says_what_its_spec_asks_for(client, operator, envs):
+    assert _propose_node(operator, spec={**SPEC, "network": True, "lan": True}).status_code == 201
+    assert "network: on. home network: on. Why: " in _page(client)
+
+
+def test_a_library_proposal_page_without_network_says_nothing(client, operator, envs):
+    assert _propose_node(operator).status_code == 201
+    assert "network" not in _page(client)

@@ -53,6 +53,9 @@ class PythonCode(NodeType):
             [Port(n, "any") for n in config.outputs],
         )
 
+    def network(self, config):
+        return (config.network, config.lan)
+
     def code_texts(self, config):
         head = f"effect:{config.effect}\n"
         if config.network:

@@ -123,3 +123,26 @@ def test_a_write_approval_shows_the_saved_config_of_the_node(client, fake):
     assert page.startswith(f"[flow] Flow: {long_title[:79]}… wants to run. Inputs: {{\"text\": \"hi\"}}. "
                            f"Config: {{\"to\": \"boss@example.com\"}}")
     client.post(f"/api/runs/{run['id']}/stop")
+
+
+def _write_page(client, **config):
+    node = {**WRITE, "config": {**WRITE["config"], **config}}
+    save(client, "Flow", [{"id": "src", "type": "text", "config": {"text": "hi"}}, node],
+         [edge(1, "src", "text", "py", "input"), edge(2, "py", "result", "goal", "result")])
+    run = start(client, "flow")
+    _requested(client, run["id"])
+    [page] = client.portal.call(client.app.state.run_store.esc_open, "flow", "write")
+    return page["text"]
+
+
+def test_the_write_page_says_network_on_and_home_network_on(client):
+    assert "wants to run. network: on. home network: on. Inputs:" in _write_page(client, network=True, lan=True)
+
+
+def test_the_write_page_says_only_network_on_without_lan(client):
+    text = _write_page(client, network=True)
+    assert "wants to run. network: on. Inputs:" in text and "home network" not in text
+
+
+def test_the_write_page_says_nothing_of_the_network_without_it(client):
+    assert "wants to run. Inputs:" in _write_page(client)

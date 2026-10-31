@@ -5,11 +5,13 @@ import { useWorkflow } from '../../store/workflow'
 import DisplayWindows from '../DisplayWindow'
 import TerminalPane from '../TerminalPane'
 import WorkflowPicker from '../WorkflowPicker'
+import { LeftoverStorageHost } from '../storage/LeftoverStorage'
 import Choices from './Choices'
 import DisplayButton from './DisplayButton'
 import { parseMenu } from './menu'
 import { usePhoneDisplays, useTopHeight } from './phoneDisplays'
 import Replies from './Replies'
+import StorageButton from './StorageButton'
 import Recorder from './Recorder'
 
 const NO_LINES: string[] = []
@@ -52,6 +54,7 @@ export default function PhoneView({
       <div className="phone-top" ref={topRef}>
         <WorkflowPicker slug={slug} name={name} />
         <DisplayButton />
+        <StorageButton />
       </div>
       <Replies slug={slug} slot={slot} disabled={recording} onListening={setListening} />
       <div className="phone-pane">
@@ -92,6 +95,7 @@ export default function PhoneView({
         )}
       </div>
       <DisplayWindows />
+      <LeftoverStorageHost />
     </div>
   )
 }

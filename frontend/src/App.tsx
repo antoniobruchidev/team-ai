@@ -5,6 +5,7 @@ import Canvas from './components/Canvas'
 import DisplayWindows from './components/DisplayWindow'
 import HumanInputDialog from './components/HumanInputDialog'
 import WriteApprovalDialog from './components/WriteApprovalDialog'
+import { LeftoverStorageHost } from './components/storage/LeftoverStorage'
 import Inspector from './components/Inspector'
 import Library from './components/Library'
 import LoginNeeded from './components/LoginNeeded'
@@ -96,6 +97,7 @@ export default function App() {
       <HumanInputDialog />
       <WriteApprovalDialog />
       <DisplayWindows />
+      <LeftoverStorageHost />
     </>
   )
 }

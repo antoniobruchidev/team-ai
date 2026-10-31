@@ -12,6 +12,7 @@ vi.mock('../components/workflowActions', () => ({
 
 import CanvasMenu from '../components/CanvasMenu'
 import { deleteWorkflow, exportWorkflow, newWorkflow, openWorkflowFromDisk, renameWorkflow } from '../components/workflowActions'
+import { useWindows } from '../store/windows'
 import { useWorkflow } from '../store/workflow'
 import type { Workflow } from '../types'
 
@@ -93,5 +94,16 @@ describe('CanvasMenu', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     fireEvent.mouseDown(document.body)
     expect(onClose).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('CanvasMenu Storage…', () => {
+  it('sits right after Rename… and opens the leftover storage', async () => {
+    useWindows.setState({ leftoverOpen: false })
+    render(<CanvasMenu x={0} y={0} nodeId={null} onClose={() => {}} />)
+    const labels = screen.getAllByRole('menuitem').map((b) => b.textContent)
+    expect(labels[labels.indexOf('Rename…') + 1]).toBe('Storage…')
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Storage…' }))
+    expect(useWindows.getState().leftoverOpen).toBe(true)
   })
 })

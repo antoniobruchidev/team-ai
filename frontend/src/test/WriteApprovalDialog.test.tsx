@@ -123,3 +123,34 @@ describe('WriteApprovalDialog config', () => {
     expect(config).toHaveTextContent('…')
   })
 })
+
+describe('WriteApprovalDialog network text', () => {
+  const asking = (config: Record<string, unknown>) =>
+    feed(ev('write_approval_requested', { approval_id: 7, inputs: { body: 'hello' }, config }))
+
+  it('shows network: on and home network: on for a node that asks for both', async () => {
+    render(<WriteApprovalDialog />)
+    await asking({ network: true, lan: true })
+    expect(screen.getByText('network: on')).toBeInTheDocument()
+    expect(screen.getByText('home network: on')).toBeInTheDocument()
+  })
+
+  it('a library node shows what its spec asks for', async () => {
+    useWorkflow.setState({
+      workflow: { nodes: [{ id: 'send', type: 'lib:mail@1', title: 'Send mail', config: {} }] },
+      registry: [{ name: 'lib:mail@1', library: { network: true, lan: false } }],
+    } as never)
+    render(<WriteApprovalDialog />)
+    await asking({})
+    expect(screen.getByText('network: on')).toBeInTheDocument()
+    expect(screen.queryByText('home network: on')).toBeNull()
+  })
+
+  it('shows neither line for a node without network', async () => {
+    render(<WriteApprovalDialog />)
+    await asking({ network: false })
+    expect(screen.queryByText('network: on')).toBeNull()
+    expect(screen.queryByText('home network: on')).toBeNull()
+  })
+})
+

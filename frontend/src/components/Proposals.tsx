@@ -5,6 +5,7 @@ import { useWorkflow } from '../store/workflow'
 import type { LibrarySpec, Proposal } from '../types'
 import CodeEditor from './CodeEditor'
 import { lineDiff } from './lineDiff'
+import { NetworkLines, networkLines, networkLinesOfTexts } from './NetworkLines'
 
 const POLL_MS = 15_000
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
@@ -177,6 +178,7 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
           <Was now={packages} before={was && list(was.packages)} />
         </dd>
       </dl>
+      <NetworkLines lines={spec ? networkLines(spec.network, spec.lan) : networkLinesOfTexts(proposal.code)} />
       <div className="pp-why">{why.why}</div>
       <div className="pp-code">
         <Code proposal={proposal} old={old} />
