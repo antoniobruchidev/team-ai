@@ -120,6 +120,8 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                       ("run_id", "node_id", "message_id")),
               False),
     "get_mode": ("The operator mode of this workflow: edit or monitor.", _schema(), False),
+    "list_storage": ("The files in a Storage node's folder of this workflow: names, sizes and "
+                     "dates, never contents.", _schema({"node_id": _STR}, ("node_id",)), False),
     "get_library": ("The node library: every approved version with its spec, effect, secrets, "
                     "packages and last run.", _schema(), False),
     "get_proposal": ("A proposal's status (pending, approved, rejected, failed) and its outcome.",
@@ -394,6 +396,9 @@ class HarnessMcp:
 
     async def tool_get_workflow(self) -> dict:
         return await self._req("GET", self._wf_path)
+
+    async def tool_list_storage(self, node_id: str) -> Any:
+        return await self._req("GET", f"{self._wf_path}/storage/{_p(node_id)}/files")
 
     async def tool_get_node_types(self) -> Any:
         return await self._req("GET", "/api/nodes")

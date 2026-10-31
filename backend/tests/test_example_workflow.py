@@ -46,7 +46,8 @@ def test_example_workflow_runs_to_completion_with_fake_provider(tmp_path, monkey
     assert draft == {1, 2}
     result = body["run"]["goal_result"]
     assert isinstance(result, str) and "price" in result
-    assert (data_dir / "out" / "blurb.md").read_text() == result
+    assert (data_dir / "storage" / "example-loop" / "files" / "blurb.md").read_text() == result
+    assert not (data_dir / "out" / "blurb.md").exists()
 
 
 def test_shipped_workflow_file_is_valid_json_with_slug():

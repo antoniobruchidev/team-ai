@@ -88,7 +88,7 @@
         "max": 3
       },
       "notes": "",
-      "title": "Until score ≥ 8"
+      "title": "Until score \u2265 8"
     },
     {
       "id": "approve",
@@ -119,10 +119,28 @@
         "outputs": [
           "path"
         ],
-        "code": "import os\nbase = os.environ.get('HARNESS_DATA_DIR')\nout = os.path.join(base, 'out') if base else os.path.abspath('data/out')\nos.makedirs(out, exist_ok=True)\npath = os.path.join(out, 'blurb.md')\nwith open(path, 'w') as f:\n    f.write(inputs['draft'])\npath = path\n"
+        "code": "import os\nos.makedirs(inputs['out'], exist_ok=True)\nwith open(os.path.join(inputs['out'], 'blurb.md'), 'w') as f:\n    f.write(inputs['draft'])\npath = 'out/blurb.md'\n",
+        "storage": [
+          "out"
+        ]
       },
       "notes": "",
       "title": "Save"
+    },
+    {
+      "id": "files",
+      "type": "storage",
+      "position": {
+        "x": 1180,
+        "y": 520
+      },
+      "config": {
+        "kind": "managed",
+        "path": "",
+        "access": "read-write"
+      },
+      "notes": "",
+      "title": "Files"
     },
     {
       "id": "operator",
@@ -227,6 +245,15 @@
       "source_port": "done",
       "target": "goal",
       "target_port": "result",
+      "kind": "data",
+      "back": false
+    },
+    {
+      "id": "e11",
+      "source": "files",
+      "source_port": "files",
+      "target": "save",
+      "target_port": "out",
       "kind": "data",
       "back": false
     }

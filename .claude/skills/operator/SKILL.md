@@ -29,7 +29,8 @@ you in a terminal pane on the canvas and edits the same graph beside you.
 ## Tools (`harness` MCP server)
 
 Read: `get_workflow`, `get_node_types`, `get_run(run_id)`, `list_runs`,
-`node_history(node_id)`, `get_mode`, `get_library`, `get_proposal(id)`.
+`node_history(node_id)`, `get_mode`, `get_library`, `get_proposal(id)`,
+`list_storage(node_id)`.
 
 Write: `add_node(type, config?, title?, position?)` returns the id;
 `update_node(id, config?, title?, notes?, position?)` replaces `config` whole,
@@ -192,6 +193,40 @@ Python node you already saved in the graph, whose code is not yet approved.
   change the proposal as it says, or tell the owner why you cannot. A failed proposal
   (often a package install error) stays open: the owner may simply retry it,
   or you fix the cause and propose again. `get_proposal(id)` shows the current state.
+
+## Storage and network
+
+Code runs in a sandbox. It sees no files of the owner's disk, only its own
+scratch space, unless a Storage node is wired to it.
+
+- **Files reach code only through Storage nodes.** Add a `storage` node, list
+  the input's name in the code node's `storage` config (`storage: ["out"]`) and
+  connect the Storage node's `files` port to that input. In the code,
+  `inputs["out"]` is the folder's path. Do not pass large files through
+  inputs or outputs; write them into the folder.
+- **Managed or existing.** A managed Storage node (the default) is a folder
+  TeamAI keeps under its own data, and needs no path approval. An existing
+  folder (`kind: "folder"`, with a `path`) waits for the owner's approval.
+- **The owner approves, you ask.** An existing folder's path, `read-write`
+  access (the default is `read`), `network`, `lan`, custom `limits` and the
+  wiring itself are part of the code's approval text: changing any of them,
+  or wiring the code to a different Storage node, asks again. Propose the node
+  and wait for the proposal wake.
+- **Some folders are always refused**, even if approved: the home folder and
+  anything containing it, `/` and the system folders, TeamAI's token folder,
+  the TeamAI checkout with its `.env` and `data/`, the operator's home and
+  `/var/lib/harness`. Pick another folder or ask the owner.
+- **Network is off by default.** `network: true` gives internet only: not this
+  machine's localhost or its local sockets, never the host network. The home
+  network is closed even then; `lan: true` (only with `network`) asks for it,
+  so use it only when the owner asked for something on the home network.
+- **Limits.** Each node has defaults (1 GB memory, 1 CPU, 64 tasks, 512 MB of
+  scratch, the node's timeout) and upper bounds (8 GB, 4 CPUs, 256 tasks, 4 GB).
+  A managed Storage folder is capped at 10 GB; a run stops with `storage full
+  (limit 10 GB)` past it. A node over a limit fails with a plain message such
+  as `out of memory (limit 1 GB)`; show it to the owner verbatim.
+- **`list_storage(node_id)`** lists a Storage node's files by name, size and
+  date, never their contents. Read a file by wiring it into a node.
 
 ## Tickets
 

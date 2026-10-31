@@ -568,3 +568,19 @@ async def test_returned_ticket_is_revised_and_comes_back_open(api, owner):
         out = _text(await s.call("revise_ticket", id=1, title="Better", body="b2"))
         assert out["status"] == "open" and out["title"] == "Better"
         assert _text(await s.call("get_ticket", id=1))["body"] == "b2"
+
+
+async def test_list_storage_tool(api, owner):
+    await _save(owner, [{"id": "files", "type": "storage", "config": {}}])
+    folder = owner._transport.app.state.settings.data_dir / "storage" / "flow" / "files"
+    folder.mkdir(parents=True)
+    (folder / "a.txt").write_text("hello")
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        listing = _text(await s.call("list_storage", node_id="files"))
+        assert [f["name"] for f in listing["files"]] == ["a.txt"]
+        assert listing["files"][0]["size"] == 5
+        assert "hello" not in json.dumps(listing)
+        missing = await s.call("list_storage", node_id="nope")
+        assert missing["isError"] and "404" in json.dumps(missing)
+        await _monitor(owner)
+        assert "list_storage" in {t["name"] for t in (await s.request("tools/list"))["result"]["tools"]}
