@@ -255,3 +255,24 @@ async def test_network_lan_blocked(make_sandbox):
     assert spawned.proc.returncode == 0, err
     assert "gateway reached" in out, out
     assert out.count("refused") == len(hosts) and "\nreached" not in "\n" + out, out
+
+
+async def test_storage_full(make_sandbox, tmp_path, monkeypatch):
+    """A node writing past its managed Storage cap is killed with the storage message."""
+    from app.nodes.base import NodeError, StorageMount
+    from app.nodes.subprocess_runner import run_python
+
+    sb = await make_sandbox()
+    monkeypatch.setattr(app.sandbox, "_sandbox", sb)
+    host = tmp_path / "store"
+    host.mkdir()
+    mount = StorageMount("media", host, "/storage/media", True, int(0.01 * 1024 ** 3), "managed")
+    code = ("import time\n"
+            "with open(inputs['media'] + '/big', 'wb') as f:\n"
+            "    for _ in range(20): f.write(b'x' * (1024 * 1024)); f.flush()\n"
+            "time.sleep(60)\nresult = 1")
+    with pytest.raises(NodeError, match=r"^storage full \(limit 10 MB\)$"):
+        await run_python(code, {}, ["result"], 60, on_log=lambda m: None, cancelled=lambda: False,
+                         python=PY, storage=[mount])
+    assert (host / "big").stat().st_size == 20 * 1024 * 1024
+    assert _units(sb) == ""

@@ -70,6 +70,7 @@ async def lifespan(app: FastAPI):
         env = {**{k: v for k, v in file_env.items() if v is not None}, **os.environ}
         app.state.run_store = run_store
         manager = RunManager(app.state.registry, run_store, app.state.catalog, env)
+        manager.settings = settings
         wake = WakeService(run_store, Bus())
         manager.on_operator_woken = wake.on_operator_woken
         manager.on_operator_answered = wake.on_operator_answered

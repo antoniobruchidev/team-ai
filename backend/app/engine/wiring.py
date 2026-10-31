@@ -50,8 +50,10 @@ def storage_wiring(wf: Workflow, node_id: str, registry: Registry) -> list[Stora
     return sorted(wires, key=lambda w: (w.port, w.storage_id))
 
 
-def texts_for_node(wf: Workflow, node: Node, registry: Registry) -> list[str]:
-    """The type's code texts plus one text per Storage wire."""
+def texts_for_node(wf: Workflow, node: Node, registry: Registry,
+                   wires: list[StorageWire] | None = None) -> list[str]:
+    """The type's code texts plus one text per Storage wire (`wires`: ones already resolved,
+    so the texts checked are those of the very wires about to be mounted)."""
     node_type = registry.get(node.type)
     texts = list(node_type.code_texts(registry.parse_config(node.type, node.config)))
     if node_type.family == "library":
@@ -60,7 +62,7 @@ def texts_for_node(wf: Workflow, node: Node, registry: Registry) -> list[str]:
         code_id = code_hash(texts[0])
     else:
         return texts
-    for w in storage_wiring(wf, node.id, registry):
+    for w in storage_wiring(wf, node.id, registry) if wires is None else wires:
         texts.append(
             f"storage-wire\ncode:{code_id}\nport:{w.port}\nstorage:{w.storage_id}\n"
             f"kind:{w.kind}\npath:{w.path}\naccess:{w.access}"

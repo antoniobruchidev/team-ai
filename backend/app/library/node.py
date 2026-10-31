@@ -58,12 +58,14 @@ class LibraryNodeType(NodeType):
             python = await self.envs.ensure(spec.packages)
         except EnvError as exc:
             raise NodeError(f"environment failed: {exc}")
+        has_storage = any(p.type == "storage" for p in self.inputs)
+        storage = ctx.storage_mounts(self, config) if has_storage else []
         return await run_python(
             spec.code, inputs, [o.name for o in spec.outputs], 300,
             on_log=lambda m: ctx.log(m), cancelled=ctx.cancelled, goal=ctx.goal,
             python=python, extra={"config": config.model_dump()}, secrets=values,
             limits=Limits.parse(spec.limits), network=spec.network,
-            lan=spec.lan,
+            lan=spec.lan, storage=storage,
         )
 
 

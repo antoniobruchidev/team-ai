@@ -5,25 +5,33 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import shutil
 import time
-from typing import Any, Awaitable, Callable, Mapping
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping
 
 from app.engine.codegate import CodeGate
 from app.engine.events import EventType, RunEvent
 from app.engine.graph import Workflow, slugify
 from app.engine.scheduler import Scheduler
-from app.engine.wiring import texts_for_node
-from app.nodes.base import NodeError, Port, ToolRefused, cut_text, tool_error
+from app.engine.wiring import storage_wiring, texts_for_node
+from app.nodes.base import NodeError, NodeType, Port, StorageMount, ToolRefused, cut_text, tool_error
 from app.nodes.registry import Registry
 from app.operator.escalation import clip
 from app.providers.base import ToolSpec
 from app.providers.catalog import Catalog
 from app.providers.registry import get_provider
+from app.sandbox.paths import managed_dir, refused_reason
 from app.store.runs import RunRecord, RunStore, deref
+
+if TYPE_CHECKING:
+    from app.config import Settings
 
 log = logging.getLogger(__name__)
 
 CODE_WAITS = "code waits for the owner's approval"
+MIN_FREE_BYTES = 2 * 1024 ** 3  # a read-write Storage folder needs this much free disk to run
 TOOL_EVENT_ERROR_MAX = 2000
 MAX_TOOL_DEPTH = 4  # tools calling tools (an LLM node wired as a tool), at most this deep
 # JSON Schema for each port type, offered to an LLM as a tool argument's type.
@@ -140,6 +148,58 @@ class NodeContext:
     async def event(self, type_: EventType, payload: dict) -> None:
         await self._m._emit_flushed(self._live, type_, payload, self.node_id, self.iteration)
 
+    # --- storage: Storage folders wired into this node's storage ports --------
+
+    def storage_mounts(self, node_type: NodeType, config) -> list[StorageMount]:
+        """Resolved from the live workflow at this moment, with the config that runs: its
+        texts (code and wires) are checked again, since the workflow may have been replaced
+        or a folder turned into a symlink since the gate. Mounts the real path."""
+        m, live = self._m, self._live
+        wf = live.workflow
+        node = next((n for n in wf.nodes if n.id == self.node_id), None)
+        if node is None:
+            return []  # no node, no edges: nothing is wired
+        try:
+            if m.registry.get(node.type) is not node_type:
+                raise NodeError(CODE_WAITS)  # the node changed type: what runs is not what is wired
+            running = node.model_copy(update={"config": config.model_dump(mode="json")})
+            wf = wf.model_copy(update={"nodes": [running if n.id == node.id else n for n in wf.nodes]})
+            wires = storage_wiring(wf, node.id, m.registry)
+            if not wires:
+                return []
+            texts = texts_for_node(wf, running, m.registry, wires)
+        except NodeError:
+            raise
+        except Exception:  # noqa: BLE001 - fails closed, as the gate does
+            raise NodeError(CODE_WAITS) from None
+        if m.code_gate is None or not all(m.code_gate.is_approved(t) for t in texts):
+            raise NodeError(CODE_WAITS)
+        settings = m.settings
+        if settings is None:
+            raise NodeError("storage is not configured")
+        mounts = []
+        ports = [w.port for w in wires]
+        for w in wires:
+            if ports.count(w.port) > 1:
+                raise NodeError(f"storage {w.port}: more than one Storage node is wired into it")
+            if w.kind == "managed":
+                host = managed_dir(settings, live.slug, w.storage_id)
+                host.mkdir(parents=True, exist_ok=True)
+                host = Path(os.path.realpath(host))
+            else:
+                host = Path(w.path)  # already the real path, and the one the owner approved
+                why = refused_reason(host, settings)
+                if why:
+                    raise NodeError(f"storage {w.port}: {why}")
+                if not host.is_dir():
+                    raise NodeError(f"storage {w.port}: the folder does not exist")
+            writable = w.access == "read-write"
+            if writable and shutil.disk_usage(host).free < MIN_FREE_BYTES:
+                raise NodeError(f"not enough free disk for storage {w.port} (under 2 GB free)")
+            mounts.append(StorageMount(w.port, host, f"/storage/{w.port}", writable,
+                                       int(w.cap_gb * 1024 ** 3), w.kind))
+        return mounts
+
     # --- tools: nodes wired into this one by tool edges ----------------------
 
     def _tool_names(self) -> list[tuple[str, str]]:
@@ -234,6 +294,7 @@ class RunManager:
         self.catalog = catalog
         self.env = env
         self.code_gate: CodeGate | None = None
+        self.settings: Settings | None = None  # set by the app; Storage needs it to mount folders
         self.escalations: Any = None  # EscalationService: pages the owner for write approvals
         self._live: dict[str, _LiveRun] = {}
         self._subs: dict[str, set[asyncio.Queue]] = {}

@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Sequence
+from pathlib import Path
 
-from app.nodes.base import NodeError
+from app.nodes.base import NodeError, StorageMount
 from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox, mb_text
 from app.store.secrets import mask
 
@@ -73,6 +76,34 @@ async def read_tail(stream: asyncio.StreamReader, keep: int = STDERR_KEEP) -> by
     return tail
 
 
+STORAGE_CHECK_S = 1.0  # how often the files under a writable Storage mount are added up
+
+
+def cap_text(cap_bytes: int) -> str:
+    """A Storage cap as the limit messages print it: '10 MB', '10 GB'."""
+    return mb_text(cap_bytes // (1024 * 1024))
+
+
+def tree_size(root: Path, stop: threading.Event | None = None) -> int:
+    """Bytes in the files under root, never following a symlink; stops early once stop is set."""
+    total = 0
+    todo = [str(root)]
+    while todo and not (stop is not None and stop.is_set()):
+        try:
+            with os.scandir(todo.pop()) as entries:
+                for e in entries:
+                    try:
+                        if e.is_dir(follow_symlinks=False):
+                            todo.append(e.path)
+                        elif e.is_file(follow_symlinks=False):
+                            total += e.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    return total
+
+
 async def _drain(stream: asyncio.StreamReader | None) -> None:
     while stream is not None and await stream.read(64 * 1024):
         pass
@@ -94,7 +125,10 @@ async def run_python(
     network: bool = False,
     lan: bool = False,
     mounts: list[Mount] = [],
+    storage: Sequence[StorageMount] = (),
 ) -> dict:
+    """storage: wired Storage folders; each port's input becomes the path the code sees, and
+    while the code runs a writable one that outgrows its cap kills it."""
     hidden = list((secrets or {}).values())
 
     def scrub(value):
@@ -106,12 +140,28 @@ async def run_python(
             return {scrub(k): scrub(v) for k, v in value.items()}
         return value
 
+    sandbox = get_sandbox()
+    mounts = list(mounts)
+    if storage:
+        inputs = dict(inputs)
+        for sm in storage:
+            mount = Mount(sm.host, sm.inside, sm.writable)
+            mounts.append(mount)
+            inputs[sm.port] = sandbox.path_inside(mount)
+    watched = [sm for sm in storage if sm.writable]
+    stop_scans = threading.Event()  # a scan running in its thread ends at its next folder
     try:
-        spawned = await get_sandbox().spawn(
+        # A folder counts only what the run adds to it; a managed one counts everything in it.
+        start_size = [await asyncio.to_thread(tree_size, sm.host, stop_scans) if sm.kind == "folder" else 0
+                      for sm in watched]
+        spawned = await sandbox.spawn(
             [python, "-I", "-c", BOOTSTRAP], python=python, limits=limits, network=network, lan=lan,
-            mounts=list(mounts), timeout_s=timeout_s)
-    except SandboxUnavailable as e:
-        raise NodeError(f"sandbox unavailable: {e}") from None
+            mounts=mounts, timeout_s=timeout_s)
+    except BaseException as e:
+        stop_scans.set()  # cancelled mid-scan: the scan's thread stops too
+        if isinstance(e, SandboxUnavailable):
+            raise NodeError(f"sandbox unavailable: {e}") from None
+        raise
     proc = spawned.proc
     limit_hit: str | None = None
     result: dict | None = None
@@ -158,20 +208,35 @@ async def run_python(
         while not cancelled():
             await asyncio.sleep(0.1)
 
+    async def watch_storage() -> str:
+        while True:
+            await asyncio.sleep(STORAGE_CHECK_S)
+            for sm, base in zip(watched, start_size):
+                if await asyncio.to_thread(tree_size, sm.host, stop_scans) - base > sm.cap_bytes:
+                    return f"storage full (limit {cap_text(sm.cap_bytes)})"
+
     stdout_task = asyncio.create_task(read_stdout())
     stderr_task = asyncio.create_task(read_tail(proc.stderr))  # type: ignore[union-attr]
     stdin_task = asyncio.create_task(feed_stdin())
     cancel_task = asyncio.create_task(watch_cancel())
+    watchers = {cancel_task}
+    storage_task = asyncio.create_task(watch_storage()) if watched else None
+    if storage_task is not None:
+        watchers.add(storage_task)
     work = asyncio.gather(stdout_task, stdin_task, proc.wait())
     failure: str | None = None
+    storage_full: str | None = None
     reader_error: BaseException | None = None
     try:
         done, _ = await asyncio.wait(
-            {asyncio.ensure_future(work), cancel_task},
+            {asyncio.ensure_future(work), *watchers},
             timeout=timeout_s,
             return_when=asyncio.FIRST_COMPLETED,
         )
-        if cancel_task in done:
+        if storage_task is not None and storage_task in done:
+            err = storage_task.exception()
+            failure = storage_full = f"storage check failed: {err!r}" if err else storage_task.result()
+        elif cancel_task in done:
             failure = "cancelled"
         elif not done:
             failure = f"timed out after {timeout_s} s"
@@ -182,11 +247,13 @@ async def run_python(
         # cannot abort it between terminate() and the SIGKILL fallback.
         async def cleanup() -> None:
             nonlocal limit_hit
-            cancel_task.cancel()
+            for w in watchers:
+                w.cancel()
+            stop_scans.set()
             if proc.returncode is None or failure:
                 await spawned.kill()
             work.cancel()
-            await asyncio.gather(work, cancel_task, return_exceptions=True)
+            await asyncio.gather(work, *watchers, return_exceptions=True)
             # A reader that stopped early leaves its pipe paused, and wait() needs the pipe closed.
             try:
                 await asyncio.wait_for(_drain(proc.stdout), 5)
@@ -220,6 +287,8 @@ async def run_python(
         stderr = ""
     if failure == "cancelled":
         raise NodeError(failure)
+    if storage_full:
+        raise NodeError(storage_full)
     if limit_hit:
         raise NodeError(limit_hit)
     if failure:

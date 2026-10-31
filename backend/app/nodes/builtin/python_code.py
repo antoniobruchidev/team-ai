@@ -68,9 +68,10 @@ class PythonCode(NodeType):
         return config.effect
 
     async def run(self, ctx, inputs, config):
+        storage = ctx.storage_mounts(self, config) if config.storage else []
         return await run_python(
             config.code, inputs, config.outputs, config.timeout_s,
             on_log=lambda m: ctx.log(m), cancelled=ctx.cancelled, goal=ctx.goal,
             limits=Limits.parse(config.limits), network=config.network,
-            lan=config.lan,
+            lan=config.lan, storage=storage,
         )

@@ -183,8 +183,11 @@ async def test_runner_refuses_unapproved_wire_library(manager):
     assert CODE_WAITS in await _fail_reason(manager, wf)
 
 
-async def test_runner_runs_approved_wire(manager):
-    wf = _with_goal(_wf())
+async def test_runner_runs_approved_wire(manager, tmp_path):
+    (tmp_path / "tokens").mkdir()
+    manager.settings = Settings(data_dir=tmp_path / "data", tokens_dir=tmp_path / "tokens")
+    (tmp_path / "a").mkdir()
+    wf = _with_goal(_wf(_store("s1", path=str(tmp_path / "a"))))
     await manager.code_gate.approve([t for _, ts in node_texts(wf, manager.registry) for t in ts], "owner")
     assert await _fail_reason(manager, wf) == []
 

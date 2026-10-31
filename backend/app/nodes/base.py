@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, ClassVar, Literal, Protocol
 
 from pydantic import BaseModel
@@ -17,6 +18,18 @@ class Port:
     type: PortType
     required: bool = True
     many: bool = False
+
+
+@dataclass(frozen=True)
+class StorageMount:
+    """A wired Storage folder as the code that runs gets it."""
+
+    port: str
+    host: Path  # the real path, never the configured one
+    inside: str  # f"/storage/{port}"
+    writable: bool
+    cap_bytes: int
+    kind: str = "managed"  # managed: the total counts against the cap; folder: only the growth
 
 
 class NodeError(Exception):
@@ -88,6 +101,11 @@ class RunContext(Protocol):
 
     async def call_tool(self, name: str, arguments: dict) -> dict:
         """Run the tool named `name` out of band; its outputs, or raises ToolRefused / NodeError."""
+        ...
+
+    def storage_mounts(self, node_type: "NodeType", config: BaseModel) -> list[StorageMount]:
+        """The Storage folders wired into this node's storage ports, checked again and ready to
+        mount; raises NodeError when one may not be mounted."""
         ...
 
 
