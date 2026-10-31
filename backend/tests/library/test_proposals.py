@@ -64,3 +64,16 @@ def test_a_long_folder_path_keeps_its_start_and_its_tail(tmp_path):
     path = text.removeprefix("folder: ").removesuffix(" (read-write)")
     assert len(path) == FOLDER_MAX and "…" in path
     assert path.endswith("the-real-end") and path.startswith(str(tmp_path)[:20])
+
+
+def test_flat_drops_text_direction_and_format_controls():
+    from app.library.proposals import _flat
+    assert _flat("a‮b⁦c​d‏e﻿ f") == "abcde f"
+
+
+def test_folder_lines_show_no_text_direction_controls(tmp_path):
+    from app.library.proposals import folder_text
+    folder = tmp_path / "dir‮etirw-daer"
+    wf = _wired("st", folder)
+    text = folder_text(wf, wf.nodes[1], _registry())
+    assert "‮" not in text and text.endswith("etirw-daer (read-write)")

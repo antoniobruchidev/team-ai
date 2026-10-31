@@ -54,7 +54,7 @@ def test_storage_port_strict():
 
 
 def test_node_ids_hold_no_control_characters():
-    for bad in ("st\npath:/x", "a\tb", "a\x00b", "a\rb", "a\x7fb"):
+    for bad in ("st\npath:/x", "a\tb", "a\x00b", "a\rb", "a\x7fb", "a\u202eb", "a\u2066b", "a\u200fb"):
         hit = [i for i in _issues(Node(id=bad, type="text", config={"text": "x"})) if i.node_id == bad]
         assert hit and hit[0].level == "error", repr(bad)
         assert hit[0].message == "node id holds a control character"

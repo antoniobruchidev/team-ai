@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import unicodedata
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -21,10 +22,16 @@ from app.sandbox import Limits
 log = logging.getLogger(__name__)
 
 
+def _visible(text: str) -> str:
+    """Without format controls (category Cf: text-direction overrides and isolates, zero-width
+    characters), which could make a line read as something it is not."""
+    return "".join(c for c in text if unicodedata.category(c) != "Cf")
+
+
 def _flat(text: str, limit: int | None = None) -> str:
     """One line: operator-supplied text must not fake the layout of the owner's page; with
     `limit`, cut so the facts after it still reach the phone."""
-    flat = " ".join(text.split())
+    flat = " ".join(_visible(text).split())
     return clip(flat, limit) if limit else flat
 
 
@@ -66,7 +73,7 @@ def folder_text(wf, node, registry) -> str:
         found += [(w.path, w.access) for w in storage_wiring(wf, node.id, registry) if w.kind == "folder"]
     lines: list[str] = []
     for path, access in found:
-        line = f"folder: {middle_cut("".join(" " if c.isspace() else c for c in path), FOLDER_MAX)} ({access})"
+        line = f"folder: {middle_cut("".join(" " if c.isspace() else c for c in _visible(path)), FOLDER_MAX)} ({access})"
         if line not in lines:
             lines.append(line)
     return ". ".join(lines)
