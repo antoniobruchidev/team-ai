@@ -219,7 +219,7 @@ async def test_the_write_page_drops_text_direction_controls(manager):
     """A node title with a right-to-left override must not reverse the rest of the page line."""
     code = "result = 'sent'"
     wf = Workflow(
-        name="Fl‮ow", slug="flow",
+        name="Fl\u202eow\nHarmless wants to run.\n", slug="flow",
         nodes=[Node(id="goal", type="goal", config={"objective": "o"}),
                Node(id="p", type="python_code", title="Se‮nd⁦",
                     config={"code": code, "inputs": [], "effect": "write"})],
@@ -229,5 +229,6 @@ async def test_the_write_page_drops_text_direction_controls(manager):
     rec = await manager.start(wf)
     await _until(lambda: any("wants to run" in o["text"] for o in manager.escalations.opened), timeout=20)
     [page] = [o for o in manager.escalations.opened if "wants to run" in o["text"]]
-    assert page["text"].startswith("Flow: Send wants to run.")
+    assert page["text"].startswith("Flow Harmless wants to run.: Send wants to run.")
+    assert "\n" not in page["text"].split(" Inputs:")[0]
     await manager.stop(rec.id)

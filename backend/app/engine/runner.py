@@ -409,7 +409,7 @@ class RunManager:
 
         caller = f" (called by {title(called_by)} as a tool)" if called_by is not None else ""
         net = network_text(*network) if network is not None else self._network_text(live, node_id)
-        text = (f"{clip(visible(live.workflow.name), 80)}: {title(node_id)} wants to run{caller}. "
+        text = (f"{clip(" ".join(visible(live.workflow.name).split()), 80)}: {title(node_id)} wants to run{caller}. "
                 f"{net + '. ' if net else ''}"
                 f"Inputs: {json.dumps(inputs, default=str)[:600]}. "
                 f"Config: {json.dumps(config, default=str)[:600]}")
