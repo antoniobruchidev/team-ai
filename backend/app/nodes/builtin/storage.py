@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.nodes.base import NodeType, Port
 
@@ -13,7 +13,7 @@ class StorageConfig(BaseModel):
     kind: Literal["managed", "folder"] = "managed"
     path: str = ""
     access: Literal["read", "read-write"] = "read"
-    cap_gb: float = 10
+    cap_gb: float = Field(default=10, gt=0, allow_inf_nan=False)
 
 
 class Storage(NodeType):

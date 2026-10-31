@@ -39,3 +39,12 @@ async def test_managed_text_default_approved():
     register_builtin(reg)
     await Gate().approve_builtin_defaults(reg)
     assert "storage:managed\ncap_gb:10" in approved
+
+
+def test_cap_gb_must_be_positive_and_finite():
+    import pytest
+    from pydantic import ValidationError
+    for bad in [0, -1, float("nan"), float("inf")]:
+        with pytest.raises(ValidationError):
+            StorageConfig(cap_gb=bad)
+    assert StorageConfig(cap_gb=0.5).cap_gb == 0.5

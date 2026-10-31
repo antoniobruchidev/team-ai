@@ -42,3 +42,14 @@ def test_operator_home_refused(settings, monkeypatch, tmp_path):
 
 def test_managed_dir(settings):
     assert managed_dir(settings, "wf", "n1") == settings.data_dir / "storage" / "wf" / "n1"
+
+
+def test_folder_holding_relocated_data_dir_refused(tmp_path):
+    s = Settings(tokens_dir=tmp_path / "t", data_dir=tmp_path / "zz" / "data")
+    assert refused_reason(tmp_path / "zz", s) is not None
+    assert refused_reason(tmp_path / "zz" / "data" / "x", s) is not None
+
+
+def test_relative_path_refused(settings):
+    for p in ["media", "~/Music", "../x", "."]:
+        assert "absolute" in refused_reason(Path(p), settings)

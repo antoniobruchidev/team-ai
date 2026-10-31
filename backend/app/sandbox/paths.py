@@ -24,6 +24,8 @@ def _inside(p: Path, root: Path) -> bool:
 
 def refused_reason(path: Path, settings: Settings) -> str | None:
     """Why this folder may not be given to a node, or None. Works on the real path."""
+    if not Path(path).is_absolute():
+        return "the path must be absolute"
     p = Path(os.path.realpath(path))
     real = lambda x: Path(os.path.realpath(x))  # noqa: E731
     home = real(Path.home())
@@ -37,7 +39,8 @@ def refused_reason(path: Path, settings: Settings) -> str | None:
     tokens = real(settings.tokens_dir)
     if _inside(p, tokens) or _inside(tokens, p):
         return "this folder holds the harness tokens"
-    if _inside(p, real(settings.data_dir)):
+    data = real(settings.data_dir)
+    if _inside(p, data) or _inside(data, p):
         return "this folder is the harness data folder"
     repo = real(REPO)
     if _inside(p, repo) or _inside(repo, p):
