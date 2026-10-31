@@ -98,10 +98,12 @@ class CodeGate:
 
 def node_texts(wf: Workflow, registry: Registry) -> list[tuple[str, list[str]]]:
     """(node id, code texts) for every node that has code; nodes that do not parse are skipped."""
+    from app.engine.wiring import texts_for_node  # wiring imports this module
+
     rows = []
     for n in wf.nodes:
         try:
-            texts = registry.get(n.type).code_texts(registry.parse_config(n.type, n.config))
+            texts = texts_for_node(wf, n, registry)
         except Exception:  # noqa: BLE001 - validate() reports unknown types and bad configs
             continue
         if texts:

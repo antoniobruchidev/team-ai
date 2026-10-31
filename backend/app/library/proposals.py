@@ -8,6 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.engine.wiring import texts_for_node
 from app.library.envs import EnvError
 from app.library.node import publish_version
 from app.library.spec import LibrarySpec
@@ -124,7 +125,7 @@ class ProposalService:
             config = self.registry.parse_config(node.type, node.config)
         except Exception:  # noqa: BLE001 - unknown type or invalid config: nothing to approve
             raise ProposalError(f"node {node.id} has no valid code")
-        texts = node_type.code_texts(config)
+        texts = texts_for_node(wf, node, self.registry)
         if not texts:
             raise ProposalError(f"node {node.id} has no code")
         if all(self.code_gate.is_approved(t) for t in texts):

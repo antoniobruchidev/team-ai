@@ -438,3 +438,28 @@ def test_the_operator_sees_only_its_own_workflow_in_the_library(client, operator
     _add_lib_node(client, "flow")
     assert client.get("/api/library").json()[0]["used_by"] == ["flow", "other"]
     assert operator.get("/api/library").json()[0]["used_by"] == ["flow"]
+
+
+def test_proposal_covers_wire(client, operator, tmp_path):
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    py = {**PY, "config": {**PY["config"], "storage": ["data"]}}
+    save(
+        client, "Flow",
+        [{"id": "src", "type": "text", "config": {"text": "hi"}}, py,
+         {"id": "st", "type": "storage", "config": {"kind": "folder", "path": str(folder), "access": "read"}}],
+        [edge(1, "src", "text", "py", "input"), edge(2, "py", "result", "goal", "result"),
+         edge(3, "st", "files", "py", "data")],
+    )
+    # the owner's save approved the wire; the operator re-points it by editing the access
+    wf = client.get("/api/workflows/flow").json()["workflow"]
+    for n in wf["nodes"]:
+        if n["id"] == "st":
+            n["config"]["access"] = "read-write"
+    assert operator.put("/api/workflows/flow", json=wf).status_code == 200
+    r = _propose_code(operator)
+    assert r.status_code == 201, r.text
+    texts = client.get(f"/api/proposals/{r.json()['id']}").json()["code"]
+    assert any(t.startswith("storage-wire") and "access:read-write" in t for t in texts)
+    assert client.post(f"/api/proposals/{r.json()['id']}/approve").status_code == 200
+    assert _propose_code(operator).status_code == 422  # already approved
