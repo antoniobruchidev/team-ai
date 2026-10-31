@@ -61,6 +61,23 @@ real.flush()
 '''
 
 
+MAX_LINE = 64 * 1024 * 1024  # one unfinished stdout line may not outgrow this in the backend
+STDERR_KEEP = 1024 * 1024  # the tail of stderr is all an error message needs
+
+
+async def read_tail(stream: asyncio.StreamReader, keep: int = STDERR_KEEP) -> bytes:
+    """Drain a stream, holding at most the last `keep` bytes."""
+    tail = b""
+    while chunk := await stream.read(64 * 1024):
+        tail = (tail + chunk)[-keep:]
+    return tail
+
+
+async def _drain(stream: asyncio.StreamReader | None) -> None:
+    while stream is not None and await stream.read(64 * 1024):
+        pass
+
+
 async def run_python(
     code: str,
     inputs: dict,
@@ -100,14 +117,19 @@ async def run_python(
 
     async def read_stdout() -> None:
         assert proc.stdout is not None
-        pending = b""
+        pending = bytearray()
         while chunk := await proc.stdout.read(1024 * 1024):  # a RESULT line can be megabytes long
-            pending += chunk
-            *lines, pending = pending.split(b"\n")
-            for raw in lines:
-                handle(raw)
+            start = 0
+            while (nl := chunk.find(b"\n", start)) >= 0:
+                pending += chunk[start:nl]
+                handle(bytes(pending))
+                pending.clear()
+                start = nl + 1
+            pending += chunk[start:]
+            if len(pending) > MAX_LINE:
+                raise ValueError(f"output line longer than {MAX_LINE // (1024 * 1024)} MB")
         if pending:
-            handle(pending)
+            handle(bytes(pending))
 
     def handle(raw: bytes) -> None:
         nonlocal result
@@ -136,7 +158,7 @@ async def run_python(
             await asyncio.sleep(0.1)
 
     stdout_task = asyncio.create_task(read_stdout())
-    stderr_task = asyncio.create_task(proc.stderr.read())  # type: ignore[union-attr]
+    stderr_task = asyncio.create_task(read_tail(proc.stderr))  # type: ignore[union-attr]
     stdin_task = asyncio.create_task(feed_stdin())
     cancel_task = asyncio.create_task(watch_cancel())
     work = asyncio.gather(stdout_task, stdin_task, proc.wait())
@@ -164,6 +186,11 @@ async def run_python(
                 await spawned.kill()
             work.cancel()
             await asyncio.gather(work, cancel_task, return_exceptions=True)
+            # A reader that stopped early leaves its pipe paused, and wait() needs the pipe closed.
+            try:
+                await asyncio.wait_for(_drain(proc.stdout), 5)
+            except asyncio.TimeoutError:
+                pass
             await proc.wait()
             if failure != "cancelled":
                 limit_hit = await spawned.outcome()  # also resets the unit

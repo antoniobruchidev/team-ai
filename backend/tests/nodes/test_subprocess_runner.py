@@ -1,6 +1,8 @@
 import pytest
 
-from app.nodes.subprocess_runner import run_python
+import asyncio
+
+from app.nodes.subprocess_runner import read_tail as runner_read_tail, run_python
 
 
 async def test_a_printed_secret_is_masked_in_logs_and_outputs():
@@ -160,3 +162,28 @@ async def test_long_output_line_is_not_truncated(use_sandbox):
     use_sandbox(PassthroughSandbox())
     out = await _go("result = 'x' * 1_000_000")
     assert len(out["result"]) == 1_000_000
+
+
+async def test_endless_line_without_newline_fails_the_node(use_sandbox, monkeypatch):
+    import app.nodes.subprocess_runner as runner
+
+    monkeypatch.setattr(runner, "MAX_LINE", 1024 * 1024)
+    use_sandbox(PassthroughSandbox())
+    with pytest.raises(NodeError, match="failed reading process output"):
+        await _go("import sys\nwhile True: sys.__stdout__.write('x' * 100000); sys.__stdout__.flush()", timeout_s=20)
+
+
+async def test_huge_stderr_keeps_only_the_tail(use_sandbox):
+    use_sandbox(PassthroughSandbox())
+    code = ("import sys\nsys.stderr.write('y' * 20_000_000)\nsys.stderr.flush()\n"
+            "raise RuntimeError('the-final-words')")
+    with pytest.raises(NodeError) as e:
+        await _go(code, timeout_s=30)
+    assert "the-final-words" in str(e.value) and len(str(e.value)) <= 1024 * 1024 + 100
+
+
+async def test_read_tail_is_bounded():
+    reader = asyncio.StreamReader()
+    reader.feed_data(b"a" * 5000 + b"END")
+    reader.feed_eof()
+    assert await runner_read_tail(reader, 100) == b"a" * 97 + b"END"
