@@ -1,6 +1,7 @@
 import type {
   GitHubStatus,
   LastRun,
+  LeftoverStorage,
   ModelsResponse,
   NodeHistoryEntry,
   LibraryRow,
@@ -13,6 +14,8 @@ import type {
   Proposal,
   ProposalStatus,
   RunDetail,
+  SandboxStatus,
+  StorageListing,
   RunRecord,
   SecretsResponse,
   StartRunOptions,
@@ -195,6 +198,28 @@ export const api = {
   done: (runId: string, iteration?: number) =>
     request<Record<string, never>>('POST', `/api/runs/${enc(runId)}/done`, { iteration }),
 }
+
+const storageBase = (slug: string, nodeId: string) => `/api/workflows/${enc(slug)}/storage/${enc(nodeId)}/files`
+
+export const listStorage = (slug: string, nodeId: string) => request<StorageListing>('GET', storageBase(slug, nodeId))
+
+export async function uploadStorage(slug: string, nodeId: string, file: File): Promise<void> {
+  const form = new FormData()
+  form.append('file', file, file.name)
+  await parse<unknown>(await fetch(storageBase(slug, nodeId), { method: 'POST', body: form }))
+}
+
+export const deleteStorageFile = (slug: string, nodeId: string, path: string) =>
+  request<void>('DELETE', `${storageBase(slug, nodeId)}/${path.split('/').map(enc).join('/')}`)
+
+/** Where a stored file is served; the session cookie authenticates `<img>`, `<audio>` and links alike. */
+export const storageFileUrl = (slug: string, nodeId: string, path: string) =>
+  `${storageBase(slug, nodeId)}/${path.split('/').map(enc).join('/')}`
+
+export const getSandbox = () => request<SandboxStatus>('GET', '/api/sandbox')
+export const listLeftoverStorage = () => request<LeftoverStorage[]>('GET', '/api/storage/leftover')
+export const deleteLeftoverStorage = (slug: string, nodeId: string) =>
+  request<void>('DELETE', `/api/storage/leftover/${enc(slug)}/${enc(nodeId)}`)
 
 /** The text to show for a failed call: the server's `message` when the body has one. */
 export const apiMessage = (err: unknown): string => {

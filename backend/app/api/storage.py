@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import heapq
+import mimetypes
 import os
 import time
 import shutil
@@ -35,6 +36,10 @@ KINDS = {
     "text": {".txt", ".md", ".json", ".csv", ".tsv", ".log", ".yaml", ".yml", ".xml", ".html", ".htm",
              ".py", ".js", ".ts", ".css", ".ini", ".toml", ".sql", ".sh", ".rst"},
 }
+
+
+RASTER = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
+HARDENING = {"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox"}
 
 
 def kind_of(name: str) -> str:
@@ -295,7 +300,22 @@ def _inside_file(root: Path, rel: str) -> Path:
 async def download(slug: str, node_id: str, path: str, request: Request) -> FileResponse:
     wf, node, cfg = _find(request, slug, node_id)
     root = _readable_root(request, wf, node, cfg, slug, node_id)
-    return FileResponse(_inside_file(root, path))
+    file = _inside_file(root, path)
+    ext = file.suffix.lower()
+    kind = kind_of(file.name)
+    # Files are written by sandboxed code but served from the app's own origin: only types a
+    # browser cannot run as a page are shown inline; everything else is a download.
+    if ext in RASTER:
+        media, inline = RASTER[ext], True
+    elif kind in ("audio", "video"):
+        guessed = mimetypes.guess_type(file.name)[0] or ""
+        media, inline = (guessed, True) if guessed.startswith(kind + "/") else ("application/octet-stream", False)
+    elif kind == "text":
+        media, inline = "text/plain; charset=utf-8", ext not in (".html", ".htm")
+    else:
+        media, inline = "application/octet-stream", False
+    return FileResponse(file, media_type=media, headers=HARDENING, filename=file.name,
+                        content_disposition_type="inline" if inline else "attachment")
 
 
 @router.delete("/workflows/{slug}/storage/{node_id}/files/{path:path}", status_code=204,

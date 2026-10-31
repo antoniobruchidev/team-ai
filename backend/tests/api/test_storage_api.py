@@ -443,3 +443,45 @@ def test_stale_upload_temp_files_are_swept(client):
     os.utime(old, (1000, 1000))
     assert _up(client, "a.txt").status_code == 200
     assert not old.exists() and fresh.exists()
+
+
+def _hardened(r):
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["content-security-policy"] == "sandbox"
+
+
+def test_svg_and_html_downloads_are_attachments(client):
+    _make(client)
+    for name in ("pic.svg", "page.html", "blob.bin"):
+        assert _up(client, name, b"<script>alert(1)</script>").status_code == 200
+        r = client.get(f"/api/workflows/flow/storage/st/files/{name}")
+        assert r.status_code == 200
+        assert r.headers["content-disposition"].startswith("attachment")
+        _hardened(r)
+
+
+def test_png_is_inline_image(client):
+    _make(client)
+    _up(client, "p.png", b"\x89PNG")
+    r = client.get("/api/workflows/flow/storage/st/files/p.png")
+    assert r.headers["content-type"] == "image/png"
+    assert "attachment" not in r.headers.get("content-disposition", "")
+    _hardened(r)
+
+
+def test_text_is_plain_text_inline_whatever_its_extension(client):
+    _make(client)
+    for name in ("n.md", "s.py", "d.json"):
+        _up(client, name, b"hi")
+        r = client.get(f"/api/workflows/flow/storage/st/files/{name}")
+        assert r.headers["content-type"] == "text/plain; charset=utf-8"
+        assert "attachment" not in r.headers.get("content-disposition", "")
+        _hardened(r)
+
+
+def test_range_request_gives_206(client):
+    _make(client)
+    _up(client, "n.md", b"0123456789" * 300)
+    r = client.get("/api/workflows/flow/storage/st/files/n.md", headers={"Range": "bytes=0-2047"})
+    assert r.status_code == 206 and len(r.content) == 2048
+    _hardened(r)

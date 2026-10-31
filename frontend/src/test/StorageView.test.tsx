@@ -1,0 +1,133 @@
+import { act, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as client from '../api/client'
+import StorageBody from '../components/storage/StorageBody'
+import StorageView from '../components/storage/StorageView'
+import { useRun } from '../store/run'
+import { useWorkflow } from '../store/workflow'
+import type { StorageFile, Workflow } from '../types'
+
+vi.mock('../api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/client')>()
+  return { ...actual, listStorage: vi.fn(), uploadStorage: vi.fn(), deleteStorageFile: vi.fn() }
+})
+
+const file = (name: string, kind: StorageFile['kind'], size = 100, modified = 1000): StorageFile => ({ name, kind, size, modified })
+const listing = (files: StorageFile[]) => ({ files, total: files.length, cut: false })
+
+beforeEach(() => {
+  vi.mocked(client.listStorage).mockReset()
+  vi.mocked(client.uploadStorage).mockReset().mockResolvedValue()
+  vi.mocked(client.deleteStorageFile).mockReset().mockResolvedValue()
+  globalThis.fetch = vi.fn().mockResolvedValue(new Response('l1\nl2\nl3\nl4\nl5\nl6\nl7')) as unknown as typeof fetch
+})
+afterEach(() => vi.restoreAllMocks())
+
+describe('StorageView', () => {
+  it('lists the files with human sizes', async () => {
+    vi.mocked(client.listStorage).mockResolvedValue(
+      listing([file('big.bin', 'other', 1.5 * 1024 * 1024), file('small.bin', 'other', 12)]),
+    )
+    render(<StorageView slug="wf" nodeId="st" managed />)
+    expect(await screen.findByText('big.bin')).toBeInTheDocument()
+    expect(screen.getByText('1.5 MB')).toBeInTheDocument()
+    expect(screen.getByText('12 B')).toBeInTheDocument()
+  })
+
+  it('previews an image with an img at the file url', async () => {
+    vi.mocked(client.listStorage).mockResolvedValue(listing([file('d/p.png', 'image')]))
+    render(<StorageView slug="wf" nodeId="st" managed />)
+    const img = await screen.findByRole('img')
+    expect(img).toHaveAttribute('src', client.storageFileUrl('wf', 'st', 'd/p.png'))
+    expect(screen.getByRole('link', { name: /download/i })).toHaveAttribute('href', client.storageFileUrl('wf', 'st', 'd/p.png'))
+  })
+
+  it('shows audio and video players, and no img for an svg', async () => {
+    vi.mocked(client.listStorage).mockResolvedValue(
+      listing([file('a.mp3', 'audio'), file('v.mp4', 'video'), file('x.svg', 'image')]),
+    )
+    const { container } = render(<StorageView slug="wf" nodeId="st" managed />)
+    await screen.findByText('a.mp3')
+    expect(container.querySelector('audio')).toHaveAttribute('preload', 'none')
+    expect(container.querySelector('video')).toHaveAttribute('preload', 'metadata')
+    expect(container.querySelector('img')).toBeNull()
+    expect(screen.getByText('x.svg')).toBeInTheDocument()
+  })
+
+  it('shows the first 5 lines of a text file, fetched with a Range header, as plain text', async () => {
+    vi.mocked(client.listStorage).mockResolvedValue(listing([file('n.md', 'text')]))
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response('<b>l1</b>\nl2\nl3\nl4\nl5\nl6')) as unknown as typeof fetch
+    const { container } = render(<StorageView slug="wf" nodeId="st" managed />)
+    const pre = await waitFor(() => {
+      const el = container.querySelector('pre')
+      expect(el).not.toBeNull()
+      return el as HTMLElement
+    })
+    expect(pre.textContent).toBe('<b>l1</b>\nl2\nl3\nl4\nl5')
+    expect(pre.querySelector('b')).toBeNull()
+    const [url, init] = vi.mocked(globalThis.fetch).mock.calls[0]
+    expect(url).toBe(client.storageFileUrl('wf', 'st', 'n.md'))
+    expect((init as RequestInit).headers).toMatchObject({ Range: 'bytes=0-2047' })
+  })
+
+  it('uploads each chosen file, then lists again', async () => {
+    vi.mocked(client.listStorage).mockResolvedValue(listing([]))
+    const { container } = render(<StorageView slug="wf" nodeId="st" managed />)
+    await waitFor(() => expect(client.listStorage).toHaveBeenCalledTimes(1))
+    expect(screen.getByRole('button', { name: 'Upload' })).toBeInTheDocument()
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement
+    expect(input.multiple).toBe(true)
+    const a = new File(['a'], 'a.txt')
+    const b = new File(['b'], 'b.txt')
+    await userEvent.upload(input, [a, b])
+    await waitFor(() => expect(client.uploadStorage).toHaveBeenCalledTimes(2))
+    expect(client.uploadStorage).toHaveBeenCalledWith('wf', 'st', a)
+    await waitFor(() => expect(client.listStorage).toHaveBeenCalledTimes(2))
+  })
+
+  it('asks before deleting', async () => {
+    vi.mocked(client.listStorage).mockResolvedValue(listing([file('a.bin', 'other')]))
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    render(<StorageView slug="wf" nodeId="st" managed />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    expect(client.deleteStorageFile).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(confirm).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(client.deleteStorageFile).toHaveBeenCalledWith('wf', 'st', 'a.bin'))
+  })
+
+  it('has no Upload or Delete when not managed', async () => {
+    vi.mocked(client.listStorage).mockResolvedValue(listing([file('a.bin', 'other')]))
+    render(<StorageView slug="wf" nodeId="st" managed={false} />)
+    await screen.findByText('a.bin')
+    expect(screen.queryByRole('button', { name: 'Upload' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
+  })
+
+  it('says why a listing failed', async () => {
+    vi.mocked(client.listStorage).mockRejectedValue(new client.ApiError(409, 'the folder is not approved yet'))
+    render(<StorageView slug="wf" nodeId="st" managed />)
+    expect(await screen.findByText('Could not list the files: the folder is not approved yet')).toBeInTheDocument()
+  })
+})
+
+describe('StorageBody', () => {
+  beforeEach(() => {
+    useWorkflow.setState({ workflow: { slug: 'wf' } as Workflow })
+    useRun.setState({ status: 'running' })
+  })
+
+  it('shows the 3 newest files and a count, and refreshes when the run finishes', async () => {
+    const five = ['e', 'd', 'c', 'b', 'a'].map((n) => file(`${n}.bin`, 'other'))
+    vi.mocked(client.listStorage).mockResolvedValue(listing(five))
+    render(<StorageBody nodeId="st" managed />)
+    expect(await screen.findByText('e.bin')).toBeInTheDocument()
+    expect(screen.getByText('c.bin')).toBeInTheDocument()
+    expect(screen.queryByText('b.bin')).toBeNull()
+    expect(screen.getByText('5 files')).toBeInTheDocument()
+    expect(client.listStorage).toHaveBeenCalledTimes(1)
+    act(() => useRun.setState({ status: 'completed' }))
+    await waitFor(() => expect(client.listStorage).toHaveBeenCalledTimes(2))
+  })
+})

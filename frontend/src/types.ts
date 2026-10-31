@@ -402,3 +402,28 @@ export interface TicketOutgoing {
   labels: string[]
   revision: number
 }
+
+export interface StorageFile {
+  name: string
+  size: number
+  modified: number // epoch seconds
+  kind: 'image' | 'audio' | 'video' | 'text' | 'other'
+}
+
+export interface StorageListing {
+  files: StorageFile[]
+  total: number
+  cut: boolean
+}
+
+export interface SandboxStatus {
+  available: boolean
+  network: boolean
+  reason: string | null
+}
+
+export interface LeftoverStorage {
+  slug: string
+  node_id: string
+  size: number
+}

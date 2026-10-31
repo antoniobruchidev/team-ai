@@ -1034,3 +1034,17 @@ body {
 .reply-phrase { color: var(--run); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reply-slot, .reply-controls { display: flex; gap: 8px; width: 100%; }
 .reply-controls button { flex: 1; border-radius: 10px; padding: 10px 6px; font-size: 13px; }
+
+.storage { padding: 4px 8px 6px; border-top: 1px solid var(--line); font-size: 11px; }
+.storage-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.storage-count { color: var(--mut); flex: 1; }
+.storage-row { padding: 4px 0; border-top: 1px solid var(--line); }
+.storage-meta { display: flex; gap: 6px; align-items: baseline; }
+.storage-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.storage-size, .storage-time { color: var(--mut); white-space: nowrap; }
+.storage-img { max-height: 96px; max-width: 100%; display: block; margin: 3px 0; }
+.storage-video { max-height: 96px; max-width: 100%; display: block; margin: 3px 0; }
+.storage audio { width: 100%; height: 30px; margin: 3px 0; }
+.storage-text { margin: 3px 0; max-height: 80px; overflow: hidden; font: 11px/1.35 ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; }
+.storage-actions { display: flex; gap: 8px; align-items: center; }
+.storage-error { color: #b3261e; }

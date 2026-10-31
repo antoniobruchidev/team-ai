@@ -7,6 +7,7 @@ import { useRun } from '../../store/run'
 import { TOOL_IN, TOOL_OUT } from '../../store/workflow'
 import NodeNotices from './NodeNotices'
 import OperatorBody from './OperatorBody'
+import StorageBody from '../storage/StorageBody'
 
 function summarize(config: Record<string, unknown>): string {
   if (typeof config.model === 'string' && config.model) return config.model
@@ -75,6 +76,7 @@ function BaseNode({ data, selected }: NodeProps<HarnessFlowNode>) {
       )}
       <NodeNotices node={node} info={info} />
       {node.type === 'operator' && <OperatorBody outputs={ports.outputs} />}
+      {node.type === 'storage' && <StorageBody nodeId={node.id} managed={node.config.kind !== 'folder'} />}
       {writing !== undefined && (
         <button type="button" className="hnode-approve nodrag" onClick={() => useApprovals.getState().showWrite(writing)}>
           Approve write…

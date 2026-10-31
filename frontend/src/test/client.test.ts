@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, api } from '../api/client'
+import {
+  ApiError, api, deleteLeftoverStorage, deleteStorageFile, getSandbox, listLeftoverStorage, listStorage,
+  storageFileUrl, uploadStorage,
+} from '../api/client'
 import type { Workflow } from '../types'
 
 function mockFetch(status: number, body: unknown) {
-  const fn = vi.fn().mockResolvedValue(
-    new Response(JSON.stringify(body), {
+  const fn = vi.fn().mockImplementation(async () =>
+    new Response(status === 204 ? null : JSON.stringify(body), {
       status,
       headers: { 'Content-Type': 'application/json' },
     }),
@@ -107,5 +110,40 @@ describe('api client', () => {
     globalThis.fetch = fn as unknown as typeof fetch
     await api.sendKey('w', 'esc')
     expect(fn.mock.calls[0][1].body).toBe(JSON.stringify({ key: 'esc' }))
+  })
+})
+
+describe('storage client', () => {
+  it('builds file urls with each path segment encoded', () => {
+    expect(storageFileUrl('wf', 'st 1', 'sub dir/a#b.png')).toBe('/api/workflows/wf/storage/st%201/files/sub%20dir/a%23b.png')
+  })
+
+  it('lists, uploads, deletes and handles leftovers', async () => {
+    const fetchMock = mockFetch(200, { files: [], total: 0, cut: false })
+    await listStorage('wf', 'st')
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/workflows/wf/storage/st/files')
+    await uploadStorage('wf', 'st', new File(['x'], 'a.txt'))
+    const [url, init] = fetchMock.mock.calls[1]
+    expect(url).toBe('/api/workflows/wf/storage/st/files')
+    expect(init.method).toBe('POST')
+    expect((init.body as FormData).get('file')).toBeInstanceOf(File)
+    const del = mockFetch(204, undefined)
+    await deleteStorageFile('wf', 'st', 'd/a.txt')
+    expect(del.mock.calls[0][0]).toBe('/api/workflows/wf/storage/st/files/d/a.txt')
+    expect(del.mock.calls[0][1].method).toBe('DELETE')
+    const sb = mockFetch(200, { available: true, network: false, reason: null })
+    expect((await getSandbox()).available).toBe(true)
+    expect(sb.mock.calls[0][0]).toBe('/api/sandbox')
+    const lo = mockFetch(200, [])
+    await listLeftoverStorage()
+    expect(lo.mock.calls[0][0]).toBe('/api/storage/leftover')
+    const dl = mockFetch(204, undefined)
+    await deleteLeftoverStorage('wf', 'st')
+    expect(dl.mock.calls[0][0]).toBe('/api/storage/leftover/wf/st')
+  })
+
+  it('an upload failure throws ApiError', async () => {
+    mockFetch(413, { detail: 'storage full (limit 10 GB)' })
+    await expect(uploadStorage('wf', 'st', new File(['x'], 'a.txt'))).rejects.toMatchObject({ status: 413 })
   })
 })
