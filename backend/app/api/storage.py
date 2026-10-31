@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import asyncio
+import heapq
 import os
 import shutil
 import tempfile
+from email.message import Message
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from python_multipart import MultipartParser
 from fastapi.responses import FileResponse
 
 from app.api.identity import require_owner, require_same_slug
@@ -19,7 +22,9 @@ router = APIRouter()
 
 MAX_UPLOAD = 2 * 1024 ** 3  # per file
 MAX_LISTED = 500
-CHUNK = 1024 * 1024
+ENVELOPE = 64 * 1024  # multipart framing around the file
+DISK_CHECK = 8 * 1024 * 1024  # bytes written between free-disk checks
+TMP_PREFIX = ".upload-"
 
 KINDS = {
     "image": {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".avif", ".tif", ".tiff", ".ico", ".heic"},
@@ -77,8 +82,7 @@ def _readable_root(request: Request, wf, node, cfg, slug: str, node_id: str) -> 
     return real
 
 
-def _scan(root: Path) -> tuple[list[dict], int]:
-    entries: list[dict] = []
+def _walk(root: Path, count: list[int]):
     stack = [str(root)]
     while stack:
         d = stack.pop()
@@ -92,14 +96,20 @@ def _scan(root: Path) -> tuple[list[dict], int]:
                     continue
                 if e.is_dir(follow_symlinks=False):
                     stack.append(e.path)
-                elif e.is_file(follow_symlinks=False):
+                elif e.is_file(follow_symlinks=False) and not e.name.startswith(TMP_PREFIX):
                     st = e.stat(follow_symlinks=False)
                     rel = os.path.relpath(e.path, root)
-                    entries.append({"name": rel, "size": st.st_size, "modified": st.st_mtime, "kind": kind_of(rel)})
+                    count[0] += 1
+                    yield {"name": rel, "size": st.st_size, "modified": st.st_mtime, "kind": kind_of(rel)}
             except OSError:
                 continue
-    entries.sort(key=lambda f: (-f["modified"], f["name"]))
-    return entries[:MAX_LISTED], len(entries)
+
+
+def _scan(root: Path) -> tuple[list[dict], int]:
+    """The newest MAX_LISTED files and the total, holding only that many entries in memory."""
+    count = [0]
+    newest = heapq.nlargest(MAX_LISTED, _walk(root, count), key=lambda f: (f["modified"], f["name"]))
+    return newest, count[0]
 
 
 @router.get("/workflows/{slug}/storage/{node_id}/files", dependencies=[Depends(require_same_slug())])
@@ -119,46 +129,142 @@ def _safe_name(raw: str | None) -> str:
     return name
 
 
+class _Sink:
+    """Receives the multipart body in a worker thread and writes the one `file` part straight into
+    a temp file beside its destination, enforcing the limits chunk by chunk."""
+
+    def __init__(self, root: Path, cap: int, cap_gb: float, used: int, free_floor: int):
+        self.root, self.cap, self.cap_gb, self.used, self.floor = root, cap, cap_gb, used, free_floor
+        self.headers: dict[str, str] = {}
+        self._field = b""
+        self._value = b""
+        self.out = None
+        self.tmp: Path | None = None
+        self.name: str | None = None
+        self.written = 0
+        self.checked = 0
+        self.taken = False
+
+    # parser callbacks
+    def on_part_begin(self) -> None:
+        self.headers, self._field, self._value = {}, b"", b""
+
+    def on_header_field(self, data, start, end) -> None:
+        self._field += data[start:end]
+
+    def on_header_value(self, data, start, end) -> None:
+        self._value += data[start:end]
+
+    def on_header_end(self) -> None:
+        self.headers[self._field.decode("latin-1").lower()] = self._value.decode("utf-8", "replace")
+        self._field, self._value = b"", b""
+
+    def on_headers_finished(self) -> None:
+        msg = Message()
+        msg["content-disposition"] = self.headers.get("content-disposition", "")
+        if msg.get_param("name", header="content-disposition") != "file" or self.taken:
+            return
+        filename = msg.get_filename()
+        if filename is None:
+            return
+        self.taken = True
+        self.name = _safe_name(filename)
+        target = self.root / self.name
+        if target.is_file() and not target.is_symlink():
+            self.used -= target.stat().st_size
+        fd, tmp = tempfile.mkstemp(prefix=TMP_PREFIX, dir=self.root)
+        self.tmp, self.out = Path(tmp), os.fdopen(fd, "wb")
+
+    def on_part_data(self, data, start, end) -> None:
+        if self.out is None:
+            return
+        n = end - start
+        self.written += n
+        if self.written > MAX_UPLOAD:
+            raise HTTPException(413, "file too large (limit 2 GB)")
+        if self.used + self.written > self.cap:
+            raise HTTPException(413, cap_message(self.cap_gb))
+        if self.written - self.checked >= DISK_CHECK:
+            self.checked = self.written
+            if shutil.disk_usage(self.root).free < self.floor:
+                raise HTTPException(507, "not enough free disk (under 2 GB free)")
+        self.out.write(data[start:end])
+
+    def on_part_end(self) -> None:
+        if self.out is not None:
+            self.out.close()
+            self.out = None
+
+    def discard(self) -> None:
+        if self.out is not None:
+            self.out.close()
+            self.out = None
+        if self.tmp is not None:
+            self.tmp.unlink(missing_ok=True)
+
+
+def _boundary(request: Request) -> str:
+    msg = Message()
+    msg["content-type"] = request.headers.get("content-type", "")
+    if msg.get_content_type() != "multipart/form-data" or not (b := msg.get_param("boundary")):
+        raise HTTPException(422, "expected a multipart form with a file")
+    return str(b)
+
+
 @router.post("/workflows/{slug}/storage/{node_id}/files", dependencies=[Depends(require_owner)])
-async def upload(slug: str, node_id: str, file: UploadFile, request: Request) -> dict:
+async def upload(slug: str, node_id: str, request: Request) -> dict:
+    """The body is read here, after sign-in, so a stranger's data is never spooled anywhere."""
     wf, node, cfg = _find(request, slug, node_id)
     if cfg.kind != "managed":
         raise HTTPException(400, "files can only be added to a managed folder")
-    name = _safe_name(file.filename)
+    length = request.headers.get("content-length")
+    declared = int(length) if length and length.isdigit() else None
+    if declared is not None and declared > MAX_UPLOAD + ENVELOPE:
+        raise HTTPException(413, "file too large (limit 2 GB)")
+    boundary = _boundary(request)
     root = _managed_root(request, slug, node_id)
     try:
         root.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise HTTPException(500, f"the storage folder cannot be made: {exc}")
-    if shutil.disk_usage(root).free < MIN_FREE_BYTES:
+    if shutil.disk_usage(root).free - (declared or 0) < MIN_FREE_BYTES:
         raise HTTPException(507, "not enough free disk (under 2 GB free)")
-    target = root / name
     cap = int(cfg.cap_gb * 1024 ** 3)
-    replaced = target.stat().st_size if target.is_file() and not target.is_symlink() else 0
-    used = await asyncio.to_thread(tree_size, root) - replaced
-    fd, tmp_name = tempfile.mkstemp(prefix=".upload-", dir=root)
-    tmp = Path(tmp_name)
-    written = 0
+    used = await asyncio.to_thread(tree_size, root)
+    sink = _Sink(root, cap, cfg.cap_gb, used, MIN_FREE_BYTES)
+    parser = MultipartParser(boundary, {
+        name: getattr(sink, name) for name in (
+            "on_part_begin", "on_header_field", "on_header_value", "on_header_end",
+            "on_headers_finished", "on_part_data", "on_part_end")})
     try:
-        with os.fdopen(fd, "wb") as out:
-            while chunk := await file.read(CHUNK):
-                written += len(chunk)
-                if written > MAX_UPLOAD:
-                    raise HTTPException(413, "file too large (limit 2 GB)")
-                if used + written > cap:
-                    raise HTTPException(413, cap_message(cfg.cap_gb))
-                out.write(chunk)
+        total = 0
+        async for chunk in request.stream():
+            total += len(chunk)
+            if total > MAX_UPLOAD + ENVELOPE:
+                raise HTTPException(413, "file too large (limit 2 GB)")
+            try:
+                await asyncio.to_thread(parser.write, chunk)
+            except HTTPException:
+                raise
+            except Exception:  # noqa: BLE001 - the parser's own errors: a broken form
+                raise HTTPException(422, "the upload is not a valid multipart form") from None
+        await asyncio.to_thread(parser.finalize)
+        if sink.tmp is None or sink.name is None:
+            raise HTTPException(422, "the file field is missing")
+        target = root / sink.name
         if target.is_symlink() or target.is_dir():
             raise HTTPException(409, "a folder or link with that name is in the way")
-        os.replace(tmp, target)
+        await asyncio.to_thread(os.replace, sink.tmp, target)
     except BaseException:
-        tmp.unlink(missing_ok=True)
+        await asyncio.to_thread(sink.discard)
         raise
-    return {"name": name, "size": written}
+    return {"name": sink.name, "size": sink.written}
 
 
 def _inside_file(root: Path, rel: str) -> Path:
     """The file at `rel` under `root`, after realpath; 404 when it is outside or not a file."""
+    if "\x00" in rel:
+        raise HTTPException(404, "file not found")
     candidate = Path(os.path.realpath(root / rel))
     if root not in candidate.parents or not candidate.is_file():
         raise HTTPException(404, "file not found")
@@ -179,16 +285,19 @@ async def delete_file(slug: str, node_id: str, path: str, request: Request) -> R
     if cfg.kind != "managed":
         raise HTTPException(400, "files can only be removed from a managed folder")
     root = _managed_root(request, slug, node_id)
-    # the link itself would be removed, not what it points at, but only real files inside are offered
-    _inside_file(root, path).unlink()
+    _inside_file(root, path)  # containment, after realpath
+    # unlink the name that was asked for: a link inside the folder goes, never the file it points at
+    (root / os.path.normpath(path)).unlink()
     return Response(status_code=204)
 
 
 def _owned(request: Request, slug: str, node_id: str) -> bool:
     try:
         wf = request.app.state.workflow_store.load(slug)
-    except Exception:  # noqa: BLE001 - a missing or unreadable workflow owns nothing
+    except FileNotFoundError:  # only a workflow that is gone leaves its folder behind
         return False
+    except Exception:  # noqa: BLE001 - an unreadable one may come back: keep its files
+        return True
     return any(n.id == node_id and n.type == "storage" for n in wf.nodes)
 
 
@@ -229,4 +338,8 @@ async def delete_leftover(slug: str, node_id: str, request: Request) -> Response
     if _owned(request, slug, node_id):
         raise HTTPException(409, "a workflow still uses this folder")
     await asyncio.to_thread(shutil.rmtree, folder)
+    try:
+        folder.parent.rmdir()  # the workflow's folder goes with its last node folder
+    except OSError:
+        pass
     return Response(status_code=204)

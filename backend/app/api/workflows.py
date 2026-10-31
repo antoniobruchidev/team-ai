@@ -47,6 +47,15 @@ async def _approve_owner_code(
     await gate.record_unapproved(wf, registry)
 
 
+LEFTOVER = "a deleted workflow with that name left its history; pick another name"
+
+
+def _refuse_leftover_storage(request: Request, slug: str) -> None:
+    store = request.app.state.workflow_store
+    if slug and not store._exists(slug) and os.path.lexists(request.app.state.settings.data_dir / "storage" / slug):
+        raise HTTPException(409, LEFTOVER)
+
+
 def _result(wf: Workflow, issues) -> dict:
     return {"workflow": wf.model_dump(mode="json"), "issues": [i.model_dump() for i in issues]}
 
@@ -65,6 +74,7 @@ def list_workflows(request: Request, p: Principal = Depends(principal)) -> list[
 async def create_workflow(
     body: CreateRequest, request: Request, p: Principal = Depends(principal)
 ) -> dict:
+    _refuse_leftover_storage(request, slugify(body.name))
     try:
         wf = request.app.state.workflow_store.create(body.name)
     except FileExistsError:
@@ -89,6 +99,9 @@ async def import_workflow(request: Request, p: Principal = Depends(principal)) -
         wf = request.app.state.workflow_store.add(wf)
     except ValueError as exc:
         raise HTTPException(422, str(exc))
+    if os.path.lexists(request.app.state.settings.data_dir / "storage" / wf.slug):
+        request.app.state.workflow_store.delete(wf.slug)  # never inherit a deleted workflow's files
+        raise HTTPException(409, LEFTOVER)
     await _approve_owner_code(request, wf, p)
     return wf.model_dump(mode="json")
 

@@ -127,7 +127,6 @@ def test_upload_over_the_node_cap_gives_413(client):
 
 def test_cap_message_matches_the_runner(client):
     _make(client, [{"id": "st", "type": "storage", "config": {"cap_gb": 1}}])
-    _up(client, "a.bin", b"x")
     assert storage_api.cap_message(1) == "storage full (limit 1 GB)"
     assert storage_api.cap_message(0.5) == "storage full (limit 512 MB)"
     assert storage_api.cap_message(10) == "storage full (limit 10 GB)"
@@ -195,6 +194,7 @@ def test_folder_storage_follows_the_refusal_rules(client, tmp_path):
     r = client.get("/api/workflows/flow/storage/fo/files")
     assert r.status_code == 409 and "/etc" in r.json()["detail"]
     assert wf["slug"] == "flow"
+    assert client.get("/api/workflows/flow/storage/fo/files/anything").status_code == 409
 
 
 def test_folder_download_stays_inside_the_folder(client, tmp_path):
@@ -279,3 +279,122 @@ def test_leftover_ignores_files_and_symlinks_and_rejects_bad_segments(client, tm
 def test_leftover_is_owner_only(client, operator):
     assert operator.get("/api/storage/leftover").status_code == 403
     assert operator.delete("/api/storage/leftover/a/b").status_code == 403
+
+
+def test_unauthenticated_upload_is_refused_before_the_body_is_read(client):
+    _make(client)
+    r = client.post("/api/workflows/flow/storage/st/files", files={"file": ("a.txt", b"x" * 100000)},
+                    headers={"Authorization": "Bearer nope"})
+    assert r.status_code == 401
+    assert client.post("/api/workflows/flow/storage/st/files", files={"file": ("a.txt", b"x")},
+                       headers={"Authorization": ""}).status_code == 401
+    assert not _managed(client).exists()
+
+
+def test_oversized_content_length_is_refused_up_front(client, monkeypatch):
+    _make(client)
+    monkeypatch.setattr(storage_api, "MAX_UPLOAD", 100)
+    assert _up(client, "big.bin", b"x" * 70000).status_code == 413
+    assert not _managed(client).exists() or list(_managed(client).iterdir()) == []
+
+
+def test_disk_is_rechecked_while_streaming(client, monkeypatch):
+    _make(client)
+    monkeypatch.setattr(storage_api, "DISK_CHECK", 100)
+    real = storage_api.shutil.disk_usage
+    calls = []
+
+    def fake(path):
+        calls.append(path)
+        u = real(path)
+        free = u.free if len(calls) == 1 else 0
+        return type("U", (), {"total": u.total, "used": u.used, "free": free})()
+
+    monkeypatch.setattr(storage_api.shutil, "disk_usage", fake)
+    r = _up(client, "a.bin", b"x" * 5000)
+    assert r.status_code == 507
+    assert list(_managed(client).iterdir()) == []
+
+
+def test_known_length_must_leave_the_floor_free(client, monkeypatch):
+    _make(client)
+    free = storage_api.shutil.disk_usage(client.app.state.settings.data_dir).free
+    monkeypatch.setattr(storage_api, "MIN_FREE_BYTES", free - 1_000_000)
+    assert _up(client, "a.bin", b"x" * 3_000_000).status_code == 507
+
+
+def test_nul_in_a_path_is_a_404(client):
+    _make(client)
+    assert client.get("/api/workflows/flow/storage/st/files/a%00b").status_code == 404
+    assert client.delete("/api/workflows/flow/storage/st/files/a%00b").status_code == 404
+
+
+def test_delete_removes_the_link_not_its_target(client):
+    _make(client)
+    root = _managed(client)
+    root.mkdir(parents=True)
+    (root / "real.txt").write_text("keep")
+    (root / "link.txt").symlink_to(root / "real.txt")
+    assert client.delete("/api/workflows/flow/storage/st/files/link.txt").status_code == 204
+    assert (root / "real.txt").read_text() == "keep" and not (root / "link.txt").is_symlink()
+
+
+def test_listing_hides_upload_temp_files(client):
+    _make(client)
+    root = _managed(client)
+    root.mkdir(parents=True)
+    (root / ".upload-abc").write_text("partial")
+    (root / "a.txt").write_text("a")
+    assert [f["name"] for f in client.get("/api/workflows/flow/storage/st/files").json()["files"]] == ["a.txt"]
+
+
+def test_upload_onto_a_folder_is_in_the_way(client):
+    _make(client)
+    (_managed(client) / "dir").mkdir(parents=True)
+    r = _up(client, "dir", b"x")
+    assert r.status_code == 409 and r.json()["detail"] == "a folder or link with that name is in the way"
+    assert [p.name for p in _managed(client).iterdir()] == ["dir"]
+
+
+def test_missing_file_part_is_422(client):
+    _make(client)
+    r = client.post("/api/workflows/flow/storage/st/files", data={"other": "x"},
+                    files={"other2": ("a.txt", b"x")})
+    assert r.status_code == 422
+
+
+def test_listing_keeps_only_the_newest(client):
+    _make(client)
+    root = _managed(client)
+    root.mkdir(parents=True)
+    for i in range(510):
+        f = root / f"f{i}.bin"
+        f.write_text("x")
+        os.utime(f, (1000 + i, 1000 + i))
+    body = client.get("/api/workflows/flow/storage/st/files").json()
+    assert body["files"][0]["name"] == "f509.bin" and body["files"][-1]["name"] == "f10.bin"
+    assert body["total"] == 510
+
+
+def test_a_workflow_that_cannot_be_read_still_owns_its_folder(client):
+    _make(client)
+    _up(client, "a.txt")
+    (client.app.state.settings.data_dir / "workflows" / "flow.json").write_text("{not json")
+    assert client.get("/api/storage/leftover").json() == []
+    assert client.delete("/api/storage/leftover/flow/st").status_code == 409
+
+
+def test_new_workflows_never_inherit_a_deleted_ones_files(client):
+    _make(client)
+    _up(client, "a.txt")
+    assert client.delete("/api/workflows/flow").status_code == 204
+    msg = "a deleted workflow with that name left its history; pick another name"
+    r = client.post("/api/workflows", json={"name": "Flow"})
+    assert r.status_code == 409 and r.json()["detail"] == msg
+    doc = client.post("/api/workflows", json={"name": "Other"}).json()
+    doc["name"] = "Flow"
+    r = client.post("/api/workflows/import", json=doc)
+    assert r.status_code == 409 and r.json()["detail"] == msg
+    assert client.get("/api/workflows/flow").status_code == 404
+    assert client.delete("/api/storage/leftover/flow/st").status_code == 204
+    assert client.post("/api/workflows", json={"name": "Flow"}).status_code == 201
