@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -7,7 +10,7 @@ import pytest
 import app.sandbox
 from app.config import Settings
 from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox, systemd
-from app.sandbox.command import build_command
+from app.sandbox.command import BLOCK_SCRIPT, build_command
 from sandbox_fake import PassthroughSandbox
 
 PY = [Path("/opt/venv"), Path("/opt/python/3.13")]
@@ -104,3 +107,68 @@ def test_path_inside():
     m = Mount(Path("/data/x"), "/storage/in")
     assert systemd.SystemdSandbox(Settings()).path_inside(m) == "/storage/in"
     assert PassthroughSandbox().path_inside(m) == "/data/x"
+
+
+def test_command_network_blocks_host_addresses():
+    cmd = _cmd(network=True, blocked=["192.168.50.82", "100.101.102.81", "fd7a:115c:a1e0::beef:81"], ip="/usr/sbin/ip")
+    pasta, bwrap = cmd.index("pasta"), cmd.index("bwrap")
+    wrapper = cmd[cmd.index("--", pasta) + 1:bwrap]
+    assert wrapper[:2] == ["sh", "-c"]
+    script = wrapper[2]
+    assert '"$ip" route add blackhole "$1"' in script and '"$ip" -6 route add blackhole "$1"' in script
+    assert "exit 125" in script and 'exec "$@"' in script
+    args = wrapper[3:]
+    assert args == ["sh", "/usr/sbin/ip", "192.168.50.82", "100.101.102.81", "fd7a:115c:a1e0::beef:81", "--"]
+
+
+def test_command_no_network_has_no_wrapper():
+    assert "sh" not in _cmd(network=False, blocked=["192.168.50.82"])
+
+
+def test_host_addresses_skip_loopback():
+    text = json.dumps([
+        {"ifname": "lo", "addr_info": [{"family": "inet", "local": "127.0.0.1"}, {"family": "inet6", "local": "::1"}]},
+        {"ifname": "wlo1", "addr_info": [{"family": "inet", "local": "192.168.50.61"},
+                                         {"family": "inet6", "local": "fe80::d76:9d1b:ccc0:7dae"}]},
+        {"ifname": "tailscale0", "addr_info": [{"family": "inet", "local": "100.101.102.81"},
+                                               {"family": "inet6", "local": "fd7a:115c:a1e0::beef:81"}]},
+        {"ifname": "veth0"},
+    ])
+    assert systemd.host_addresses(text) == ["192.168.50.61", "fe80::d76:9d1b:ccc0:7dae", "100.101.102.81",
+                                            "fd7a:115c:a1e0::beef:81"]
+
+
+async def test_spawn_with_network_fails_closed_without_host_addresses(tmp_path, monkeypatch):
+    sb = systemd.SystemdSandbox(Settings(data_dir=tmp_path))
+    sb.network = True
+
+    async def run(*cmd, timeout=30):
+        return 1, "", "ip: cannot list addresses"
+
+    monkeypatch.setattr(systemd, "_run", run)
+    with pytest.raises(SandboxUnavailable, match="cannot read this machine's addresses"):
+        await sb.spawn(["true"], python="python", limits=Limits(), network=True, mounts=[], timeout_s=1)
+
+
+async def test_python_paths_never_run_site(tmp_path):
+    venv = tmp_path / "venv"
+    subprocess.run([sys._base_executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+    site = next(venv.glob("lib/python*/site-packages"))
+    marker = tmp_path / "marker"
+    (site / "evil.pth").write_text(f"import pathlib; pathlib.Path({str(marker)!r}).write_text('ran')\n")
+    python = str(venv / "bin" / "python")
+    paths = await systemd.SystemdSandbox(Settings(data_dir=tmp_path)).python_paths(python)
+    assert not marker.exists()
+    assert venv in paths
+    assert Path(sys.base_prefix) in paths or any(Path(sys.base_prefix).is_relative_to(p) for p in paths)
+
+
+def test_block_script_fails_closed(tmp_path):
+    """A block that cannot be applied stops the run before the sandboxed command starts."""
+    ran = tmp_path / "ran"
+    failed = subprocess.run(["sh", "-c", BLOCK_SCRIPT, "sh", "/bin/false", "192.168.50.82", "--", "touch", str(ran)],
+                            capture_output=True, text=True)
+    assert failed.returncode == 125 and not ran.exists()
+    assert "cannot block host address 192.168.50.82" in failed.stderr
+    ok = subprocess.run(["sh", "-c", BLOCK_SCRIPT, "sh", "/bin/true", "192.168.50.82", "fd00::1", "--", "touch", str(ran)])
+    assert ok.returncode == 0 and ran.exists()

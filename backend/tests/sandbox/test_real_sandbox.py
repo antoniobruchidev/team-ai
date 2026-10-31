@@ -145,10 +145,13 @@ async def test_network_internet_only(make_sandbox):
     sb = await make_sandbox()
     if not sb.network:
         pytest.skip(sb.network_reason)
-    listener = socket.socket()
-    listener.bind(("127.0.0.1", 0))
+    # One listener on every host address, IPv4 and IPv6: the sandbox must reach none of them.
+    listener = socket.socket(socket.AF_INET6)
+    listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+    listener.bind(("::", 0))
     listener.listen()
     port = listener.getsockname()[1]
+    targets = ["127.0.0.1", *await sb.host_addresses()]
     code = (
         "import socket, struct\n"
         "print('dns', socket.gethostbyname('example.com'))\n"
@@ -156,19 +159,19 @@ async def test_network_internet_only(make_sandbox):
         "for line in open('/proc/net/route').read().splitlines()[1:]:\n"
         "    f = line.split()\n"
         "    if f[1] == '00000000': gw = socket.inet_ntoa(struct.pack('<L', int(f[2], 16)))\n"
-        f"for host in ('127.0.0.1', gw):\n"
+        f"for host in [gw, *{targets!r}]:\n"
         "    try:\n"
         f"        socket.create_connection((host, {port}), 3); print('reached', host)\n"
         "    except OSError: print('refused', host)\n"
     )
     try:
-        spawned, out, err = await _run(sb, code, network=True)
+        spawned, out, err = await _run(sb, code, network=True, timeout=120)
     finally:
         listener.close()
     assert spawned.proc.returncode == 0, err
     assert "dns " in out
-    assert "reached" not in out
-    assert out.count("refused") == 2, out
+    assert "reached" not in out, out
+    assert out.count("refused") == len(targets) + 1, out
 
 
 async def test_slice_limit(make_sandbox):

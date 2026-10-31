@@ -13,6 +13,22 @@ PATH = "/usr/local/bin:/usr/bin:/bin"
 DNS_FORWARD = "169.254.1.1"
 
 
+# Runs as root of pasta's namespace, before bwrap: every host address gets a blackhole route, so
+# code reaches the internet but never this machine through one of its own addresses. Any failure
+# exits 125 before bwrap runs (fail closed). Addresses are arguments, never part of the script.
+BLOCK_SCRIPT = (
+    'ip=$1; shift\n'
+    'while [ "$1" != -- ]; do\n'
+    '  case $1 in\n'
+    '    *:*) "$ip" -6 route add blackhole "$1" ;;\n'
+    '    *) "$ip" route add blackhole "$1" ;;\n'
+    '  esac || { echo "sandbox: cannot block host address $1" >&2; exit 125; }\n'
+    '  shift\n'
+    'done\n'
+    'shift; exec "$@"\n'
+)
+
+
 def _top_dir(name: str) -> list[str]:
     """A merged-usr /bin is a symlink into /usr; anything else is bound as it is."""
     p = Path("/") / name
@@ -23,7 +39,7 @@ def _top_dir(name: str) -> list[str]:
 
 def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list[Path], limits: Limits,
                   network: bool, mounts: list[Mount], env: dict[str, str], resolv_conf: Path | None = None,
-                  runtime_max_s: int | None = None) -> list[str]:
+                  runtime_max_s: int | None = None, blocked: list[str] | None = None, ip: str = "ip") -> list[str]:
     """argv run in a transient service with the limits, seeing only the system, its Python and mounts."""
     cmd = ["systemd-run", "--user", "--pipe", "--wait", "--quiet", f"--unit={unit}", f"--slice={slice_}"]
     props = [f"MemoryMax={limits.memory_mb}M", "MemorySwapMax=0", f"CPUQuota={round(limits.cpus * 100)}%",
@@ -35,7 +51,8 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
     cmd.append("--")
     if network:
         cmd += ["pasta", "--quiet", "--foreground", "--config-net", "--no-map-gw",
-                "-t", "none", "-u", "none", "-T", "none", "-U", "none", "--dns-forward", DNS_FORWARD, "--"]
+                "-t", "none", "-u", "none", "-T", "none", "-U", "none", "--dns-forward", DNS_FORWARD, "--",
+                "sh", "-c", BLOCK_SCRIPT, "sh", ip, *(blocked or []), "--"]
     cmd += ["bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--new-session",
             "--clearenv"]
     if not network:

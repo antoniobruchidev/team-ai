@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import ipaddress
 import json
 import os
 import math
@@ -61,6 +62,17 @@ def _counts(path: Path) -> dict[str, int]:
         return {}
 
 
+def host_addresses(text: str) -> list[str]:
+    """The non-loopback addresses in `ip -j addr` output, IPv4 and IPv6; ValueError if it is not that."""
+    found = []
+    for iface in json.loads(text):
+        for info in iface.get("addr_info", []):
+            addr = ipaddress.ip_address(info["local"])
+            if not addr.is_loopback and str(addr) not in found:
+                found.append(str(addr))
+    return found
+
+
 class _Inotify:
     """Calls back when any of the files is modified (cgroup event files signal each count change)."""
 
@@ -101,6 +113,7 @@ class SystemdSandbox:
         self.tasks_max = settings.sandbox_tasks_max
         self.resolv_conf = settings.data_dir / "sandbox" / "resolv.conf"
         self.slice_cgroup: Path | None = None
+        self.ip = shutil.which("ip") or next((p for p in ("/usr/sbin/ip", "/sbin/ip") if Path(p).exists()), None)
         self.network = False
         self.network_reason: str = NO_PASTA
         self._python_paths: dict[str, list[Path]] = {}
@@ -135,15 +148,23 @@ class SystemdSandbox:
         """Only this check sets `network`: pasta present and a run of `true` through it succeeds."""
         if shutil.which("pasta") is None:
             return
+        if self.ip is None:
+            self.network_reason = "network helper failed: no ip command to block this machine's addresses"
+            return
         try:
             self.resolv_conf.parent.mkdir(parents=True, exist_ok=True)
             self.resolv_conf.write_text(f"nameserver {DNS_FORWARD}\n")
         except OSError as e:
             self.network_reason = f"network helper failed: {e}"
             return
+        try:
+            blocked = await self.host_addresses()
+        except SandboxUnavailable as e:
+            self.network_reason = f"network helper failed: {e}"
+            return
         unit = self._unit_name()
         cmd = build_command(["true"], unit=unit, slice_=self.slice, python_paths=[], limits=Limits(),
-                            network=True, mounts=[], env={}, resolv_conf=self.resolv_conf)
+                            network=True, mounts=[], env={}, resolv_conf=self.resolv_conf, blocked=blocked, ip=self.ip)
         rc, _, err = await _run(*cmd)
         if rc != 0:
             await self._stop_units([f"{unit}.service"])
@@ -151,16 +172,33 @@ class SystemdSandbox:
             return
         self.network = True
 
+    async def host_addresses(self) -> list[str]:
+        """This machine's own addresses, read now (they change), for the network block."""
+        rc, out, err = await _run(self.ip or "ip", "-j", "addr")
+        try:
+            if rc != 0:
+                raise ValueError(_last_line(err))
+            return host_addresses(out)
+        except (ValueError, KeyError, TypeError) as e:
+            raise SandboxUnavailable(f"cannot read this machine's addresses: {e}") from None
+
     def _unit_name(self) -> str:
         return f"{self.prefix}{secrets.token_hex(6)}"
 
     async def python_paths(self, python: str) -> list[Path]:
         """The folders an interpreter needs, bound read-only at their own paths (once per interpreter)."""
         if python not in self._python_paths:
-            rc, out, err = await _run(python, "-I", "-c", "import sys,json;print(json.dumps([sys.prefix, sys.base_prefix]))")
+            # -S: no site, so no .pth file of an environment's packages runs here, unsandboxed.
+            rc, out, err = await _run(python, "-I", "-S", "-c",
+                                      "import sys,json;print(json.dumps([sys.prefix, sys.base_prefix]))")
             if rc != 0:
                 raise SandboxUnavailable(f"cannot inspect {python}: {_last_line(err)}")
             found = [Path(p) for p in json.loads(out)] + [Path(python).resolve().parent]
+            # Without site, a venv's own folder is not sys.prefix; PEP 405 puts pyvenv.cfg next to bin/.
+            for folder in (Path(python).parent, Path(python).parent.parent):
+                if (folder / "pyvenv.cfg").is_file():
+                    found.append(folder.absolute())
+                    break
             paths: list[Path] = []
             for p in sorted(set(found), key=lambda p: len(p.parts)):
                 if not any(p.is_relative_to(q) for q in paths):
@@ -178,11 +216,12 @@ class SystemdSandbox:
         if limits.memory_mb > self.memory_max_mb:
             raise SandboxUnavailable(f"memory limit {mb_text(limits.memory_mb)} is above the limit of all "
                                      f"sandboxes together ({mb_text(self.memory_max_mb)})")
+        blocked = await self.host_addresses() if network else []
         paths = await self.python_paths(python)
         unit = self._unit_name()
         cmd = build_command(argv, unit=unit, slice_=self.slice, python_paths=paths, limits=limits, network=network,
                             mounts=mounts, env=env or {}, resolv_conf=self.resolv_conf,
-                            runtime_max_s=math.ceil(timeout_s) + RUNTIME_SLACK_S)
+                            runtime_max_s=math.ceil(timeout_s) + RUNTIME_SLACK_S, blocked=blocked, ip=self.ip)
         slice_oom = await self._slice_oom()
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
