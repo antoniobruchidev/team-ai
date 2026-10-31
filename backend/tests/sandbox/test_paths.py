@@ -53,3 +53,13 @@ def test_folder_holding_relocated_data_dir_refused(tmp_path):
 def test_relative_path_refused(settings):
     for p in ["media", "~/Music", "../x", "."]:
         assert "absolute" in refused_reason(Path(p), settings)
+
+
+@pytest.mark.parametrize("field", ["operator_dir", "env_file", "user_workflows_dir", "tickets_dir"])
+def test_configured_secret_locations_refused(settings, tmp_path, field):
+    """Each one set outside the repo and the data folder: refused itself, inside and around."""
+    place = tmp_path / "elsewhere" / field
+    s = settings.model_copy(update={field: place})
+    for p in [place, place / "x", place.parent]:
+        assert refused_reason(p, s) is not None, (field, p)
+    assert refused_reason(tmp_path / "media", s) is None

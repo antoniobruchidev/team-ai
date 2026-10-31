@@ -39,6 +39,14 @@ def refused_reason(path: Path, settings: Settings) -> str | None:
     tokens = real(settings.tokens_dir)
     if _inside(p, tokens) or _inside(tokens, p):
         return "this folder holds the harness tokens"
+    secret = [("operator_dir", "this folder holds the Operator's files"),
+              ("env_file", "this folder holds the harness settings file"),
+              ("user_workflows_dir", "this folder holds the saved workflows"),
+              ("tickets_dir", "this folder holds the operator tickets")]
+    for field, why in secret:
+        where = getattr(settings, field, None)
+        if where is not None and (_inside(p, real(where)) or _inside(real(where), p)):
+            return why
     data = real(settings.data_dir)
     if _inside(p, data) or _inside(data, p):
         return "this folder is the harness data folder"
