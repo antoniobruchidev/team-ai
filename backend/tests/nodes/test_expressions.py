@@ -110,3 +110,62 @@ def test_deep_nesting_is_an_expression_error():
 def test_string_format_refused():
     with pytest.raises(NodeError, match=r"^expression error:"):
         eval_expr("'%1000000d' % 1", {})
+
+
+import time
+
+
+def _fast_refusal(expr, variables=None):
+    start = time.monotonic()
+    with pytest.raises(NodeError, match=r"^expression error:"):
+        eval_expr(expr, variables or {})
+    assert time.monotonic() - start < 1
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "round(5, -10**9)",
+        "round(5, ndigits=-100000000)",
+        "round(1.5, 10**9)",
+        "[[0]*100000]*100000",
+        "str([[0]*1000]*1000)",
+        "[[0]*1000, " * 120 + "0]" + "]" * 120,
+        "[x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x]",
+        "[x]*2",
+        "[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]+[x]",
+    ],
+)
+def test_resource_bombs_refused_fast(expr):
+    _fast_refusal(expr, {"x": [0] * 2000})
+
+
+def test_weight_sums_across_adds_and_slices():
+    big = "[0]*60000"
+    _fast_refusal(f"({big}) + ({big})")
+    _fast_refusal(f"[{big}, {big}]")
+    _fast_refusal(f"[({big})[:], ({big})[:]]")
+
+
+def test_large_input_still_works():
+    big = "x" * 1_000_000
+    assert eval_expr("len(value) > 2", {"value": big}) is True
+    assert eval_expr("len(value) > 2 and value[0] == 'x'", {"value": list(big)}) is True
+
+
+def test_small_nesting_still_works():
+    assert eval_expr("len([0]*10 + [1]) + len([[1, 2], [3]])", {}) == 13
+
+
+def test_get_requires_exact_dict():
+    from collections import OrderedDict
+
+    with pytest.raises(NodeError, match=r"^expression error:"):
+        eval_expr("value.get('a')", {"value": OrderedDict(a=1)})
+
+
+def test_check_expr_deep_nesting():
+    for expr in ("-" * 1500 + "1", "(" * 90 + "1" + ")" * 90 + "+" + "-" * 200 + "1"):
+        assert check_expr(expr).startswith("expression error:")
+    assert "nested too deep" in check_expr("-" * 1000 + "1")
+    assert check_expr("-" * 50 + "1") is None
