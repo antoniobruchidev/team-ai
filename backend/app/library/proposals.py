@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.engine.wiring import texts_for_node
+from app.engine.wiring import storage_wiring, texts_for_node
 from app.library.envs import EnvError
 from app.library.node import publish_version
 from app.library.spec import LibrarySpec
@@ -29,21 +30,31 @@ def _flat(text: str, limit: int | None = None) -> str:
 TITLE_MAX, REACH_MAX, WHY_MAX, SECRETS_MAX, PACKAGES_MAX, FOLDER_MAX = 80, 300, 300, 300, 600, 300
 
 
-def folder_text(texts: list[str] | None) -> str:
-    """One `folder: <real path> (<access>)` per folder the texts approve, from a Storage node's
-    own text or a wire to a folder; managed storage says nothing (it lives in the data folder)."""
-    seen: list[str] = []
-    for t in texts or []:
-        head = t.split("\n", 1)[0]
-        if head == "storage:folder" or (head == "storage-wire" and "\nkind:folder\npath:" in t):
-            # The path is the owner's to see whole: it runs from its key to the last access line
-            # (a path may itself hold a newline), and the access comes after it.
-            start, end = t.index("\npath:") + len("\npath:"), t.rindex("\naccess:")
-            access = t[end + len("\naccess:"):].split("\n", 1)[0]
-            line = f"folder: {_flat(t[start:end], FOLDER_MAX)} ({access})"
-            if line not in seen:
-                seen.append(line)
-    return ". ".join(seen)
+def middle_cut(text: str, limit: int) -> str:
+    """At most `limit` characters, cut in the middle: a path keeps its start and its end."""
+    if len(text) <= limit:
+        return text
+    head = (limit - 1) // 2
+    return text[:head] + "…" + text[len(text) - (limit - 1 - head):]
+
+
+def folder_text(wf, node, registry) -> str:
+    """One `folder: <real path> (<access>)` per folder the node's proposal approves: its own,
+    for a Storage node, else each folder wired into it. Built from the graph, never parsed out
+    of the texts (ids are free strings). Managed storage says nothing: it lives in the data folder."""
+    found: list[tuple[str, str]] = []
+    if node.type == "storage":
+        cfg = registry.parse_config("storage", node.config)
+        if cfg.kind == "folder":
+            found.append((os.path.realpath(cfg.path), cfg.access))
+    else:
+        found += [(w.path, w.access) for w in storage_wiring(wf, node.id, registry) if w.kind == "folder"]
+    lines: list[str] = []
+    for path, access in found:
+        line = f"folder: {middle_cut("".join(" " if c.isspace() else c for c in path), FOLDER_MAX)} ({access})"
+        if line not in lines:
+            lines.append(line)
+    return ". ".join(lines)
 
 
 class Case(BaseModel):
@@ -94,7 +105,7 @@ class ProposalService:
     async def submit(self, slug: str, kind: str, body: dict) -> dict:
         if kind == "code":
             proposal = CodeProposal.model_validate(body)
-            title, texts = self._code_target(slug, proposal)
+            title, texts, folders = self._code_target(slug, proposal)
             what, secrets, packages = f"run new code in {_flat(title, TITLE_MAX)}", [], []
             net = network_text(*self._code_network(slug, proposal))
             stored = proposal.model_dump(mode="json")
@@ -114,14 +125,13 @@ class ProposalService:
                 except KeyError:
                     raise ProposalError(f"{spec.name} has no version {proposal.replaces}")
                 what = f"change {_flat(spec.title, TITLE_MAX)} (a new version, replacing v{proposal.replaces})"
-            texts, secrets, packages = None, spec.secrets, spec.packages
+            texts, secrets, packages, folders = None, spec.secrets, spec.packages, ""
             net = network_text(spec.network, spec.lan)
             stored = proposal.model_dump(mode="json")
         else:
             raise ProposalError(f"unknown proposal kind {kind!r}")
         id = await self.run_store.proposal_add(slug, kind, stored, texts)
         case = proposal.case
-        folders = folder_text(texts)
         # What it reaches, read or write, secrets and packages first; each field cut, so a long
         # one can neither bury the others nor stop the page reaching the phone.
         await self.escalations.open(
@@ -139,7 +149,7 @@ class ProposalService:
         node = next(n for n in wf.nodes if n.id == proposal.node_id)
         return self.registry.get(node.type).network(self.registry.parse_config(node.type, node.config))
 
-    def _code_target(self, slug: str, proposal: CodeProposal) -> tuple[str, list[str]]:
+    def _code_target(self, slug: str, proposal: CodeProposal) -> tuple[str, list[str], str]:
         try:
             wf = self.workflow_store.load(slug)
         except (FileNotFoundError, ValueError):
@@ -159,7 +169,7 @@ class ProposalService:
             raise ProposalError(f"the code of node {node.id} is already approved")
         if proposal.case.effect != node_type.effect(config):
             raise ProposalError("case.effect must equal the node's saved effect")
-        return node.title or node.id, texts
+        return node.title or node.id, texts, folder_text(wf, node, self.registry)
 
     async def get(self, id: int) -> dict:
         row = await self.run_store.proposal_get(id)

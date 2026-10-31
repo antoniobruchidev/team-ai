@@ -571,3 +571,12 @@ def test_a_library_proposal_page_says_what_its_spec_asks_for(client, operator, e
 def test_a_library_proposal_page_without_network_says_nothing(client, operator, envs):
     assert _propose_node(operator).status_code == 201
     assert "network" not in _page(client)
+
+
+def test_a_spoofing_storage_id_is_refused_at_save(client, operator, tmp_path):
+    wf = client.post("/api/workflows", json={"name": "Flow"}).json()
+    wf["nodes"].append({"id": "st\npath:/home/owner/Music/" + "a" * 300, "type": "storage",
+                        "config": {"kind": "folder", "path": str(tmp_path), "access": "read-write"}})
+    r = operator.put(f"/api/workflows/{wf['slug']}", json=wf)
+    assert r.status_code == 400
+    assert "node id holds a control character" in r.text

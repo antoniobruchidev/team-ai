@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Literal
 
 from pydantic import BaseModel, ValidationError
@@ -132,6 +133,9 @@ def validate(wf: Workflow, registry: Registry) -> tuple[Workflow, list[Validatio
             continue
         seen.add(n.id)
         nodes[n.id] = n
+        # An id goes into approval texts and the owner's pages: no newline may fake their layout.
+        if any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in n.id):
+            issues.append(ValidationIssue(level="error", message="node id holds a control character", node_id=n.id))
         try:
             registry.get(n.type)
         except KeyError:

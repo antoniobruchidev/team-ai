@@ -51,3 +51,11 @@ def test_storage_port_strict():
         return [i.message for i in validate(wf, _reg())[1] if i.edge_id == "e"]
     assert issues("input") == ["type mismatch: storage -> any"]
     assert issues("vault") == []
+
+
+def test_node_ids_hold_no_control_characters():
+    for bad in ("st\npath:/x", "a\tb", "a\x00b", "a\rb", "a\x7fb"):
+        hit = [i for i in _issues(Node(id=bad, type="text", config={"text": "x"})) if i.node_id == bad]
+        assert hit and hit[0].level == "error", repr(bad)
+        assert hit[0].message == "node id holds a control character"
+    assert not [i for i in _issues(Node(id="text-1 ü", type="text", config={"text": "x"})) if i.level == "error"]
