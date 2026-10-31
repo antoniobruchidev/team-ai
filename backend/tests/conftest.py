@@ -27,7 +27,10 @@ def _no_real_tokens_dir(tmp_path_factory):
 @pytest.fixture(autouse=True)
 def _passthrough_sandbox(request, monkeypatch):
     """Tests run code unsandboxed through a fake, except those marked real_sandbox."""
+    before = app.sandbox._sandbox  # the app's lifespan sets the module global; put it back afterwards
     if request.node.get_closest_marker("real_sandbox"):
+        yield
+        app.sandbox._sandbox = before
         return
 
     async def start(settings):
@@ -36,6 +39,8 @@ def _passthrough_sandbox(request, monkeypatch):
     monkeypatch.setattr(app.sandbox, "start_sandbox", start)
     # Tests that run code without booting the app get the same fake.
     monkeypatch.setattr(app.sandbox, "_sandbox", PassthroughSandbox())
+    yield
+    app.sandbox._sandbox = before
 
 
 @pytest.fixture

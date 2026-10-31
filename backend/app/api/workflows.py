@@ -1,5 +1,6 @@
 import inspect
 import logging
+import os
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ValidationError
@@ -186,6 +187,12 @@ async def _move_the_rest(state, old: str, new: str) -> list[str]:
         if src.exists() and not dst.exists():
             src.rename(dst)
 
+    def storage() -> None:
+        base = state.settings.data_dir / "storage"
+        if (base / old).exists() and not (base / new).exists():
+            (base / old).rename(base / new)
+
+    await step(f"storage files still under {old}", storage)
     await step(f"tickets still name {old}", lambda: state.tickets.rename_workflow(old, new))
     await step(f"library versions still credit operator:{old}",
                lambda: state.library.rename_proposer(f"operator:{old}", f"operator:{new}"))
@@ -223,6 +230,8 @@ async def rename_workflow(slug: str, body: RenameRequest, request: Request) -> d
         if store._exists(new):
             raise HTTPException(409, "workflow already exists")
         if await state.run_store.slug_has_rows(new):
+            raise HTTPException(409, "a deleted workflow with that name left its history; pick another name")
+        if os.path.lexists(state.settings.data_dir / "storage" / new):
             raise HTTPException(409, "a deleted workflow with that name left its history; pick another name")
         wf = wf.model_copy(update={"slug": new, "name": name, "revision": wf.revision + 1})
         try:

@@ -1,0 +1,281 @@
+import os
+
+import pytest
+from runs_helpers import edge, save
+
+from app.api import storage as storage_api
+from conftest import OperatorClient
+
+ST = {"id": "st", "type": "storage", "config": {}}
+
+
+def _folder(path, access="read"):
+    return {"id": "fo", "type": "storage", "config": {"kind": "folder", "path": str(path), "access": access}}
+
+
+def _make(client, nodes=(ST,), name="Flow"):
+    return save(client, name, list(nodes), [])
+
+
+def _managed(client, slug="flow", node="st"):
+    return client.app.state.settings.data_dir / "storage" / slug / node
+
+
+def _up(client, name="a.txt", data=b"hello", node="st", slug="flow", **kw):
+    return client.post(f"/api/workflows/{slug}/storage/{node}/files", files={"file": (name, data)}, **kw)
+
+
+def test_empty_listing_before_first_use(client):
+    _make(client)
+    r = client.get("/api/workflows/flow/storage/st/files")
+    assert r.status_code == 200
+    assert r.json() == {"files": [], "total": 0, "cut": False}
+
+
+def test_unknown_node_and_workflow_give_404(client):
+    _make(client)
+    assert client.get("/api/workflows/flow/storage/nope/files").status_code == 404
+    assert client.get("/api/workflows/ghost/storage/st/files").status_code == 404
+    assert client.get("/api/workflows/flow/storage/goal/files").status_code == 404  # not a Storage node
+
+
+def test_upload_list_download_delete(client):
+    _make(client)
+    assert _up(client, "a.txt", b"hello").status_code == 200
+    assert _up(client, "pic.PNG", b"x" * 10).status_code == 200
+    body = client.get("/api/workflows/flow/storage/st/files").json()
+    assert body["total"] == 2 and body["cut"] is False
+    kinds = {f["name"]: f["kind"] for f in body["files"]}
+    assert kinds == {"a.txt": "text", "pic.PNG": "image"}
+    first = body["files"][0]
+    assert set(first) == {"name", "size", "modified", "kind"}
+    r = client.get("/api/workflows/flow/storage/st/files/a.txt")
+    assert r.status_code == 200 and r.content == b"hello"
+    assert client.delete("/api/workflows/flow/storage/st/files/a.txt").status_code == 204
+    assert client.get("/api/workflows/flow/storage/st/files/a.txt").status_code == 404
+    assert client.delete("/api/workflows/flow/storage/st/files/a.txt").status_code == 404
+
+
+def test_listing_is_newest_first_and_recursive(client):
+    _make(client)
+    root = _managed(client)
+    (root / "sub").mkdir(parents=True)
+    old, new = root / "old.txt", root / "sub" / "new.mp3"
+    old.write_text("o")
+    new.write_text("n")
+    os.utime(old, (1000, 1000))
+    os.utime(new, (2000, 2000))
+    names = [(f["name"], f["kind"]) for f in client.get("/api/workflows/flow/storage/st/files").json()["files"]]
+    assert names == [("sub/new.mp3", "audio"), ("old.txt", "text")]
+
+
+def test_listing_is_cut_at_500_and_skips_symlinks(client, tmp_path):
+    _make(client)
+    root = _managed(client)
+    root.mkdir(parents=True)
+    for i in range(502):
+        (root / f"f{i}.bin").write_text("x")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret")
+    (root / "link.txt").symlink_to(outside)
+    (root / "dirlink").symlink_to(tmp_path)
+    body = client.get("/api/workflows/flow/storage/st/files").json()
+    assert len(body["files"]) == 500 and body["total"] == 502 and body["cut"] is True
+    assert all("link" not in f["name"] for f in body["files"])
+
+
+def test_upload_name_is_reduced_to_basename(client):
+    _make(client)
+    assert _up(client, "../../evil.txt", b"x").status_code == 200
+    assert (_managed(client) / "evil.txt").read_text() == "x"
+    for bad in (".hidden", "..", "", "."):
+        assert _up(client, bad, b"x").status_code == 422, bad
+
+
+def test_upload_replaces_an_existing_name(client):
+    _make(client)
+    _up(client, "a.txt", b"one")
+    assert _up(client, "a.txt", b"two!").status_code == 200
+    assert client.get("/api/workflows/flow/storage/st/files/a.txt").content == b"two!"
+    assert [p.name for p in _managed(client).iterdir()] == ["a.txt"]  # no temp file left
+
+
+def test_upload_only_for_managed(client, tmp_path):
+    folder = tmp_path / "pics"
+    folder.mkdir()
+    _make(client, [_folder(folder, "read-write")])
+    assert _up(client, node="fo").status_code == 400
+    assert client.delete("/api/workflows/flow/storage/fo/files/x").status_code == 400
+    assert list(folder.iterdir()) == []
+
+
+def test_upload_over_the_limit_gives_413_and_leaves_nothing(client, monkeypatch):
+    _make(client)
+    monkeypatch.setattr(storage_api, "MAX_UPLOAD", 100)
+    assert _up(client, "big.bin", b"x" * 101).status_code == 413
+    assert list(_managed(client).iterdir()) == []
+    assert _up(client, "ok.bin", b"x" * 100).status_code == 200
+
+
+def test_upload_over_the_node_cap_gives_413(client):
+    _make(client, [{"id": "st", "type": "storage", "config": {"cap_gb": 0.00001}}])  # about 10 KB
+    r = _up(client, "big.bin", b"x" * 20000)
+    assert r.status_code == 413 and r.json()["detail"].startswith("storage full (limit ")
+    assert list(_managed(client).iterdir()) == []
+    assert _up(client, "small.bin", b"x" * 5000).status_code == 200
+
+
+def test_cap_message_matches_the_runner(client):
+    _make(client, [{"id": "st", "type": "storage", "config": {"cap_gb": 1}}])
+    _up(client, "a.bin", b"x")
+    assert storage_api.cap_message(1) == "storage full (limit 1 GB)"
+    assert storage_api.cap_message(0.5) == "storage full (limit 512 MB)"
+    assert storage_api.cap_message(10) == "storage full (limit 10 GB)"
+
+
+def test_replacing_a_file_does_not_count_against_the_cap_twice(client):
+    _make(client, [{"id": "st", "type": "storage", "config": {"cap_gb": 0.00001}}])
+    assert _up(client, "a.bin", b"x" * 8000).status_code == 200
+    assert _up(client, "a.bin", b"y" * 9000).status_code == 200
+
+
+def test_upload_refused_on_a_nearly_full_disk(client, monkeypatch):
+    _make(client)
+    monkeypatch.setattr(storage_api, "MIN_FREE_BYTES", 1 << 62)
+    r = _up(client)
+    assert r.status_code == 507 and r.json()["detail"] == "not enough free disk (under 2 GB free)"
+    assert list(_managed(client).iterdir()) == []
+
+
+def test_download_cannot_leave_the_folder(client, tmp_path):
+    _make(client)
+    root = _managed(client)
+    root.mkdir(parents=True)
+    (tmp_path / "secret.txt").write_text("secret")
+    (root / "link.txt").symlink_to(tmp_path / "secret.txt")
+    (root / "dirlink").symlink_to(tmp_path)
+    assert client.get("/api/workflows/flow/storage/st/files/link.txt").status_code == 404
+    assert client.get("/api/workflows/flow/storage/st/files/dirlink/secret.txt").status_code == 404
+    assert client.get("/api/workflows/flow/storage/st/files/..%2F..%2F..%2Fsecret.txt").status_code == 404
+    assert client.get("/api/workflows/flow/storage/st/files/../../x").status_code in (404, 400)
+
+
+def test_folder_storage_waits_for_approval(client, operator, tmp_path):
+    folder = tmp_path / "pics"
+    folder.mkdir()
+    (folder / "a.txt").write_text("hi")
+    wf = _make(client)
+    wf["nodes"] = [*wf["nodes"], _folder(folder)]
+    r = operator.put("/api/workflows/flow", json=wf)  # an Operator save is not approved
+    assert r.status_code == 200, r.text
+    got = client.get("/api/workflows/flow/storage/fo/files")
+    assert got.status_code == 409 and got.json()["detail"] == "the folder is not approved yet"
+    assert client.get("/api/workflows/flow/storage/fo/files/a.txt").status_code == 409
+    # the owner's own save approves it
+    wf = client.get("/api/workflows/flow").json()["workflow"]
+    wf["nodes"] = [n if n["id"] != "fo" else {**n, "config": {**n["config"], "access": "read-write"}} for n in wf["nodes"]]
+    assert client.put("/api/workflows/flow", json=wf).status_code == 200
+    body = client.get("/api/workflows/flow/storage/fo/files").json()
+    assert [f["name"] for f in body["files"]] == ["a.txt"]
+    assert client.get("/api/workflows/flow/storage/fo/files/a.txt").content == b"hi"
+
+
+def test_folder_storage_follows_the_refusal_rules(client, tmp_path):
+    folder = tmp_path / "pics"
+    folder.mkdir()
+    wf = _make(client, [_folder(folder)])
+    # the folder later turns into a link to a refused place
+    folder.rmdir()
+    folder.symlink_to("/etc")
+    r = client.get("/api/workflows/flow/storage/fo/files")  # the text names the real path: approval is gone
+    assert r.status_code == 409 and r.json()["detail"] == "the folder is not approved yet"
+    state = client.app.state
+    client.portal.call(state.code_gate.approve, state.registry.get("storage").code_texts(
+        state.registry.parse_config("storage", _folder(folder)["config"])), "test")
+    r = client.get("/api/workflows/flow/storage/fo/files")
+    assert r.status_code == 409 and "/etc" in r.json()["detail"]
+    assert wf["slug"] == "flow"
+
+
+def test_folder_download_stays_inside_the_folder(client, tmp_path):
+    folder = tmp_path / "pics"
+    folder.mkdir()
+    (tmp_path / "secret.txt").write_text("s")
+    (folder / "ok.txt").write_text("ok")
+    (folder / "link.txt").symlink_to(tmp_path / "secret.txt")
+    _make(client, [_folder(folder)])
+    assert client.get("/api/workflows/flow/storage/fo/files/ok.txt").content == b"ok"
+    assert client.get("/api/workflows/flow/storage/fo/files/link.txt").status_code == 404
+
+
+def test_operator_may_list_but_not_change(client, operator):
+    _make(client)
+    _up(client, "a.txt")
+    assert operator.get("/api/workflows/flow/storage/st/files").status_code == 200
+    assert operator.post("/api/workflows/flow/storage/st/files", files={"file": ("b.txt", b"x")}).status_code == 403
+    assert operator.get("/api/workflows/flow/storage/st/files/a.txt").status_code == 403
+    assert operator.delete("/api/workflows/flow/storage/st/files/a.txt").status_code == 403
+    other = OperatorClient(client, "other")
+    assert other.get("/api/workflows/flow/storage/st/files").status_code == 403
+    assert (_managed(client) / "a.txt").exists()
+
+
+def test_leftover_after_deleting_a_workflow(client):
+    _make(client)
+    _up(client, "a.txt", b"12345")
+    assert client.get("/api/storage/leftover").json() == []
+    assert client.delete("/api/workflows/flow").status_code == 204
+    assert client.get("/api/storage/leftover").json() == [{"slug": "flow", "node_id": "st", "size": 5}]
+    assert client.delete("/api/storage/leftover/flow/st").status_code == 204
+    assert not _managed(client).exists()
+    assert client.get("/api/storage/leftover").json() == []
+
+
+def test_leftover_after_removing_the_node(client):
+    wf = _make(client, [ST, {"id": "keep", "type": "storage", "config": {}}])
+    _up(client, "a.txt", b"12")
+    _up(client, "b.txt", b"123", node="keep")
+    wf["nodes"] = [n for n in wf["nodes"] if n["id"] != "st"]
+    assert client.put("/api/workflows/flow", json=wf).status_code == 200
+    assert client.get("/api/storage/leftover").json() == [{"slug": "flow", "node_id": "st", "size": 2}]
+
+
+def test_a_node_that_is_still_a_storage_node_owns_its_folder(client, tmp_path):
+    wf = _make(client)
+    _up(client, "a.txt")
+    folder = tmp_path / "f"
+    folder.mkdir()
+    wf["nodes"] = [n if n["id"] != "st" else {**n, "config": {"kind": "folder", "path": str(folder)}} for n in wf["nodes"]]
+    assert client.put("/api/workflows/flow", json=wf).status_code == 200
+    assert client.get("/api/storage/leftover").json() == []
+
+
+def test_leftover_delete_refuses_what_is_not_a_leftover(client, tmp_path):
+    _make(client)
+    _up(client, "a.txt")
+    assert client.delete("/api/storage/leftover/flow/st").status_code == 409
+    assert (_managed(client) / "a.txt").exists()
+    assert client.delete("/api/storage/leftover/flow/nothing").status_code == 409
+
+
+def test_leftover_ignores_files_and_symlinks_and_rejects_bad_segments(client, tmp_path):
+    base = client.app.state.settings.data_dir / "storage"
+    (base / "gone").mkdir(parents=True)
+    (base / "gone" / "note.txt").write_text("x")  # not a directory: ignored
+    target = tmp_path / "victim"
+    target.mkdir()
+    (target / "keep.txt").write_text("k")
+    (base / "gone" / "lnk").symlink_to(target)  # never followed
+    (base / "stray.txt").write_text("x")
+    assert client.get("/api/storage/leftover").json() == []
+    assert client.delete("/api/storage/leftover/gone/lnk").status_code == 409
+    assert (target / "keep.txt").exists()
+    assert client.delete("/api/storage/leftover/gone/..").status_code in (404, 405, 409, 422)
+    assert client.delete("/api/storage/leftover/../st").status_code in (404, 405, 409, 422)
+    assert client.delete("/api/storage/leftover/..%2F../x").status_code in (404, 405, 409, 422)
+    assert client.delete("/api/storage/leftover/gone/%2E%2E").status_code in (404, 405, 409, 422)
+
+
+def test_leftover_is_owner_only(client, operator):
+    assert operator.get("/api/storage/leftover").status_code == 403
+    assert operator.delete("/api/storage/leftover/a/b").status_code == 403

@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import build, codespaces, github, library, login, models, nodes, operator, proposals, runs, secrets, telegram, tickets, voice, workflows, ws
+from app.api import build, codespaces, github, library, login, models, nodes, operator, proposals, runs, secrets, storage, telegram, tickets, voice, workflows, ws
 from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate, node_texts
@@ -34,6 +34,7 @@ from app.operator.replies import ReplyService
 from app.operator.telegram import NotPaired, TelegramError, TelegramService
 from app.operator.wake import WakeService
 from app.providers.catalog import Catalog
+from app import sandbox as sandbox_mod
 from app.store.bus import Bus
 from app.store.runs import RunStore
 from app.store.tickets import TicketStore
@@ -54,6 +55,11 @@ async def _cancel(task: asyncio.Task | None) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = app.state.settings
+    box = await sandbox_mod.start_sandbox(settings)  # through the module: tests patch it
+    sandbox_mod.set_sandbox(box)
+    app.state.sandbox = box
+    if not box.available:
+        log.warning("code sandbox unavailable: %s", box.reason)
     run_store = RunStore(settings.data_dir / "runs.sqlite")
     await run_store.open()
     try:
@@ -242,12 +248,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.voice_busy = set()
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)
     app.state.preview_tasks = {}
-    for module in (workflows, nodes, models, runs, operator, telegram, github, secrets, library, proposals, tickets, voice, build, codespaces):
+    for module in (workflows, nodes, models, runs, operator, telegram, github, secrets, library, proposals, tickets, voice, build, codespaces, storage):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(ws.router)
     app.include_router(operator.ws_router)
     app.include_router(login.router)
     login.hide_url_tokens()
+
+    @app.get("/api/sandbox", dependencies=[Depends(principal)])
+    def sandbox_status() -> dict:
+        box = app.state.sandbox
+        return {"available": box.available, "network": bool(box.available and box.network), "reason": box.reason}
 
     @app.get("/healthz")
     def healthz() -> dict[str, bool]:
