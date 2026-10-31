@@ -70,6 +70,8 @@ graph. That fits why TeamAI exists: every intermediate step can be seen and chec
 - Files come from three places: uploads, existing folders on disk, and nodes that create them.
 - The Operator may point a Storage node at an existing folder, but only with the owner's approval.
 - No unsandboxed fallback: refuse to run.
+- The home network (LAN) is off by default for a node with network, and open only when the node
+  asks for it (2026-10-31).
 
 ## The sandbox
 
@@ -138,16 +140,23 @@ Defaults (my call):
   with host-loopback mapping and port forwarding turned off. It reaches the internet, but not
   this machine's localhost (the backend, dev servers) and not its local sockets (the desktop's
   display socket). It never shares the host network.
+- **The home network** (decided by the owner): by default a node with network also cannot reach
+  other machines on the LAN. The private and link-local ranges (`10.0.0.0/8`, `172.16.0.0/12`,
+  `192.168.0.0/16`, `100.64.0.0/10` which includes Tailscale, `169.254.0.0/16`, `fc00::/7`,
+  `fe80::/10`) are dropped inside the node's network namespace, except what pasta itself needs
+  (its DNS forwarder). A node that needs the LAN asks for it with `lan: true`, which needs
+  `network: true`; the machine's own addresses stay blocked either way.
 
 ### Network
 
-- **Python node:** a `network` config field (`false` by default), included in its code texts.
-- **Library version:** a `network` field in the spec (`false` by default), approved with the
-  version like the rest of the spec. Existing versions read as `false`.
+- **Python node:** a `network` config field (`false` by default) and a `lan` field (`false` by
+  default; only with `network`), both included in its code texts (`network:on`, then `lan:on`).
+- **Library version:** `network` and `lan` fields in the spec (`false` by default), approved with
+  the version like the rest of the spec. Existing versions read as `false`.
 - **Package installs:** always have internet-only network (they download), and write only into
   that environment's folder.
 - **Approval card:** the card, the Telegram page and the phone page show "network: on" on a node
-  that asks for it.
+  that asks for it, and "home network: on" when it also asks for the LAN.
 
 ### When the sandbox cannot start
 

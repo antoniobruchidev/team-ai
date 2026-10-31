@@ -276,6 +276,39 @@ manager, passt/pasta, `ast` for expressions; React + zustand + vitest on the fro
 
 - [ ] **Step 5: Commit**: `feat(nodes): expressions run through a strict parser, never eval`
 
+### Task 4b: Home network on request, and the memory-limit message
+
+Added 2026-10-31 after passt was installed: the owner decided the LAN is off by default and open on request; the real tests showed a flaky limit message.
+
+**Files:**
+- Modify: `backend/app/sandbox/command.py`, `backend/app/sandbox/systemd.py`, `backend/app/sandbox/core.py` (spawn gains `lan`), `backend/app/nodes/subprocess_runner.py`, `backend/app/nodes/builtin/python_code.py`, `backend/app/library/spec.py`, `backend/app/library/node.py`, `backend/app/operator/mcp_server.py` (propose tool gains `lan`)
+- Test: `backend/tests/sandbox/test_command.py`, `backend/tests/sandbox/test_real_sandbox.py`, `backend/tests/nodes/test_python_code.py`, `backend/tests/library/test_spec.py`
+
+**Interfaces:**
+- Produces:
+  - `Sandbox.spawn(..., network: bool, lan: bool = False, ...)`. `lan=True` with `network=False` raises `ValueError`.
+  - `run_python(..., lan: bool = False)`.
+  - `PythonCodeConfig.lan: bool = False`, which is invalid without `network`.
+  - `LibrarySpec.lan: bool = False`, with the same rule.
+  - The code text gains a `lan:on` line after `network:on`, only when it's on.
+
+- [ ] **Step 1: Write the failing tests**
+  - `test_command_lan_blocked_by_default`: with network on and `lan=False`, the in-namespace wrapper drops `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `169.254.0.0/16`, `fc00::/7` and `fe80::/10`. pasta's DNS forwarder address stays reachable. The host's own addresses are blocked as before.
+  - `test_command_lan_on`: with `lan=True`, the private ranges aren't dropped, and the host's own addresses still are.
+  - `test_lan_text`: with `network=True` and `lan=True`, the text is `"effect:read\nnetwork:on\nlan:on\nx=1"`. `lan=True` without `network` makes the config invalid, and the same holds for `LibrarySpec`.
+  - The real test `test_network_lan_blocked` (real_sandbox): with network on, a connection to the default gateway's LAN address on port 53 or 80, or to any private address the host routes, fails. DNS lookup of `example.com` still works. With `lan=True`, the gateway is reachable when it answers on the host.
+  - `test_memory_limit_message_is_own`, real: run the 128 MB test 10 times in a row, and every one reports `out of memory (limit 128 MB)`.
+- [ ] **Step 2: Run them**
+
+  Run `scripts/test.sh tests/sandbox tests/nodes tests/library`. Expected: the new tests FAIL. The memory test fails at least once in 10.
+- [ ] **Step 3: Implement**
+  - **The LAN drop:** the drop must beat the connected route that pasta copies into the namespace, which is more specific than a /16 blackhole. So the drop uses `nft` inside the namespace (an output-chain drop on destination ranges, with an accept for the DNS forwarder first), or an equivalent that a test proves.
+  - **The memory message:** the own-limit vs. all-sandboxes decision reads the unit's own `memory.events` (`max`/`oom_kill`), or the slice's `memory.events.local`, never the slice's hierarchical `memory.events`.
+- [ ] **Step 4: Run the whole suite**
+
+  Run `scripts/test.sh`. Expected: PASS, with the real network tests passing now that passt is installed.
+- [ ] **Step 5: Commit**: `feat(sandbox): the home network only on request; the memory message names the right limit`
+
 ### Task 5: The Storage node type and path rules
 
 **Files:**
