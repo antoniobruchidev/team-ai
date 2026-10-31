@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import pwd
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -20,6 +21,30 @@ def managed_dir(settings: Settings, slug: str, node_id: str) -> Path:
 
 def _inside(p: Path, root: Path) -> bool:
     return p == root or root in p.parents
+
+
+def _install_root(exe: Path) -> Path:
+    """The folder an executable is installed in: the prefix (parent of bin/) for a python in a
+    pyenv, venv or system layout, else the folder holding it."""
+    return exe.parent.parent if exe.parent.name == "bin" and exe.name.startswith("python") else exe.parent
+
+
+def _run_or_served(settings: Settings) -> list[tuple[Path, str]]:
+    """Folders the host executes from or serves: code written there would run unsandboxed or
+    reach the owner's browser. Each with its own real path too, for a link."""
+    found: list[tuple[Path, str]] = [(Path(sys.prefix), "this folder holds the backend's interpreter"),
+                                     (Path(sys.base_prefix), "this folder holds the backend's interpreter"),
+                                     (Path.home() / ".claude", "this folder holds Claude Code's files")]
+    for field in ("voice_python", "operator_python", "operator_claude"):
+        exe = getattr(settings, field, None)
+        if exe is not None:
+            why = f"this folder holds a program the harness runs ({field})"
+            found += [(_install_root(Path(exe)), why), (_install_root(Path(os.path.realpath(exe))), why)]
+    for field, folder in (("frontend_dist", settings.frontend_dist), ("models_yaml", Path(settings.models_yaml).parent),
+                          ("workflows_dir", settings.workflows_dir)):
+        if folder is not None:
+            found.append((Path(folder), f"this folder is served or read by the harness ({field})"))
+    return found
 
 
 def refused_reason(path: Path, settings: Settings) -> str | None:
@@ -47,6 +72,9 @@ def refused_reason(path: Path, settings: Settings) -> str | None:
         where = getattr(settings, field, None)
         if where is not None and (_inside(p, real(where)) or _inside(real(where), p)):
             return why
+    for where, why in _run_or_served(settings):
+        if _inside(p, real(where)) or _inside(real(where), p):
+            return why
     data = real(settings.data_dir)
     if _inside(p, data) or _inside(data, p):
         return "this folder is the harness data folder"
@@ -60,4 +88,6 @@ def refused_reason(path: Path, settings: Settings) -> str | None:
             op_home = None
         if op_home and (_inside(p, op_home) or _inside(op_home, p)):
             return "this folder belongs to the Operator"
+        if op_home and _inside(p, op_home / ".claude"):  # covered by its home; named for clarity
+            return "this folder holds the Operator's Claude Code files"
     return None

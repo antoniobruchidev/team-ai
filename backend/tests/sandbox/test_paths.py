@@ -63,3 +63,38 @@ def test_configured_secret_locations_refused(settings, tmp_path, field):
     for p in [place, place / "x", place.parent]:
         assert refused_reason(p, s) is not None, (field, p)
     assert refused_reason(tmp_path / "media", s) is None
+
+
+@pytest.mark.parametrize("field,value,root", [
+    ("voice_python", "voice/bin/python", "voice"),
+    ("operator_python", "oppy/bin/python3", "oppy"),
+    ("operator_claude", "tools/bin/claude", "tools/bin"),
+    ("frontend_dist", "dist", "dist"),
+    ("models_yaml", "conf/models.yaml", "conf"),
+    ("workflows_dir", "shipped", "shipped"),
+])
+def test_folders_the_backend_runs_or_serves_refused(settings, tmp_path, field, value, root):
+    base = tmp_path / "elsewhere"
+    s = settings.model_copy(update={field: base / value})
+    for p in [base / root, base / root / "x", base]:
+        assert refused_reason(p, s) is not None, (field, p)
+    assert refused_reason(tmp_path / "media", s) is None
+
+
+def test_an_interpreter_link_refuses_its_real_install_too(settings, tmp_path):
+    real = tmp_path / "real" / "bin" / "python"
+    real.parent.mkdir(parents=True)
+    real.write_text("")
+    link = tmp_path / "venv" / "bin" / "python"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(real)
+    s = settings.model_copy(update={"voice_python": link})
+    assert refused_reason(tmp_path / "real", s) is not None
+    assert refused_reason(tmp_path / "venv", s) is not None
+
+
+def test_the_backend_interpreter_and_claude_folders_refused(settings, monkeypatch, tmp_path):
+    import sys
+    for p in [Path(sys.prefix), Path(sys.base_prefix), Path(sys.base_prefix) / "lib", Path.home() / ".claude",
+              Path.home() / ".claude" / "projects"]:
+        assert refused_reason(p, settings) is not None, p
