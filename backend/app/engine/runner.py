@@ -323,11 +323,18 @@ class RunManager:
     # however it is reached: as a step (_gate) or called as a tool (_tool_gate).
 
     def _code_approved(self, live: _LiveRun, nid, node_type, config) -> bool:
-        node = next((n for n in live.workflow.nodes if n.id == nid), None)
+        """The texts of what runs: the type and config bound at launch (an apply may have
+        replaced the live workflow since), with the live workflow's wires."""
+        wf = live.workflow
+        node = next((n for n in wf.nodes if n.id == nid), None)
         if node is None:  # fails closed: a node outside the live workflow has no wires to check
             return False
         try:
-            texts = texts_for_node(live.workflow, node, self.registry)
+            if self.registry.get(node.type) is not node_type:
+                return False  # fails closed: the node changed type, what runs is not what is wired
+            running = node.model_copy(update={"config": config.model_dump(mode="json")})
+            wf = wf.model_copy(update={"nodes": [running if n.id == nid else n for n in wf.nodes]})
+            texts = texts_for_node(wf, running, self.registry)
         except Exception:  # noqa: BLE001 - fails closed: texts that cannot be built are not approved
             return False
         if texts and self.code_gate is None:  # fails closed: no gate approves nothing
