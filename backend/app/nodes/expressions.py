@@ -152,8 +152,12 @@ class _Ctx:
     """Variables plus the weight of every container this expression built.
 
     A container's weight counts every element at every depth, a shared reference each
-    time it appears. Containers that came from the node's inputs are exempt: they weigh
-    1 plus their length, however deep they go.
+    time it appears, and a string as 1 plus its length. Since every container the
+    expression builds is held to the cap when it is created, `str()` and the other
+    functions never receive a built value whose text could run past about the cap.
+    An input container is weighed (once, with an early stop at the cap) only when the
+    expression places it in a container or adds it to one; using it on its own costs
+    nothing, so `len(value)` on a long input works.
     """
 
     def __init__(self, env: dict) -> None:
@@ -162,9 +166,32 @@ class _Ctx:
         self.keep: list = []  # keeps built objects alive so their ids are not reused
 
     def weight(self, v: Any) -> int:
+        if isinstance(v, str):
+            return 1 + len(v)
         if isinstance(v, (list, tuple, dict, set, frozenset)):
-            return self.weights.get(id(v)) or 1 + len(v)
+            return self.weights.get(id(v)) or self._deep(v)
         return 1
+
+    def _deep(self, root: Any) -> int:
+        total = 0
+        stack = [root]
+        while stack:
+            x = stack.pop()
+            if isinstance(x, str):
+                total += 1 + len(x)
+            elif isinstance(x, (list, tuple, dict, set, frozenset)):
+                if id(x) in self.weights:
+                    total += self.weights[id(x)]
+                else:
+                    total += 1
+                    stack.extend(i for kv in x.items() for i in kv) if isinstance(x, dict) else stack.extend(x)
+            else:
+                total += 1
+            if total > MAX_ITEMS:
+                raise _fail(f"value is heavier than {MAX_ITEMS} items")
+        self.weights[id(root)] = total
+        self.keep.append(root)
+        return total
 
     def built(self, v: Any, weight: int) -> Any:
         if weight > MAX_ITEMS:
@@ -190,7 +217,11 @@ def _binop(ctx: _Ctx, op: type, a: Any, b: Any) -> Any:
                 if not isinstance(seq, str):
                     if not _scalar_only(seq):
                         raise _fail("only a list of plain values can be repeated")
-                    return ctx.built(seq * n, 1 + len(seq) * n)
+                    # charged before it is built, strings by length
+                    total = 1 + n * (ctx.weight(seq) - 1)
+                    if total > MAX_ITEMS:
+                        raise _fail(f"result would be heavier than {MAX_ITEMS} items")
+                    return ctx.built(seq * n, total)
     elif op is ast.Mod and isinstance(a, (str, bytes)):
         raise _fail("string formatting is not allowed")
     result = _size(_BIN[op](a, b))
@@ -273,7 +304,10 @@ def _ev(node: ast.AST, ctx: _Ctx) -> Any:
             digits = kwargs.get("ndigits", args[1] if len(args) > 1 else None)
             if isinstance(digits, int) and abs(digits) > MAX_ROUND_DIGITS:
                 raise _fail(f"round digits must be between -{MAX_ROUND_DIGITS} and {MAX_ROUND_DIGITS}")
-        return _size(_ALLOWED[f.id](*args, **kwargs))
+        result = _ALLOWED[f.id](*args, **kwargs)
+        if any(result is arg for arg in args):
+            return result  # an input handed back as it came (str(value)) is already in memory
+        return _size(result)
     raise _fail(f"{type(node).__name__} is not allowed")
 
 

@@ -169,3 +169,30 @@ def test_check_expr_deep_nesting():
         assert check_expr(expr).startswith("expression error:")
     assert "nested too deep" in check_expr("-" * 1000 + "1")
     assert check_expr("-" * 50 + "1") is None
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "len(str(['a'*100000]*99999))",
+        "str(('a'*100000,)*99999)",
+        "str([x]*99999)",
+        "[" + ", ".join(["x"] * 900) + "]",
+        "str(['a'*1000]*99999)",
+        "str([x, x, x])",
+        "len([x, y]) + len([y] + [y] + [y])",
+    ],
+)
+def test_strings_cannot_amplify_through_containers(expr):
+    _fast_refusal(expr, {"x": "a" * 1_000_000, "y": ["b" * 60000]})
+
+
+def test_strings_in_containers_within_cap_work():
+    assert len(eval_expr("str(['abc']*3)", {})) == len("['abc', 'abc', 'abc']")
+    assert eval_expr("len(['a'*1000]*50)", {}) == 50
+
+
+def test_str_and_plus_on_large_input_string_work():
+    big = "x" * 1_000_000
+    assert len(eval_expr("str(value)", {"value": big})) == 1_000_000
+    assert eval_expr("value + 'x'", {"value": "x" * 99_000}) == "x" * 99_001
