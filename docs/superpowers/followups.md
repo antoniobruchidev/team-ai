@@ -37,8 +37,14 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
 - **Expressions can still freeze the backend.** An approved, pathological expression on a huge nested input (tens of MB) can freeze the backend for tens of seconds; memory stays bounded. Proposed fix: evaluate expressions in a long-lived sandboxed worker process with a timeout and memory limit, restarted on overrun.
 - **Home network gaps.** LAN devices with global IPv6 addresses and the router's public IP (hairpin NAT) stay reachable with `lan` off. Multicast and broadcast destinations are not dropped (unverified whether pasta relays them).
 - **The Storage cap is not a quota.** It is checked about every second and once at the end, so a fast writer can overshoot by up to a few GB before it is stopped. The 2 GB free-disk floor doesn't account for the cap.
-- Deferred from the final review:
-  - (the controller adds the final review's minors here)
+- **Pasted Operator code can skip approval.** If the owner copies Operator code into a library version and drops a non-default limits value it used, the code publishes without asking. Closing it needs the gate to remember seen code by its body alone.
+- **Concurrent uploads** into one managed Storage node can together pass its cap (each is checked against the size before the others write).
+- **Messages that name the wrong cause.** The canvas notice says "install passt" even when `nft` or `ip` is the missing piece (`GET /api/sandbox` names it). A full disk under a read-write Storage folder is reported as "scratch space full". Rarely, two simultaneous out-of-memory kills give the wrong memory message.
+- **Caught late, not refused early.** An unwired storage input, or a library output typed `storage`, passes validation and fails at run time with `storage <port>: not mounted`.
+- **Telegram retry page.** After a failed package install, the "Tap Approve to retry" page drops the `network: on` line.
+- **Storage previews.** Image kinds other than png, jpeg, gif and webp (bmp, avif, tiff, heic) show a broken preview instead of only a download link. The card relists on every run status change, not only when a run ends.
+- **Blocked home-network connections hang** until they time out (dropped, not rejected).
+- **Tests to add.** A real-sandbox test that code cannot flush the nft rules or delete routes; a real IPv6 ULA drop probe; the installer's kill-on-timeout branch; uppercase and missing file extensions on downloads. Real tests leave an empty `teamai-sbxtest.slice` behind.
 
 ## Tickets
 
