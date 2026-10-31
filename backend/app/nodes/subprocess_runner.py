@@ -76,7 +76,8 @@ async def read_tail(stream: asyncio.StreamReader, keep: int = STDERR_KEEP) -> by
     return tail
 
 
-STORAGE_CHECK_S = 1.0  # how often the files under a writable Storage mount are added up
+STORAGE_FIRST_CHECK_S = 0.2  # the first time the files under a writable Storage mount are added up
+STORAGE_CHECK_S = 1.0  # and how often after that
 
 
 def cap_text(cap_bytes: int) -> str:
@@ -208,12 +209,17 @@ async def run_python(
         while not cancelled():
             await asyncio.sleep(0.1)
 
+    async def over_cap(stop: threading.Event) -> str | None:
+        for sm, base in zip(watched, start_size):
+            if await asyncio.to_thread(tree_size, sm.host, stop) - base > sm.cap_bytes:
+                return f"storage full (limit {cap_text(sm.cap_bytes)})"
+        return None
+
     async def watch_storage() -> str:
-        while True:
+        await asyncio.sleep(STORAGE_FIRST_CHECK_S)
+        while not (full := await over_cap(stop_scans)):
             await asyncio.sleep(STORAGE_CHECK_S)
-            for sm, base in zip(watched, start_size):
-                if await asyncio.to_thread(tree_size, sm.host, stop_scans) - base > sm.cap_bytes:
-                    return f"storage full (limit {cap_text(sm.cap_bytes)})"
+        return full
 
     stdout_task = asyncio.create_task(read_stdout())
     stderr_task = asyncio.create_task(read_tail(proc.stderr))  # type: ignore[union-attr]
@@ -287,6 +293,13 @@ async def run_python(
         stderr = ""
     if failure == "cancelled":
         raise NodeError(failure)
+    if watched and not (failure or limit_hit or reader_error):
+        # Once more after it exits: a run that wrote past its cap between two checks fails too.
+        last = threading.Event()
+        try:
+            storage_full = await over_cap(last)
+        finally:
+            last.set()  # cancelled mid-scan: its thread stops too
     if storage_full:
         raise NodeError(storage_full)
     if limit_hit:

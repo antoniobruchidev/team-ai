@@ -16,7 +16,7 @@ from app.library.spec import LibrarySpec, LibraryVersion
 from app.nodes.base import NodeError, StorageMount
 from app.nodes.builtin import register_builtin
 from app.nodes.registry import Registry
-from app.nodes.subprocess_runner import cap_text, run_python
+from app.nodes.subprocess_runner import cap_text, run_python, tree_size
 from app.providers.catalog import Catalog
 from app.sandbox import Mount
 from app.store.runs import RunStore
@@ -266,7 +266,6 @@ async def test_folder_counts_growth_only(tmp_path):
     host = tmp_path / "f"
     host.mkdir()
     (host / "old").write_bytes(b"x" * (3 * 1024 * 1024))
-    os.symlink("/usr", host / "link")  # never followed
     code = ("import time\nopen(inputs['media'] + '/new', 'wb').write(b'x' * (1024 * 1024))\n"
             "time.sleep(1.5)\nresult = inputs['media']")
     m = StorageMount("media", host, "/storage/media", True, 2 * 1024 * 1024, "folder")
@@ -283,3 +282,53 @@ async def test_read_only_mount_is_not_watched(tmp_path):
     (host / "old").write_bytes(b"x" * (3 * 1024 * 1024))
     m = StorageMount("media", host, "/storage/media", False, 1024 * 1024, "managed")
     assert await _run("import time\ntime.sleep(1.5)\nresult = 1", [m]) == {"result": 1}
+
+
+def test_tree_size_never_follows_symlinks(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "big").write_bytes(b"x" * (5 * 1024 * 1024))
+    root = tmp_path / "root"
+    (root / "sub").mkdir(parents=True)
+    (root / "small").write_bytes(b"x" * 100)
+    (root / "big-link").symlink_to(outside / "big")
+    (root / "sub" / "dir-link").symlink_to(outside)
+    assert tree_size(root) == 100
+
+
+async def test_overshoot_then_exit_fails(tmp_path):
+    """A node that writes past its cap and exits before the first check still fails."""
+    host = tmp_path / "m"
+    host.mkdir()
+    code = "open(inputs['media'] + '/big', 'wb').write(b'x' * (3 * 1024 * 1024))\nresult = 1"
+    m = StorageMount("media", host, "/storage/media", True, 2 * 1024 * 1024, "managed")
+    with pytest.raises(NodeError, match=r"^storage full \(limit 2 MB\)$"):
+        await _run(code, [m])
+    folder = tmp_path / "f"
+    folder.mkdir()
+    (folder / "old").write_bytes(b"x" * (3 * 1024 * 1024))
+    f = StorageMount("media", folder, "/storage/media", True, 2 * 1024 * 1024, "folder")
+    assert await _run("result = 1", [f]) == {"result": 1}  # what was there before does not count
+    with pytest.raises(NodeError, match=r"^storage full \(limit 2 MB\)$"):
+        await _run(code.replace("/big", "/new"), [f])
+
+
+async def test_managed_dir_escaping_storage_is_refused(manager, settings, sb):
+    outside = settings.data_dir.parent / "elsewhere"
+    outside.mkdir()
+    (settings.data_dir / "storage" / "t").mkdir(parents=True)
+    (settings.data_dir / "storage" / "t" / "s1").symlink_to(outside)
+    wf = _wf({"kind": "managed", "access": "read-write"})
+    await _approve(manager, wf)
+    [err] = await _failures(manager, wf)
+    assert err.startswith("storage media: ")
+    assert sb.calls == []
+
+
+async def test_dropped_wire_fails_the_node(manager, sb, monkeypatch):
+    """A storage port whose Storage config cannot be read is not run with the raw value."""
+    wf = _wf({"kind": "managed", "access": "read-write"})
+    await _approve(manager, wf)
+    monkeypatch.setattr("app.engine.runner.storage_wiring", lambda *a: [])
+    assert await _failures(manager, wf) == ["storage media: not mounted"]
+    assert sb.calls == []

@@ -164,9 +164,11 @@ class NodeContext:
                 raise NodeError(CODE_WAITS)  # the node changed type: what runs is not what is wired
             running = node.model_copy(update={"config": config.model_dump(mode="json")})
             wf = wf.model_copy(update={"nodes": [running if n.id == node.id else n for n in wf.nodes]})
-            wires = storage_wiring(wf, node.id, m.registry)
-            if not wires:
+            inputs, _ = m.registry.ports_for(node.type, running.config)
+            declared = sorted(p.name for p in inputs if p.type == "storage")
+            if not declared:
                 return []
+            wires = storage_wiring(wf, node.id, m.registry)
             texts = texts_for_node(wf, running, m.registry, wires)
         except NodeError:
             raise
@@ -174,6 +176,11 @@ class NodeContext:
             raise NodeError(CODE_WAITS) from None
         if m.code_gate is None or not all(m.code_gate.is_approved(t) for t in texts):
             raise NodeError(CODE_WAITS)
+        # A storage port whose wire was dropped (say its Storage config cannot be read) never
+        # runs with the raw value in its place.
+        for port in declared:
+            if port not in {w.port for w in wires}:
+                raise NodeError(f"storage {port}: not mounted")
         settings = m.settings
         if settings is None:
             raise NodeError("storage is not configured")
@@ -184,8 +191,14 @@ class NodeContext:
                 raise NodeError(f"storage {w.port}: more than one Storage node is wired into it")
             if w.kind == "managed":
                 host = managed_dir(settings, live.slug, w.storage_id)
-                host.mkdir(parents=True, exist_ok=True)
+                try:
+                    host.mkdir(parents=True, exist_ok=True)
+                except OSError as exc:
+                    raise NodeError(f"storage {w.port}: the managed folder cannot be made: {exc}") from None
                 host = Path(os.path.realpath(host))
+                root = Path(os.path.realpath(settings.data_dir / "storage"))
+                if root not in host.parents or not host.is_dir():
+                    raise NodeError(f"storage {w.port}: the managed folder leads outside the storage folder")
             else:
                 host = Path(w.path)  # already the real path, and the one the owner approved
                 why = refused_reason(host, settings)
