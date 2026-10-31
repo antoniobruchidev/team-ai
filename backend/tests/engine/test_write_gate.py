@@ -213,3 +213,21 @@ async def test_the_write_page_names_the_network_of_the_bound_config(manager, tmp
     [page] = [o for o in manager.escalations.opened if "wants to run" in o["text"]]
     assert "wants to run. network: on. Inputs:" in page["text"]
     await manager.stop(rec.id)
+
+
+async def test_the_write_page_drops_text_direction_controls(manager):
+    """A node title with a right-to-left override must not reverse the rest of the page line."""
+    code = "result = 'sent'"
+    wf = Workflow(
+        name="Fl‮ow", slug="flow",
+        nodes=[Node(id="goal", type="goal", config={"objective": "o"}),
+               Node(id="p", type="python_code", title="Se‮nd⁦",
+                    config={"code": code, "inputs": [], "effect": "write"})],
+        edges=[Edge(id="e1", source="p", source_port="result", target="goal", target_port="result")],
+    )
+    await manager.code_gate.approve([f"effect:write\n{code}"], "owner")
+    rec = await manager.start(wf)
+    await _until(lambda: any("wants to run" in o["text"] for o in manager.escalations.opened), timeout=20)
+    [page] = [o for o in manager.escalations.opened if "wants to run" in o["text"]]
+    assert page["text"].startswith("Flow: Send wants to run.")
+    await manager.stop(rec.id)

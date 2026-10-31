@@ -7,6 +7,7 @@ restart resumes the schedule where it was instead of going silent or starting ov
 import asyncio
 import logging
 import time
+import unicodedata
 from collections.abc import Awaitable, Callable
 
 from app.operator.telegram import NotPaired, TelegramError
@@ -16,6 +17,12 @@ log = logging.getLogger(__name__)
 DEFAULT_INTERVAL_S = 300
 DEFAULT_CAP_S = 1800
 MAX_TEXT = 4000  # Telegram refuses a message over 4096 characters
+
+
+def visible(text: str) -> str:
+    """Without format controls (category Cf: text-direction overrides and isolates, zero-width
+    characters), which could make a line read as something it is not."""
+    return "".join(c for c in text if unicodedata.category(c) != "Cf")
 
 
 def clip(text: str, limit: int) -> str:

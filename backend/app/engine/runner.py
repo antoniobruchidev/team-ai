@@ -18,7 +18,7 @@ from app.engine.scheduler import Scheduler
 from app.engine.wiring import storage_wiring, texts_for_node
 from app.nodes.base import network_text, NodeError, NodeType, Port, StorageMount, ToolRefused, cut_text, tool_error
 from app.nodes.registry import Registry
-from app.operator.escalation import clip
+from app.operator.escalation import clip, visible
 from app.providers.base import ToolSpec
 from app.providers.catalog import Catalog
 from app.providers.registry import get_provider
@@ -405,11 +405,11 @@ class RunManager:
 
         def title(nid: str) -> str:
             node = next((n for n in live.workflow.nodes if n.id == nid), None)
-            return clip(" ".join(((node.title if node is not None else "") or nid).split()), 80)
+            return clip(" ".join(visible((node.title if node is not None else "") or nid).split()), 80)
 
         caller = f" (called by {title(called_by)} as a tool)" if called_by is not None else ""
         net = network_text(*network) if network is not None else self._network_text(live, node_id)
-        text = (f"{clip(live.workflow.name, 80)}: {title(node_id)} wants to run{caller}. "
+        text = (f"{clip(visible(live.workflow.name), 80)}: {title(node_id)} wants to run{caller}. "
                 f"{net + '. ' if net else ''}"
                 f"Inputs: {json.dumps(inputs, default=str)[:600]}. "
                 f"Config: {json.dumps(config, default=str)[:600]}")
