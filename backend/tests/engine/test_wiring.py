@@ -171,8 +171,8 @@ def _with_goal(wf, src="py", port="result"):
 async def test_runner_refuses_unapproved_wire_python(manager):
     wf = _with_goal(_wf())
     # approve the code and the storage, but not the wire
-    code = "effect:read\n" + CODE
-    await manager.code_gate.approve([code, *[t for t in node_texts(wf, manager.registry)[1][1]]], "owner")
+    rows = dict(node_texts(wf, manager.registry))
+    await manager.code_gate.approve([rows["py"][0], *rows["s1"]], "owner")
     assert await _fail_reason(manager, wf) == [CODE_WAITS]
 
 
@@ -186,4 +186,36 @@ async def test_runner_refuses_unapproved_wire_library(manager):
 async def test_runner_runs_approved_wire(manager):
     wf = _with_goal(_wf())
     await manager.code_gate.approve([t for _, ts in node_texts(wf, manager.registry) for t in ts], "owner")
-    assert CODE_WAITS not in await _fail_reason(manager, wf)
+    assert await _fail_reason(manager, wf) == []
+
+
+def test_managed_wire_carries_the_storage_access(registry):
+    for access in ("read", "read-write"):
+        wf = _wf(Node(id="s1", type="storage", config={"kind": "managed", "access": access}))
+        [w] = storage_wiring(wf, "py", registry)
+        assert w.access == access
+        assert dict(node_texts(wf, registry))["py"][1].endswith(f"access:{access}")
+
+
+async def test_managed_access_flip_asks_again(tmp_path, registry):
+    wf = _wf(Node(id="s1", type="storage", config={"kind": "managed", "access": "read"}))
+    gate, s = await _gate(tmp_path, wf, registry)
+    wf.nodes[1].config["access"] = "read-write"
+    [t] = gate.unapproved(wf, registry)["py"]
+    assert t.startswith("storage-wire") and t.endswith("access:read-write")
+    await s.close()
+
+
+def test_code_approved_fails_closed(manager, monkeypatch):
+    from types import SimpleNamespace
+
+    wf = _wf()
+    live = SimpleNamespace(workflow=wf)
+    nt = manager.registry.get("python_code")
+    cfg = manager.registry.parse_config("python_code", wf.nodes[0].config)
+    for t in (t for _, ts in node_texts(wf, manager.registry) for t in ts):
+        manager.code_gate._approved.add(code_hash(t))
+    assert manager._code_approved(live, "py", nt, cfg)
+    assert not manager._code_approved(live, "gone", nt, cfg)
+    monkeypatch.setattr("app.engine.runner.texts_for_node", lambda *a: 1 / 0)
+    assert not manager._code_approved(live, "py", nt, cfg)

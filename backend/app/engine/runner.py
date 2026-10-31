@@ -12,8 +12,8 @@ from app.engine.codegate import CodeGate
 from app.engine.events import EventType, RunEvent
 from app.engine.graph import Workflow, slugify
 from app.engine.scheduler import Scheduler
-from app.nodes.base import NodeError, Port, ToolRefused, cut_text, tool_error
 from app.engine.wiring import texts_for_node
+from app.nodes.base import NodeError, Port, ToolRefused, cut_text, tool_error
 from app.nodes.registry import Registry
 from app.operator.escalation import clip
 from app.providers.base import ToolSpec
@@ -250,10 +250,12 @@ class RunManager:
 
     def _code_approved(self, live: _LiveRun, nid, node_type, config) -> bool:
         node = next((n for n in live.workflow.nodes if n.id == nid), None)
+        if node is None:  # fails closed: a node outside the live workflow has no wires to check
+            return False
         try:
-            texts = texts_for_node(live.workflow, node, self.registry) if node else node_type.code_texts(config)
-        except Exception:  # noqa: BLE001 - fails closed on the type's own texts
-            texts = node_type.code_texts(config)
+            texts = texts_for_node(live.workflow, node, self.registry)
+        except Exception:  # noqa: BLE001 - fails closed: texts that cannot be built are not approved
+            return False
         if texts and self.code_gate is None:  # fails closed: no gate approves nothing
             return False
         return all(self.code_gate.is_approved(t) for t in texts)

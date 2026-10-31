@@ -43,7 +43,7 @@ def storage_wiring(wf: Workflow, node_id: str, registry: Registry) -> list[Stora
         except Exception:  # noqa: BLE001
             continue
         if cfg.kind == "managed":
-            wires.append(StorageWire(e.target_port, src.id, "managed", "", "read-write", cfg.cap_gb))
+            wires.append(StorageWire(e.target_port, src.id, "managed", "", cfg.access, cfg.cap_gb))
         else:
             wires.append(StorageWire(
                 e.target_port, src.id, "folder", os.path.realpath(cfg.path), cfg.access, cfg.cap_gb))
