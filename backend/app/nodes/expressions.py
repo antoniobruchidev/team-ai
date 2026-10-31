@@ -8,6 +8,7 @@ is built.
 from __future__ import annotations
 
 import ast
+import itertools
 import operator
 from typing import Any
 
@@ -155,10 +156,23 @@ def _int_weight(v: int) -> int:
 
 
 def _str_weight(v: str) -> int:
-    """1 plus its length; ten per character when repr could escape or double a character."""
+    """1 plus its length; ten per character when repr could escape or double a character.
+
+    A string at or past the cap is over it whatever its characters, so it is never scanned:
+    each scan reads fewer than MAX_ITEMS characters.
+    """
+    n = len(v)
+    if n >= MAX_ITEMS:
+        return 1 + n
     if v.isprintable() and "\\" not in v and "'" not in v and '"' not in v:
-        return 1 + len(v)
-    return 1 + 10 * len(v)
+        return 1 + n
+    return 1 + 10 * n
+
+
+_FLOAT_WEIGHT = 25  # repr(float) is at most 24 characters: -1.2345678901234567e-308
+_WORD_WEIGHT = 5  # True, False, None
+_CONTAINERS = (list, tuple, dict, set, frozenset)
+_END = object()
 
 
 class _Ctx:
@@ -167,12 +181,15 @@ class _Ctx:
     A container's weight counts every element at every depth, a shared reference each
     time it appears, and a string as 1 plus its length. Since every container the
     expression builds is held to the cap when it is created, and the weight is an upper
-    bound on the length of its text (an int weighs its digits, rounded up; a string weighs
-    ten per character when `repr` could escape it), `str()` and the other functions
+    bound on the length of its text (an int weighs its digits, rounded up; a float 25; True,
+    False and None 5; a string ten per character when `repr` could escape it), `str()` and
+    the other functions
     never receive a built value whose text could run past about the cap.
     An input container is weighed (once, with an early stop at the cap) only when the
     expression places it in a container or adds it to one; using it on its own costs
-    nothing, so `len(value)` on a long input works.
+    nothing, so `len(value)` on a long input works. No weighing reads more than about the
+    cap: a string at the cap is not scanned, scanned strings are cached, and every sum
+    stops as soon as it passes the cap.
     """
 
     def __init__(self, env: dict) -> None:
@@ -181,35 +198,58 @@ class _Ctx:
         self.keep: list = []  # keeps built objects alive so their ids are not reused
 
     def weight(self, v: Any) -> int:
-        if isinstance(v, str):
-            return _str_weight(v)
-        if type(v) is int:
-            return _int_weight(v)
-        if isinstance(v, (list, tuple, dict, set, frozenset)):
+        if isinstance(v, _CONTAINERS):
             return self.weights.get(id(v)) or self._deep(v)
+        return self._scalar(v)
+
+    def _scalar(self, v: Any) -> int:
+        t = type(v)
+        if t is bool or v is None:
+            return _WORD_WEIGHT
+        if t is int:
+            return _int_weight(v)
+        if t is float:
+            return _FLOAT_WEIGHT
+        if isinstance(v, str):
+            if len(v) >= MAX_ITEMS:
+                return 1 + len(v)
+            w = self.weights.get(id(v))
+            if w is None:
+                w = self.weights[id(v)] = _str_weight(v)
+                self.keep.append(v)
+            return w
         return 1
 
     def _deep(self, root: Any) -> int:
+        """Weigh an input container, reading at most about MAX_ITEMS entries."""
         total = 0
-        stack = [root]
+        stack = [iter((root,))]
         while stack:
-            x = stack.pop()
-            if isinstance(x, str):
-                total += _str_weight(x)
-            elif type(x) is int:
-                total += _int_weight(x)
-            elif isinstance(x, (list, tuple, dict, set, frozenset)):
+            x = next(stack[-1], _END)
+            if x is _END:
+                stack.pop()
+                continue
+            if isinstance(x, _CONTAINERS):
                 if id(x) in self.weights:
                     total += self.weights[id(x)]
                 else:
                     total += 1
-                    stack.extend(i for kv in x.items() for i in kv) if isinstance(x, dict) else stack.extend(x)
+                    stack.append(itertools.chain.from_iterable(x.items()) if isinstance(x, dict) else iter(x))
             else:
-                total += 1
+                total += self._scalar(x)
             if total > MAX_ITEMS:
                 raise _fail(f"value is heavier than {MAX_ITEMS} items")
         self.weights[id(root)] = total
         self.keep.append(root)
+        return total
+
+    def total(self, vals: Any) -> int:
+        """1 plus the weight of each value, stopping as soon as it passes the cap."""
+        total = 1
+        for v in vals:
+            total += self.weight(v)
+            if total > MAX_ITEMS:
+                raise _fail(f"result is heavier than {MAX_ITEMS} items")
         return total
 
     def built(self, v: Any, weight: int) -> Any:
@@ -218,6 +258,13 @@ class _Ctx:
         self.weights[id(v)] = weight
         self.keep.append(v)
         return v
+
+
+def _collect(into: list, vals: Any) -> Any:
+    """Yield each value as it is evaluated, keeping it, so a sum can stop the evaluation."""
+    for v in vals:
+        into.append(v)
+        yield v
 
 
 def _scalar_only(seq: Any) -> bool:
@@ -243,9 +290,12 @@ def _binop(ctx: _Ctx, op: type, a: Any, b: Any) -> Any:
                     return ctx.built(seq * n, total)
     elif op is ast.Mod and isinstance(a, (str, bytes)):
         raise _fail("string formatting is not allowed")
+    elif op is ast.Add and isinstance(a, (str, list, tuple)) and type(a) is type(b):
+        if len(a) + len(b) > MAX_ITEMS:  # refused before the copy is made
+            raise _fail(f"result would be longer than {MAX_ITEMS} items")
     result = _size(_BIN[op](a, b))
     if op is ast.Add and isinstance(result, (list, tuple)):
-        return ctx.built(result, ctx.weight(a) + ctx.weight(b) - 1)
+        return ctx.built(result, ctx.weight(a) + ctx.weight(b) - 1)  # each is within the cap
     if op is ast.Mult and isinstance(result, (list, tuple)):
         return ctx.built(result, 1)
     return result
@@ -266,14 +316,15 @@ def _ev(node: ast.AST, ctx: _Ctx) -> Any:
             raise _fail(f"unknown name {node.id}")
         return env[node.id]
     if isinstance(node, (ast.List, ast.Tuple)):
-        items = [_ev(e, ctx) for e in node.elts]
+        items: list = []
+        weight = ctx.total(_collect(items, (_ev(e, ctx) for e in node.elts)))
         out: Any = items if isinstance(node, ast.List) else tuple(items)
-        return ctx.built(out, 1 + sum(ctx.weight(i) for i in items))
+        return ctx.built(out, weight)
     if isinstance(node, ast.Dict):
-        out = {}
-        for k, v in zip(node.keys, node.values):
-            out[_ev(k, ctx)] = _ev(v, ctx)
-        return ctx.built(out, 1 + sum(ctx.weight(x) for kv in out.items() for x in kv))
+        pairs: list = []
+        weight = ctx.total(_collect(pairs, (_ev(e, ctx) for kv in zip(node.keys, node.values) for e in kv)))
+        out = dict(zip(pairs[::2], pairs[1::2]))
+        return ctx.built(out, weight)
     if isinstance(node, ast.BoolOp):
         is_and = isinstance(node.op, ast.And)
         result: Any = None
@@ -303,6 +354,8 @@ def _ev(node: ast.AST, ctx: _Ctx) -> Any:
             key: Any = slice(
                 *(_index(_ev(p, ctx)) if p is not None else None for p in (sl.lower, sl.upper))
             )
+            if isinstance(target, (str, list, tuple)) and len(range(*key.indices(len(target)))) > MAX_ITEMS:
+                raise _fail(f"result would be longer than {MAX_ITEMS} items")  # before the copy
         else:
             key = _ev(sl, ctx)
         result = _size(target[key])

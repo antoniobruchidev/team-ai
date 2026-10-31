@@ -224,3 +224,57 @@ def test_escaped_characters_weigh_ten_each(expr):
 
 def test_escaped_strings_within_cap_work():
     assert len(eval_expr("str(['\\x00'*1000]*5)", {})) == 20020
+
+
+def _refused_within(expr, variables, seconds):
+    start = time.monotonic()
+    with pytest.raises(NodeError, match=r"^expression error:"):
+        eval_expr(expr, variables)
+    assert time.monotonic() - start < seconds
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "[" + ",".join(["v"] * 999) + "]",
+        "(" + ",".join(["v"] * 999) + ")",
+        "{" + ",".join(f"{i}:v" for i in range(300)) + "}",
+        "(" + ",".join(["[w]"] * 499) + ")",
+        "[" + ",".join(["v[1:]"] * 300) + "]",
+    ],
+    ids=["list", "tuple", "dict", "nested", "slices"],
+)
+@pytest.mark.parametrize("char", ["x", "\U0001F600"], ids=["ascii", "wide"])
+def test_large_input_strings_are_not_rescanned_per_reference(expr, char):
+    big = char * 10_000_000
+    assert len(expr) <= 2000
+    _refused_within(expr, {"v": big, "w": big[:99_998]}, 0.5)
+
+
+def test_large_input_string_still_usable_after_weight_shortcut():
+    big = "x" * 1_000_000
+    assert len(eval_expr("str(value)", {"value": big})) == 1_000_000
+    assert eval_expr("value + 'x'", {"value": "x" * 99_000}) == "x" * 99_001
+    assert eval_expr("len([w, 1])", {"w": "y" * 99_000}) == 2
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "[x]*5000",
+        "[-1.2345678901234567e-308]*5000",
+        "[x, x]*2500",
+        "[None]*20001",
+        "[True]*20001",
+        "str(y)",
+    ],
+)
+def test_floats_bools_and_none_weigh_their_text(expr):
+    # floats weigh 25 (repr is at most 24 characters), bools and None weigh 5
+    _fast_refusal(expr, {"x": -1.2345678901234567e-308, "y": [-1.2345678901234567e-308] * 5000})
+
+
+def test_floats_within_cap_work():
+    assert len(eval_expr("[x]*3000", {"x": 0.1})) == 3000
+    assert eval_expr("len(str([x]*3000))", {"x": -1.2345678901234567e-308}) == 3000 * 26
+    assert eval_expr("len([None]*19000)", {}) == 19000
