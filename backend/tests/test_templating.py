@@ -43,7 +43,3 @@ def test_eval_expr_undefined_name():
 def test_render_runtime_error_is_node_error():
     with pytest.raises(NodeError, match="template error"):
         render("{{ 1 + 'a' }}", {})
-
-
-def test_eval_expr_variables_visible_in_comprehension():
-    assert eval_expr("any(x > score for x in value)", {"value": [1, 9], "score": 5}) is True

@@ -3,7 +3,7 @@ from __future__ import annotations
 from pydantic import BaseModel
 
 from app.nodes.base import NodeType, Port
-from app.nodes.expressions import eval_expr
+from app.nodes.expressions import check_expr, eval_expr
 
 
 class LoopConfig(BaseModel):
@@ -32,6 +32,10 @@ class Loop(NodeType):
 
     def code_texts(self, config):
         return [config.until]
+
+    def problems(self, config):
+        err = check_expr(config.until)
+        return [f"until: {err}"] if err else []
 
     async def run(self, ctx, inputs, config):
         iteration = ctx.iteration

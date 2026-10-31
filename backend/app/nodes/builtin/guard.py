@@ -6,7 +6,7 @@ from typing import Any
 from pydantic import BaseModel, model_validator
 
 from app.nodes.base import NodeError, NodeType, Port
-from app.nodes.expressions import eval_expr
+from app.nodes.expressions import check_expr, eval_expr
 
 clock = time.monotonic  # tests patch it
 _CUT = 500
@@ -58,6 +58,13 @@ class Guard(NodeType):
 
     def code_texts(self, config):
         return [r.expression for r in config.rules]
+
+    def problems(self, config):
+        found = []
+        for i, rule in enumerate(config.rules):
+            if err := check_expr(rule.expression):
+                found.append(f"rules[{i}].expression: {err}")
+        return found
 
     async def run(self, ctx, inputs, config):
         state = ctx.run_state()

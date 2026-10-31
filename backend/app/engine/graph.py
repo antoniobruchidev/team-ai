@@ -147,6 +147,9 @@ def validate(wf: Workflow, registry: Registry) -> tuple[Workflow, list[Validatio
                     level="error", message=f"invalid config: {exc.error_count()} error(s)", node_id=n.id
                 )
             )
+        else:
+            for problem in registry.get(n.type).problems(registry.parse_config(n.type, n.config)):
+                issues.append(ValidationIssue(level="error", message=problem, node_id=n.id))
 
     goals = sum(1 for n in wf.nodes if n.type == "goal")
     if goals != 1:
