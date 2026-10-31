@@ -113,3 +113,47 @@ async def test_a_build_that_hangs_times_out_and_leaves_nothing(tmp_path):
     with pytest.raises(EnvError, match="timed out"):
         await envs.ensure(["a==1"])
     assert not any(tmp_path.iterdir())
+
+
+STUB = """#!/bin/sh
+if [ "$2" = venv ]; then mkdir -p "$3/bin" && cp "$0" "$3/bin/python"; fi
+exit 0
+"""
+
+
+@pytest.fixture
+def sandbox_swap():
+    from app.sandbox import get_sandbox, set_sandbox
+    previous = get_sandbox()
+    yield set_sandbox
+    set_sandbox(previous)
+
+
+async def test_install_spawns_sandboxed(tmp_path, sandbox_swap):
+    import sys
+    sys.path.insert(0, str(Path(__file__).parents[1]))
+    from sandbox_fake import RecordingSandbox
+    sb = RecordingSandbox()
+    sandbox_swap(sb)
+    stub = tmp_path / "stub.sh"
+    stub.write_text(STUB)
+    stub.chmod(0o755)
+    envs = LibraryEnvs(tmp_path / "envs", base_python=str(stub))
+    await asyncio.wait_for(envs.ensure(["six==1.16.0"]), 30)
+    env_dir = envs._dir(["six==1.16.0"])
+    assert len(sb.calls) == 2
+    for call in sb.calls:
+        assert call["network"] is True
+        assert call["python"] == str(stub)
+        assert call["limits"].memory_mb == 2048 and call["limits"].tasks == 128 and call["limits"].scratch_mb == 2048
+        assert [(m.host, m.inside, m.writable) for m in call["mounts"]] == [(env_dir, str(env_dir), True)]
+
+
+async def test_install_unavailable(tmp_path, sandbox_swap):
+    from app.sandbox import UnavailableSandbox
+    sandbox_swap(UnavailableSandbox("no network helper (install passt)"))
+    envs = LibraryEnvs(tmp_path / "envs", base_python="/usr/bin/python3")
+    with pytest.raises(EnvError) as e:
+        await envs.ensure(["six==1.16.0"])
+    assert str(e.value) == "sandbox unavailable: no network helper (install passt)"
+    assert not any((tmp_path / "envs").iterdir())

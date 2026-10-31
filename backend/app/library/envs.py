@@ -7,6 +7,9 @@ import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+from app.nodes.subprocess_runner import read_tail
+from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox
+
 
 class EnvError(Exception):
     """Building an environment failed; the message is the installer's output."""
@@ -16,19 +19,6 @@ def pins_key(packages: list[str]) -> str:
     if not packages:
         return "base"
     return hashlib.sha256("\n".join(sorted(packages)).encode()).hexdigest()[:16]
-
-
-async def _run(cmd: list[str]) -> tuple[int, str]:
-    proc = await asyncio.create_subprocess_exec(
-        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
-    )
-    try:
-        out, _ = await proc.communicate()
-    except BaseException:  # timed out or cancelled: never leave the installer running
-        proc.kill()
-        await proc.wait()
-        raise
-    return proc.returncode or 0, out.decode(errors="replace")
 
 
 class LibraryEnvs:
@@ -41,7 +31,7 @@ class LibraryEnvs:
     ) -> None:
         self.root = Path(root)
         self.base_python = base_python
-        self._run = run or _run
+        self._run = run
         self.timeout = timeout
         self._locks: dict[str, asyncio.Lock] = {}
 
@@ -53,9 +43,42 @@ class LibraryEnvs:
             return self.base_python
         return str(self._dir(packages) / "bin" / "python")
 
-    async def _step(self, cmd: list[str]) -> tuple[int, str]:
+    async def _sandboxed(self, cmd: list[str], env_dir: Path) -> tuple[int, str]:
+        """Run an installer step in the sandbox: internet-only network, the env folder writable at its own path
+        (a venv records absolute paths)."""
+        env_dir.mkdir(parents=True, exist_ok=True)
         try:
-            return await asyncio.wait_for(self._run(cmd), self.timeout)
+            spawned = await get_sandbox().spawn(
+                cmd, python=self.base_python,
+                limits=Limits(memory_mb=2048, tasks=128, scratch_mb=2048), network=True,
+                mounts=[Mount(env_dir, str(env_dir), writable=True)], timeout_s=self.timeout)
+        except SandboxUnavailable as e:
+            raise EnvError(f"sandbox unavailable: {e}") from None
+        proc = spawned.proc
+        readers: list[asyncio.Task] = []
+        try:
+            if proc.stdin is not None:
+                proc.stdin.close()
+            readers = [asyncio.ensure_future(read_tail(s)) for s in (proc.stdout, proc.stderr) if s is not None]
+            tails = await asyncio.gather(*readers)
+            await proc.wait()
+        except BaseException:  # timed out or cancelled: never leave the installer running
+            await asyncio.shield(spawned.kill())
+            for t in readers:
+                t.cancel()
+            await asyncio.gather(*readers, return_exceptions=True)
+            await proc.wait()
+            raise
+        limit = await spawned.outcome()  # also resets the unit
+        out = b"".join(tails).decode(errors="replace")
+        if limit:
+            raise EnvError(limit)
+        return proc.returncode or 0, out
+
+    async def _step(self, cmd: list[str], env_dir: Path) -> tuple[int, str]:
+        try:
+            run = self._run(cmd) if self._run is not None else self._sandboxed(cmd, env_dir)
+            return await asyncio.wait_for(run, self.timeout)
         except asyncio.TimeoutError:
             raise EnvError("timed out")
 
@@ -70,10 +93,10 @@ class LibraryEnvs:
             shutil.rmtree(env, ignore_errors=True)  # a dir without .ready was never finished
             self.root.mkdir(parents=True, exist_ok=True)
             try:
-                code, out = await self._step([self.base_python, "-m", "venv", str(env)])
+                code, out = await self._step([self.base_python, "-m", "venv", str(env)], env)
                 if code == 0:
                     code, out = await self._step(
-                        [self.python_for(packages), "-m", "pip", "install", "--no-input", *sorted(packages)]
+                        [self.python_for(packages), "-m", "pip", "install", "--no-input", *sorted(packages)], env
                     )
                 if code == 0 and not Path(self.python_for(packages)).exists():
                     code, out = 1, "environment has no interpreter"
