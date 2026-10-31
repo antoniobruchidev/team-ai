@@ -276,3 +276,34 @@ async def test_storage_full(make_sandbox, tmp_path, monkeypatch):
                          python=PY, storage=[mount])
     assert (host / "big").stat().st_size == 20 * 1024 * 1024
     assert _units(sb) == ""
+
+
+async def test_an_env_interpreter_is_never_run_on_the_host(make_sandbox, tmp_path):
+    """An install could replace env/bin/python with a script; inspecting it must not run it here."""
+    sb = await make_sandbox()
+    env = tmp_path / "env"
+    (env / "bin").mkdir(parents=True)
+    (env / "pyvenv.cfg").write_text(f"home = {Path(PY).parent}\n")
+    marker = tmp_path / "ran-on-host"
+    fake = env / "bin" / "python"
+    fake.write_text(f"#!/bin/sh\ntouch {marker}\nexec {PY} \"$@\"\n")
+    fake.chmod(0o755)
+    with pytest.raises(app.sandbox.SandboxUnavailable, match="not the backend's interpreter"):
+        await sb.spawn([str(fake), "-I", "-c", "print(1)"], python=str(fake), limits=Limits(), network=False,
+                       mounts=[], timeout_s=30)
+    assert not marker.exists()
+    assert _units(sb) == ""
+
+
+async def test_an_env_linked_to_the_base_interpreter_runs(make_sandbox, tmp_path):
+    sb = await make_sandbox()
+    env = tmp_path / "env"
+    (env / "bin").mkdir(parents=True)
+    (env / "pyvenv.cfg").write_text(f"home = {Path(PY).parent}\n")
+    (env / "bin" / "python").symlink_to(os.path.realpath(PY))
+    py = str(env / "bin" / "python")
+    spawned = await sb.spawn([py, "-I", "-c", "print(6 * 7)"], python=py, limits=Limits(), network=False,
+                             mounts=[], timeout_s=30)
+    out, err = await asyncio.wait_for(spawned.proc.communicate(), 60)
+    assert out.decode().strip() == "42", err.decode()
+    assert env.absolute() in await sb.python_paths(py)

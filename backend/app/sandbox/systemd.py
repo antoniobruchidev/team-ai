@@ -9,11 +9,12 @@ import os
 import math
 import secrets
 import shutil
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .command import DNS_FORWARD, build_command
-from .core import Limits, Mount, SandboxUnavailable, mb_text
+from .core import Limits, Mount, SandboxUnavailable, env_interpreter_problem, mb_text
 
 if TYPE_CHECKING:
     from app.config import Settings
@@ -123,6 +124,8 @@ class SystemdSandbox:
         self.network = False
         self.network_reason: str = NO_PASTA
         self._python_paths: dict[str, list[Path]] = {}
+        # The only interpreter ever run on the host: the backend's own (library envs are made from it).
+        self.base_python = os.path.realpath(sys.executable)
 
     @classmethod
     async def start(cls, settings: Settings) -> SystemdSandbox:
@@ -196,19 +199,27 @@ class SystemdSandbox:
         return f"{self.prefix}{secrets.token_hex(6)}"
 
     async def python_paths(self, python: str) -> list[Path]:
-        """The folders an interpreter needs, bound read-only at their own paths (once per interpreter)."""
+        """The folders an interpreter needs, bound read-only at their own paths.
+
+        `python` is never run here: an environment's folder is written by sandboxed installs, so its
+        bin/python could be any script. It must resolve to the backend's own interpreter (checked on
+        every call); that trusted interpreter is the one inspected (once), and a virtualenv's folder
+        is found by its pyvenv.cfg, read as a file only."""
+        if os.path.realpath(python) != self.base_python:
+            raise SandboxUnavailable(f"{python} is not the backend's interpreter")
+        venv = next((f for f in (Path(python).parent, Path(python).parent.parent) if (f / "pyvenv.cfg").is_file()),
+                    None)
+        if venv is not None and (why := env_interpreter_problem(venv, self.base_python)):
+            raise SandboxUnavailable(why)
         if python not in self._python_paths:
-            # -S: no site, so no .pth file of an environment's packages runs here, unsandboxed.
-            rc, out, err = await _run(python, "-I", "-S", "-c",
+            # -S: no site, so no .pth file runs here, unsandboxed.
+            rc, out, err = await _run(self.base_python, "-I", "-S", "-c",
                                       "import sys,json;print(json.dumps([sys.prefix, sys.base_prefix]))")
             if rc != 0:
-                raise SandboxUnavailable(f"cannot inspect {python}: {_last_line(err)}")
-            found = [Path(p) for p in json.loads(out)] + [Path(python).resolve().parent]
-            # Without site, a venv's own folder is not sys.prefix; PEP 405 puts pyvenv.cfg next to bin/.
-            for folder in (Path(python).parent, Path(python).parent.parent):
-                if (folder / "pyvenv.cfg").is_file():
-                    found.append(folder.absolute())
-                    break
+                raise SandboxUnavailable(f"cannot inspect {self.base_python}: {_last_line(err)}")
+            found = [Path(p) for p in json.loads(out)] + [Path(self.base_python).parent]
+            if venv is not None:  # PEP 405 puts pyvenv.cfg next to bin/
+                found.append(venv.absolute())
             paths: list[Path] = []
             for p in sorted(set(found), key=lambda p: len(p.parts)):
                 if not any(p.is_relative_to(q) for q in paths):

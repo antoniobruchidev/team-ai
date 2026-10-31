@@ -2,9 +2,26 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Protocol
+
+def env_interpreter_problem(venv: Path, base_python: str) -> str | None:
+    """Why a virtualenv's interpreters cannot be trusted, or None: every bin/python* must resolve to
+    the interpreter it was made from. Installs write the env folder, so setup code could swap one."""
+    base = os.path.realpath(base_python)
+    folder = venv / "bin"
+    if folder.is_symlink() or not folder.is_dir():
+        return "environment has no interpreter"
+    found = sorted(p for p in folder.iterdir() if p.name.startswith("python"))
+    if not found:
+        return "environment has no interpreter"
+    for p in found:
+        if os.path.realpath(p) != base:
+            return f"{p.name} in the environment is not the backend's interpreter"
+    return None
+
 
 # Per-node upper bounds an override cannot pass.
 BOUNDS = {"memory_mb": 8192, "cpus": 4.0, "tasks": 256, "scratch_mb": 4096}

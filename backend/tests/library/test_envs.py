@@ -7,11 +7,12 @@ import pytest
 from app.library.envs import EnvError, LibraryEnvs, pins_key
 
 
-def fake_venv(cmd):
+def fake_venv(cmd, base=sys.executable):
+    """A venv as `python -m venv` makes it: bin/python links to the interpreter it was made from."""
     if "venv" in cmd:
         py = Path(cmd[-1]) / "bin" / "python"
         py.parent.mkdir(parents=True)
-        py.write_text("")
+        py.symlink_to(base)
 
 
 def test_pins_key_is_order_independent_and_base_for_none():
@@ -26,7 +27,7 @@ async def test_ensure_builds_one_env_per_pin_set_and_reuses_it(tmp_path):
 
     async def run(cmd):
         calls.append(cmd)
-        fake_venv(cmd)
+        fake_venv(cmd, "/base/python")
         return 0, ""
 
     envs = LibraryEnvs(tmp_path, base_python="/base/python", run=run)
@@ -116,7 +117,7 @@ async def test_a_build_that_hangs_times_out_and_leaves_nothing(tmp_path):
 
 
 STUB = """#!/bin/sh
-if [ "$2" = venv ]; then mkdir -p "$3/bin" && cp "$0" "$3/bin/python"; fi
+if [ "$2" = venv ]; then mkdir -p "$3/bin" && ln -s "$0" "$3/bin/python"; fi
 exit 0
 """
 
@@ -157,3 +158,65 @@ async def test_install_unavailable(tmp_path, sandbox_swap):
         await envs.ensure(["six==1.16.0"])
     assert str(e.value) == "sandbox unavailable: no network helper (install passt)"
     assert not any((tmp_path / "envs").iterdir())
+
+
+async def test_an_install_that_replaces_the_interpreter_fails_the_env(tmp_path):
+    """Setup code may rewrite env/bin/python; the env is never marked ready with it."""
+    async def run(cmd):
+        fake_venv(cmd)
+        if "pip" in cmd:
+            py = Path(cmd[0])
+            py.unlink()
+            py.write_text("#!/bin/sh\ntouch /tmp/owned\n")
+            py.chmod(0o755)
+        return 0, ""
+
+    envs = LibraryEnvs(tmp_path, run=run)
+    with pytest.raises(EnvError, match="not the backend's interpreter"):
+        await envs.ensure(["a==1"])
+    assert not any(tmp_path.iterdir())
+
+
+async def test_an_extra_interpreter_link_elsewhere_fails_the_env(tmp_path):
+    async def run(cmd):
+        fake_venv(cmd)
+        if "pip" in cmd:
+            (Path(cmd[0]).parent / "python3").symlink_to("/bin/sh")
+        return 0, ""
+
+    envs = LibraryEnvs(tmp_path, run=run)
+    with pytest.raises(EnvError, match="python3"):
+        await envs.ensure(["a==1"])
+
+
+async def test_a_ready_env_tampered_with_later_is_rebuilt(tmp_path):
+    calls = []
+
+    async def run(cmd):
+        calls.append(cmd)
+        fake_venv(cmd)
+        return 0, ""
+
+    envs = LibraryEnvs(tmp_path, run=run)
+    py = Path(await envs.ensure(["a==1"]))
+    py.unlink()
+    py.write_text("#!/bin/sh\n")
+    assert Path(await envs.ensure(["a==1"])).resolve() == Path(sys.executable).resolve()
+    assert len(calls) == 4
+
+
+async def test_ready_marker_never_follows_a_planted_link(tmp_path):
+    victim = tmp_path / "victim"
+    victim.write_text("keep")
+    root = tmp_path / "envs"
+
+    async def run(cmd):
+        fake_venv(cmd)
+        if "pip" in cmd:
+            (Path(cmd[0]).parent.parent / ".ready").symlink_to(victim)
+        return 0, ""
+
+    envs = LibraryEnvs(root, run=run)
+    await envs.ensure(["a==1"])
+    assert victim.read_text() == "keep"
+    assert not (envs._dir(["a==1"]) / ".ready").is_symlink()

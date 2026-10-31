@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import shutil
 import sys
 from collections.abc import Awaitable, Callable
@@ -9,6 +10,7 @@ from pathlib import Path
 
 from app.nodes.subprocess_runner import read_tail
 from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox
+from app.sandbox.core import env_interpreter_problem
 
 
 class EnvError(Exception):
@@ -88,7 +90,8 @@ class LibraryEnvs:
         key = pins_key(packages)
         env = self._dir(packages)
         async with self._locks.setdefault(key, asyncio.Lock()):
-            if (env / ".ready").exists():
+            ready = env / ".ready"
+            if ready.is_file() and not ready.is_symlink() and env_interpreter_problem(env, self.base_python) is None:
                 return self.python_for(packages)
             shutil.rmtree(env, ignore_errors=True)  # a dir without .ready was never finished
             self.root.mkdir(parents=True, exist_ok=True)
@@ -98,15 +101,17 @@ class LibraryEnvs:
                     code, out = await self._step(
                         [self.python_for(packages), "-m", "pip", "install", "--no-input", *sorted(packages)], env
                     )
-                if code == 0 and not Path(self.python_for(packages)).exists():
-                    code, out = 1, "environment has no interpreter"
+                if code == 0 and (why := env_interpreter_problem(env, self.base_python)):
+                    code, out = 1, why  # setup code replaced an interpreter: never run it
             except BaseException:
                 shutil.rmtree(env, ignore_errors=True)
                 raise
             if code != 0:
                 shutil.rmtree(env, ignore_errors=True)
                 raise EnvError(out)
-            (env / ".ready").write_text("")
+            # The installer could have planted .ready as a link to one of the owner's files.
+            ready.unlink(missing_ok=True)
+            os.close(os.open(ready, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644))
         return self.python_for(packages)
 
     def purge(self, keep_keys: set[str]) -> None:
