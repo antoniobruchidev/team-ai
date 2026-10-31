@@ -422,6 +422,8 @@ export interface SandboxStatus {
   available: boolean
   network: boolean
   reason: string | null
+  /** Why network nodes cannot run; null when they can. */
+  network_reason: string | null
 }
 
 export interface LeftoverStorage {

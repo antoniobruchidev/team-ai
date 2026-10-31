@@ -53,19 +53,23 @@ describe('LeftoverStorage', () => {
 
 describe('SandboxNotice', () => {
   it('says why code nodes cannot run', async () => {
-    vi.mocked(client.getSandbox).mockResolvedValue({ available: false, network: false, reason: 'bwrap is missing' })
+    vi.mocked(client.getSandbox).mockResolvedValue({ available: false, network: false, reason: 'bwrap is missing', network_reason: 'bwrap is missing' })
     render(<SandboxNotice />)
     expect(await screen.findByText('Code nodes cannot run: bwrap is missing')).toBeTruthy()
   })
 
-  it('says network nodes cannot run when only the network is missing', async () => {
-    vi.mocked(client.getSandbox).mockResolvedValue({ available: true, network: false, reason: null })
+  it('says why network nodes cannot run when only the network is missing', async () => {
+    vi.mocked(client.getSandbox).mockResolvedValue({
+      available: true, network: false, reason: null,
+      network_reason: 'network helper failed: no nft command to block the home network',
+    })
     render(<SandboxNotice />)
-    expect(await screen.findByText('Network nodes cannot run: install passt')).toBeTruthy()
+    expect(await screen.findByText(
+      'Network nodes cannot run: network helper failed: no nft command to block the home network')).toBeTruthy()
   })
 
   it('shows nothing when all is well, and nothing when the call fails; it asks once', async () => {
-    vi.mocked(client.getSandbox).mockResolvedValue({ available: true, network: true, reason: null })
+    vi.mocked(client.getSandbox).mockResolvedValue({ available: true, network: true, reason: null, network_reason: null })
     const { container, unmount } = render(<SandboxNotice />)
     await vi.waitFor(() => expect(client.getSandbox).toHaveBeenCalledTimes(1))
     expect(container.textContent).toBe('')

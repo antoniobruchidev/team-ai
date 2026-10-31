@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 def test_status_available(client):
     r = client.get("/api/sandbox")
     assert r.status_code == 200
-    assert r.json() == {"available": True, "network": True, "reason": None}
+    assert r.json() == {"available": True, "network": True, "reason": None, "network_reason": None}
 
 
 def test_status_unavailable(settings, monkeypatch):
@@ -18,9 +18,19 @@ def test_status_unavailable(settings, monkeypatch):
     with TestClient(create_app(settings)) as c:
         c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
         assert c.get("/api/sandbox").json() == {
-            "available": False, "network": False, "reason": "bubblewrap not installed"}
+            "available": False, "network": False, "reason": "bubblewrap not installed",
+            "network_reason": "bubblewrap not installed"}
         assert c.get("/healthz").status_code == 200
         assert get_sandbox().reason == "bubblewrap not installed"  # set for the runner too
+
+
+def test_status_names_why_the_network_is_missing(client):
+    box = client.app.state.sandbox
+    box.network = False
+    box.network_reason = "network helper failed: no nft command to block the home network"
+    assert client.get("/api/sandbox").json() == {
+        "available": True, "network": False, "reason": None,
+        "network_reason": "network helper failed: no nft command to block the home network"}
 
 
 def test_status_needs_a_token(client):

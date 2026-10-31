@@ -258,7 +258,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/sandbox", dependencies=[Depends(principal)])
     def sandbox_status() -> dict:
         box = app.state.sandbox
-        return {"available": box.available, "network": bool(box.available and box.network), "reason": box.reason}
+        network = bool(box.available and box.network)
+        # Why network nodes cannot run: the sandbox's own reason when it is down, else the network check's.
+        why = None if network else (getattr(box, "network_reason", None) if box.available else box.reason)
+        return {"available": box.available, "network": network, "reason": box.reason, "network_reason": why}
 
     @app.get("/healthz")
     def healthz() -> dict[str, bool]:

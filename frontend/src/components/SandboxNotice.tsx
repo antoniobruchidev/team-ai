@@ -10,7 +10,7 @@ export default function SandboxNotice() {
       (s) => {
         if (!live) return
         if (!s.available) setText(`Code nodes cannot run: ${s.reason ?? 'the sandbox is unavailable'}`)
-        else if (!s.network) setText('Network nodes cannot run: install passt')
+        else if (!s.network) setText(`Network nodes cannot run: ${s.network_reason ?? 'install passt'}`)
       },
       () => undefined,
     )

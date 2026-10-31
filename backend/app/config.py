@@ -66,6 +66,12 @@ class Settings(BaseSettings):
     # Units with this prefix belong to the sandbox; a starting backend stops leftovers.
     sandbox_unit_prefix: str = "teamai-sbx-"
 
+    @field_validator("data_dir")
+    @classmethod
+    def _absolute(cls, v: Path) -> Path:
+        # Sandboxed runs start in another folder, so a relative HARNESS_DATA_DIR would point nowhere there.
+        return v.resolve()
+
     @field_validator("sandbox_memory_max")
     @classmethod
     def _memory_max(cls, v: str) -> str:
