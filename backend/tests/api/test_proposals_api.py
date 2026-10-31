@@ -465,6 +465,59 @@ def test_proposal_covers_wire(client, operator, tmp_path):
     assert _propose_code(operator).status_code == 422  # already approved
 
 
+def _wired_flow(client, folder, access):
+    py = {**PY, "config": {**PY["config"], "storage": ["data"]}}
+    save(
+        client, "Flow",
+        [{"id": "src", "type": "text", "config": {"text": "hi"}}, py,
+         {"id": "st", "type": "storage", "config": {"kind": "folder", "path": str(folder), "access": access}}],
+        [edge(1, "src", "text", "py", "input"), edge(2, "py", "result", "goal", "result"),
+         edge(3, "st", "files", "py", "data")],
+    )
+
+
+def test_the_page_names_a_wired_folder_and_its_access(client, operator, tmp_path):
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(folder)
+    _wired_flow(client, link, "read-write")
+    _operator_save(client, operator)
+    assert _propose_code(operator).status_code == 201
+    text = _page(client)
+    assert f"folder: {folder.resolve()} (read-write). Why: " in text
+
+
+def test_the_page_names_a_storage_node_folder_read_only(client, operator, tmp_path):
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    _wired_flow(client, folder, "read")
+    wf = client.get("/api/workflows/flow").json()["workflow"]
+    other = tmp_path / "other"
+    other.mkdir()
+    for n in wf["nodes"]:
+        if n["id"] == "st":
+            n["config"]["path"] = str(other)
+    assert operator.put("/api/workflows/flow", json=wf).status_code == 200
+    r = operator.post("/api/workflows/flow/proposals", json={"kind": "code", "case": CASE, "node_id": "st"})
+    assert r.status_code == 201, r.text
+    assert f"folder: {other.resolve()} (read). Why: " in _page(client)
+
+
+def test_the_page_says_nothing_of_managed_storage(client, operator):
+    py = {**PY, "config": {**PY["config"], "storage": ["data"]}}
+    save(
+        client, "Flow",
+        [{"id": "src", "type": "text", "config": {"text": "hi"}}, py,
+         {"id": "st", "type": "storage", "config": {"kind": "managed", "access": "read-write"}}],
+        [edge(1, "src", "text", "py", "input"), edge(2, "py", "result", "goal", "result"),
+         edge(3, "st", "files", "py", "data")],
+    )
+    _operator_save(client, operator)
+    assert _propose_code(operator).status_code == 201
+    assert "folder:" not in _page(client)
+
+
 def _flow_with(client, **config):
     py = {**PY, "config": {**PY["config"], **config}}
     return save(

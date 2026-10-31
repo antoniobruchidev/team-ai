@@ -26,7 +26,24 @@ def _flat(text: str, limit: int | None = None) -> str:
     return clip(flat, limit) if limit else flat
 
 
-TITLE_MAX, REACH_MAX, WHY_MAX, SECRETS_MAX, PACKAGES_MAX = 80, 300, 300, 300, 600
+TITLE_MAX, REACH_MAX, WHY_MAX, SECRETS_MAX, PACKAGES_MAX, FOLDER_MAX = 80, 300, 300, 300, 600, 300
+
+
+def folder_text(texts: list[str] | None) -> str:
+    """One `folder: <real path> (<access>)` per folder the texts approve, from a Storage node's
+    own text or a wire to a folder; managed storage says nothing (it lives in the data folder)."""
+    seen: list[str] = []
+    for t in texts or []:
+        head = t.split("\n", 1)[0]
+        if head == "storage:folder" or (head == "storage-wire" and "\nkind:folder\npath:" in t):
+            # The path is the owner's to see whole: it runs from its key to the last access line
+            # (a path may itself hold a newline), and the access comes after it.
+            start, end = t.index("\npath:") + len("\npath:"), t.rindex("\naccess:")
+            access = t[end + len("\naccess:"):].split("\n", 1)[0]
+            line = f"folder: {_flat(t[start:end], FOLDER_MAX)} ({access})"
+            if line not in seen:
+                seen.append(line)
+    return ". ".join(seen)
 
 
 class Case(BaseModel):
@@ -104,6 +121,7 @@ class ProposalService:
             raise ProposalError(f"unknown proposal kind {kind!r}")
         id = await self.run_store.proposal_add(slug, kind, stored, texts)
         case = proposal.case
+        folders = folder_text(texts)
         # What it reaches, read or write, secrets and packages first; each field cut, so a long
         # one can neither bury the others nor stop the page reaching the phone.
         await self.escalations.open(
@@ -111,7 +129,7 @@ class ProposalService:
             f"wants to {what}. Effect: {case.effect}. Reach: {_flat(case.reach, REACH_MAX)}. "
             f"Secrets: {clip(', '.join(secrets), SECRETS_MAX) or 'none'}. "
             f"Packages: {clip(', '.join(packages), PACKAGES_MAX) or 'none'}. "
-            f"{net + '. ' if net else ''}Why: {_flat(case.why, WHY_MAX)}",
+            f"{net + '. ' if net else ''}{folders + '. ' if folders else ''}Why: {_flat(case.why, WHY_MAX)}",
             kind="proposal", ref=id,
         )
         return {"id": id, "status": "pending"}
