@@ -1,0 +1,101 @@
+"""What every sandbox shares: limits, mounts, and the protocol code nodes spawn through."""
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, fields
+from pathlib import Path
+from typing import Protocol
+
+# Per-node upper bounds an override cannot pass.
+BOUNDS = {"memory_mb": 8192, "cpus": 4.0, "tasks": 256, "scratch_mb": 4096}
+
+
+@dataclass(frozen=True)
+class Limits:
+    memory_mb: int = 1024
+    cpus: float = 1.0
+    tasks: int = 64
+    scratch_mb: int = 512
+
+    @classmethod
+    def parse(cls, d: dict | None) -> Limits:
+        """Limits from a node config or a library spec; ValueError names the bad key."""
+        if not d:
+            return cls()
+        values = {}
+        for key, value in d.items():
+            if key not in BOUNDS:
+                raise ValueError(f"unknown limit {key}")
+            kind = float if key == "cpus" else int
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or (kind is int and not float(value).is_integer()):
+                raise ValueError(f"limit {key} must be a number")
+            if value <= 0 or value > BOUNDS[key]:
+                raise ValueError(f"limit {key} must be above 0 and at most {BOUNDS[key]}")
+            values[key] = kind(value)
+        return cls(**values)
+
+    def is_default(self) -> bool:
+        return self == Limits()
+
+    def text(self) -> str:
+        return ",".join(f"{f.name}={getattr(self, f.name)}" for f in fields(self))
+
+
+def mb_text(mb: int) -> str:
+    """512 -> '512 MB', 1024 -> '1 GB'; a size that is not whole GB stays in MB."""
+    return f"{mb // 1024} GB" if mb >= 1024 and mb % 1024 == 0 else f"{mb} MB"
+
+
+@dataclass(frozen=True)
+class Mount:
+    host: Path
+    inside: str
+    writable: bool = False
+
+
+class SandboxUnavailable(Exception):
+    """The sandbox cannot run this; the message is the reason."""
+
+
+class Spawned(Protocol):
+    proc: asyncio.subprocess.Process
+
+    async def kill(self) -> None:
+        """Stop the run and everything it started; safe to call twice."""
+
+    async def outcome(self) -> str | None:
+        """After proc exits: the limit it hit, as the run's error text, or None."""
+
+
+class Sandbox(Protocol):
+    available: bool
+    reason: str | None
+    network: bool
+    memory_max_mb: int
+
+    async def spawn(self, argv: list[str], *, python: str, limits: Limits, network: bool, mounts: list[Mount],
+                    timeout_s: float, env: dict[str, str] | None = None) -> Spawned: ...
+
+    def path_inside(self, mount: Mount) -> str: ...
+
+    async def sweep(self) -> int: ...
+
+
+class UnavailableSandbox:
+    """The sandbox failed its start check; every spawn says why."""
+
+    available = False
+    network = False
+    memory_max_mb = 0
+
+    def __init__(self, reason: str):
+        self.reason = reason
+
+    async def spawn(self, argv, *, python, limits, network, mounts, timeout_s, env=None) -> Spawned:
+        raise SandboxUnavailable(self.reason)
+
+    def path_inside(self, mount: Mount) -> str:
+        return mount.inside
+
+    async def sweep(self) -> int:
+        return 0

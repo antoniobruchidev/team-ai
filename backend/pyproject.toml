@@ -29,3 +29,4 @@ include = ["app*"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = ["real_sandbox: runs code in the real sandbox (skipped where it is unavailable)"]

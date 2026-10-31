@@ -1,0 +1,180 @@
+"""The real sandbox on this machine; skipped where its start check fails (e.g. cloud sessions)."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import secrets
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+import app.sandbox
+from app.config import Settings
+from app.sandbox import Limits
+
+pytestmark = pytest.mark.real_sandbox
+
+PY = sys.executable
+
+
+@pytest.fixture
+async def make_sandbox(tmp_path):
+    """Start sandboxes on a slice and unit prefix of their own, never the live backend's."""
+    made = []
+
+    async def make(**overrides):
+        tag = secrets.token_hex(4)
+        settings = Settings(data_dir=tmp_path / "data", sandbox_slice=f"teamai-sbxtest-{tag}.slice",
+                            sandbox_unit_prefix=f"teamai-sbxtest-{tag}-", **overrides)
+        sb = await app.sandbox.start_sandbox(settings)
+        if not sb.available:
+            pytest.skip(f"sandbox unavailable: {sb.reason}")
+        made.append(sb)
+        return sb
+
+    yield make
+    for sb in made:
+        await sb.sweep()
+        subprocess.run(["systemctl", "--user", "stop", sb.slice], capture_output=True)
+
+
+async def _run(sb, code: str, *, limits=Limits(), network=False, mounts=(), timeout=60):
+    spawned = await sb.spawn([PY, "-I", "-c", code], python=PY, limits=limits, network=network,
+                             mounts=list(mounts), timeout_s=timeout)
+    try:
+        out, err = await asyncio.wait_for(spawned.proc.communicate(), timeout)
+    except asyncio.TimeoutError:
+        await spawned.kill()
+        raise
+    return spawned, out.decode(), err.decode()
+
+
+def _units(sb) -> str:
+    return subprocess.run(["systemctl", "--user", "list-units", "--all", "--no-legend", f"{sb.prefix}*"],
+                          capture_output=True, text=True).stdout.strip()
+
+
+async def test_runs_code(make_sandbox):
+    sb = await make_sandbox()
+    spawned, out, err = await _run(sb, "print(6 * 7)")
+    assert (spawned.proc.returncode, out) == (0, "42\n"), err
+    assert await spawned.outcome() is None
+    assert _units(sb) == ""
+
+
+async def test_memory_limit(make_sandbox):
+    sb = await make_sandbox()
+    spawned, out, err = await _run(sb, "b = b'x' * (300 * 1024 * 1024); print('survived')",
+                                   limits=Limits(memory_mb=128))
+    assert "survived" not in out
+    assert await spawned.outcome() == "out of memory (limit 128 MB)"
+    os.kill(os.getpid(), 0)  # the test process itself is still here
+
+
+async def test_tasks_limit(make_sandbox):
+    sb = await make_sandbox()
+    code = (
+        "import subprocess\n"
+        "ps = []\n"
+        "try:\n"
+        "    while True: ps.append(subprocess.Popen(['sleep', '30']))\n"
+        "except OSError as e: print('stopped at', len(ps), e)\n"
+    )
+    spawned, out, err = await _run(sb, code, limits=Limits(tasks=16))
+    assert "stopped at" in out, err
+    assert await spawned.outcome() == "too many processes (limit 16)"
+
+
+async def test_kill_leaves_nothing(make_sandbox):
+    sb = await make_sandbox()
+    spawned = await sb.spawn(["sh", "-c", "sleep 300 & sleep 300"], python=PY, limits=Limits(), network=False,
+                             mounts=[], timeout_s=300)
+    await asyncio.sleep(1)
+    assert _units(sb) != ""
+    await spawned.kill()
+    await spawned.kill()  # idempotent
+    await asyncio.wait_for(spawned.proc.wait(), 10)
+    assert _units(sb) == ""
+
+
+async def test_hidden_files(make_sandbox, tmp_path, monkeypatch):
+    sb = await make_sandbox()
+    secret = tmp_path / "secret.txt"
+    secret.write_text("host only")
+    home = Path.home()
+    # The interpreter's own folders may sit under the home; nothing else of it may show.
+    allowed = {p.relative_to(home).parts[0] for p in await sb.python_paths(PY) if p.is_relative_to(home)}
+    repo_app = Path(app.sandbox.__file__).resolve().parents[1]
+    code = (
+        "import os, json\n"
+        f"secret, home, repo_app = {str(secret)!r}, {str(home)!r}, {str(repo_app)!r}\n"
+        "try:\n"
+        "    open(secret).read(); seen = True\n"
+        "except OSError: seen = False\n"
+        "print(json.dumps({'seen': seen, 'home': sorted(os.listdir(home)) if os.path.exists(home) else None,\n"
+        "  'repo_app': os.path.exists(repo_app), 'harness': [k for k in os.environ if k.startswith('HARNESS_')],\n"
+        "  'env': sorted(os.environ)}))\n"
+    )
+    spawned, out, err = await _run(sb, code)
+    assert spawned.proc.returncode == 0, err
+    seen = json.loads(out)
+    assert seen["seen"] is False
+    assert seen["home"] is None or set(seen["home"]) <= allowed
+    assert seen["repo_app"] is False
+    assert seen["harness"] == []
+    assert set(seen["env"]) <= {"PATH", "HOME", "LANG", "PYTHONDONTWRITEBYTECODE", "PWD"}
+
+
+async def test_no_network(make_sandbox):
+    sb = await make_sandbox()
+    code = (
+        "import socket\n"
+        "try:\n"
+        "    socket.create_connection(('1.1.1.1', 443), 3); print('connected')\n"
+        "except OSError as e: print('blocked', e)\n"
+    )
+    spawned, out, err = await _run(sb, code)
+    assert out.startswith("blocked"), out + err
+
+
+async def test_network_internet_only(make_sandbox):
+    sb = await make_sandbox()
+    if not sb.network:
+        pytest.skip(sb.network_reason)
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    port = listener.getsockname()[1]
+    code = (
+        "import socket, struct\n"
+        "print('dns', socket.gethostbyname('example.com'))\n"
+        "gw = None\n"
+        "for line in open('/proc/net/route').read().splitlines()[1:]:\n"
+        "    f = line.split()\n"
+        "    if f[1] == '00000000': gw = socket.inet_ntoa(struct.pack('<L', int(f[2], 16)))\n"
+        f"for host in ('127.0.0.1', gw):\n"
+        "    try:\n"
+        f"        socket.create_connection((host, {port}), 3); print('reached', host)\n"
+        "    except OSError: print('refused', host)\n"
+    )
+    try:
+        spawned, out, err = await _run(sb, code, network=True)
+    finally:
+        listener.close()
+    assert spawned.proc.returncode == 0, err
+    assert "dns " in out
+    assert "reached" not in out
+    assert out.count("refused") == 2, out
+
+
+async def test_slice_limit(make_sandbox):
+    sb = await make_sandbox(sandbox_memory_max="256M")
+    code = "import time; b = b'x' * (200 * 1024 * 1024); time.sleep(3); print('survived')"
+    runs = await asyncio.gather(*(_run(sb, code, limits=Limits(memory_mb=256)) for _ in range(2)))
+    outcomes = [await spawned.outcome() for spawned, _, _ in runs]
+    assert "out of memory (all sandboxes together, limit 256 MB)" in outcomes, outcomes
+    assert "out of memory (limit 256 MB)" not in outcomes

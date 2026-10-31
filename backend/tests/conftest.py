@@ -1,8 +1,10 @@
 import pytest
 from fastapi.testclient import TestClient
 
+import app.sandbox
 from app.config import Settings
 from app.main import create_app
+from sandbox_fake import PassthroughSandbox
 
 # Tests never read the developer's real .env (it may set HARNESS_OPERATOR_OS_USER and friends).
 Settings.model_config["env_file"] = None
@@ -20,6 +22,18 @@ def _no_real_tokens_dir(tmp_path_factory):
     for name, value in real.items():
         Settings.model_fields[name].default = value
     Settings.model_rebuild(force=True)
+
+
+@pytest.fixture(autouse=True)
+def _passthrough_sandbox(request, monkeypatch):
+    """Tests run code unsandboxed through a fake, except those marked real_sandbox."""
+    if request.node.get_closest_marker("real_sandbox"):
+        return
+
+    async def start(settings):
+        return PassthroughSandbox()
+
+    monkeypatch.setattr(app.sandbox, "start_sandbox", start)
 
 
 @pytest.fixture

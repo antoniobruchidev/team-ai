@@ -1,6 +1,8 @@
+import re
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO = Path(__file__).resolve().parents[2]
@@ -57,6 +59,19 @@ class Settings(BaseSettings):
     voice_timeout_s: float = 60.0
     # Extra allowance for the first call after a worker start (the model loads then).
     voice_load_timeout_s: float = 180.0
+    # The one slice every sandboxed run shares, with its overall cap (no swap).
+    sandbox_memory_max: str = "12G"
+    sandbox_tasks_max: int = 512
+    sandbox_slice: str = "teamai-sandbox.slice"
+    # Units with this prefix belong to the sandbox; a starting backend stops leftovers.
+    sandbox_unit_prefix: str = "teamai-sbx-"
+
+    @field_validator("sandbox_memory_max")
+    @classmethod
+    def _memory_max(cls, v: str) -> str:
+        if not re.fullmatch(r"\d+[MG]", v):
+            raise ValueError("sandbox_memory_max must be digits and M or G, e.g. 12G")
+        return v
 
 
 @lru_cache
