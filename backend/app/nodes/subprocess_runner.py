@@ -92,6 +92,7 @@ async def run_python(
     secrets: dict[str, str] | None = None,
     limits: Limits = Limits(),
     network: bool = False,
+    lan: bool = False,
     mounts: list[Mount] = [],
 ) -> dict:
     hidden = list((secrets or {}).values())
@@ -107,7 +108,7 @@ async def run_python(
 
     try:
         spawned = await get_sandbox().spawn(
-            [python, "-I", "-c", BOOTSTRAP], python=python, limits=limits, network=network,
+            [python, "-I", "-c", BOOTSTRAP], python=python, limits=limits, network=network, lan=lan,
             mounts=list(mounts), timeout_s=timeout_s)
     except SandboxUnavailable as e:
         raise NodeError(f"sandbox unavailable: {e}") from None

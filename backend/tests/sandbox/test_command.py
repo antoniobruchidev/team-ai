@@ -119,7 +119,8 @@ def test_command_network_blocks_host_addresses():
     assert '"$ip" route add blackhole "$1"' in script and '"$ip" -6 route add blackhole "$1"' in script
     assert "exit 125" in script and 'exec "$@"' in script
     args = wrapper[3:]
-    assert args == ["sh", "/usr/sbin/ip", "192.168.50.82", "100.101.102.81", "fd7a:115c:a1e0::beef:81", "--"]
+    assert args[:2] == ["sh", "/usr/sbin/ip"]
+    assert args[4:] == ["192.168.50.82", "100.101.102.81", "fd7a:115c:a1e0::beef:81", "--"]
 
 
 def test_command_no_network_has_no_wrapper():
@@ -167,9 +168,65 @@ async def test_python_paths_never_run_site(tmp_path):
 def test_block_script_fails_closed(tmp_path):
     """A block that cannot be applied stops the run before the sandboxed command starts."""
     ran = tmp_path / "ran"
-    failed = subprocess.run(["sh", "-c", BLOCK_SCRIPT, "sh", "/bin/false", "192.168.50.82", "--", "touch", str(ran)],
+    failed = subprocess.run(["sh", "-c", BLOCK_SCRIPT, "sh", "/bin/false", "/bin/true", "", "192.168.50.82", "--",
+                             "touch", str(ran)],
                             capture_output=True, text=True)
     assert failed.returncode == 125 and not ran.exists()
     assert "cannot block host address 192.168.50.82" in failed.stderr
-    ok = subprocess.run(["sh", "-c", BLOCK_SCRIPT, "sh", "/bin/true", "192.168.50.82", "fd00::1", "--", "touch", str(ran)])
+    ok = subprocess.run(["sh", "-c", BLOCK_SCRIPT, "sh", "/bin/true", "/bin/true", "", "192.168.50.82", "fd00::1", "--",
+                         "touch", str(ran)])
     assert ok.returncode == 0 and ran.exists()
+
+
+LAN_RANGES = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16",
+              "fc00::/7", "fe80::/10"]
+
+
+def _wrapper(cmd):
+    pasta, bwrap = cmd.index("pasta"), cmd.index("bwrap")
+    return cmd[cmd.index("--", pasta) + 1:bwrap]
+
+
+def test_command_lan_blocked_by_default():
+    hosts = ["192.168.50.82", "fd7a:115c:a1e0::beef:81"]
+    wrapper = _wrapper(_cmd(network=True, blocked=hosts, ip="/usr/sbin/ip", nft="/usr/sbin/nft"))
+    assert wrapper[3:6] == ["sh", "/usr/sbin/ip", "/usr/sbin/nft"]
+    rules = wrapper[6]
+    for r in LAN_RANGES:
+        assert r in rules, r
+    # pasta's DNS forwarder is accepted before anything is dropped.
+    assert "169.254.1.1" in rules and rules.index("169.254.1.1") < rules.index("drop")
+    assert "hook output" in rules
+    assert wrapper[7:] == [*hosts, "--"]  # the host's own addresses are blocked as before
+    assert '"$nft" -f -' in wrapper[2] and "exit 125" in wrapper[2]
+
+
+def test_command_lan_on():
+    hosts = ["192.168.50.82", "100.101.102.81"]
+    wrapper = _wrapper(_cmd(network=True, lan=True, blocked=hosts, ip="/usr/sbin/ip", nft="/usr/sbin/nft"))
+    assert wrapper[3:7] == ["sh", "/usr/sbin/ip", "/usr/sbin/nft", ""]
+    assert not any(r in " ".join(wrapper[3:]) for r in LAN_RANGES)
+    assert wrapper[7:] == [*hosts, "--"]
+
+
+def test_command_lan_needs_network():
+    with pytest.raises(ValueError):
+        _cmd(network=False, lan=True)
+
+
+def test_block_script_fails_closed_without_lan_drop(tmp_path):
+    """A LAN drop that cannot be installed stops the run; with the LAN open nft is never called."""
+    ran = tmp_path / "ran"
+    failed = subprocess.run(["sh", "-c", BLOCK_SCRIPT, "sh", "/bin/true", "/bin/false", "table inet x {}",
+                             "192.168.50.82", "--", "touch", str(ran)], capture_output=True, text=True)
+    assert failed.returncode == 125 and not ran.exists()
+    assert "cannot block the home network" in failed.stderr
+    ok = subprocess.run(["sh", "-c", BLOCK_SCRIPT, "sh", "/bin/true", "/bin/false", "", "192.168.50.82", "--",
+                         "touch", str(ran)])
+    assert ok.returncode == 0 and ran.exists()
+
+
+async def test_spawn_lan_needs_network(tmp_path):
+    sb = systemd.SystemdSandbox(Settings(data_dir=tmp_path))
+    with pytest.raises(ValueError):
+        await sb.spawn(["true"], python="python", limits=Limits(), network=False, lan=True, mounts=[], timeout_s=1)

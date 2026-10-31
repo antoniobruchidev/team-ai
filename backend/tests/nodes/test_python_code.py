@@ -171,3 +171,21 @@ def test_storage_ports():
 
 def test_description():
     assert PythonCode.description == "Runs Python code in a sandbox"
+
+
+def test_lan_text():
+    cfg = PythonCodeConfig(code="x=1", effect="read", network=True, lan=True)
+    assert PythonCode().code_texts(cfg) == ["effect:read\nnetwork:on\nlan:on\nx=1"]
+    assert PythonCode().code_texts(PythonCodeConfig(code="x=1", network=True)) == ["effect:read\nnetwork:on\nx=1"]
+    with pytest.raises(ValueError):
+        PythonCodeConfig(code="x=1", lan=True)
+
+
+async def test_lan_reaches_the_sandbox(monkeypatch):
+    from sandbox_fake import RecordingSandbox
+    import app.nodes.subprocess_runner as runner
+
+    sb = RecordingSandbox()
+    monkeypatch.setattr(runner, "get_sandbox", lambda: sb)
+    await runner.run_python("result = 1", {}, ["result"], 30, lambda m: None, lambda: False, network=True, lan=True)
+    assert sb.calls[-1]["network"] is True and sb.calls[-1]["lan"] is True

@@ -79,7 +79,8 @@ class Sandbox(Protocol):
     memory_max_mb: int
 
     async def spawn(self, argv: list[str], *, python: str, limits: Limits, network: bool, mounts: list[Mount],
-                    timeout_s: float, env: dict[str, str] | None = None) -> Spawned: ...
+                    timeout_s: float, env: dict[str, str] | None = None, lan: bool = False) -> Spawned:
+        """lan=True opens the home network to a network run; with network=False it is a ValueError."""
 
     def path_inside(self, mount: Mount) -> str: ...
 
@@ -96,7 +97,9 @@ class UnavailableSandbox:
     def __init__(self, reason: str):
         self.reason = reason
 
-    async def spawn(self, argv, *, python, limits, network, mounts, timeout_s, env=None) -> Spawned:
+    async def spawn(self, argv, *, python, limits, network, mounts, timeout_s, env=None, lan=False) -> Spawned:
+        if lan and not network:
+            raise ValueError("lan needs network")
         raise SandboxUnavailable(self.reason)
 
     def path_inside(self, mount: Mount) -> str:

@@ -63,6 +63,7 @@ class LibraryNodeType(NodeType):
             on_log=lambda m: ctx.log(m), cancelled=ctx.cancelled, goal=ctx.goal,
             python=python, extra={"config": config.model_dump()}, secrets=values,
             limits=Limits.parse(spec.limits), network=spec.network,
+            lan=spec.lan,
         )
 
 

@@ -36,6 +36,7 @@ class LibrarySpec(BaseModel):
     effect: Literal["read", "write"]
     code: str
     network: bool = False
+    lan: bool = False  # the home network; only with network
     limits: dict = {}
 
     @field_validator("limits")
@@ -69,6 +70,8 @@ class LibrarySpec(BaseModel):
 
     @model_validator(mode="after")
     def _ports(self) -> "LibrarySpec":
+        if self.lan and not self.network:
+            raise ValueError("lan needs network")
         for kind, ports in (("input", self.inputs), ("output", self.outputs)):
             names = [p.name for p in ports]
             if not all(n.isidentifier() for n in names):

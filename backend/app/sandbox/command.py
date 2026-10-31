@@ -13,11 +13,34 @@ PATH = "/usr/local/bin:/usr/bin:/bin"
 DNS_FORWARD = "169.254.1.1"
 
 
-# Runs as root of pasta's namespace, before bwrap: every host address gets a blackhole route, so
-# code reaches the internet but never this machine through one of its own addresses. Any failure
-# exits 125 before bwrap runs (fail closed). Addresses are arguments, never part of the script.
+# The home network, dropped by default. pasta copies the host's connected routes (e.g. a /24) into
+# the namespace, and they would beat a wider blackhole route, so the drop is an nft output chain.
+# Neighbour discovery and pasta's DNS forwarder are accepted first.
+LAN_V4 = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"]
+LAN_V6 = ["fc00::/7", "fe80::/10"]
+LAN_RULES = (
+    "table inet teamai_lan {\n"
+    "  chain out {\n"
+    "    type filter hook output priority 0; policy accept;\n"
+    f"    ip daddr {DNS_FORWARD} udp dport 53 accept\n"
+    f"    ip daddr {DNS_FORWARD} tcp dport 53 accept\n"
+    "    icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept\n"
+    f"    ip daddr {{ {', '.join(LAN_V4)} }} drop\n"
+    f"    ip6 daddr {{ {', '.join(LAN_V6)} }} drop\n"
+    "  }\n"
+    "}\n"
+)
+
+
+# Runs as root of pasta's namespace, before bwrap: unless the LAN is open, the nft rules above drop
+# the home network; then every host address gets a blackhole route, so code reaches the internet but
+# never this machine through one of its own addresses (LAN open or not). Any failure exits 125 before
+# bwrap runs (fail closed). Rules and addresses are arguments, never part of the script.
 BLOCK_SCRIPT = (
-    'ip=$1; shift\n'
+    'ip=$1; nft=$2; rules=$3; shift 3\n'
+    'if [ -n "$rules" ]; then\n'
+    '  printf \'%s\' "$rules" | "$nft" -f - || { echo "sandbox: cannot block the home network" >&2; exit 125; }\n'
+    'fi\n'
     'while [ "$1" != -- ]; do\n'
     '  case $1 in\n'
     '    *:*) "$ip" -6 route add blackhole "$1" ;;\n'
@@ -39,8 +62,11 @@ def _top_dir(name: str) -> list[str]:
 
 def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list[Path], limits: Limits,
                   network: bool, mounts: list[Mount], env: dict[str, str], resolv_conf: Path | None = None,
-                  runtime_max_s: int | None = None, blocked: list[str] | None = None, ip: str = "ip") -> list[str]:
+                  runtime_max_s: int | None = None, blocked: list[str] | None = None, ip: str = "ip",
+                  lan: bool = False, nft: str = "nft") -> list[str]:
     """argv run in a transient service with the limits, seeing only the system, its Python and mounts."""
+    if lan and not network:
+        raise ValueError("lan needs network")
     cmd = ["systemd-run", "--user", "--pipe", "--wait", "--quiet", f"--unit={unit}", f"--slice={slice_}"]
     props = [f"MemoryMax={limits.memory_mb}M", "MemorySwapMax=0", f"CPUQuota={round(limits.cpus * 100)}%",
              f"TasksMax={limits.tasks}", "OOMPolicy=kill"]
@@ -52,7 +78,7 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
     if network:
         cmd += ["pasta", "--quiet", "--foreground", "--config-net", "--no-map-gw",
                 "-t", "none", "-u", "none", "-T", "none", "-U", "none", "--dns-forward", DNS_FORWARD, "--",
-                "sh", "-c", BLOCK_SCRIPT, "sh", ip, *(blocked or []), "--"]
+                "sh", "-c", BLOCK_SCRIPT, "sh", ip, nft, "" if lan else LAN_RULES, *(blocked or []), "--"]
     cmd += ["bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--new-session",
             "--clearenv"]
     if not network:

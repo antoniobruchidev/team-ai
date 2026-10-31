@@ -62,6 +62,11 @@ def _counts(path: Path) -> dict[str, int]:
         return {}
 
 
+def _sbin(name: str) -> str | None:
+    """A system tool that may sit outside a user's PATH."""
+    return shutil.which(name) or next((p for p in (f"/usr/sbin/{name}", f"/sbin/{name}") if Path(p).exists()), None)
+
+
 def host_addresses(text: str) -> list[str]:
     """The non-loopback addresses in `ip -j addr` output, IPv4 and IPv6; ValueError if it is not that."""
     found = []
@@ -113,7 +118,8 @@ class SystemdSandbox:
         self.tasks_max = settings.sandbox_tasks_max
         self.resolv_conf = settings.data_dir / "sandbox" / "resolv.conf"
         self.slice_cgroup: Path | None = None
-        self.ip = shutil.which("ip") or next((p for p in ("/usr/sbin/ip", "/sbin/ip") if Path(p).exists()), None)
+        self.ip = _sbin("ip")
+        self.nft = _sbin("nft")
         self.network = False
         self.network_reason: str = NO_PASTA
         self._python_paths: dict[str, list[Path]] = {}
@@ -151,6 +157,9 @@ class SystemdSandbox:
         if self.ip is None:
             self.network_reason = "network helper failed: no ip command to block this machine's addresses"
             return
+        if self.nft is None:
+            self.network_reason = "network helper failed: no nft command to block the home network"
+            return
         try:
             self.resolv_conf.parent.mkdir(parents=True, exist_ok=True)
             self.resolv_conf.write_text(f"nameserver {DNS_FORWARD}\n")
@@ -164,7 +173,8 @@ class SystemdSandbox:
             return
         unit = self._unit_name()
         cmd = build_command(["true"], unit=unit, slice_=self.slice, python_paths=[], limits=Limits(),
-                            network=True, mounts=[], env={}, resolv_conf=self.resolv_conf, blocked=blocked, ip=self.ip)
+                            network=True, mounts=[], env={}, resolv_conf=self.resolv_conf, blocked=blocked, ip=self.ip,
+                            nft=self.nft)
         rc, _, err = await _run(*cmd)
         if rc != 0:
             await self._stop_units([f"{unit}.service"])
@@ -210,7 +220,9 @@ class SystemdSandbox:
         return mount.inside
 
     async def spawn(self, argv: list[str], *, python: str, limits: Limits, network: bool, mounts: list[Mount],
-                    timeout_s: float, env: dict[str, str] | None = None) -> SystemdSpawned:
+                    timeout_s: float, env: dict[str, str] | None = None, lan: bool = False) -> SystemdSpawned:
+        if lan and not network:
+            raise ValueError("lan needs network")
         if network and not self.network:
             raise SandboxUnavailable(self.network_reason)
         if limits.memory_mb > self.memory_max_mb:
@@ -221,7 +233,8 @@ class SystemdSandbox:
         unit = self._unit_name()
         cmd = build_command(argv, unit=unit, slice_=self.slice, python_paths=paths, limits=limits, network=network,
                             mounts=mounts, env=env or {}, resolv_conf=self.resolv_conf,
-                            runtime_max_s=math.ceil(timeout_s) + RUNTIME_SLACK_S, blocked=blocked, ip=self.ip)
+                            runtime_max_s=math.ceil(timeout_s) + RUNTIME_SLACK_S, blocked=blocked, ip=self.ip,
+                            lan=lan, nft=self.nft)
         slice_oom = await self._slice_oom()
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
@@ -263,13 +276,13 @@ class SystemdSpawned:
         self.limits = limits
         self._slice_oom = slice_oom
         self._oom_kills = 0
+        self._own_oom = 0
         self._pids_max = 0
-        self._peak: int | None = None
         self._exited = asyncio.ensure_future(proc.wait())
         self._watch = asyncio.ensure_future(self._watch_cgroup())
 
     async def _watch_cgroup(self) -> None:
-        """Read the counters on every change the kernel signals, and every POLL_S for memory.peak.
+        """Read the counters on every change the kernel signals, and every POLL_S besides.
 
         The cgroup vanishes with the run, so a fork refused just before exit must be read at once.
         """
@@ -298,11 +311,10 @@ class SystemdSpawned:
         mem = _counts(cg / "memory.events")
         pids = _counts(cg / "pids.events")
         self._oom_kills = max(self._oom_kills, mem.get("oom_kill", 0))
+        # The unit's own memory.events counts `oom` only when its own MemoryMax was hit; a kill by the
+        # slice's limit counts `oom_kill` here too (on the victim), but `oom` only in the slice.
+        self._own_oom = max(self._own_oom, mem.get("oom", 0))
         self._pids_max = max(self._pids_max, pids.get("max", 0))
-        try:
-            self._peak = max(self._peak or 0, int((cg / "memory.peak").read_text()))
-        except (OSError, ValueError):
-            pass
 
     async def kill(self) -> None:
         """SIGKILL everything in the unit, then stop it; repeats until the client exits (the unit may be starting)."""
@@ -334,11 +346,13 @@ class SystemdSpawned:
         return None
 
     async def _slice_full(self) -> bool:
-        """A kill below 90% of the node's own limit came from the shared slice.
+        """The kill came from the shared slice's limit, not the node's own.
 
-        With no peak read (the run died before the first poll), the slice's own OOM count decides.
+        The unit's own `oom` count, when seen, says its own limit was hit. The unit's cgroup can vanish
+        before it is read, so otherwise the slice's local `oom` count (it outlives every run; the
+        hierarchical memory.events would also count the unit's own OOM) decides: it rose since spawn.
         """
-        if self._peak is not None:
-            return self._peak < 0.9 * self.limits.memory_mb * 1024 * 1024
+        if self._own_oom > 0:
+            return False
         now = await self.sandbox._slice_oom()
         return self._slice_oom is not None and now is not None and now > self._slice_oom

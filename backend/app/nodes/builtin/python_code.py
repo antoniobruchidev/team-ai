@@ -16,6 +16,7 @@ class PythonCodeConfig(BaseModel):
     timeout_s: int = 300
     effect: Literal["read", "write"] = "read"
     network: bool = False
+    lan: bool = False  # the home network; only with network
     limits: dict = {}
     storage: list[str] = []  # names of storage input ports
 
@@ -27,6 +28,8 @@ class PythonCodeConfig(BaseModel):
 
     @model_validator(mode="after")
     def _storage(self) -> "PythonCodeConfig":
+        if self.lan and not self.network:
+            raise ValueError("lan needs network")
         clash = set(self.storage) & set(self.inputs)
         if clash:
             raise ValueError(f"storage names must differ from inputs: {sorted(clash)}")
@@ -54,6 +57,8 @@ class PythonCode(NodeType):
         head = f"effect:{config.effect}\n"
         if config.network:
             head += "network:on\n"
+        if config.lan:
+            head += "lan:on\n"
         limits = Limits.parse(config.limits)
         if not limits.is_default():
             head += f"limits:{limits.text()}\n"
@@ -67,4 +72,5 @@ class PythonCode(NodeType):
             config.code, inputs, config.outputs, config.timeout_s,
             on_log=lambda m: ctx.log(m), cancelled=ctx.cancelled, goal=ctx.goal,
             limits=Limits.parse(config.limits), network=config.network,
+            lan=config.lan,
         )

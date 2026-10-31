@@ -42,3 +42,10 @@ def test_library_spec_network_and_limits():
     with pytest.raises(ValidationError):
         make(network=True, limits={"tasks": 300})
     assert make(network=True, limits={"tasks": 100}).limits == {"tasks": 100}
+
+
+def test_library_spec_lan():
+    assert make().lan is False
+    assert make(network=True, lan=True).lan is True
+    with pytest.raises(ValidationError):
+        make(lan=True)

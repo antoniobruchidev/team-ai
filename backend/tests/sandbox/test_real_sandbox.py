@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import os
 import secrets
@@ -42,8 +43,8 @@ async def make_sandbox(tmp_path):
         subprocess.run(["systemctl", "--user", "stop", sb.slice], capture_output=True)
 
 
-async def _run(sb, code: str, *, limits=Limits(), network=False, mounts=(), timeout=60):
-    spawned = await sb.spawn([PY, "-I", "-c", code], python=PY, limits=limits, network=network,
+async def _run(sb, code: str, *, limits=Limits(), network=False, lan=False, mounts=(), timeout=60):
+    spawned = await sb.spawn([PY, "-I", "-c", code], python=PY, limits=limits, network=network, lan=lan,
                              mounts=list(mounts), timeout_s=timeout)
     try:
         out, err = await asyncio.wait_for(spawned.proc.communicate(), timeout)
@@ -73,6 +74,18 @@ async def test_memory_limit(make_sandbox):
     assert "survived" not in out
     assert await spawned.outcome() == "out of memory (limit 128 MB)"
     os.kill(os.getpid(), 0)  # the test process itself is still here
+
+
+async def test_memory_limit_message_is_own(make_sandbox):
+    """The node's own limit is named every time, never the limit of all sandboxes together."""
+    sb = await make_sandbox()
+    outcomes = []
+    for _ in range(10):
+        spawned, out, err = await _run(sb, "b = b'x' * (300 * 1024 * 1024); print('survived')",
+                                       limits=Limits(memory_mb=128))
+        assert "survived" not in out
+        outcomes.append(await spawned.outcome())
+    assert outcomes == ["out of memory (limit 128 MB)"] * 10, outcomes
 
 
 async def test_tasks_limit(make_sandbox):
@@ -181,3 +194,64 @@ async def test_slice_limit(make_sandbox):
     outcomes = [await spawned.outcome() for spawned, _, _ in runs]
     assert "out of memory (all sandboxes together, limit 256 MB)" in outcomes, outcomes
     assert "out of memory (limit 256 MB)" not in outcomes
+
+
+def _default_gateway() -> str | None:
+    routes = json.loads(subprocess.run(["ip", "-j", "route", "show", "default"], capture_output=True,
+                                       text=True).stdout or "[]")
+    return next((r["gateway"] for r in routes if "gateway" in r), None)
+
+
+def _answers(host: str, port: int) -> bool:
+    try:
+        socket.create_connection((host, port), 3).close()
+        return True
+    except OSError:
+        return False
+
+
+async def test_network_lan_blocked(make_sandbox):
+    sb = await make_sandbox()
+    if not sb.network:
+        pytest.skip(sb.network_reason)
+    gw = _default_gateway()
+    if gw is None or not ipaddress.ip_address(gw).is_private:
+        pytest.skip("no private default gateway on this machine")
+    open_ports = [p for p in (53, 80) if _answers(gw, p)]
+    code = (
+        "import socket\n"
+        "print('dns', socket.gethostbyname('example.com'))\n"
+        f"for port in (53, 80):\n"
+        "    try:\n"
+        f"        socket.create_connection(({gw!r}, port), 3); print('reached', port)\n"
+        "    except OSError: print('refused', port)\n"
+    )
+    spawned, out, err = await _run(sb, code, network=True, timeout=120)
+    assert spawned.proc.returncode == 0, err
+    assert "dns " in out, out
+    assert "reached" not in out and out.count("refused") == 2, out
+    if not open_ports:
+        return
+    # On request, the home network opens; this machine's own addresses stay blocked.
+    listener = socket.socket(socket.AF_INET6)
+    listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+    listener.bind(("::", 0))
+    listener.listen()
+    hosts = await sb.host_addresses()
+    code = (
+        "import socket\n"
+        "try:\n"
+        f"    socket.create_connection(({gw!r}, {open_ports[0]}), 3); print('gateway reached')\n"
+        "except OSError as e: print('gateway refused', e)\n"
+        f"for host in {hosts!r}:\n"
+        "    try:\n"
+        f"        socket.create_connection((host, {listener.getsockname()[1]}), 3); print('reached', host)\n"
+        "    except OSError: print('refused', host)\n"
+    )
+    try:
+        spawned, out, err = await _run(sb, code, network=True, lan=True, timeout=120)
+    finally:
+        listener.close()
+    assert spawned.proc.returncode == 0, err
+    assert "gateway reached" in out, out
+    assert out.count("refused") == len(hosts) and "\nreached" not in "\n" + out, out
