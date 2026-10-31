@@ -278,3 +278,125 @@ def test_floats_within_cap_work():
     assert len(eval_expr("[x]*3000", {"x": 0.1})) == 3000
     assert eval_expr("len(str([x]*3000))", {"x": -1.2345678901234567e-308}) == 3000 * 26
     assert eval_expr("len([None]*19000)", {}) == 19000
+
+
+# Work budget: input-linear operations repeated by the expression text.
+
+_TEN_M = 10_000_000
+
+
+@pytest.fixture(scope="module")
+def big_lists():
+    big = [0] * _TEN_M
+    return {"L": big, "M": list(big), "value": big, "value2": list(big)}
+
+
+def _work_refused_within(expr, variables, seconds):
+    start = time.monotonic()
+    with pytest.raises(NodeError, match=r"^expression error: too much work \(limit \d+ steps\)$"):
+        eval_expr(expr, variables)
+    assert time.monotonic() - start < seconds
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        " or ".join(["max(L)"] * 199),
+        "<1>".join(["max(L)"] * 199),
+        " or ".join(["9 in L"] * 199),
+        "==".join(["L", "M"] * 333),
+    ],
+    ids=["max-or", "max-chain", "in-or", "eq-chain"],
+)
+def test_input_linear_operations_repeated_by_text_are_refused(expr, big_lists):
+    assert len(expr) <= 2000
+    used = {k: v for k, v in big_lists.items() if k in ("L", "M") and k in expr}  # the budget counts every input
+    _work_refused_within(expr, used, 0.5)
+
+
+def test_single_passes_over_a_large_input_still_run(big_lists):
+    assert eval_expr("max(value) > 3", big_lists) is False
+    assert eval_expr("max(value) == 0", big_lists) is True
+    assert eval_expr("9 in value", big_lists) is False
+    assert eval_expr("0 in value", big_lists) is True
+    assert eval_expr("value == value2", big_lists) is True
+    assert eval_expr("max(value) < 1 and min(value) < 5", big_lists) is True
+
+
+def test_budget_floor_is_a_million_steps():
+    s = {"s": "x" * 400_000}
+    assert eval_expr("'y' in s or 'z' in s", s) is False  # 800,000 steps
+    with pytest.raises(NodeError, match=r"too much work \(limit 1000000 steps\)"):
+        eval_expr("'y' in s or 'z' in s or 'q' in s", s)
+
+
+def _work_variables():
+    n = 600_000
+    return {
+        "L": [0] * n,
+        "Z": [1] * n,
+        "s": "x" * n,
+        "t": "x" * n,
+        "n": "1" * 90 + " " * (n - 90),
+        # nested: the top level is short, the work is in the elements
+        "N": [[0] * 3000 for _ in range(200)],
+        "P": [[0] * 3000 for _ in range(200)],
+        "d": {i: [0] * 1000 for i in range(600)},
+        "e": {i: [0] * 1000 for i in range(600)},
+        "S": ["y" * 3000 for _ in range(200)],
+        "T": ["y" * 3000 for _ in range(200)],
+        "R": [[0] * 30 for _ in range(1000)],  # repr about 91,000 characters
+    }
+
+
+@pytest.mark.parametrize(
+    "expr, names, reps",
+    [
+        ("any(L)", "L", 3),
+        ("all(Z)", "Z", 3),
+        ("min(L) > 1", "L", 3),
+        ("str(s) == t", "st", 3),
+        ("s < t", "st", 3),
+        ("'q' in s", "s", 3),
+        ("float(n) > 1", "n", 3),
+        ("int(n) > 1", "n", 3),
+        ("N == P", "NP", 3),
+        ("[1, 2] in N", "N", 3),
+        ("max(N) == 0", "N", 3),
+        ("d == e", "de", 3),
+        ("S == T", "ST", 3),
+        ("'z' in S", "S", 3),
+        ("str(R) == ''", "R", 120),
+    ],
+)
+def test_every_input_linear_operation_is_charged(expr, names, reps):
+    every = _work_variables()
+    variables = {k: every[k] for k in names}
+    once = eval_expr(expr, variables)  # one pass runs
+    text = (" and " if once else " or ").join([expr] * reps)  # so every repetition runs
+    assert len(text) <= 2000
+    with pytest.raises(NodeError, match=r"too much work"):
+        eval_expr(text, variables)
+
+
+def test_dict_membership_is_not_charged_the_dict_size():
+    d = {str(i): i for i in range(600_000)}
+    expr = " and ".join(f"'{i}' in d" for i in range(100))
+    assert eval_expr(expr, {"d": d}) is True
+    assert eval_expr(" and ".join(["d['5'] == 5"] * 100), {"d": d}) is True
+
+
+def test_nested_inputs_raise_the_budget_to_their_full_size():
+    # top level 300,000 (budget 1M) but each record holds more: measured once, two passes fit
+    records = [{"a": i, "b": [1, 2]} for i in range(300_000)]
+    variables = {"value": records, "value2": [dict(r) for r in records]}
+    assert eval_expr("value == value2", variables) is True
+    with pytest.raises(NodeError, match=r"too much work"):
+        eval_expr(" and ".join(["value == value2"] * 3), variables)
+
+
+def test_self_referencing_input_is_refused_fast():
+    loop = []
+    loop.append(loop)
+    _fast_refusal("loop == [1]", {"loop": loop})
+    _fast_refusal("max(loop)", {"loop": loop})

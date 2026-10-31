@@ -2,7 +2,9 @@
 
 Only the node kinds listed in `_check` are walked; anything else is refused. Values that
 can grow are size-checked after every operation, and a repetition is refused before it
-is built.
+is built. Every operation whose time grows with its operands is charged their length
+against a work budget before it runs, so the expression text cannot repeat a pass over a
+large input (see `_Ctx.charge`).
 """
 
 from __future__ import annotations
@@ -20,6 +22,10 @@ MAX_ROUND_DIGITS = 400
 MAX_ITEMS = 100_000  # characters in a string, items in a list, tuple or dict
 MAX_INT = 10**100
 _MAX_INT_BITS = 400  # operands wider than this are refused before the sum or product runs
+MIN_WORK = 1_000_000  # steps every evaluation may spend, whatever its inputs
+MAX_INPUT_SIZE = 64_000_000  # a node output line is at most 64 MB
+_MAX_COST = 2 * MAX_INPUT_SIZE  # no single operand is measured past this
+_MAX_COST_DEPTH = 10_000  # Python's own comparisons stop at about 1000 levels
 
 _ALLOWED = {
     fn.__name__: fn for fn in (abs, min, max, len, round, str, int, float, bool, any, all)
@@ -172,7 +178,54 @@ def _str_weight(v: str) -> int:
 _FLOAT_WEIGHT = 25  # repr(float) is at most 24 characters: -1.2345678901234567e-308
 _WORD_WEIGHT = 5  # True, False, None
 _CONTAINERS = (list, tuple, dict, set, frozenset)
+_HEAVY = (str, *_CONTAINERS)  # values whose operations cost time in their length
 _END = object()
+
+
+def _deep_cost(root: Any) -> int:
+    """Entries of a container at every depth plus the length of every string in it.
+
+    Walked one level at a time with map/compress/chain, so the loop over the elements runs
+    in C: a flat list costs one scan of its element types, a nested one about what
+    json.loads of the same data takes. A container that holds itself grows the total every
+    level and is refused at the depth limit.
+    """
+    total = 0
+    level = [root]
+    for _ in range(_MAX_COST_DEPTH):
+        if not level:
+            return total
+        total += sum(map(len, level))
+        if total > _MAX_COST:
+            raise _fail(f"too much work (limit {_MAX_COST} steps)")
+        kinds = set(map(type, level))
+        if all(issubclass(t, dict) for t in kinds):
+            dicts, others = level, []
+        elif not any(issubclass(t, dict) for t in kinds):
+            dicts, others = [], level
+        else:
+            dicts = [x for x in level if isinstance(x, dict)]
+            others = [x for x in level if not isinstance(x, dict)]
+
+        def children(dicts: list = dicts, others: list = others) -> Any:
+            return itertools.chain(
+                itertools.chain.from_iterable(others),
+                itertools.chain.from_iterable(dicts),
+                itertools.chain.from_iterable(map(dict.values, dicts)),
+            )
+
+        found = set(map(type, children()))
+        if not any(issubclass(t, _HEAVY) for t in found):
+            return total  # only scalars below: one scan, nothing copied
+        kids = list(children())
+        types = list(map(type, kids))
+        strs = {t for t in found if issubclass(t, str)}
+        conts = {t for t in found if issubclass(t, _CONTAINERS)}
+        if strs:
+            total += sum(map(len, itertools.compress(kids, map(strs.__contains__, types))))
+        level = list(itertools.compress(kids, map(conts.__contains__, types))) if conts else []
+        del kids, types
+    raise _fail(f"value is nested deeper than {_MAX_COST_DEPTH} levels")
 
 
 class _Ctx:
@@ -196,6 +249,51 @@ class _Ctx:
         self.env = env
         self.weights: dict[int, int] = {}
         self.keep: list = []  # keeps built objects alive so their ids are not reused
+        self.costs: dict[int, int] = {}
+        self.work = 0
+        self.inputs_walked = False
+        top = sum(len(v) for v in env.values() if isinstance(v, (str, list, tuple, dict)))
+        self.budget = self._budget(top)
+
+    @staticmethod
+    def _budget(total_input: int) -> int:
+        return max(MIN_WORK, 2 * min(total_input, MAX_INPUT_SIZE))
+
+    def charge(self, steps: int) -> None:
+        """Spend steps of the budget, refusing before the operation that would exceed it.
+
+        The budget is max(MIN_WORK, 2 x the total input size): one or two full passes over
+        the largest input fit, a pass repeated by the expression text does not. The size of
+        an input starts as its top-level length (O(1)); the first time a charge would run
+        past the budget, each input is measured at every depth once (`cost`, cached) and the
+        budget is recomputed from that, so two passes over a nested input fit as well.
+        """
+        if self.work + steps > self.budget and not self.inputs_walked:
+            self.inputs_walked = True
+            total = sum(self.cost(x) for x in self.env.values() if isinstance(x, _HEAVY))
+            self.budget = max(self.budget, self._budget(total))
+        if self.work + steps > self.budget:
+            raise _fail(f"too much work (limit {self.budget} steps)")
+        self.work += steps
+
+    def cost(self, v: Any) -> int:
+        """Steps an operation walking v can take: a string's length, a container's entries at
+        every depth plus the length of every string among them, 1 for anything else.
+
+        Measuring takes about as long as the operation it is charged for, so it is not
+        charged itself; each container is measured once per evaluation.
+        """
+        if isinstance(v, str):
+            return len(v)
+        if isinstance(v, _CONTAINERS):
+            c = self.costs.get(id(v))
+            if c is None:
+                c = self.costs[id(v)] = _deep_cost(v)
+                self.keep.append(v)
+            return c
+        if type(v) is int:
+            return 1 + v.bit_length() // 64
+        return 1
 
     def weight(self, v: Any) -> int:
         if isinstance(v, _CONTAINERS):
@@ -271,8 +369,35 @@ def _scalar_only(seq: Any) -> bool:
     return all(type(i) in _SCALARS for i in seq)
 
 
+def _compare_cost(ctx: _Ctx, op: type, a: Any, b: Any) -> int:
+    if op in (ast.In, ast.NotIn):
+        if isinstance(b, (dict, set, frozenset)):
+            return ctx.cost(a)  # one hash of the needle
+        if isinstance(b, str):
+            return ctx.cost(a) + len(b)
+        if isinstance(b, (list, tuple)):
+            # a scalar needle is O(1) against each element, a string or container is not
+            return ctx.cost(a) + (ctx.cost(b) if isinstance(a, _HEAVY) else len(b))
+        return ctx.cost(a) + 1
+    if isinstance(a, _HEAVY) and isinstance(b, _HEAVY):
+        return ctx.cost(a) + ctx.cost(b)
+    return (1 if isinstance(a, _HEAVY) else ctx.cost(a)) + (1 if isinstance(b, _HEAVY) else ctx.cost(b))
+
+
+def _call_cost(ctx: _Ctx, name: str, args: list, kwargs: dict) -> int:
+    if name in ("len", "bool"):
+        return 1
+    if name in ("any", "all"):  # one truth test per element
+        return sum(len(a) if isinstance(a, _HEAVY) else 1 for a in args)
+    if name == "str" and len(args) == 1 and type(args[0]) is str:
+        return 1  # handed back as it is
+    # min, max, str, int, float, round, abs: walk their arguments
+    return sum(ctx.cost(a) for a in args) + sum(ctx.cost(v) for v in kwargs.values())
+
+
 def _binop(ctx: _Ctx, op: type, a: Any, b: Any) -> Any:
     _wide(a, b)
+    ctx.charge(_binop_cost(op, a, b))
     if op is ast.Mult:
         for seq, n in ((a, b), (b, a)):
             if isinstance(seq, (str, list, tuple)) and isinstance(n, int):
@@ -301,6 +426,17 @@ def _binop(ctx: _Ctx, op: type, a: Any, b: Any) -> Any:
     return result
 
 
+def _binop_cost(op: type, a: Any, b: Any) -> int:
+    if op is ast.Add and isinstance(a, (str, list, tuple)) and isinstance(b, (str, list, tuple)):
+        return len(a) + len(b)  # the copy
+    if op is ast.Mult:
+        for seq, n in ((a, b), (b, a)):
+            if isinstance(seq, (str, list, tuple)) and type(n) is int:
+                size = len(seq) * max(n, 0)
+                return 1 + size if size <= MAX_ITEMS else 1  # past the cap it is refused unbuilt
+    return 1
+
+
 def _index(v: Any) -> Any:
     if v is not None and (isinstance(v, bool) or not isinstance(v, int)):
         raise _fail("slice bounds must be integers")
@@ -323,6 +459,7 @@ def _ev(node: ast.AST, ctx: _Ctx) -> Any:
     if isinstance(node, ast.Dict):
         pairs: list = []
         weight = ctx.total(_collect(pairs, (_ev(e, ctx) for kv in zip(node.keys, node.values) for e in kv)))
+        ctx.charge(sum(ctx.cost(k) for k in pairs[::2]) or 1)  # each key is hashed
         out = dict(zip(pairs[::2], pairs[1::2]))
         return ctx.built(out, weight)
     if isinstance(node, ast.BoolOp):
@@ -343,6 +480,7 @@ def _ev(node: ast.AST, ctx: _Ctx) -> Any:
         left = _ev(node.left, ctx)
         for op, right_node in zip(node.ops, node.comparators):
             right = _ev(right_node, ctx)
+            ctx.charge(_compare_cost(ctx, type(op), left, right))
             if not _CMP[type(op)](left, right):
                 return False
             left = right
@@ -354,10 +492,14 @@ def _ev(node: ast.AST, ctx: _Ctx) -> Any:
             key: Any = slice(
                 *(_index(_ev(p, ctx)) if p is not None else None for p in (sl.lower, sl.upper))
             )
-            if isinstance(target, (str, list, tuple)) and len(range(*key.indices(len(target)))) > MAX_ITEMS:
-                raise _fail(f"result would be longer than {MAX_ITEMS} items")  # before the copy
+            if isinstance(target, (str, list, tuple)):
+                n = len(range(*key.indices(len(target))))
+                if n > MAX_ITEMS:
+                    raise _fail(f"result would be longer than {MAX_ITEMS} items")  # before the copy
+                ctx.charge(1 + n)
         else:
             key = _ev(sl, ctx)
+            ctx.charge(ctx.cost(key) if isinstance(target, dict) else 1)  # a dict hashes the key
         result = _size(target[key])
         if isinstance(sl, ast.Slice) and isinstance(result, (list, tuple)) and id(target) in ctx.weights:
             return ctx.built(result, ctx.weights[id(target)])
@@ -369,6 +511,7 @@ def _ev(node: ast.AST, ctx: _Ctx) -> Any:
             target = _ev(f.value, ctx)
             if type(target) is not dict:
                 raise _fail(".get works on dicts only")
+            ctx.charge(sum(ctx.cost(a) for a in args[:1]) or 1)
             return _size(target.get(*args))
         kwargs = {k.arg: _ev(k.value, ctx) for k in node.keywords}
         _wide(*args, *kwargs.values())
@@ -376,6 +519,7 @@ def _ev(node: ast.AST, ctx: _Ctx) -> Any:
             digits = kwargs.get("ndigits", args[1] if len(args) > 1 else None)
             if isinstance(digits, int) and abs(digits) > MAX_ROUND_DIGITS:
                 raise _fail(f"round digits must be between -{MAX_ROUND_DIGITS} and {MAX_ROUND_DIGITS}")
+        ctx.charge(_call_cost(ctx, f.id, args, kwargs))
         result = _ALLOWED[f.id](*args, **kwargs)
         if any(result is arg for arg in args):
             return result  # an input handed back as it came (str(value)) is already in memory
