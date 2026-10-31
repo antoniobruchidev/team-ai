@@ -7,6 +7,7 @@ from pydantic import BaseModel, field_validator, model_validator
 
 from app.engine.graph import slugify
 from app.nodes.base import PortType
+from app.sandbox import Limits
 from app.store.secrets import SECRET_NAME
 
 PIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9,._-]+\])?==[A-Za-z0-9.+!_-]+$")
@@ -34,6 +35,14 @@ class LibrarySpec(BaseModel):
     packages: list[str] = []
     effect: Literal["read", "write"]
     code: str
+    network: bool = False
+    limits: dict = {}
+
+    @field_validator("limits")
+    @classmethod
+    def _limits(cls, v: dict) -> dict:
+        Limits.parse(v)
+        return v
 
     @field_validator("name")
     @classmethod

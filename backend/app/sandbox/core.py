@@ -17,6 +17,11 @@ class Limits:
     tasks: int = 64
     scratch_mb: int = 512
 
+    def __post_init__(self) -> None:
+        # The text goes into the approval hash, so Limits(cpus=2) must read like Limits.parse({"cpus": 2}).
+        for f in fields(self):
+            object.__setattr__(self, f.name, (float if f.name == "cpus" else int)(getattr(self, f.name)))
+
     @classmethod
     def parse(cls, d: dict | None) -> Limits:
         """Limits from a node config or a library spec; ValueError names the bad key."""

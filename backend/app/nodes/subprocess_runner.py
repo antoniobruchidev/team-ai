@@ -6,6 +6,7 @@ import sys
 from collections.abc import Callable
 
 from app.nodes.base import NodeError
+from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox, mb_text
 from app.store.secrets import mask
 
 BOOTSTRAP = r'''
@@ -60,24 +61,11 @@ real.flush()
 '''
 
 
-async def _kill(proc: asyncio.subprocess.Process) -> None:
-    if proc.returncode is not None:
-        return
-    try:
-        proc.terminate()
-        try:
-            await asyncio.wait_for(proc.wait(), 1)
-        except asyncio.TimeoutError:
-            proc.kill()
-    except ProcessLookupError:
-        pass
-
-
 async def run_python(
     code: str,
     inputs: dict,
     outputs: list[str],
-    timeout_s: int,
+    timeout_s: float,
     on_log: Callable[[str], None],
     cancelled: Callable[[], bool],
     *,
@@ -85,6 +73,9 @@ async def run_python(
     python: str = sys.executable,
     extra: dict | None = None,
     secrets: dict[str, str] | None = None,
+    limits: Limits = Limits(),
+    network: bool = False,
+    mounts: list[Mount] = [],
 ) -> dict:
     hidden = list((secrets or {}).values())
 
@@ -97,24 +88,34 @@ async def run_python(
             return {scrub(k): scrub(v) for k, v in value.items()}
         return value
 
-    proc = await asyncio.create_subprocess_exec(
-        python, "-I", "-c", BOOTSTRAP,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        limit=64 * 1024 * 1024,
-    )
+    try:
+        spawned = await get_sandbox().spawn(
+            [python, "-I", "-c", BOOTSTRAP], python=python, limits=limits, network=network,
+            mounts=list(mounts), timeout_s=timeout_s)
+    except SandboxUnavailable as e:
+        raise NodeError(f"sandbox unavailable: {e}") from None
+    proc = spawned.proc
+    limit_hit: str | None = None
     result: dict | None = None
 
     async def read_stdout() -> None:
-        nonlocal result
         assert proc.stdout is not None
-        async for raw in proc.stdout:
-            line = raw.decode(errors="replace").rstrip("\n")
-            if line.startswith("LOG "):
-                on_log(mask(line[4:], hidden))
-            elif line.startswith("RESULT "):
-                result = scrub(json.loads(line[7:]))
+        pending = b""
+        while chunk := await proc.stdout.read(1024 * 1024):  # a RESULT line can be megabytes long
+            pending += chunk
+            *lines, pending = pending.split(b"\n")
+            for raw in lines:
+                handle(raw)
+        if pending:
+            handle(pending)
+
+    def handle(raw: bytes) -> None:
+        nonlocal result
+        line = raw.decode(errors="replace").rstrip("\n")
+        if line.startswith("LOG "):
+            on_log(mask(line[4:], hidden))
+        elif line.startswith("RESULT "):
+            result = scrub(json.loads(line[7:]))
 
     async def feed_stdin() -> None:
         assert proc.stdin is not None
@@ -150,19 +151,22 @@ async def run_python(
         if cancel_task in done:
             failure = "cancelled"
         elif not done:
-            failure = f"timed out after {timeout_s}s"
+            failure = f"timed out after {timeout_s} s"
         elif work.done() and not work.cancelled() and work.exception() is not None:
             reader_error = work.exception()
     finally:
         # Cleanup runs as its own task so a second cancel (e.g. Stop pressed twice)
         # cannot abort it between terminate() and the SIGKILL fallback.
         async def cleanup() -> None:
+            nonlocal limit_hit
             cancel_task.cancel()
-            if proc.returncode is None:
-                await _kill(proc)
+            if proc.returncode is None or failure:
+                await spawned.kill()
             work.cancel()
             await asyncio.gather(work, cancel_task, return_exceptions=True)
             await proc.wait()
+            if failure != "cancelled":
+                limit_hit = await spawned.outcome()  # also resets the unit
             for t in (stdout_task, stdin_task):
                 if not t.done():
                     t.cancel()
@@ -186,11 +190,17 @@ async def run_python(
         stderr = mask((await asyncio.wait_for(stderr_task, timeout=2)).decode(errors="replace").strip(), hidden)
     except asyncio.TimeoutError:
         stderr = ""
+    if failure == "cancelled":
+        raise NodeError(failure)
+    if limit_hit:
+        raise NodeError(limit_hit)
     if failure:
         raise NodeError(failure)
     if reader_error is not None:
         raise NodeError(f"failed reading process output: {reader_error!r}")
     if proc.returncode != 0:
+        if "No space left on device" in stderr:
+            raise NodeError(f"scratch space full (limit {mb_text(limits.scratch_mb)})")
         raise NodeError(stderr or f"process exited with code {proc.returncode}")
     if result is None:
         raise NodeError(stderr or "no result produced")

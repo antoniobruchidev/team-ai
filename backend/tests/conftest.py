@@ -34,6 +34,8 @@ def _passthrough_sandbox(request, monkeypatch):
         return PassthroughSandbox()
 
     monkeypatch.setattr(app.sandbox, "start_sandbox", start)
+    # Tests that run code without booting the app get the same fake.
+    monkeypatch.setattr(app.sandbox, "_sandbox", PassthroughSandbox())
 
 
 @pytest.fixture

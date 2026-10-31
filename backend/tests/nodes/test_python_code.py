@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.nodes.base import NodeError
-from app.nodes.builtin.python_code import PythonCode
+from app.nodes.base import NodeError, Port
+from app.nodes.builtin.python_code import PythonCode, PythonCodeConfig
 from app.nodes.subprocess_runner import run_python
 
 
@@ -70,7 +70,7 @@ async def test_cancel_kills_sleeping_process_within_2s():
 
 async def test_timeout_kills_process():
     start = time.monotonic()
-    with pytest.raises(NodeError, match="timed out after 1s"):
+    with pytest.raises(NodeError, match="timed out after 1 s"):
         await run("import time; time.sleep(5)", timeout_s=1)
     assert time.monotonic() - start < 4
 
@@ -143,3 +143,31 @@ async def test_double_cancel_still_kills_sigterm_ignoring_child():
             os.kill(pids[0], 9)
             pytest.fail("SIGTERM-ignoring child survived a double cancel")
         await asyncio.sleep(0.05)
+
+
+def test_old_hash_kept():
+    assert PythonCode().code_texts(PythonCodeConfig(code="x=1", effect="read")) == ["effect:read\nx=1"]
+
+
+def test_network_and_limits_in_text():
+    cfg = PythonCodeConfig(code="x=1", effect="read", network=True, limits={"memory_mb": 2048})
+    assert PythonCode().code_texts(cfg) == [
+        "effect:read\nnetwork:on\nlimits:memory_mb=2048,cpus=1.0,tasks=64,scratch_mb=512\nx=1"]
+    only_limits = PythonCodeConfig(code="x=1", limits={"cpus": 2})
+    assert PythonCode().code_texts(only_limits) == ["effect:read\nlimits:memory_mb=1024,cpus=2.0,tasks=64,scratch_mb=512\nx=1"]
+
+
+def test_over_bound_limits_are_invalid():
+    with pytest.raises(ValueError):
+        PythonCodeConfig(limits={"tasks": 300})
+
+
+def test_storage_ports():
+    ins, _ = PythonCode().ports(PythonCodeConfig(inputs=["a"], storage=["media"]))
+    assert ins == [Port("a", "any"), Port("media", "storage")]
+    with pytest.raises(ValueError):
+        PythonCodeConfig(inputs=["media"], storage=["media"])
+
+
+def test_description():
+    assert PythonCode.description == "Runs Python code in a sandbox"

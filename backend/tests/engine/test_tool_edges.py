@@ -209,7 +209,7 @@ async def test_only_wired_tools_are_offered(manager, provider, tmp_path):
     assert run.status == "completed"
     assert _tool_messages(p.reqs[1]) == [("c1", '{"out": []}', False)]
     assert set(await manager.run_store.library_last_ran()) == {"lib:gh-issues@1"}  # as a step run records
-    py_desc = "Runs Python code in a killable subprocess (no sandbox)"
+    py_desc = "Runs Python code in a sandbox"
     py_schema = {"type": "object", "properties": {"input": {}}, "required": ["input"]}
     assert p.reqs[0].tools == [
         ToolSpec(name="shout", description=py_desc, input_schema=py_schema),

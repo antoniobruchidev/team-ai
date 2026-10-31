@@ -35,3 +35,10 @@ def test_type_key():
 
     v = LibraryVersion(spec=make(), version=3, proposed_by="o", proposed_at=1, approved_by="o", approved_at=1)
     assert v.type_key == "lib:gh-issues@3"
+
+
+def test_library_spec_network_and_limits():
+    assert make().network is False and make().limits == {}
+    with pytest.raises(ValidationError):
+        make(network=True, limits={"tasks": 300})
+    assert make(network=True, limits={"tasks": 100}).limits == {"tasks": 100}

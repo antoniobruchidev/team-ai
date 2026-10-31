@@ -77,3 +77,20 @@ def test_type_surface(tmp_path):
     }
     r.unregister(t.name)
     assert r.all() == []
+
+
+async def test_library_node_passes_network_and_limits_to_the_sandbox(tmp_path):
+    import app.sandbox
+    from sandbox_fake import RecordingSandbox
+    from app.sandbox import Limits, set_sandbox
+
+    sb = RecordingSandbox()
+    previous = app.sandbox.get_sandbox()
+    set_sandbox(sb)
+    try:
+        t, secrets = node(tmp_path, network=True, limits={"tasks": 100})
+        secrets.set("GH_TOKEN", "tok-abcdef")
+        await t.run(Ctx(), {"repo": "a"}, t.Config.model_validate({"limit": 1}))
+    finally:
+        set_sandbox(previous)
+    assert sb.calls[0]["network"] is True and sb.calls[0]["limits"] == Limits(tasks=100)

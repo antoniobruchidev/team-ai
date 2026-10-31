@@ -9,7 +9,7 @@ import pytest
 
 import app.sandbox
 from app.config import Settings
-from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox, systemd
+from app.sandbox import Limits, Mount, SandboxUnavailable, UnavailableSandbox, systemd
 from app.sandbox.command import BLOCK_SCRIPT, build_command
 from sandbox_fake import PassthroughSandbox
 
@@ -83,7 +83,8 @@ def test_command_env():
 
 async def test_unavailable_sandbox_refuses():
     with pytest.raises(SandboxUnavailable, match="not started"):
-        await get_sandbox().spawn(["true"], python="python", limits=Limits(), network=False, mounts=[], timeout_s=1)
+        await UnavailableSandbox("not started").spawn(
+            ["true"], python="python", limits=Limits(), network=False, mounts=[], timeout_s=1)
 
 
 @pytest.mark.real_sandbox

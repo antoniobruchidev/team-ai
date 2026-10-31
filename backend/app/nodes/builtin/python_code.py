@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator, model_validator
 
 from app.nodes.base import NodeType, Port
 from app.nodes.subprocess_runner import run_python
+from app.sandbox import Limits
 
 
 class PythonCodeConfig(BaseModel):
@@ -14,25 +15,49 @@ class PythonCodeConfig(BaseModel):
     outputs: list[str] = ["result"]
     timeout_s: int = 300
     effect: Literal["read", "write"] = "read"
+    network: bool = False
+    limits: dict = {}
+    storage: list[str] = []  # names of storage input ports
+
+    @field_validator("limits")
+    @classmethod
+    def _limits(cls, v: dict) -> dict:
+        Limits.parse(v)
+        return v
+
+    @model_validator(mode="after")
+    def _storage(self) -> "PythonCodeConfig":
+        clash = set(self.storage) & set(self.inputs)
+        if clash:
+            raise ValueError(f"storage names must differ from inputs: {sorted(clash)}")
+        if len(set(self.storage)) != len(self.storage):
+            raise ValueError("storage names must be unique")
+        return self
 
 
 class PythonCode(NodeType):
     family = "code"
     name = "python_code"
     title = "Python"
-    description = "Runs Python code in a killable subprocess (no sandbox)"
+    description = "Runs Python code in a sandbox"
     Config = PythonCodeConfig
     ui = {"color": "#4cc38a", "widgets": {"code": "code:python"}}
 
     def ports(self, config):
         config = config or PythonCodeConfig()
         return (
-            [Port(n, "any") for n in config.inputs],
+            [Port(n, "any") for n in config.inputs] + [Port(n, "storage") for n in config.storage],
             [Port(n, "any") for n in config.outputs],
         )
 
     def code_texts(self, config):
-        return [f"effect:{config.effect}\n{config.code}"]
+        head = f"effect:{config.effect}\n"
+        if config.network:
+            head += "network:on\n"
+        limits = Limits.parse(config.limits)
+        if not limits.is_default():
+            head += f"limits:{limits.text()}\n"
+        return [head + config.code]
 
     def effect(self, config):
         return config.effect
@@ -41,4 +66,5 @@ class PythonCode(NodeType):
         return await run_python(
             config.code, inputs, config.outputs, config.timeout_s,
             on_log=lambda m: ctx.log(m), cancelled=ctx.cancelled, goal=ctx.goal,
+            limits=Limits.parse(config.limits), network=config.network,
         )

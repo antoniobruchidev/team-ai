@@ -165,7 +165,8 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                  "outputs": {"type": "array", "items": _schema({"name": _STR, "type": _PORT_TYPE}, ("name",))},
                  "code": _STR, "effect": _EFFECT, "why": _STR, "reach": _STR,
                  "config_schema": {"type": "object"}, "secrets": {"type": "array", "items": _STR},
-                 "packages": {"type": "array", "items": _STR}, "replaces": _INT},
+                 "packages": {"type": "array", "items": _STR}, "replaces": _INT,
+                 "network": {"type": "boolean"}, "limits": {"type": "object"}},
                 ("name", "title", "description", "inputs", "outputs", "code", "effect", "why", "reach")),
         True,
     ),
@@ -532,10 +533,12 @@ class HarnessMcp:
         self, name: str, title: str, description: str, inputs: list, outputs: list, code: str,
         effect: str, why: str, reach: str, config_schema: dict | None = None,
         secrets: list | None = None, packages: list | None = None, replaces: int | None = None,
+        network: bool | None = None, limits: dict | None = None,
     ) -> dict:
         spec = {"name": name, "title": title, "description": description, "inputs": inputs,
                 "outputs": outputs, "code": code, "effect": effect}
-        for key, value in (("config_schema", config_schema), ("secrets", secrets), ("packages", packages)):
+        for key, value in (("config_schema", config_schema), ("secrets", secrets), ("packages", packages),
+                           ("network", network), ("limits", limits)):
             if value is not None:
                 spec[key] = value
         return await self._req("POST", f"{self._wf_path}/proposals", json={

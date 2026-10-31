@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from app.engine.events import EventType
 from app.providers.base import ToolSpec
 
-PortType = Literal["text", "json", "list", "documents", "messages", "number", "boolean", "any"]
+PortType = Literal["text", "json", "list", "documents", "messages", "number", "boolean", "storage", "any"]
 
 
 @dataclass(frozen=True)

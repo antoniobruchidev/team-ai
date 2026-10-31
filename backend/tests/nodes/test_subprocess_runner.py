@@ -46,3 +46,117 @@ async def test_secret_is_masked_in_stderr():
             on_log=lambda _l: None, cancelled=lambda: False, secrets={"T": "abc123secret"},
         )
     assert "abc123secret" not in str(e.value) and "***" in str(e.value)
+
+
+# --- sandbox ---------------------------------------------------------------
+
+import app.sandbox  # noqa: E402
+from app.sandbox import Limits, SandboxUnavailable, UnavailableSandbox, set_sandbox  # noqa: E402
+from app.nodes.base import NodeError  # noqa: E402
+from sandbox_fake import PassthroughSandbox, PassthroughSpawned, RecordingSandbox  # noqa: E402
+
+
+@pytest.fixture
+def use_sandbox():
+    previous = app.sandbox.get_sandbox()
+    yield set_sandbox
+    set_sandbox(previous)
+
+
+async def _go(code, timeout_s=10, **kw):
+    return await run_python(code, {}, ["result"], timeout_s, on_log=lambda _l: None, cancelled=lambda: False, **kw)
+
+
+async def test_runs_in_sandbox(use_sandbox):
+    sb = RecordingSandbox()
+    use_sandbox(sb)
+    assert await _go("result = 1") == {"result": 1}
+    (call,) = sb.calls
+    assert call["network"] is False and call["limits"] == Limits() and call["mounts"] == []
+
+
+async def test_unavailable_is_node_error(use_sandbox):
+    use_sandbox(UnavailableSandbox("bubblewrap not installed"))
+    with pytest.raises(NodeError) as e:
+        await _go("result = 1")
+    assert str(e.value) == "sandbox unavailable: bubblewrap not installed"
+
+
+class LimitSpawned(PassthroughSpawned):
+    def __init__(self, proc, message):
+        super().__init__(proc)
+        self.message = message
+        self.kills = 0
+        self.outcomes = 0
+
+    async def kill(self):
+        self.kills += 1
+        await super().kill()
+
+    async def outcome(self):
+        self.outcomes += 1
+        return self.message
+
+
+class LimitSandbox(PassthroughSandbox):
+    def __init__(self, message=None):
+        self.message = message
+        self.spawned = []
+
+    async def spawn(self, argv, **kw):
+        s = await super().spawn(argv, **kw)
+        s = LimitSpawned(s.proc, self.message)
+        self.spawned.append(s)
+        return s
+
+
+async def test_limit_message(use_sandbox):
+    sb = LimitSandbox("out of memory (limit 1 GB)")
+    use_sandbox(sb)
+    with pytest.raises(NodeError) as e:
+        await _go("import os, signal; os.kill(os.getpid(), signal.SIGKILL)")
+    assert str(e.value) == "out of memory (limit 1 GB)"
+    assert sb.spawned[0].outcomes == 1
+
+
+async def test_timeout_message(use_sandbox):
+    sb = LimitSandbox()
+    use_sandbox(sb)
+    with pytest.raises(NodeError) as e:
+        await _go("while True: pass", timeout_s=1)
+    assert str(e.value) == "timed out after 1 s"
+    assert sb.spawned[0].kills >= 1
+
+
+async def test_clean_run_still_asks_the_outcome(use_sandbox):
+    sb = LimitSandbox()
+    use_sandbox(sb)
+    assert await _go("result = 2") == {"result": 2}
+    assert sb.spawned[0].outcomes == 1
+
+
+async def test_scratch_full(use_sandbox):
+    use_sandbox(LimitSandbox())
+    with pytest.raises(NodeError) as e:
+        await _go("import sys; sys.stderr.write('OSError: No space left on device\\n'); sys.exit(1)")
+    assert str(e.value) == "scratch space full (limit 512 MB)"
+
+
+async def test_scratch_full_names_the_limit_in_force(use_sandbox):
+    use_sandbox(LimitSandbox())
+    with pytest.raises(NodeError) as e:
+        await _go("import sys; sys.stderr.write('No space left on device'); sys.exit(1)", limits=Limits(scratch_mb=2048))
+    assert str(e.value) == "scratch space full (limit 2 GB)"
+
+
+async def test_network_and_limits_pass_through(use_sandbox):
+    sb = RecordingSandbox()
+    use_sandbox(sb)
+    await _go("result = 1", network=True, limits=Limits(tasks=100))
+    assert sb.calls[0]["network"] is True and sb.calls[0]["limits"] == Limits(tasks=100)
+
+
+async def test_long_output_line_is_not_truncated(use_sandbox):
+    use_sandbox(PassthroughSandbox())
+    out = await _go("result = 'x' * 1_000_000")
+    assert len(out["result"]) == 1_000_000

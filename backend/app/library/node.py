@@ -8,6 +8,7 @@ from app.library.envs import EnvError, LibraryEnvs
 from app.library.spec import LibrarySpec, LibraryVersion
 from app.nodes.base import NodeError, NodeType, Port
 from app.nodes.subprocess_runner import run_python
+from app.sandbox import Limits
 from app.store.secrets import SecretStore
 
 
@@ -61,6 +62,7 @@ class LibraryNodeType(NodeType):
             spec.code, inputs, [o.name for o in spec.outputs], 300,
             on_log=lambda m: ctx.log(m), cancelled=ctx.cancelled, goal=ctx.goal,
             python=python, extra={"config": config.model_dump()}, secrets=values,
+            limits=Limits.parse(spec.limits), network=spec.network,
         )
 
 

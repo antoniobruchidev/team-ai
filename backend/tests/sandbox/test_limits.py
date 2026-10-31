@@ -36,3 +36,8 @@ def test_memory_max_setting_is_validated():
     assert Settings(sandbox_memory_max="256M").sandbox_memory_max == "256M"
     with pytest.raises(ValueError, match="sandbox_memory_max"):
         Settings(sandbox_memory_max="12GB")
+
+
+def test_limits_coerce_so_the_approved_text_is_stable():
+    assert Limits(cpus=2).text() == Limits.parse({"cpus": 2}).text() == "memory_mb=1024,cpus=2.0,tasks=64,scratch_mb=512"
+    assert Limits(memory_mb=2048.0).memory_mb == 2048 and isinstance(Limits(memory_mb=2048.0).memory_mb, int)
