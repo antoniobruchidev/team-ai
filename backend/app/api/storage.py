@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import heapq
 import os
+import time
 import shutil
 import tempfile
 from email.message import Message
@@ -11,6 +12,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from python_multipart import MultipartParser
+from python_multipart.multipart import MultipartState
 from fastapi.responses import FileResponse
 
 from app.api.identity import require_owner, require_same_slug
@@ -203,6 +205,17 @@ class _Sink:
             self.tmp.unlink(missing_ok=True)
 
 
+def _sweep_stale(root: Path) -> None:
+    """Temp files a crash left behind (older than an hour) go before the folder is measured."""
+    cutoff = time.time() - 3600
+    try:
+        for e in os.scandir(root):
+            if e.name.startswith(TMP_PREFIX) and e.is_file(follow_symlinks=False) and e.stat(follow_symlinks=False).st_mtime < cutoff:
+                os.unlink(e.path)
+    except OSError:
+        pass
+
+
 def _boundary(request: Request) -> str:
     msg = Message()
     msg["content-type"] = request.headers.get("content-type", "")
@@ -230,25 +243,30 @@ async def upload(slug: str, node_id: str, request: Request) -> dict:
     if shutil.disk_usage(root).free - (declared or 0) < MIN_FREE_BYTES:
         raise HTTPException(507, "not enough free disk (under 2 GB free)")
     cap = int(cfg.cap_gb * 1024 ** 3)
+    await asyncio.to_thread(_sweep_stale, root)
     used = await asyncio.to_thread(tree_size, root)
     sink = _Sink(root, cap, cfg.cap_gb, used, MIN_FREE_BYTES)
     parser = MultipartParser(boundary, {
         name: getattr(sink, name) for name in (
             "on_part_begin", "on_header_field", "on_header_value", "on_header_end",
             "on_headers_finished", "on_part_data", "on_part_end")})
+    pending: asyncio.Future | None = None
     try:
         total = 0
         async for chunk in request.stream():
             total += len(chunk)
             if total > MAX_UPLOAD + ENVELOPE:
                 raise HTTPException(413, "file too large (limit 2 GB)")
+            pending = asyncio.ensure_future(asyncio.to_thread(parser.write, chunk))
             try:
-                await asyncio.to_thread(parser.write, chunk)
+                await asyncio.shield(pending)
             except HTTPException:
                 raise
             except Exception:  # noqa: BLE001 - the parser's own errors: a broken form
                 raise HTTPException(422, "the upload is not a valid multipart form") from None
         await asyncio.to_thread(parser.finalize)
+        if parser.state != MultipartState.END or sink.out is not None:
+            raise HTTPException(422, "the upload is incomplete")
         if sink.tmp is None or sink.name is None:
             raise HTTPException(422, "the file field is missing")
         target = root / sink.name
@@ -256,6 +274,8 @@ async def upload(slug: str, node_id: str, request: Request) -> dict:
             raise HTTPException(409, "a folder or link with that name is in the way")
         await asyncio.to_thread(os.replace, sink.tmp, target)
     except BaseException:
+        if pending is not None and not pending.done():
+            await asyncio.wait([pending])  # a write still running must end before the temp file goes
         await asyncio.to_thread(sink.discard)
         raise
     return {"name": sink.name, "size": sink.written}
@@ -285,9 +305,16 @@ async def delete_file(slug: str, node_id: str, path: str, request: Request) -> R
     if cfg.kind != "managed":
         raise HTTPException(400, "files can only be removed from a managed folder")
     root = _managed_root(request, slug, node_id)
-    _inside_file(root, path)  # containment, after realpath
+    rel = os.path.normpath(path)
+    if "\x00" in path or os.path.isabs(rel) or rel == ".." or rel.startswith("../"):
+        raise HTTPException(404, "file not found")
+    lexical = root / rel
+    parent = Path(os.path.realpath(lexical.parent))
+    if parent != root and root not in parent.parents:
+        raise HTTPException(404, "file not found")
+    _inside_file(root, rel)  # containment of the target, after realpath
     # unlink the name that was asked for: a link inside the folder goes, never the file it points at
-    (root / os.path.normpath(path)).unlink()
+    lexical.unlink()
     return Response(status_code=204)
 
 

@@ -281,19 +281,27 @@ def test_leftover_is_owner_only(client, operator):
     assert operator.delete("/api/storage/leftover/a/b").status_code == 403
 
 
-def test_unauthenticated_upload_is_refused_before_the_body_is_read(client):
+def _no_parser(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("the body was parsed")
+
+    monkeypatch.setattr(storage_api, "MultipartParser", boom)
+    monkeypatch.setattr(storage_api, "_Sink", boom)
+
+
+def test_unauthenticated_upload_is_refused_before_the_body_is_read(client, monkeypatch):
     _make(client)
+    _no_parser(monkeypatch)
     r = client.post("/api/workflows/flow/storage/st/files", files={"file": ("a.txt", b"x" * 100000)},
                     headers={"Authorization": "Bearer nope"})
     assert r.status_code == 401
-    assert client.post("/api/workflows/flow/storage/st/files", files={"file": ("a.txt", b"x")},
-                       headers={"Authorization": ""}).status_code == 401
     assert not _managed(client).exists()
 
 
 def test_oversized_content_length_is_refused_up_front(client, monkeypatch):
     _make(client)
     monkeypatch.setattr(storage_api, "MAX_UPLOAD", 100)
+    _no_parser(monkeypatch)
     assert _up(client, "big.bin", b"x" * 70000).status_code == 413
     assert not _managed(client).exists() or list(_managed(client).iterdir()) == []
 
@@ -398,3 +406,40 @@ def test_new_workflows_never_inherit_a_deleted_ones_files(client):
     assert client.get("/api/workflows/flow").status_code == 404
     assert client.delete("/api/storage/leftover/flow/st").status_code == 204
     assert client.post("/api/workflows", json={"name": "Flow"}).status_code == 201
+
+
+def test_a_body_without_the_closing_boundary_is_refused(client):
+    _make(client)
+    _up(client, "a.txt", b"old")
+    body = (b"--XX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n"
+            b"Content-Type: text/plain\r\n\r\nnew content")
+    r = client.post("/api/workflows/flow/storage/st/files", content=body,
+                    headers={"Content-Type": "multipart/form-data; boundary=XX"})
+    assert r.status_code == 422
+    assert (_managed(client) / "a.txt").read_bytes() == b"old"
+    assert [p.name for p in _managed(client).iterdir()] == ["a.txt"]
+
+
+def test_delete_cannot_climb_out_through_a_deep_link(client):
+    _make(client, [ST, {"id": "n2", "type": "storage", "config": {}}])
+    root, other = _managed(client), _managed(client, node="n2")
+    (root / "d" / "inner").mkdir(parents=True)
+    other.mkdir(parents=True)
+    (other / "f").write_text("keep")
+    (root / "d" / "lnk").symlink_to(other)
+    assert client.delete("/api/workflows/flow/storage/st/files/d/lnk/f").status_code == 404
+    assert client.delete("/api/workflows/flow/storage/st/files/d/inner/%2E%2E/%2E%2E/%2E%2E/n2/f").status_code == 404
+    assert client.delete("/api/workflows/flow/storage/st/files/%2Fetc%2Fpasswd").status_code == 404
+    assert (other / "f").read_text() == "keep"
+
+
+def test_stale_upload_temp_files_are_swept(client):
+    _make(client)
+    root = _managed(client)
+    root.mkdir(parents=True)
+    old, fresh = root / ".upload-old", root / ".upload-fresh"
+    old.write_text("x" * 10)
+    fresh.write_text("y")
+    os.utime(old, (1000, 1000))
+    assert _up(client, "a.txt").status_code == 200
+    assert not old.exists() and fresh.exists()

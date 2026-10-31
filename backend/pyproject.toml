@@ -17,7 +17,7 @@ dependencies = [
   "aiosqlite",
   "pyyaml",
   "python-dotenv",
-  "python-multipart",
+  "python-multipart>=0.0.32",
 ]
 
 [project.optional-dependencies]
