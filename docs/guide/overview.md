@@ -30,5 +30,6 @@ Code the Operator writes runs only after the owner approves it, and nodes that w
 - Tickets: how the Operator reports needed changes and how they reach Claude.
 - Approvals, Secrets, Security.
 - Example workflow: `example-loop`.
+- Why TeamAI exists: why it was started and what went wrong along the way.
 
 Planned work (more node kinds such as classify, rank and evaluate, an OpenAI native provider, a local GPU provider, and sandboxing for code nodes) is not yet part of the product.
