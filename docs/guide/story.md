@@ -35,7 +35,7 @@ Work began on 2026-10-25. These are the problems the history records, what cause
   - **Resuming a conversation.** A session could not be resumed across OS users, so the backend now refuses to resume one that belongs to another user.
   - **The MCP server.** Claude Code ignores `cwd` in `mcp.json`, so the server could not find the backend until it was given `PYTHONPATH`.
   - **The Operator's own git repos.** They were first created group-writable, against the design, and are now created read-only for the group. Cloning them failed until the owner's new group membership was active, and a `file://` URL fixed that.
-- **Still open:** code the Operator writes and the owner approves still runs as the owner, because code nodes are not sandboxed yet. The advice stays: use `monitor` while away.
+- **Still open:** code the Operator writes and the owner approves now runs in a sandbox, but the sandbox shares the kernel with the backend. The advice stays: use `monitor` while away.
 
 ### Copying from the terminal pane
 
@@ -69,7 +69,6 @@ Talking to the Operator from the phone took a series of fixes, some of them foun
 
 From the follow-ups list:
 
-- **A sandbox for code nodes**, so approved code no longer runs as the owner.
 - **A prompt-injection detection node.** Until it exists, the owner's approval of each write is the filter.
 - **An installer that does the Operator setup**, so running the Operator as its own OS user is the normal install rather than a manual step.
 - **More node kinds and providers:** classify, rank and evaluate nodes, a native OpenAI provider and a local GPU provider.

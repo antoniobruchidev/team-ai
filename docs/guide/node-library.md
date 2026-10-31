@@ -12,7 +12,11 @@ The library holds code nodes that every workflow can use. Each one has a name, p
 - **Packages.** Pins must be exact, `name==version`. Each distinct set of pins gets its own virtualenv under `data/library-envs/`, shared by every version with the same pins, so v2 can bump a pin while v1 keeps its own. Each install command (creating the venv, `pip install`) is given 600 s. A failed install shows its output on the proposal or save. Deleting a version removes the environments no remaining version uses. A version with no packages runs on the backend's own Python.
 - **A package's install step is code too.** `pip install` can run the package's own build code, and that runs outside the node's subprocess, as you. That is why packages are approved together with the node: read the pins before you approve.
 
-Library code runs in a killable subprocess like the Python node's, with `inputs`, `goal`, `config` and `secrets` in its namespace. It is not sandboxed.
+Library code runs in a killable subprocess like the Python node's, with `inputs`, `goal`, `config` and `secrets` in its namespace. It runs in the same sandbox as the Python node (see Security).
+
+- **Limits and network.** A version's spec can declare `limits` (`memory_mb`, `cpus`, `tasks`, `scratch_mb`), `network` and `lan` (all off or default; versions saved before read as off). They are approved with the version. Limits default to 1024 MB, 1 CPU, 64 processes and 512 MB scratch, and are capped at 8192 MB, 4 CPUs, 256 and 4096 MB. The Python node has the same `limits`, `network` and `lan` settings; `lan` needs `network`.
+- **Files.** Code can no longer read or write the disk by itself. Wire a Storage node to an input and that input's value is the path where the folder is mounted, `/storage/<input name>`. Library code that read a `root` config folder needs a new version that reads from a Storage input.
+- **Errors.** A run's error names the limit: `out of memory (limit 1 GB)`, `out of memory (all sandboxes together, limit 12 GB)`, `too many processes (limit 64)`, `timed out after 300 s`, `scratch space full (limit 512 MB)`, `storage full (limit 10 GB)`, `sandbox unavailable: <reason>`, `sandbox unavailable: no network helper (install passt)`.
 
 ## Guard node
 
@@ -27,6 +31,17 @@ Optionally set the node's `buttons` config (e.g. `["previous", "next"]`). The wi
 ## Codespace node
 
 A built-in node (family `code`) that starts a throwaway GitHub Codespace on a ref, runs its `commands` there in order, optionally starts a `serve` command and returns a `result` (status, per-command exit code and output tail, and the port's URL), then deletes the Codespace. It is a `write` node: it waits for your approval, and changing its commands or serve settings asks again. Settings, billing and setup are on the [Codespaces](codespaces.md) page.
+
+## Storage node
+
+A built-in node that stands for one folder of files, with one output, `files`. Wire `files` into a Python or library node input to give that node the folder.
+
+- **Managed** (default): TeamAI makes `data/storage/<workflow>/<node id>/`, with a size cap (`cap_gb`, 10 GB by default). No path approval is needed.
+- **Existing folder:** set `path` to a folder on your disk. The path, and `access`, wait for your approval; `read-write` is approved separately from `read`. Rewiring a code node to another Storage node, or to one whose path or access changed, asks again.
+- **Access** is `read` (default) or `read-write`. A read-write node can create, change and delete files in the folder; a run over the cap is stopped with `storage full (limit 10 GB)`. The cap is checked about once a second and at the end, not enforced as a quota. A run is refused when the disk holding a read-write folder has under 2 GB free.
+- **On the canvas** the node lists its files, newest first, with sizes and times, and previews for images, audio, video and text. `Upload` adds files to a managed node (up to 2 GB each, within its cap); `Delete` asks first. Only raster images, audio, video and plain text open in the page; everything else, SVG and HTML included, downloads. The phone has a `Files` button and window.
+- **Removing keeps the files.** Removing the node or deleting the workflow leaves the folder. `Storage…` in the workflow menus lists the leftovers with their size and deletes them. A new or imported workflow cannot take the name of a deleted one that left files there. Duplicating the node or importing a workflow gives the copy a new, empty folder; export carries no files.
+- **The Operator** can add Storage nodes and read a listing of their files (`list_storage`: names and sizes, not contents).
 
 ## Tools for LLM nodes
 

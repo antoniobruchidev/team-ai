@@ -17,7 +17,7 @@ TeamAI is for one owner running agent workflows on their own machine. It is not 
 
 ## Safety model in brief
 
-Code the Operator writes runs only after the owner approves it, and nodes that write to the outside world ask for approval on every run. Python and library nodes are not sandboxed and run with the backend user's permissions, so only run workflows you trust. See the security and approvals pages.
+Code the Operator writes runs only after the owner approves it, and nodes that write to the outside world ask for approval on every run. Python and library nodes run in a sandbox with limits, a private view of the disk and no network unless approved; it shares the kernel, so only run workflows you trust. See the security and approvals pages.
 
 ## Guide pages
 
@@ -32,4 +32,4 @@ Code the Operator writes runs only after the owner approves it, and nodes that w
 - Example workflow: `example-loop`.
 - Why TeamAI exists: why it was started and what went wrong along the way.
 
-Planned work (more node kinds such as classify, rank and evaluate, an OpenAI native provider, a local GPU provider, and sandboxing for code nodes) is not yet part of the product.
+Planned work (more node kinds such as classify, rank and evaluate, an OpenAI native provider, and a local GPU provider) is not yet part of the product.

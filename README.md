@@ -87,7 +87,7 @@ A clip may be at most 10 MB, and each workflow transcribes one clip at a time. T
 
 Every workflow has one **Operator** node: a resident Claude Code session that owns the graph. Start it from the node; a terminal pane opens on the canvas (pop it out for a phone). Drag over the session's output to copy it (Claude Code selects the text itself and the pane puts it on the clipboard); the pane's `Copy all` button copies the whole transcript. Wire values into the operator's input ports and the session wakes on them; the run shows `waiting` until the operator answers with `emit` or `done`. The operator changes the graph through the `harness` MCP tools and the canvas follows live. Its skill is `.claude/skills/operator/SKILL.md`.
 
-The node's switch sets the operator mode, `edit` or `monitor`. In `monitor` the operator can read and talk to you and every write it attempts is refused by the API. By default the operator runs as your OS user, so a session that deliberately reads the owner token past its deny rules becomes the owner. Running it as its own OS user (below) stops the operator's own session from reading your token and your workflows, but in `edit` it can still add a Python node (or an expression) and start a run, and that code runs as you (the backend's user), so it can read the owner token. Use `monitor` while you are away; sandboxing code nodes is a later stage. Restarting the backend stops the operator; Start resumes the same conversation.
+The node's switch sets the operator mode, `edit` or `monitor`. In `monitor` the operator can read and talk to you and every write it attempts is refused by the API. By default the operator runs as your OS user, so a session that deliberately reads the owner token past its deny rules becomes the owner. Running it as its own OS user (below) stops the operator's own session from reading your token and your workflows, but in `edit` it can still add a Python node (or an expression) and start a run, and that code runs in the sandbox, so it cannot read the owner token. Use `monitor` while you are away; approved code runs in the sandbox, which shares the kernel. Restarting the backend stops the operator; Start resumes the same conversation.
 
 ### Operator as its own OS user
 
@@ -142,7 +142,7 @@ The library holds code nodes that every workflow can use. Each one has a name, p
 - **Packages.** Pins must be exact, `name==version`. Each distinct set of pins gets its own virtualenv under `data/library-envs/`, shared by every version with the same pins, so v2 can bump a pin while v1 keeps its own. Each install command (creating the venv, `pip install`) is given 600 s. A failed install shows its output on the proposal or save. Deleting a version removes the environments no remaining version uses. A version with no packages runs on the backend's own Python.
 - **A package's install step is code too.** `pip install` can run the package's own build code, and that runs outside the node's subprocess, as you. That is why packages are approved together with the node: read the pins before you approve.
 
-Library code runs in a killable subprocess like the Python node's, with `inputs`, `goal`, `config` and `secrets` in its namespace. It is not sandboxed (see Security).
+Library code runs in a killable subprocess like the Python node's, with `inputs`, `goal`, `config` and `secrets` in its namespace. It runs in the sandbox (see Security and the Storage node).
 
 ## Display node
 
@@ -222,7 +222,7 @@ Expected: iteration 1 echoes the brief (no "price") and scores 6, so the loop re
 
 ## Security
 
-The Python node and library nodes run their code in an unsandboxed, killable subprocess with your user's permissions; only run workflows you trust. Approval is the only gate: once you approve operator-written code (or a package, whose install step also runs as you), it runs as you and can read the owner token and your files until the sandbox stage. Read what you approve. Condition and Loop expressions are evaluated with Python `eval` behind a builtin whitelist and are NOT sandboxed, so they carry the same trust level as the Python node.
+The Python node and library nodes run in a sandbox (bubblewrap inside a systemd user scope): limits on memory, CPU, processes, scratch space and time, no view of your home folder, the owner token, the repo or `data/` except wired Storage nodes, and no network unless approved. It shares the kernel with the backend, and a node with network can send out whatever data it was given. Approval is still the gate: read what you approve. Condition, Loop and Guard expressions run in a small bounded parser, not `eval`. Needs `bwrap`, `passt` and a systemd user session (see the guide's Setup and run).
 
 ## Adding a node type
 
@@ -234,7 +234,6 @@ Create one file under `backend/app/nodes/builtin/`, subclass `NodeType` (set `fa
 - classify / rank / evaluate nodes
 - OpenAI native provider
 - Local ROCm provider
-- Sandboxing for the Python node and library nodes (next)
 
 ## Sending tickets to Claude
 

@@ -19,9 +19,6 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
 
 ## Node library
 
-- **Sandbox, next stage.** Library and Python code, and package install steps, run as the
-  backend's user. Library code already goes through one execution path (`run_python`) for the
-  sandbox to wrap.
 - **Prompt-injection detection node.** Until it exists, every write call waiting for the owner
   is the filter.
 - **A trust switch per workflow** (or per node) to skip the write approval for a node the owner
@@ -34,6 +31,14 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
   the same filename, so traceback looks the line up in the bootstrap's source. Fix: compile the
   node code under its own filename (e.g. `compile(code, "<node>", "exec")`) and register its
   text in `linecache` so the right line prints.
+
+## Sandbox
+
+- **Expressions can still freeze the backend.** An approved, pathological expression on a huge nested input (tens of MB) can freeze the backend for tens of seconds; memory stays bounded. Proposed fix: evaluate expressions in a long-lived sandboxed worker process with a timeout and memory limit, restarted on overrun.
+- **Home network gaps.** LAN devices with global IPv6 addresses and the router's public IP (hairpin NAT) stay reachable with `lan` off. Multicast and broadcast destinations are not dropped (unverified whether pasta relays them).
+- **The Storage cap is not a quota.** It is checked about every second and once at the end, so a fast writer can overshoot by up to a few GB before it is stopped. The 2 GB free-disk floor doesn't account for the cap.
+- Deferred from the final review:
+  - (the controller adds the final review's minors here)
 
 ## Tickets
 

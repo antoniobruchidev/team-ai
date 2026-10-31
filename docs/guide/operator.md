@@ -15,7 +15,7 @@ The node's switch sets the mode, `edit` or `monitor`.
 - In `monitor` the Operator can read and talk to you, and every write it attempts is refused by the API. The proposal tools do not exist.
 - In `edit` it can change the graph.
 
-By default the Operator runs as your OS user, so a session that deliberately reads the owner token past its deny rules becomes the owner. Running it as its own OS user (below) stops the Operator's own session from reading your token and your workflows. Even so, in `edit` it can still add a Python node (or an expression) and start a run, and that code runs as you (the backend's user), so it can read the owner token. Use `monitor` while you are away; sandboxing code nodes is planned but not built.
+By default the Operator runs as your OS user, so a session that deliberately reads the owner token past its deny rules becomes the owner. Running it as its own OS user (below) stops the Operator's own session from reading your token and your workflows. Even so, in `edit` it can still add a Python node and start a run, but approved code runs in the sandbox: it cannot read the owner token, your home folder or the repo, and sees only the Storage nodes wired to it. It has no network unless you approved `network` (and `lan` for the home network). Use `monitor` while you are away; the sandbox shares the kernel, so it is not a guarantee.
 
 Restarting the backend stops the Operator; Start resumes the same conversation.
 
