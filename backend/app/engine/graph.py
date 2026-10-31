@@ -198,7 +198,9 @@ def validate(wf: Workflow, registry: Registry) -> tuple[Workflow, list[Validatio
             )
             continue
         kept.append(e)
-        if src_port.type != tgt_port.type and "any" not in (src_port.type, tgt_port.type):
+        if src_port.type != tgt_port.type and not (
+            "any" in (src_port.type, tgt_port.type) and "storage" not in (src_port.type, tgt_port.type)
+        ):
             issues.append(
                 ValidationIssue(
                     level="error",

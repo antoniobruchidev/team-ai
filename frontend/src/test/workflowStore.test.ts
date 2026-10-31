@@ -347,3 +347,35 @@ describe('workflow store', () => {
     expect(useWorkflow.getState().workflow!.edges.map((e) => e.back)).toEqual([true, false])
   })
 })
+
+describe('storage ports', () => {
+  it('storage connects only to storage', async () => {
+    const extra: NodeTypeInfo[] = [
+      {
+        name: 'store', family: 'io', title: 'Storage', description: '',
+        inputs: [], outputs: [port('files', 'storage')], config_schema: { properties: {} }, ui: { color: '#fff' },
+      },
+      {
+        name: 'sink', family: 'code', title: 'Sink', description: '',
+        inputs: [port('any_in', 'any'), port('vault', 'storage')], outputs: [port('out', 'any')],
+        config_schema: { properties: {} }, ui: { color: '#fff' },
+      },
+    ]
+    mocked.nodes.mockResolvedValue([...REGISTRY, ...extra])
+    mocked.workflow.mockResolvedValue({ workflow: baseWorkflow(), issues: [] })
+    mocked.ports.mockImplementation(async (type) => {
+      const t = [...REGISTRY, ...extra].find((r) => r.name === type)!
+      return { inputs: t.inputs, outputs: t.outputs }
+    })
+    await useWorkflow.getState().loadRegistry()
+    await useWorkflow.getState().open('w')
+    const s = useWorkflow.getState()
+    const st = s.addNode('store', { x: 0, y: 0 })
+    const sk = s.addNode('sink', { x: 0, y: 0 })
+    const tx = s.addNode('text', { x: 0, y: 0 })
+    await flush()
+    expect(s.connect({ source: st, source_port: 'files', target: sk, target_port: 'any_in' })).toBe(false)
+    expect(s.connect({ source: tx, source_port: 'text', target: sk, target_port: 'vault' })).toBe(false)
+    expect(s.connect({ source: st, source_port: 'files', target: sk, target_port: 'vault' })).toBe(true)
+  })
+})

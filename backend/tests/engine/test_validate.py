@@ -36,3 +36,18 @@ def test_validate_reports_bad_loop_and_guard_expressions():
 def test_validate_accepts_good_expressions():
     issues = _issues(Node(id="l", type="loop", config={"until": "score >= 8"}))
     assert not [i for i in issues if i.node_id == "l"]
+
+
+def test_storage_port_strict():
+    from app.engine.graph import Edge
+    def issues(port):
+        wf = Workflow(
+            name="x", slug="x",
+            nodes=[Node(id="goal", type="goal"), Node(id="operator", type="operator"),
+                   Node(id="s", type="storage"),
+                   Node(id="p", type="python_code", config={"storage": ["vault"]})],
+            edges=[Edge(id="e", source="s", source_port="files", target="p", target_port=port)],
+        )
+        return [i.message for i in validate(wf, _reg())[1] if i.edge_id == "e"]
+    assert issues("input") == ["type mismatch: storage -> any"]
+    assert issues("vault") == []

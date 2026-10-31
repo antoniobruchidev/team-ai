@@ -540,7 +540,8 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
       const src = portsOf(req.source)?.outputs.find((p) => p.name === req.source_port)
       const tgt = portsOf(req.target)?.inputs.find((p) => p.name === req.target_port)
       if (!src || !tgt) return false
-      if (src.type !== tgt.type && src.type !== 'any' && tgt.type !== 'any') return false
+      const anyOk = src.type !== 'storage' && tgt.type !== 'storage'
+      if (src.type !== tgt.type && !(anyOk && (src.type === 'any' || tgt.type === 'any'))) return false
       const id = `${req.source}:${req.source_port}->${req.target}:${req.target_port}`
       if (wf.edges.some((e) => e.id === id)) return false
       const edge: WfEdge = { id, ...req, kind: 'data', back: false }

@@ -1,0 +1,41 @@
+from pathlib import Path
+
+from app.engine.codegate import CodeGate
+from app.nodes.builtin import register_builtin
+from app.nodes.builtin.storage import Storage, StorageConfig
+from app.nodes.registry import Registry
+
+
+def test_texts():
+    s = Storage()
+    assert s.code_texts(StorageConfig()) == ["storage:managed\ncap_gb:10"]
+    t = s.code_texts(StorageConfig(kind="folder", path="/tmp/x/../media", access="read-write", cap_gb=2.5))
+    assert t == ["storage:folder\npath:/tmp/media\naccess:read-write\ncap_gb:2.5"]
+
+
+def test_ports():
+    ins, outs = Storage().ports(StorageConfig())
+    assert ins == [] and [(p.name, p.type) for p in outs] == [("files", "storage")]
+
+
+def test_folder_problem():
+    s = Storage()
+    assert s.problems(StorageConfig(kind="folder", path=str(Path.home())))
+    assert s.problems(StorageConfig(kind="folder", path=""))
+    assert not s.problems(StorageConfig())
+
+
+async def test_managed_text_default_approved():
+    approved = []
+
+    class Gate(CodeGate):
+        def __init__(self):
+            pass
+
+        async def approve(self, texts, via):
+            approved.extend(texts)
+
+    reg = Registry()
+    register_builtin(reg)
+    await Gate().approve_builtin_defaults(reg)
+    assert "storage:managed\ncap_gb:10" in approved

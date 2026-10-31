@@ -46,7 +46,7 @@ _INT = {"type": "integer"}
 _STR = {"type": "string"}
 _ANY: dict = {}
 _PORT_TYPE = {"type": "string", "enum": ["text", "json", "list", "documents", "messages", "number",
-                                         "boolean", "any"]}
+                                         "boolean", "storage", "any"]}
 _EFFECT = {"type": "string", "enum": ["read", "write"]}
 _POSITION = {
     "type": "object",
