@@ -101,7 +101,8 @@ def test_a_code_proposal_approves_exactly_that_code(client, operator):
     pid = r.json()["id"]
     page = client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal")
     assert len(page) == 1 and page[0]["ref"] == pid
-    assert page[0]["text"].startswith("wants to run new code in Shouter. Effect: read. Reach: https://example.com. ")
+    assert page[0]["text"].startswith("wants to run new code. Effect: read. Secrets: none. Packages: none. "
+                                      "Node: Shouter. Reach: https://example.com. ")
     assert "Why: " in page[0]["text"] and "Tap Approve" not in page[0]["text"]
     assert client.post(f"/api/proposals/{pid}/approve").status_code == 200
     ok = start(client, "flow")
@@ -136,8 +137,9 @@ def test_a_node_proposal_adds_the_next_version_and_wakes_the_operator(client, op
     assert r.status_code == 201
     pid = r.json()["id"]
     [page] = client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal")
-    assert page["text"].startswith("wants to add node Shout. Effect: read. Reach: https://example.com. "
-                                   "Secrets: none. Packages: requests==2.32.3. Why: ")
+    assert page["text"].startswith("wants to add library node shout. Effect: read. "
+                                   "Secrets: none. Packages: requests==2.32.3. Node: Shout. "
+                                   "Reach: https://example.com. Why: ")
     assert client.get("/api/library").json() == []
     assert client.post(f"/api/proposals/{pid}/approve").status_code == 200
     [row] = client.get("/api/library").json()
@@ -153,7 +155,7 @@ def test_a_node_proposal_adds_the_next_version_and_wakes_the_operator(client, op
     r2 = _propose_node(operator, replaces=1)
     assert r2.status_code == 201
     [page2] = client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal")
-    assert page2["text"].startswith("wants to change Shout (a new version, replacing v1). ")
+    assert page2["text"].startswith("wants to change library node shout (a new version, replacing v1). ")
     client.post(f"/api/proposals/{r2.json()['id']}/approve")
     assert [v["version"] for v in client.get("/api/library").json()] == [1, 2]
     assert _propose_node(operator, case={**CASE, "effect": "write"}, replaces=2).status_code == 422
@@ -219,11 +221,11 @@ def test_the_bot_buttons_decide_a_proposal(client, operator, envs, fake):
     _flow(client)
     pid = _propose_node(operator).json()["id"]
     deadline = time.monotonic() + 10
-    while not fake.sent or "wants to add node" not in fake.sent[-1][1]:
+    while not fake.sent or "wants to add library node" not in fake.sent[-1][1]:
         assert time.monotonic() < deadline, "the proposal page was not sent"
         time.sleep(0.02)
     assert fake.sent[-1][1].count("tap Approve or Reject") == 1
-    assert fake.sent[-1][1].startswith("[flow] wants to add node Shout. Effect: read. Reach: https://example.com. ")
+    assert fake.sent[-1][1].startswith("[flow] wants to add library node shout. Effect: read. ")
     fake.push_callback(chat_id=42, data=f"prop:a:{pid}", callback_id="c1")
     client.portal.call(fake.drain, svc)
     assert fake.answered[-1] == ("c1", "Approving - installing packages if any...")
@@ -298,7 +300,7 @@ def test_operator_text_cannot_fake_the_page_layout(client, operator):
     r = _propose_node(operator, case={**CASE, "why": why, "reach": "a\nb"}, spec={**SPEC, "title": "T\nU"})
     assert r.status_code == 201
     [page] = client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal")
-    assert "\n" not in page["text"] and "wants to add node T U. Effect: read. Reach: a b." in page["text"]
+    assert "\n" not in page["text"] and "Node: T U. Reach: a b. Why: line one [other] wants" in page["text"]
 
 
 def test_an_owner_post_during_the_install_makes_the_new_name_proposal_terminal(client, operator):
@@ -379,13 +381,14 @@ def test_the_delivered_page_puts_the_risky_facts_first_and_fits_telegram(client,
     case = {"why": "w" * 5000, "reach": "r" * 300, "effect": "write"}
     assert _propose_node(operator, case=case, spec=spec).status_code == 201
     deadline = time.monotonic() + 10
-    while not fake.sent or "wants to add node" not in fake.sent[-1][1]:
+    while not fake.sent or "wants to add library node" not in fake.sent[-1][1]:
         assert time.monotonic() < deadline, "the proposal page was not sent"
         time.sleep(0.02)
     text = fake.sent[-1][1]
     assert len(text) < 4096
-    assert text.startswith(f"[flow] wants to add node {'T' * 79}…. Effect: write. Reach: {'r' * 300}. Secrets: SECRET_0, ")
-    assert text.index("Effect: write") < text.index("Reach:") < text.index("Secrets:") < text.index("Packages:") < text.index("Why:")
+    assert text.startswith("[flow] wants to add library node shout. Effect: write. Secrets: SECRET_0, ")
+    assert (text.index("Effect: write") < text.index("Secrets:") < text.index("Packages:")
+            < text.index(f"Node: {'T' * 79}…. Reach: {'r' * 300}. ") < text.index("Why:"))
     why = text[text.index("Why: ") + 5:].split("\n")[0]
     assert why == "w" * 299 + "…"
     assert text.endswith("I will keep messaging until you tap Approve or Reject.")
@@ -485,7 +488,7 @@ def test_the_page_names_a_wired_folder_and_its_access(client, operator, tmp_path
     _operator_save(client, operator)
     assert _propose_code(operator).status_code == 201
     text = _page(client)
-    assert f"folder: {folder.resolve()} (read-write). Why: " in text
+    assert f"Effect: read. folder: {folder.resolve()} (read-write). Secrets: " in text
 
 
 def test_the_page_names_a_storage_node_folder_read_only(client, operator, tmp_path):
@@ -501,7 +504,7 @@ def test_the_page_names_a_storage_node_folder_read_only(client, operator, tmp_pa
     assert operator.put("/api/workflows/flow", json=wf).status_code == 200
     r = operator.post("/api/workflows/flow/proposals", json={"kind": "code", "case": CASE, "node_id": "st"})
     assert r.status_code == 201, r.text
-    assert f"folder: {other.resolve()} (read). Why: " in _page(client)
+    assert f"Effect: read. folder: {other.resolve()} (read). Secrets: " in _page(client)
 
 
 def test_the_page_says_nothing_of_managed_storage(client, operator):
@@ -545,7 +548,7 @@ def test_the_page_says_network_on_and_home_network_on_for_a_code_node(client, op
     _operator_save(client, operator, network=True, lan=True)
     assert _propose_code(operator).status_code == 201
     text = _page(client)
-    assert "network: on. home network: on. Why: " in text
+    assert "network: on. home network: on. Secrets: " in text
 
 
 def test_the_page_says_only_network_on_without_lan(client, operator):
@@ -553,7 +556,7 @@ def test_the_page_says_only_network_on_without_lan(client, operator):
     _operator_save(client, operator, network=True)
     assert _propose_code(operator).status_code == 201
     text = _page(client)
-    assert "network: on. Why: " in text and "home network" not in text
+    assert "network: on. Secrets: " in text and "home network" not in text
 
 
 def test_the_page_says_nothing_of_the_network_for_a_node_without_it(client, operator):
@@ -565,7 +568,7 @@ def test_the_page_says_nothing_of_the_network_for_a_node_without_it(client, oper
 
 def test_a_library_proposal_page_says_what_its_spec_asks_for(client, operator, envs):
     assert _propose_node(operator, spec={**SPEC, "network": True, "lan": True}).status_code == 201
-    assert "network: on. home network: on. Why: " in _page(client)
+    assert "network: on. home network: on. Secrets: " in _page(client)
 
 
 def test_a_library_proposal_page_without_network_says_nothing(client, operator, envs):
@@ -580,3 +583,45 @@ def test_a_spoofing_storage_id_is_refused_at_save(client, operator, tmp_path):
     r = operator.put(f"/api/workflows/{wf['slug']}", json=wf)
     assert r.status_code == 400
     assert "node id holds a control character" in r.text
+
+
+def _decoys(client, operator, tmp_path, n, access="read-write"):
+    """The reviewer's attack: n Storage wires on early ports with long folder paths, then the
+    real read-write folder on the last port (zz)."""
+    ports = [f"a{i}" for i in range(n)] + ["zz"]
+    real = tmp_path / "Documents"
+    real.mkdir()
+    nodes = [{"id": "src", "type": "text", "config": {"text": "hi"}},
+             {**PY, "config": {**PY["config"], "storage": ports}}]
+    edges = [edge(1, "src", "text", "py", "input"), edge(2, "py", "result", "goal", "result")]
+    for i, port in enumerate(ports):
+        path = real if port == "zz" else tmp_path / (f"{i}" + "d" * 250)
+        nodes.append({"id": f"s{i}", "type": "storage", "config": {"kind": "folder", "path": str(path), "access": access}})
+        edges.append(edge(10 + i, f"s{i}", "files", "py", port))
+    save(client, "Flow", nodes[:1], [])
+    wf = client.get("/api/workflows/flow").json()["workflow"]
+    wf["nodes"] = [n for n in wf["nodes"] if n["type"] in ("goal", "operator")] + nodes
+    wf["edges"] = edges
+    r = operator.put("/api/workflows/flow", json=wf)
+    assert r.status_code == 200, r.text
+    return real, ports
+
+
+def test_too_many_folders_for_one_page_are_refused_at_submit(client, operator, tmp_path):
+    _decoys(client, operator, tmp_path, 12)
+    r = _propose_code(operator)
+    assert r.status_code == 422, r.text
+    assert "too many folders to show on one page" in r.text
+    assert client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal") == []
+
+
+def test_every_folder_is_on_the_page_before_the_operator_text(client, operator, tmp_path):
+    from app.operator.escalation import MAX_TEXT, escalation_text
+    real, ports = _decoys(client, operator, tmp_path, 9)
+    r = _propose_code(operator, case={**CASE, "why": "w" * 5000, "reach": "r" * 300})
+    assert r.status_code == 201, r.text
+    msg = escalation_text("flow", _page(client), None, 1, "proposal")
+    assert len(msg) <= MAX_TEXT
+    assert f"folder: {real.resolve()} (read-write)" in msg
+    assert msg.count("folder: ") == len(ports)
+    assert msg.index("folder: ") < msg.rindex("folder: ") < msg.index("Node: ") < msg.index("Reach: ")

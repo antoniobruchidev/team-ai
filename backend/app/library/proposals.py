@@ -15,7 +15,8 @@ from app.library.node import publish_version
 from app.library.spec import LibrarySpec
 from app.nodes.base import network_text
 from app.nodes.builtin.operator import PROPOSAL
-from app.operator.escalation import clip
+from app.operator.escalation import MAX_TEXT, clip
+from app.sandbox import Limits
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +29,20 @@ def _flat(text: str, limit: int | None = None) -> str:
 
 
 TITLE_MAX, REACH_MAX, WHY_MAX, SECRETS_MAX, PACKAGES_MAX, FOLDER_MAX = 80, 300, 300, 300, 600, 300
+
+
+# Room the page keeps for the lines escalation_text adds (a reminder count of up to six digits).
+PAGE_RESERVE = len("\nReminder 999999: I will keep messaging until you tap Approve or Reject.")
+
+
+def _limits_text(raw) -> str:
+    """`limits: memory 2 GB, cpus 2.0` for limits other than the defaults; empty for the defaults."""
+    if not raw:
+        return ""
+    limits = Limits.parse(raw)
+    if limits.is_default():
+        return ""
+    return "limits: " + limits.text().replace(",", ", ")
 
 
 def middle_cut(text: str, limit: int) -> str:
@@ -106,48 +121,56 @@ class ProposalService:
         if kind == "code":
             proposal = CodeProposal.model_validate(body)
             title, texts, folders = self._code_target(slug, proposal)
-            what, secrets, packages = f"run new code in {_flat(title, TITLE_MAX)}", [], []
-            net = network_text(*self._code_network(slug, proposal))
+            what, secrets, packages = "run new code", [], []
+            node_type, config = self._code_config(slug, proposal)
+            net = network_text(*node_type.network(config))
+            limits = _limits_text(getattr(config, "limits", None))
             stored = proposal.model_dump(mode="json")
         elif kind == "node":
             proposal = NodeProposal.model_validate(body)
             spec = proposal.spec
+            title = spec.title
             if proposal.case.effect != spec.effect:
                 raise ProposalError("case.effect must equal the spec's effect")
             latest = self.library.latest(spec.name)
             if proposal.replaces is None:
                 if latest is not None:
                     raise ProposalError(f"a node named {spec.name} exists: say which version this replaces")
-                what = f"add node {_flat(spec.title, TITLE_MAX)}"
+                what = f"add library node {spec.name}"
             else:
                 try:
                     self.library.get(spec.name, proposal.replaces)
                 except KeyError:
                     raise ProposalError(f"{spec.name} has no version {proposal.replaces}")
-                what = f"change {_flat(spec.title, TITLE_MAX)} (a new version, replacing v{proposal.replaces})"
+                what = f"change library node {spec.name} (a new version, replacing v{proposal.replaces})"
             texts, secrets, packages, folders = None, spec.secrets, spec.packages, ""
             net = network_text(spec.network, spec.lan)
+            limits = _limits_text(spec.limits)
             stored = proposal.model_dump(mode="json")
         else:
             raise ProposalError(f"unknown proposal kind {kind!r}")
-        id = await self.run_store.proposal_add(slug, kind, stored, texts)
         case = proposal.case
-        # What it reaches, read or write, secrets and packages first; each field cut, so a long
-        # one can neither bury the others nor stop the page reaching the phone.
+        # Generated facts first (what it may reach, read or write), then what the Operator wrote:
+        # a page too long for the phone loses the end of the Operator's text, never a fact.
+        facts = (f"wants to {what}. Effect: {case.effect}. "
+                 f"{folders + '. ' if folders else ''}{net + '. ' if net else ''}{limits + '. ' if limits else ''}"
+                 f"Secrets: {clip(', '.join(secrets), SECRETS_MAX) or 'none'}. "
+                 f"Packages: {clip(', '.join(packages), PACKAGES_MAX) or 'none'}. ")
+        if len(f"[{slug}] {facts}") + PAGE_RESERVE > MAX_TEXT:
+            raise ProposalError("too many folders to show on one page: wire fewer Storage nodes into the node")
+        id = await self.run_store.proposal_add(slug, kind, stored, texts)
         await self.escalations.open(
             slug,
-            f"wants to {what}. Effect: {case.effect}. Reach: {_flat(case.reach, REACH_MAX)}. "
-            f"Secrets: {clip(', '.join(secrets), SECRETS_MAX) or 'none'}. "
-            f"Packages: {clip(', '.join(packages), PACKAGES_MAX) or 'none'}. "
-            f"{net + '. ' if net else ''}{folders + '. ' if folders else ''}Why: {_flat(case.why, WHY_MAX)}",
+            f"{facts}Node: {_flat(title, TITLE_MAX)}. Reach: {_flat(case.reach, REACH_MAX)}. "
+            f"Why: {_flat(case.why, WHY_MAX)}",
             kind="proposal", ref=id,
         )
         return {"id": id, "status": "pending"}
 
-    def _code_network(self, slug: str, proposal: CodeProposal) -> tuple[bool, bool]:
+    def _code_config(self, slug: str, proposal: CodeProposal):
         wf = self.workflow_store.load(slug)
         node = next(n for n in wf.nodes if n.id == proposal.node_id)
-        return self.registry.get(node.type).network(self.registry.parse_config(node.type, node.config))
+        return self.registry.get(node.type), self.registry.parse_config(node.type, node.config)
 
     def _code_target(self, slug: str, proposal: CodeProposal) -> tuple[str, list[str], str]:
         try:
