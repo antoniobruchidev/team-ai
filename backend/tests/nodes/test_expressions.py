@@ -196,3 +196,31 @@ def test_str_and_plus_on_large_input_string_work():
     big = "x" * 1_000_000
     assert len(eval_expr("str(value)", {"value": big})) == 1_000_000
     assert eval_expr("value + 'x'", {"value": "x" * 99_000}) == "x" * 99_001
+
+
+def test_wide_integer_literals_refused():
+    wide = "9" * 1960
+    _fast_refusal(f"len(str([{wide}]*99999))")
+    _fast_refusal("9" * 101)
+    _fast_refusal("-" + "9" * 101)
+    assert check_expr("9" * 101).startswith("expression error:")
+    assert eval_expr("9" * 100, {}) == int("9" * 100)
+
+
+def test_wide_input_ints_are_weighed_by_digits():
+    _fast_refusal("str([x]*99999)", {"x": 10**1960})
+
+
+def test_int_weight_decides_str_of_container():
+    # each 10**99 weighs 110, so 1000 of them are over the cap and refused
+    _fast_refusal("str([10**99]*1000)".replace("10**99", "9" * 99))
+    assert len(eval_expr("str([" + "9" * 99 + "]*100)", {})) > 9900
+
+
+@pytest.mark.parametrize("expr", ["str(['\\x00'*5000]*3)", "str(['\\\\'*6000]*20)", "str([\"'\"*9000]*20)"])
+def test_escaped_characters_weigh_ten_each(expr):
+    _fast_refusal(expr)
+
+
+def test_escaped_strings_within_cap_work():
+    assert len(eval_expr("str(['\\x00'*1000]*5)", {})) == 20020

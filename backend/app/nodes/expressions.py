@@ -69,6 +69,8 @@ def _check(node: ast.AST, depth: int) -> None:
     if isinstance(node, ast.Constant):
         if node.value is Ellipsis or isinstance(node.value, (bytes, complex)):
             raise _fail("this kind of literal is not allowed")
+        if type(node.value) is int and abs(node.value) > MAX_INT:
+            raise _fail("integer is larger than 10**100")
     elif isinstance(node, ast.Name):
         if node.id.startswith("__"):
             raise _fail(f"name {node.id} is not allowed")
@@ -148,13 +150,26 @@ def _wide(*vals: Any) -> None:
 _SCALARS = (int, float, str, bool, type(None))
 
 
+def _int_weight(v: int) -> int:
+    return 1 + v.bit_length() // 3  # at least its digit count, which is bit_length / 3.32
+
+
+def _str_weight(v: str) -> int:
+    """1 plus its length; ten per character when repr could escape or double a character."""
+    if v.isprintable() and "\\" not in v and "'" not in v and '"' not in v:
+        return 1 + len(v)
+    return 1 + 10 * len(v)
+
+
 class _Ctx:
     """Variables plus the weight of every container this expression built.
 
     A container's weight counts every element at every depth, a shared reference each
     time it appears, and a string as 1 plus its length. Since every container the
-    expression builds is held to the cap when it is created, `str()` and the other
-    functions never receive a built value whose text could run past about the cap.
+    expression builds is held to the cap when it is created, and the weight is an upper
+    bound on the length of its text (an int weighs its digits, rounded up; a string weighs
+    ten per character when `repr` could escape it), `str()` and the other functions
+    never receive a built value whose text could run past about the cap.
     An input container is weighed (once, with an early stop at the cap) only when the
     expression places it in a container or adds it to one; using it on its own costs
     nothing, so `len(value)` on a long input works.
@@ -167,7 +182,9 @@ class _Ctx:
 
     def weight(self, v: Any) -> int:
         if isinstance(v, str):
-            return 1 + len(v)
+            return _str_weight(v)
+        if type(v) is int:
+            return _int_weight(v)
         if isinstance(v, (list, tuple, dict, set, frozenset)):
             return self.weights.get(id(v)) or self._deep(v)
         return 1
@@ -178,7 +195,9 @@ class _Ctx:
         while stack:
             x = stack.pop()
             if isinstance(x, str):
-                total += 1 + len(x)
+                total += _str_weight(x)
+            elif type(x) is int:
+                total += _int_weight(x)
             elif isinstance(x, (list, tuple, dict, set, frozenset)):
                 if id(x) in self.weights:
                     total += self.weights[id(x)]
