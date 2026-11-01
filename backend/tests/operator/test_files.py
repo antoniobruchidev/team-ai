@@ -58,7 +58,7 @@ def test_mcp_config(tmp_path):
     assert path == tmp_path / "op" / "mcp.json"
     server = json.loads(path.read_text())["mcpServers"]["harness"]
     assert server["command"] == sys.executable
-    assert server["args"] == ["-m", "app.operator.mcp_server"]
+    assert server["args"] == ["-P", "-m", "app.operator.mcp_server"]
     # Claude Code ignores a server's "cwd": the backend reaches the package through PYTHONPATH,
     # which the operator's venv needs since it has no editable install of it.
     assert "cwd" not in server

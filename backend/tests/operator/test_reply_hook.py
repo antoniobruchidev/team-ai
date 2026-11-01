@@ -88,6 +88,19 @@ def test_settings_have_stop_hook_with_quoted_paths(tmp_path):
     assert hook["type"] == "command" and hook["timeout"] == 10
     assert hook["command"] == (
         f"PYTHONPATH={shlex.quote(str(files.BACKEND))} {shlex.quote(str(py))} "
-        f"-m app.operator.reply_hook {shlex.quote(str(mcp))}"
+        f"-P -m app.operator.reply_hook {shlex.quote(str(mcp))}"
     )
     assert shlex.split(hook["command"])[1] == str(py)
+
+
+def test_hook_command_ignores_cwd_that_shadows_stdlib(tmp_path):
+    import subprocess
+    import sys
+    mcp = tmp_path / "mcp.json"
+    mcp.write_text("{}")
+    settings = files.write_settings(tmp_path / "op", "edit", tmp_path / "tokens", tmp_path / "tickets",
+                                    mcp_config=mcp, python=Path(sys.executable))
+    command = json.loads(settings.read_text())["hooks"]["Stop"][0]["hooks"][0]["command"]
+    shadow = Path(files.BACKEND) / "app"  # holds the `operator` package
+    done = subprocess.run(command, shell=True, cwd=shadow, input="{}", capture_output=True, text=True)
+    assert done.returncode == 0 and "ImportError" not in done.stderr

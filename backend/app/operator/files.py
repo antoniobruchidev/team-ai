@@ -81,8 +81,9 @@ def write_settings(dir: Path, mode: str, tokens_dir: Path, tickets_dir: Path, pe
         # Read, Grep and Glob stay.
         deny.append("Bash")
     # The Stop hook reports each finished reply; it reads the backend URL and token from mcp.json.
+    # -P keeps the session's cwd off sys.path: a cwd holding an `operator` package shadows the stdlib.
     hook = (f"PYTHONPATH={shlex.quote(str(BACKEND))} {shlex.quote(str(python))} "
-            f"-m app.operator.reply_hook {shlex.quote(str(mcp_config))}")
+            f"-P -m app.operator.reply_hook {shlex.quote(str(mcp_config))}")
     data = {
         "permissions": {"allow": list(_ALLOW), "deny": deny},
         "hooks": {"Stop": [{"hooks": [{"type": "command", "command": hook, "timeout": 10}]}]},
@@ -93,7 +94,7 @@ def write_settings(dir: Path, mode: str, tokens_dir: Path, tickets_dir: Path, pe
 def write_mcp_config(dir: Path, api_url: str, token: str, slug: str, python: Path, perm: int = 0o600) -> Path:
     server = {
         "command": str(python),
-        "args": ["-m", "app.operator.mcp_server"],
+        "args": ["-P", "-m", "app.operator.mcp_server"],
         # Claude Code ignores "cwd" here (the server starts in the session's cwd, the repo), and
         # the operator's venv has no editable install of the backend: PYTHONPATH finds the package.
         "env": {"HARNESS_API": api_url, "HARNESS_OPERATOR_TOKEN": token, "HARNESS_SLUG": slug,
