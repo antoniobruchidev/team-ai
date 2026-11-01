@@ -11,14 +11,20 @@ import httpx
 
 HOSTED_TYPES = {".png", ".jpg", ".jpeg", ".webp", ".mp4"}
 MAX_AGE_S = 86400
+TMP_PREFIX = ".tmp-"
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*\.(?:png|jpg|jpeg|webp|mp4)")
 
 
-def hosted_name(src: Path) -> str:
+def _suffix(src: Path) -> str:
     suffix = src.suffix.lower()
     if suffix not in HOSTED_TYPES:
         raise ValueError(f"{src.name}: not a hostable type ({suffix or 'no suffix'})")
+    return suffix
+
+
+def hosted_name(src: Path) -> str:
+    suffix = _suffix(src)
     return hashlib.sha256(src.read_bytes()).hexdigest() + suffix
 
 
@@ -34,21 +40,28 @@ def host(src: Path, hosted: Path, base_url: str) -> str:
         raise ValueError(f"{src}: cannot host ({e.strerror})") from e
     if not stat.S_ISREG(mode):
         raise ValueError(f"{src}: not a regular file (symlinks are refused)")
-    name = hosted_name(src)
+    suffix = _suffix(src)
+    data = src.read_bytes()
+    name = hashlib.sha256(data).hexdigest() + suffix
     dest = hosted / name
-    if dest.is_symlink():
-        raise ValueError(f"{dest}: hosted name is a symlink")
-    if dest.exists():
-        os.utime(dest)
-    else:
-        fd, tmp = tempfile.mkstemp(dir=hosted, prefix=".tmp-")
+    try:
+        dmode = os.lstat(dest).st_mode
+    except FileNotFoundError:
+        dmode = None
+    if dmode is None:
+        fd, tmp = tempfile.mkstemp(dir=hosted, prefix=TMP_PREFIX)
         try:
             with os.fdopen(fd, "wb") as f:
-                f.write(src.read_bytes())
+                f.write(data)
+            os.chmod(tmp, 0o644)
             os.replace(tmp, dest)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
+    elif stat.S_ISREG(dmode):
+        os.utime(dest)
+    else:
+        raise ValueError(f"{dest}: hosted name is not a regular file")
     return base_url.rstrip("/") + "/" + name
 
 
@@ -60,7 +73,7 @@ def sweep(hosted: Path, now: float, max_age: float = MAX_AGE_S) -> list[str]:
     except FileNotFoundError:
         return deleted
     for e in entries:
-        if Path(e.name).suffix.lower() not in HOSTED_TYPES:
+        if not (Path(e.name).suffix.lower() in HOSTED_TYPES or e.name.startswith(TMP_PREFIX)):
             continue
         try:
             st = e.stat(follow_symlinks=False)

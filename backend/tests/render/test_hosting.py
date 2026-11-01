@@ -142,3 +142,35 @@ async def test_check_served_ok_sends_range_no_redirect(respx_mock):
     async with httpx.AsyncClient() as c:
         with pytest.raises(ValueError, match="HTTP 302"):
             await hosting.check_served("https://x.test/r.png", c)
+
+
+def test_hosted_file_is_world_readable(tmp_path):
+    import stat as st
+    a = tmp_path / "a.png"
+    a.write_bytes(b"xyz")
+    hosted = tmp_path / "h"
+    hosted.mkdir()
+    hosting.host(a, hosted, "https://x.test")
+    assert st.S_IMODE((hosted / hosting.hosted_name(a)).stat().st_mode) == 0o644
+
+
+def test_host_name_matches_written_bytes(tmp_path):
+    import hashlib
+    a = tmp_path / "a.png"
+    a.write_bytes(b"xyz")
+    hosted = tmp_path / "h"
+    hosted.mkdir()
+    url = hosting.host(a, hosted, "https://x.test")
+    name = url.rsplit("/", 1)[1]
+    assert name == hashlib.sha256((hosted / name).read_bytes()).hexdigest() + ".png"
+
+
+def test_sweep_deletes_old_orphan_tmp_files(tmp_path):
+    now = 10_000_000.0
+    old, fresh = tmp_path / ".tmp-old", tmp_path / ".tmp-fresh"
+    for p in (old, fresh):
+        p.write_bytes(b"x")
+    _old(old, 25 * 3600, now)
+    _old(fresh, 3600, now)
+    assert hosting.sweep(tmp_path, now) == [".tmp-old"]
+    assert fresh.exists() and not old.exists()
