@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
-  return { ...actual, api: { run: vi.fn(), provideInput: vi.fn(), emit: vi.fn(), done: vi.fn(), applyToRun: vi.fn() } }
+  return { ...actual, api: { run: vi.fn(), runs: vi.fn(), provideInput: vi.fn(), emit: vi.fn(), done: vi.fn(), applyToRun: vi.fn() } }
 })
 vi.mock('../api/ws', () => ({ connectRun: vi.fn(() => ({ close: vi.fn() })) }))
 
@@ -239,6 +239,25 @@ describe('useRun store', () => {
     await useRun.getState().attach('run-abc123', titleFor)
     await useRun.getState().reload()
     expect(run).toHaveBeenCalledTimes(1)
+  })
+
+  it('follow attaches to a newer live run once the attached run is finished', async () => {
+    const run = vi.mocked(api.run)
+    run.mockResolvedValueOnce({ run: record('completed'), events: [ev('run_finished', null, null, { status: 'completed' })] })
+    await useRun.getState().attach('run-abc123', titleFor)
+    vi.mocked(api.runs).mockResolvedValueOnce([{ ...record('waiting'), id: 'run-new' }, record('completed')])
+    run.mockResolvedValueOnce({ run: { ...record('waiting'), id: 'run-new' }, events: [ev('run_started', null, null)] })
+    await useRun.getState().follow('w')
+    expect(useRun.getState().run?.id).toBe('run-new')
+  })
+
+  it('follow does not leave a live run', async () => {
+    const run = vi.mocked(api.run)
+    run.mockResolvedValueOnce({ run: record('running'), events: [ev('run_started', null, null)] })
+    await useRun.getState().attach('run-abc123', titleFor)
+    vi.mocked(api.runs).mockResolvedValueOnce([{ ...record('waiting'), id: 'run-new' }, record('running')])
+    await useRun.getState().follow('w')
+    expect(useRun.getState().run?.id).toBe('run-abc123')
   })
 
   it('late provideInput success does not clear a newer pendingInput', async () => {

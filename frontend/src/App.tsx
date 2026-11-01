@@ -19,6 +19,8 @@ import { useOperator } from './store/operator'
 import { isLive, useRun } from './store/run'
 import { useWorkflow } from './store/workflow'
 
+const FOLLOW_EVERY_MS = 3000
+
 /** Loads the run list and re-attaches to a run still in progress (e.g. after a page reload). */
 async function restoreRuns(slug: string): Promise<void> {
   const run = useRun.getState()
@@ -68,6 +70,13 @@ export default function App() {
   }, [])
 
   useEffect(() => () => useRun.getState().detach(), [])
+
+  // Follow runs started elsewhere (the operator's start_run) once the attached run is finished.
+  useEffect(() => {
+    if (!slug) return
+    const every = setInterval(() => void useRun.getState().follow(slug).catch(() => {}), FOLLOW_EVERY_MS)
+    return () => clearInterval(every)
+  }, [slug])
 
   if (popoutSlug) return <TerminalPane slug={popoutSlug} popout />
 

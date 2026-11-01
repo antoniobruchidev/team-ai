@@ -127,6 +127,9 @@ export interface RunState extends RunData {
   reload: () => Promise<void>
   detach: () => void
   loadRuns: (slug: string) => Promise<void>
+  /** Reloads the run list and attaches to the newest run when it is live and the attached run
+   * is not (a run the operator started through the harness never goes through `start`). */
+  follow: (slug: string) => Promise<void>
 }
 
 export const LIVE_STATUSES: readonly RunStatus[] = ['running', 'waiting', 'paused']
@@ -675,6 +678,15 @@ export const useRun = create<RunState>()((set, get) => {
     loadRuns: async (slug) => {
       const runs = await api.runs(slug)
       set({ runs })
+    },
+
+    follow: async (slug) => {
+      await get().loadRuns(slug)
+      const { runs, run, status } = get()
+      const newest = runs[0]
+      if (!newest || !isLive(newest.status) || newest.id === run?.id) return
+      if (run && isLive(status)) return // never yank the owner off a live run
+      await get().attach(newest.id)
     },
   }
 })
