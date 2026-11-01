@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import json
 import os
 import secrets as _random
@@ -20,6 +21,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from urllib.parse import urljoin
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
@@ -42,6 +44,7 @@ DOWNLOAD_TRIES = 3
 DOWNLOAD_BACKOFF_S = 5.0
 DOWNLOAD_TIMEOUT_S = 600.0
 DOWNLOAD_MAX_BYTES = 4 * 1024 ** 3
+DOWNLOAD_MAX_HOPS = 3
 _QUOTED = "video_render:quoted"
 
 
@@ -74,15 +77,23 @@ class _Prep:
     existing: dict | None
     mounts: dict[str, StorageMount]
     lines: list[str] = field(default_factory=list)
+    frame_names: dict[str, str] = field(default_factory=dict)  # field -> sha256 hex + suffix
+    clip_name: str | None = None
 
     @property
     def cost(self) -> float:
         return 0.0 if self.mode != "submit" else self.estimate
 
     def fingerprint(self, config: VideoRenderConfig) -> str:
-        job = (self.existing or {}).get("job_id") if self.mode != "submit" else None
-        return json.dumps({"spec": self.spec, "config": config.model_dump(mode="json"), "mode": self.mode,
-                           "job": job, "cost": self.cost}, sort_keys=True, default=str)
+        """What the card showed and what the run will act on: any difference fails the run."""
+        ex = self.existing or {}
+        return json.dumps({
+            "spec": self.spec, "config": config.model_dump(mode="json"), "mode": self.mode,
+            "cost": self.cost, "lines": list(self.lines),
+            "existing": [ex.get("ok"), ex.get("billed"), ex.get("status"), ex.get("job_id")]
+            if self.existing is not None else None,
+            "frames": self.frame_names, "clip": self.clip_name,
+        }, sort_keys=True, default=str)
 
 
 class _DownloadError(Exception):
@@ -122,6 +133,19 @@ def _frame(frames_root: Path, name: str, value: Any) -> Path:
     if not _regular(real):
         raise NodeError(f"{where}: {value!r} does not exist in the frames folder")
     return real
+
+
+def _content_name(path: Path) -> str:
+    """sha256 hex + suffix of a regular file, read without following a link."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as e:
+        raise NodeError(f"{path.name} cannot be read ({e.strerror})") from None
+    h = hashlib.sha256()
+    with os.fdopen(fd, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest() + path.suffix.lower()
 
 
 def _clip(clips_root: Path, run_id: str) -> Path:
@@ -216,6 +240,12 @@ class VideoRender(NodeType):
         for port in ("runs", "clips", "hosted"):
             if not mounts[port].writable:
                 raise NodeError(f"storage {port}: must be read-write")
+        # The hosted folder is public: it must not be, hold or sit inside a private one.
+        hosted = Path(os.path.realpath(mounts["hosted"].host))
+        for port in ("runs", "clips", "frames"):
+            other = Path(os.path.realpath(mounts[port].host))
+            if _inside(hosted, other) or _inside(other, hosted):
+                raise NodeError(f"storage hosted: the public folder overlaps the {port} folder")
         return mounts
 
     def _prepare(self, ctx, inputs: dict, config: VideoRenderConfig) -> _Prep:
@@ -242,6 +272,7 @@ class VideoRender(NodeType):
             raise NodeError("chain_from: a run cannot chain from itself")
         frames = [(name, _frame(mounts["frames"].host, name, value))
                   for name, value in provider.frame_fields(payload)]
+        frame_names = {name: _content_name(real) for name, real in frames}
         try:
             sent = provider.with_urls(payload, {
                 name: f"{PLACEHOLDER}{i}{real.suffix.lower()}" for i, (name, real) in enumerate(frames)})
@@ -259,6 +290,7 @@ class VideoRender(NodeType):
             except ledger.LedgerError as e:
                 raise NodeError(f"chain_from: {e}") from None
             pred_clip = _clip(mounts["clips"].host, chain_from)
+        clip_name = _content_name(pred_clip) if pred_clip is not None else None
         try:
             existing = ledger.read_result(runs, run_id)
             stored = ledger.read_spec(runs, run_id)
@@ -267,6 +299,7 @@ class VideoRender(NodeType):
         resolution = _resolution(provider, sent)
         model = SEEDANCE_MODEL if provider is SEEDANCE else WAN_MODEL
         lines = [f"{provider.name}: {model}", f"{seconds} s at {resolution}"]
+        lines += [f"{port}: {mounts[port].host}" for port in ("frames", "runs", "clips", "hosted")]
         if chain_from is not None:
             lines.append(f"chains from {chain_from}: its local clip is hosted as first_clip")
         mode = "submit"
@@ -287,7 +320,7 @@ class VideoRender(NodeType):
                 lines.append(f"an earlier attempt for this id ({status}) may already be billed; "
                              "this submits a new request")
         return _Prep(spec, run_id, provider, frames, chain_from, pred_clip, estimate, seconds,
-                     resolution, mode, existing, mounts, lines)
+                     resolution, mode, existing, mounts, lines, frame_names, clip_name)
 
     async def quote(self, ctx, inputs, config) -> Quote:
         prep = self._prepare(ctx, inputs, config)
@@ -302,6 +335,7 @@ class VideoRender(NodeType):
         try:
             run_id = spec.get("id") if isinstance(spec, dict) else json.loads(spec).get("id")
             runs = mounts["runs"].host
+            ledger.check_id(runs, run_id)  # an id that would clash or is malformed: write nothing
             current = ledger.read_result(runs, run_id)
             if current is None or (current.get("ok") is not True and current.get("billed") is False):
                 ledger.write_result(runs, run_id, {"ok": False, "status": "failed", "billed": False,
@@ -320,9 +354,9 @@ class VideoRender(NodeType):
             raise self._unspent(mounts, inputs.get("spec"), f"{e}; nothing was sent") from None
         if quoted is None:
             raise NodeError("no quote for this run's card; nothing was sent")
-        if quoted != prep.fingerprint(config):
-            raise self._unspent(mounts, prep.spec,
-                                "the spec, config or ledger changed since the approved card; nothing was sent")
+        if quoted != prep.fingerprint(config):  # leaves the ledger exactly as the card saw it
+            raise NodeError("the spec, config, files or ledger changed since the approved card; "
+                            "nothing was sent")
         token = self._token(prep.provider)
         async with type(self).client_factory() as client:
             if prep.mode == "submit":
@@ -343,6 +377,11 @@ class VideoRender(NodeType):
                 clip_url = hosting.host(prep.pred_clip, hosted, config.hosted_base_url)
         except (ValueError, OSError) as e:
             raise self._unspent(prep.mounts, prep.spec, f"hosting failed: {e}; nothing was sent") from None
+        hosted_names = {name: url.rsplit("/", 1)[-1] for name, url in urls.items()}
+        if hosted_names != prep.frame_names or (
+                clip_url is not None and clip_url.rsplit("/", 1)[-1] != prep.clip_name):
+            raise self._unspent(prep.mounts, prep.spec,
+                                "a frame or clip changed since the approved card; nothing was sent")
         for url in [*urls.values(), *([clip_url] if clip_url else [])]:
             try:
                 await hosting.check_served(url, client)
@@ -466,16 +505,7 @@ class VideoRender(NodeType):
             fd, tmp = tempfile.mkstemp(dir=clips, prefix=hosting.TMP_PREFIX, suffix=".mp4")
             try:
                 with os.fdopen(fd, "wb") as f:
-                    async with client.stream("GET", url, follow_redirects=True,
-                                             timeout=DOWNLOAD_TIMEOUT_S) as r:
-                        if r.status_code != 200:
-                            raise _DownloadError(f"HTTP {r.status_code}")
-                        size = 0
-                        async for chunk in r.aiter_bytes():
-                            size += len(chunk)
-                            if size > DOWNLOAD_MAX_BYTES:
-                                raise _DownloadError("the clip is larger than 4 GB")
-                            f.write(chunk)
+                    size = await self._fetch(url, f, client)
                 if size == 0:
                     raise _DownloadError("the clip was empty")
                 os.chmod(tmp, 0o644)
@@ -489,6 +519,30 @@ class VideoRender(NodeType):
                 Path(tmp).unlink(missing_ok=True)
                 raise
         raise _DownloadError(last)
+
+    @staticmethod
+    async def _fetch(url: str, f, client: httpx.AsyncClient) -> int:
+        """GET url into f, following at most DOWNLOAD_MAX_HOPS redirects, each one https."""
+        for _hop in range(DOWNLOAD_MAX_HOPS + 1):
+            if not url.startswith("https://"):
+                raise _DownloadError("a redirect left https; refused")
+            async with client.stream("GET", url, follow_redirects=False, timeout=DOWNLOAD_TIMEOUT_S) as r:
+                if r.status_code in (301, 302, 303, 307, 308):
+                    location = r.headers.get("location")
+                    if not location:
+                        raise _DownloadError(f"HTTP {r.status_code} without a location")
+                    url = urljoin(url, location)
+                    continue
+                if r.status_code != 200:
+                    raise _DownloadError(f"HTTP {r.status_code}")
+                size = 0
+                async for chunk in r.aiter_bytes():
+                    size += len(chunk)
+                    if size > DOWNLOAD_MAX_BYTES:
+                        raise _DownloadError("the clip is larger than 4 GB")
+                    f.write(chunk)
+                return size
+        raise _DownloadError(f"more than {DOWNLOAD_MAX_HOPS} redirects")
 
     @staticmethod
     def _archive_clip(clips: Path, run_id: str) -> None:

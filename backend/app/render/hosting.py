@@ -13,6 +13,7 @@ HOSTED_TYPES = {".png", ".jpg", ".jpeg", ".webp", ".mp4"}
 MAX_AGE_S = 86400
 TMP_PREFIX = ".tmp-"
 
+_HASH_NAME = re.compile(r"[0-9a-f]{64}\.(?:png|jpg|jpeg|webp|mp4)")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*\.(?:png|jpg|jpeg|webp|mp4)")
 
 
@@ -66,14 +67,15 @@ def host(src: Path, hosted: Path, base_url: str) -> str:
 
 
 def sweep(hosted: Path, now: float, max_age: float = MAX_AGE_S) -> list[str]:
-    """Delete regular hosted-type files older than max_age; never follows links."""
+    """Delete content-named files (sha256 hex + hosted type) and orphan temp files older than
+    max_age; anything else in the folder is left alone. Never follows links."""
     deleted: list[str] = []
     try:
         entries = list(os.scandir(hosted))
     except FileNotFoundError:
         return deleted
     for e in entries:
-        if not (Path(e.name).suffix.lower() in HOSTED_TYPES or e.name.startswith(TMP_PREFIX)):
+        if not (_HASH_NAME.fullmatch(e.name) or e.name.startswith(TMP_PREFIX)):
             continue
         try:
             st = e.stat(follow_symlinks=False)

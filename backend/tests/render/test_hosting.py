@@ -62,31 +62,37 @@ def test_host_refuses_symlink_and_non_file_sources(tmp_path):
 
 def test_sweep_deletes_only_old_hosted_files(tmp_path):
     now = 10_000_000.0
-    old, fresh, txt = tmp_path / "o.png", tmp_path / "f.png", tmp_path / "t.txt"
-    for p in (old, fresh, txt):
+    o, f, mine = "a" * 64 + ".png", "b" * 64 + ".mp4", "c" * 64 + ".jpg"
+    old, fresh, txt = tmp_path / o, tmp_path / f, tmp_path / "t.txt"
+    other = tmp_path / "keep-me.png"  # an old hosted-type file not named by its hash: never swept
+    upper = tmp_path / ("A" * 64 + ".png")
+    for p in (old, fresh, txt, other, upper):
         p.write_bytes(b"x")
     _old(old, 25 * 3600, now)
     _old(fresh, 3600, now)
     _old(txt, 25 * 3600, now)
+    _old(other, 25 * 3600, now)
+    _old(upper, 25 * 3600, now)
     target = tmp_path / "target.png"
     target.write_bytes(b"x")
     _old(target, 25 * 3600, now)
     # keep target out of the swept dir: link lives in swept dir, target elsewhere
     swept = tmp_path / "s"
     swept.mkdir()
-    for p in (old, fresh, txt):
+    for p in (old, fresh, txt, other, upper):
         p.rename(swept / p.name)
-    link = swept / "l.png"
+    link = swept / mine
     link.symlink_to(target)
     _old(link, 25 * 3600, now)
-    sub = swept / "sub.png"
+    sub = swept / ("d" * 64 + ".png")
     sub.mkdir()
     inner = sub / "i.png"
     inner.write_bytes(b"x")
     _old(inner, 25 * 3600, now)
     _old(sub, 25 * 3600, now)
-    assert hosting.sweep(swept, now) == ["o.png"]
-    assert sorted(p.name for p in swept.iterdir()) == ["f.png", "l.png", "sub.png", "t.txt"]
+    assert hosting.sweep(swept, now) == [o]
+    assert sorted(p.name for p in swept.iterdir()) == sorted(
+        ["A" * 64 + ".png", f, mine, "d" * 64 + ".png", "keep-me.png", "t.txt"])
     assert target.exists() and inner.exists()
 
 

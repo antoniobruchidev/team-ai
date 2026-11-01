@@ -108,3 +108,55 @@ def test_corrupt_result_and_bool_duration(tmp_path):
     ledger.write_result(tmp_path, "003-c", {"ok": True, "duration": 5})
     with pytest.raises(LedgerError, match="number"):
         ledger.predecessor(tmp_path, "003-c", True)
+
+
+def _plant(tmp_path, name):
+    runs = tmp_path / "runs"
+    runs.mkdir(exist_ok=True)
+    target = tmp_path / f"target-{name}"
+    target.write_text('{"secret": "value"}')
+    (runs / name).symlink_to(target)
+    return runs, target
+
+
+@pytest.mark.parametrize("name", ["005-x.json", "005-x.result.json", "005-x.attempts.jsonl"])
+def test_planted_symlinks_are_refused_and_targets_untouched(tmp_path, name):
+    runs, target = _plant(tmp_path, name)
+    if name == "005-x.json":
+        calls = [lambda: ledger.write_spec(runs, {"id": "005-x"}),
+                 lambda: ledger.read_spec(runs, "005-x")]
+    elif name == "005-x.result.json":
+        calls = [lambda: ledger.write_result(runs, "005-x", {"ok": False}),
+                 lambda: ledger.update_result(runs, "005-x", {"ok": False}),
+                 lambda: ledger.read_result(runs, "005-x"),
+                 lambda: ledger.predecessor(runs, "005-x", 8)]
+    else:
+        # refused even with no previous result to archive, and with one
+        calls = [lambda: ledger.write_result(runs, "005-x", {"ok": False})]
+    for call in calls:
+        with pytest.raises(LedgerError, match="regular file"):
+            call()
+    if name == "005-x.attempts.jsonl":
+        (runs / "005-x.result.json").write_text('{"ok": true}')
+        with pytest.raises(LedgerError, match="regular file"):
+            ledger.write_result(runs, "005-x", {"ok": False})
+        assert json.loads((runs / "005-x.result.json").read_text()) == {"ok": True}
+    assert target.read_text() == '{"secret": "value"}'
+    assert (runs / name).is_symlink()
+
+
+def test_planted_folder_is_refused(tmp_path):
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    (runs / "005-x.result.json").mkdir()
+    with pytest.raises(LedgerError, match="regular file"):
+        ledger.read_result(runs, "005-x")
+
+
+def test_writes_leave_no_temp_files(tmp_path):
+    ledger.write_spec(tmp_path, {"id": "005-x"})
+    ledger.write_result(tmp_path, "005-x", {"ok": False})
+    ledger.write_result(tmp_path, "005-x", {"ok": True})
+    ledger.update_result(tmp_path, "005-x", {"billed": True})
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "005-x.attempts.jsonl", "005-x.json", "005-x.result.json"]

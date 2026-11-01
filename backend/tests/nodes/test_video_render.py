@@ -497,16 +497,22 @@ async def test_wan_provisional_written_before_request(respx_mock, mounts, dirs):
 
 @respx.mock(assert_all_mocked=True, assert_all_called=False)
 async def test_frame_gone_after_approval_spends_nothing(respx_mock, mounts, dirs):
+    (dirs["frames"] / "b.png").write_bytes(b"last frame")
+    spec = sd_spec()
+    spec["payload"]["media"]["frame_images"] = [
+        {"input_image": "a.png", "frame": "first"}, {"input_image": "b.png", "frame": "last"}]
     ctx = Ctx(mounts)
     n = node()
-    await n.quote(ctx, {"spec": sd_spec()}, cfg())
-    (dirs["frames"] / "a.png").unlink()  # between the card and the approval
-    with pytest.raises(NodeError, match="a.png"):
-        await n.run(ctx, {"spec": sd_spec()}, cfg())
+    q = await n.quote(ctx, {"spec": spec}, cfg())
+    assert q.cost_usd == pytest.approx(0.996)
+    (dirs["frames"] / "b.png").unlink()  # the second frame, between the card and the approval
+    with pytest.raises(NodeError, match="b.png"):
+        await n.run(ctx, {"spec": spec}, cfg())
     assert respx_mock.calls.call_count == 0
-    assert list(dirs["hosted"].iterdir()) == []
+    assert list(dirs["hosted"].iterdir()) == []  # not even the first frame was published
     r = result(dirs)
     assert r["ok"] is False and r["billed"] is False
+    assert ledger.read_spec(dirs["runs"], "001-cat") is None
 
 
 @respx.mock(assert_all_mocked=True, assert_all_called=False)
@@ -630,3 +636,145 @@ async def test_seed_written_back_into_spec(respx_mock, mounts, dirs):
     assert isinstance(seed, int) and 0 <= seed <= 2147483647
     assert json.loads(post.calls.last.request.content)["seed"] == seed
     assert "seed" not in spec["payload"]  # the input is not mutated
+
+
+# ---------------------------------------------------------------- hardening
+
+
+def _snapshot(folder):
+    return {p.name: (p.is_symlink(), p.read_bytes() if p.is_file() and not p.is_symlink() else None)
+            for p in sorted(folder.iterdir())}
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_planted_result_symlink_fails_quote_before_card(respx_mock, mounts, dirs, tmp_path):
+    target = tmp_path / "secrets.json"
+    target.write_text('{"TOGETHER_API_KEY": "x"}')
+    (dirs["runs"] / "001-cat.result.json").symlink_to(target)
+    with pytest.raises(NodeError, match="regular file"):
+        await node().quote(Ctx(mounts), {"spec": sd_spec()}, cfg())
+    assert target.read_text() == '{"TOGETHER_API_KEY": "x"}'
+    assert respx_mock.calls.call_count == 0
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_ledger_change_after_quote_sends_nothing_and_writes_nothing(respx_mock, mounts, dirs):
+    ctx = Ctx(mounts)
+    n = node()
+    await n.quote(ctx, {"spec": sd_spec()}, cfg())
+    # still a full-price submission, but not the ledger the card saw
+    ledger.write_result(dirs["runs"], "001-cat", {"ok": False, "billed": False, "status": "failed"})
+    before = _snapshot(dirs["runs"])
+    with pytest.raises(NodeError, match="card"):
+        await n.run(ctx, {"spec": sd_spec()}, cfg())
+    assert respx_mock.calls.call_count == 0
+    assert _snapshot(dirs["runs"]) == before
+    assert list(dirs["hosted"].iterdir()) == []
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_frame_bytes_changed_after_quote_sends_nothing(respx_mock, mounts, dirs):
+    ctx = Ctx(mounts)
+    n = node()
+    await n.quote(ctx, {"spec": sd_spec()}, cfg())
+    (dirs["frames"] / "a.png").write_bytes(b"another picture")
+    with pytest.raises(NodeError, match="card"):
+        await n.run(ctx, {"spec": sd_spec()}, cfg())
+    assert respx_mock.calls.call_count == 0 and list(dirs["hosted"].iterdir()) == []
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_hosted_folder_overlapping_a_private_one_is_refused(respx_mock, dirs, tmp_path):
+    (dirs["clips"] / "pub").mkdir()
+    (dirs["hosted"] / "runs").mkdir()
+    for overlap in [{"hosted": dirs["frames"]}, {"hosted": dirs["clips"] / "pub"},
+                    {"runs": dirs["hosted"] / "runs"}, {"hosted": dirs["runs"]}]:
+        paths = {**dirs, **overlap}
+        ms = [StorageMount(p, paths[p], f"/storage/{p}", p != "frames", 1, "folder", storage_id=p)
+              for p in ("runs", "clips", "frames", "hosted")]
+        with pytest.raises(NodeError, match="overlaps"):
+            await node().quote(Ctx(ms), {"spec": sd_spec()}, cfg())
+    assert respx_mock.calls.call_count == 0
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_quote_lines_show_the_folders(respx_mock, mounts, dirs):
+    q = await node().quote(Ctx(mounts), {"spec": sd_spec()}, cfg())
+    for port in ("frames", "runs", "clips", "hosted"):
+        assert f"{port}: {dirs[port]}" in q.lines
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_download_refuses_a_redirect_off_https(respx_mock, mounts, dirs):
+    served(respx_mock)
+    post, poll, cdn = seedance_ok(respx_mock)
+    cdn.mock(return_value=httpx.Response(302, headers={"location": "http://cdn.test/plain.mp4"}))
+    plain = respx_mock.get("http://cdn.test/plain.mp4").mock(return_value=httpx.Response(200, content=b"x"))
+    with pytest.raises(NodeError, match="download"):
+        await quote_and_run(mounts, sd_spec(), cfg())
+    assert plain.call_count == 0 and post.call_count == 1
+    r = result(dirs)
+    assert r["status"] == "download_failed" and r["billed"] is True and "https" in r["error"]
+    assert not (dirs["clips"] / "001-cat.mp4").exists()
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_download_follows_https_redirects(respx_mock, mounts, dirs):
+    served(respx_mock)
+    post, poll, cdn = seedance_ok(respx_mock)
+    cdn.mock(return_value=httpx.Response(302, headers={"location": "/signed/v.mp4"}))
+    respx_mock.get("https://cdn.test/signed/v.mp4").mock(return_value=httpx.Response(200, content=b"SIGNED"))
+    await quote_and_run(mounts, sd_spec(), cfg())
+    assert (dirs["clips"] / "001-cat.mp4").read_bytes() == b"SIGNED"
+
+
+@pytest.mark.parametrize("kept", [
+    {"ok": True, "billed": True, "status": "completed", "duration": 4},
+    {"ok": False, "billed": "unknown", "status": "ambiguous", "cost_estimate": 0.996},
+])
+@pytest.mark.parametrize("failure", ["frame_gone", "unserved"])
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_free_failure_keeps_an_existing_result(respx_mock, mounts, dirs, kept, failure):
+    ledger.write_spec(dirs["runs"], sd_spec())
+    ledger.write_result(dirs["runs"], "001-cat", kept)
+    served(respx_mock, status=404)
+    post = respx_mock.post(SEEDANCE_API).mock(return_value=httpx.Response(200, json={"id": JOB}))
+    ctx = Ctx(mounts)
+    n = node()
+    await n.quote(ctx, {"spec": sd_spec()}, cfg())
+    if failure == "frame_gone":
+        (dirs["frames"] / "a.png").unlink()
+    before = _snapshot(dirs["runs"])
+    with pytest.raises(NodeError, match="nothing was sent"):
+        await n.run(ctx, {"spec": sd_spec()}, cfg())
+    assert post.call_count == 0
+    assert _snapshot(dirs["runs"]) == before
+    assert result(dirs) == kept
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_id_clash_after_quote_writes_no_result(respx_mock, mounts, dirs):
+    ctx = Ctx(mounts)
+    n = node()
+    await n.quote(ctx, {"spec": sd_spec()}, cfg())
+    ledger.write_spec(dirs["runs"], sd_spec(id="001-dog"))  # number 001 is now taken
+    with pytest.raises(NodeError, match="001"):
+        await n.run(ctx, {"spec": sd_spec()}, cfg())
+    assert sorted(p.name for p in dirs["runs"].iterdir()) == ["001-dog.json"]
+    assert respx_mock.calls.call_count == 0
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_approved_card_submits_once_through_the_engine(respx_mock, manager, dirs):
+    served(respx_mock)
+    post, poll, cdn = seedance_ok(respx_mock)
+    record = await manager.start(_render_wf())
+    req = await _requested(manager, record.id)
+    assert post.call_count == 0  # nothing leaves before the yes
+    await manager.decide_write(record.id, req.payload["approval_id"], True, None, "canvas")
+    run, events = await _finished(manager, record.id)
+    assert run.status == "completed", [e.payload for e in events if e.type == "node_failed"]
+    assert post.call_count == 1
+    r = result(dirs)
+    assert r["ok"] is True and r["billed"] is True and r["job_id"] == JOB
+    assert (dirs["clips"] / "001-cat.mp4").read_bytes() == b"MP4-NEW"

@@ -1,7 +1,10 @@
 """Filesystem-only it2v run ledger: specs, results and attempt archives."""
 import json
 import math
+import os
 import re
+import stat
+import tempfile
 from pathlib import Path
 
 ID = re.compile(r"^([0-9]{3})-[a-z0-9][a-z0-9-]*$")
@@ -35,16 +38,58 @@ def _attempts_path(runs: Path, run_id: str) -> Path:
     return Path(runs) / f"{_valid(run_id)}.attempts.jsonl"
 
 
+def _guard(path: Path) -> bool:
+    """True when path is a regular file, False when absent; LedgerError for anything else
+    (a symlink, a folder, a fifo): the ledger never reads or writes through a link."""
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(mode):
+        raise LedgerError(f"{path.name} is not a regular file (symlinks are refused)")
+    return True
+
+
 def _read(path: Path) -> dict | None:
-    if not path.is_file():
+    if not _guard(path):
         return None
     try:
-        data = json.loads(path.read_text())
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as e:
+        raise LedgerError(f"{path.name} cannot be read ({e.strerror})") from e
+    with os.fdopen(fd) as f:
+        text = f.read()
+    try:
+        data = json.loads(text)
     except ValueError as e:
         raise LedgerError(f"{path.name} is not valid JSON: {e}") from e
     if not isinstance(data, dict):
         raise LedgerError(f"{path.name} does not hold a JSON object")
     return data
+
+
+def _write(path: Path, text: str) -> None:
+    """Write via a temp file and os.replace: a planted link is replaced, never written through."""
+    _guard(path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _append(path: Path, line: str) -> None:
+    _guard(path)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+    except OSError as e:
+        raise LedgerError(f"{path.name} cannot be appended to ({e.strerror})") from e
+    with os.fdopen(fd, "a") as f:
+        f.write(line)
 
 
 def check_id(runs: Path, run_id: str) -> None:
@@ -67,7 +112,7 @@ def read_result(runs: Path, run_id: str) -> dict | None:
 
 def write_spec(runs: Path, spec: dict) -> Path:
     path = _spec_path(runs, spec.get("id"))
-    path.write_text(_dump(spec))
+    _write(path, _dump(spec))
     return path
 
 
@@ -75,17 +120,17 @@ def write_result(runs: Path, run_id: str, fields: dict) -> Path:
     path = _result_path(runs, run_id)
     attempts = _attempts_path(runs, run_id)
     previous = _read(path)
+    _guard(attempts)
     if previous is not None:
-        with attempts.open("a") as f:
-            f.write(json.dumps(previous) + "\n")
-    path.write_text(_dump(fields))
+        _append(attempts, json.dumps(previous) + "\n")
+    _write(path, _dump(fields))
     return path
 
 
 def update_result(runs: Path, run_id: str, fields: dict) -> Path:
     path = _result_path(runs, run_id)
     merged = {**(_read(path) or {}), **fields}
-    path.write_text(_dump(merged))
+    _write(path, _dump(merged))
     return path
 
 
