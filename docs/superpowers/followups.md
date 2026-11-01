@@ -22,7 +22,7 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
 - **Prompt-injection detection node.** Until it exists, every write call waiting for the owner
   is the filter.
 - **A trust switch per workflow** (or per node) to skip the write approval for a node the owner
-  trusts.
+  trusts. It must skip no node whose type has `spends_money`: a paid render asks every run.
 - **Tracebacks show the wrong source line** (2026-10-28, run bbc152327688,
   `lib:read-markdown@1`). An error raised at line 13 of the node's code showed
   `self._real.write("LOG " + line + "\n")` for that frame: the line number is right, the text
@@ -106,6 +106,17 @@ Residuals from the Codespace node, Preview and the build route (see `docs/guide/
 - **Node settings `keep`, `time_limit` and `ref` are not in `code_texts`.** The run-time approval card shows them.
 - **`keep_awake` may wake a Codespace whose delete failed.** The next reap retries the delete.
 - **Fine-grained token permission names and machine names are unverified.** Check GitHub's "Permissions required for fine-grained personal access tokens" page and `gh api repos/<owner>/<repo>/codespaces/machines`, then write them into the guide.
+
+## Known gaps from the paid render build
+
+- Storage wires of built-ins without `code_texts` are not part of the approval.
+- A Rejected submission does not restore the previous `ok: true` result; it stays only in `.attempts.jsonl`.
+- Download ignores `StorageMount.cap_bytes`.
+- Ledger and clip FIFO-swap hardening (`O_NONBLOCK` + `fstat`).
+- The hash check runs after hosting publishes.
+- The it2v validation tables and the provider facts (prices, limits, response shapes) were written from the plan without access to it2v's scripts. Recheck them against it2v and the providers' current docs before real use.
+- `hosting.unhost` / `_NAME` accepts non-hash names.
+- PhoneView has no approval surface; phone approvals go via the Telegram page.
 
 ## Packaging
 

@@ -232,6 +232,35 @@ scratch space, unless a Storage node is wired to it.
 - **`list_storage(node_id)`** lists a Storage node's files by name, size and
   date, never their contents. Read a file by wiring it into a node.
 
+## Paid render
+
+The built-in `video_render` node makes one video clip per approval through
+Seedance (Together) or Wan (DeepInfra), and every submission costs money. You
+never see the API keys (the owner sets them on the canvas) and the node never
+gives them to you.
+
+- **Spec.** You send it a JSON object on `spec`: `id`, `brief` (one line),
+  `payload` (the provider's fields), and optionally `chain_from` (the id of an
+  earlier clip, Wan only) and `notes`. Nothing else. The `id` is `NNN-name`
+  (three digits, then lowercase letters, digits and hyphens: `004-door-opens`);
+  a number belongs to one name, and reusing an id re-runs it.
+- **Frames are paths, never URLs.** Frame fields in `payload` name a file
+  relative to the frames folder (`shots/door.png`). A URL, an absolute path or
+  `..` fails. Do not set `first_clip`: `chain_from` makes the node host that
+  clip as `first_clip`.
+- **Wiring.** `operator → video_render → display` with the Display `buttons`
+  `["keep", "another take", "revise"]`, `video_render.clip → display.clip`, and
+  `video_render.result` plus `display.action` into an `unhost` node. `unhost`
+  deletes the hosted copy of a chained clip when the click is `keep`.
+- **Storage.** Four Storage nodes, wired by port: `runs` (read-write, the
+  ledger), `clips` (read-write, finished `<id>.mp4`), `frames` (read, your
+  images) and `hosted` (read-write, the public folder; keep it apart from the
+  other three). `unhost` takes `hosted` too.
+- **Approval.** The node is a `write` node: each run shows the owner a card with
+  the price, and nothing is sent until they approve. A rejected card reaches you
+  as `write rejected: <note>`; the note is an instruction, so change the spec as
+  it says or tell the owner why not. Do not resubmit an unchanged spec.
+
 ## Tickets
 
 File a `bug` or `capability` ticket when only a change to the harness itself
