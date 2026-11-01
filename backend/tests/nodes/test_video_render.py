@@ -30,7 +30,9 @@ from app.render import ledger
 from app.render.providers import SEEDANCE_API, WAN_API
 from app.store.runs import RunStore
 from app.store.secrets import SecretStore
-from tests.engine.test_tool_edges import FakeEscalations, _finished, _requested
+from tests.engine.test_tool_edges import (  # noqa: F401
+    FakeEscalations, _call, _done, _finished, _requested, provider,
+)
 
 BASE = "https://frames.test/f/"
 JOB = "job-1"
@@ -179,7 +181,8 @@ def test_type_declares_money_network_and_secrets():
     assert [(p.name, p.type) for p in ins] == [
         ("spec", "json"), ("runs", "storage"), ("clips", "storage"), ("frames", "storage"),
         ("hosted", "storage")]
-    assert [(p.name, p.type) for p in outs] == [("result", "json"), ("clip", "json"), ("cost", "number")]
+    assert [(p.name, p.type) for p in outs] == [
+        ("result", "json"), ("clip", "json"), ("cost", "number"), ("summary", "text")]
     d = VideoRender.Config(provider="wan")
     assert d.hosted_base_url == "https://antoniobruchidev.mooo.info/f/"
     assert d.poll_every_s == 15 and d.poll_limit_s == 3600
@@ -385,6 +388,11 @@ async def test_one_approval_one_submit(respx_mock, mounts, dirs):
     assert out["clip"] == {"storage": "s-clips", "path": "001-cat.mp4"}
     assert out["cost"] == pytest.approx(0.996)
     assert "tok-together-123" not in json.dumps(r) + json.dumps(out)
+    summary = out["summary"]
+    assert summary.startswith("**001-cat**: a cat walks")
+    assert "ok: yes, billed: yes" in summary and "4 s at 720p" in summary
+    assert "$0.996 estimate" in summary and "`001-cat.mp4`" in summary
+    assert "http" not in summary
     assert not list(dirs["clips"].glob(".tmp-*"))
 
 
@@ -778,3 +786,170 @@ async def test_approved_card_submits_once_through_the_engine(respx_mock, manager
     r = result(dirs)
     assert r["ok"] is True and r["billed"] is True and r["job_id"] == JOB
     assert (dirs["clips"] / "001-cat.mp4").read_bytes() == b"MP4-NEW"
+
+
+# ---------------------------------------------------------------- final review wave
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_summary_carries_reported_cost(respx_mock, mounts, dirs):
+    served(respx_mock)
+    wan_ok(respx_mock, cost=0.47)
+    _, out = await quote_and_run(mounts, wan_spec(), cfg("wan"))
+    assert "$0.500 estimate, $0.470 reported" in out["summary"] and "5 s at 720P" in out["summary"]
+    assert "http" not in out["summary"] and "tok-" not in out["summary"]
+
+
+@pytest.mark.parametrize("resp,kept", [
+    (dict(json={"status": "queued", "ref": "Q-77"}), "Q-77"),
+    (dict(text="<html>job J-9 tok-together-123</html>"), "J-9"),
+])
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_unexpected_2xx_body_is_kept_in_the_result(respx_mock, mounts, dirs, resp, kept):
+    served(respx_mock)
+    post = respx_mock.post(SEEDANCE_API).mock(return_value=httpx.Response(200, **resp))
+    with pytest.raises(NodeError, match="billed"):
+        await quote_and_run(mounts, sd_spec(), cfg())
+    assert post.call_count == 1
+    r = result(dirs)
+    assert r["billed"] == "unknown" and r["status"] == "ambiguous"
+    assert kept in r["error"] and "tok-together-123" not in json.dumps(r)
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_wan_2xx_without_video_url_keeps_the_body(respx_mock, mounts, dirs):
+    served(respx_mock)
+    respx_mock.post(WAN_API).mock(return_value=httpx.Response(200, json={"request_id": "req-55"}))
+    with pytest.raises(NodeError, match="billed"):
+        await quote_and_run(mounts, wan_spec(), cfg("wan"))
+    r = result(dirs)
+    assert r["billed"] == "unknown" and "req-55" in r["error"]
+
+
+@pytest.mark.parametrize("refusal", ["rejected", "spec_error"])
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_refused_respend_restores_the_earlier_success(respx_mock, mounts, dirs, monkeypatch, refusal):
+    served(respx_mock)
+    post, poll, cdn = seedance_ok(respx_mock, body=b"GOOD-TAKE")
+    spec = sd_spec(id="017-door")
+    await quote_and_run(mounts, spec, cfg())
+    good = result(dirs, "017-door")
+    assert good["ok"] is True
+    good_spec = ledger.read_spec(dirs["runs"], "017-door")
+    if refusal == "rejected":
+        post.mock(return_value=httpx.Response(422, text="content policy"))
+    else:
+        from app.render.providers import SEEDANCE
+
+        async def refuse(payload, token, client):
+            raise vr.SpecError("too long for the provider")
+        monkeypatch.setattr(SEEDANCE, "submit", refuse)
+    with pytest.raises(NodeError):
+        await quote_and_run(mounts, spec, cfg())
+    assert result(dirs, "017-door") == good
+    assert ledger.read_spec(dirs["runs"], "017-door") == good_spec
+    lines = [json.loads(x) for x in (dirs["runs"] / "017-door.attempts.jsonl").read_text().splitlines()]
+    assert lines[0] == good  # the archive line stays
+    assert lines[1]["status"] == "rejected" and lines[1]["billed"] is False
+    assert (dirs["clips"] / "017-door.mp4").read_bytes() == b"GOOD-TAKE"
+    q = await node().quote(Ctx(mounts), {"spec": spec}, cfg())
+    assert "re-spends on a run that already succeeded" in q.lines
+    chained = wan_spec(id="018-door-on", chain_from="017-door", payload={"prompt": "on", "duration": 8})
+    q = await node().quote(Ctx(mounts), {"spec": chained}, cfg("wan"))
+    assert q.cost_usd == pytest.approx(0.8)
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_seedance_job_id_is_logged_before_it_is_written(respx_mock, mounts, dirs, monkeypatch):
+    served(respx_mock)
+    seedance_ok(respx_mock)
+    seen = []
+    real = ledger.update_result
+
+    def spy(runs, run_id, fields):
+        if fields.get("status") == "submitted":
+            seen.append(list(ctx.logs))
+        return real(runs, run_id, fields)
+
+    monkeypatch.setattr(vr.ledger, "update_result", spy)
+    ctx = Ctx(mounts)
+    n = node()
+    await n.quote(ctx, {"spec": sd_spec()}, cfg())
+    await n.run(ctx, {"spec": sd_spec()}, cfg())
+    [logs] = seen
+    assert any(JOB in m for m in logs)
+
+
+def _display_wf():
+    wf = _render_wf()
+    nodes = [*wf.nodes, Node(id="show", type="display", title="Take")]
+    edges = [*wf.edges,
+             Edge(id="e-sum", source="render", source_port="summary", target="show", target_port="markdown"),
+             Edge(id="e-clip", source="render", source_port="clip", target="show", target_port="clip")]
+    return wf.model_copy(update={"nodes": nodes, "edges": edges})
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_display_wired_from_summary_and_clip_waits_for_the_render(respx_mock, manager, dirs):
+    served(respx_mock)
+    seedance_ok(respx_mock)
+    record = await manager.start(_display_wf())
+    req = await _requested(manager, record.id)
+    events = await manager.run_store.events(record.id)
+    assert not any(e.node_id == "show" for e in events)  # the card waits; so does the Display
+    await manager.decide_write(record.id, req.payload["approval_id"], True, None, "canvas")
+    run, events = await _finished(manager, record.id)
+    assert run.status == "completed", [e.payload for e in events if e.type == "node_failed"]
+    order = [(e.type, e.node_id) for e in events]
+    assert order.index(("node_finished", "render")) < order.index(("node_started", "show"))
+    [started] = [e for e in events if e.type == "node_started" and e.node_id == "show"]
+    shown = json.dumps(started.payload)
+    assert "001-cat" in shown and "s-clips" in shown
+
+
+class AfterFiles(NodeType):
+    """Text that fires only once the storage source has, so tool inputs are held."""
+    family = "test"
+    name = "after_files"
+    title = "After"
+    inputs = [Port("files", "storage")]
+    outputs = [Port("text", "text")]
+    Config = _Cfg
+
+    async def run(self, ctx, inputs, config):
+        return {"text": "render it"}
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_called_as_a_tool_asks_the_same_card_and_rejection_sends_nothing(
+    respx_mock, manager, dirs, provider  # noqa: F811
+):
+    manager.registry.register(AfterFiles())
+    p = provider(_done("", [_call("c1", "render", spec=sd_spec())]), _done("could not"))
+    edges = [Edge(id="e-after", source="src", source_port="files", target="after", target_port="files"),
+             Edge(id="e-in", source="after", source_port="text", target="llm", target_port="input"),
+             Edge(id="e-goal", source="llm", source_port="text", target="goal", target_port="result"),
+             Edge(id="t", kind="tool", source="render", source_port="tool", target="llm", target_port="tools")]
+    edges += [Edge(id=f"e-{port}", source="src", source_port="files", target="render", target_port=port)
+              for port in ("runs", "clips", "frames", "hosted")]
+    wf = Workflow(name="Render", slug="render", nodes=[
+        Node(id="goal", type="goal", config={"objective": "o"}),
+        Node(id="src", type="spec_source"),
+        Node(id="after", type="after_files"),
+        Node(id="llm", type="llm_call", config={"provider": "fake", "include_goal": False}),
+        Node(id="render", type="video_render", title="Render",
+             config={"provider": "seedance", "hosted_base_url": BASE, "poll_every_s": 0}),
+    ], edges=edges)
+    record = await manager.start(wf)
+    req = await _requested(manager, record.id)
+    assert req.node_id == "render"
+    assert req.payload["quote"]["cost_usd"] == pytest.approx(0.996)
+    [page] = manager.escalations.opened
+    assert "(called by" in page["text"] and "Price: $1.00 (estimate)" in page["text"]
+    await manager.decide_write(record.id, req.payload["approval_id"], False, "not now", "canvas")
+    run, events = await _finished(manager, record.id)
+    assert run.goal_result == "could not"
+    [tool_msg] = [m for m in p.reqs[1].messages if m.role == "tool"]
+    assert "not now" in tool_msg.content and tool_msg.is_error
+    assert respx_mock.calls.call_count == 0
+    assert list(dirs["runs"].iterdir()) == [] and list(dirs["hosted"].iterdir()) == []

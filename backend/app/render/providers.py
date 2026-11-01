@@ -10,6 +10,7 @@ Money safety rules enforced here, at the lowest layer:
 from __future__ import annotations
 
 import copy
+import json
 import re
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -26,6 +27,7 @@ SEEDANCE_TIMEOUT_S = 60.0
 POLL_TIMEOUT_S = 30.0
 INLINE_IMAGE_MAX = 61_440
 _DETAIL_MAX = 500
+_BODY_MAX = 1000  # a 2xx body kept in Ambiguous.detail: the paid response must not be lost
 _JOB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}")
 
 
@@ -74,11 +76,17 @@ class Provider(Protocol):
 # ---------------------------------------------------------------- helpers
 
 
-def _redact(text: str, token: str) -> str:
+def _redact(text: str, token: str, limit: int = _DETAIL_MAX) -> str:
     if token:
         text = text.replace(token, "[redacted]")
     text = re.sub(r"(?i)(bearer|authorization:?)\s+\S+", r"\1 [redacted]", text)
-    return text[:_DETAIL_MAX]
+    return text[:limit]
+
+
+def _body(body: Any, token: str) -> str:
+    """A redacted, size-capped copy of a response body for the ledger."""
+    text = body if isinstance(body, str) else json.dumps(body, default=str)
+    return _redact(text, token, _BODY_MAX)
 
 
 def _is_int(v: Any) -> bool:
@@ -125,13 +133,13 @@ async def _send(client: httpx.AsyncClient, method: str, url: str, token: str,
     return await client.request(method, url, headers=_headers(token), json=json, timeout=timeout)
 
 
-def _json(resp: httpx.Response) -> dict:
+def _json(resp: httpx.Response, token: str = "") -> dict:
     try:
         body = resp.json()
     except ValueError:
-        raise Ambiguous(f"HTTP {resp.status_code}: response was not JSON") from None
+        raise Ambiguous(f"HTTP {resp.status_code}: response was not JSON; body: {_body(resp.text, token)}") from None
     if not isinstance(body, dict):
-        raise Ambiguous(f"HTTP {resp.status_code}: unexpected response shape")
+        raise Ambiguous(f"HTTP {resp.status_code}: unexpected response shape; body: {_body(resp.text, token)}")
     return body
 
 
@@ -147,7 +155,7 @@ async def _submit(client, url, token, payload, timeout) -> dict:
         raise Rejected(f"HTTP {resp.status_code}: {_redact(resp.text, token)}")
     if not 200 <= resp.status_code < 300:
         raise Ambiguous(f"HTTP {resp.status_code}: {_redact(resp.text, token)}")
-    return _json(resp)
+    return _json(resp, token)
 
 
 # ---------------------------------------------------------------- Seedance
@@ -224,7 +232,8 @@ class _Seedance:
         body = await _submit(client, SEEDANCE_API, token, payload, SEEDANCE_TIMEOUT_S)
         out = self._outcome(body)
         if out.job_id is None:
-            raise Ambiguous("accepted response carried no job id; the job may exist and be billed")
+            raise Ambiguous("accepted response carried no job id; the job may exist and be billed; "
+                            f"body: {_body(body, token)}")
         return out
 
     async def poll(self, job_id: str, token: str, client: httpx.AsyncClient) -> Outcome:
@@ -237,7 +246,7 @@ class _Seedance:
             raise Ambiguous(f"poll failed ({type(e).__name__})") from None
         if resp.status_code != 200:
             raise Ambiguous(f"poll HTTP {resp.status_code}: {_redact(resp.text, token)}")
-        out = self._outcome(_json(resp))
+        out = self._outcome(_json(resp, token))
         if out.job_id is None:
             out.job_id = job_id
         return out
@@ -309,7 +318,8 @@ class _Wan:
         body = await _submit(client, WAN_API, token, build_payload(payload), WAN_TIMEOUT_S)
         url = body.get("video_url")
         if not isinstance(url, str) or not url:
-            raise Ambiguous("accepted response carried no video_url; the job may be billed")
+            raise Ambiguous("accepted response carried no video_url; the job may be billed; "
+                            f"body: {_body(body, token)}")
         status = body.get("inference_status")
         cost = status.get("cost") if isinstance(status, dict) else None
         rid = body.get("request_id")

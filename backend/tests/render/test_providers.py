@@ -271,3 +271,23 @@ def test_wan_chain_payload():
     WAN.validate(out)
     with pytest.raises(SpecError, match="exactly one"):
         WAN.validate({**out, "first_frame": "https://h/a.png"})
+
+
+@pytest.mark.parametrize("prov,url,make,resp,kept", [
+    (SEEDANCE, P.SEEDANCE_API, sd, dict(json={"status": "queued", "ref": f"Q-77 {TOKEN}"}), "Q-77"),
+    (WAN, P.WAN_API, wan, dict(json={"request_id": "req-55", "note": f"Bearer {TOKEN}"}), "req-55"),
+    (SEEDANCE, P.SEEDANCE_API, sd, dict(text=f"<html>job J-9 {TOKEN}</html>"), "J-9"),
+    (WAN, P.WAN_API, wan, dict(text=f"<html>req R-3 {TOKEN}</html>"), "R-3"),
+    (WAN, P.WAN_API, wan, dict(json=["req-L1", TOKEN]), "req-L1"),
+    (SEEDANCE, P.SEEDANCE_API, sd, dict(text="x" * 5000 + "TAIL"), "xxxx"),
+])
+async def test_unexpected_2xx_keeps_a_redacted_capped_body(mock, prov, url, make, resp, kept):
+    mock.post(url).respond(200, **resp)
+    async with httpx.AsyncClient() as c:
+        with pytest.raises(Ambiguous) as ei:
+            await prov.submit(make(), TOKEN, c)
+    detail = ei.value.detail
+    assert kept in detail
+    assert TOKEN not in detail and TOKEN not in str(ei.value)
+    body = detail.split("body: ", 1)[1]
+    assert len(body) <= 1000 and "TAIL" not in detail

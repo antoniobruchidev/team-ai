@@ -110,7 +110,6 @@ Residuals from the Codespace node, Preview and the build route (see `docs/guide/
 ## Known gaps from the paid render build
 
 - Storage wires of built-ins without `code_texts` are not part of the approval.
-- A Rejected submission does not restore the previous `ok: true` result; it stays only in `.attempts.jsonl`.
 - Download ignores `StorageMount.cap_bytes`.
 - Ledger and clip FIFO-swap hardening (`O_NONBLOCK` + `fstat`).
 - The hash check runs after hosting publishes.

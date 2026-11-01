@@ -194,6 +194,20 @@ def _resolution(provider: Provider, sent: dict) -> str:
     return sent["resolution"] if provider is SEEDANCE else build_payload(sent)["resolution"]
 
 
+def _summary(prep: _Prep, entry: dict) -> str:
+    """One markdown block for a Display: no URLs, no secrets."""
+    brief = " ".join(str(prep.spec.get("brief", "")).split())[:200]
+    yes = {True: "yes", False: "no"}
+    ok, billed = entry.get("ok"), entry.get("billed")
+    cost = f"${prep.estimate:.3f} estimate"
+    reported = entry.get("cost_reported")
+    if isinstance(reported, (int, float)) and not isinstance(reported, bool):
+        cost += f", ${reported:.3f} reported"
+    return (f"**{prep.run_id}**: {brief}\n\n"
+            f"ok: {yes.get(ok, str(ok))}, billed: {yes.get(billed, str(billed))}, "
+            f"{prep.seconds} s at {prep.resolution}, {cost}, clip `{prep.run_id}.mp4`")
+
+
 class VideoRender(NodeType):
     family = "media"
     name = "video_render"
@@ -203,7 +217,7 @@ class VideoRender(NodeType):
     Config = VideoRenderConfig
     inputs = [Port("spec", "json"), Port("runs", "storage"), Port("clips", "storage"),
               Port("frames", "storage"), Port("hosted", "storage")]
-    outputs = [Port("result", "json"), Port("clip", "json"), Port("cost", "number")]
+    outputs = [Port("result", "json"), Port("clip", "json"), Port("cost", "number"), Port("summary", "text")]
     ui = {"color": "#e0736b"}
     spends_money = True
     secrets: SecretStore | None = None
@@ -401,6 +415,8 @@ class VideoRender(NodeType):
             prep.provider.validate(sent)
         except SpecError as e:
             raise self._unspent(prep.mounts, prep.spec, f"spec: {e}; nothing was sent") from None
+        previous_spec = ledger.read_spec(runs, prep.run_id)
+        previous = ledger.read_result(runs, prep.run_id)
         ledger.write_spec(runs, spec)
         provisional = {"ok": False, "status": "submitting", "billed": "unknown", "cost_estimate": prep.estimate}
         if clip_url is not None:
@@ -410,9 +426,11 @@ class VideoRender(NodeType):
             out = await prep.provider.submit(sent, token, client)  # exactly once, never retried
         except Rejected as e:
             ledger.update_result(runs, prep.run_id, {"billed": False, "status": "rejected", "error": e.detail})
+            self._restore(runs, prep.run_id, previous, previous_spec)
             raise NodeError(f"{prep.provider.name} refused the request: {e.detail}") from None
         except SpecError as e:
             ledger.update_result(runs, prep.run_id, {"billed": False, "status": "rejected", "error": str(e)})
+            self._restore(runs, prep.run_id, previous, previous_spec)
             raise NodeError(f"spec: {e}; nothing was sent") from None
         except Ambiguous as e:
             ledger.update_result(runs, prep.run_id, {"billed": "unknown", "status": "ambiguous", "error": e.detail})
@@ -422,9 +440,9 @@ class VideoRender(NodeType):
             ledger.update_result(runs, prep.run_id, {"billed": "unknown", "status": "ambiguous", "error": detail})
             raise NodeError(f"the submission may have been billed ({detail}); it is not resubmitted") from None
         if prep.provider is SEEDANCE:
+            ctx.log(f"job {out.job_id} accepted")  # first, so the id survives a failing write
             ledger.update_result(runs, prep.run_id, {"status": "submitted", "job_id": out.job_id})
             prep.existing = ledger.read_result(runs, prep.run_id)
-            ctx.log(f"job {out.job_id} accepted")
             await self._poll(ctx, prep, config, token, client)
         else:
             ledger.update_result(runs, prep.run_id, {
@@ -432,6 +450,16 @@ class VideoRender(NodeType):
                 "video_url": out.video_url, "cost_reported": out.cost_reported,
             })
             prep.existing = ledger.read_result(runs, prep.run_id)
+
+    @staticmethod
+    def _restore(runs: Path, run_id: str, previous: dict | None, previous_spec: dict | None) -> None:
+        """A refused re-spend cost nothing: an earlier success becomes the current entry again
+        (the refused attempt and the archive line stay in .attempts.jsonl)."""
+        if previous is None or previous.get("ok") is not True:
+            return
+        ledger.write_result(runs, run_id, previous)
+        if previous_spec is not None:
+            ledger.write_spec(runs, previous_spec)
 
     async def _poll(self, ctx, prep: _Prep, config, token: str, client: httpx.AsyncClient) -> None:
         """Poll a Seedance job until done. Polls cost nothing and may retry; never submits."""
@@ -492,6 +520,7 @@ class VideoRender(NodeType):
             "result": out,
             "clip": {"storage": prep.mounts["clips"].storage_id, "path": f"{prep.run_id}.mp4"},
             "cost": prep.estimate,
+            "summary": _summary(prep, entry),
         }
 
     async def _download(self, url: Any, clips: Path, run_id: str, client: httpx.AsyncClient) -> None:

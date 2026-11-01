@@ -17,7 +17,8 @@ class Display(NodeType):
         "Shows markdown to the owner in a window on the canvas. Wire the output you want them to read into it. "
         "With `buttons` set (e.g. [\"previous\", \"next\"]) the window shows those buttons and the node waits "
         "for a click, then emits the button's label on `action`. "
-        "Wire a video_render `clip` into `clip` to play the take in the window above the markdown."
+        "Wire a video_render `clip` into `clip` to play the take in the window above the markdown, and its "
+        "`summary` into `markdown` so the window waits for the render."
     )
     inputs = [Port("markdown", "text"), Port("clip", "json", required=False)]
     outputs = [Port("action", "text")]

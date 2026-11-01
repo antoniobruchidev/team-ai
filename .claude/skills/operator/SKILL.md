@@ -248,10 +248,13 @@ gives them to you.
   relative to the frames folder (`shots/door.png`). A URL, an absolute path or
   `..` fails. Do not set `first_clip`: `chain_from` makes the node host that
   clip as `first_clip`.
-- **Wiring.** `operator → video_render → display` with the Display `buttons`
-  `["keep", "another take", "revise"]`, `video_render.clip → display.clip`, and
-  `video_render.result` plus `display.action` into an `unhost` node. `unhost`
-  deletes the hosted copy of a chained clip when the click is `keep`.
+- **Wiring.** Your output port → `video_render.spec`. Then
+  `video_render.summary → display.markdown` and `video_render.clip → display.clip`
+  (Display `buttons` `["keep", "another take", "revise"]`), so the Display waits
+  for the render; never feed `display.markdown` from your own port, or the window
+  opens before the clip exists. `video_render.result → unhost.result` and
+  `display.action → unhost.action`: `unhost` deletes the hosted copy of a chained
+  clip when the click is `keep`.
 - **Storage.** Four Storage nodes, wired by port: `runs` (read-write, the
   ledger), `clips` (read-write, finished `<id>.mp4`), `frames` (read, your
   images) and `hosted` (read-write, the public folder; keep it apart from the
