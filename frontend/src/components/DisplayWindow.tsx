@@ -16,20 +16,38 @@ function asMarkdown(value: unknown): string {
   return `${fence}json\n${body}\n${fence}`
 }
 
-/** The clip value is upstream data: only a plain video file inside a storage folder gets a URL. */
-function clipSrc(slug: string, clip: unknown): string | null {
-  if (typeof clip !== 'object' || clip === null) return null
-  const { storage, path } = clip as { storage?: unknown; path?: unknown }
+type MediaKind = 'image' | 'audio' | 'video'
+interface Media { kind: MediaKind; src: string }
+
+const KINDS: Record<string, MediaKind> = {
+  png: 'image', jpg: 'image', jpeg: 'image', webp: 'image',
+  wav: 'audio', mp3: 'audio', ogg: 'audio', m4a: 'audio',
+  mp4: 'video', webm: 'video',
+}
+
+/** One `{storage, path}` is upstream data: only a plain image, audio or video file inside a storage folder gets a URL. */
+function mediaOf(slug: string, item: unknown): Media | null {
+  if (typeof item !== 'object' || item === null) return null
+  const { storage, path } = item as { storage?: unknown; path?: unknown }
   if (typeof storage !== 'string' || !/^[A-Za-z0-9_-]+$/.test(storage)) return null
-  if (typeof path !== 'string' || !/\.(mp4|webm)$/i.test(path)) return null
+  if (typeof path !== 'string') return null
+  const ext = /\.([A-Za-z0-9]+)$/.exec(path)?.[1].toLowerCase() ?? ''
+  const kind = KINDS[ext]
+  if (!kind) return null
   if (path.startsWith('/') || /[\\\0]/.test(path) || /^[a-z][a-z0-9+.-]*:/i.test(path)) return null
   if (path.split('/').some((seg) => seg === '' || seg === '..' || seg === '.')) return null
-  return storageFileUrl(slug, storage, path)
+  return { kind, src: storageFileUrl(slug, storage, path) }
+}
+
+/** The `clip` input: one `{storage, path}` or a list of them; entries that are not safe media are dropped. */
+function mediaList(slug: string, clip: unknown): Media[] {
+  const items = Array.isArray(clip) ? clip : [clip]
+  return items.map((i) => mediaOf(slug, i)).filter((m): m is Media => m !== null)
 }
 
 interface Shown {
   text: string | null // null: nothing to show yet
-  clip?: string | null // the playable URL of the node's `clip` input
+  media?: Media[] // the node's `clip` input, as viewable or playable files
   finishedAt: number | null
   error?: string
 }
@@ -80,7 +98,7 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
         } else {
           const value = isBlob(raw) ? (await api.blob(last.run_id, raw.$blob)).value : raw
           if (stale) return
-          setShown({ text: asMarkdown(value), finishedAt: last.finished_at, clip: clipSrc(slug, last.inputs?.clip) })
+          setShown({ text: asMarkdown(value), finishedAt: last.finished_at, media: mediaList(slug, last.inputs?.clip) })
         }
         loaded.current = true
       } catch (err) {
@@ -113,7 +131,11 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
       onClose={() => closeDisplay(nodeId)}
       collapse={{ collapsed, marked, onToggle: () => { setCollapsed(!collapsed); setMarked(false) } }}
     >
-      {shown?.clip && <video className="dw-clip" src={shown.clip} controls preload="metadata" />}
+      {shown?.media?.map((m, i) =>
+        m.kind === 'image' ? <img key={i} className="dw-clip" src={m.src} alt="" />
+        : m.kind === 'audio' ? <audio key={i} className="dw-audio" src={m.src} controls preload="metadata" />
+        : <video key={i} className="dw-clip" src={m.src} controls preload="metadata" />,
+      )}
       {pending && options.length > 0 ? (
         <Markdown text={pending.prompt} />
       ) : shown === null ? null : shown.error ? (

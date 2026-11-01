@@ -18,7 +18,9 @@ class Display(NodeType):
         "With `buttons` set (e.g. [\"previous\", \"next\"]) the window shows those buttons and the node waits "
         "for a click, then emits the button's label on `action`. "
         "Wire a video_render `clip` into `clip` to play the take in the window above the markdown, and its "
-        "`summary` into `markdown` so the window waits for the render."
+        "`summary` into `markdown` so the window waits for the render. `clip` also takes any `{storage, path}` "
+        "(or a list of them) naming an image (png, jpg, jpeg, webp), audio (wav, mp3, ogg, m4a) or video "
+        "(mp4, webm) file in a Storage node; each is shown in order above the markdown."
     )
     inputs = [Port("markdown", "text"), Port("clip", "json", required=False)]
     outputs = [Port("action", "text")]

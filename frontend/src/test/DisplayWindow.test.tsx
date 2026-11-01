@@ -233,6 +233,17 @@ describe('Display windows', () => {
       expect(video()!.compareDocumentPosition(btn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     })
 
+    it('shows an image and an audio player from a list, in order, dropping unsafe entries', async () => {
+      await open([{ storage: 'clips', path: 'f.PNG' }, { storage: 'clips', path: 'a/s.wav' }, { storage: 'clips', path: '../x.png' }])
+      const img = document.querySelector('img.dw-clip')!
+      const au = document.querySelector('audio')!
+      expect(img.getAttribute('src')).toBe(storageFileUrl('w', 'clips', 'f.PNG'))
+      expect(au.getAttribute('src')).toBe(storageFileUrl('w', 'clips', 'a/s.wav'))
+      expect(au).toHaveAttribute('controls')
+      expect(document.querySelectorAll('img.dw-clip, audio, video')).toHaveLength(2)
+      expect(img.compareDocumentPosition(au) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
     it.each([
       ['dot-dot', { storage: 'clips', path: '../x.mp4' }],
       ['nested dot-dot', { storage: 'clips', path: 'a/../../x.mp4' }],
@@ -240,7 +251,7 @@ describe('Display windows', () => {
       ['backslash', { storage: 'clips', path: 'a\\b.mp4' }],
       ['scheme', { storage: 'clips', path: 'https://evil/x.mp4' }],
       ['NUL', { storage: 'clips', path: 'a\0.mp4' }],
-      ['not a video', { storage: 'clips', path: 'a.html' }],
+      ['not media', { storage: 'clips', path: 'a.html' }],
       ['empty storage', { storage: '', path: 'a.mp4' }],
       ['storage with slash', { storage: 'a/b', path: 'a.mp4' }],
       ['storage dot-dot', { storage: '..', path: 'a.mp4' }],
@@ -249,9 +260,9 @@ describe('Display windows', () => {
       ['non-string storage', { storage: 3, path: 'a.mp4' }],
       ['non-string path', { storage: 'clips', path: null }],
       ['a string', 'a.mp4'],
-    ])('renders no video for %s', async (_n, clip) => {
+    ])('renders no media for %s', async (_n, clip) => {
       await open(clip)
-      expect(video()).toBeNull()
+      expect(document.querySelector('video, audio, img.dw-clip')).toBeNull()
     })
   })
 })
