@@ -1,0 +1,144 @@
+import os
+
+import httpx
+import pytest
+import respx
+
+from app.render import hosting
+
+
+def _old(p, age_s, now):
+    os.utime(p, (now - age_s, now - age_s), follow_symlinks=False)
+
+
+def test_same_bytes_same_name_no_second_copy(tmp_path):
+    a, b = tmp_path / "a.PNG", tmp_path / "b.png"
+    a.write_bytes(b"xyz")
+    b.write_bytes(b"xyz")
+    hosted = tmp_path / "h"
+    hosted.mkdir()
+    u1 = hosting.host(a, hosted, "https://x.test/pub/")
+    u2 = hosting.host(b, hosted, "https://x.test/pub")
+    assert u1 == u2 == "https://x.test/pub/" + hosting.hosted_name(a)
+    assert hosting.hosted_name(a).endswith(".png")
+    assert len(list(hosted.iterdir())) == 1
+
+
+def test_host_touches_mtime_when_present(tmp_path):
+    a = tmp_path / "a.png"
+    a.write_bytes(b"xyz")
+    hosted = tmp_path / "h"
+    hosted.mkdir()
+    hosting.host(a, hosted, "https://x.test")
+    dest = hosted / hosting.hosted_name(a)
+    os.utime(dest, (1, 1))
+    hosting.host(a, hosted, "https://x.test")
+    assert dest.stat().st_mtime > 1000
+
+
+def test_refuses_other_types(tmp_path):
+    t = tmp_path / "a.txt"
+    t.write_text("x")
+    with pytest.raises(ValueError):
+        hosting.hosted_name(t)
+    with pytest.raises(ValueError):
+        hosting.host(t, tmp_path, "https://x.test")
+
+
+def test_host_refuses_symlink_and_non_file_sources(tmp_path):
+    real = tmp_path / "real.png"
+    real.write_bytes(b"x")
+    link = tmp_path / "link.png"
+    link.symlink_to(real)
+    d = tmp_path / "dir.png"
+    d.mkdir()
+    hosted = tmp_path / "h"
+    hosted.mkdir()
+    for bad in (link, d, tmp_path / "missing.png"):
+        with pytest.raises(ValueError):
+            hosting.host(bad, hosted, "https://x.test")
+    assert list(hosted.iterdir()) == []
+
+
+def test_sweep_deletes_only_old_hosted_files(tmp_path):
+    now = 10_000_000.0
+    old, fresh, txt = tmp_path / "o.png", tmp_path / "f.png", tmp_path / "t.txt"
+    for p in (old, fresh, txt):
+        p.write_bytes(b"x")
+    _old(old, 25 * 3600, now)
+    _old(fresh, 3600, now)
+    _old(txt, 25 * 3600, now)
+    target = tmp_path / "target.png"
+    target.write_bytes(b"x")
+    _old(target, 25 * 3600, now)
+    # keep target out of the swept dir: link lives in swept dir, target elsewhere
+    swept = tmp_path / "s"
+    swept.mkdir()
+    for p in (old, fresh, txt):
+        p.rename(swept / p.name)
+    link = swept / "l.png"
+    link.symlink_to(target)
+    _old(link, 25 * 3600, now)
+    sub = swept / "sub.png"
+    sub.mkdir()
+    inner = sub / "i.png"
+    inner.write_bytes(b"x")
+    _old(inner, 25 * 3600, now)
+    _old(sub, 25 * 3600, now)
+    assert hosting.sweep(swept, now) == ["o.png"]
+    assert sorted(p.name for p in swept.iterdir()) == ["f.png", "l.png", "sub.png", "t.txt"]
+    assert target.exists() and inner.exists()
+
+
+def test_sweep_missing_folder(tmp_path):
+    assert hosting.sweep(tmp_path / "nope", 1.0) == []
+
+
+def test_unhost_refuses_paths(tmp_path):
+    hosted = tmp_path / "h"
+    hosted.mkdir()
+    outside = tmp_path / "x.png"
+    outside.write_bytes(b"x")
+    (hosted / "a.png").write_bytes(b"x")
+    for bad in ["../x.png", "a/b.png", "..", "", "a.png\n", "a.txt", "/abs.png", "..\\x.png", ".png"]:
+        assert hosting.unhost(hosted, bad) is False
+    assert outside.exists() and (hosted / "a.png").exists()
+
+
+def test_unhost_refuses_symlink_and_absent(tmp_path):
+    hosted = tmp_path / "h"
+    hosted.mkdir()
+    target = tmp_path / "t.png"
+    target.write_bytes(b"x")
+    (hosted / "l.png").symlink_to(target)
+    assert hosting.unhost(hosted, "l.png") is False
+    assert target.exists()
+    assert hosting.unhost(hosted, "nope.png") is False
+
+
+def test_unhost_deletes_plain_name(tmp_path):
+    (tmp_path / "a.mp4").write_bytes(b"x")
+    assert hosting.unhost(tmp_path, "a.mp4") is True
+    assert not (tmp_path / "a.mp4").exists()
+
+
+@respx.mock(assert_all_mocked=True)
+async def test_check_served_raises_on_404(respx_mock):
+    respx_mock.get("https://x.test/a.png").mock(return_value=httpx.Response(404))
+    async with httpx.AsyncClient() as c:
+        with pytest.raises(ValueError, match="did not serve: HTTP 404"):
+            await hosting.check_served("https://x.test/a.png", c)
+
+
+@respx.mock(assert_all_mocked=True)
+async def test_check_served_ok_sends_range_no_redirect(respx_mock):
+    route = respx_mock.get("https://x.test/a.png").mock(return_value=httpx.Response(206))
+    async with httpx.AsyncClient() as c:
+        await hosting.check_served("https://x.test/a.png", c)
+    assert route.calls[0].request.headers["range"] == "bytes=0-0"
+    respx_mock.get("https://x.test/r.png").mock(
+        return_value=httpx.Response(302, headers={"location": "https://x.test/a.png"})
+    )
+    async with httpx.AsyncClient() as c:
+        with pytest.raises(ValueError, match="HTTP 302"):
+            await hosting.check_served("https://x.test/r.png", c)
