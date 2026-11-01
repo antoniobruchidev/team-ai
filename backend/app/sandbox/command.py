@@ -93,9 +93,11 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
     rules, routes = ("" if lan else LAN_RULES), list(blocked or [])
     if host_ports and routes:
         rules, routes = host_port_rules(lan, routes, sorted(set(host_ports))), []
+    # -T forwards the node's own 127.0.0.1:<port> to the host's loopback, for exactly the host_ports.
+    loopback = ",".join(str(p) for p in sorted(set(host_ports))) if host_ports else "none"
     if network:
         cmd += ["pasta", "--quiet", "--foreground", "--config-net", "--no-map-gw",
-                "-t", "none", "-u", "none", "-T", "none", "-U", "none", "--dns-forward", DNS_FORWARD, "--",
+                "-t", "none", "-u", "none", "-T", loopback, "-U", "none", "--dns-forward", DNS_FORWARD, "--",
                 "sh", "-c", BLOCK_SCRIPT, "sh", ip, nft, rules, *routes, "--"]
     cmd += ["bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--new-session",
             "--clearenv"]

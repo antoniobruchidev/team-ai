@@ -249,6 +249,13 @@ def test_command_without_host_ports_unchanged():
     assert "dport { " not in _wrapper(_cmd(network=True, blocked=hosts))[6]
 
 
+def test_command_host_ports_forward_loopback():
+    head = lambda cmd: cmd[cmd.index("pasta"):cmd.index("bwrap")]
+    assert _has_seq(head(_cmd(network=True, host_ports=[8188, 8188])), "-T", "8188")
+    assert _has_seq(head(_cmd(network=True, host_ports=[9000, 8188])), "-T", "8188,9000")
+    assert _has_seq(head(_cmd(network=True)), "-T", "none")
+
+
 def test_command_host_ports_need_network():
     with pytest.raises(ValueError):
         _cmd(network=False, host_ports=[8188])
