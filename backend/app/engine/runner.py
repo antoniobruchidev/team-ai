@@ -416,7 +416,8 @@ class RunManager:
         net = network_text(*network) if network is not None else self._network_text(live, node_id)
         price = ""
         if quote is not None:
-            price = f"Price: ${quote.cost_usd:.2f} (estimate). " + "".join(f"{line}. " for line in quote.lines)
+            price = f"Price: ${quote.cost_usd:.2f} (estimate). " + "".join(
+                f"{clip(' '.join(visible(line).split()), 200)}. " for line in quote.lines)
         text = (f"{clip(" ".join(visible(live.workflow.name).split()), 80)}: {title(node_id)} wants to run{caller}. "
                 f"{price}"
                 f"{net + '. ' if net else ''}"

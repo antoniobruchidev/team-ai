@@ -49,6 +49,20 @@ class BadQuoteWrite(QuotedWrite):
         raise NodeError("bad spec")
 
 
+class NoQuoteWrite(QuotedWrite):
+    name = "no_quote_write"
+
+    async def quote(self, ctx, inputs, config):
+        return None
+
+
+class MessyQuoteWrite(QuotedWrite):
+    name = "messy_quote_write"
+
+    async def quote(self, ctx, inputs, config):
+        return Quote(2, ("a\u202eb\nc", "x" * 500))
+
+
 class BadQuoteRead(_Base):
     name = "bad_quote_read"
 
@@ -68,7 +82,7 @@ async def run_store(tmp_path):
 async def manager(run_store):
     registry = Registry()
     register_builtin(registry)
-    for t in (QuotedWrite(), BadQuoteWrite(), BadQuoteRead()):
+    for t in (QuotedWrite(), BadQuoteWrite(), BadQuoteRead(), NoQuoteWrite(), MessyQuoteWrite()):
         registry.register(t)
     m = RunManager(registry, run_store, Catalog(Settings().models_yaml), {})
     gate = CodeGate()
@@ -77,6 +91,23 @@ async def manager(run_store):
     m.escalations = FakeEscalations()
     yield m
     await m.shutdown()
+
+
+def _tool_wf(node_type):
+    return Workflow(
+        name="Flow", slug="flow",
+        nodes=[
+            Node(id="goal", type="goal", config={"objective": "o"}),
+            Node(id="src", type="text", config={"text": "hi"}),
+            Node(id="llm", type="llm_call", config={"provider": "fake", "include_goal": False}),
+            Node(id="q", type=node_type, title="Render"),
+        ],
+        edges=[
+            Edge(id="e1", source="src", source_port="text", target="llm", target_port="input"),
+            Edge(id="e2", source="llm", source_port="text", target="goal", target_port="result"),
+            Edge(id="t", kind="tool", source="q", source_port="tool", target="llm", target_port="tools"),
+        ],
+    )
 
 
 def _wf(node_type):
@@ -116,7 +147,6 @@ async def test_quote_error_fails_before_any_card(manager):
 
 async def test_tool_call_gets_the_same_quote(manager, provider):  # noqa: F811
     provider(_done("", [_call("c1", "render", input="one")]), _done("never"))
-    wf = _wf("quoted_write")
     wf = Workflow(
         name="Flow", slug="flow",
         nodes=[
@@ -153,3 +183,33 @@ def test_export_carries_spends_money_and_secrets():
     assert entries
     for e in entries:
         assert e["spends_money"] is False and e["secrets"] == []
+
+
+async def test_tool_call_quote_error_is_refused_to_the_llm(manager, provider):  # noqa: F811
+    p = provider(_done("", [_call("c1", "render", input="one")]), _done("could not"))
+    record = await manager.start(_tool_wf("bad_quote_write"))
+    run, events = await _finished(manager, record.id)
+    assert run.status == "completed" and run.goal_result == "could not"
+    [tool_msg] = [m for m in p.reqs[1].messages if m.role == "tool"]
+    assert "bad spec" in tool_msg.content and tool_msg.is_error
+    assert not any(e.type == "write_approval_requested" for e in events)
+    assert manager.escalations.opened == []
+
+
+async def test_quote_lines_are_cleaned_and_capped_on_the_page(manager):
+    record = await manager.start(_wf("messy_quote_write"))
+    await _requested(manager, record.id)
+    [page] = manager.escalations.opened
+    assert "Price: $2.00 (estimate). ab c. " + "x" * 199 + "…. " in page["text"]
+    assert "\u202e" not in page["text"]
+    await manager.stop(record.id)
+    await _finished(manager, record.id)
+
+
+async def test_no_quote_means_no_quote_key(manager):
+    record = await manager.start(_wf("no_quote_write"))
+    req = await _requested(manager, record.id)
+    assert "quote" not in req.payload
+    assert "Price:" not in manager.escalations.opened[0]["text"]
+    await manager.stop(record.id)
+    await _finished(manager, record.id)
