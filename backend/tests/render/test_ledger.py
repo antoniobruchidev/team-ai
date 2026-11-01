@@ -7,7 +7,7 @@ from app.render.ledger import LedgerError
 
 
 def test_check_id_refuses_bad_pattern(tmp_path):
-    for bad in ["12-a", "abc", "012_a", "012-", "012-A", "../012-a", "012-a/b"]:
+    for bad in ["12-a", "abc", "012_a", "012-", "012-A", "../012-a", "012-a/b", "012-a\n"]:
         with pytest.raises(LedgerError, match="run id"):
             ledger.check_id(tmp_path, bad)
     ledger.check_id(tmp_path, "012-a")
@@ -68,3 +68,37 @@ def test_predecessor_rules(tmp_path):
     with pytest.raises(LedgerError, match="longer than"):
         ledger.predecessor(tmp_path, "001-a", 5)
     assert ledger.predecessor(tmp_path, "001-a", 6)["duration"] == 5
+
+
+EVIL = ["../evil", "../../x", "a/b", "012-a\n", ""]
+
+
+def test_every_entry_point_refuses_bad_ids(tmp_path):
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    for bad in EVIL:
+        for call in (
+            lambda: ledger.read_spec(runs, bad),
+            lambda: ledger.read_result(runs, bad),
+            lambda: ledger.write_spec(runs, {"id": bad}),
+            lambda: ledger.write_result(runs, bad, {"status": "ok"}),
+            lambda: ledger.update_result(runs, bad, {"a": 1}),
+            lambda: ledger.predecessor(runs, bad, 6),
+        ):
+            with pytest.raises(LedgerError, match="run id"):
+                call()
+    assert list(tmp_path.rglob("*.json*")) == []
+    assert list(runs.iterdir()) == []
+
+
+def test_corrupt_result_and_bool_duration(tmp_path):
+    (tmp_path / "001-a.result.json").write_text("{nope")
+    with pytest.raises(LedgerError, match="not valid JSON"):
+        ledger.read_result(tmp_path, "001-a")
+    ledger.write_spec(tmp_path, {"id": "002-b"})
+    (tmp_path / "002-b.result.json").write_text(json.dumps({"status": "ok", "duration": True}))
+    with pytest.raises(LedgerError, match="outside 2-10"):
+        ledger.predecessor(tmp_path, "002-b", 6)
+    ledger.write_result(tmp_path, "003-c", {"status": "ok", "duration": 5})
+    with pytest.raises(LedgerError, match="number"):
+        ledger.predecessor(tmp_path, "003-c", True)
