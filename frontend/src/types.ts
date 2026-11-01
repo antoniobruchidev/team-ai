@@ -18,6 +18,10 @@ export interface NodeTypeInfo {
   ui: Record<string, unknown>
   /** The card offers a `tools` handle: tool edges may end here (llm_call). */
   accepts_tools?: boolean
+  /** Running this node spends real money (video_render). */
+  spends_money?: boolean
+  /** Secrets a built-in declares (a library node declares its own under `library`). */
+  secrets?: string[]
   /** Set on a library node type (`lib:<name>@<v>`); null on every other. */
   library?: { name: string; version: number; effect: 'read' | 'write'; secrets: string[]; packages: string[]; network?: boolean; lan?: boolean } | null
 }

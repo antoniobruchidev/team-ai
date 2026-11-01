@@ -7,7 +7,7 @@ import LibraryView from './LibraryView'
 export const LIBRARY_SEARCH_ID = 'library-search'
 export const NODE_DRAG_MIME = 'application/harness-node'
 
-const FAMILY_ORDER = ['goal', 'context', 'inference', 'classify', 'code', 'external', 'control', 'evaluate', 'library', 'output']
+const FAMILY_ORDER = ['goal', 'context', 'inference', 'classify', 'code', 'external', 'media', 'control', 'evaluate', 'library', 'output']
 
 function familyRank(family: string): number {
   const i = FAMILY_ORDER.indexOf(family)

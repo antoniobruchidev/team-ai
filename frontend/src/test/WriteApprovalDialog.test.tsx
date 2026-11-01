@@ -154,3 +154,31 @@ describe('WriteApprovalDialog network text', () => {
   })
 })
 
+
+describe('WriteApprovalDialog price', () => {
+  const quote = { cost_usd: 1.245, lines: ['video_render · 5s', 're-spends on a run that already succeeded', '<b>x</b>'] }
+
+  it('keeps the quote from the event on the pending write', async () => {
+    await feed(ev('write_approval_requested', { approval_id: 12, inputs: {}, quote }))
+    expect(useRun.getState().pendingWrites[0].quote).toEqual(quote)
+  })
+
+  it('shows the price first, rounded to cents, with each line as plain text', async () => {
+    render(<WriteApprovalDialog />)
+    await feed(ev('write_approval_requested', { approval_id: 12, inputs: { body: 'hello' }, quote }))
+    const price = screen.getByText('Price: $1.25 (estimate)')
+    expect(screen.getByText('re-spends on a run that already succeeded')).toBeInTheDocument()
+    expect(screen.getByText('<b>x</b>')).toBeInTheDocument()
+    const block = price.closest('.wa-price') as HTMLElement
+    expect(block.querySelector('b')).toBeNull()
+    const prompt = screen.getByText(/This node wants to write/)
+    expect(block.compareDocumentPosition(prompt) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('shows no price block without a quote', async () => {
+    render(<WriteApprovalDialog />)
+    await feed(request())
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(screen.queryByText(/Price:/)).toBeNull()
+  })
+})

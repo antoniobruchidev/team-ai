@@ -255,6 +255,7 @@ export default function Inspector() {
                 onChange={(patch) => updateConfig(node.id, patch)}
               />
               {!!info.library?.secrets.length && <SecretFields key={node.id} names={info.library.secrets} />}
+              {!info.library && !!info.secrets?.length && <SecretFields key={node.id} names={info.secrets} />}
             </>
           ) : (
             <div className="insp-muted">Unknown node type “{node.type}”</div>

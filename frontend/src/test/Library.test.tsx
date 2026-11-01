@@ -73,3 +73,12 @@ describe('palette library family', () => {
     expect(screen.getByRole('dialog', { name: 'Node library' })).toBeInTheDocument()
   })
 })
+
+describe('palette media family', () => {
+  it('lists a media node in its own group, between external and control', () => {
+    useWorkflow.setState({ registry: [t('video_render', 'Video render', 'media'), t('http', 'HTTP', 'external'), t('if', 'If', 'control')] })
+    render(<Library />)
+    const heads = [...document.querySelectorAll('.library-family')].map((e) => e.textContent)
+    expect(heads).toEqual(['external', 'media', 'control'])
+  })
+})

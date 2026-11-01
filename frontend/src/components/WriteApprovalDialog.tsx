@@ -38,6 +38,16 @@ function WriteForm({ pending, runId }: { pending: PendingWrite; runId: string })
   })
   return (
     <>
+      {pending.quote && (
+        <div className="wa-price" role="group" aria-label="Price">
+          <div className="wa-price-total">{`Price: $${pending.quote.cost_usd.toFixed(2)} (estimate)`}</div>
+          {pending.quote.lines.map((line, i) => (
+            <div key={i} className="wa-price-line">
+              {line}
+            </div>
+          ))}
+        </div>
+      )}
       <div className="hid-prompt">This node wants to write with exactly these inputs and this config.</div>
       <NetworkLines lines={lines ? lines.split('\n') : []} />
       <div className="pp-scroll">

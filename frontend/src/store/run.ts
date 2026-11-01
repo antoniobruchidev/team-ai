@@ -78,6 +78,8 @@ export interface PendingWrite {
   inputs: Record<string, unknown>
   /** The node's saved config it would write with (where to: a recipient, a repo). */
   config: Record<string, unknown>
+  /** The price the node quoted for this write; absent when it quotes none. */
+  quote?: { cost_usd: number; lines: string[] }
 }
 
 /** The part of the run state derived from events; what `applyEvent` reduces over. */
@@ -313,7 +315,15 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
       const inputs = p.inputs && typeof p.inputs === 'object' ? (p.inputs as Record<string, unknown>) : {}
       const config = p.config && typeof p.config === 'object' ? (p.config as Record<string, unknown>) : {}
       const rest = state.pendingWrites.filter((w) => w.approvalId !== p.approval_id)
-      return { ...state, pendingWrites: [...rest, { approvalId: p.approval_id, nodeId: id, inputs, config }] }
+      const q = p.quote as { cost_usd?: unknown; lines?: unknown } | null | undefined
+      const quote =
+        q && typeof q === 'object' && typeof q.cost_usd === 'number'
+          ? { cost_usd: q.cost_usd, lines: Array.isArray(q.lines) ? q.lines.filter((l): l is string => typeof l === 'string') : [] }
+          : undefined
+      return {
+        ...state,
+        pendingWrites: [...rest, { approvalId: p.approval_id, nodeId: id, inputs, config, ...(quote && { quote }) }],
+      }
     }
 
     case 'write_approval_decided':
