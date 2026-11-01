@@ -288,3 +288,26 @@ async def test_bad_refs_fail_the_quote(ctx, di, refs, match):
 async def test_refs_need_deepinfra(ctx, di):
     with pytest.raises(NodeError, match="deepinfra"):
         await ImageEdit().quote(ctx, {"spec": di_spec()}, cfg())
+
+
+async def test_deepinfra_image_field_is_configurable(ctx, di):
+    n, c = ImageEdit(), di_cfg(image_field="images")
+    await n.quote(ctx, {"spec": di_spec()}, c)
+    with respx.mock(assert_all_mocked=True) as m:
+        post = di_ok(m, size=(1280, 720))
+        await n.run(ctx, {"spec": di_spec()}, c)
+    sent = json.loads(post.calls[0].request.content)
+    assert len(sent["images"]) == 3 and "image_urls" not in sent
+
+
+async def test_failed_sizing_keeps_the_paid_raw_result(ctx, dirs, di, monkeypatch):
+    def boom(data, source):
+        raise ImportError("No module named 'PIL'")
+    monkeypatch.setattr(ImageEdit, "_fit", staticmethod(boom))
+    n, c = ImageEdit(), di_cfg()
+    await n.quote(ctx, {"spec": di_spec()}, c)
+    with respx.mock(assert_all_mocked=True) as m:
+        di_ok(m)
+        with pytest.raises(NodeError, match="raw result is saved"):
+            await n.run(ctx, {"spec": di_spec()}, c)
+    assert list((dirs["frames"] / "stills").glob("end.raw.*.png"))

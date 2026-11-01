@@ -66,6 +66,9 @@ class ImageEditConfig(BaseModel):
     provider: Literal["together", "deepinfra"] = "together"
     model: str | None = None  # default: Kontext pro on together, nano-banana-2 on deepinfra
     api_url: str | None = None
+    # DeepInfra's name for the image list in the request body. UNVERIFIED (docs unreachable); a wrong name
+    # is silently dropped by the provider and the result is text-to-image, so check it on DeepInfra's API page.
+    image_field: str = Field(default="image_urls", min_length=1)
     unique_out: bool | None = None  # size to the source and hash the file name; default: on for deepinfra
     price_per_image: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     hosted_base_url: str = "https://antoniobruchidev.mooo.info/f/"
@@ -333,7 +336,7 @@ class ImageEdit(NodeType):
                 payload = {"model": config.resolved_model, "prompt": prep.spec["instruction"],
                            "image_url": urls[0], "n": 1, "response_format": "base64", "output_format": "png"}
             else:
-                payload = {"prompt": prep.spec["instruction"], "image_urls": urls}
+                payload = {"prompt": prep.spec["instruction"], config.image_field: urls}
             try:
                 body = await _submit(client, config.endpoint, token, payload, SUBMIT_TIMEOUT_S)  # once, never retried
             except Rejected as e:
@@ -355,7 +358,13 @@ class ImageEdit(NodeType):
         data = self._decode(body)
         out, out_rel = prep.out, prep.out_rel
         if config.unique:
-            data = self._fit(data, prep.source)
+            raw = out.with_name(f"{out.stem}.raw.{hashlib.sha256(data).hexdigest()[:8]}.png")
+            self._write(raw, data)  # the image is paid for: keep it if sizing fails
+            try:
+                data = self._fit(data, prep.source)
+            except (NodeError, ImportError) as e:
+                raise NodeError(f"{e}; the raw result is saved as {raw.name} in the output folder") from None
+            raw.unlink(missing_ok=True)
             name = f"{out.stem}.{hashlib.sha256(data).hexdigest()[:8]}.png"
             out = out.with_name(name)
             out_rel = str(PurePosixPath(out_rel).with_name(name))
