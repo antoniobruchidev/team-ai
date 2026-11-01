@@ -105,6 +105,29 @@ describe('StorageView', () => {
     expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
   })
 
+  it('filters by name, newest first', async () => {
+    vi.mocked(client.listStorage).mockResolvedValue(
+      listing([file('c2_end.png', 'image', 1, 10), file('c2_end.take1.png', 'image', 1, 30), file('other.bin', 'other', 1, 20)]),
+    )
+    const { container } = render(<StorageView slug="wf" nodeId="st" managed />)
+    await screen.findByText('other.bin')
+    expect([...container.querySelectorAll('.storage-name')].map((e) => e.textContent)).toEqual(['c2_end.take1.png', 'other.bin', 'c2_end.png'])
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Filter files' }), 'TAKE1')
+    expect(screen.queryByText('other.bin')).toBeNull()
+    expect(screen.getByText('c2_end.take1.png')).toBeInTheDocument()
+    expect(screen.getByText('1 of 3 shown')).toBeInTheDocument()
+  })
+
+  it('opens an image full size and closes it again', async () => {
+    vi.mocked(client.listStorage).mockResolvedValue(listing([file('d/p.png', 'image', 100, 20), file('v.mp4', 'video', 100, 10)]))
+    render(<StorageView slug="wf" nodeId="st" managed />)
+    await userEvent.click((await screen.findAllByRole('button', { name: 'Open' }))[0])
+    const dialog = screen.getByRole('dialog', { name: 'd/p.png' })
+    expect(dialog.querySelector('img')).toHaveAttribute('src', client.storageFileUrl('wf', 'st', 'd/p.png'))
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('says why a listing failed', async () => {
     vi.mocked(client.listStorage).mockRejectedValue(new client.ApiError(409, 'the folder is not approved yet'))
     render(<StorageView slug="wf" nodeId="st" managed />)
@@ -129,5 +152,14 @@ describe('StorageBody', () => {
     expect(client.listStorage).toHaveBeenCalledTimes(1)
     act(() => useRun.setState({ status: 'completed' }))
     await waitFor(() => expect(client.listStorage).toHaveBeenCalledTimes(2))
+  })
+
+  it('All files opens every file, with a filter box', async () => {
+    const five = ['e', 'd', 'c', 'b', 'a'].map((n) => file(`${n}.bin`, 'other'))
+    vi.mocked(client.listStorage).mockResolvedValue(listing(five))
+    render(<StorageBody nodeId="st" managed />)
+    await userEvent.click(await screen.findByRole('button', { name: 'All files' }))
+    expect(await screen.findAllByText('a.bin')).toHaveLength(1)
+    expect(screen.getByRole('searchbox', { name: 'Filter files' })).toBeInTheDocument()
   })
 })

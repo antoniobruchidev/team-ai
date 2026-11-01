@@ -1053,5 +1053,16 @@ img.dw-clip { object-fit: contain; }
 .storage audio { width: 100%; height: 30px; margin: 3px 0; }
 .storage-text { margin: 3px 0; max-height: 80px; overflow: hidden; font: 11px/1.35 ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; }
 .storage-actions { display: flex; gap: 8px; align-items: center; }
+.storage-filter { width: 100%; box-sizing: border-box; margin-bottom: 4px; }
+.storage-open { cursor: zoom-in; }
+.storage-window { width: 640px; height: 520px; }
+.storage-window .storage-img, .storage-window .storage-video { max-height: 160px; }
+.storage-viewer { position: fixed; inset: 0; z-index: 60; background: rgba(0, 0, 0, 0.85); display: flex; flex-direction: column; }
+.storage-viewer-bar { display: flex; gap: 12px; align-items: center; padding: 8px 12px; color: #fff; }
+.storage-viewer-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.storage-viewer-bar a { color: #fff; }
+.storage-viewer-body { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 8px; }
+.storage-viewer-body img, .storage-viewer-body video { max-width: 100%; max-height: 100%; object-fit: contain; }
+.storage-viewer-body audio { width: min(90vw, 560px); }
 .storage-error { color: #b3261e; }
 .pp-network { font-weight: 600; }
