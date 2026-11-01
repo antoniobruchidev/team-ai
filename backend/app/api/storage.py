@@ -314,7 +314,9 @@ async def download(slug: str, node_id: str, path: str, request: Request) -> File
         media, inline = "text/plain; charset=utf-8", ext not in (".html", ".htm")
     else:
         media, inline = "application/octet-stream", False
-    return FileResponse(file, media_type=media, headers=HARDENING, filename=file.name,
+    # A redo rewrites a file under the same name, so the URL never changes: make the browser
+    # revalidate (FileResponse sends ETag and Last-Modified) instead of reusing a heuristic copy.
+    return FileResponse(file, media_type=media, headers={**HARDENING, "Cache-Control": "no-cache"}, filename=file.name,
                         content_disposition_type="inline" if inline else "attachment")
 
 

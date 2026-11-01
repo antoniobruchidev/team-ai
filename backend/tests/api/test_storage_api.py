@@ -56,6 +56,14 @@ def test_upload_list_download_delete(client):
     assert client.delete("/api/workflows/flow/storage/st/files/a.txt").status_code == 404
 
 
+def test_download_must_revalidate_so_a_rewritten_file_is_not_stale(client):
+    _make(client)
+    assert _up(client, "a.png", b"one").status_code == 200
+    r = client.get("/api/workflows/flow/storage/st/files/a.png")
+    assert r.headers["cache-control"] == "no-cache"
+    assert r.headers["etag"]
+
+
 def test_listing_is_newest_first_and_recursive(client):
     _make(client)
     root = _managed(client)
