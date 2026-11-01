@@ -7,7 +7,7 @@ from app.render.ledger import LedgerError
 
 
 def test_check_id_refuses_bad_pattern(tmp_path):
-    for bad in ["12-a", "abc", "012_a", "012-", "012-A", "../012-a", "012-a/b", "012-a\n"]:
+    for bad in ["12-a", "abc", "012_a", "012-", "012-A", "../012-a", "012-a/b", "012-a\n", "٠١٢-a"]:
         with pytest.raises(LedgerError, match="run id"):
             ledger.check_id(tmp_path, bad)
     ledger.check_id(tmp_path, "012-a")
@@ -55,16 +55,22 @@ def test_update_result_does_not_archive(tmp_path):
 def test_predecessor_rules(tmp_path):
     with pytest.raises(LedgerError, match="no result"):
         ledger.predecessor(tmp_path, "001-a", 6)
-    ledger.write_result(tmp_path, "001-a", {"status": "failed", "duration": 5})
+    ledger.write_result(tmp_path, "001-a", {"ok": False, "status": "ok", "duration": 5})
     with pytest.raises(LedgerError, match="not ok"):
         ledger.predecessor(tmp_path, "001-a", 6)
-    ledger.write_result(tmp_path, "001-a", {"status": "ok", "duration": 12})
-    with pytest.raises(LedgerError, match="outside 2-10"):
-        ledger.predecessor(tmp_path, "001-a", 13)
-    ledger.write_result(tmp_path, "001-a", {"status": "ok", "duration": 1})
+    ledger.write_result(tmp_path, "001-a", {"status": "ok", "duration": 5})
+    with pytest.raises(LedgerError, match="not ok"):
+        ledger.predecessor(tmp_path, "001-a", 6)
+    ledger.write_result(tmp_path, "001-a", {"ok": True, "duration": float("nan")})
     with pytest.raises(LedgerError, match="outside 2-10"):
         ledger.predecessor(tmp_path, "001-a", 6)
-    ledger.write_result(tmp_path, "001-a", {"status": "ok", "duration": 5})
+    ledger.write_result(tmp_path, "001-a", {"ok": True, "duration": 12})
+    with pytest.raises(LedgerError, match="outside 2-10"):
+        ledger.predecessor(tmp_path, "001-a", 13)
+    ledger.write_result(tmp_path, "001-a", {"ok": True, "duration": 1})
+    with pytest.raises(LedgerError, match="outside 2-10"):
+        ledger.predecessor(tmp_path, "001-a", 6)
+    ledger.write_result(tmp_path, "001-a", {"ok": True, "duration": 5})
     with pytest.raises(LedgerError, match="longer than"):
         ledger.predecessor(tmp_path, "001-a", 5)
     assert ledger.predecessor(tmp_path, "001-a", 6)["duration"] == 5
@@ -96,9 +102,9 @@ def test_corrupt_result_and_bool_duration(tmp_path):
     with pytest.raises(LedgerError, match="not valid JSON"):
         ledger.read_result(tmp_path, "001-a")
     ledger.write_spec(tmp_path, {"id": "002-b"})
-    (tmp_path / "002-b.result.json").write_text(json.dumps({"status": "ok", "duration": True}))
+    (tmp_path / "002-b.result.json").write_text(json.dumps({"ok": True, "duration": True}))
     with pytest.raises(LedgerError, match="outside 2-10"):
         ledger.predecessor(tmp_path, "002-b", 6)
-    ledger.write_result(tmp_path, "003-c", {"status": "ok", "duration": 5})
+    ledger.write_result(tmp_path, "003-c", {"ok": True, "duration": 5})
     with pytest.raises(LedgerError, match="number"):
         ledger.predecessor(tmp_path, "003-c", True)

@@ -1,9 +1,10 @@
 """Filesystem-only it2v run ledger: specs, results and attempt archives."""
 import json
+import math
 import re
 from pathlib import Path
 
-ID = re.compile(r"^(\d{3})-[a-z0-9][a-z0-9-]*$")
+ID = re.compile(r"^([0-9]{3})-[a-z0-9][a-z0-9-]*$")
 
 
 class LedgerError(ValueError):
@@ -92,12 +93,12 @@ def predecessor(runs: Path, chain_from: str, duration: int) -> dict:
     result = read_result(runs, chain_from)
     if result is None:
         raise LedgerError(f"predecessor {chain_from!r} has no result; run it first")
-    if result.get("status") != "ok":
-        raise LedgerError(f"predecessor {chain_from!r} is not ok (status {result.get('status')!r})")
+    if result.get("ok") is not True:
+        raise LedgerError(f"predecessor {chain_from!r} is not ok (its result lacks ok: true)")
     prev = result.get("duration")
-    if isinstance(prev, bool) or not isinstance(prev, (int, float)) or not 2 <= prev <= 10:
+    if isinstance(prev, bool) or not isinstance(prev, (int, float)) or not math.isfinite(prev) or not 2 <= prev <= 10:
         raise LedgerError(f"predecessor {chain_from!r} duration {prev!r} is outside 2-10 seconds")
-    if isinstance(duration, bool) or not isinstance(duration, (int, float)):
+    if isinstance(duration, bool) or not isinstance(duration, (int, float)) or not math.isfinite(duration):
         raise LedgerError(f"duration {duration!r} must be a number of seconds")
     if duration <= prev:
         raise LedgerError(
