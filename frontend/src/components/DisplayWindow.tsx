@@ -20,7 +20,7 @@ function asMarkdown(value: unknown): string {
 function clipSrc(slug: string, clip: unknown): string | null {
   if (typeof clip !== 'object' || clip === null) return null
   const { storage, path } = clip as { storage?: unknown; path?: unknown }
-  if (typeof storage !== 'string' || storage === '' || storage.includes('/')) return null
+  if (typeof storage !== 'string' || !/^[A-Za-z0-9_-]+$/.test(storage)) return null
   if (typeof path !== 'string' || !/\.(mp4|webm)$/i.test(path)) return null
   if (path.startsWith('/') || /[\\\0]/.test(path) || /^[a-z][a-z0-9+.-]*:/i.test(path)) return null
   if (path.split('/').some((seg) => seg === '' || seg === '..' || seg === '.')) return null
