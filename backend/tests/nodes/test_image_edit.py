@@ -171,3 +171,120 @@ async def test_unknown_model_needs_a_price(ctx):
         await ImageEdit().quote(ctx, {"spec": spec()}, cfg(model="some/other"))
     q = await ImageEdit().quote(ctx, {"spec": spec()}, cfg(model="some/other", price_per_image=0.1))
     assert q.cost_usd == 0.1
+
+
+# ---------------------------------------------------------------- DeepInfra nano-banana-2
+
+DEEPINFRA_API = "https://api.deepinfra.com/v1/inference/google/nano-banana-2"
+
+
+def png_of(size, color=(10, 20, 30)):
+    """PNG magic + an IHDR of this size + the colour as a payload: enough for the node, no decoder needed."""
+    ihdr = size[0].to_bytes(4, "big") + size[1].to_bytes(4, "big") + bytes(5)
+    return b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + ihdr + bytes(color)
+
+
+def real_png(size, color=(10, 20, 30)):
+    import io
+
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, "PNG")
+    return buf.getvalue()
+
+
+@pytest.fixture
+def di(dirs):
+    ImageEdit.secrets.set("DEEPINFRA_TOKEN", "tok-di-456")
+    (dirs["frames"] / "last.png").write_bytes(png_of((1280, 720)))
+    (dirs["frames"] / "placard.png").write_bytes(png_of((200, 100), (200, 0, 0)))
+    (dirs["frames"] / "back.png").write_bytes(png_of((200, 100), (0, 200, 0)))
+
+
+def di_cfg(**over):
+    return ImageEdit.Config(provider="deepinfra", hosted_base_url=BASE, **over)
+
+
+def di_spec(**over):
+    return spec(refs=["placard.png", "back.png"], **over)
+
+
+def di_ok(respx_mock, size=(1392, 752)):
+    respx_mock.get(url__startswith=BASE).mock(return_value=httpx.Response(206))
+    data = png_of(size)
+    return respx_mock.post(DEEPINFRA_API).mock(return_value=httpx.Response(
+        200, json={"images": ["data:image/png;base64," + base64.b64encode(data).decode()]}))
+
+
+async def test_deepinfra_quote_prices_and_lists_refs(ctx, di):
+    with respx.mock(assert_all_mocked=True):
+        q = await ImageEdit().quote(ctx, {"spec": di_spec()}, di_cfg())
+    assert q.cost_usd == 0.07
+    assert any("placard.png, back.png" in line for line in q.lines)
+
+
+async def test_deepinfra_run_sends_all_images_with_a_hashed_name(ctx, dirs, di):
+    n, c = ImageEdit(), di_cfg()
+    await n.quote(ctx, {"spec": di_spec()}, c)
+    with respx.mock(assert_all_mocked=True) as m:
+        post = di_ok(m, size=(1280, 720))
+        out = await n.run(ctx, {"spec": di_spec()}, c)
+    sent = json.loads(post.calls[0].request.content)
+    assert len(sent["image_urls"]) == 3 and all(u.startswith(BASE) for u in sent["image_urls"])
+    assert post.calls[0].request.headers["authorization"] == "Bearer tok-di-456"
+    path = out["image"]["path"]
+    assert path.startswith("stills/end.") and path != "stills/end.png"
+    assert (dirs["frames"] / path).read_bytes() == png_of((1280, 720))
+    assert out["cost"] == 0.07
+
+
+async def test_deepinfra_result_is_sized_to_the_source_frame(ctx, dirs, di):
+    pytest.importorskip("PIL")
+    from PIL import Image
+    (dirs["frames"] / "last.png").write_bytes(real_png((1280, 720)))
+    n, c = ImageEdit(), di_cfg()
+    await n.quote(ctx, {"spec": di_spec()}, c)
+    with respx.mock(assert_all_mocked=True) as m:
+        m.get(url__startswith=BASE).mock(return_value=httpx.Response(206))
+        m.post(DEEPINFRA_API).mock(return_value=httpx.Response(200, json={"images": [
+            base64.b64encode(real_png((1392, 752))).decode()]}))
+        out = await n.run(ctx, {"spec": di_spec()}, c)
+    with Image.open(dirs["frames"] / out["image"]["path"]) as img:
+        assert img.size == (1280, 720)
+
+
+async def test_deepinfra_redo_gets_a_new_name(ctx, dirs, di):
+    n, c = ImageEdit(), di_cfg()
+    paths = []
+    for color in ((1, 2, 3), (4, 5, 6)):
+        await n.quote(ctx, {"spec": di_spec()}, c)
+        with respx.mock(assert_all_mocked=True) as m:
+            m.get(url__startswith=BASE).mock(return_value=httpx.Response(206))
+            m.post(DEEPINFRA_API).mock(return_value=httpx.Response(200, json={"images": [
+                base64.b64encode(png_of((1280, 720), color)).decode()]}))
+            paths.append((await n.run(ctx, {"spec": di_spec()}, c))["image"]["path"])
+    assert paths[0] != paths[1]
+    assert all((dirs["frames"] / p).exists() for p in paths)
+
+
+async def test_deepinfra_needs_its_own_secret(ctx, di, tmp_path, monkeypatch):
+    monkeypatch.setattr(ImageEdit, "secrets", SecretStore(tmp_path / "empty.json"))
+    with pytest.raises(NodeError, match="DEEPINFRA_TOKEN"):
+        await ImageEdit().quote(ctx, {"spec": di_spec()}, di_cfg())
+
+
+@pytest.mark.parametrize("refs,match", [
+    (["a.png", "b.png", "c.png", "d.png"], "1 to 3"),
+    ([], "1 to 3"),
+    (["placard.png", "placard.png"], "distinct"),
+    (["last.png"], "distinct"),
+    (["missing.png"], "does not exist"),
+])
+async def test_bad_refs_fail_the_quote(ctx, di, refs, match):
+    with pytest.raises(NodeError, match=match):
+        await ImageEdit().quote(ctx, {"spec": spec(refs=refs)}, di_cfg())
+
+
+async def test_refs_need_deepinfra(ctx, di):
+    with pytest.raises(NodeError, match="deepinfra"):
+        await ImageEdit().quote(ctx, {"spec": di_spec()}, cfg())
