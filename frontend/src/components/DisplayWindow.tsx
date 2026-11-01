@@ -123,6 +123,26 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
     }
   }
 
+  // While the node waits, the take to judge is the waiting run's own `clip`, not the last finished run's.
+  const waitingClip = options.length > 0 ? live?.clip : undefined
+  const [waitingMedia, setWaitingMedia] = useState<Media[]>([])
+  useEffect(() => {
+    let stale = false
+    void (async () => {
+      let clip = waitingClip
+      try {
+        if (isBlob(clip) && runId) clip = (await api.blob(runId, clip.$blob)).value
+      } catch {
+        clip = undefined
+      }
+      if (!stale) setWaitingMedia(clip == null ? [] : mediaList(slug, clip))
+    })()
+    return () => {
+      stale = true
+    }
+  }, [slug, runId, waitingClip])
+  const media = options.length > 0 ? waitingMedia : shown?.media
+
   const when = shown?.finishedAt != null ? new Date(shown.finishedAt * 1000).toLocaleString() : undefined
   return (
     <FloatingWindow
@@ -131,7 +151,7 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
       onClose={() => closeDisplay(nodeId)}
       collapse={{ collapsed, marked, onToggle: () => { setCollapsed(!collapsed); setMarked(false) } }}
     >
-      {shown?.media?.map((m, i) =>
+      {media?.map((m, i) =>
         m.kind === 'image' ? <img key={i} className="dw-clip" src={m.src} alt="" />
         : m.kind === 'audio' ? <audio key={i} className="dw-audio" src={m.src} controls preload="metadata" />
         : <video key={i} className="dw-clip" src={m.src} controls preload="metadata" />,

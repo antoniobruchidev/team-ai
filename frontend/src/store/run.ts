@@ -18,6 +18,8 @@ export interface NodeRunState {
   /** Cost and tokens (in + out) accrued by the current iteration, copied onto its timeline row. */
   cost?: number
   tokens?: number
+  /** The `clip` input of the current iteration, as node_started carried it (a Display's waiting take). */
+  clip?: unknown
 }
 
 export interface TimelineRow {
@@ -255,6 +257,7 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
         startedAt: e.ts,
         cost: undefined,
         tokens: undefined,
+        clip: (p.inputs as Record<string, unknown> | undefined)?.clip,
       })
 
     case 'node_chunk': {

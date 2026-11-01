@@ -221,15 +221,17 @@ describe('Display windows', () => {
       expect(v.compareDocumentPosition(screen.getByRole('heading', { name: 'Hi' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     })
 
-    it('shows the video above the verdict buttons while waiting', async () => {
-      await open({ storage: 'clips', path: 'a.webm' })
+    it('shows the waiting run\'s own clip, not the last finished one, above the verdict buttons', async () => {
+      await open({ storage: 'clips', path: 'old.webm' }) // the previous take
       act(() =>
         useRun.setState({
-          run: { id: 'r1' } as never,
+          run: { id: 'r2' } as never,
+          nodes: { d1: { status: 'waiting', iteration: 1, chunks: '', clip: { storage: 'clips', path: 'new.webm' } } },
           pendingInput: { nodeId: 'd1', iteration: 1, prompt: '# Take', schema: { type: 'string', enum: ['keep', 'redo'] } },
         }),
       )
       const btn = screen.getByRole('button', { name: 'keep' })
+      await waitFor(() => expect(video()?.getAttribute('src')).toBe(storageFileUrl('w', 'clips', 'new.webm')))
       expect(video()!.compareDocumentPosition(btn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     })
 
