@@ -6,6 +6,7 @@ from app.nodes.builtin.display import Display
 from app.nodes.builtin.goal import Goal
 from app.nodes.builtin.guard import Guard
 from app.nodes.builtin.human_input import HumanInput
+from app.nodes.builtin.image_edit import ImageEdit
 from app.nodes.builtin.llm_call import LlmCall
 from app.nodes.builtin.loop import Loop
 from app.nodes.builtin.operator import Operator
@@ -17,7 +18,7 @@ from app.nodes.builtin.video_render import VideoRender
 from app.nodes.registry import Registry
 
 # Later tasks append their node classes here.
-BUILTIN_NODES: list[type] = [Goal, Text, Condition, Loop, HumanInput, PythonCode, LlmCall, Operator, Guard, Display, CodespaceNode, Storage, VideoRender, Unhost]
+BUILTIN_NODES: list[type] = [Goal, Text, Condition, Loop, HumanInput, PythonCode, LlmCall, Operator, Guard, Display, CodespaceNode, Storage, VideoRender, ImageEdit, Unhost]
 
 
 def register_builtin(registry: Registry) -> None:

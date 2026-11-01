@@ -26,6 +26,7 @@ from app.library.proposals import ProposalService
 from app.library.store import LibraryStore
 from app.nodes.builtin import register_builtin
 from app.nodes.builtin.codespace import CodespaceNode
+from app.nodes.builtin.image_edit import ImageEdit
 from app.nodes.builtin.video_render import VideoRender
 from app.nodes.registry import Registry
 from app.operator.escalation import EscalationService
@@ -121,6 +122,8 @@ async def lifespan(app: FastAPI):
         app.state.codespaces = CodespaceService(settings, app.state.github)
         CodespaceNode.service = app.state.codespaces
         VideoRender.secrets = app.state.secrets
+        ImageEdit.secrets = app.state.secrets
+        ImageEdit.client_factory = lambda: httpx.AsyncClient(timeout=httpx.Timeout(180, connect=30))
         VideoRender.client_factory = lambda: httpx.AsyncClient(timeout=httpx.Timeout(60, connect=30))
         stranded = {r["id"]: r["status"] for r in app.state.tickets.list()}
         for id in await app.state.tickets.reset_stranded():
@@ -232,6 +235,8 @@ async def lifespan(app: FastAPI):
     finally:
         CodespaceNode.service = None
         VideoRender.secrets = None
+        ImageEdit.secrets = None
+        ImageEdit.client_factory = None
         VideoRender.client_factory = None
         await run_store.close()
 

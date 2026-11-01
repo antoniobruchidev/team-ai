@@ -20,7 +20,8 @@ class Display(NodeType):
         "Wire a video_render `clip` into `clip` to play the take in the window above the markdown, and its "
         "`summary` into `markdown` so the window waits for the render. `clip` also takes any `{storage, path}` "
         "(or a list of them) naming an image (png, jpg, jpeg, webp), audio (wav, mp3, ogg, m4a) or video "
-        "(mp4, webm) file in a Storage node; each is shown in order above the markdown."
+        "(mp4, webm) file in a Storage node; each is shown in order above the markdown. "
+        "An image_edit `image` wires into `clip` the same way, to review a still before a video render."
     )
     inputs = [Port("markdown", "text"), Port("clip", "json", required=False)]
     outputs = [Port("action", "text")]

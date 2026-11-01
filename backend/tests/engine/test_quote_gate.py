@@ -184,6 +184,8 @@ def test_export_carries_spends_money_and_secrets():
     for e in entries:
         if e["name"] == "video_render":
             assert e["spends_money"] is True and e["secrets"] == ["TOGETHER_API_KEY", "DEEPINFRA_TOKEN"]
+        elif e["name"] == "image_edit":
+            assert e["spends_money"] is True and e["secrets"] == ["TOGETHER_API_KEY"]
         else:
             assert e["spends_money"] is False and e["secrets"] == []
     assert any(e["name"] == "video_render" for e in entries)
