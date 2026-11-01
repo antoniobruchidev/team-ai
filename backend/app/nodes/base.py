@@ -30,6 +30,7 @@ class StorageMount:
     writable: bool
     cap_bytes: int
     kind: str = "managed"  # managed: the total counts against the cap; folder: only the growth
+    storage_id: str = ""  # the Storage node wired in
 
 
 @dataclass(frozen=True)

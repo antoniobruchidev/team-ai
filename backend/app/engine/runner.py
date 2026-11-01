@@ -220,7 +220,7 @@ class NodeContext:
             if writable and shutil.disk_usage(host).free < MIN_FREE_BYTES:
                 raise NodeError(f"not enough free disk for storage {w.port} (under 2 GB free)")
             mounts.append(StorageMount(w.port, host, f"/storage/{w.port}", writable,
-                                       int(w.cap_gb * 1024 ** 3), w.kind))
+                                       int(w.cap_gb * 1024 ** 3), w.kind, storage_id=w.storage_id))
         return mounts
 
     # --- tools: nodes wired into this one by tool edges ----------------------

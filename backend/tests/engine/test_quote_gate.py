@@ -182,7 +182,11 @@ def test_export_carries_spends_money_and_secrets():
     entries = registry.export()
     assert entries
     for e in entries:
-        assert e["spends_money"] is False and e["secrets"] == []
+        if e["name"] == "video_render":
+            assert e["spends_money"] is True and e["secrets"] == ["TOGETHER_API_KEY", "DEEPINFRA_TOKEN"]
+        else:
+            assert e["spends_money"] is False and e["secrets"] == []
+    assert any(e["name"] == "video_render" for e in entries)
 
 
 async def test_tool_call_quote_error_is_refused_to_the_llm(manager, provider):  # noqa: F811

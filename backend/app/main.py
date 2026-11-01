@@ -3,6 +3,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
+import httpx
 from dotenv import dotenv_values
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
@@ -25,6 +26,7 @@ from app.library.proposals import ProposalService
 from app.library.store import LibraryStore
 from app.nodes.builtin import register_builtin
 from app.nodes.builtin.codespace import CodespaceNode
+from app.nodes.builtin.video_render import VideoRender
 from app.nodes.registry import Registry
 from app.operator.escalation import EscalationService
 from app.operator.launcher import Launcher
@@ -118,6 +120,8 @@ async def lifespan(app: FastAPI):
         app.state.claude_token = ClaudeTokenStore(settings)
         app.state.codespaces = CodespaceService(settings, app.state.github)
         CodespaceNode.service = app.state.codespaces
+        VideoRender.secrets = app.state.secrets
+        VideoRender.client_factory = lambda: httpx.AsyncClient(timeout=httpx.Timeout(60, connect=30))
         stranded = {r["id"]: r["status"] for r in app.state.tickets.list()}
         for id in await app.state.tickets.reset_stranded():
             if stranded.get(id) == "launching":
@@ -227,6 +231,8 @@ async def lifespan(app: FastAPI):
             await _cancel(resend)
     finally:
         CodespaceNode.service = None
+        VideoRender.secrets = None
+        VideoRender.client_factory = None
         await run_store.close()
 
 
