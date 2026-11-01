@@ -7,7 +7,7 @@ import respx
 
 from app.render import providers as P
 from app.render.providers import (
-    PROVIDERS, SEEDANCE, WAN, Ambiguous, Rejected, SpecError, check_chain,
+    PROVIDERS, SEEDANCE, WAN, Ambiguous, Rejected, SpecError,
 )
 
 TOKEN = "sk-secret-123"
@@ -32,6 +32,7 @@ SD_BAD = [
     (dict(resolution="1080p"), "resolution"),
     (dict(seconds=4), "integer string"),
     (dict(seconds="4.5"), "integer string"),
+    (dict(seconds="04"), "integer string"),
     (dict(seconds="3"), "between 4 and 30"),
     (dict(seconds="31"), "between 4 and 30"),
     (dict(media={}), "frame_images"),
@@ -86,14 +87,6 @@ def test_valid_specs_and_boundaries():
     p = wan(first_clip="https://h/c.mp4")
     del p["first_frame"]
     WAN.validate(p)
-
-
-def test_chain_rule():
-    check_chain(6, 5)
-    with pytest.raises(SpecError):
-        check_chain(5, 5)
-    with pytest.raises(SpecError):
-        check_chain(12, 11)
 
 
 def test_estimates():
@@ -174,7 +167,10 @@ async def test_5xx_and_timeout_are_ambiguous_and_never_retried(mock, prov, url, 
     (WAN, P.WAN_API, wan, None),  # not json
 ])
 async def test_malformed_success_is_ambiguous(mock, prov, url, make, body):
-    mock.post(url).respond(200, json=body) if body else mock.post(url).respond(200, text="<html>")
+    if body:
+        mock.post(url).respond(200, json=body)
+    else:
+        mock.post(url).respond(200, text="<html>")
     async with httpx.AsyncClient() as c:
         with pytest.raises(Ambiguous):
             await prov.submit(make(), TOKEN, c)
@@ -245,3 +241,33 @@ async def test_poll_failed_and_never_rejected(mock):
                 await SEEDANCE.poll(jid, TOKEN, c)
         with pytest.raises(SpecError):
             await SEEDANCE.poll("../x", TOKEN, c)
+
+
+def test_estimate_never_keyerrors():
+    with pytest.raises(SpecError):
+        WAN.estimate(wan(resolution="480P"))
+    bad = sd()
+    del bad["resolution"]
+    with pytest.raises(SpecError):
+        SEEDANCE.estimate(bad)
+    with pytest.raises(SpecError):
+        SEEDANCE.estimate(sd(resolution="480P"))
+
+
+async def test_poll_blank_token_sends_nothing(mock):
+    route = mock.get(f"{P.SEEDANCE_API}/j")
+    async with httpx.AsyncClient() as c:
+        with pytest.raises(SpecError):
+            await SEEDANCE.poll("j", " ", c)
+    assert route.call_count == 0
+
+
+def test_wan_chain_payload():
+    p = {"prompt": "a cat", "first_clip": "clip.mp4", "duration": 8}
+    WAN.validate(p)
+    assert WAN.frame_fields(p) == [("first_clip", "clip.mp4")]
+    out = WAN.with_urls(p, {"first_clip": "https://h/c.mp4"})
+    assert out["first_clip"] == "https://h/c.mp4" and "first_frame" not in out
+    WAN.validate(out)
+    with pytest.raises(SpecError, match="exactly one"):
+        WAN.validate({**out, "first_frame": "https://h/a.png"})

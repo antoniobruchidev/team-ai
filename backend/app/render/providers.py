@@ -125,7 +125,7 @@ async def _send(client: httpx.AsyncClient, method: str, url: str, token: str,
     return await client.request(method, url, headers=_headers(token), json=json, timeout=timeout)
 
 
-def _json(resp: httpx.Response, token: str) -> dict:
+def _json(resp: httpx.Response) -> dict:
     try:
         body = resp.json()
     except ValueError:
@@ -147,7 +147,7 @@ async def _submit(client, url, token, payload, timeout) -> dict:
         raise Rejected(f"HTTP {resp.status_code}: {_redact(resp.text, token)}")
     if not 200 <= resp.status_code < 300:
         raise Ambiguous(f"HTTP {resp.status_code}: {_redact(resp.text, token)}")
-    return _json(resp, token)
+    return _json(resp)
 
 
 # ---------------------------------------------------------------- Seedance
@@ -182,7 +182,7 @@ class _Seedance:
         _need(isinstance(p, str) and p.strip() != "", "prompt is required")
         _need(payload.get("resolution") in SEEDANCE_PRICE, "resolution must be 480p or 720p")
         s = payload.get("seconds")
-        _need(isinstance(s, str) and re.fullmatch(r"[0-9]{1,3}", s) is not None,
+        _need(isinstance(s, str) and re.fullmatch(r"[1-9][0-9]{0,2}", s) is not None,
               "seconds must be an integer string")
         _need(4 <= int(s) <= 30, "seconds must be between 4 and 30")
         media = payload.get("media")
@@ -203,7 +203,8 @@ class _Seedance:
         return int(payload["seconds"])
 
     def estimate(self, payload: dict) -> float:
-        return round(SEEDANCE_PRICE[payload["resolution"]] * self.seconds(payload), 6)
+        secs = self.seconds(payload)  # validates first: bad resolution -> SpecError
+        return round(SEEDANCE_PRICE[payload["resolution"]] * secs, 6)
 
     def _outcome(self, body: dict) -> Outcome:
         status = body.get("status")
@@ -227,6 +228,7 @@ class _Seedance:
         return out
 
     async def poll(self, job_id: str, token: str, client: httpx.AsyncClient) -> Outcome:
+        _need(isinstance(token, str) and token.strip() != "", "missing API token")
         _need(isinstance(job_id, str) and _JOB_ID.fullmatch(job_id) is not None, "invalid job id")
         try:
             resp = await _send(client, "GET", f"{SEEDANCE_API}/{job_id}", token,
@@ -235,7 +237,7 @@ class _Seedance:
             raise Ambiguous(f"poll failed ({type(e).__name__})") from None
         if resp.status_code != 200:
             raise Ambiguous(f"poll HTTP {resp.status_code}: {_redact(resp.text, token)}")
-        out = self._outcome(_json(resp, token))
+        out = self._outcome(_json(resp))
         if out.job_id is None:
             out.job_id = job_id
         return out
@@ -253,13 +255,6 @@ def build_payload(payload: dict) -> dict:
     return {**WAN_DEFAULTS, **payload}
 
 
-def check_chain(duration: int, predecessor_seconds: float) -> None:
-    """A chained Wan clip must be strictly longer than the clip it extends."""
-    _need(2 <= predecessor_seconds <= 10, "first_clip must be 2 to 10 seconds long")
-    _need(duration > predecessor_seconds,
-          "duration must be strictly greater than the predecessor's duration")
-
-
 class _Wan:
     name = "wan"
     secret = "DEEPINFRA_TOKEN"
@@ -267,7 +262,7 @@ class _Wan:
              "resolution", "seed", "prompt_extend", "watermark"}
 
     def frame_fields(self, payload: dict) -> list[tuple[str, str]]:
-        return [(k, payload[k]) for k in ("first_frame", "last_frame")
+        return [(k, payload[k]) for k in ("first_frame", "last_frame", "first_clip")
                 if isinstance(payload.get(k), str)]
 
     def with_urls(self, payload: dict, urls: dict[str, str]) -> dict:
@@ -306,7 +301,8 @@ class _Wan:
         return build_payload(payload)["duration"]
 
     def estimate(self, payload: dict) -> float:
-        return round(WAN_PRICE[build_payload(payload)["resolution"]] * self.seconds(payload), 6)
+        secs = self.seconds(payload)  # validates first: bad resolution -> SpecError
+        return round(WAN_PRICE[build_payload(payload)["resolution"]] * secs, 6)
 
     async def submit(self, payload: dict, token: str, client: httpx.AsyncClient) -> Outcome:
         self.validate(payload)
