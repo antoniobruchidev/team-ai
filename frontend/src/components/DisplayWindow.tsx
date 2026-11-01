@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { api } from '../api/client'
+import { api, storageFileUrl } from '../api/client'
 import { useRun } from '../store/run'
 import { useWindows } from '../store/windows'
 import { useWorkflow } from '../store/workflow'
@@ -16,8 +16,20 @@ function asMarkdown(value: unknown): string {
   return `${fence}json\n${body}\n${fence}`
 }
 
+/** The clip value is upstream data: only a plain video file inside a storage folder gets a URL. */
+function clipSrc(slug: string, clip: unknown): string | null {
+  if (typeof clip !== 'object' || clip === null) return null
+  const { storage, path } = clip as { storage?: unknown; path?: unknown }
+  if (typeof storage !== 'string' || storage === '' || storage.includes('/')) return null
+  if (typeof path !== 'string' || !/\.(mp4|webm)$/i.test(path)) return null
+  if (path.startsWith('/') || /[\\\0]/.test(path) || /^[a-z][a-z0-9+.-]*:/i.test(path)) return null
+  if (path.split('/').some((seg) => seg === '' || seg === '..' || seg === '.')) return null
+  return storageFileUrl(slug, storage, path)
+}
+
 interface Shown {
   text: string | null // null: nothing to show yet
+  clip?: string | null // the playable URL of the node's `clip` input
   finishedAt: number | null
   error?: string
 }
@@ -68,7 +80,7 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
         } else {
           const value = isBlob(raw) ? (await api.blob(last.run_id, raw.$blob)).value : raw
           if (stale) return
-          setShown({ text: asMarkdown(value), finishedAt: last.finished_at })
+          setShown({ text: asMarkdown(value), finishedAt: last.finished_at, clip: clipSrc(slug, last.inputs?.clip) })
         }
         loaded.current = true
       } catch (err) {
@@ -101,6 +113,7 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
       onClose={() => closeDisplay(nodeId)}
       collapse={{ collapsed, marked, onToggle: () => { setCollapsed(!collapsed); setMarked(false) } }}
     >
+      {shown?.clip && <video className="dw-clip" src={shown.clip} controls preload="metadata" />}
       {pending && options.length > 0 ? (
         <Markdown text={pending.prompt} />
       ) : shown === null ? null : shown.error ? (

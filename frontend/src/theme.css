@@ -614,6 +614,7 @@ body {
 .hid-head { font-weight: 600; }
 .hid-prompt { white-space: pre-wrap; max-height: 40vh; overflow-y: auto; }
 .hid-input { min-height: 100px; resize: vertical; }
+.dw-clip { display: block; width: 100%; max-height: 60vh; margin-bottom: 8px; background: #000; }
 .hid-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .hid-actions button {
   background: var(--acc);

@@ -123,3 +123,13 @@ async def test_display_with_buttons_waits_for_a_click_and_emits_it():
     out = await node.run(ctx, {"markdown": "# s1"}, node.Config(buttons=["previous", "next"]))
     assert out == {"action": "next"}
     assert ctx.asked == [("# s1", {"type": "string", "enum": ["previous", "next"]})]
+
+
+async def test_display_with_buttons_and_a_clip_still_waits_and_emits_the_click():
+    node = Display()
+    assert [(p.name, p.type, p.required) for p in node.inputs if p.name == "clip"] == [("clip", "json", False)]
+    ctx = make_ctx(answer="next")
+    clip = {"storage": "clips", "path": "017-a.mp4"}
+    out = await node.run(ctx, {"markdown": "# s1", "clip": clip}, node.Config(buttons=["previous", "next"]))
+    assert out == {"action": "next"}
+    assert ctx.asked == [("# s1", {"type": "string", "enum": ["previous", "next"]})]

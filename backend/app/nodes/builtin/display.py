@@ -16,9 +16,10 @@ class Display(NodeType):
     description = (
         "Shows markdown to the owner in a window on the canvas. Wire the output you want them to read into it. "
         "With `buttons` set (e.g. [\"previous\", \"next\"]) the window shows those buttons and the node waits "
-        "for a click, then emits the button's label on `action`."
+        "for a click, then emits the button's label on `action`. "
+        "Wire a video_render `clip` into `clip` to play the take in the window above the markdown."
     )
-    inputs = [Port("markdown", "text")]
+    inputs = [Port("markdown", "text"), Port("clip", "json", required=False)]
     outputs = [Port("action", "text")]
     Config = DisplayConfig
     ui = {"color": "#5fd0a5"}

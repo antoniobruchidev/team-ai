@@ -6,7 +6,7 @@ vi.mock('../api/client', async (importOriginal) => {
   return { ...actual, api: { nodeLastRun: vi.fn(), blob: vi.fn(), provideInput: vi.fn() } }
 })
 
-import { api } from '../api/client'
+import { api, storageFileUrl } from '../api/client'
 import DisplayWindows from '../components/DisplayWindow'
 import { initialRunData, useRun } from '../store/run'
 import { useWindows } from '../store/windows'
@@ -200,5 +200,55 @@ describe('Display windows', () => {
     act(() => useWindows.getState().openDisplay('d1'))
     render(<DisplayWindows />)
     expect(await screen.findByText(/boom/)).toBeInTheDocument()
+  })
+
+  describe('clip', () => {
+    const open = async (clip: unknown) => {
+      vi.mocked(api.nodeLastRun).mockResolvedValue(lastRun('# Hi', { inputs: { markdown: '# Hi', clip } }))
+      act(() => useWindows.getState().openDisplay('d1'))
+      render(<DisplayWindows />)
+      await screen.findByRole('heading', { name: 'Hi' })
+    }
+    const video = () => document.querySelector('video')
+
+    it('plays a clip from the storage download URL, with the markdown below', async () => {
+      await open({ storage: 'clips', path: '017-a.mp4' })
+      const v = video()!
+      expect(v).not.toBeNull()
+      expect(v.getAttribute('src')).toBe(storageFileUrl('w', 'clips', '017-a.mp4'))
+      expect(v).toHaveAttribute('controls')
+      expect(v).toHaveAttribute('preload', 'metadata')
+      expect(v.compareDocumentPosition(screen.getByRole('heading', { name: 'Hi' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
+    it('shows the video above the verdict buttons while waiting', async () => {
+      await open({ storage: 'clips', path: 'a.webm' })
+      act(() =>
+        useRun.setState({
+          run: { id: 'r1' } as never,
+          pendingInput: { nodeId: 'd1', iteration: 1, prompt: '# Take', schema: { type: 'string', enum: ['keep', 'redo'] } },
+        }),
+      )
+      const btn = screen.getByRole('button', { name: 'keep' })
+      expect(video()!.compareDocumentPosition(btn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
+    it.each([
+      ['dot-dot', { storage: 'clips', path: '../x.mp4' }],
+      ['nested dot-dot', { storage: 'clips', path: 'a/../../x.mp4' }],
+      ['absolute', { storage: 'clips', path: '/etc/x.mp4' }],
+      ['backslash', { storage: 'clips', path: 'a\\b.mp4' }],
+      ['scheme', { storage: 'clips', path: 'https://evil/x.mp4' }],
+      ['NUL', { storage: 'clips', path: 'a\0.mp4' }],
+      ['not a video', { storage: 'clips', path: 'a.html' }],
+      ['empty storage', { storage: '', path: 'a.mp4' }],
+      ['storage with slash', { storage: 'a/b', path: 'a.mp4' }],
+      ['non-string storage', { storage: 3, path: 'a.mp4' }],
+      ['non-string path', { storage: 'clips', path: null }],
+      ['a string', 'a.mp4'],
+    ])('renders no video for %s', async (_n, clip) => {
+      await open(clip)
+      expect(video()).toBeNull()
+    })
   })
 })

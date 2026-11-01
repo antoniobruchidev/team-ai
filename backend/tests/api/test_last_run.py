@@ -33,12 +33,12 @@ def test_last_run_returns_the_display_input_while_the_run_waits(client):
     wait_event(client, run["id"], "node_waiting_input")
     assert client.get(f"/api/runs/{run['id']}").json()["run"]["status"] == "waiting"
     last = client.get("/api/workflows/disp/nodes/show/last-run").json()
-    assert last["inputs"] == {"markdown": "# Hello"} and last["status"] == "completed"
+    assert last["inputs"] == {"markdown": "# Hello", "clip": None} and last["status"] == "completed"
 
 
 def test_display_is_in_the_registry_export(client):
     row = next(n for n in client.get("/api/nodes").json() if n["name"] == "display")
-    assert [p["name"] for p in row["inputs"]] == ["markdown"] and [p["name"] for p in row["outputs"]] == ["action"]
+    assert [p["name"] for p in row["inputs"]] == ["markdown", "clip"] and [p["name"] for p in row["outputs"]] == ["action"]
 
 
 async def _store(tmp_path):
