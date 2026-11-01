@@ -23,7 +23,7 @@ export interface NodeTypeInfo {
   /** Secrets a built-in declares (a library node declares its own under `library`). */
   secrets?: string[]
   /** Set on a library node type (`lib:<name>@<v>`); null on every other. */
-  library?: { name: string; version: number; effect: 'read' | 'write'; secrets: string[]; packages: string[]; network?: boolean; lan?: boolean } | null
+  library?: { name: string; version: number; effect: 'read' | 'write'; secrets: string[]; packages: string[]; network?: boolean; lan?: boolean; host_ports?: number[] } | null
 }
 
 export interface WfNode {
@@ -261,6 +261,7 @@ export interface LibrarySpec {
   code: string
   network?: boolean
   lan?: boolean
+  host_ports?: number[]
 }
 
 export interface SecretStatus {

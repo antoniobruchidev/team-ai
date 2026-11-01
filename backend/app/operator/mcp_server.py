@@ -168,7 +168,8 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                  "code": _STR, "effect": _EFFECT, "why": _STR, "reach": _STR,
                  "config_schema": {"type": "object"}, "secrets": {"type": "array", "items": _STR},
                  "packages": {"type": "array", "items": _STR}, "replaces": _INT,
-                 "network": {"type": "boolean"}, "lan": {"type": "boolean"}, "limits": {"type": "object"}},
+                 "network": {"type": "boolean"}, "lan": {"type": "boolean"},
+                 "host_ports": {"type": "array", "items": _INT}, "limits": {"type": "object"}},
                 ("name", "title", "description", "inputs", "outputs", "code", "effect", "why", "reach")),
         True,
     ),
@@ -539,11 +540,13 @@ class HarnessMcp:
         effect: str, why: str, reach: str, config_schema: dict | None = None,
         secrets: list | None = None, packages: list | None = None, replaces: int | None = None,
         network: bool | None = None, limits: dict | None = None, lan: bool | None = None,
+        host_ports: list | None = None,
     ) -> dict:
         spec = {"name": name, "title": title, "description": description, "inputs": inputs,
                 "outputs": outputs, "code": code, "effect": effect}
         for key, value in (("config_schema", config_schema), ("secrets", secrets), ("packages", packages),
-                           ("network", network), ("lan", lan), ("limits", limits)):
+                           ("network", network), ("lan", lan), ("host_ports", host_ports),
+                           ("limits", limits)):
             if value is not None:
                 spec[key] = value
         return await self._req("POST", f"{self._wf_path}/proposals", json={

@@ -226,6 +226,34 @@ def test_block_script_fails_closed_without_lan_drop(tmp_path):
     assert ok.returncode == 0 and ran.exists()
 
 
+def test_command_host_ports_accept_before_drop():
+    hosts = ["192.168.50.82", "fd7a:115c:a1e0::beef:81"]
+    wrapper = _wrapper(_cmd(network=True, lan=True, blocked=hosts, host_ports=[8188], nft="/usr/sbin/nft"))
+    rules = wrapper[6]
+    accept4 = "ip daddr { 192.168.50.82 } tcp dport { 8188 } accept"
+    accept6 = "ip6 daddr { fd7a:115c:a1e0::beef:81 } tcp dport { 8188 } accept"
+    assert rules.index(accept4) < rules.index("ip daddr { 192.168.50.82 } drop")
+    assert rules.index(accept6) < rules.index("ip6 daddr { fd7a:115c:a1e0::beef:81 } drop")
+    assert not any(r in rules for r in LAN_RANGES)  # lan is on
+    assert wrapper[7:] == ["--"]  # the nft drop replaces the blackhole routes
+
+
+def test_command_host_ports_keep_lan_drop():
+    rules = _wrapper(_cmd(network=True, blocked=["192.168.50.82"], host_ports=[8188]))[6]
+    assert rules.index("tcp dport { 8188 } accept") < rules.index("192.168.50.82 } drop") < rules.index("10.0.0.0/8")
+
+
+def test_command_without_host_ports_unchanged():
+    hosts = ["192.168.50.82"]
+    assert _cmd(network=True, blocked=hosts, host_ports=[]) == _cmd(network=True, blocked=hosts)
+    assert "dport { " not in _wrapper(_cmd(network=True, blocked=hosts))[6]
+
+
+def test_command_host_ports_need_network():
+    with pytest.raises(ValueError):
+        _cmd(network=False, host_ports=[8188])
+
+
 async def test_spawn_lan_needs_network(tmp_path):
     sb = systemd.SystemdSandbox(Settings(data_dir=tmp_path))
     with pytest.raises(ValueError):

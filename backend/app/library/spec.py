@@ -10,7 +10,9 @@ from app.nodes.base import PortType
 from app.sandbox import Limits
 from app.store.secrets import SECRET_NAME
 
-PIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9,._-]+\])?==[A-Za-z0-9.+!_-]+$")
+# The backend and the dev server: a node may never reach them, whatever the owner approves.
+REFUSED_HOST_PORTS = {7440, 7441}
+PIN =re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9,._-]+\])?==[A-Za-z0-9.+!_-]+$")
 
 
 class LibraryInput(BaseModel):
@@ -37,7 +39,20 @@ class LibrarySpec(BaseModel):
     code: str
     network: bool = False
     lan: bool = False  # the home network; only with network
+    host_ports: list[int] = []  # TCP ports of this machine's own addresses; only with network
     limits: dict = {}
+
+    @field_validator("host_ports")
+    @classmethod
+    def _host_ports(cls, v: list[int]) -> list[int]:
+        for p in v:
+            if not 1 <= p <= 65535:
+                raise ValueError(f"host port out of range: {p}")
+            if p in REFUSED_HOST_PORTS:
+                raise ValueError(f"host port {p} is the Harness itself and cannot be listed")
+        if len(set(v)) != len(v):
+            raise ValueError("host_ports must be unique")
+        return v
 
     @field_validator("limits")
     @classmethod
@@ -72,6 +87,8 @@ class LibrarySpec(BaseModel):
     def _ports(self) -> "LibrarySpec":
         if self.lan and not self.network:
             raise ValueError("lan needs network")
+        if self.host_ports and not self.network:
+            raise ValueError("host_ports needs network")
         for kind, ports in (("input", self.inputs), ("output", self.outputs)):
             names = [p.name for p in ports]
             if not all(n.isidentifier() for n in names):

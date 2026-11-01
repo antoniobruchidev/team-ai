@@ -125,6 +125,7 @@ async def run_python(
     limits: Limits = Limits(),
     network: bool = False,
     lan: bool = False,
+    host_ports: list[int] | None = None,
     mounts: list[Mount] = [],
     storage: Sequence[StorageMount] = (),
 ) -> dict:
@@ -157,7 +158,7 @@ async def run_python(
                       for sm in watched]
         spawned = await sandbox.spawn(
             [python, "-I", "-c", BOOTSTRAP], python=python, limits=limits, network=network, lan=lan,
-            mounts=mounts, timeout_s=timeout_s)
+            mounts=mounts, timeout_s=timeout_s, **({"host_ports": host_ports} if host_ports else {}))
     except BaseException as e:
         stop_scans.set()  # cancelled mid-scan: the scan's thread stops too
         if isinstance(e, SandboxUnavailable):

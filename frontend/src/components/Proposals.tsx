@@ -178,7 +178,7 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
           <Was now={packages} before={was && list(was.packages)} />
         </dd>
       </dl>
-      <NetworkLines lines={spec ? networkLines(spec.network, spec.lan) : networkLinesOfTexts(proposal.code)} />
+      <NetworkLines lines={spec ? networkLines(spec.network, spec.lan, spec.host_ports) : networkLinesOfTexts(proposal.code)} />
       <div className="pp-why">{why.why}</div>
       <div className="pp-code">
         <Code proposal={proposal} old={old} />

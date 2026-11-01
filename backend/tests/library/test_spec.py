@@ -49,3 +49,15 @@ def test_library_spec_lan():
     assert make(network=True, lan=True).lan is True
     with pytest.raises(ValidationError):
         make(lan=True)
+
+
+def test_library_spec_host_ports():
+    assert make().host_ports == []
+    assert make(network=True, host_ports=[8188]).host_ports == [8188]
+    with pytest.raises(ValidationError):
+        make(host_ports=[8188])
+    for bad in (7440, 7441, 0, 70000):
+        with pytest.raises(ValidationError):
+            make(network=True, host_ports=[bad])
+    with pytest.raises(ValidationError):
+        make(network=True, host_ports=[8188, 8188])

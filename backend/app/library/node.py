@@ -40,7 +40,7 @@ class LibraryNodeType(NodeType):
         return {
             "name": spec.name, "version": self.version.version, "effect": spec.effect,
             "secrets": spec.secrets, "packages": spec.packages,
-            "network": spec.network, "lan": spec.lan,
+            "network": spec.network, "lan": spec.lan, "host_ports": spec.host_ports,
         }
 
     def network(self, config):
@@ -70,7 +70,7 @@ class LibraryNodeType(NodeType):
             on_log=lambda m: ctx.log(m), cancelled=ctx.cancelled, goal=ctx.goal,
             python=python, extra={"config": config.model_dump()}, secrets=values,
             limits=Limits.parse(spec.limits), network=spec.network,
-            lan=spec.lan, storage=storage,
+            lan=spec.lan, host_ports=spec.host_ports, storage=storage,
         )
 
 

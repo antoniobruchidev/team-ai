@@ -18,23 +18,36 @@ DNS_FORWARD = "169.254.1.1"
 # Neighbour discovery and pasta's DNS forwarder are accepted first.
 LAN_V4 = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"]
 LAN_V6 = ["fc00::/7", "fe80::/10"]
-LAN_RULES = (
+LAN_HEAD = (
     "table inet teamai_lan {\n"
     "  chain out {\n"
     "    type filter hook output priority 0; policy accept;\n"
     f"    ip daddr {DNS_FORWARD} udp dport 53 accept\n"
     f"    ip daddr {DNS_FORWARD} tcp dport 53 accept\n"
     "    icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept\n"
+)
+LAN_DROP = (
     f"    ip daddr {{ {', '.join(LAN_V4)} }} drop\n"
     f"    ip6 daddr {{ {', '.join(LAN_V6)} }} drop\n"
-    "  }\n"
-    "}\n"
 )
+LAN_TAIL = "  }\n}\n"
+LAN_RULES = LAN_HEAD + LAN_DROP + LAN_TAIL
+
+
+def host_port_rules(lan: bool, hosts: list[str], ports: list[int]) -> str:
+    """The nft rules of a run that may reach some TCP ports of this machine: accept those ports on each
+    host address, drop every other port on them, then the home network unless it is open."""
+    families = (("ip", [a for a in hosts if ":" not in a]), ("ip6", [a for a in hosts if ":" in a]))
+    dports = f"tcp dport {{ {', '.join(str(p) for p in ports)} }}"
+    accept = "".join(f"    {f} daddr {{ {', '.join(a)} }} {dports} accept\n" for f, a in families if a)
+    drop = "".join(f"    {f} daddr {{ {', '.join(a)} }} drop\n" for f, a in families if a)
+    return LAN_HEAD + accept + drop + ("" if lan else LAN_DROP) + LAN_TAIL
 
 
 # Runs as root of pasta's namespace, before bwrap: unless the LAN is open, the nft rules above drop
 # the home network; then every host address gets a blackhole route, so code reaches the internet but
-# never this machine through one of its own addresses (LAN open or not). Any failure exits 125 before
+# never this machine through one of its own addresses (LAN open or not). A node with host_ports gets
+# accept rules for those TCP ports on the host addresses and a drop for the rest instead of the routes. Any failure exits 125 before
 # bwrap runs (fail closed). Rules and addresses are arguments, never part of the script.
 BLOCK_SCRIPT = (
     'ip=$1; nft=$2; rules=$3; shift 3\n'
@@ -63,10 +76,12 @@ def _top_dir(name: str) -> list[str]:
 def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list[Path], limits: Limits,
                   network: bool, mounts: list[Mount], env: dict[str, str], resolv_conf: Path | None = None,
                   runtime_max_s: int | None = None, blocked: list[str] | None = None, ip: str = "ip",
-                  lan: bool = False, nft: str = "nft") -> list[str]:
+                  lan: bool = False, nft: str = "nft", host_ports: list[int] | None = None) -> list[str]:
     """argv run in a transient service with the limits, seeing only the system, its Python and mounts."""
     if lan and not network:
         raise ValueError("lan needs network")
+    if host_ports and not network:
+        raise ValueError("host_ports needs network")
     cmd = ["systemd-run", "--user", "--pipe", "--wait", "--quiet", f"--unit={unit}", f"--slice={slice_}"]
     props = [f"MemoryMax={limits.memory_mb}M", "MemorySwapMax=0", f"CPUQuota={round(limits.cpus * 100)}%",
              f"TasksMax={limits.tasks}", "OOMPolicy=kill"]
@@ -75,10 +90,13 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
     for prop in props:
         cmd += ["-p", prop]
     cmd.append("--")
+    rules, routes = ("" if lan else LAN_RULES), list(blocked or [])
+    if host_ports and routes:
+        rules, routes = host_port_rules(lan, routes, sorted(set(host_ports))), []
     if network:
         cmd += ["pasta", "--quiet", "--foreground", "--config-net", "--no-map-gw",
                 "-t", "none", "-u", "none", "-T", "none", "-U", "none", "--dns-forward", DNS_FORWARD, "--",
-                "sh", "-c", BLOCK_SCRIPT, "sh", ip, nft, "" if lan else LAN_RULES, *(blocked or []), "--"]
+                "sh", "-c", BLOCK_SCRIPT, "sh", ip, nft, rules, *routes, "--"]
     cmd += ["bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--new-session",
             "--clearenv"]
     if not network:

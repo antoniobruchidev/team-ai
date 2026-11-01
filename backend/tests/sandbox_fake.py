@@ -29,9 +29,12 @@ class PassthroughSandbox:
     memory_max_mb = 12288
 
     async def spawn(self, argv: list[str], *, python: str, limits: Limits, network: bool, mounts: list[Mount],
-                    timeout_s: float, env: dict[str, str] | None = None, lan: bool = False) -> PassthroughSpawned:
+                    timeout_s: float, env: dict[str, str] | None = None, lan: bool = False,
+                    host_ports: list[int] | None = None) -> PassthroughSpawned:
         if lan and not network:
             raise ValueError("lan needs network")
+        if host_ports and not network:
+            raise ValueError("host_ports needs network")
         proc = await asyncio.create_subprocess_exec(
             *argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             env={**os.environ, **env} if env else None)

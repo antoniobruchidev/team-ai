@@ -145,6 +145,8 @@ class ProposalService:
                 what = f"change library node {spec.name} (a new version, replacing v{proposal.replaces})"
             texts, secrets, packages, folders = None, spec.secrets, spec.packages, ""
             net = network_text(spec.network, spec.lan)
+            if spec.host_ports:
+                net += ". this machine's ports: " + ", ".join(str(p) for p in spec.host_ports)
             limits = _limits_text(spec.limits)
             stored = proposal.model_dump(mode="json")
         else:

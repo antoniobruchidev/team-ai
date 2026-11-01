@@ -145,7 +145,13 @@ Defaults (my call):
   `192.168.0.0/16`, `100.64.0.0/10` which includes Tailscale, `169.254.0.0/16`, `fc00::/7`,
   `fe80::/10`) are dropped inside the node's network namespace, except what pasta itself needs
   (its DNS forwarder). A node that needs the LAN asks for it with `lan: true`, which needs
-  `network: true`; the machine's own addresses stay blocked either way.
+  `network: true`. By default the machine's own addresses stay blocked (an implementing
+  session's choice, not the owner's).
+- **This machine's ports** (decided by the owner): a library node may list `host_ports` (TCP
+  ports, needs `network: true`, shown on the proposal card and approved per node). Connections to
+  the machine's own addresses on exactly those ports are allowed (nft accept, then drop of the
+  host addresses, in place of the blackhole routes); every other port stays blocked. 7440 (backend)
+  and 7441 (Vite) are refused at validation even if listed.
 
 ### Network
 

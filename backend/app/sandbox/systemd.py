@@ -231,9 +231,12 @@ class SystemdSandbox:
         return mount.inside
 
     async def spawn(self, argv: list[str], *, python: str, limits: Limits, network: bool, mounts: list[Mount],
-                    timeout_s: float, env: dict[str, str] | None = None, lan: bool = False) -> SystemdSpawned:
+                    timeout_s: float, env: dict[str, str] | None = None, lan: bool = False,
+                    host_ports: list[int] | None = None) -> SystemdSpawned:
         if lan and not network:
             raise ValueError("lan needs network")
+        if host_ports and not network:
+            raise ValueError("host_ports needs network")
         if network and not self.network:
             raise SandboxUnavailable(self.network_reason)
         if limits.memory_mb > self.memory_max_mb:
@@ -245,7 +248,7 @@ class SystemdSandbox:
         cmd = build_command(argv, unit=unit, slice_=self.slice, python_paths=paths, limits=limits, network=network,
                             mounts=mounts, env=env or {}, resolv_conf=self.resolv_conf,
                             runtime_max_s=math.ceil(timeout_s) + RUNTIME_SLACK_S, blocked=blocked, ip=self.ip,
-                            lan=lan, nft=self.nft)
+                            lan=lan, nft=self.nft, host_ports=host_ports)
         slice_oom = await self._slice_oom()
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
