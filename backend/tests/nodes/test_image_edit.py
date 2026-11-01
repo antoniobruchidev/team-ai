@@ -206,36 +206,51 @@ def di_cfg(**over):
 
 
 def di_spec(**over):
-    return spec(refs=["placard.png", "back.png"], **over)
+    return spec(**over)
 
 
 def di_ok(respx_mock, size=(1392, 752)):
-    respx_mock.get(url__startswith=BASE).mock(return_value=httpx.Response(206))
     data = png_of(size)
     return respx_mock.post(DEEPINFRA_API).mock(return_value=httpx.Response(
         200, json={"images": ["data:image/png;base64," + base64.b64encode(data).decode()]}))
 
 
-async def test_deepinfra_quote_prices_and_lists_refs(ctx, di):
+# in_schema of GeminiProImageIn, copied from DeepInfra's model record (2026-11-01)
+PUBLISHED_IN_SCHEMA = {"prompt", "image", "aspect_ratio", "seed", "webhook"}
+
+
+async def test_deepinfra_quote_prices_the_input_image_too(ctx, di):
     with respx.mock(assert_all_mocked=True):
         q = await ImageEdit().quote(ctx, {"spec": di_spec()}, di_cfg())
-    assert q.cost_usd == 0.07
-    assert any("placard.png, back.png" in line for line in q.lines)
+    assert q.cost_usd == pytest.approx(0.134)  # 1K output ($0.067) + one input image (1120 tokens, $0.067)
+    assert any("input image" in line for line in q.lines)
 
 
-async def test_deepinfra_run_sends_all_images_with_a_hashed_name(ctx, dirs, di):
-    n, c = ImageEdit(), di_cfg()
+async def test_deepinfra_run_sends_the_source_inline_as_a_data_url(ctx, dirs, di):
+    n, c = ImageEdit(), di_cfg(aspect_ratio="16:9")
     await n.quote(ctx, {"spec": di_spec()}, c)
-    with respx.mock(assert_all_mocked=True) as m:
-        post = di_ok(m, size=(1280, 720))
+    with respx.mock(assert_all_mocked=True) as m:  # no hosted-URL fetch is mocked: none may happen
+        post = m.post(DEEPINFRA_API).mock(return_value=httpx.Response(
+            200, json={"images": ["data:image/png;base64," + base64.b64encode(png_of((1280, 720))).decode()]}))
         out = await n.run(ctx, {"spec": di_spec()}, c)
     sent = json.loads(post.calls[0].request.content)
-    assert len(sent["image_urls"]) == 3 and all(u.startswith(BASE) for u in sent["image_urls"])
+    assert set(sent) <= PUBLISHED_IN_SCHEMA
+    assert sent["prompt"] == "add a placard on the floor" and sent["aspect_ratio"] == "16:9"
+    assert sent["image"] == "data:image/png;base64," + base64.b64encode(png_of((1280, 720))).decode()
+    assert list(dirs["hosted"].iterdir()) == []
     assert post.calls[0].request.headers["authorization"] == "Bearer tok-di-456"
     path = out["image"]["path"]
     assert path.startswith("stills/end.") and path != "stills/end.png"
     assert (dirs["frames"] / path).read_bytes() == png_of((1280, 720))
-    assert out["cost"] == 0.07
+    assert out["cost"] == pytest.approx(0.134)
+
+
+async def test_deepinfra_body_with_a_key_outside_the_schema_fails_closed(ctx, di, monkeypatch):
+    from app.nodes.builtin import image_edit
+    monkeypatch.setitem(image_edit.DEEPINFRA_IN_SCHEMA, image_edit.DEEPINFRA_MODEL, frozenset({"prompt"}))
+    with respx.mock(assert_all_mocked=True):
+        with pytest.raises(NodeError, match="in_schema"):
+            await ImageEdit().quote(ctx, {"spec": di_spec()}, di_cfg())
 
 
 async def test_deepinfra_result_is_sized_to_the_source_frame(ctx, dirs, di):
@@ -245,7 +260,6 @@ async def test_deepinfra_result_is_sized_to_the_source_frame(ctx, dirs, di):
     n, c = ImageEdit(), di_cfg()
     await n.quote(ctx, {"spec": di_spec()}, c)
     with respx.mock(assert_all_mocked=True) as m:
-        m.get(url__startswith=BASE).mock(return_value=httpx.Response(206))
         m.post(DEEPINFRA_API).mock(return_value=httpx.Response(200, json={"images": [
             base64.b64encode(real_png((1392, 752))).decode()]}))
         out = await n.run(ctx, {"spec": di_spec()}, c)
@@ -259,7 +273,6 @@ async def test_deepinfra_redo_gets_a_new_name(ctx, dirs, di):
     for color in ((1, 2, 3), (4, 5, 6)):
         await n.quote(ctx, {"spec": di_spec()}, c)
         with respx.mock(assert_all_mocked=True) as m:
-            m.get(url__startswith=BASE).mock(return_value=httpx.Response(206))
             m.post(DEEPINFRA_API).mock(return_value=httpx.Response(200, json={"images": [
                 base64.b64encode(png_of((1280, 720), color)).decode()]}))
             paths.append((await n.run(ctx, {"spec": di_spec()}, c))["image"]["path"])
@@ -273,31 +286,11 @@ async def test_deepinfra_needs_its_own_secret(ctx, di, tmp_path, monkeypatch):
         await ImageEdit().quote(ctx, {"spec": di_spec()}, di_cfg())
 
 
-@pytest.mark.parametrize("refs,match", [
-    (["a.png", "b.png", "c.png", "d.png"], "1 to 3"),
-    ([], "1 to 3"),
-    (["placard.png", "placard.png"], "distinct"),
-    (["last.png"], "distinct"),
-    (["missing.png"], "does not exist"),
-])
-async def test_bad_refs_fail_the_quote(ctx, di, refs, match):
-    with pytest.raises(NodeError, match=match):
-        await ImageEdit().quote(ctx, {"spec": spec(refs=refs)}, di_cfg())
-
-
-async def test_refs_need_deepinfra(ctx, di):
-    with pytest.raises(NodeError, match="deepinfra"):
-        await ImageEdit().quote(ctx, {"spec": di_spec()}, cfg())
-
-
-async def test_deepinfra_image_field_is_configurable(ctx, di):
-    n, c = ImageEdit(), di_cfg(image_field="images")
-    await n.quote(ctx, {"spec": di_spec()}, c)
-    with respx.mock(assert_all_mocked=True) as m:
-        post = di_ok(m, size=(1280, 720))
-        await n.run(ctx, {"spec": di_spec()}, c)
-    sent = json.loads(post.calls[0].request.content)
-    assert len(sent["images"]) == 3 and "image_urls" not in sent
+@pytest.mark.parametrize("make_cfg", [di_cfg, cfg])
+async def test_refs_are_rejected_before_any_paid_call(ctx, di, make_cfg):
+    with respx.mock(assert_all_mocked=True):  # any request would fail the test
+        with pytest.raises(NodeError, match="refs are not supported"):
+            await ImageEdit().quote(ctx, {"spec": spec(refs=["placard.png"])}, make_cfg())
 
 
 async def test_failed_sizing_keeps_the_paid_raw_result(ctx, dirs, di, monkeypatch):

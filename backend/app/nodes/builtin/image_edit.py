@@ -1,7 +1,8 @@
 """Image edit: one paid still per approval, edited from a frame with a text instruction.
 
-Providers: Together FLUX Kontext (one source image) or nano-banana-2 on DeepInfra (the source frame plus
-1-3 reference images). The DeepInfra result is cropped/resized to the source frame's size and its file
+Providers: Together FLUX Kontext or nano-banana-2 on DeepInfra, both with ONE source image. DeepInfra's
+native endpoint takes a single image, inline as a data URL in `image` (nothing is hosted); reference images
+are rejected before any paid call, because that endpoint would ignore them. The DeepInfra result is cropped/resized to the source frame's size and its file
 name carries a content hash, so a pinned frame never mismatches and a cached URL never shows a stale still.
 
 Money rules, the same as video_render's:
@@ -40,20 +41,25 @@ IMAGES_API = "https://api.together.xyz/v1/images/generations"
 SECRET = "TOGETHER_API_KEY"
 DEEPINFRA_SECRET = "DEEPINFRA_TOKEN"
 KONTEXT_PRO = "black-forest-labs/FLUX.1-kontext-pro"
-# UNVERIFIED against DeepInfra's docs (they were not reachable when this was written): the model id, the
-# endpoint shape and the price come from the owner's notes on earlier runs (~$0.07 a call). `model`,
-# `api_url` and `price_per_image` in the config override all three without a code change.
+# DeepInfra's published record for the model (GET api.deepinfra.com/models/google/nano-banana-2, 2026-11-01):
+# in_schema GeminiProImageIn takes prompt, image (ONE image, base64 or data URL), aspect_ratio, seed, webhook.
+# Any other key is silently ignored by the provider, so the body is checked against this list before sending.
 DEEPINFRA_MODEL = "google/nano-banana-2"
 DEEPINFRA_API = "https://api.deepinfra.com/v1/inference/"
-MAX_REFS = 3
+DEEPINFRA_IN_SCHEMA = {
+    DEEPINFRA_MODEL: frozenset({"prompt", "image", "aspect_ratio", "seed", "webhook"}),
+}
+MAX_SOURCE_BYTES = 20 * 1024 * 1024
 # USD per image, from Together's published list. Unverified against the live price page:
 # the price card shows the number used, and `price_per_image` in the config overrides it.
 PRICES = {
     KONTEXT_PRO: 0.04,
     "black-forest-labs/FLUX.1-kontext-max": 0.08,
     "black-forest-labs/FLUX.1-kontext-dev": 0.025,
-    DEEPINFRA_MODEL: 0.07,
+    DEEPINFRA_MODEL: 0.067,  # output at 1K (1120 tokens); 512: 0.045, 2K: 0.101, 4K: 0.151
 }
+# nano-banana-2 bills 1120 tokens ($0.067) per input image on top of the output.
+DEEPINFRA_INPUT_IMAGE_PRICES = {DEEPINFRA_MODEL: 0.067}
 SPEC_KEYS = {"image", "instruction", "out"}
 SUBMIT_TIMEOUT_S = 180.0
 MAX_INSTRUCTION = 2000
@@ -66,9 +72,7 @@ class ImageEditConfig(BaseModel):
     provider: Literal["together", "deepinfra"] = "together"
     model: str | None = None  # default: Kontext pro on together, nano-banana-2 on deepinfra
     api_url: str | None = None
-    # DeepInfra's name for the image list in the request body. UNVERIFIED (docs unreachable); a wrong name
-    # is silently dropped by the provider and the result is text-to-image, so check it on DeepInfra's API page.
-    image_field: str = Field(default="image_urls", min_length=1)
+    aspect_ratio: str | None = Field(default=None, min_length=1)  # DeepInfra: e.g. "16:9"; default: provider's
     unique_out: bool | None = None  # size to the source and hash the file name; default: on for deepinfra
     price_per_image: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     hosted_base_url: str = "https://antoniobruchidev.mooo.info/f/"
@@ -108,7 +112,13 @@ class ImageEditConfig(BaseModel):
         return self.unique_out if self.unique_out is not None else self.provider == "deepinfra"
 
     def price(self) -> float | None:
-        return self.price_per_image if self.price_per_image is not None else PRICES.get(self.resolved_model)
+        """USD per call. `price_per_image` overrides the whole call; otherwise DeepInfra adds its input image."""
+        if self.price_per_image is not None:
+            return self.price_per_image
+        base = PRICES.get(self.resolved_model)
+        if base is None or self.provider != "deepinfra":
+            return base
+        return round(base + DEEPINFRA_INPUT_IMAGE_PRICES.get(self.resolved_model, 0.0), 6)
 
 
 @dataclass
@@ -116,7 +126,6 @@ class _Prep:
     spec: dict
     source: Path
     source_name: str  # sha256 hex + suffix: what gets hosted
-    refs: list[tuple[Path, str]]  # reference images and their hosted names
     out: Path
     out_rel: str
     price: float
@@ -126,7 +135,6 @@ class _Prep:
     def fingerprint(self, config: ImageEditConfig) -> str:
         return json.dumps({"spec": self.spec, "config": config.model_dump(mode="json"), "cost": self.price,
                            "lines": list(self.lines), "source": self.source_name,
-                           "refs": [n for _, n in self.refs],
                            "replaces": os.path.lexists(self.out)}, sort_keys=True, default=str)
 
 
@@ -138,7 +146,12 @@ def _parse_spec(value: Any, config: ImageEditConfig) -> dict:
             raise NodeError("spec: not valid JSON") from None
     if not isinstance(value, dict):
         raise NodeError("spec: must be a JSON object")
-    extra = set(value) - SPEC_KEYS - {"refs"}
+    if "refs" in value:
+        raise NodeError(f"spec: refs are not supported by {config.provider}: "
+                        + ("Together Kontext takes one image" if config.provider == "together" else
+                           "DeepInfra's native endpoint takes one image and would ignore them")
+                        + "; nothing was sent")
+    extra = set(value) - SPEC_KEYS
     if extra:
         raise NodeError(f"spec: unknown field(s) {sorted(extra)}")
     for key in sorted(SPEC_KEYS):
@@ -147,16 +160,6 @@ def _parse_spec(value: Any, config: ImageEditConfig) -> dict:
     if len(value["instruction"]) > MAX_INSTRUCTION:
         raise NodeError(f"spec: instruction is longer than {MAX_INSTRUCTION} characters")
     spec = {k: value[k] for k in SPEC_KEYS}
-    if "refs" in value:
-        refs = value["refs"]
-        if (not isinstance(refs, list) or not 1 <= len(refs) <= MAX_REFS
-                or not all(isinstance(r, str) and r.strip() for r in refs)):
-            raise NodeError(f"spec: refs must be a list of 1 to {MAX_REFS} paths in the frames folder")
-        if len(set(refs)) != len(refs) or value["image"] in refs:
-            raise NodeError("spec: refs must be distinct and differ from spec.image")
-        if config.provider != "deepinfra":
-            raise NodeError("spec: refs need provider deepinfra; Together Kontext takes one image")
-        spec["refs"] = list(refs)
     return spec
 
 
@@ -205,9 +208,9 @@ class ImageEdit(NodeType):
     description = (
         "Edits one still from a Storage folder with a text instruction and writes the result as a PNG into "
         "the same folder. Config `provider`: together (FLUX Kontext, one image) or deepinfra (nano-banana-2: "
-        "the source plus 1-3 reference images, result sized to the source frame, file name carries a content "
+        "one source image sent inline, no reference images, result sized to the source frame, file name carries a content "
         "hash). Every image costs money and needs its own approval on the price card. Wire the `image` "
-        "output into a Display to review it before any video render. Spec: {image, instruction, out, refs?}. "
+        "output into a Display to review it before any video render. Spec: {image, instruction, out}. "
         "A redo of a fixed `out` keeps the old still as a numbered take."
     )
     Config = ImageEditConfig
@@ -229,8 +232,7 @@ class ImageEdit(NodeType):
 
     def input_descriptions(self) -> dict[str, str]:
         return {"spec": "{image: path in the frames folder, instruction: what to change, out: new .png path "
-                        "in the frames folder, refs: optional 1-3 more paths in the frames folder "
-                        "(provider deepinfra only)}"}
+                        "in the frames folder}"}
 
     # ------------------------------------------------------------ free checks
 
@@ -245,11 +247,14 @@ class ImageEdit(NodeType):
 
     def _mounts(self, ctx, config) -> dict[str, StorageMount]:
         mounts = {m.port: m for m in ctx.storage_mounts(self, config)}
-        for port in ("frames", "hosted"):
+        needed = ("frames", "hosted") if config.provider == "together" else ("frames",)
+        for port in needed:
             if port not in mounts:
                 raise NodeError(f"storage {port}: not mounted")
             if not mounts[port].writable:
                 raise NodeError(f"storage {port}: must be read-write")
+        if config.provider != "together":
+            return mounts
         hosted = Path(os.path.realpath(mounts["hosted"].host))
         frames = Path(os.path.realpath(mounts["frames"].host))
         if _inside(hosted, frames) or _inside(frames, hosted):
@@ -274,28 +279,23 @@ class ImageEdit(NodeType):
         out = _out_path(frames, spec["out"])
         if out == source:
             raise NodeError("spec.out: must differ from spec.image; an edit never overwrites its source")
-        refs: list[tuple[Path, str]] = []
-        for r in spec.get("refs", []):
-            try:
-                path = _frame(frames, "refs", r)
-            except NodeError as e:
-                raise NodeError(str(e).replace("payload.refs", "spec.refs")) from None
-            if path == source or path == out or any(path == q for q, _ in refs):
-                raise NodeError(f"spec.refs: {r!r} repeats the source, the output or another reference")
-            refs.append((path, _content_name(path)))
-        lines = [f"{config.provider}: {config.resolved_model}", f"1 image at ${price:.3f}",
+        lines = [f"{config.provider}: {config.resolved_model}",
+                 f"1 source image, ${price:.3f} per call"
+                 + (" (output + 1 input image)" if config.provider == "deepinfra" else ""),
                  f"edits {spec['image']} -> {spec['out']}"]
-        if refs:
-            lines.append(f"references: {', '.join(spec['refs'])}")
         if config.unique:
             lines.append("sized to the source frame; a content hash is added to the file name")
-        lines += [f"frames: {frames}", f"hosted: {mounts['hosted'].host}"]
+        lines.append(f"frames: {frames}")
+        if config.provider == "together":
+            lines.append(f"hosted: {mounts['hosted'].host}")
         if os.path.lexists(out) and not config.unique:
             lines.append("the existing still at out is kept as a numbered take")
-        return _Prep(spec, source, _content_name(source), refs, out, spec["out"], price, mounts, lines)
+        return _Prep(spec, source, _content_name(source), out, spec["out"], price, mounts, lines)
 
     async def quote(self, ctx, inputs, config) -> Quote:
         prep = self._prepare(ctx, inputs, config)
+        if config.provider == "deepinfra":
+            self._deepinfra_body(prep, config)  # a doomed body fails here, before anyone approves a price
         ctx.run_state()[_QUOTED] = prep.fingerprint(config)
         return Quote(prep.price, tuple(prep.lines))
 
@@ -312,18 +312,19 @@ class ImageEdit(NodeType):
         if quoted != prep.fingerprint(config):
             raise NodeError("the spec, config or files changed since the approved card; nothing was sent")
         token = self._token(config.secret)
-        hosted = prep.mounts["hosted"].host
         who = "Together" if config.provider == "together" else "DeepInfra"
+        if config.provider == "deepinfra":
+            payload = self._deepinfra_body(prep, config)  # checked against in_schema before any network use
         async with type(self).client_factory() as client:
-            hosting.sweep(hosted, time.time())
-            urls = []
-            for path, name in [(prep.source, prep.source_name), *prep.refs]:
+            if config.provider == "together":
+                hosted = prep.mounts["hosted"].host
+                hosting.sweep(hosted, time.time())
                 try:
-                    url = hosting.host(path, hosted, config.hosted_base_url)
+                    url = hosting.host(prep.source, hosted, config.hosted_base_url)
                 except (ValueError, OSError) as e:
                     raise NodeError(f"hosting failed: {e}; nothing was sent") from None
-                if url.rsplit("/", 1)[-1] != name:
-                    raise NodeError(f"{path.name} changed since the approved card; nothing was sent")
+                if url.rsplit("/", 1)[-1] != prep.source_name:
+                    raise NodeError(f"{prep.source.name} changed since the approved card; nothing was sent")
                 try:
                     await hosting.check_served(url, client)
                 except ValueError as e:
@@ -331,12 +332,8 @@ class ImageEdit(NodeType):
                 except httpx.HTTPError as e:
                     raise NodeError(f"hosted check failed: {url} did not serve ({type(e).__name__}); "
                                     "nothing was sent") from None
-                urls.append(url)
-            if config.provider == "together":
                 payload = {"model": config.resolved_model, "prompt": prep.spec["instruction"],
-                           "image_url": urls[0], "n": 1, "response_format": "base64", "output_format": "png"}
-            else:
-                payload = {"prompt": prep.spec["instruction"], config.image_field: urls}
+                           "image_url": url, "n": 1, "response_format": "base64", "output_format": "png"}
             try:
                 body = await _submit(client, config.endpoint, token, payload, SUBMIT_TIMEOUT_S)  # once, never retried
             except Rejected as e:
@@ -377,6 +374,26 @@ class ImageEdit(NodeType):
             "summary": f"**{out_rel}**: {brief}\n\nedited from `{prep.spec['image']}`, "
                        f"${prep.price:.3f} estimate, billed",
         }
+
+    @staticmethod
+    def _deepinfra_body(prep: _Prep, config: ImageEditConfig) -> dict:
+        """The native-endpoint body: the one source frame inline as a data URL. Fails closed on any key the
+        model's published in_schema does not list (the provider would silently ignore it)."""
+        allowed = DEEPINFRA_IN_SCHEMA.get(config.resolved_model, DEEPINFRA_IN_SCHEMA[DEEPINFRA_MODEL])
+        if prep.source.stat().st_size > MAX_SOURCE_BYTES:
+            raise NodeError(f"spec.image: larger than {MAX_SOURCE_BYTES // 1024 // 1024} MB; nothing was sent")
+        raw = prep.source.read_bytes()
+        if not raw.startswith(_PNG):
+            raise NodeError("spec.image: must be a PNG; nothing was sent")
+        body: dict = {"prompt": prep.spec["instruction"],
+                      "image": "data:image/png;base64," + base64.b64encode(raw).decode()}
+        if config.aspect_ratio:
+            body["aspect_ratio"] = config.aspect_ratio
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise NodeError(f"request key(s) {unknown} are not in {config.resolved_model}'s in_schema; "
+                            "nothing was sent")
+        return body
 
     @staticmethod
     def _fit(data: bytes, source: Path) -> bytes:
