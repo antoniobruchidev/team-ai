@@ -32,6 +32,14 @@ class StorageMount:
     kind: str = "managed"  # managed: the total counts against the cap; folder: only the growth
 
 
+@dataclass(frozen=True)
+class Quote:
+    """What a write node says it will cost, shown on its approval card."""
+
+    cost_usd: float
+    lines: tuple[str, ...] = ()
+
+
 class NodeError(Exception):
     """Raised by a node's run() to fail the node with a user-facing message."""
 
@@ -119,6 +127,7 @@ class NodeType:
     Config: type[BaseModel]
     ui: ClassVar[dict] = {}
     accepts_tools: ClassVar[bool] = False  # takes tool edges into its `tools` handle
+    spends_money: ClassVar[bool] = False  # a run costs real money (shown on the palette)
 
     def ports(self, config: BaseModel | None) -> tuple[list[Port], list[Port]]:
         return list(self.inputs), list(self.outputs)
@@ -149,6 +158,15 @@ class NodeType:
     def effect(self, config: BaseModel) -> Literal["read", "write"]:
         """Whether the node only reads or can change things outside the run."""
         return "read"
+
+    def secret_names(self) -> list[str]:
+        """Names of the secrets the node reads."""
+        return []
+
+    async def quote(self, ctx: RunContext, inputs: dict[str, Any], config: BaseModel) -> Quote | None:
+        """A free price check before a write's approval card; None for no quote. May raise
+        NodeError to fail the node before any card. Must not spend or publish."""
+        return None
 
     async def run(
         self, ctx: RunContext, inputs: dict[str, Any], config: BaseModel

@@ -16,7 +16,7 @@ from app.engine.events import EventType, RunEvent
 from app.engine.graph import Workflow, slugify
 from app.engine.scheduler import Scheduler
 from app.engine.wiring import storage_wiring, texts_for_node
-from app.nodes.base import network_text, NodeError, NodeType, Port, StorageMount, ToolRefused, cut_text, tool_error
+from app.nodes.base import network_text, NodeError, NodeType, Port, Quote, StorageMount, ToolRefused, cut_text, tool_error
 from app.nodes.registry import Registry
 from app.operator.escalation import clip, visible
 from app.providers.base import ToolSpec
@@ -355,9 +355,11 @@ class RunManager:
                               called_by: str | None = None):
         if node_type.effect(config) != "write":
             return True, None
+        quote = await node_type.quote(NodeContext(self, live, nid, iteration), inputs, config)
         return await self.write_gate(
             live, nid, iteration, inputs, called_by=called_by, config=config.model_dump(mode="json"),
             network=node_type.network(config),  # what runs: an apply may have changed the live node
+            quote=quote,
         )
 
     async def _gate(self, live: _LiveRun, nid, iteration, node_type, config, inputs) -> str | None:
@@ -378,9 +380,12 @@ class RunManager:
         """Raises ToolRefused: the reason goes back to the LLM and the run goes on."""
         if not self._code_approved(live, nid, node_type, config):
             raise ToolRefused(CODE_WAITS)
-        approved, reason = await self._write_decision(
-            live, nid, iteration, node_type, config, inputs, called_by
-        )
+        try:
+            approved, reason = await self._write_decision(
+                live, nid, iteration, node_type, config, inputs, called_by
+            )
+        except NodeError as exc:  # a quote that refuses: the LLM reads why
+            raise ToolRefused(str(exc)) from exc
         if not approved:
             raise ToolRefused(reason or "rejected by the owner")
 
@@ -395,7 +400,7 @@ class RunManager:
     async def write_gate(
         self, live: _LiveRun, node_id: str, iteration: int | None, inputs: dict,
         *, called_by: str | None = None, config: dict | None = None,
-        network: tuple[bool, bool] | None = None,
+        network: tuple[bool, bool] | None = None, quote: Quote | None = None,
     ) -> tuple[bool, str | None]:
         """Ask the owner, on the canvas and the bot, whether node_id may write with these
         inputs and its saved config (where it writes to: a recipient, a repo); returns
@@ -409,7 +414,11 @@ class RunManager:
 
         caller = f" (called by {title(called_by)} as a tool)" if called_by is not None else ""
         net = network_text(*network) if network is not None else self._network_text(live, node_id)
+        price = ""
+        if quote is not None:
+            price = f"Price: ${quote.cost_usd:.2f} (estimate). " + "".join(f"{line}. " for line in quote.lines)
         text = (f"{clip(" ".join(visible(live.workflow.name).split()), 80)}: {title(node_id)} wants to run{caller}. "
+                f"{price}"
                 f"{net + '. ' if net else ''}"
                 f"Inputs: {json.dumps(inputs, default=str)[:600]}. "
                 f"Config: {json.dumps(config, default=str)[:600]}")
@@ -419,10 +428,10 @@ class RunManager:
                 port: await self.run_store.put_blob(live.run_id, node_id, iteration or 0, f"write:{port}", v)
                 for port, v in inputs.items()
             }
-            await self._emit_flushed(
-                live, "write_approval_requested", {"approval_id": aid, "inputs": stored, "config": config},
-                node_id, iteration,
-            )
+            payload = {"approval_id": aid, "inputs": stored, "config": config}
+            if quote is not None:
+                payload["quote"] = {"cost_usd": quote.cost_usd, "lines": list(quote.lines)}
+            await self._emit_flushed(live, "write_approval_requested", payload, node_id, iteration)
             if self.escalations is not None:
                 await self.escalations.open(live.slug, text, live.run_id, kind="write", ref=aid)
 
