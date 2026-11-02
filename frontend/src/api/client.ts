@@ -17,6 +17,7 @@ import type {
   SandboxStatus,
   StorageListing,
   RunRecord,
+  RunSummary,
   SecretsResponse,
   StartRunOptions,
   TelegramStatus,
@@ -107,7 +108,7 @@ export const api = {
   startRun: (slug: string, opts: StartRunOptions = {}) =>
     request<RunRecord>('POST', `/api/workflows/${enc(slug)}/runs`, opts),
   run: (id: string) => request<RunDetail>('GET', `/api/runs/${enc(id)}`),
-  runs: (slug: string) => request<RunRecord[]>('GET', `/api/runs?workflow=${enc(slug)}`),
+  runs: (slug: string) => request<RunSummary[]>('GET', `/api/runs?workflow=${enc(slug)}`),
   stopRun: (id: string) => request<Record<string, never>>('POST', `/api/runs/${enc(id)}/stop`),
   stepRun: (id: string) => request<Record<string, never>>('POST', `/api/runs/${enc(id)}/step`),
   provideInput: (id: string, nodeId: string, value: unknown) =>
@@ -215,6 +216,10 @@ export const deleteStorageFile = (slug: string, nodeId: string, path: string) =>
 /** Where a stored file is served; the session cookie authenticates `<img>`, `<audio>` and links alike. */
 export const storageFileUrl = (slug: string, nodeId: string, path: string) =>
   `${storageBase(slug, nodeId)}/${path.split('/').map(enc).join('/')}`
+
+/** A small JPEG of any stored file (image, video poster, or an icon), for previews; the file itself loads on click. */
+export const storageThumbUrl = (slug: string, nodeId: string, path: string) =>
+  `${storageBase(slug, nodeId).replace(/\/files$/, '/thumbs')}/${path.split('/').map(enc).join('/')}`
 
 export const getSandbox = () => request<SandboxStatus>('GET', '/api/sandbox')
 export const listLeftoverStorage = () => request<LeftoverStorage[]>('GET', '/api/storage/leftover')

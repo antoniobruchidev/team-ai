@@ -493,3 +493,51 @@ def test_range_request_gives_206(client):
     r = client.get("/api/workflows/flow/storage/st/files/n.md", headers={"Range": "bytes=0-2047"})
     assert r.status_code == 206 and len(r.content) == 2048
     _hardened(r)
+
+
+def _png(w=1200, h=800):
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGBA", (w, h), (200, 30, 30, 128)).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _thumb_image(r):
+    import io
+    from PIL import Image
+    return Image.open(io.BytesIO(r.content))
+
+
+def test_thumb_of_an_image_is_a_small_jpeg_made_again_when_the_file_changes(client):
+    _make(client)
+    _up(client, "big.png", _png())
+    r = client.get("/api/workflows/flow/storage/st/thumbs/big.png")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    img = _thumb_image(r)
+    assert img.format == "JPEG" and max(img.size) == 320 and len(r.content) < 20_000
+    first = r.headers["etag"]
+    assert client.get("/api/workflows/flow/storage/st/thumbs/big.png").headers["etag"] == first
+    _up(client, "big.png", _png(600, 600))
+    os.utime(_managed(client) / "big.png", (1, 1))
+    again = client.get("/api/workflows/flow/storage/st/thumbs/big.png")
+    assert again.headers["etag"] != first and _thumb_image(again).size == (320, 320)
+    assert len(list((client.app.state.settings.data_dir / "cache" / "thumbs").glob("*.jpg"))) == 1
+
+
+def test_thumb_of_other_kinds_and_svg_is_an_icon_never_the_file(client):
+    _make(client)
+    _up(client, "s.svg", b"<svg onload='alert(1)'/>")
+    _up(client, "n.txt", b"hello")
+    _up(client, "s.mp4", b"not a video")
+    _up(client, "bad.png", b"not a png")
+    for name in ("s.svg", "n.txt", "s.mp4", "bad.png"):
+        r = client.get(f"/api/workflows/flow/storage/st/thumbs/{name}")
+        assert r.status_code == 200, name
+        assert _thumb_image(r).format == "JPEG" and max(_thumb_image(r).size) <= 320
+
+
+def test_thumb_cannot_leave_the_folder(client):
+    _make(client)
+    assert client.get("/api/workflows/flow/storage/st/thumbs/nope.png").status_code == 404
+    assert client.get("/api/workflows/flow/storage/st/thumbs/..%2F..%2Fetc%2Fpasswd").status_code == 404

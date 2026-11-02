@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { apiMessage, deleteStorageFile, listStorage, storageFileUrl, uploadStorage } from '../../api/client'
+import {
+  apiMessage, deleteStorageFile, listStorage, storageFileUrl, storageThumbUrl, uploadStorage,
+} from '../../api/client'
+import { useInView, useQueuedSrc } from '../../api/fileQueue'
 import type { StorageFile } from '../../types'
 
 const PREVIEW_LINES = 5
@@ -19,21 +22,25 @@ export function humanSize(bytes: number): string {
 }
 
 /** The first lines of a text file, fetched as plain text (never as HTML). */
-function TextPreview({ url }: { url: string }) {
+function TextPreview({ url, group }: { url: string; group: string }) {
   const [text, setText] = useState<string | null>(null)
+  const [ref, inView] = useInView<HTMLDivElement>()
+  const { src, done } = useQueuedSrc(url, group, inView)
   useEffect(() => {
+    if (!src) return
     let live = true
-    fetch(url, { headers: { Range: 'bytes=0-2047' } })
+    fetch(src, { headers: { Range: 'bytes=0-2047' } })
       .then((r) => (r.ok ? r.text() : null))
       .then((t) => {
         if (live && t !== null) setText(t.split('\n').slice(0, PREVIEW_LINES).join('\n'))
       })
       .catch(() => undefined)
+      .finally(done)
     return () => {
       live = false
     }
-  }, [url])
-  return text === null ? null : <pre className="storage-text">{text}</pre>
+  }, [src, done])
+  return <div ref={ref}>{text === null ? null : <pre className="storage-text">{text}</pre>}</div>
 }
 
 /** Image, video and audio files open full size; SVG is served as a download (it could run script), so it never does. */
@@ -68,13 +75,51 @@ function Viewer({ file, url, onClose }: { file: StorageFile; url: string; onClos
   )
 }
 
-function Preview({ file, url, onOpen }: { file: StorageFile; url: string; onOpen: () => void }) {
-  if (file.kind === 'image' && viewable(file)) {
-    return <img className="storage-img storage-open" src={url} alt={file.name} loading="lazy" onClick={onOpen} />
-  }
+interface PreviewProps {
+  file: StorageFile
+  url: string
+  thumb: string
+  group: string
+  onOpen: () => void
+}
+
+/** A small JPEG of the file, queued behind the canvas data; the full image opens on click. */
+function ImagePreview({ file, thumb, group, onOpen }: PreviewProps) {
+  const [ref, inView] = useInView<HTMLImageElement>()
+  const { src, done } = useQueuedSrc(thumb, group, inView)
+  return (
+    <img
+      ref={ref}
+      className="storage-img storage-open"
+      src={src}
+      alt={file.name}
+      onLoad={done}
+      onError={done}
+      onClick={onOpen}
+    />
+  )
+}
+
+/** Plays only on click: no download until then, just the poster frame. */
+function VideoPreview({ url, thumb, group }: PreviewProps) {
+  const [ref, inView] = useInView<HTMLVideoElement>()
+  const { src: poster, done } = useQueuedSrc(thumb, group, inView)
+  // the poster is a plain image request the element makes itself: free the slot once it has had time to start
+  useEffect(() => {
+    if (!poster) return
+    const img = new Image()
+    img.onload = img.onerror = done
+    img.src = poster
+  }, [poster, done])
+  return <video ref={ref} className="storage-video" controls preload="none" poster={poster} src={url} />
+}
+
+function Preview(props: PreviewProps) {
+  const { file, url, group } = props
+  if (file.kind === 'image' && viewable(file)) return <ImagePreview {...props} />
   if (file.kind === 'audio') return <audio controls preload="none" src={url} />
-  if (file.kind === 'video') return <video className="storage-video" controls preload="metadata" src={url} />
-  if (file.kind === 'text') return <TextPreview url={url} />
+  if (file.kind === 'video') return <VideoPreview {...props} />
+  if (file.kind === 'text') return <TextPreview url={url} group={group} />
   return null
 }
 
@@ -184,7 +229,13 @@ export default function StorageView({ slug, nodeId, managed, limit, refreshKey }
               <span className="storage-size">{humanSize(f.size)}</span>
               <span className="storage-time">{new Date(f.modified * 1000).toLocaleString()}</span>
             </div>
-            <Preview file={f} url={url} onOpen={() => setOpened(f)} />
+            <Preview
+              file={f}
+              url={url}
+              thumb={storageThumbUrl(slug, nodeId, f.name)}
+              group={`${slug}/${nodeId}`}
+              onOpen={() => setOpened(f)}
+            />
             <div className="storage-actions">
               {viewable(f) && <button type="button" onClick={() => setOpened(f)}>Open</button>}
               <a href={url} download={f.name.split('/').pop()}>Download</a>

@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { ApiError, api } from '../api/client'
 import { connectRun, type RunConnection } from '../api/ws'
-import type { RunEvent, RunRecord, RunStatus, StartRunOptions, ValidationIssue } from '../types'
+import type { RunEvent, RunRecord, RunSummary, RunStatus, StartRunOptions, ValidationIssue } from '../types'
 import { useWorkflow } from './workflow'
 
 export type NodeRunStatus = 'idle' | 'running' | 'done' | 'failed' | 'waiting'
@@ -106,7 +106,7 @@ export interface RunData {
 export type RunConnectionState = 'live' | 'stale' | 'closed'
 
 export interface RunState extends RunData {
-  runs: RunRecord[]
+  runs: RunSummary[]
   /** `stale`: the event stream was lost mid-run; the view shows the last known state. */
   connection: RunConnectionState
   error: string | null

@@ -35,11 +35,12 @@ describe('StorageView', () => {
     expect(screen.getByText('12 B')).toBeInTheDocument()
   })
 
-  it('previews an image with an img at the file url', async () => {
+  it('previews an image with its thumbnail, not the file', async () => {
     vi.mocked(client.listStorage).mockResolvedValue(listing([file('d/p.png', 'image')]))
     render(<StorageView slug="wf" nodeId="st" managed />)
     const img = await screen.findByRole('img')
-    expect(img).toHaveAttribute('src', client.storageFileUrl('wf', 'st', 'd/p.png'))
+    await waitFor(() => expect(img).toHaveAttribute('src', client.storageThumbUrl('wf', 'st', 'd/p.png')))
+    expect(client.storageThumbUrl('wf', 'st', 'd/p.png')).toBe('/api/workflows/wf/storage/st/thumbs/d/p.png')
     expect(screen.getByRole('link', { name: /download/i })).toHaveAttribute('href', client.storageFileUrl('wf', 'st', 'd/p.png'))
   })
 
@@ -50,7 +51,10 @@ describe('StorageView', () => {
     const { container } = render(<StorageView slug="wf" nodeId="st" managed />)
     await screen.findByText('a.mp3')
     expect(container.querySelector('audio')).toHaveAttribute('preload', 'none')
-    expect(container.querySelector('video')).toHaveAttribute('preload', 'metadata')
+    const video = container.querySelector('video')!
+    expect(video).toHaveAttribute('preload', 'none')
+    await waitFor(() => expect(video).toHaveAttribute('poster', client.storageThumbUrl('wf', 'st', 'v.mp4')))
+    expect(video).toHaveAttribute('src', client.storageFileUrl('wf', 'st', 'v.mp4'))
     expect(container.querySelector('img')).toBeNull()
     expect(screen.getByText('x.svg')).toBeInTheDocument()
   })

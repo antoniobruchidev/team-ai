@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, storageFileUrl } from '../api/client'
+import { api, storageFileUrl, storageThumbUrl } from '../api/client'
+import { useInView, useQueuedSrc } from '../api/fileQueue'
 import { useRun } from '../store/run'
 import { useWindows } from '../store/windows'
 import { useWorkflow } from '../store/workflow'
@@ -17,7 +18,7 @@ function asMarkdown(value: unknown): string {
 }
 
 type MediaKind = 'image' | 'audio' | 'video'
-interface Media { kind: MediaKind; src: string }
+interface Media { kind: MediaKind; src: string; thumb: string; group: string }
 
 const KINDS: Record<string, MediaKind> = {
   png: 'image', jpg: 'image', jpeg: 'image', webp: 'image',
@@ -36,7 +37,7 @@ function mediaOf(slug: string, item: unknown): Media | null {
   if (!kind) return null
   if (path.startsWith('/') || /[\\\0]/.test(path) || /^[a-z][a-z0-9+.-]*:/i.test(path)) return null
   if (path.split('/').some((seg) => seg === '' || seg === '..' || seg === '.')) return null
-  return { kind, src: storageFileUrl(slug, storage, path) }
+  return { kind, src: storageFileUrl(slug, storage, path), thumb: storageThumbUrl(slug, storage, path), group: `${slug}/${storage}` }
 }
 
 /** The `clip` input: one `{storage, path}` or a list of them; entries that are not safe media are dropped. */
@@ -50,6 +51,38 @@ interface Shown {
   media?: Media[] // the node's `clip` input, as viewable or playable files
   finishedAt: number | null
   error?: string
+}
+
+/** The small preview, queued behind the canvas data; a click loads the full image. */
+function ClipImage({ media }: { media: Media }) {
+  const [ref, inView] = useInView<HTMLImageElement>()
+  const [full, setFull] = useState(false)
+  const { src, done } = useQueuedSrc(media.thumb, media.group, inView, !full)
+  return (
+    <img
+      ref={ref}
+      className="dw-clip"
+      src={full ? media.src : src}
+      alt=""
+      title={full ? undefined : 'Click for the full image'}
+      onLoad={done}
+      onError={done}
+      onClick={() => setFull(true)}
+    />
+  )
+}
+
+/** Nothing of the clip downloads until it is played; the poster is the small preview. */
+function ClipVideo({ media }: { media: Media }) {
+  const [ref, inView] = useInView<HTMLVideoElement>()
+  const { src: poster, done } = useQueuedSrc(media.thumb, media.group, inView)
+  useEffect(() => {
+    if (!poster) return
+    const img = new Image()
+    img.onload = img.onerror = done
+    img.src = poster
+  }, [poster, done])
+  return <video ref={ref} className="dw-clip" src={media.src} poster={poster} controls preload="none" />
 }
 
 const RETRIES = 5
@@ -152,9 +185,9 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
       collapse={{ collapsed, marked, onToggle: () => { setCollapsed(!collapsed); setMarked(false) } }}
     >
       {media?.map((m, i) =>
-        m.kind === 'image' ? <img key={i} className="dw-clip" src={m.src} alt="" />
-        : m.kind === 'audio' ? <audio key={i} className="dw-audio" src={m.src} controls preload="metadata" />
-        : <video key={i} className="dw-clip" src={m.src} controls preload="metadata" />,
+        m.kind === 'image' ? <ClipImage key={i} media={m} />
+        : m.kind === 'audio' ? <audio key={i} className="dw-audio" src={m.src} controls preload="none" />
+        : <ClipVideo key={i} media={m} />,
       )}
       {pending && options.length > 0 ? (
         <Markdown text={pending.prompt} />

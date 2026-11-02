@@ -17,6 +17,7 @@ from python_multipart.multipart import MultipartState
 from fastapi.responses import FileResponse
 
 from app.api.identity import require_owner, require_same_slug
+from app.api.thumbs import thumbnail
 from app.engine.runner import MIN_FREE_BYTES
 from app.nodes.subprocess_runner import cap_text, tree_size
 from app.sandbox.paths import managed_dir, refused_reason
@@ -318,6 +319,18 @@ async def download(slug: str, node_id: str, path: str, request: Request) -> File
     # revalidate (FileResponse sends ETag and Last-Modified) instead of reusing a heuristic copy.
     return FileResponse(file, media_type=media, headers={**HARDENING, "Cache-Control": "no-cache"}, filename=file.name,
                         content_disposition_type="inline" if inline else "attachment")
+
+
+@router.get("/workflows/{slug}/storage/{node_id}/thumbs/{path:path}", dependencies=[Depends(require_owner)])
+async def thumb(slug: str, node_id: str, path: str, request: Request) -> FileResponse:
+    """A small JPEG of the file (about 320 px): the image itself, a video's frame, or an icon."""
+    wf, node, cfg = _find(request, slug, node_id)
+    root = _readable_root(request, wf, node, cfg, slug, node_id)
+    file = _inside_file(root, path)
+    cache = request.app.state.settings.data_dir / "cache" / "thumbs"
+    made = await thumbnail(file, kind_of(file.name), f"{slug}\0{node_id}\0{file.relative_to(root)}", cache)
+    # The cached name carries the file's mtime and size, so a rewritten file answers with another ETag.
+    return FileResponse(made, media_type="image/jpeg", headers={**HARDENING, "Cache-Control": "no-cache"})
 
 
 @router.delete("/workflows/{slug}/storage/{node_id}/files/{path:path}", status_code=204,

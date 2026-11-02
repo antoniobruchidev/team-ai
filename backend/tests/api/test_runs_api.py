@@ -30,6 +30,8 @@ def test_start_run_completes_and_persists_events(client):
 
     assert [r["id"] for r in client.get("/api/runs", params={"workflow": "loop"}).json()] == [run["id"]]
     assert client.get("/api/runs", params={"workflow": "other"}).json() == []
+    assert all("workflow_snapshot" not in r for r in client.get("/api/runs").json())  # the list is light
+    assert "workflow_snapshot" in client.get(f"/api/runs/{run['id']}").json()["run"]
     history = client.get("/api/workflows/loop/nodes/py/history").json()
     assert [(h["iteration"], h["status"], h["outputs"]) for h in history] == [
         (2, "completed", {"result": "shout!!"}),

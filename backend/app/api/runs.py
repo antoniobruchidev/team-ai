@@ -87,7 +87,8 @@ async def list_runs(
             raise HTTPException(403, "operator token is bound to another workflow")
         workflow = p.slug
     records = await request.app.state.run_store.list_runs(workflow)
-    return [_manager(request).overlay(r).model_dump() for r in records]
+    # the snapshot is the heavy part of a run; GET /runs/{id} carries it for the one run that needs it
+    return [_manager(request).overlay(r).model_dump(exclude={"workflow_snapshot"}) for r in records]
 
 
 @router.get("/runs/{run_id}", dependencies=[Depends(require_same_slug_for_run())])

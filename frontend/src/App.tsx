@@ -1,6 +1,7 @@
 import { ReactFlowProvider } from '@xyflow/react'
 import { useEffect, useRef, useState } from 'react'
 import { ApiError, api } from './api/client'
+import { openFileGate } from './api/fileQueue'
 import Canvas from './components/Canvas'
 import DisplayWindows from './components/DisplayWindow'
 import HumanInputDialog from './components/HumanInputDialog'
@@ -20,6 +21,7 @@ import { isLive, useRun } from './store/run'
 import { useWorkflow } from './store/workflow'
 
 const FOLLOW_EVERY_MS = 3000
+const FILES_AFTER_MS = 8000
 
 /** Loads the run list and re-attaches to a run still in progress (e.g. after a page reload). */
 async function restoreRuns(slug: string): Promise<void> {
@@ -62,6 +64,7 @@ export default function App() {
       .then(async (slug) => {
         await open(slug)
         await restoreRuns(slug).catch(() => {}) // run history is optional; the editor still works
+        openFileGate() // workflow, runs and socket are in: previews may start
       })
       .catch((err: unknown) => {
         if (err instanceof ApiError && err.status === 401) setNeedsLogin(true)
@@ -70,6 +73,12 @@ export default function App() {
   }, [])
 
   useEffect(() => () => useRun.getState().detach(), [])
+
+  // Previews wait for the canvas data, but never forever (an API error must not leave them blank).
+  useEffect(() => {
+    const t = setTimeout(openFileGate, FILES_AFTER_MS)
+    return () => clearTimeout(t)
+  }, [])
 
   // Follow runs started elsewhere (the operator's start_run) once the attached run is finished.
   useEffect(() => {

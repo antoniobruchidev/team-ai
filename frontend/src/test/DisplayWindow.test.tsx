@@ -6,7 +6,7 @@ vi.mock('../api/client', async (importOriginal) => {
   return { ...actual, api: { nodeLastRun: vi.fn(), blob: vi.fn(), provideInput: vi.fn() } }
 })
 
-import { api, storageFileUrl } from '../api/client'
+import { api, storageFileUrl, storageThumbUrl } from '../api/client'
 import DisplayWindows from '../components/DisplayWindow'
 import { initialRunData, useRun } from '../store/run'
 import { useWindows } from '../store/windows'
@@ -217,7 +217,8 @@ describe('Display windows', () => {
       expect(v).not.toBeNull()
       expect(v.getAttribute('src')).toBe(storageFileUrl('w', 'clips', '017-a.mp4'))
       expect(v).toHaveAttribute('controls')
-      expect(v).toHaveAttribute('preload', 'metadata')
+      expect(v).toHaveAttribute('preload', 'none')
+      await waitFor(() => expect(v).toHaveAttribute('poster', storageThumbUrl('w', 'clips', '017-a.mp4')))
       expect(v.compareDocumentPosition(screen.getByRole('heading', { name: 'Hi' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     })
 
@@ -239,6 +240,8 @@ describe('Display windows', () => {
       await open([{ storage: 'clips', path: 'f.PNG' }, { storage: 'clips', path: 'a/s.wav' }, { storage: 'clips', path: '../x.png' }])
       const img = document.querySelector('img.dw-clip')!
       const au = document.querySelector('audio')!
+      await waitFor(() => expect(img.getAttribute('src')).toBe(storageThumbUrl('w', 'clips', 'f.PNG')))
+      fireEvent.click(img) // the full image loads on click
       expect(img.getAttribute('src')).toBe(storageFileUrl('w', 'clips', 'f.PNG'))
       expect(au.getAttribute('src')).toBe(storageFileUrl('w', 'clips', 'a/s.wav'))
       expect(au).toHaveAttribute('controls')

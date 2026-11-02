@@ -103,6 +103,9 @@ export interface RunRecord {
   workflow_snapshot: Workflow
 }
 
+/** A run as the list returns it: no workflow snapshot (GET the run for that). */
+export type RunSummary = Omit<RunRecord, 'workflow_snapshot'>
+
 export type EventType =
   | 'run_started'
   | 'run_finished'
