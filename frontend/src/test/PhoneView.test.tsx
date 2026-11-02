@@ -249,7 +249,7 @@ describe('PhoneView', () => {
       workflow: { slug: 'demo', name: 'Demo', nodes: [{ id: 'd1', type: 'display', title: 'Doc', position: { x: 0, y: 0 }, config: {} }] } as unknown as Workflow,
     })
     render(<PhoneView />)
-    act(() => useRun.setState({ pendingInput: { nodeId: 'd1', iteration: 1, prompt: 'Page 1', schema: { type: 'string', enum: ['previous', 'next'] } } }))
+    act(() => useRun.setState({ pendingInputs: [{ nodeId: 'd1', iteration: 1, prompt: 'Page 1', schema: { type: 'string', enum: ['previous', 'next'] } }] }))
     expect(await screen.findByRole('dialog', { name: 'Doc' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'next' })).toBeInTheDocument()
   })

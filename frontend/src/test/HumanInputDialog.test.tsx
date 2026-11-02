@@ -7,7 +7,7 @@ import { useWorkflow } from '../store/workflow'
 
 const wfNode = (id: string, type: string) => ({ id, type, title: id, position: { x: 0, y: 0 }, config: {} })
 const wait = (nodeId: string, schema: Record<string, unknown>) =>
-  act(() => useRun.setState({ pendingInput: { nodeId, iteration: 1, prompt: 'Pick', schema } }))
+  act(() => useRun.setState({ pendingInputs: [{ nodeId, iteration: 1, prompt: 'Pick', schema }] }))
 
 beforeEach(() => {
   useRun.setState(initialRunData())

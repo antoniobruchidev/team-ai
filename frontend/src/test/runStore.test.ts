@@ -75,14 +75,28 @@ describe('applyEvent', () => {
     expect(s.timeline[0]).toMatchObject({ nodeId: 'draft', status: 'failed', note: 'boom' })
   })
 
-  it('node_waiting_input sets pendingInput', () => {
+  it('node_waiting_input adds a pending input', () => {
     const schema = { type: 'string' }
     const waiting = play(ev('node_started', 'ask', 1), ev('node_waiting_input', 'ask', 1, { prompt: 'Approve?', schema }))
     expect(waiting.nodes.ask.status).toBe('waiting')
-    expect(waiting.pendingInput).toEqual({ nodeId: 'ask', iteration: 1, prompt: 'Approve?', schema })
+    expect(waiting.pendingInputs).toEqual([{ nodeId: 'ask', iteration: 1, prompt: 'Approve?', schema }])
     const resumed = applyEvent(waiting, ev('node_input_received', 'ask', 1, { value: 'ok' }), titleFor)
-    expect(resumed.pendingInput).toBeNull()
+    expect(resumed.pendingInputs).toEqual([])
     expect(resumed.nodes.ask.status).toBe('running')
+  })
+
+  it('two nodes waiting at once keep both inputs until each is answered', () => {
+    const schema = { type: 'string', enum: ['keep', 'redo'] }
+    const both = play(
+      ev('node_started', 'a', 1),
+      ev('node_waiting_input', 'a', 1, { prompt: 'A?', schema }),
+      ev('node_started', 'b', 1),
+      ev('node_waiting_input', 'b', 1, { prompt: 'B?', schema }),
+    )
+    expect(both.pendingInputs.map((w) => w.nodeId)).toEqual(['a', 'b'])
+    const afterB = applyEvent(both, ev('node_input_received', 'b', 1, { value: 'keep' }), titleFor)
+    expect(afterB.pendingInputs.map((w) => w.nodeId)).toEqual(['a'])
+    expect(afterB.nodes.a.status).toBe('waiting')
   })
 
   it('usage accumulates cost', () => {
@@ -181,7 +195,7 @@ describe('applyEvent', () => {
     expect(stopped.status).toBe('stopped')
     expect(stopped.nodes.draft.status).toBe('idle')
     expect(stopped.nodes.ask.status).toBe('idle')
-    expect(stopped.pendingInput).toBeNull()
+    expect(stopped.pendingInputs).toEqual([])
     const failed = play(ev('node_started', 'draft', 1), ev('run_finished', null, null, { status: 'failed', error: 'x' }))
     expect(failed.nodes.draft.status).toBe('failed')
   })
@@ -270,7 +284,7 @@ describe('useRun store', () => {
     )
     useRun.setState({ ...first, run: record('waiting') })
 
-    const submit = useRun.getState().provideInput('ok')
+    const submit = useRun.getState().provideInput('ask', 'ok')
     // Before the POST returns, the node accepts the value, loops, and asks again.
     for (const e of [
       ev('node_input_received', 'ask', 1, { value: 'ok' }),
@@ -284,7 +298,7 @@ describe('useRun store', () => {
     await submit
 
     expect(api.provideInput).toHaveBeenCalledWith('run-abc123', 'ask', 'ok')
-    expect(useRun.getState().pendingInput).toMatchObject({ nodeId: 'ask', iteration: 2, prompt: 'Round 2?' })
+    expect(useRun.getState().pendingInputs).toMatchObject([{ nodeId: 'ask', iteration: 2, prompt: 'Round 2?' }])
   })
 })
 

@@ -25,7 +25,7 @@ function InputForm({ pending }: { pending: PendingInput }) {
     setBusy(true)
     setError(null)
     try {
-      await provideInput(value)
+      await provideInput(pending.nodeId, value)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
       setBusy(false)
@@ -66,15 +66,17 @@ function InputForm({ pending }: { pending: PendingInput }) {
 }
 
 export default function HumanInputDialog() {
-  const pending = useRun((s) => s.pendingInput)
+  const nodes = useWorkflow((s) => s.workflow?.nodes)
+  // A Display's buttons are answered in its window, never in free text; the dialog takes the oldest other wait.
+  const pending = useRun((s) =>
+    s.pendingInputs.find((w) => !(Array.isArray(w.schema.enum) && nodes?.find((n) => n.id === w.nodeId)?.type === 'display')),
+  )
   const title = useWorkflow((s) => {
     const node = s.workflow?.nodes.find((n) => n.id === pending?.nodeId)
     return node?.title || pending?.nodeId || ''
   })
-  const isDisplay = useWorkflow((s) => s.workflow?.nodes.find((n) => n.id === pending?.nodeId)?.type === 'display')
   usePhoneDisplays() // a Display waiting for a button opens its own window
-  const inWindow = !!pending && isDisplay && Array.isArray(pending.schema.enum)
-  if (!pending || inWindow) return null // a Display's buttons are answered in its window, never in free text
+  if (!pending) return null
   return (
     <div className="hid-overlay">
       <div className="hid-dialog" role="dialog" aria-modal="true" aria-label="Human input">

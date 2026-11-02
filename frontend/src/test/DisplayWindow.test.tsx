@@ -186,7 +186,7 @@ describe('Display windows', () => {
     act(() =>
       useRun.setState({
         run: { id: 'r1' } as never,
-        pendingInput: { nodeId: 'd1', iteration: 1, prompt: '# Section 2', schema: { type: 'string', enum: ['previous', 'next'] } },
+        pendingInputs: [{ nodeId: 'd1', iteration: 1, prompt: '# Section 2', schema: { type: 'string', enum: ['previous', 'next'] } }],
       }),
     )
     expect(screen.getByRole('heading', { name: 'Section 2' })).toBeInTheDocument()
@@ -228,7 +228,7 @@ describe('Display windows', () => {
         useRun.setState({
           run: { id: 'r2' } as never,
           nodes: { d1: { status: 'waiting', iteration: 1, chunks: '', clip: { storage: 'clips', path: 'new.webm' } } },
-          pendingInput: { nodeId: 'd1', iteration: 1, prompt: '# Take', schema: { type: 'string', enum: ['keep', 'redo'] } },
+          pendingInputs: [{ nodeId: 'd1', iteration: 1, prompt: '# Take', schema: { type: 'string', enum: ['keep', 'redo'] } }],
         }),
       )
       const btn = screen.getByRole('button', { name: 'keep' })

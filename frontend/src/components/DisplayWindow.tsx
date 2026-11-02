@@ -143,14 +143,14 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
     }
   }, [slug, nodeId, doneKey])
 
-  const pending = useRun((s) => (s.pendingInput?.nodeId === nodeId ? s.pendingInput : null))
+  const pending = useRun((s) => s.pendingInputs.find((w) => w.nodeId === nodeId) ?? null)
   const provideInput = useRun((s) => s.provideInput)
   const [sendError, setSendError] = useState<string | null>(null)
   const options = Array.isArray(pending?.schema.enum) ? (pending.schema.enum as unknown[]).map(String) : []
   const send = async (label: string) => {
     setSendError(null)
     try {
-      await provideInput(label)
+      await provideInput(nodeId, label)
     } catch (err) {
       setSendError(err instanceof Error ? err.message : String(err))
     }

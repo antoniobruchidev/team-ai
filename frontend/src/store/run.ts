@@ -96,7 +96,8 @@ export interface RunData {
   cost: number
   tokensIn: number
   tokensOut: number
-  pendingInput: PendingInput | null
+  /** Inputs waiting for the owner, oldest first: parallel branches (several Displays) can wait at once. */
+  pendingInputs: PendingInput[]
   /** Writes waiting for the owner, oldest first: parallel branches can wait at once. */
   pendingWrites: PendingWrite[]
   /** Operator wakes delivered and not yet answered by an emit or done. */
@@ -113,7 +114,7 @@ export interface RunState extends RunData {
   start: (slug: string, opts?: StartRunOptions) => Promise<void>
   stop: () => Promise<void>
   step: () => Promise<void>
-  provideInput: (value: unknown) => Promise<void>
+  provideInput: (nodeId: string, value: unknown) => Promise<void>
   /** Owner's decision on the pending write; rejects when the server refuses. */
   decideWrite: (approvalId: number, approve: boolean, reason: string) => Promise<void>
   /** Resolves true on success; on failure the message goes to `error` and it resolves false. */
@@ -151,7 +152,7 @@ export function initialRunData(): RunData {
     cost: 0,
     tokensIn: 0,
     tokensOut: 0,
-    pendingInput: null,
+    pendingInputs: [],
     pendingWrites: [],
     openWakes: [],
   }
@@ -177,7 +178,7 @@ export function settle<S extends RunData>(state: S, status: RunStatus): S {
   for (const [nid, n] of Object.entries(state.nodes)) {
     nodes[nid] = n.status === 'running' || n.status === 'waiting' ? { ...n, status: leftover } : n
   }
-  return { ...state, status, nodes, pendingInput: null, pendingWrites: [], openWakes: [] }
+  return { ...state, status, nodes, pendingInputs: [], pendingWrites: [], openWakes: [] }
 }
 
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
@@ -307,12 +308,15 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
       return {
         ...next,
         status: state.status === 'running' ? 'waiting' : state.status,
-        pendingInput: {
-          nodeId: id,
-          iteration: e.iteration ?? 1,
-          prompt: typeof p.prompt === 'string' ? p.prompt : '',
-          schema: (p.schema ?? { type: 'string' }) as Record<string, unknown>,
-        },
+        pendingInputs: [
+          ...state.pendingInputs.filter((w) => w.nodeId !== id),
+          {
+            nodeId: id,
+            iteration: e.iteration ?? 1,
+            prompt: typeof p.prompt === 'string' ? p.prompt : '',
+            schema: (p.schema ?? { type: 'string' }) as Record<string, unknown>,
+          },
+        ],
       }
     }
 
@@ -352,7 +356,7 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
         ...next,
         timeline: rows,
         status: state.status === 'waiting' ? 'running' : state.status,
-        pendingInput: state.pendingInput?.nodeId === id ? null : state.pendingInput,
+        pendingInputs: state.pendingInputs.filter((w) => w.nodeId !== id),
       }
     }
 
@@ -581,12 +585,13 @@ export const useRun = create<RunState>()((set, get) => {
       refreshSoon(attachToken)
     },
 
-    provideInput: async (value) => {
-      const { run, pendingInput } = get()
-      if (!run || !pendingInput) return
-      await api.provideInput(run.id, pendingInput.nodeId, value)
+    provideInput: async (nodeId, value) => {
+      const { run, pendingInputs } = get()
+      const pending = pendingInputs.find((w) => w.nodeId === nodeId)
+      if (!run || !pending) return
+      await api.provideInput(run.id, nodeId, value)
       // Identity, not nodeId: a looping node may already be asking again (a newer request).
-      set((s) => (s.pendingInput === pendingInput ? { pendingInput: null } : {}))
+      set((s) => (s.pendingInputs.includes(pending) ? { pendingInputs: s.pendingInputs.filter((w) => w !== pending) } : {}))
     },
 
     decideWrite: async (approvalId, approve, reason) => {

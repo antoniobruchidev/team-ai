@@ -1,17 +1,23 @@
-import { useEffect, useState } from 'react'
-import { useRun } from '../../store/run'
+import { useEffect, useRef, useState } from 'react'
+import { useRun, type PendingInput } from '../../store/run'
 import { useWindows } from '../../store/windows'
 import { useWorkflow } from '../../store/workflow'
 
 /** The phone has no cards to click, so a Display node waiting for one of its buttons opens its own window.
  *  Once per wait: a window the owner closed stays closed until the node waits again. */
 export function usePhoneDisplays(): void {
-  const pending = useRun((s) => s.pendingInput)
-  const isDisplay = useWorkflow((s) => s.workflow?.nodes.find((n) => n.id === pending?.nodeId)?.type === 'display')
-  const buttons = Array.isArray(pending?.schema.enum)
+  const pendingInputs = useRun((s) => s.pendingInputs)
+  const nodes = useWorkflow((s) => s.workflow?.nodes)
+  const opened = useRef(new Set<PendingInput>())
   useEffect(() => {
-    if (pending && isDisplay && buttons) useWindows.getState().openDisplay(pending.nodeId)
-  }, [pending]) // eslint-disable-line react-hooks/exhaustive-deps
+    for (const w of pendingInputs) {
+      if (opened.current.has(w)) continue
+      opened.current.add(w)
+      if (Array.isArray(w.schema.enum) && nodes?.find((n) => n.id === w.nodeId)?.type === 'display') {
+        useWindows.getState().openDisplay(w.nodeId)
+      }
+    }
+  }, [pendingInputs]) // eslint-disable-line react-hooks/exhaustive-deps
 }
 
 /** A ref for the phone's top bar: its height goes to --phone-top-h, which the floating-window layer starts below. */
