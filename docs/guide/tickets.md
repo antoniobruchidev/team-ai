@@ -24,8 +24,9 @@ In the Tickets window:
 2. GitHub Pro on your account (branch protection on a private repo needs it).
 3. Branch protection on `main`: changes only through a pull request with your approving review, require review from code owners, no force pushes, and only one bypass: the repository admin role, for pull requests only (so you can merge your own pull requests without a second reviewer, but nobody pushes to `main` directly), with no app or bot on the bypass list. `.github/CODEOWNERS` makes `.github/` yours to review. TeamAI does not verify any of this, so check it yourself: the session is told never to push to `main`, and protection is what enforces it.
 4. Install Claude's GitHub app on the repo (`/install-github-app` in Claude Code). The session opens its pull request as that app.
-5. Actions secrets for the choices you use: `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, bills your subscription) and/or `ANTHROPIC_API_KEY` (billed per use). A run without its secret fails on GitHub and the ticket stays `sent`, with the issue link to look at.
-6. A fine-grained personal access token for this repo only, with Issues read/write and Pull requests read. Enter it in the GitHub dialog; it is stored owner-only and never shown again.
+5. The labels `claude:subscription` and `claude:api` on the repository (Issues → Labels → New label, or `gh label create claude:subscription` and `gh label create claude:api`). Without them GitHub drops the label when the backend opens the issue, the backend refuses with "GitHub dropped the label ...", and `claude.yml` never runs. A recreated repository starts without them.
+6. Actions secrets for the choices you use: `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, bills your subscription) and/or `ANTHROPIC_API_KEY` (billed per use). A run without its secret fails on GitHub and the ticket stays `sent`, with the issue link to look at.
+7. A fine-grained personal access token for this repo only, with Issues read/write and Pull requests read. Enter it in the GitHub dialog; it is stored owner-only and never shown again.
 
 A crash between GitHub creating the issue and the backend recording it can leave the ticket `open`; sending it again would then make a second issue.
 
