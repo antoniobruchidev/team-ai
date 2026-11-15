@@ -206,9 +206,10 @@ class HarnessMcp:
     ) -> None:
         """`channel()` yields wake frames `{"id", "content", "meta"}`; the object also has
         `delivered(id)` (sync or async), called once each wake has been written out. When the
-        feed fails, `channel()` is called again after `channel_retry_s`. The first `channel()`
-        call waits `channel_grace_s` after `initialized`, because Claude Code drops a channel
-        notification that arrives while it is still starting; the wakes wait in the backend's queue."""
+        feed fails, `channel()` is called again after `channel_retry_s`. No wake is written before
+        `channel_grace_s` after `initialized`, because Claude Code drops a channel notification
+        that arrives while it is still starting. The feed itself opens at once (WsChannel sends
+        the session report on connect); a wake is acknowledged only once it is written."""
         self.api = api
         self.slug = slug
         self.channel = channel
@@ -307,7 +308,8 @@ class HarnessMcp:
         """Writes each wake out as a channel notification, for as long as the session lasts:
         a malformed wake is skipped and a failed feed is restarted after channel_retry_s."""
         # Once per session: ticket 26's live wake was written 0.47 s after a relaunch and lost.
-        await asyncio.sleep(self.channel_grace_s)
+        loop = asyncio.get_running_loop()
+        writable_at = loop.time() + self.channel_grace_s
         while True:
             try:
                 async for wake in self.channel():
@@ -315,6 +317,7 @@ class HarnessMcp:
                             or "id" not in wake:
                         log.warning("harness mcp: skipping a malformed wake: %r", wake)
                         continue
+                    await asyncio.sleep(max(0.0, writable_at - loop.time()))
                     await self._send({
                         "jsonrpc": "2.0",
                         "method": CHANNEL_METHOD,

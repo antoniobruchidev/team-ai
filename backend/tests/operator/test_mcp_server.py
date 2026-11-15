@@ -287,7 +287,7 @@ async def test_channel_waits_the_grace_before_the_first_wake(api, owner):
         await _initialized(s)
         with pytest.raises(TimeoutError):
             await asyncio.wait_for(s.reader.readline(), 0.3)
-        assert channel.calls == 0 and channel.acked == []
+        assert channel.acked == []
         msg = await s.recv()
         assert msg["method"] == "notifications/claude/channel"
         assert msg["params"] == {"content": WAKE["content"], "meta": WAKE["meta"]}
@@ -302,7 +302,7 @@ async def test_tools_answer_during_channel_grace(api, owner):
         await _initialized(s)
         res = await s.call("get_workflow")
         assert not res.get("isError")
-        assert channel.calls == 0
+        assert channel.acked == []
 
 
 async def test_channel_session_closed_during_grace_writes_nothing(api, owner):
@@ -310,7 +310,21 @@ async def test_channel_session_closed_during_grace_writes_nothing(api, owner):
     channel = FakeChannel([WAKE])
     async with Session(HarnessMcp(api, "flow", channel, channel_grace_s=5)) as s:
         await _initialized(s)
-    assert channel.calls == 0 and channel.acked == []
+    assert channel.acked == []
+
+
+async def test_channel_feed_opens_at_once_during_the_grace(api, owner):
+    # WsChannel sends the session report when the feed connects; the backend's resumable flag
+    # and its stop fallback need that report, so only the writing of wakes waits.
+    await _save(owner, [])
+    channel = FakeChannel([WAKE])
+    async with Session(HarnessMcp(api, "flow", channel, channel_grace_s=5)) as s:
+        await _initialized(s)
+        for _ in range(50):
+            if channel.calls:
+                break
+            await asyncio.sleep(0.01)
+        assert channel.calls == 1 and channel.acked == []
 
 
 def test_channel_grace_defaults_to_eight_seconds():

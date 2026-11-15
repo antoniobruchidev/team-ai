@@ -104,3 +104,7 @@ git commit -m "fix(operator): hold channel wakes for 8 s after startup so a rela
 Then push the branch, open a PR with `gh pr create`, and file the eyeball task below after the commit. Do not claim the live behaviour works before the owner checks it.
 
 **Eyeball (owner):** with the `harness` Operator running, merge a ticket's PR, pull, and restart the backend. About 8 s after the Operator relaunches, its pane shows "Ticket N is live: ... Rebuild your workflow with it." and the session takes a turn on it.
+
+## Change after the final review
+
+The review found that sleeping before the first `channel()` call also delays `WsChannel`'s session report (sent on connect) by the grace. In an `operator_os_user` setup, that turned a session exiting on its own within 8 s into "not resumable" (`service.py` `_close`), and left Stop without its SIGKILL fallback in that window (`_killer` needs the report's pid). So the feed now opens at `initialized` and only the writing of each wake waits until `channel_grace_s` after it (`writable_at`). A wake is still acknowledged only after it is written. Test: `test_channel_feed_opens_at_once_during_the_grace`.
