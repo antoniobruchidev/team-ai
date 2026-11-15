@@ -8,6 +8,8 @@ Start the Operator from its node; a terminal pane opens on the canvas (pop it ou
 
 Wire values into the Operator's input ports and the session wakes on them. The run shows `waiting` until the Operator answers with `emit` or `done`. The Operator changes the graph through the `harness` MCP tools and the canvas follows live. Its skill is `.claude/skills/operator/SKILL.md`.
 
+When the Operator starts or restarts, wakes wait about 8 seconds before reaching it, so that a session still starting does not drop them; a wake waiting from before a restart, such as a ticket going live, arrives then.
+
 ## Modes
 
 The node's switch sets the mode, `edit` or `monitor`.
