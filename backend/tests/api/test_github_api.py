@@ -10,7 +10,6 @@ TOKEN = "ghp_SECRETTOKEN123"
 def gh(client):
     svc = client.app.state.github
     svc._transport = httpx.MockTransport(lambda r: httpx.Response(200, json={}))
-    client.app.state.settings.operator_os_user = "harness-operator"  # GitHub is refused otherwise
 
     async def git(args):
         return 0, "git@github.com:acme/widgets.git\n"
@@ -22,7 +21,7 @@ def gh(client):
 def test_status_put_delete_roundtrip(client, gh, caplog):
     r = client.get("/api/github")
     assert r.json() == {
-        "configured": False, "repo": "acme/widgets", "default_auth": "subscription", "error": None, "exposed": False,
+        "configured": False, "repo": "acme/widgets", "default_auth": "subscription", "error": None,
     }
     r = client.put("/api/github", json={"token": f"  {TOKEN} ", "default_auth": "api"})
     assert r.status_code == 200
@@ -69,12 +68,9 @@ def test_non_ascii_token_is_a_400_not_a_500(client, gh, caplog):
     assert "SECRET" not in r.text and "SECRET" not in caplog.text
 
 
-EXPOSED = "the operator must run as its own OS user: see scripts/setup-operator-user.sh"
-
-
-def test_a_token_is_refused_while_the_operator_shares_the_owner_user(client, gh):
-    client.app.state.settings.operator_os_user = None
-    assert client.get("/api/github").json()["exposed"] is True
+def test_a_token_is_saved_with_no_operator_os_user(client, gh):
+    assert client.app.state.settings.operator_os_user is None
+    assert "exposed" not in client.get("/api/github").json()
     r = client.put("/api/github", json={"token": TOKEN, "default_auth": "api"})
-    assert r.status_code == 409 and r.json()["detail"] == EXPOSED
-    assert client.get("/api/github").json()["configured"] is False
+    assert r.status_code == 200 and "exposed" not in r.json()
+    assert client.get("/api/github").json()["configured"] is True

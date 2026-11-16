@@ -18,12 +18,12 @@ class FakeGitHub:
     def __init__(self):
         self.calls = []
         self.fail_put = False
-        self.configured, self.exposed = True, False
+        self.configured = True
         self.branches = {"main": MAIN}
         self.commits = 0
 
     async def status(self):
-        return {"configured": self.configured, "exposed": self.exposed, "default_auth": "subscription"}
+        return {"configured": self.configured, "default_auth": "subscription"}
 
     async def create_branch(self, base):
         self.calls.append(("create_branch", base))
@@ -125,12 +125,8 @@ def test_approve_plan_commits_to_the_same_branch(client, operator, fakes):
     assert fakes.github.calls[-1] == ("put_file", "feat/codespaces-node", PLAN, "# Plan\n", "docs: Codespaces node plan")
 
 
-def test_approve_is_refused_while_exposed(client, operator, fakes):
+def test_approve_refuses_when_github_is_not_set_up(client, operator, fakes):
     _plan_ticket(client, operator, fakes)
-    fakes.github.exposed = True
-    r = client.post("/api/tickets/1/approve", json={"revision": 1})
-    assert r.status_code == 409
-    assert client.get("/api/tickets/1").json()["status"] == "open"
     fakes.github.configured = False
     assert client.post("/api/tickets/1/approve", json={"revision": 1}).json()["detail"] == "GitHub is not set up"
 
@@ -236,8 +232,6 @@ def test_routine_setup_never_returns_the_token(client, fakes):
     assert r.status_code == 200 and r.json() == {"configured": True, "routine_id": "trig_1"}
     assert "SECRETTOKEN" not in r.text and "SECRETTOKEN" not in client.get("/api/build/routine").text
     assert client.put("/api/build/routine", json={"routine_id": "bad", "token": "t"}).status_code == 422
-    fakes.github.exposed = True
-    assert client.put("/api/build/routine", json={"routine_id": "trig_1", "token": "t"}).status_code == 409
     assert client.delete("/api/build/routine").status_code == 204
     assert client.get("/api/build/routine").json()["configured"] is False
 

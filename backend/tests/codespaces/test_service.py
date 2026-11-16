@@ -8,7 +8,7 @@ import pytest
 
 from app.codespaces import service as cs
 from app.codespaces.service import CodespaceError, CodespaceService
-from app.github.service import EXPOSED, GitHubService
+from app.github.service import GitHubService
 
 TOKEN = "ghp_SECRETTOKEN123"
 
@@ -50,9 +50,7 @@ async def _git(args):
     return 0, "https://github.com/o/r.git\n"
 
 
-def make(settings, fake, exposed=False):
-    if not exposed:
-        settings.operator_os_user = "operator"
+def make(settings, fake):
     gh = GitHubService(settings, transport=httpx.MockTransport(fake.handler), git=_git)
     settings.tokens_dir.mkdir(parents=True, exist_ok=True)
     (settings.tokens_dir / "github_token").write_text(TOKEN)
@@ -136,14 +134,6 @@ async def test_concurrent_starts_make_two(settings):
     assert sum(isinstance(r, CodespaceError) for r in res) == 1
 
 
-async def test_exposed_refuses(settings):
-    f = Fake()
-    with pytest.raises(CodespaceError) as e:
-        await make(settings, f, exposed=True).start("j", "main", machine="m", minutes=5)
-    assert str(e.value) == EXPOSED
-    assert f.calls == []
-
-
 async def test_run_quotes_and_strips_push(settings):
     f = Fake()
     svc = make(settings, f)
@@ -208,7 +198,6 @@ async def test_registry_file_is_owner_only(settings):
 async def test_keep_awake_touches_every_live_record(settings):
     f = Fake()
     svc = make(settings, f)
-    settings.operator_os_user = "operator"
     # three kinds of job share the limit of two, so write the third record directly
     await svc.start("build-1", "main", machine="m", minutes=100)
     await svc.start("t-preview", "main", machine="m", minutes=100)
@@ -244,22 +233,17 @@ async def test_display_name_is_cut_to_48(settings):
     assert len(name) == 48 and name == ("teamai-" + "a" * 60)[:48]
 
 
-async def test_exposed_refuses_run_and_keep_awake_but_not_cleanup(settings):
+async def test_run_and_keep_awake_work_with_no_operator_os_user(settings):
     f = Fake()
     svc = make(settings, f)
+    assert settings.operator_os_user is None
     await svc.start("j", "main", machine="m", minutes=5)
-    settings.operator_os_user = None
-    with pytest.raises(CodespaceError) as e:
-        await svc.run("cs-1", "ls")
-    assert str(e.value) == EXPOSED
-    with pytest.raises(CodespaceError):
-        await svc.keep_awake()
-    assert f.ssh_calls == []
+    await svc.run("cs-1", "ls")
+    await svc.keep_awake()
+    assert len(f.ssh_calls) == 2
     await svc.reap(lambda job: False)
     assert svc.jobs() == [] and f.paths("DELETE") == ["/user/codespaces/cs-1"]
-    settings.operator_os_user = "operator"
     await svc.start("k", "main", machine="m", minutes=5)
-    settings.operator_os_user = None
     await svc.finish("k")
     assert svc.jobs() == []
 

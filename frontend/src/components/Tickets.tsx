@@ -4,7 +4,7 @@ import { useTickets } from '../store/tickets'
 import { useWindows } from '../store/windows'
 import type { BuildVia, GitHubStatus, PreviewStatus, RoutineStatus, Ticket, TicketApproval, TicketAuth, TicketOutgoing, TicketRevision, TicketRow } from '../types'
 import FloatingWindow from './FloatingWindow'
-import GitHubDialog, { EXPOSED } from './GitHubDialog'
+import GitHubDialog from './GitHubDialog'
 import { lineDiff } from './lineDiff'
 import Markdown from './Markdown'
 
@@ -599,7 +599,6 @@ function SendDialog({ ticket, onClose, onSent }: { ticket: Ticket; onClose: () =
   const [error, setError] = useState<string | null>(null)
   const [setup, setSetup] = useState(false)
   const configured = github?.configured ?? false
-  const ready = configured && !github?.exposed
 
   useEffect(() => {
     api.github().then(
@@ -609,7 +608,7 @@ function SendDialog({ ticket, onClose, onSent }: { ticket: Ticket; onClose: () =
   }, [])
 
   useEffect(() => {
-    if (!ready) return
+    if (!configured) return
     let stale = false
     api.outgoingTicket(id, auth).then(
       (o) => !stale && setOut(o),
@@ -618,7 +617,7 @@ function SendDialog({ ticket, onClose, onSent }: { ticket: Ticket; onClose: () =
     return () => {
       stale = true
     }
-  }, [id, auth, ready, reload])
+  }, [id, auth, configured, reload])
 
   // the text on screen belongs to the other switch position: drop it until the new one arrives
   const flip = (next: TicketAuth) => {
@@ -660,8 +659,7 @@ function SendDialog({ ticket, onClose, onSent }: { ticket: Ticket; onClose: () =
             </div>
           </>
         )}
-        {configured && github?.exposed && <div className="tk-error">{EXPOSED}</div>}
-        {ready && (
+        {configured && (
           <>
             <fieldset className="tg-field">
               <legend>Run Claude with</legend>
@@ -692,7 +690,7 @@ function SendDialog({ ticket, onClose, onSent }: { ticket: Ticket; onClose: () =
         )}
         {error && <div className="tk-error">{error}</div>}
         <div className="hid-actions">
-          {ready && (
+          {configured && (
             <button type="button" disabled={busy || !out} onClick={() => void send()}>
               Send
             </button>

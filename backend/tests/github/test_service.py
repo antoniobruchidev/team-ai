@@ -55,12 +55,7 @@ async def test_repo_refuses_non_github(settings, url, code):
 
 async def test_status_defaults(settings):
     s = await make(settings, ok_repo).status()
-    assert s == {"configured": False, "repo": "acme/widgets", "default_auth": "subscription", "error": None, "exposed": True}
-
-
-async def test_status_is_not_exposed_with_an_operator_os_user(settings):
-    settings.operator_os_user = "harness-operator"
-    assert (await make(settings, ok_repo).status())["exposed"] is False
+    assert s == {"configured": False, "repo": "acme/widgets", "default_auth": "subscription", "error": None}
 
 
 async def test_status_without_a_github_origin(settings):
@@ -77,7 +72,7 @@ async def test_configure_probes_and_stores_the_token(settings):
 
     svc = make(settings, handler)
     s = await svc.configure(TOKEN, "api")
-    assert s == {"configured": True, "repo": "acme/widgets", "default_auth": "api", "error": None, "exposed": True}
+    assert s == {"configured": True, "repo": "acme/widgets", "default_auth": "api", "error": None}
     req = seen[0]
     assert req.method == "GET" and req.url.path == "/repos/acme/widgets"
     assert req.headers["authorization"] == f"Bearer {TOKEN}"

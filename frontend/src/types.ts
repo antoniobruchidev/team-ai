@@ -241,8 +241,6 @@ export interface GitHubStatus {
   repo: string | null
   default_auth: TicketAuth
   error: string | null
-  /** The operator shares the owner's OS user: the backend refuses a token and Send. */
-  exposed: boolean
 }
 
 export interface WorkflowChanged {
@@ -283,8 +281,6 @@ export interface SecretStatus {
 
 export interface SecretsResponse {
   secrets: SecretStatus[]
-  /** The operator runs as the owner's OS user and could read the secrets file. */
-  exposed: boolean
 }
 
 /** A row of GET /api/library. */
