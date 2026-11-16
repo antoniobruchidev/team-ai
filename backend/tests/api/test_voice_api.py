@@ -151,6 +151,15 @@ def test_voice_not_running_409(client):
     assert r.status_code == 409 and r.json()["detail"] == "the operator is not running"
 
 
+def test_voice_send_without_2b_is_not_running(client):
+    """The conftest settings have no setup 2b: Start is refused and voice answers as for a
+    stopped Operator."""
+    assert client.app.state.settings.operator_os_user is None
+    assert client.post("/api/workflows/flow/operator/start").status_code == 409
+    r = client.post("/api/workflows/flow/operator/voice", files=_clip())
+    assert r.status_code == 409 and r.json()["detail"] == "the operator is not running"
+
+
 def test_voice_operator_token_403(client, operator, proc):
     assert operator.post("/api/workflows/flow/operator/voice", files=_clip()).status_code == 403
 

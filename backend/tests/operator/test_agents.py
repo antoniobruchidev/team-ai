@@ -63,6 +63,16 @@ def test_claude_on_output_confirms_once():
     assert a.on_output(launched, prompt) is None
 
 
+def test_claude_resumes_only_a_session_that_reported_it(tmp_path):
+    """Only the session's own report counts: a transcript in the owner's ~/.claude never does."""
+    projects = tmp_path / "projects" / "proj"
+    projects.mkdir(parents=True)
+    (projects / "s1.jsonl").write_text("{}\n")
+    a = get_agent("claude_code", Settings(claude_projects_dir=tmp_path / "projects"))
+    assert a.resumable("s1", True) is True
+    assert a.resumable("s1", False) is False
+
+
 def test_claude_flags_and_kill_pids():
     a = get_agent("claude_code", Settings())
     assert a.pushes_wakes is False and a.has_menus is True

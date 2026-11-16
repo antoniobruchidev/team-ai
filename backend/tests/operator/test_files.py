@@ -69,11 +69,18 @@ def test_mcp_config(tmp_path):
     assert path.stat().st_mode & 0o077 == 0  # carries the operator token
 
 
+SUDO_CLAUDE = ["sudo", "-n", "-H", "-u", "harness-operator", "--", "/x/claude"]
+
+
+def _os_user_settings(**kw):
+    return Settings(operator_os_user="harness-operator", operator_claude=Path("/x/claude"), **kw)
+
+
 def test_argv_with_and_without_session():
-    s = Settings(claude_command=["claude", "--x"])
+    s = _os_user_settings()
     # Claude Code 2.1.310 drops a non-plugin server's channel notifications unless the
     # session names it as a development channel: `server:<name>`.
-    base = ["claude", "--x", "--mcp-config", "/m.json",
+    base = [*SUDO_CLAUDE, "--mcp-config", "/m.json",
             "--dangerously-load-development-channels", "server:harness",
             "--settings", "/s.json", "--append-system-prompt", "P"]
     assert files.argv(s, Path("/m.json"), Path("/s.json"), "P", None) == base
@@ -82,9 +89,8 @@ def test_argv_with_and_without_session():
 
 def test_settings_defaults():
     s = Settings()
-    assert s.claude_command == ["claude"]
     assert s.claude_sessions_dir == Path.home() / ".claude" / "sessions"
-    assert s.operator_dir is None  # resolved to tokens_dir / "operator", outside the repo
+    assert s.operator_dir is None  # Start refuses until setup 2b sets it
 
 
 def test_argv_runs_claude_through_sudo_as_the_os_user(tmp_path):
@@ -93,19 +99,21 @@ def test_argv_runs_claude_through_sudo_as_the_os_user(tmp_path):
         ["sudo", "-n", "-H", "-u", "harness-operator", "--", "/x/claude"]
 
 
-def test_command_without_an_os_user_is_the_claude_command():
-    assert files.command(Settings(claude_command=["claude", "--x"])) == ["claude", "--x"]
+def test_command_without_an_os_user_never_runs_the_owners_claude():
+    import pytest
+
+    with pytest.raises(RuntimeError, match="operator_os_user is not set"):
+        files.command(Settings())
 
 
-def test_operator_files_are_group_readable_only_with_an_os_user(tmp_path):
-    for settings, perm in ((Settings(), 0o600), (Settings(operator_os_user="harness-operator"), 0o640)):
-        mode = files.file_mode(settings)
-        assert mode == perm
-        sf = files.write_settings(tmp_path / str(perm), "edit", tmp_path / "tokens", tmp_path / "tickets", mode,
-                                mcp_config=tmp_path / "mcp.json", python=Path("/py"))
-        mcp = files.write_mcp_config(tmp_path / str(perm), "http://x", "tok", "flow", Path("/py"), mode)
-        assert sf.stat().st_mode & 0o777 == perm
-        assert mcp.stat().st_mode & 0o777 == perm
+def test_operator_files_are_group_readable(tmp_path):
+    mode = files.file_mode(Settings(operator_os_user="harness-operator"))
+    assert mode == 0o640
+    sf = files.write_settings(tmp_path, "edit", tmp_path / "tokens", tmp_path / "tickets", mode,
+                              mcp_config=tmp_path / "mcp.json", python=Path("/py"))
+    mcp = files.write_mcp_config(tmp_path, "http://x", "tok", "flow", Path("/py"), mode)
+    assert sf.stat().st_mode & 0o777 == 0o640
+    assert mcp.stat().st_mode & 0o777 == 0o640
 
 
 def test_mcp_config_runs_the_operator_python(tmp_path):
@@ -145,14 +153,13 @@ def test_system_prompt_names_the_repos_folder():
 
 
 def test_argv_adds_the_repos_folder_only_when_set():
-    s = Settings(claude_command=["claude"], operator_repos=Path("/var/lib/harness/repos"))
+    s = _os_user_settings(operator_repos=Path("/var/lib/harness/repos"))
     out = files.argv(s, Path("/m.json"), Path("/s.json"), "P", None)
-    assert out == ["claude", "--mcp-config", "/m.json",
+    assert out == [*SUDO_CLAUDE, "--mcp-config", "/m.json",
                    "--dangerously-load-development-channels", "server:harness",
                    "--settings", "/s.json", "--add-dir", "/var/lib/harness/repos",
                    "--append-system-prompt", "P"]
-    assert "--add-dir" not in files.argv(Settings(claude_command=["claude"]), Path("/m.json"),
-                                         Path("/s.json"), "P", None)
+    assert "--add-dir" not in files.argv(_os_user_settings(), Path("/m.json"), Path("/s.json"), "P", None)
 
 
 def test_repos_dir_defaults_to_unset():

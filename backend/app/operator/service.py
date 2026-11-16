@@ -25,6 +25,9 @@ log = logging.getLogger(__name__)
 SCROLLBACK_BYTES = 64 * 1024
 STOP_GRACE_S = 5.0  # between the hang-up (or SIGTERM) and the kill
 KILL_WAIT_S = 5.0  # after the kill; a session still alive then is abandoned, never waited on
+# Start's refusal without setup 2b: the Operator never runs as the owner.
+NO_2B = ("The Operator runs as its own OS user: run sudo scripts/setup-operator-user.sh, then set the "
+         "variables it prints in .env (see docs/guide/operator.md).")
 
 
 @dataclass
@@ -72,7 +75,8 @@ class OperatorService:
         """At boot, before any Start: a session the previous backend left running (a crash, a
         kill -9) is gone, so its operator token is revoked and its mcp.json deleted. An OpenCode
         server it left (its own session, holding the provider key), as its session row records
-        it, is killed."""
+        it, is killed. A row with no OS user (an Operator that ran as the owner) is never
+        signalled: its record is cleared."""
         self.tokens.revoke_all_operators()
         for mcp in self._operator_root().glob("*/mcp.json"):
             mcp.unlink(missing_ok=True)
@@ -80,6 +84,9 @@ class OperatorService:
         # operator user can write in 2b) decides what is signalled.
         for row in await self.run_store.operator_sessions_with_server():
             try:
+                if not row["os_user"]:
+                    await self.run_store.operator_session_clear_server(row["id"])
+                    continue
                 if await kill_leftover_server(self.settings, int(row["server_pid"]), int(row["server_start"])):
                     await self.run_store.operator_session_clear_server(row["id"])
             except Exception:  # noqa: BLE001 - one workflow's leftover must not stop the boot
@@ -120,13 +127,12 @@ class OperatorService:
         return await self.status(slug)
 
     async def _start(self, slug: str, by: str) -> None:
+        # Setup 2b only: the operator's own OS user, and its files outside the owner's tokens dir
+        # (the default there is closed to another OS user).
+        if not self.settings.operator_os_user or self.settings.operator_dir is None:
+            raise RuntimeError(NO_2B)
         if self._live(slug):
             raise RuntimeError("already running")
-        if self.settings.operator_os_user and self.settings.operator_dir is None:
-            # The default (under the owner's tokens dir) is closed to another OS user.
-            raise RuntimeError(
-                "operator_dir must be set when operator_os_user is set: see scripts/setup-operator-user.sh"
-            )
         await self._reap(slug)  # a session that ended on its own may still be cleaning up
         wf = await self.run_store.get_workflow_settings(slug)
         mode = wf["operator_mode"]
