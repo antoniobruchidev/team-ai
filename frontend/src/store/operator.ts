@@ -5,20 +5,21 @@ import { useRun } from './run'
 
 const POLL_MS = 3000
 
-/** Spec §9.5: the hole in the mode switch until the operator has its own OS user (2b). Shown on
- * the operator node and in the terminal pane. */
-export const MODE_LIMIT_2A =
-  'In 2a the operator runs as your OS user: a session that deliberately reads the owner token past its deny rules becomes the owner.'
+/** Shown when the backend has no Operator OS user, so Start would be refused. */
+export const NO_OS_USER_NOTE =
+  'The Operator runs as its own OS user, which is not set up yet: see docs/guide/operator.md.'
 
 /** Shown when the session runs but its harness MCP server went away. */
 export const DISCONNECTED_NOTE =
   'Its harness tools stopped answering, so wakes cannot reach it. Stop and start the operator.'
 
-/** What bounds the operator: its own OS user when there is one, else the 2a hole. */
-export const modeLimit = (status: OperatorStatus | null): string =>
-  status?.os_user
-    ? `Runs as ${status.os_user}: it cannot read your token files or the workflows directory. In edit it can still run code nodes, which run as you.`
-    : MODE_LIMIT_2A
+/** What bounds the operator: the OS user it runs as (live) or would run as (stopped). */
+export const modeLimit = (status: OperatorStatus | null): string => {
+  const user = status?.os_user || status?.runs_as
+  return user
+    ? `Runs as ${user}: it cannot read your token files or the workflows directory. In edit it can still run code nodes, which run as you.`
+    : NO_OS_USER_NOTE
+}
 
 export const AGENT_LABEL: Record<OperatorAgent, string> = { claude_code: 'Claude Code', opencode: 'OpenCode' }
 

@@ -9,7 +9,7 @@ vi.mock('../api/client', async (importOriginal) => {
 })
 
 import { api } from '../api/client'
-import { MODE_LIMIT_2A, modeLimit, useOperator } from '../store/operator'
+import { NO_OS_USER_NOTE, modeLimit, useOperator } from '../store/operator'
 import { useRun } from '../store/run'
 import type { OperatorStatus } from '../types'
 
@@ -93,12 +93,16 @@ describe('useOperator', () => {
     expect(reload).toHaveBeenCalledTimes(1)
   })
 
-  it('modeLimit names the OS user, else the 2a sentence', () => {
-    expect(modeLimit(status({ os_user: 'harness-operator' }))).toBe(
-      'Runs as harness-operator: it cannot read your token files or the workflows directory. In edit it can still run code nodes, which run as you.',
-    )
-    expect(modeLimit(status())).toBe(MODE_LIMIT_2A)
-    expect(modeLimit(null)).toBe(MODE_LIMIT_2A)
+  it('modeLimit names the OS user, whether the Operator is running or stopped', () => {
+    const named = 'Runs as harness-operator: it cannot read your token files or the workflows directory. In edit it can still run code nodes, which run as you.'
+    expect(modeLimit(status({ os_user: 'harness-operator' }))).toBe(named)
+    expect(modeLimit(status({ runs_as: 'harness-operator' }))).toBe(named)
+  })
+
+  it('modeLimit points at the setup when there is no Operator OS user', () => {
+    expect(modeLimit(status())).toBe(NO_OS_USER_NOTE)
+    expect(modeLimit(null)).toBe(NO_OS_USER_NOTE)
+    expect(modeLimit(status())).not.toMatch(/2a|as your OS user/)
   })
 
   it('start calls the api and reloads status', async () => {

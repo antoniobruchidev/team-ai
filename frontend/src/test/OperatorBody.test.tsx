@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api/client'
 import OperatorBody from '../components/nodes/OperatorBody'
-import { useOperator } from '../store/operator'
+import { NO_OS_USER_NOTE, useOperator } from '../store/operator'
 import { initialRunData, useRun } from '../store/run'
 import { useWorkflow } from '../store/workflow'
 import type { OperatorStatus, Workflow } from '../types'
@@ -183,13 +183,15 @@ describe('OperatorBody', () => {
     expect(setMode).toHaveBeenCalledWith('wf', 'monitor')
   })
 
-  it('states in one sentence how hard the mode switch is in 2a', () => {
+  it('names the OS user a Start would run as while the Operator is stopped', () => {
+    useOperator.setState({ status: status({ runs_as: 'harness-operator' }) })
     render(<OperatorBody outputs={outputs} />)
-    expect(
-      screen.getByText(
-        'In 2a the operator runs as your OS user: a session that deliberately reads the owner token past its deny rules becomes the owner.',
-      ),
-    ).toBeTruthy()
+    expect(screen.getByText(/^Runs as harness-operator: /)).toBeTruthy()
+  })
+
+  it('points at the setup when the Operator has no OS user', () => {
+    render(<OperatorBody outputs={outputs} />)
+    expect(screen.getByText(NO_OS_USER_NOTE)).toBeTruthy()
   })
 
   it('describes monitor mode and shows pending wakes', () => {
