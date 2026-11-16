@@ -3,14 +3,18 @@
 # sudo rule that lets the owner start it and kill it. Idempotent: run it again after a Claude
 # Code update to copy the new binary.
 #
-#   sudo scripts/setup-operator-user.sh [--owner USER] [--repo PATH] [--opencode PATH]
-#   scripts/setup-operator-user.sh --print-sudoers [--owner USER] [--opencode PATH]   (no root, no changes)
+#   sudo scripts/setup-operator-user.sh [--owner USER] [--repo PATH] [--opencode PATH] [--codex PATH]
+#   scripts/setup-operator-user.sh --print-sudoers [--owner USER] [--opencode PATH] [--codex PATH]   (no root, no changes)
 #
 # --opencode PATH also copies that OpenCode binary into the operator's home, lets the owner run it
 # as the operator, and keeps the provider key variables through sudo for it. A re-run without
 # --opencode keeps that rule while $OP_HOME/.local/bin/opencode exists (copied by an earlier run).
-# --print-sudoers without root cannot see into the operator's home: pass --opencode there to
-# print the OpenCode rule. (SETUP_OPERATOR_TEST_ROOT is read only by the tests, to find that file.)
+# --codex PATH does the same for Codex CLI: PATH is the npm install's node_modules/.bin/codex (or the
+# native binary). The platform's whole vendor/<triple> dir is copied to $OP_HOME/.local/lib/codex
+# (the native binary finds bwrap and rg beside itself, and needs no Node), and
+# $OP_HOME/.local/bin/codex is a small wrapper script that runs it. Codex needs no env_keep line.
+# --print-sudoers without root cannot see into the operator's home: pass --opencode or --codex there
+# to print that rule. (SETUP_OPERATOR_TEST_ROOT is read only by the tests, to find that file.)
 set -euo pipefail
 
 OP_USER=harness-operator
@@ -21,20 +25,22 @@ SUDOERS=/etc/sudoers.d/harness-operator
 OWNER="${SUDO_USER:-}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OPENCODE_SRC=""
+CODEX_SRC=""
 PRINT_SUDOERS=0
 
 usage() {
-  echo "usage: sudo $0 [--owner USER] [--repo PATH] [--opencode PATH] | --print-sudoers" >&2; exit 2
+  echo "usage: sudo $0 [--owner USER] [--repo PATH] [--opencode PATH] [--codex PATH] | --print-sudoers" >&2; exit 2
 }
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --owner|--repo|--opencode) [ $# -ge 2 ] || usage ;;
+    --owner|--repo|--opencode|--codex) [ $# -ge 2 ] || usage ;;
   esac
   case "$1" in
     --owner) OWNER="$2"; shift 2 ;;
     --repo) REPO="$(cd "$2" && pwd)"; shift 2 ;;
     --opencode) OPENCODE_SRC="$2"; shift 2 ;;
+    --codex) CODEX_SRC="$2"; shift 2 ;;
     --print-sudoers) PRINT_SUDOERS=1; shift ;;
     *) usage ;;
   esac
@@ -46,6 +52,36 @@ with_opencode() {
   [ -n "$OPENCODE_SRC" ] || [ -e "${SETUP_OPERATOR_TEST_ROOT:-}$OP_HOME/.local/bin/opencode" ]
 }
 
+# Codex's rule follows the same logic as OpenCode's.
+with_codex() {
+  [ -n "$CODEX_SRC" ] || [ -e "${SETUP_OPERATOR_TEST_ROOT:-}$OP_HOME/.local/bin/codex" ]
+}
+
+# Prints the vendor/<triple> dir behind the Codex path PATH ($1): either the native binary itself
+# (vendor/<triple>/bin/codex) or npm's Node wrapper (@openai/codex/bin/codex.js), whose platform
+# package sits beside it in node_modules (or, failing that, inside @openai/codex/vendor).
+resolve_codex_vendor() {
+  local real triple pkg nm dir
+  case "$(uname -m)" in
+    x86_64) triple=x86_64-unknown-linux-musl; pkg=codex-linux-x64 ;;
+    aarch64|arm64) triple=aarch64-unknown-linux-musl; pkg=codex-linux-arm64 ;;
+    *) echo "Codex has no build for $(uname -m)" >&2; return 1 ;;
+  esac
+  real="$(readlink -f "$1" 2>/dev/null || true)"
+  if [ -f "$real" ] && [ "$(basename "$real")" = codex ] && [ "$(basename "$(dirname "$real")")" = bin ] \
+      && [ "$(basename "$(dirname "$(dirname "$real")")")" = "$triple" ]; then
+    dir="$(dirname "$(dirname "$real")")"
+    [ -x "$dir/bin/codex" ] && { echo "$dir"; return 0; }
+  elif [ -f "$real" ] && [ "$(basename "$real")" = codex.js ] && [ "$(basename "$(dirname "$real")")" = bin ]; then
+    nm="$(dirname "$(dirname "$(dirname "$(dirname "$real")")")")"   # .../node_modules/@openai/codex/bin/codex.js
+    for dir in "$nm/@openai/$pkg/vendor/$triple" "$(dirname "$(dirname "$real")")/vendor/$triple"; do
+      [ -x "$dir/bin/codex" ] && { echo "$dir"; return 0; }
+    done
+  fi
+  echo "no Codex native binary for $triple found from $1 (expected the npm install's node_modules/.bin/codex)" >&2
+  return 1
+}
+
 # The sudo rules as text. Every environment name is listed literally (no wildcards): OpenCode's
 # own, its four XDG homes, and each api_key_env of config/models.yaml as read now (adding a
 # provider there means re-running this script).
@@ -53,6 +89,7 @@ sudoers_text() {
   local upload_pack cmds="$OP_HOME/.local/bin/claude, /usr/bin/kill" keys
   upload_pack="$(command -v git-upload-pack || echo /usr/bin/git-upload-pack)"
   if with_opencode; then cmds="$cmds, $OP_HOME/.local/bin/opencode"; fi
+  if with_codex; then cmds="$cmds, $OP_HOME/.local/bin/codex"; fi
   echo "$OWNER ALL=($OP_USER) NOPASSWD: $cmds"
   echo "$OWNER ALL=($OP_USER) NOPASSWD: ${UPLOAD_PACK:-$upload_pack}"
   if with_opencode; then
@@ -63,6 +100,7 @@ sudoers_text() {
 
 if [ "$PRINT_SUDOERS" -eq 1 ]; then
   OWNER="${OWNER:-owner}"
+  if [ -n "$CODEX_SRC" ]; then resolve_codex_vendor "$CODEX_SRC" >/dev/null || exit 1; fi
   sudoers_text
   exit 0
 fi
@@ -100,6 +138,23 @@ if [ -n "$OPENCODE_SRC" ]; then
   OC_SRC="$(readlink -f "$OPENCODE_SRC")"
   [ -x "$OC_SRC" ] || { echo "no OpenCode at $OPENCODE_SRC" >&2; exit 1; }
   install -o "$OP_USER" -g "$OP_USER" -m 755 "$OC_SRC" "$OP_HOME/.local/bin/opencode"
+fi
+
+# 3c. Optional: Codex. The whole platform vendor dir (the native binary finds bwrap and rg beside
+#     itself), replaced cleanly on a re-run, behind a wrapper script (not a symlink, so any sudo
+#     matches the rule path). The native binary is static: no Node needed.
+if [ -n "$CODEX_SRC" ]; then
+  CX_VENDOR="$(resolve_codex_vendor "$CODEX_SRC")" || exit 1
+  CX_LIB="$OP_HOME/.local/lib/codex"
+  install -d -o "$OP_USER" -g "$OP_USER" -m 755 "$OP_HOME/.local/lib"
+  rm -rf "$CX_LIB"
+  install -d -o "$OP_USER" -g "$OP_USER" -m 755 "$CX_LIB"
+  cp -a "$CX_VENDOR/." "$CX_LIB/"
+  chown -R "$OP_USER:$OP_USER" "$CX_LIB"
+  CX_TMP="$(mktemp)"
+  printf '#!/bin/sh\nexec %s "$@"\n' "$CX_LIB/bin/codex" > "$CX_TMP"
+  install -o "$OP_USER" -g "$OP_USER" -m 755 "$CX_TMP" "$OP_HOME/.local/bin/codex"
+  rm -f "$CX_TMP"
 fi
 
 # 4. A venv for the harness MCP server, which runs from the repo as this user.
@@ -204,6 +259,10 @@ Log the operator in to Claude Code once:
 
 sudo -iu $OP_USER $OP_HOME/.local/bin/claude
 then /login
+
+To use Codex (if installed with --codex), sign the operator in once, by device code:
+
+sudo -iu $OP_USER $OP_HOME/.local/bin/codex login --device-auth
 
 Then restart the backend.
 

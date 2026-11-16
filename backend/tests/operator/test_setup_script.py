@@ -1,4 +1,6 @@
+import platform
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -58,3 +60,66 @@ def test_a_flag_without_its_value_prints_the_usage(flag):
     r = subprocess.run(["bash", str(SCRIPT), "--print-sudoers", flag], capture_output=True, text=True, timeout=30)
     assert r.returncode == 2
     assert "usage:" in r.stderr and "unbound variable" not in r.stderr
+
+
+def fake_codex_npm(tmp_path: Path) -> Path:
+    """An npm layout like `npm i @openai/codex`: .bin/codex -> the Node wrapper, platform package beside it."""
+    triple, pkg = (("aarch64-unknown-linux-musl", "codex-linux-arm64") if platform.machine() in ("aarch64", "arm64")
+                   else ("x86_64-unknown-linux-musl", "codex-linux-x64"))
+    nm = tmp_path / "prefix/node_modules"
+    (nm / "@openai/codex/bin").mkdir(parents=True)
+    (nm / "@openai/codex/bin/codex.js").write_text("")
+    native = nm / "@openai" / pkg / "vendor" / triple / "bin" / "codex"
+    native.parent.mkdir(parents=True)
+    native.write_text("")
+    native.chmod(0o755)
+    (nm / ".bin").mkdir()
+    (nm / ".bin/codex").symlink_to("../@openai/codex/bin/codex.js")
+    return nm / ".bin/codex"
+
+
+def test_print_sudoers_with_codex_lists_it(tmp_path):
+    out = print_sudoers("--codex", str(fake_codex_npm(tmp_path)))
+    first = out.splitlines()[0]
+    assert first.endswith("/var/lib/harness-operator/.local/bin/claude, /usr/bin/kill, /var/lib/harness-operator/.local/bin/codex")
+    assert not any("codex" in ln for ln in out.splitlines() if "env_keep" in ln)
+
+
+def test_print_sudoers_with_the_native_binary_path(tmp_path):
+    npm_bin = fake_codex_npm(tmp_path)
+    native = next(npm_bin.parents[1].glob("@openai/codex-linux-*/vendor/*/bin/codex"))
+    assert "/.local/bin/codex" in print_sudoers("--codex", str(native))
+
+
+def test_codex_path_that_is_not_codex_fails_naming_it(tmp_path):
+    r = subprocess.run(["bash", str(SCRIPT), "--print-sudoers", "--codex", "/usr/bin/true"],
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 1
+    assert "/usr/bin/true" in r.stderr
+
+
+def test_codex_wrapper_without_its_platform_package_fails(tmp_path):
+    npm_bin = fake_codex_npm(tmp_path)
+    shutil.rmtree(next(npm_bin.parents[1].glob("@openai/codex-linux-*")))
+    r = subprocess.run(["bash", str(SCRIPT), "--print-sudoers", "--codex", str(npm_bin)],
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 1 and str(npm_bin) in r.stderr
+
+
+def test_rerun_without_codex_keeps_the_rule_while_the_copy_exists(tmp_path):
+    installed = tmp_path / "var/lib/harness-operator/.local/bin/codex"
+    installed.parent.mkdir(parents=True)
+    installed.write_text("")
+    r = subprocess.run(["bash", str(SCRIPT), "--print-sudoers", "--owner", "someone"],
+                       capture_output=True, text=True, timeout=30,
+                       env={"PATH": "/usr/bin:/bin", "SETUP_OPERATOR_TEST_ROOT": str(tmp_path)})
+    assert r.returncode == 0, r.stderr
+    assert "/var/lib/harness-operator/.local/bin/claude, /usr/bin/kill, /var/lib/harness-operator/.local/bin/codex" in r.stdout
+    assert "env_keep" not in r.stdout
+    assert str(tmp_path) not in r.stdout
+
+
+def test_codex_missing_value_prints_usage():
+    r = subprocess.run(["bash", str(SCRIPT), "--print-sudoers", "--codex"], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 2
+    assert "usage:" in r.stderr and "--codex PATH" in r.stderr and "unbound variable" not in r.stderr
