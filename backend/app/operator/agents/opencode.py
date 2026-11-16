@@ -49,11 +49,49 @@ def _free_port() -> int:
 
 
 def _children(pid: int) -> list[int]:
-    """The direct children of `pid`: under sudo, the processes that really run as the OS user."""
     try:
         return [int(p) for p in Path(f"/proc/{pid}/task/{pid}/children").read_text().split()]
     except (OSError, ValueError):
         return []
+
+
+def _pid_uid(pid: int) -> int | None:
+    """The real uid of `pid`, from the `Uid:` line of /proc/<pid>/status."""
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+            if line.startswith("Uid:"):
+                return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _user_uid(os_user: str) -> int | None:
+    try:
+        return pwd.getpwnam(os_user).pw_uid
+    except KeyError:
+        return None
+
+
+def _user_pids(pid: int, os_user: str) -> list[int]:
+    """The processes under sudo `pid` that run as `os_user`: the topmost of that user in each
+    branch. Between sudo and the command there may be root's own processes (sudo-rs puts a pty
+    monitor there when the command has a tty), so the direct child is not enough."""
+    uid = _user_uid(os_user)
+    if uid is None:
+        return []
+    found: list[int] = []
+    todo, seen = _children(pid), {pid}
+    while todo:
+        cur = todo.pop(0)
+        if cur in seen:
+            continue
+        seen.add(cur)
+        if _pid_uid(cur) == uid:
+            found.append(cur)
+        else:
+            todo.extend(_children(cur))
+    return found
 
 
 def _private_dir(path: Path, perm: int) -> None:
@@ -185,8 +223,8 @@ class OpenCodeAgent:
         return sid
 
     async def _signal_server(self, st: _OcState, sig: signal.Signals) -> None:
-        if st.os_user:  # sudo runs as root: signal its children through the sudo rule
-            for pid in _children(st.server.pid):
+        if st.os_user:  # sudo runs as root: signal the user's own processes through the sudo rule
+            for pid in _user_pids(st.server.pid, st.os_user):
                 await files.sudo_kill(self.settings, st.os_user, pid, sig.name.removeprefix("SIG"))
             return
         try:
@@ -217,12 +255,12 @@ class OpenCodeAgent:
         raise NotImplementedError("OpenCode owner input arrives in Task 9")
 
     def kill_pids(self, launched: Launched, reported_pid: int | None) -> list[int]:
-        """The server's and the pane's real pids: under sudo, each sudo process's children."""
+        """The server's and the pane's real pids: under sudo, the OS user's processes below each sudo."""
         st: _OcState = launched.state
         pids = [st.server.pid, launched.proc.pid]
         if not st.os_user:
             return pids
-        return [child for pid in pids for child in _children(pid)]
+        return [user_pid for pid in pids for user_pid in _user_pids(pid, st.os_user)]
 
     async def close(self, launched: Launched) -> None:
         st = launched.state

@@ -134,15 +134,40 @@ class OperatorService:
             self.tokens.revoke_operator(slug)
             raise
         proc = launched.proc
-        row_id = await self.run_store.operator_session_start(slug, proc.pid, mode, by, os_user, agent=agent.name)
-        session_id = launched.session_id or resume
-        if session_id:  # a resumed id is carried forward until the agent names the id it resumed into
-            await self.run_store.operator_session_set_session_id(row_id, session_id)
-            await self.run_store.operator_session_set_resumable(row_id, True)  # it passed the check
+        row_id = None
+        try:
+            row_id = await self.run_store.operator_session_start(slug, proc.pid, mode, by, os_user, agent=agent.name)
+            session_id = launched.session_id or resume
+            if session_id:  # a resumed id is carried forward until the agent names the id it resumed into
+                await self.run_store.operator_session_set_session_id(row_id, session_id)
+                await self.run_store.operator_session_set_resumable(row_id, True)  # it passed the check
+        except BaseException:
+            await self._abort_launch(slug, agent, launched, os_user, row_id)
+            raise
         session = _Session(row_id=row_id, agent=agent, launched=launched, proc=proc, started_at=time.time(),
                            session_id=session_id, os_user=os_user)
         self._sessions[slug] = session
         session.reader = asyncio.create_task(self._pump(slug, session))
+
+    async def _abort_launch(self, slug: str, agent: OperatorAgent, launched: Launched, os_user: str | None,
+                            row_id: int | None) -> None:
+        """Start failed after the agent launched: nothing it started may outlive the failure."""
+        self.tokens.revoke_operator(slug)
+        try:
+            await launched.proc.terminate(STOP_GRACE_S, hang_up=bool(os_user), kill_wait_s=KILL_WAIT_S)
+        except Exception:
+            log.exception("operator pane of %s did not stop after a failed start", slug)
+        try:
+            await agent.close(launched)
+        except Exception:
+            log.exception("operator agent %s of %s did not close after a failed start", agent.name, slug)
+        for path in launched.files:
+            path.unlink(missing_ok=True)
+        if row_id is not None:
+            try:
+                await self.run_store.operator_session_stop(row_id)
+            except Exception:
+                log.exception("operator session row of %s not closed after a failed start", slug)
 
     async def _pump(self, slug: str, session: _Session) -> None:
         """Drains the PTY into the scrollback and the terminal subscribers; closes the session at EOF."""

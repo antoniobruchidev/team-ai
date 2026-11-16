@@ -129,6 +129,28 @@ def pid_alive(pid: int) -> bool:
     return state != "Z"
 
 
+def _cmdline(pid: int) -> str:
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+    except OSError:
+        return ""
+
+
+def started_by_this_test(log: Path) -> list[int]:
+    """Live processes whose env carries this test's fake log: its fake servers, panes and sudos."""
+    mark = f"FAKE_OPENCODE_LOG={log}".encode()
+    found = []
+    for d in Path("/proc").iterdir():
+        if not d.name.isdigit() or int(d.name) == os.getpid():
+            continue
+        try:
+            if mark in (d / "environ").read_bytes().split(b"\0") and pid_alive(int(d.name)):
+                found.append(int(d.name))
+        except OSError:
+            continue
+    return found
+
+
 def test_opencode_start_runs_server_and_pane(client, fake_log, settings):
     body = _start(client)
     assert body["agent"] == "opencode" and body["session_id"].startswith("ses_")
@@ -151,8 +173,28 @@ def test_opencode_start_runs_server_and_pane(client, fake_log, settings):
     assert cfg["instructions"] == [str(prompt)]
     assert b"fake-opencode tui " + body["session_id"].encode() in _wait(
         lambda: client.app.state.operator.scrollback("wf"))
+    live = client.app.state.operator.session_for("wf")
+    server, pane = live.agent.kill_pids(live.launched, None)
+    assert all(pid_alive(p) for p in (server, pane))
     client.post("/api/workflows/wf/operator/stop")
     assert _status(client)["state"] == "stopped"
+    _wait(lambda: not pid_alive(server) and not pid_alive(pane), timeout=3)
+    assert started_by_this_test(fake_log) == []
+
+
+def test_a_start_failing_after_launch_leaves_nothing_running(client, fake_log, settings, monkeypatch):
+    store = client.app.state.run_store
+
+    async def broken(*a, **kw):
+        raise RuntimeError("the session row could not be written")
+
+    monkeypatch.setattr(store, "operator_session_start", broken)
+    r = client.post("/api/workflows/wf/operator/start")
+    assert r.status_code == 409 and "could not be written" in r.text
+    assert first_env_line(fake_log)  # the server did start
+    _wait(lambda: started_by_this_test(fake_log) == [], timeout=3)
+    assert _status(client)["state"] == "stopped"
+    assert not (settings.tokens_dir / "operators" / "wf").exists()
 
 
 def test_opencode_pane_argv_has_no_key(client, captured_spawns, monkeypatch):
@@ -248,13 +290,20 @@ def test_switch_back_resumes_each_agents_own_session(client):
     client.post("/api/workflows/wf/operator/stop")
 
 
-@pytest.fixture
-def client_2b_stubborn(settings, tmp_path, monkeypatch):
+@pytest.fixture(params=[False, True], ids=["sudo", "sudo-rs-monitor"])
+def client_2b_stubborn(request, settings, tmp_path, monkeypatch):
     import app.operator.agents.opencode as opencode
 
     monkeypatch.setattr(opencode, "STOP_GRACE_S", 0.5)
     monkeypatch.setenv("FAKE_OPENCODE_STUBBORN", "1")
     monkeypatch.setenv("FAKE_SUDO_FORK", "1")  # sudo runs the command as its child, as real sudo does
+    if request.param:  # a root pty monitor between sudo and the command, as sudo-rs runs it
+        monkeypatch.setenv("FAKE_SUDO_MONITOR", "1")
+    # Everything here runs as the test's own uid: the operator user is this uid, and the fake
+    # sudo's processes count as root's, as the real ones are.
+    real_uid = opencode._pid_uid
+    monkeypatch.setattr(opencode, "_user_uid", lambda user: os.getuid() if user == "harness-operator" else None)
+    monkeypatch.setattr(opencode, "_pid_uid", lambda pid: 0 if "fake_sudo" in _cmdline(pid) else real_uid(pid))
     wrapper = tmp_path / "opencode"
     wrapper.write_text(f"#!{sys.executable}\nimport runpy\nrunpy.run_path({str(FAKE_OPENCODE)!r}, run_name='__main__')\n")
     wrapper.chmod(0o755)
@@ -276,6 +325,8 @@ def opencode_pids(c):
     s = c.app.state.operator.session_for("wf")
     # The pane's sudo forks its child a moment after the spawn.
     real = _wait(lambda: len(pids := s.agent.kill_pids(s.launched, None)) == 2 and pids)
+    for pid in real:  # opencode itself, never a sudo process or its monitor
+        assert "opencode" in _cmdline(pid) and "fake_sudo" not in _cmdline(pid)
     sudo = [s.launched.proc.pid, s.launched.state.server.pid]
     c.seen_pids.extend(real + sudo)
     return real, sudo
@@ -295,3 +346,4 @@ def test_opencode_stop_kills_both_under_fake_sudo(client_2b_stubborn, fake_log, 
     assert time.monotonic() - started < 5.0
     _wait(lambda: not any(pid_alive(p) for p in real + sudo), timeout=3)
     assert _status(c)["state"] == "stopped"
+    _wait(lambda: started_by_this_test(fake_log) == [], timeout=3)  # the monitors too
