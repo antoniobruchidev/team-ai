@@ -7,7 +7,10 @@
 #   scripts/setup-operator-user.sh --print-sudoers [--owner USER] [--opencode PATH]   (no root, no changes)
 #
 # --opencode PATH also copies that OpenCode binary into the operator's home, lets the owner run it
-# as the operator, and keeps the provider key variables through sudo for it.
+# as the operator, and keeps the provider key variables through sudo for it. A re-run without
+# --opencode keeps that rule while $OP_HOME/.local/bin/opencode exists (copied by an earlier run).
+# --print-sudoers without root cannot see into the operator's home: pass --opencode there to
+# print the OpenCode rule. (SETUP_OPERATOR_TEST_ROOT is read only by the tests, to find that file.)
 set -euo pipefail
 
 OP_USER=harness-operator
@@ -20,15 +23,28 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OPENCODE_SRC=""
 PRINT_SUDOERS=0
 
+usage() {
+  echo "usage: sudo $0 [--owner USER] [--repo PATH] [--opencode PATH] | --print-sudoers" >&2; exit 2
+}
+
 while [ $# -gt 0 ]; do
+  case "$1" in
+    --owner|--repo|--opencode) [ $# -ge 2 ] || usage ;;
+  esac
   case "$1" in
     --owner) OWNER="$2"; shift 2 ;;
     --repo) REPO="$(cd "$2" && pwd)"; shift 2 ;;
     --opencode) OPENCODE_SRC="$2"; shift 2 ;;
     --print-sudoers) PRINT_SUDOERS=1; shift ;;
-    *) echo "usage: sudo $0 [--owner USER] [--repo PATH] [--opencode PATH] | --print-sudoers" >&2; exit 2 ;;
+    *) usage ;;
   esac
 done
+
+# OpenCode's rule is written when --opencode is given, or when an earlier run installed it: a
+# re-run without the flag (after a Claude Code update, say) must not drop it.
+with_opencode() {
+  [ -n "$OPENCODE_SRC" ] || [ -e "${SETUP_OPERATOR_TEST_ROOT:-}$OP_HOME/.local/bin/opencode" ]
+}
 
 # The sudo rules as text. Every environment name is listed literally (no wildcards): OpenCode's
 # own, its four XDG homes, and each api_key_env of config/models.yaml as read now (adding a
@@ -36,10 +52,10 @@ done
 sudoers_text() {
   local upload_pack cmds="$OP_HOME/.local/bin/claude, /usr/bin/kill" keys
   upload_pack="$(command -v git-upload-pack || echo /usr/bin/git-upload-pack)"
-  if [ -n "$OPENCODE_SRC" ]; then cmds="$cmds, $OP_HOME/.local/bin/opencode"; fi
+  if with_opencode; then cmds="$cmds, $OP_HOME/.local/bin/opencode"; fi
   echo "$OWNER ALL=($OP_USER) NOPASSWD: $cmds"
   echo "$OWNER ALL=($OP_USER) NOPASSWD: ${UPLOAD_PACK:-$upload_pack}"
-  if [ -n "$OPENCODE_SRC" ]; then
+  if with_opencode; then
     keys="$(sed -n 's/^[[:space:]]*api_key_env:[[:space:]]*\([A-Za-z0-9_]*\).*/\1/p' "$REPO/config/models.yaml" | sort -u | tr '\n' ' ')"
     echo "Defaults!$OP_HOME/.local/bin/opencode env_keep += \"OPENCODE_PASSWORD OPENCODE_CONFIG_CONTENT XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME ${keys% }\""
   fi
