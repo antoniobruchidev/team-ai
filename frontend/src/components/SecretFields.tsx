@@ -103,7 +103,6 @@ export default function SecretFields({ names }: { names: string[] }) {
           }}
         />
       ))}
-      {status.exposed && <div className="insp-muted">The operator runs as you, so it could read this from disk</div>}
     </div>
   )
 }

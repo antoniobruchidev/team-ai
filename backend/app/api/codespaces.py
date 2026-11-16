@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from app.api.identity import Principal, require_owner
 from app.codespaces.service import CodespaceError
-from app.github.service import EXPOSED, GitHubError, _clean_token
+from app.github.service import GitHubError, _clean_token
 
 router = APIRouter()
 
@@ -21,8 +21,6 @@ async def get_config(request: Request, _: Principal = Depends(require_owner)) ->
 
 @router.put("/codespaces/config")
 async def put_config(request: Request, _: Principal = Depends(require_owner)) -> dict:
-    if (await request.app.state.github.status())["exposed"]:
-        raise HTTPException(409, EXPOSED)
     # Parsed by hand: FastAPI's own 422 would echo the submitted token back in `input`.
     try:
         body = await request.json()

@@ -87,9 +87,11 @@ A clip may be at most 10 MB, and each workflow transcribes one clip at a time. T
 
 Every workflow has one **Operator** node: a resident Claude Code session that owns the graph. Start it from the node; a terminal pane opens on the canvas (pop it out for a phone). Drag over the session's output to copy it (Claude Code selects the text itself and the pane puts it on the clipboard); the pane's `Copy all` button copies the whole transcript. Wire values into the operator's input ports and the session wakes on them; the run shows `waiting` until the operator answers with `emit` or `done`. The operator changes the graph through the `harness` MCP tools and the canvas follows live. Its skill is `.claude/skills/operator/SKILL.md`.
 
-The node's switch sets the operator mode, `edit` or `monitor`. In `monitor` the operator can read and talk to you and every write it attempts is refused by the API. By default the operator runs as your OS user, so a session that deliberately reads the owner token past its deny rules becomes the owner. Running it as its own OS user (below) stops the operator's own session from reading your token and your workflows, but in `edit` it can still add a Python node and start a run, and that code runs in the sandbox, so it cannot read the owner token. Use `monitor` while you are away; approved code runs in the sandbox, which shares the kernel. Restarting the backend stops the operator; Start resumes the same conversation.
+The node's switch sets the operator mode, `edit` or `monitor`. In `monitor` the operator can read and talk to you and every write it attempts is refused by the API. The operator always runs as its own OS user (below), so its own session cannot read your token or your workflows. In `edit` it can still add a Python node and start a run, and that code runs in the sandbox, so it cannot read the owner token. Use `monitor` while you are away; approved code runs in the sandbox, which shares the kernel. Restarting the backend stops the operator; Start resumes the same conversation.
 
 ### Operator as its own OS user
+
+This is a required step before the first Start. Without it, Start is refused and names the script.
 
 `scripts/setup-operator-user.sh` (run with sudo, safe to re-run) creates the system user `harness-operator` (home `/var/lib/harness-operator`), copies your current Claude Code binary into its home, gives it a venv for the `harness` MCP server, creates `/var/lib/harness/operator` for the operator's files (yours, group `harness-operator`, mode 2750), closes the repo's `workflows/`, `data/` (creating it, closed, if the backend has not run yet) and `.env` to other users, and installs one sudo rule: you may run that copy of `claude` and `/usr/bin/kill` as `harness-operator`, without a password.
 
@@ -108,7 +110,7 @@ HARNESS_OPERATOR_PYTHON=/var/lib/harness-operator/mcp-venv/bin/python
 
 The first start shows Claude Code's folder trust prompt in the pane; accept it once. The operator's status shows `os_user`. Stop hangs the session up and, after 5 s, kills the pid the session reported through the same sudo rule. After a Claude Code update, re-run the script to copy the new binary.
 
-Set `HARNESS_OPERATOR_OS_USER` and `HARNESS_OPERATOR_DIR` together: starting the operator with the first and not the second is refused (409), because the default operator directory sits under your own token directory, which the operator's user cannot read.
+Set `HARNESS_OPERATOR_OS_USER` and `HARNESS_OPERATOR_DIR` together. The default operator directory sits under your own token directory, which the operator's user cannot read.
 
 ## Telegram
 
@@ -173,7 +175,7 @@ A library node declares secret names (`GITHUB_TOKEN`). The node's sidebar shows 
 - Stored in `~/.config/harness/secrets.json` (mode 600), outside the repo and `data/`. Workflows hold names only, so Export and the operator's `get_workflow` carry none.
 - Shared by name: setting `GITHUB_TOKEN` once serves every node and workflow that declares it.
 - A run hands a node only the secrets it declares. The node's logs, outputs and errors are masked (`***`) before they are stored or shown, each line of a multi-line value too. Values under 4 characters are not masked. Masking does not stop code that deliberately encodes a value; your approval is what covers that.
-- The operator never sees a value, but with the operator running as you it could read the file from disk. The secret fields say so; run the operator as its own OS user (above) to put the file out of its reach.
+- The operator never sees a value, and because it runs as its own OS user (above) it cannot read the file from disk.
 
 ## Tools for LLM nodes
 
@@ -247,7 +249,7 @@ The operator files tickets (requests for changes to the harness itself) and you 
 
 Setup, once:
 
-1. Run the operator as its own OS user (`scripts/setup-operator-user.sh`). Until you do, the operator's Bash could read the GitHub token and post to GitHub without your review, so the GitHub dialog refuses a token and Send is refused.
+1. Set up the operator's OS user (`scripts/setup-operator-user.sh`). The operator cannot start without it, and it keeps the operator's Bash away from the GitHub token.
 2. GitHub Pro on your account (branch protection on a private repo needs it).
 3. Branch protection on `main`: changes only through a pull request with your approving review, require review from code owners, no force pushes, and only one bypass: the repository admin role, for pull requests only (so you can merge your own pull requests without a second reviewer, but nobody pushes to `main` directly), with no app or bot on the bypass list. `.github/CODEOWNERS` makes `.github/` yours to review. The harness does not verify any of this, so check it yourself: the session is told never to push to `main`, and protection is what enforces it.
 4. Install Claude's GitHub app on the repo (`/install-github-app` in Claude Code). The session opens its pull request as that app.

@@ -113,13 +113,3 @@ def test_a_visible_link_into_a_hidden_home_folder_refused(settings, tmp_path):
     link = tmp_path / "music"
     link.symlink_to(Path.home() / ".ssh")
     assert refused_reason(link, settings) is not None
-
-
-def test_the_claude_command_install_refused(settings, tmp_path):
-    exe = tmp_path / "tools" / "bin" / "claude"
-    exe.parent.mkdir(parents=True)
-    exe.write_text("#!/bin/sh\n")
-    exe.chmod(0o755)
-    s = settings.model_copy(update={"claude_command": [str(exe), "--flag"]})
-    for p in [exe.parent, exe.parent / "x", tmp_path / "tools"]:
-        assert refused_reason(p, s) is not None, p

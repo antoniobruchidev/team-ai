@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import os
 import pwd
-import shutil
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -41,11 +40,6 @@ def _run_or_served(settings: Settings) -> list[tuple[Path, str]]:
         if exe is not None:
             why = f"this folder holds a program the harness runs ({field})"
             found += [(_install_root(Path(exe)), why), (_install_root(Path(os.path.realpath(exe))), why)]
-    command = list(getattr(settings, "claude_command", None) or [])
-    exe = shutil.which(command[0]) if command else None
-    if exe:
-        why = "this folder holds a program the harness runs (claude_command)"
-        found += [(_install_root(Path(exe)), why), (_install_root(Path(os.path.realpath(exe))), why)]
     for field, folder in (("frontend_dist", settings.frontend_dist), ("models_yaml", Path(settings.models_yaml).parent),
                           ("workflows_dir", settings.workflows_dir)):
         if folder is not None:

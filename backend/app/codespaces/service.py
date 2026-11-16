@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from app.config import Settings
-from app.github.service import EXPOSED, GitHubError, GitHubService, _clean_token
+from app.github.service import GitHubError, GitHubService, _clean_token
 from app.tokens import _write_secret
 
 REF = re.compile(r"^(?!.*\.\.)(?![-/])[A-Za-z0-9._/-]{1,200}$")
@@ -143,10 +143,6 @@ class CodespaceService:
         if r.status_code // 100 != 2 and r.status_code != 404:
             raise CodespaceError(f"GitHub answered {r.status_code}")
 
-    async def _guard(self) -> None:
-        if (await self._github.status())["exposed"]:
-            raise CodespaceError(EXPOSED)
-
     async def start(
         self, job: str, ref: str, *, machine: str, minutes: int, keep: bool = False, repo: str | None = None,
     ) -> str:
@@ -156,7 +152,6 @@ class CodespaceService:
             raise CodespaceError("invalid ref")
         if repo is not None and not REPO.match(repo):
             raise CodespaceError("invalid repo")
-        await self._guard()
         if repo is None:
             try:
                 repo = "/".join(await self._github.repo())
@@ -227,7 +222,6 @@ class CodespaceService:
     async def run(
         self, name: str, command: str, *, stdin: str | None = None, timeout_s: float = 3600, push: bool = True,
     ) -> tuple[int, str]:
-        await self._guard()
         token = self._token()
         if not push:
             command = _NO_PUSH + command
@@ -242,7 +236,6 @@ class CodespaceService:
 
     async def gh(self, *args: str, timeout_s: float = 60) -> tuple[int, str]:
         """Run `gh <args>` on this machine with the Codespaces token (port visibility and the like)."""
-        await self._guard()
         token = self._token()
         try:
             code, out = await self._ssh(["gh", *args], {"GH_TOKEN": token}, None, timeout_s)
@@ -261,7 +254,6 @@ class CodespaceService:
             return True
 
     async def keep_awake(self) -> None:
-        await self._guard()
         now = self._clock()
         for rec in self._load().values():
             if isinstance(rec, dict) and isinstance(rec.get("name"), str) and not self._expired(rec, now):

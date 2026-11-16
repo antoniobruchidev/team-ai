@@ -8,11 +8,9 @@ router = APIRouter()
 
 @router.get("/secrets")
 async def list_secrets(request: Request, p: Principal = Depends(require_owner)) -> dict:
-    """Names only; no route returns a value. `exposed`: the operator runs as the owner's OS
-    user and could read the secrets file."""
+    """Names only; no route returns a value."""
     return {
         "secrets": [{"name": n, "set": True} for n in sorted(request.app.state.secrets.names())],
-        "exposed": request.app.state.settings.operator_os_user is None,
     }
 
 

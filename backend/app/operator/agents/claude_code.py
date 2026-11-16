@@ -49,18 +49,11 @@ class ClaudeCodeAgent:
         return bool(_UUID.fullmatch(sid))
 
     def resumable(self, sid: str, recorded: bool) -> bool:
-        """True when the session reported it is resumable (`recorded`, from its row) or Claude
-        Code has a persisted transcript for this id. A session that booted to idle with no
-        turn leaves none, and `--resume` on it aborts the CLI with 'No conversation found
-        with session ID'."""
-        if recorded:
-            return True
-        if self.settings.operator_os_user:
-            return False  # that user's transcripts are not the owner's; only its report counts
-        try:
-            return any(self.settings.claude_projects_dir.glob(f"*/{sid}.jsonl"))
-        except OSError:
-            return False
+        """True when the session reported it is resumable (`recorded`, from its row). The
+        transcripts live in the operator user's home, which the backend does not read; a
+        session that booted to idle with no turn leaves none, and `--resume` on it aborts the
+        CLI with 'No conversation found with session ID'."""
+        return recorded
 
     async def launch(self, ctx: LaunchContext) -> Launched:
         # ctx.model is OpenCode's alone: Claude Code keeps its own default.

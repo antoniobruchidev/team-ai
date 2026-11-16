@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from app.api.identity import Principal, require_owner
-from app.github.service import EXPOSED, GitHubError
+from app.github.service import GitHubError
 
 router = APIRouter()
 
@@ -24,8 +24,6 @@ async def configure(body: GitHubSettings, request: Request, p: Principal = Depen
     svc = request.app.state.github
     try:
         if body.token is not None and body.token.strip():
-            if (await svc.status())["exposed"]:
-                raise HTTPException(409, EXPOSED)
             return await svc.configure(body.token.strip(), body.default_auth)
         return await svc.set_default_auth(body.default_auth)
     except GitHubError as e:

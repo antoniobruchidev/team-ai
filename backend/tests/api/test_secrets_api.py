@@ -5,7 +5,7 @@ def test_no_route_returns_a_value(client):
     body = r.json()
     assert body["secrets"] == [{"name": "GH_TOKEN", "set": True}]
     assert "s3cr3t-value" not in r.text
-    assert isinstance(body["exposed"], bool)
+    assert "exposed" not in body
 
 
 def test_delete_removes_the_secret(client):

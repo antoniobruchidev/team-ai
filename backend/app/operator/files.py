@@ -39,9 +39,9 @@ def system_prompt(slug: str, cwd: Path, mode: str, repos: Path | None = None) ->
 
 
 def file_mode(settings: Settings) -> int:
-    """0640 when the operator runs as its own OS user: the setup script's setgid directory
-    gives the files its group. Otherwise only the owner reads them."""
-    return 0o640 if settings.operator_os_user else 0o600
+    """0640: the operator runs as its own OS user, and the setup script's setgid directory
+    gives the files its group."""
+    return 0o640
 
 
 def python(settings: Settings) -> Path:
@@ -49,9 +49,10 @@ def python(settings: Settings) -> Path:
 
 
 def command(settings: Settings) -> list[str]:
+    """`claude` as the operator's OS user, through the sudo rule."""
     user = settings.operator_os_user
-    if not user:
-        return list(settings.claude_command)
+    if not user:  # Start refuses first; never the owner's own claude
+        raise RuntimeError("operator_os_user is not set: run scripts/setup-operator-user.sh")
     claude = settings.operator_claude
     if claude is None:
         try:

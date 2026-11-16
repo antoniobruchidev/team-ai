@@ -10,7 +10,7 @@ from app.api.identity import Principal, principal, require_owner, require_same_s
 from app.codespaces.service import CodespaceError
 from app.codespaces.preview import job_name, run_preview
 from app.build.launch import LaunchFailed, LaunchUnknown, doc_paths, launch, slug_for
-from app.github.service import EXPOSED, GitHubError, issue_text
+from app.github.service import GitHubError, issue_text
 from app.github.watch import poll_once
 from app.nodes.builtin.operator import TICKET
 from app.operator.telegram import NotPaired, TelegramError
@@ -174,8 +174,6 @@ async def send_ticket(id: int, body: SendBody, request: Request, _: Principal = 
     status = await github.status()
     if not status["configured"]:
         raise HTTPException(409, "GitHub is not set up")
-    if status["exposed"]:
-        raise HTTPException(409, EXPOSED)
     await _review(tickets.begin_send(id, body.revision))  # the lock: a second send finds `sending`, a stale revision is refused
     try:
         title, text = issue_text(tickets.get(id))
@@ -194,8 +192,6 @@ async def _github_ready(request: Request):
     status = await github.status()
     if not status["configured"]:
         raise HTTPException(409, "GitHub is not set up")
-    if status["exposed"]:
-        raise HTTPException(409, EXPOSED)
     return github
 
 

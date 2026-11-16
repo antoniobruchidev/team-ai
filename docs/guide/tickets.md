@@ -20,7 +20,7 @@ In the Tickets window:
 
 ## Setup for Send to Claude, once
 
-1. Run the Operator as its own OS user (`scripts/setup-operator-user.sh`; see the Operator page). Until you do, the Operator's Bash could read the GitHub token and post to GitHub without your review, so the GitHub dialog refuses a token and Send is refused.
+1. Set up the Operator's OS user (`scripts/setup-operator-user.sh`; see the Operator page). The Operator cannot start without it, and it keeps the Operator's Bash away from the GitHub token.
 2. GitHub Pro on your account (branch protection on a private repo needs it).
 3. Branch protection on `main`: changes only through a pull request with your approving review, require review from code owners, no force pushes, and only one bypass: the repository admin role, for pull requests only (so you can merge your own pull requests without a second reviewer, but nobody pushes to `main` directly), with no app or bot on the bypass list. `.github/CODEOWNERS` makes `.github/` yours to review. TeamAI does not verify any of this, so check it yourself: the session is told never to push to `main`, and protection is what enforces it.
 4. Install Claude's GitHub app on the repo (`/install-github-app` in Claude Code). The session opens its pull request as that app.

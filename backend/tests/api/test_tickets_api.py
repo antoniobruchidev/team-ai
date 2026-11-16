@@ -175,7 +175,6 @@ def issues(client):
     svc._git = git
     svc._token_file.parent.mkdir(parents=True, exist_ok=True)
     svc._token_file.write_text("ghp_SECRETTOKEN123")
-    client.app.state.settings.operator_os_user = "harness-operator"  # sending is refused otherwise
     return posted
 
 
@@ -262,13 +261,12 @@ def test_refresh_is_owner_only_and_polls(client, operator):
     assert client.post("/api/tickets/refresh").json() == []
 
 
-def test_send_is_refused_while_the_operator_shares_the_owner_user(client, operator, issues):
+def test_send_goes_through_with_no_operator_os_user(client, operator, issues):
     _filed(client, operator)
-    client.app.state.settings.operator_os_user = None
+    assert client.app.state.settings.operator_os_user is None
     r = client.post("/api/tickets/1/send", json={"auth": "api", "revision": 1})
-    assert r.status_code == 409
-    assert r.json()["detail"] == "the operator must run as its own OS user: see scripts/setup-operator-user.sh"
-    assert issues == [] and client.get("/api/tickets/1").json()["status"] == "open"
+    assert r.status_code == 200
+    assert len(issues) == 1 and client.get("/api/tickets/1").json()["status"] == "sent"
 
 
 def test_outgoing_only_for_an_open_ticket(client, operator, issues):

@@ -22,7 +22,7 @@ Nothing is served to a browser or a script without a token, on localhost too. Th
 
 ## The Operator
 
-By default the Operator (a resident Claude Code session) runs as your OS user. Running it as its own OS user keeps its own session away from your token, workflows and secrets, but code it adds and you approve runs in the sandbox, with the limits and view above. Use `monitor` mode while away: every write is refused. See the Operator page.
+The Operator (a resident Claude Code or OpenCode session) always runs as its own OS user. That keeps its own session away from your token, workflows and secrets, but code it adds and you approve runs in the sandbox, with the limits and view above. Use `monitor` mode while away: every write is refused. See the Operator page.
 
 ## Related pages
 

@@ -11,7 +11,7 @@ import GitHubDialog from '../components/GitHubDialog'
 import type { GitHubStatus } from '../types'
 
 const status = (patch: Partial<GitHubStatus> = {}): GitHubStatus => ({
-  configured: false, repo: null, default_auth: 'subscription', error: null, exposed: false, ...patch,
+  configured: false, repo: null, default_auth: 'subscription', error: null, ...patch,
 })
 
 beforeEach(() => {
@@ -84,12 +84,9 @@ describe('GitHubDialog', () => {
     expect(screen.queryByText(/A token is set/)).toBeNull()
   })
 
-  it('explains instead of asking for a token while the operator runs as the owner', async () => {
-    vi.mocked(api.github).mockResolvedValue(status({ exposed: true }))
+  it('always asks for a token', async () => {
+    vi.mocked(api.github).mockResolvedValue(status())
     render(<GitHubDialog onClose={() => {}} />)
-    expect(
-      await screen.findByText('the operator must run as its own OS user: see scripts/setup-operator-user.sh'),
-    ).toBeTruthy()
-    expect(screen.queryByLabelText('Token')).toBeNull()
+    expect(await screen.findByLabelText('Token')).toBeTruthy()
   })
 })

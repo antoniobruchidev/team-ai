@@ -26,7 +26,7 @@ beforeEach(() => {
   vi.mocked(api.editTicket).mockReset()
   vi.mocked(api.returnTicket).mockReset()
   vi.mocked(api.dismissTicket).mockReset()
-  vi.mocked(api.github).mockReset().mockResolvedValue({ configured: true, repo: 'o/r', default_auth: 'subscription', error: null, exposed: false })
+  vi.mocked(api.github).mockReset().mockResolvedValue({ configured: true, repo: 'o/r', default_auth: 'subscription', error: null })
   vi.mocked(api.outgoingTicket).mockReset()
   vi.mocked(api.sendTicket).mockReset()
   vi.mocked(api.ticketApproval).mockReset()
@@ -210,14 +210,14 @@ describe('Tickets', () => {
     })
 
     it('starts on the saved default', async () => {
-      vi.mocked(api.github).mockResolvedValue({ configured: true, repo: 'o/r', default_auth: 'api', error: null, exposed: false })
+      vi.mocked(api.github).mockResolvedValue({ configured: true, repo: 'o/r', default_auth: 'api', error: null })
       const dlg = await start()
       await within(dlg).findByText('claude:api')
       expect(api.outgoingTicket).toHaveBeenCalledWith(2, 'api')
     })
 
     it('explains when GitHub is not set up and opens the GitHub dialog instead of Send', async () => {
-      vi.mocked(api.github).mockResolvedValue({ configured: false, repo: null, default_auth: 'subscription', error: null, exposed: false })
+      vi.mocked(api.github).mockResolvedValue({ configured: false, repo: null, default_auth: 'subscription', error: null })
       const dlg = await start()
       expect(await within(dlg).findByText(/GitHub is not set up/)).toBeInTheDocument()
       expect(within(dlg).queryByRole('button', { name: 'Send' })).toBeNull()
@@ -246,16 +246,6 @@ describe('Tickets', () => {
       expect(api.sendTicket).toHaveBeenCalledTimes(1)
       await userEvent.click(within(dlg).getByRole('button', { name: 'Send' }))
       expect(api.sendTicket).toHaveBeenLastCalledWith(2, 'subscription', 9)
-    })
-
-    it('shows why instead of Send while the operator runs as the owner', async () => {
-      vi.mocked(api.github).mockResolvedValue({ configured: true, repo: 'o/r', default_auth: 'subscription', error: null, exposed: true })
-      const dlg = await start()
-      expect(
-        await within(dlg).findByText('the operator must run as its own OS user: see scripts/setup-operator-user.sh'),
-      ).toBeInTheDocument()
-      expect(within(dlg).queryByRole('button', { name: 'Send' })).toBeNull()
-      expect(api.outgoingTicket).not.toHaveBeenCalled()
     })
 
     it('shows the message and keeps Send disabled when the ticket is no longer open', async () => {
@@ -603,7 +593,7 @@ describe('Tickets', () => {
       await userEvent.click(screen.getByRole('button', { name: 'Start build' }))
       const dlg = await screen.findByRole('dialog', { name: 'Start build' })
       await userEvent.click(within(dlg).getByRole('radio', { name: 'API key' }))
-      resolve({ configured: true, repo: 'o/r', default_auth: 'subscription', error: null, exposed: false })
+      resolve({ configured: true, repo: 'o/r', default_auth: 'subscription', error: null })
       await waitFor(() => expect(api.github).toHaveBeenCalled())
       await new Promise((r) => setTimeout(r, 0))
       expect(within(dlg).getByRole('radio', { name: 'API key' })).toBeChecked()

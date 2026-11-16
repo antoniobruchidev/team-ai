@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Creates the harness-operator OS user the backend runs the operator as (Stage 2b), and the one
+# Creates the harness-operator OS user the backend always runs the operator as (Start is refused without it), and the one
 # sudo rule that lets the owner start it and kill it. Idempotent: run it again after a Claude
 # Code update to copy the new binary.
 #

@@ -8,10 +8,8 @@ vi.mock('../api/client', async (importOriginal) => {
 
 import { api } from '../api/client'
 import RoutineDialog from '../components/RoutineDialog'
-import { EXPOSED } from '../components/GitHubDialog'
 
 beforeEach(() => {
-  vi.mocked(api.github).mockReset().mockResolvedValue({ configured: true, repo: 'o/r', default_auth: 'subscription', error: null, exposed: false })
   vi.mocked(api.routineStatus).mockReset().mockResolvedValue({ configured: false, routine_id: null })
   vi.mocked(api.configureRoutine).mockReset()
   vi.mocked(api.forgetRoutine).mockReset().mockResolvedValue(undefined)
@@ -35,12 +33,11 @@ describe('RoutineDialog', () => {
     expect(screen.queryByDisplayValue('sk-secret')).toBeNull()
   })
 
-  it('shows the exposed message instead of the fields', async () => {
-    vi.mocked(api.github).mockResolvedValue({ configured: true, repo: 'o/r', default_auth: 'subscription', error: null, exposed: true })
+  it('shows the fields without asking the GitHub status', async () => {
     render(<RoutineDialog onClose={() => {}} />)
-    expect(await screen.findByText(EXPOSED)).toBeTruthy()
-    expect(screen.queryByLabelText('Token')).toBeNull()
-    expect(screen.queryByLabelText('Routine id')).toBeNull()
+    expect(await screen.findByLabelText('Token')).toBeTruthy()
+    expect(screen.getByLabelText('Routine id')).toBeTruthy()
+    expect(api.github).not.toHaveBeenCalled()
   })
 
   it('forgets the routine', async () => {

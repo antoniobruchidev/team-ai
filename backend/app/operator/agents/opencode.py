@@ -31,7 +31,7 @@ KILL_WAIT_S = 5.0  # after the SIGKILL; a server still alive then is logged and 
 _SID = re.compile(r"ses_[A-Za-z0-9]+")
 _WAKE_PREFIX = "[harness wake] "
 _XDG = ("config", "data", "state", "cache")
-NOT_FOUND = "opencode not found: install @opencode/cli@2.3.0 or set HARNESS_OPENCODE_COMMAND"
+NOT_FOUND = "opencode not found: install @opencode/cli@2.3.0 as the Operator's OS user (see docs/guide/operator.md)"
 SKILLS_DIR = REPO / ".claude" / "skills"
 
 
@@ -142,15 +142,10 @@ def _comm(pid: int) -> str | None:
 
 def _is_our_server(pid: int, start: int, os_user: str | None) -> bool:
     """Whether `pid` is still the process a backend spawned as an OpenCode server: the recorded
-    start, and in 2a our own uid leading its own session (start_new_session); in 2b a sudo (or
-    sudo-rs) with effective uid root and our own real uid, so the owner started it. Anyone can read a pid's start time, so that alone proves nothing."""
-    if pid <= 1 or _start_time(pid) != start:
+    start, and a sudo (or sudo-rs) with effective uid root and our own real uid, so the owner
+    started it. Anyone can read a pid's start time, so that alone proves nothing."""
+    if pid <= 1 or not os_user or _start_time(pid) != start:
         return False
-    if not os_user:
-        try:
-            return _pid_uid(pid) == os.getuid() and os.getsid(pid) == pid and os.getpgid(pid) == pid
-        except OSError:
-            return False
     # sudo runs setuid: its real uid stays the owner's who ran it, its effective uid is root.
     return _pid_uids(pid) == (os.getuid(), 0) and _comm(pid) in ("sudo", "sudo-rs")
 
@@ -167,27 +162,25 @@ async def _gone(pid: int, start: int, timeout: float) -> bool:
 
 async def kill_leftover_server(settings: Settings, pid: int, start: int) -> bool:
     """At boot: the server a backend that died (kill -9) left running, as its session row in
-    the database names it. 2a or 2b comes from the settings, never from the record. Each signal
-    goes only to a process verified as that server (_is_our_server); in 2b only the OS user's
-    processes below its sudo, through the sudo rule. True when it is gone (its record may be
-    cleared); False when it survived its SIGKILL, so the next boot tries again."""
+    the database names it. The OS user comes from the settings, never from the record. Each
+    signal goes only to a process verified as that server (_is_our_server), and only to the OS
+    user's processes below its sudo, through the sudo rule. True when it is gone (its record may
+    be cleared); False when it survived its SIGKILL or no OS user is set, so a later boot tries
+    again."""
     os_user = settings.operator_os_user
     if _start_time(pid) != start:  # gone, or the pid reused since
         return True
+    if not os_user:  # no sudo rule to signal it through
+        log.warning("leftover OpenCode server pid %s kept: operator_os_user is not set", pid)
+        return False
 
     async def signal_it(sig: signal.Signals) -> bool:
         if not _is_our_server(pid, start, os_user):
             log.warning("leftover OpenCode server record names pid %s, which is not an OpenCode server "
                         "this backend started; nothing signalled", pid)
             return False
-        if os_user:
-            for upid in _user_pids(pid, os_user):
-                await files.sudo_kill(settings, os_user, upid, sig.name.removeprefix("SIG"))
-            return True
-        try:
-            os.killpg(pid, sig)  # its own group: the MCP server it started goes too
-        except (ProcessLookupError, PermissionError):
-            pass
+        for upid in _user_pids(pid, os_user):
+            await files.sudo_kill(settings, os_user, upid, sig.name.removeprefix("SIG"))
         return True
 
     log.warning("stopping the OpenCode server pid %s a previous backend left running", pid)
@@ -215,8 +208,8 @@ def _set_dir_mode(path: Path, mode: int) -> None:
 
 
 def _private_dir(path: Path, perm: int) -> None:
-    # 2b: the operator user writes here through the setgid group; nobody else gets in.
-    _set_dir_mode(path, 0o700 if perm == 0o600 else 0o2770)
+    # The operator user writes here through the setgid group; nobody else gets in.
+    _set_dir_mode(path, 0o2770)
 
 
 def _closed_work_dir(path: Path) -> None:
@@ -267,10 +260,10 @@ class OpenCodeAgent:
         return recorded
 
     def _command(self, os_user: str | None, preserve: list[str]) -> list[str]:
-        """`opencode` as this workflow's OS user. In 2b sudo resets the environment, so the
-        variables the process needs are named for it to keep."""
-        if not os_user:
-            return list(self.settings.opencode_command)
+        """`opencode` as the operator's OS user. sudo resets the environment, so the variables
+        the process needs are named for it to keep."""
+        if not os_user:  # Start refuses first; never the owner's own opencode
+            raise RuntimeError("operator_os_user is not set: run scripts/setup-operator-user.sh")
         opencode = self.settings.operator_opencode
         if opencode is None:
             try:
@@ -415,14 +408,9 @@ class OpenCodeAgent:
         return sid
 
     async def _signal_server(self, st: _OcState, sig: signal.Signals) -> None:
-        if st.os_user:  # sudo runs as root: signal the user's own processes through the sudo rule
-            for pid in _user_pids(st.server.pid, st.os_user):
-                await files.sudo_kill(self.settings, st.os_user, pid, sig.name.removeprefix("SIG"))
-            return
-        try:
-            os.killpg(st.server.pid, sig)  # its own group: the MCP server it started goes too
-        except ProcessLookupError:
-            pass
+        # sudo runs as root: signal the user's own processes through the sudo rule.
+        for pid in _user_pids(st.server.pid, st.os_user):
+            await files.sudo_kill(self.settings, st.os_user, pid, sig.name.removeprefix("SIG"))
 
     async def _stop_server(self, st: _OcState) -> None:
         if st.server.returncode is None:
@@ -477,8 +465,6 @@ class OpenCodeAgent:
         """The server's and the pane's real pids: under sudo, the OS user's processes below each sudo."""
         st: _OcState = launched.state
         pids = [st.server.pid, launched.proc.pid]
-        if not st.os_user:
-            return pids
         return [user_pid for pid in pids for user_pid in _user_pids(pid, st.os_user)]
 
     async def close(self, launched: Launched) -> None:

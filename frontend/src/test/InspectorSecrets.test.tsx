@@ -24,7 +24,7 @@ const select = (i: NodeTypeInfo) =>
   })
 
 beforeEach(() => {
-  vi.mocked(api.secrets).mockReset().mockResolvedValue({ secrets: [{ name: 'TOGETHER_API_KEY', set: false }], exposed: false } as never)
+  vi.mocked(api.secrets).mockReset().mockResolvedValue({ secrets: [{ name: 'TOGETHER_API_KEY', set: false }] } as never)
   vi.mocked(api.library).mockReset().mockResolvedValue([])
 })
 afterEach(cleanup)

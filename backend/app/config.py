@@ -32,23 +32,18 @@ class Settings(BaseSettings):
     routine_api_base: str = "https://api.anthropic.com"
     telegram_api_base: str = "https://api.telegram.org"
     github_api_base: str = "https://api.github.com"
-    claude_command: list[str] = ["claude"]
     claude_sessions_dir: Path = Path.home() / ".claude" / "sessions"
-    # Where Claude Code persists conversation transcripts (projects/<dir>/<session>.jsonl).
-    # A recorded session id with no transcript here is not resumable; --resume aborts on it.
-    claude_projects_dir: Path = Path.home() / ".claude" / "projects"
-    # Per-slug operator files (mcp.json carries the operator token): None means
-    # tokens_dir / "operator", outside the repo and Read-denied to the operator.
+    # Per-slug operator files (mcp.json carries the operator token), set up by
+    # scripts/setup-operator-user.sh. None: Start refuses.
     operator_dir: Path | None = None
-    # Stage 2b: run the operator as its own OS user through one sudo rule
-    # (scripts/setup-operator-user.sh). Unset, it runs as the owner as in 2a.
+    # The operator runs as its own OS user through one sudo rule (scripts/setup-operator-user.sh).
+    # Unset (or with operator_dir unset), Start refuses: the Operator never runs as the owner.
     operator_os_user: str | None = None
     operator_sudo: list[str] = ["sudo", "-n", "-H"]
     operator_claude: Path | None = None  # None: <that user's home>/.local/bin/claude
     operator_python: Path | None = None  # runs the MCP server; None: the backend's own python
     operator_kill: str = "/usr/bin/kill"
-    # OpenCode as the Operator: its CLI in 2a, and in 2b the binary in that user's home.
-    opencode_command: list[str] = ["opencode"]
+    # OpenCode as the Operator: the binary in that user's home.
     operator_opencode: Path | None = None  # None: <that user's home>/.local/bin/opencode
     opencode_poll_s: float = 1.0
     opencode_wake_retry_s: float = 2.0  # between pushes of a wake the server refused

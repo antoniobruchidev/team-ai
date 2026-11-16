@@ -22,7 +22,7 @@ Work began on 2026-10-25. These are the problems the history records, what cause
 
 ### The Operator could become the owner
 
-- **What broke:** the Operator is a resident Claude Code session that owns a workflow's graph. In the first stage it ran as the owner's OS user. A session that deliberately read the owner token past its deny rules would have become the owner, with full access to every workflow and secret. The Operator's own token file also started out inside the repo folder.
+- **What broke:** the Operator is a resident Claude Code session that owns a workflow's graph. In the first stage it ran as the owner's OS user, and that setup has since been removed. A session that deliberately read the owner token past its deny rules would have become the owner, with full access to every workflow and secret. The Operator's own token file also started out inside the repo folder.
 - **Why:** deny rules in a session's settings depend on the session behaving. Nothing at the OS level stopped it.
 - **What changed:** enforcement now comes in layers:
   - **Monitor mode.** In `monitor` the API refuses every write the Operator attempts. The mode is stored in the backend's database, not in the workflow file, so rewriting the workflow cannot flip it, and only the owner can change it.
@@ -30,7 +30,7 @@ Work began on 2026-10-25. These are the problems the history records, what cause
   - **Its own OS user.** From the second stage the Operator runs as its own OS user, `harness-operator`, which cannot read the owner's token, workflows or secrets.
   - **Tokens outside the repo.** The Operator's token moved out of the repo.
   
-  Features that hold credentials were then gated on that last layer. The GitHub dialog refuses a token, and Send is refused, until the Operator runs as its own user.
+  Features that hold credentials were then gated on that last layer: while the Operator could still run as the owner, the GitHub dialog refused a token and Send was refused. Those guards were removed once the Operator always ran as its own user.
 - **Knock-on fixes:** the separate user broke things that had worked:
   - **Resuming a conversation.** A session could not be resumed across OS users, so the backend now refuses to resume one that belongs to another user.
   - **The MCP server.** Claude Code ignores `cwd` in `mcp.json`, so the server could not find the backend until it was given `PYTHONPATH`.
@@ -70,6 +70,6 @@ Talking to the Operator from the phone took a series of fixes, some of them foun
 From the follow-ups list:
 
 - **A prompt-injection detection node.** Until it exists, the owner's approval of each write is the filter.
-- **An installer that does the Operator setup**, so running the Operator as its own OS user is the normal install rather than a manual step.
+- **An installer that does the Operator setup**, so the Operator's OS user is created by the install rather than by a manual script.
 - **More node kinds and providers:** classify, rank and evaluate nodes, a native OpenAI provider and a local GPU provider.
 - **The phone:** the upright layout and exporting through the phone's share menu.

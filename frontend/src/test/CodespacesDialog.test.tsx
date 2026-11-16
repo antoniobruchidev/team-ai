@@ -13,7 +13,6 @@ import { api } from '../api/client'
 import CodespacesDialog from '../components/CodespacesDialog'
 
 beforeEach(() => {
-  vi.mocked(api.github).mockReset().mockResolvedValue({ configured: true, repo: 'o/r', default_auth: 'subscription', error: null, exposed: false })
   vi.mocked(api.codespacesConfig).mockReset().mockResolvedValue({ claude_token: false, separate_github_token: false })
   vi.mocked(api.saveCodespacesConfig).mockReset()
   vi.mocked(api.forgetCodespacesToken).mockReset().mockResolvedValue(undefined)

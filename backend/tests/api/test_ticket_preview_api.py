@@ -15,7 +15,7 @@ class FakeGitHub:
         self.pull = None
 
     async def status(self):
-        return {"configured": True, "exposed": False, "default_auth": "subscription"}
+        return {"configured": True, "default_auth": "subscription"}
 
     async def branch_pull(self, branch):
         return self.pull
@@ -140,17 +140,6 @@ def test_login_url_null_before_ready_and_after_finish(client, svc):
     assert client.get("/api/tickets/1/preview").json()["login_url"] is not None
     svc.records.clear()  # the reaper or a merge deleted the Codespace
     assert client.get("/api/tickets/1/preview").json()["login_url"] is None
-
-
-def test_exposed_github_refuses_preview(client, svc):
-    plan(client)
-
-    async def exposed():
-        return {"configured": True, "exposed": True, "default_auth": "subscription"}
-
-    client.app.state.github.status = exposed
-    assert client.post("/api/tickets/1/preview").status_code == 409
-    assert svc.starts == []
 
 
 def test_unsent_notice_never_logs_the_token(client, caplog):

@@ -40,9 +40,6 @@ def issue_text(ticket: dict) -> tuple[str, str]:
     return f"Ticket {ticket['id']}: {ticket['title']}", f"{ISSUE_NOTE}\n\n{head}\n\n{ticket['body']}"
 
 
-EXPOSED = "the operator must run as its own OS user: see scripts/setup-operator-user.sh"
-
-
 class GitHubError(Exception):
     """A GitHub failure. The message never contains the token."""
 
@@ -113,8 +110,6 @@ class GitHubService:
         return {
             "configured": self._token_file.is_file(), "repo": repo,
             "default_auth": self._default_auth(), "error": error,
-            # The operator shares the owner's OS user, so its Bash could read the token.
-            "exposed": self._settings.operator_os_user is None,
         }
 
     async def _request(self, token: str, method: str, path: str, **kw) -> httpx.Response:

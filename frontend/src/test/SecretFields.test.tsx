@@ -19,7 +19,7 @@ const row = (name: string, version: number, secrets: string[], used_by: string[]
 
 beforeEach(() => {
   for (const f of Object.values(api)) vi.mocked(f).mockReset()
-  vi.mocked(api.secrets).mockResolvedValue({ secrets: [{ name: 'TOKEN', set: true }], exposed: false })
+  vi.mocked(api.secrets).mockResolvedValue({ secrets: [{ name: 'TOKEN', set: true }] })
   vi.mocked(api.putSecret).mockResolvedValue(undefined)
   vi.mocked(api.library).mockResolvedValue([
     row('a', 1, ['TOKEN'], ['w1', 'w2']), row('a', 2, ['TOKEN', 'KEY'], ['w3']), row('b', 1, ['OTHER'], ['w9']),
@@ -76,13 +76,9 @@ describe('SecretFields', () => {
     expect(await screen.findByText('secret names are upper-case')).toBeInTheDocument()
   })
 
-  it('warns that the operator could read the secret from disk only when exposed', async () => {
-    const { unmount } = render(<SecretFields names={['KEY']} />)
+  it('shows no warning about the operator reading the secret from disk', async () => {
+    render(<SecretFields names={['KEY']} />)
     await screen.findByLabelText('KEY')
     expect(screen.queryByText(/could read this from disk/)).toBeNull()
-    unmount()
-    vi.mocked(api.secrets).mockResolvedValue({ secrets: [], exposed: true })
-    render(<SecretFields names={['KEY']} />)
-    expect(await screen.findByText('The operator runs as you, so it could read this from disk')).toBeInTheDocument()
   })
 })

@@ -2,7 +2,6 @@ import stat
 
 import pytest
 
-from app.github.service import EXPOSED
 
 SECRET = "sk-ant-SECRETVALUE123"
 GH = "ghp_SECRETGH456"
@@ -10,10 +9,8 @@ FIXED = "claude_token and github_token must be strings"
 
 
 class FakeGitHub:
-    exposed = False
-
     async def status(self):
-        return {"configured": True, "exposed": self.exposed}
+        return {"configured": True}
 
 
 @pytest.fixture(autouse=True)
@@ -64,14 +61,6 @@ def test_operator_forbidden(client, operator):
     assert operator.put("/api/codespaces/config", json={"claude_token": SECRET}).status_code == 403
     assert operator.delete("/api/codespaces/config/claude_token").status_code == 403
     assert operator.delete("/api/codespaces/config/github_token").status_code == 403
-
-
-def test_exposed_refuses_put(client, github):
-    github.exposed = True
-    r = client.put("/api/codespaces/config", json={"claude_token": SECRET})
-    assert r.status_code == 409
-    assert r.json()["detail"] == EXPOSED
-    assert client.get("/api/codespaces/config").json()["claude_token"] is False
 
 
 def test_delete_each(client):
