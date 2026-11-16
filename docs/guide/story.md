@@ -30,7 +30,7 @@ Work began on 2026-10-25. These are the problems the history records, what cause
   - **Its own OS user.** From the second stage the Operator runs as its own OS user, `harness-operator`, which cannot read the owner's token, workflows or secrets.
   - **Tokens outside the repo.** The Operator's token moved out of the repo.
   
-  Features that hold credentials were then gated on that last layer. The GitHub dialog refuses a token, and Send is refused, until the Operator runs as its own user.
+  Features that hold credentials were then gated on that last layer: while the Operator could still run as the owner, the GitHub dialog refused a token and Send was refused. Those guards were removed once the Operator always ran as its own user.
 - **Knock-on fixes:** the separate user broke things that had worked:
   - **Resuming a conversation.** A session could not be resumed across OS users, so the backend now refuses to resume one that belongs to another user.
   - **The MCP server.** Claude Code ignores `cwd` in `mcp.json`, so the server could not find the backend until it was given `PYTHONPATH`.

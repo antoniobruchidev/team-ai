@@ -110,7 +110,7 @@ HARNESS_OPERATOR_PYTHON=/var/lib/harness-operator/mcp-venv/bin/python
 
 The first start shows Claude Code's folder trust prompt in the pane; accept it once. The operator's status shows `os_user`. Stop hangs the session up and, after 5 s, kills the pid the session reported through the same sudo rule. After a Claude Code update, re-run the script to copy the new binary.
 
-Set `HARNESS_OPERATOR_OS_USER` and `HARNESS_OPERATOR_DIR` together: starting the operator with the first and not the second is refused (409), because the default operator directory sits under your own token directory, which the operator's user cannot read.
+Set `HARNESS_OPERATOR_OS_USER` and `HARNESS_OPERATOR_DIR` together. The default operator directory sits under your own token directory, which the operator's user cannot read.
 
 ## Telegram
 
