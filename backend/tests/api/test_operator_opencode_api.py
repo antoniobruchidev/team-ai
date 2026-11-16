@@ -380,6 +380,11 @@ def client_2b_stubborn(request, settings, tmp_path, monkeypatch):
     real_uid = opencode._pid_uid
     monkeypatch.setattr(opencode, "_user_uid", lambda user: os.getuid() if user == "harness-operator" else None)
     monkeypatch.setattr(opencode, "_pid_uid", lambda pid: 0 if "fake_sudo" in _cmdline(pid) else real_uid(pid))
+    # The walk reads the real uid (sudo counts as root's there); the leftover check reads both,
+    # laid out as real sudo's are: real = the invoking owner, effective = root.
+    real_uids = opencode._pid_uids
+    monkeypatch.setattr(opencode, "_pid_uids",
+                        lambda pid: (os.getuid(), 0) if "fake_sudo" in _cmdline(pid) else real_uids(pid))
     real_comm = opencode._comm
     monkeypatch.setattr(opencode, "_comm", lambda pid: "sudo" if "fake_sudo" in _cmdline(pid) else real_comm(pid))
     wrapper = tmp_path / "opencode"
@@ -829,6 +834,46 @@ def test_the_pid_file_stays_when_the_leftover_survives_its_sigkill(client, setti
         _reboot(client)
         assert sent == [signal.SIGTERM, signal.SIGKILL]
         assert pid_file.exists()  # the next boot tries again
+    finally:
+        leader.kill()
+        leader.wait()
+
+
+def test_uid_line_parser_reads_real_and_effective():
+    from app.operator.agents import opencode
+
+    assert opencode._parse_uids("Name:\tsudo\nUid:\t1000\t0\t0\t0\nGid:\t1000\t1000\t1000\t1000\n") == (1000, 0)
+    assert opencode._parse_uids("Name:\tx\n") is None
+    assert opencode._parse_uids("Uid:\tnope\n") is None
+
+
+def test_a_2b_leftover_needs_a_root_sudo_the_owner_started(client, settings, monkeypatch):
+    from app.operator.agents import opencode
+
+    leader = _sleeper(True)
+    monkeypatch.setattr(opencode, "_comm", lambda pid: "sudo")
+    monkeypatch.setattr(opencode, "_pid_uids", lambda pid: (os.getuid() + 1, 0))  # not the owner's
+    monkeypatch.setattr(opencode, "_user_pids", lambda pid, user: [pid])
+    monkeypatch.setattr(opencode, "STOP_GRACE_S", 0.1)
+    monkeypatch.setattr(opencode, "KILL_WAIT_S", 0.1)
+    sent = []
+
+    async def record(settings, user, pid, sig="KILL"):
+        sent.append((pid, sig))
+
+    monkeypatch.setattr(opencode.files, "sudo_kill", record)
+    pid_file = settings.tokens_dir / "operator" / "wf" / "opencode-server.pid"
+    try:
+        pid_file.parent.mkdir(parents=True)
+        pid_file.write_text(json.dumps({"pid": leader.pid, "start": _start_time(leader.pid),
+                                        "os_user": "harness-operator"}))
+        _reboot(client)
+        assert sent == []
+        monkeypatch.setattr(opencode, "_pid_uids", lambda pid: (os.getuid(), 0))  # the owner's sudo
+        pid_file.write_text(json.dumps({"pid": leader.pid, "start": _start_time(leader.pid),
+                                        "os_user": "harness-operator"}))
+        _reboot(client)
+        assert sent[0] == (leader.pid, "TERM")
     finally:
         leader.kill()
         leader.wait()

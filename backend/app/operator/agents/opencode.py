@@ -75,6 +75,25 @@ def _pid_uid(pid: int) -> int | None:
     return None
 
 
+def _parse_uids(status: str) -> tuple[int, int] | None:
+    """(real, effective) from the `Uid:` line of a /proc/<pid>/status text."""
+    for line in status.splitlines():
+        if line.startswith("Uid:"):
+            try:
+                real, effective = line.split()[1:3]
+                return int(real), int(effective)
+            except ValueError:
+                return None
+    return None
+
+
+def _pid_uids(pid: int) -> tuple[int, int] | None:
+    try:
+        return _parse_uids(Path(f"/proc/{pid}/status").read_text())
+    except OSError:
+        return None
+
+
 def _user_uid(os_user: str) -> int | None:
     try:
         return pwd.getpwnam(os_user).pw_uid
@@ -129,8 +148,8 @@ def _comm(pid: int) -> str | None:
 
 def _is_our_server(pid: int, start: int, os_user: str | None) -> bool:
     """Whether `pid` is still the process a backend spawned as an OpenCode server: the recorded
-    start, and in 2a our own uid leading its own session (start_new_session); in 2b a root
-    sudo (or sudo-rs). Anyone can read a pid's start time, so that alone proves nothing."""
+    start, and in 2a our own uid leading its own session (start_new_session); in 2b a sudo (or
+    sudo-rs) with effective uid root and our own real uid, so the owner started it. Anyone can read a pid's start time, so that alone proves nothing."""
     if pid <= 1 or _start_time(pid) != start:
         return False
     if not os_user:
@@ -138,7 +157,8 @@ def _is_our_server(pid: int, start: int, os_user: str | None) -> bool:
             return _pid_uid(pid) == os.getuid() and os.getsid(pid) == pid and os.getpgid(pid) == pid
         except OSError:
             return False
-    return _pid_uid(pid) == 0 and _comm(pid) in ("sudo", "sudo-rs")
+    # sudo runs setuid: its real uid stays the owner's who ran it, its effective uid is root.
+    return _pid_uids(pid) == (os.getuid(), 0) and _comm(pid) in ("sudo", "sudo-rs")
 
 
 async def _gone(pid: int, start: int, timeout: float) -> bool:
