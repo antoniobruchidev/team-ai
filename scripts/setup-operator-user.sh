@@ -12,7 +12,8 @@
 # --codex PATH does the same for Codex CLI: PATH is the npm install's node_modules/.bin/codex (or the
 # native binary). The platform's whole vendor/<triple> dir is copied to $OP_HOME/.local/lib/codex
 # (the native binary finds bwrap and rg beside itself, and needs no Node), and
-# $OP_HOME/.local/bin/codex is a small wrapper script that runs it. Codex needs no env_keep line.
+# $OP_HOME/.local/bin/codex is a small wrapper script that runs it. sudo keeps, for Codex, the
+# variables its harness MCP server reads and the pane's app-server token (never a ChatGPT token).
 # --print-sudoers without root cannot see into the operator's home: pass --opencode or --codex there
 # to print that rule. (SETUP_OPERATOR_TEST_ROOT is read only by the tests, to find that file.)
 set -euo pipefail
@@ -95,6 +96,9 @@ sudoers_text() {
   if with_opencode; then
     keys="$(sed -n 's/^[[:space:]]*api_key_env:[[:space:]]*\([A-Za-z0-9_]*\).*/\1/p' "$REPO/config/models.yaml" | sort -u | tr '\n' ' ')"
     echo "Defaults!$OP_HOME/.local/bin/opencode env_keep += \"OPENCODE_PASSWORD OPENCODE_CONFIG_CONTENT XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME ${keys% }\""
+  fi
+  if with_codex; then
+    echo "Defaults!$OP_HOME/.local/bin/codex env_keep += \"HARNESS_API HARNESS_OPERATOR_TOKEN HARNESS_SLUG HARNESS_AGENT PYTHONPATH HARNESS_CODEX_WS_TOKEN\""
   fi
 }
 

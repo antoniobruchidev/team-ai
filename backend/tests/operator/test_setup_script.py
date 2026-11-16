@@ -82,7 +82,9 @@ def test_print_sudoers_with_codex_lists_it(tmp_path):
     out = print_sudoers("--codex", str(fake_codex_npm(tmp_path)))
     first = out.splitlines()[0]
     assert first.endswith("/var/lib/harness-operator/.local/bin/claude, /usr/bin/kill, /var/lib/harness-operator/.local/bin/codex")
-    assert not any("codex" in ln for ln in out.splitlines() if "env_keep" in ln)
+    keep = [ln for ln in out.splitlines() if ln.startswith("Defaults!/var/lib/harness-operator/.local/bin/codex env_keep += ")]
+    assert keep == ['Defaults!/var/lib/harness-operator/.local/bin/codex env_keep += '
+                    '"HARNESS_API HARNESS_OPERATOR_TOKEN HARNESS_SLUG HARNESS_AGENT PYTHONPATH HARNESS_CODEX_WS_TOKEN"']
 
 
 def test_print_sudoers_with_the_native_binary_path(tmp_path):
@@ -115,7 +117,8 @@ def test_rerun_without_codex_keeps_the_rule_while_the_copy_exists(tmp_path):
                        env={"PATH": "/usr/bin:/bin", "SETUP_OPERATOR_TEST_ROOT": str(tmp_path)})
     assert r.returncode == 0, r.stderr
     assert "/var/lib/harness-operator/.local/bin/claude, /usr/bin/kill, /var/lib/harness-operator/.local/bin/codex" in r.stdout
-    assert "env_keep" not in r.stdout
+    assert "Defaults!/var/lib/harness-operator/.local/bin/codex env_keep += " in r.stdout
+    assert "opencode" not in r.stdout
     assert str(tmp_path) not in r.stdout
 
 
