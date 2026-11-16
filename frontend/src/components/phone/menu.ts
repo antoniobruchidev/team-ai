@@ -3,7 +3,7 @@ export type MenuChoice = { key: string; label: string }
 const CHOICE = /^\s*(❯\s*)?(\d)\.\s+(.+?)\s*$/
 const BOTTOM_ROWS = 8
 
-/** Reads a Claude Code selection menu off the bottom of the screen, or null.
+/** Reads a selection menu (Claude Code's) off the bottom of the screen, or null.
  *  A menu is the last block of 2+ consecutive numbered lines with exactly one `❯` cursor,
  *  keys 1..n in order, ending within the bottom 8 non-empty rows. Numbered prose has no cursor. */
 export function parseMenu(lines: string[]): MenuChoice[] | null {

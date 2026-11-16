@@ -1,6 +1,6 @@
 # The Operator
 
-In TeamAI, a ComfyUI-style canvas for agentic workflows, every workflow has one **Operator** node: a resident Claude Code session that owns the graph. This page explains how it works, its modes, and how to run it as its own OS user.
+In TeamAI, a ComfyUI-style canvas for agentic workflows, every workflow has one **Operator** node: a resident agent session (Claude Code or OpenCode) that owns the graph. This page explains how it works, its modes, and how to run it as its own OS user.
 
 ## What it does
 
@@ -8,7 +8,21 @@ Start the Operator from its node; a terminal pane opens on the canvas (pop it ou
 
 Wire values into the Operator's input ports and the session wakes on them. The run shows `waiting` until the Operator answers with `emit` or `done`. The Operator changes the graph through the `harness` MCP tools and the canvas follows live. Its skill is `.claude/skills/operator/SKILL.md`.
 
-When the Operator starts or restarts, wakes wait about 8 seconds before reaching it, so that a session still starting does not drop them; a wake waiting from before a restart, such as a ticket going live, arrives then.
+When a Claude Code Operator starts or restarts, wakes wait about 8 seconds before reaching it, so that a session still starting does not drop them; a wake waiting from before a restart, such as a ticket going live, arrives then. An OpenCode Operator needs no startup wait: its wakes are pushed to it as messages at once.
+
+## Choosing the agent
+
+A workflow's Operator is Claude Code by default. To use OpenCode instead, stop the Operator and, in the Operator panel, set **Agent** to `OpenCode`, then **Model** as `provider/model`, for example `openai/gpt-5.4-mini`. The Agent select is locked while the Operator runs.
+
+- **The key.** Put the provider's key in `.env` under that provider's `api_key_env` (`OPENAI_API_KEY` for `openai`). Start is refused with "set OPENAI_API_KEY in .env" when it is missing. Only the key of the chosen model's provider reaches OpenCode.
+- **Suggestions.** The Model field suggests the models in `config/models.yaml` whose provider has an `api_key_env`. To see another model suggested, add it there with its price.
+- **Pushed wakes.** An OpenCode Operator receives wakes as messages that start with `[harness wake]`; its pane shows them as `◈ harness wake: ...`. They need no startup wait.
+- **A cheaper model** may follow the Operator skill less well: it may miss an `emit` or `done`, or build a poorer graph. Try a stronger model before blaming the workflow.
+- **Resuming.** Each agent resumes its own last conversation. Switch from OpenCode back to Claude Code and Start shows the old Claude conversation.
+- **Phone.** Menus and choice buttons on the phone are Claude Code only. Voice works for both.
+- **Installing OpenCode.** Version 2.3.0 is the one TeamAI is built against: `npm i -g @opencode/cli@2.3.0`, or the official installer pinned to 2.3.0.
+
+In setup 2b (below) the OpenCode Operator runs as `harness-operator`, and in `edit` its shell commands run as that user too, so it can read its own provider's key. It cannot read your other secrets. Put a spending cap on that key at the provider. A credential proxy that removes this exposure is planned: see `docs/superpowers/followups.md`.
 
 ## Modes
 
@@ -31,11 +45,18 @@ Restarting the backend stops the Operator; Start resumes the same conversation.
 - creates `/var/lib/harness/operator` for the Operator's files (yours, group `harness-operator`, mode 2750);
 - creates `/var/lib/harness/repos` for the Operator's own git repos (the Operator's, group `harness-operator`, mode 2750), adds your user to that group, and gives the Operator a git name and email;
 - closes the repo's `workflows/`, `data/` (creating it, closed, if the backend has not run yet) and `.env` to other users;
-- installs two sudo rules: you may run that copy of `claude` and `/usr/bin/kill` as `harness-operator`, and `git-upload-pack` as `harness-operator`, without a password.
+- installs two sudo rules: you may run that copy of `claude` and `/usr/bin/kill` as `harness-operator`, and `git-upload-pack` as `harness-operator`, without a password;
+- with `--opencode PATH`, also copies OpenCode into its home, adds it to the first sudo rule, and adds an `env_keep` line so the OpenCode server keeps its own variables and the provider keys through sudo. The names are every `api_key_env` in `config/models.yaml`, read when the script runs: after adding a provider there, re-run it.
 
 ```bash
 sudo scripts/setup-operator-user.sh            # --owner USER --repo PATH to override
 sudo -iu harness-operator /var/lib/harness-operator/.local/bin/claude   # then /login, once
+
+# with an OpenCode Operator too:
+sudo scripts/setup-operator-user.sh --opencode $(command -v opencode)
+
+# print the sudo rules without changing anything (needs no root):
+scripts/setup-operator-user.sh --print-sudoers --opencode $(command -v opencode)
 ```
 
 Add to `.env` and restart the backend:

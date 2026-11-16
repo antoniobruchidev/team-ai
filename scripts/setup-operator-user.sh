@@ -3,7 +3,11 @@
 # sudo rule that lets the owner start it and kill it. Idempotent: run it again after a Claude
 # Code update to copy the new binary.
 #
-#   sudo scripts/setup-operator-user.sh [--owner USER] [--repo PATH]
+#   sudo scripts/setup-operator-user.sh [--owner USER] [--repo PATH] [--opencode PATH]
+#   scripts/setup-operator-user.sh --print-sudoers [--owner USER] [--opencode PATH]   (no root, no changes)
+#
+# --opencode PATH also copies that OpenCode binary into the operator's home, lets the owner run it
+# as the operator, and keeps the provider key variables through sudo for it.
 set -euo pipefail
 
 OP_USER=harness-operator
@@ -13,14 +17,39 @@ REPOS=/var/lib/harness/repos
 SUDOERS=/etc/sudoers.d/harness-operator
 OWNER="${SUDO_USER:-}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OPENCODE_SRC=""
+PRINT_SUDOERS=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --owner) OWNER="$2"; shift 2 ;;
     --repo) REPO="$(cd "$2" && pwd)"; shift 2 ;;
-    *) echo "usage: sudo $0 [--owner USER] [--repo PATH]" >&2; exit 2 ;;
+    --opencode) OPENCODE_SRC="$2"; shift 2 ;;
+    --print-sudoers) PRINT_SUDOERS=1; shift ;;
+    *) echo "usage: sudo $0 [--owner USER] [--repo PATH] [--opencode PATH] | --print-sudoers" >&2; exit 2 ;;
   esac
 done
+
+# The sudo rules as text. Every environment name is listed literally (no wildcards): OpenCode's
+# own, its four XDG homes, and each api_key_env of config/models.yaml as read now (adding a
+# provider there means re-running this script).
+sudoers_text() {
+  local upload_pack cmds="$OP_HOME/.local/bin/claude, /usr/bin/kill" keys
+  upload_pack="$(command -v git-upload-pack || echo /usr/bin/git-upload-pack)"
+  if [ -n "$OPENCODE_SRC" ]; then cmds="$cmds, $OP_HOME/.local/bin/opencode"; fi
+  echo "$OWNER ALL=($OP_USER) NOPASSWD: $cmds"
+  echo "$OWNER ALL=($OP_USER) NOPASSWD: ${UPLOAD_PACK:-$upload_pack}"
+  if [ -n "$OPENCODE_SRC" ]; then
+    keys="$(sed -n 's/^[[:space:]]*api_key_env:[[:space:]]*\([A-Za-z0-9_]*\).*/\1/p' "$REPO/config/models.yaml" | sort -u | tr '\n' ' ')"
+    echo "Defaults!$OP_HOME/.local/bin/opencode env_keep += \"OPENCODE_PASSWORD OPENCODE_CONFIG_CONTENT XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME ${keys% }\""
+  fi
+}
+
+if [ "$PRINT_SUDOERS" -eq 1 ]; then
+  OWNER="${OWNER:-owner}"
+  sudoers_text
+  exit 0
+fi
 
 # 1. Root only, and an owner to grant the rule to.
 if [ "$(id -u)" -ne 0 ]; then
@@ -49,6 +78,13 @@ install -d -o "$OP_USER" -g "$OP_USER" -m 755 "$OP_HOME/.local" "$OP_HOME/.local
 install -o "$OP_USER" -g "$OP_USER" -m 755 "$SRC" "$VERSIONS/$(basename "$SRC")"
 ln -sfn "$VERSIONS/$(basename "$SRC")" "$OP_HOME/.local/bin/claude"
 chown -h "$OP_USER:$OP_USER" "$OP_HOME/.local/bin/claude"
+
+# 3b. Optional: a copy of OpenCode, next to the Claude Code one.
+if [ -n "$OPENCODE_SRC" ]; then
+  OC_SRC="$(readlink -f "$OPENCODE_SRC")"
+  [ -x "$OC_SRC" ] || { echo "no OpenCode at $OPENCODE_SRC" >&2; exit 1; }
+  install -o "$OP_USER" -g "$OP_USER" -m 755 "$OC_SRC" "$OP_HOME/.local/bin/opencode"
+fi
 
 # 4. A venv for the harness MCP server, which runs from the repo as this user.
 # Ubuntu ships venv without ensurepip unless python3.X-venv is installed.
@@ -129,14 +165,11 @@ if ! sudo -u "$OWNER" -g "$OP_USER" test -x "$REPOS" || ! sudo -u "$OWNER" -g "$
   echo "$OWNER cannot read $REPOS" >&2; exit 1
 fi
 
-# 9. The two sudo rules, validated before they are moved into place (sudo skips dot files, so the
+# 9. The sudo rules, validated before they are moved into place (sudo skips dot files, so the
 #    temporary one is never read).
 TMP="$(mktemp /etc/sudoers.d/.harness-operator.XXXXXX)"
 trap 'rm -f "$TMP"' EXIT
-{
-  echo "$OWNER ALL=($OP_USER) NOPASSWD: $OP_HOME/.local/bin/claude, /usr/bin/kill"
-  echo "$OWNER ALL=($OP_USER) NOPASSWD: $UPLOAD_PACK"
-} > "$TMP"
+sudoers_text > "$TMP"
 chmod 440 "$TMP"
 visudo -cf "$TMP" >/dev/null
 mv "$TMP" "$SUDOERS"
