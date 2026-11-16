@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSoc
 from pydantic import BaseModel, Field
 
 from app.api.identity import Principal, principal_ws, require_owner, require_same_slug
+from app.operator.agents.opencode_config import ProviderKeyError
 from app.operator.telegram import NotPaired, TelegramError
 from app.operator.wake import bus_key as wake_bus_key
 
@@ -99,7 +100,7 @@ async def list_replies(slug: str, request: Request) -> list[dict]:
 async def start_operator(slug: str, request: Request, p: Principal = Depends(require_owner)) -> dict:
     try:
         return await request.app.state.operator.start(slug, p.kind)
-    except RuntimeError as exc:
+    except (RuntimeError, ProviderKeyError) as exc:
         raise HTTPException(409, str(exc))
 
 

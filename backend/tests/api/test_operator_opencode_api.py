@@ -1,0 +1,297 @@
+"""The OpenCode Operator through the API: a server and a pane per Start, resume, stop in 2a and 2b.
+
+The fake in tests/operator/fake_opencode.py stands in for `opencode`; no real agent runs."""
+
+import contextlib
+import json
+import os
+import re
+import signal
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.main import create_app
+from app.operator.launcher import Launcher
+from conftest import OperatorClient
+
+HERE = Path(__file__).resolve().parent
+FAKE_OPENCODE = HERE.parent / "operator" / "fake_opencode.py"
+FAKE_SUDO = HERE.parent / "operator" / "fake_sudo.py"
+FAKE_CLAUDE = (
+    "import sys\nprint('argv:' + ' '.join(sys.argv[1:]), flush=True)\n"
+    "for line in sys.stdin: sys.stdout.write('echo:' + line); sys.stdout.flush()"
+)
+MODEL = "openai/gpt-5.4-mini"
+S9 = "5e1f0c2a-9b7d-4c3e-8a10-0123456789ab"
+
+
+@pytest.fixture
+def fake_log(tmp_path, monkeypatch):
+    log = tmp_path / "opencode.log"
+    monkeypatch.setenv("FAKE_OPENCODE_LOG", str(log))
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)  # only .env may supply it
+    return log
+
+
+@pytest.fixture
+def settings(tmp_path, fake_log):
+    env = tmp_path / ".env"
+    env.write_text("OPENAI_API_KEY=sk-test\n")
+    return Settings(
+        workflows_dir=tmp_path / "wf", data_dir=tmp_path / "data", env_file=env,
+        tokens_dir=tmp_path / "tokens", tickets_dir=tmp_path / "tickets",
+        operator_hosts=["127.0.0.1", "::1", "testclient"],
+        claude_sessions_dir=tmp_path / "sessions", claude_projects_dir=tmp_path / "projects",
+        claude_command=[sys.executable, "-c", FAKE_CLAUDE],
+        opencode_command=[sys.executable, str(FAKE_OPENCODE)],
+    )
+
+
+def _app(settings):
+    c = TestClient(create_app(settings))
+    c.__enter__()
+    c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+    r = c.put("/api/workflows/wf/operator/agent", json={"agent": "opencode", "model": MODEL})
+    assert r.status_code == 200, r.text
+    return c
+
+
+@pytest.fixture
+def client(settings):
+    c = _app(settings)
+    yield c
+    c.__exit__(None, None, None)
+
+
+@pytest.fixture
+def client_no_key(settings):
+    settings.env_file.write_text("OTHER=1\n")
+    c = _app(settings)
+    yield c
+    c.__exit__(None, None, None)
+
+
+class RecordingLauncher(Launcher):
+    def __init__(self):
+        self.specs = []
+
+    def spawn(self, spec):
+        self.specs.append(spec)
+        return super().spawn(spec)
+
+
+@pytest.fixture
+def captured_spawns(client):
+    rec = RecordingLauncher()
+    client.app.state.operator.launcher = rec  # the agent factory passes the service's launcher
+    return rec.specs
+
+
+def _status(c):
+    r = c.get("/api/workflows/wf/operator")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _start(c):
+    r = c.post("/api/workflows/wf/operator/start")
+    assert r.status_code == 202, r.text
+    return r.json()
+
+
+def _wait(pred, timeout=8.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if value := pred():
+            return value
+        time.sleep(0.05)
+    raise AssertionError("condition not met in time")
+
+
+def first_env_line(log: Path) -> dict:
+    for line in log.read_text().splitlines():
+        entry = json.loads(line)
+        if "env" in entry:
+            return entry["env"]
+    raise AssertionError("the fake server logged no env")
+
+
+def pid_alive(pid: int) -> bool:
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return False
+    return state != "Z"
+
+
+def test_opencode_start_runs_server_and_pane(client, fake_log, settings):
+    body = _start(client)
+    assert body["agent"] == "opencode" and body["session_id"].startswith("ses_")
+    st = _status(client)
+    assert st["agent"] == "opencode" and st["session_id"].startswith("ses_")
+    env = first_env_line(fake_log)
+    assert "OPENAI_API_KEY" in env["API_KEY_NAMES"] and "sk-test" not in fake_log.read_text()
+    assert "sk-test" not in env["OPENCODE_CONFIG_CONTENT"]
+    cfg = json.loads(env["OPENCODE_CONFIG_CONTENT"])
+    harness = cfg["mcp"]["servers"]["harness"]["environment"]
+    assert harness["HARNESS_AGENT"] == "opencode" and harness["HARNESS_SLUG"] == "wf"
+    assert {k for k in harness if k.startswith("HARNESS_")} == {
+        "HARNESS_API", "HARNESS_OPERATOR_TOKEN", "HARNESS_SLUG", "HARNESS_AGENT"}
+    oc = settings.tokens_dir / "operator" / "wf" / "opencode"
+    assert env["XDG_DATA_HOME"] == str(oc / "data")
+    assert (oc / "server.log").stat().st_mode & 0o777 == 0o600
+    assert all((oc / d).stat().st_mode & 0o077 == 0 for d in ("", "config", "data", "state", "cache"))
+    prompt = settings.tokens_dir / "operator" / "wf" / "operator-prompt.md"
+    assert 'load the "operator" skill' in prompt.read_text() and prompt.stat().st_mode & 0o777 == 0o600
+    assert cfg["instructions"] == [str(prompt)]
+    assert b"fake-opencode tui " + body["session_id"].encode() in _wait(
+        lambda: client.app.state.operator.scrollback("wf"))
+    client.post("/api/workflows/wf/operator/stop")
+    assert _status(client)["state"] == "stopped"
+
+
+def test_opencode_pane_argv_has_no_key(client, captured_spawns, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-from-the-shell")  # the backend's own env never passes one on
+    _start(client)
+    pane = captured_spawns[-1]
+    assert pane.argv[pane.argv.index("--server") + 1].startswith("http://127.0.0.1:")
+    assert pane.argv[pane.argv.index("--session") + 1].startswith("ses_")
+    assert all("sk-" not in a for a in pane.argv) and "OPENAI_API_KEY" not in pane.env
+    assert "OPENCODE_CONFIG_CONTENT" not in pane.env and pane.env["OPENCODE_PASSWORD"]
+    assert not any(k.startswith("HARNESS_") for k in pane.env)
+    client.post("/api/workflows/wf/operator/stop")
+
+
+def test_start_refused_without_provider_key(client_no_key):
+    r = client_no_key.post("/api/workflows/wf/operator/start")
+    assert r.status_code == 409 and "set OPENAI_API_KEY in .env" in r.text
+    assert _status(client_no_key)["state"] == "stopped"
+
+
+def test_start_refused_for_unknown_provider(client):
+    client.put("/api/workflows/wf/operator/agent", json={"agent": "opencode", "model": "nope/x"})
+    r = client.post("/api/workflows/wf/operator/start")
+    assert r.status_code == 409 and "nope is not in config/models.yaml" in r.text
+
+
+NEVER_SERVES = "import os, sys, time\nopen(os.environ['NEVER_PID'], 'w').write(str(os.getpid()))\ntime.sleep(60)\n"
+
+
+def test_a_server_that_never_gets_healthy_is_stopped_and_refused(settings, tmp_path, monkeypatch):
+    monkeypatch.setenv("NEVER_PID", str(tmp_path / "never.pid"))
+    s = settings.model_copy(update={"opencode_command": [sys.executable, "-c", NEVER_SERVES],
+                                    "opencode_start_timeout_s": 1.0})
+    c = _app(s)
+    try:
+        r = c.post("/api/workflows/wf/operator/start")
+        assert r.status_code == 409 and "OpenCode server did not start" in r.text
+        assert _status(c)["state"] == "stopped"
+        assert not pid_alive(int((tmp_path / "never.pid").read_text()))
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_opencode_resumes_after_stop(client, captured_spawns, settings):
+    _start(client)
+    sid = _status(client)["session_id"]
+    client.post("/api/workflows/wf/operator/stop")
+    _start(client)
+    assert _status(client)["session_id"] == sid
+    pane = captured_spawns[-1]
+    assert pane.argv[pane.argv.index("--session") + 1] == sid
+    client.post("/api/workflows/wf/operator/stop")
+    # Its data gone (the dir deleted), the recorded id is unknown to the server: a fresh session.
+    (settings.tokens_dir / "operator" / "wf" / "opencode" / "data" / "fake-opencode-sessions.json").unlink()
+    _start(client)
+    fresh = _status(client)["session_id"]
+    assert fresh.startswith("ses_") and fresh != sid
+    client.post("/api/workflows/wf/operator/stop")
+
+
+def _claude_argv(c):
+    out = _wait(lambda: (b := c.app.state.operator.scrollback("wf")) and b"argv:" in b and b)
+    return out.split(b"argv:", 1)[1].split(b"\r\n", 1)[0].decode().split(" ")
+
+
+def start_claude_with_reported_session(c):
+    c.put("/api/workflows/wf/operator/agent", json={"agent": "claude_code", "model": ""})
+    _start(c)
+    _claude_argv(c)
+    with OperatorClient(c, "wf").websocket_connect("/ws/operator/wf/channel") as ws:
+        ws.send_text(json.dumps({"type": "session", "pid": 1, "session_id": S9, "status": "idle",
+                                 "resumable": True}))
+        _wait(lambda: _status(c)["session_id"] == S9)
+    return S9
+
+
+def start_claude_capture_argv(c):
+    _start(c)
+    return _claude_argv(c)
+
+
+def test_switch_back_resumes_each_agents_own_session(client):
+    claude_sid = start_claude_with_reported_session(client)
+    client.post("/api/workflows/wf/operator/stop")
+    client.put("/api/workflows/wf/operator/agent", json={"agent": "opencode", "model": MODEL})
+    _start(client)
+    oc_sid = _status(client)["session_id"]
+    assert oc_sid.startswith("ses_") and oc_sid != claude_sid
+    client.post("/api/workflows/wf/operator/stop")
+    client.put("/api/workflows/wf/operator/agent", json={"agent": "claude_code", "model": ""})
+    argv = start_claude_capture_argv(client)
+    assert argv[argv.index("--resume") + 1] == claude_sid
+    client.post("/api/workflows/wf/operator/stop")
+
+
+@pytest.fixture
+def client_2b_stubborn(settings, tmp_path, monkeypatch):
+    import app.operator.agents.opencode as opencode
+
+    monkeypatch.setattr(opencode, "STOP_GRACE_S", 0.5)
+    monkeypatch.setenv("FAKE_OPENCODE_STUBBORN", "1")
+    monkeypatch.setenv("FAKE_SUDO_FORK", "1")  # sudo runs the command as its child, as real sudo does
+    wrapper = tmp_path / "opencode"
+    wrapper.write_text(f"#!{sys.executable}\nimport runpy\nrunpy.run_path({str(FAKE_OPENCODE)!r}, run_name='__main__')\n")
+    wrapper.chmod(0o755)
+    s = settings.model_copy(update={
+        "operator_os_user": "harness-operator", "operator_sudo": [sys.executable, str(FAKE_SUDO)],
+        "operator_opencode": wrapper, "operator_dir": tmp_path / "opfiles",
+    })
+    c = _app(s)
+    pids: list[int] = []
+    c.seen_pids = pids
+    yield c
+    c.__exit__(None, None, None)
+    for pid in pids:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+
+
+def opencode_pids(c):
+    s = c.app.state.operator.session_for("wf")
+    # The pane's sudo forks its child a moment after the spawn.
+    real = _wait(lambda: len(pids := s.agent.kill_pids(s.launched, None)) == 2 and pids)
+    sudo = [s.launched.proc.pid, s.launched.state.server.pid]
+    c.seen_pids.extend(real + sudo)
+    return real, sudo
+
+
+def test_opencode_stop_kills_both_under_fake_sudo(client_2b_stubborn, fake_log, tmp_path):
+    c = client_2b_stubborn
+    _start(c)
+    real, sudo = opencode_pids(c)
+    assert not set(real) & set(sudo)  # the children, not the sudo processes
+    assert all(pid_alive(p) for p in real)
+    env = first_env_line(fake_log)  # what crossed the sudo env reset
+    assert "OPENAI_API_KEY" in env["API_KEY_NAMES"] and env["OPENCODE_CONFIG_CONTENT"]
+    assert (tmp_path / "opfiles" / "wf" / "opencode" / "server.log").stat().st_mode & 0o777 == 0o640
+    started = time.monotonic()
+    assert c.post("/api/workflows/wf/operator/stop").status_code == 202
+    assert time.monotonic() - started < 5.0
+    _wait(lambda: not any(pid_alive(p) for p in real + sudo), timeout=3)
+    assert _status(c)["state"] == "stopped"

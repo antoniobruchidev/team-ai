@@ -1,13 +1,18 @@
 """The files and argv the operator is launched with: prompt, permission settings, MCP config."""
 
+import asyncio
 import json
+import logging
 import os
 import pwd
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 
 from app.config import Settings
+
+log = logging.getLogger(__name__)
 
 BACKEND = Path(__file__).resolve().parents[2]
 SERVER_NAME = "harness"  # the MCP server's name in mcp.json, its tools' prefix and its channel
@@ -57,13 +62,28 @@ def command(settings: Settings) -> list[str]:
     return [*settings.operator_sudo, "-u", user, "--", str(claude)]
 
 
-def _write_private(path: Path, data: dict, perm: int = 0o600) -> Path:
+def write_private_text(path: Path, text: str, perm: int = 0o600) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, perm)
     with os.fdopen(fd, "w") as f:
-        json.dump(data, f, indent=2)
+        f.write(text)
     path.chmod(perm)
     return path
+
+
+def _write_private(path: Path, data: dict, perm: int = 0o600) -> Path:
+    return write_private_text(path, json.dumps(data, indent=2), perm)
+
+
+async def sudo_kill(settings: Settings, os_user: str, pid: int, sig: str = "KILL") -> None:
+    """Signals another OS user's process through the sudo rule (the backend may not signal it)."""
+    cmd = [*settings.operator_sudo, "-u", os_user, "--", settings.operator_kill, f"-{sig}", str(pid)]
+    proc = await asyncio.create_subprocess_exec(
+        *cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+    )
+    _, err = await proc.communicate()
+    if proc.returncode:
+        log.warning("operator kill %s failed (%s): %s", pid, proc.returncode, err.decode(errors="replace").strip())
 
 
 def write_settings(dir: Path, mode: str, tokens_dir: Path, tickets_dir: Path, perm: int = 0o600, *,

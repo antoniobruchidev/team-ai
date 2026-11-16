@@ -3,7 +3,6 @@
 import asyncio
 import json
 import logging
-import subprocess
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -50,7 +49,8 @@ class OperatorService:
         self.tokens = tokens
         self.run_store = run_store
         self.launcher = launcher
-        self.agents = agents or (lambda name: get_agent(name, settings))  # replaceable in tests
+        # The service's launcher, read at each Start: one injected in tests captures every agent's spawns.
+        self.agents = agents or (lambda name: get_agent(name, settings, self.launcher))  # replaceable in tests
         self.parent_of = proc_parent  # replaceable in tests
         self.terminal_bus = Bus()  # keyed by slug; payloads {"data": bytes}
         self._sessions: dict[str, _Session] = {}
@@ -209,14 +209,7 @@ class OperatorService:
 
         async def kill() -> None:
             for pid in pids:
-                cmd = [*self.settings.operator_sudo, "-u", os_user, "--", self.settings.operator_kill, "-KILL", str(pid)]
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
-                )
-                _, err = await proc.communicate()
-                if proc.returncode:
-                    log.warning("operator kill %s failed (%s): %s", pid, proc.returncode,
-                                err.decode(errors="replace").strip())
+                await files.sudo_kill(self.settings, os_user, pid)
 
         return kill
 

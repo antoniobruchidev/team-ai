@@ -3,6 +3,8 @@
 
 No third-party imports. Environment knobs: OPENCODE_PASSWORD, FAKE_OPENCODE_LOG,
 FAKE_OPENCODE_TURN_S (default 0.3), FAKE_OPENCODE_DOWN_FOR_S, FAKE_OPENCODE_STUBBORN=1.
+Like the real server, it keeps the sessions it creates under XDG_DATA_HOME (ids and titles
+only), so a later server on the same data dir knows them.
 """
 
 import base64
@@ -20,6 +22,33 @@ LOCK = threading.Lock()
 SESSIONS: dict[str, dict] = {}  # sid -> {"title", "directory", "messages": [], "permissions": []}
 ACTIVE: dict[str, bool] = {}
 STARTED = time.monotonic()
+
+
+def _sessions_file() -> str | None:
+    data = os.environ.get("XDG_DATA_HOME")
+    return os.path.join(data, "fake-opencode-sessions.json") if data else None
+
+
+def load_sessions() -> None:
+    path = _sessions_file()
+    try:
+        with open(path) as f:  # type: ignore[arg-type]
+            saved = json.load(f)
+    except (OSError, TypeError, ValueError):
+        return
+    for sid, title in saved.items():
+        SESSIONS[sid] = {"title": title, "directory": None, "messages": [], "permissions": []}
+
+
+def save_sessions() -> None:
+    path = _sessions_file()
+    if path is None:
+        return
+    try:
+        with open(path, "w") as f:
+            json.dump({s: v["title"] for s, v in SESSIONS.items()}, f)
+    except OSError:
+        pass
 
 
 def log(entry: dict) -> None:
@@ -96,6 +125,7 @@ class Handler(BaseHTTPRequestHandler):
                 SESSIONS[sid] = {"title": (body or {}).get("title", ""),
                                  "directory": loc.get("directory"),
                                  "messages": [], "permissions": []}
+                save_sessions()
             return self._send(200, {"data": {"id": sid, "title": SESSIONS[sid]["title"]}})
         if path == "/api/session/active" and method == "GET":
             with LOCK:
@@ -148,6 +178,7 @@ class Handler(BaseHTTPRequestHandler):
 def serve(host: str, port: int) -> None:
     server = ThreadingHTTPServer((host, port), Handler)
     server.daemon_threads = True
+    load_sessions()
     record_env()  # after the bind, so the log line also means "listening"
     print(f"fake-opencode listening on {host}:{port}", flush=True)
     server.serve_forever()
