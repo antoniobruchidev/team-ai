@@ -97,7 +97,7 @@ def test_status_when_never_started(client):
     assert _status(client) == {
         "agent": "claude_code", "model": "", "mode": "edit", "wake_on_run_end": True, "state": "stopped", "pid": None,
         "session_id": None, "started_at": None, "pending_wakes": 0, "open_escalations": 0,
-        "os_user": None,
+        "os_user": None, "has_menus": True,
     }
 
 
@@ -937,3 +937,15 @@ def test_status_reports_agent_and_model(client):
 def test_set_agent_rejects_unknown_agent(client):
     r = client.put("/api/workflows/flow/operator/agent", json={"agent": "codex", "model": ""})
     assert r.status_code == 422
+
+
+def test_operator_models_lists_keyed_providers(client):
+    models = client.get("/api/operator/models").json()
+    assert "anthropic/claude-haiku-5-5" in models and not any(m.startswith("fake/") for m in models)
+    assert not any(m.count("/") > 1 for m in models)
+
+
+def test_status_reports_has_menus_for_the_chosen_agent(client):
+    assert _status(client)["has_menus"] is True
+    client.put("/api/workflows/flow/operator/agent", json={"agent": "opencode", "model": ""})
+    assert _status(client)["has_menus"] is False

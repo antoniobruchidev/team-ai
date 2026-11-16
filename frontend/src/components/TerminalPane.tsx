@@ -3,7 +3,7 @@ import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
 import { terminalSocketUrl } from '../api/ws'
-import { modeLimit, useOperator } from '../store/operator'
+import { AGENT_LABEL, modeLimit, useOperator } from '../store/operator'
 
 interface Box {
   x: number
@@ -255,7 +255,7 @@ export default function TerminalPane({ slug, popout, readOnly, fill, onScreen }:
     >
       {!fill && (
         <div className="termpane-title" onPointerDown={drag}>
-          <span>{`Operator · ${slug} · ${mode ?? '…'}`}</span>
+          <span>{`Operator · ${slug} · ${mode ?? '…'}${status?.agent ? ` · ${AGENT_LABEL[status.agent]}` : ''}`}</span>
           <button onClick={() => void copy()} title="Copy the whole transcript (drag to copy a part)">
             {copied ? 'Copied' : 'Copy all'}
           </button>

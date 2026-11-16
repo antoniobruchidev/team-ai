@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import { DISCONNECTED_NOTE, modeLimit, useOperator } from '../../store/operator'
+import { AGENT_LABEL, DISCONNECTED_NOTE, KEY_NOTE, modeLimit, useOperator } from '../../store/operator'
 import { useRun } from '../../store/run'
 import { useWorkflow } from '../../store/workflow'
-import type { OperatorMode, PortInfo } from '../../types'
+import { api } from '../../api/client'
+import type { OperatorAgent, OperatorMode, PortInfo } from '../../types'
 
 const MODES: OperatorMode[] = ['edit', 'monitor']
 const MODE_NOTE: Record<OperatorMode, string> = {
@@ -15,12 +16,16 @@ export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
   const slug = useWorkflow((s) => s.workflow?.slug)
   const status = useOperator((s) => s.status)
   const error = useOperator((s) => s.error)
-  const { load, start, stop, setMode, acknowledge, startPolling, stopPolling, togglePane } = useOperator.getState()
+  const { load, start, stop, setMode, setAgent, acknowledge, startPolling, stopPolling, togglePane } = useOperator.getState()
   const openWakes = useRun((s) => s.openWakes)
   const emit = useRun((s) => s.emit)
   const done = useRun((s) => s.done)
   const [acking, setAcking] = useState(false)
   const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [modelDraft, setModelDraft] = useState<string | null>(null)
+  const [suggestions, setSuggestions] = useState<string[]>([])
+  const agent = status?.agent ?? 'claude_code'
+  const savedModel = status?.model ?? ''
 
   useEffect(() => {
     if (!slug) return
@@ -29,22 +34,65 @@ export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
     return stopPolling
   }, [slug, load, startPolling, stopPolling])
 
+  useEffect(() => {
+    if (agent !== 'opencode') return
+    api.operatorModels().then(setSuggestions, () => {})
+  }, [agent])
+
   if (!slug) return null
   const state = status?.state ?? 'stopped'
   const mode = status?.mode ?? 'edit'
   const running = state !== 'stopped'
   // Keep React Flow from treating clicks and keystrokes in the body as canvas gestures.
   const stop_ = (e: React.SyntheticEvent) => e.stopPropagation()
+  const saveModel = async () => {
+    if (modelDraft === null || modelDraft === savedModel) return
+    if (await setAgent(slug, agent, modelDraft)) setModelDraft(null)
+  }
 
   return (
     <div className="opnode nodrag nowheel" onKeyDown={stop_} onKeyUp={stop_}>
       <div className="opnode-row">
-        <span className={`opnode-state opnode-state-${state}`}>{state}</span>
+        <span className={`opnode-state opnode-state-${state}`}>
+          {running ? `${state} · ${AGENT_LABEL[agent]}` : state}
+        </span>
         <button onClick={() => (running ? stop(slug) : start(slug))}>
           {running ? 'Stop operator' : 'Start operator'}
         </button>
         <button onClick={togglePane}>Open terminal</button>
       </div>
+      <div className="opnode-row">
+        <label>
+          Agent{' '}
+          <select
+            value={agent}
+            disabled={running}
+            onChange={(e) => void setAgent(slug, e.target.value as OperatorAgent, savedModel)}
+          >
+            <option value="claude_code">{AGENT_LABEL.claude_code}</option>
+            <option value="opencode">{AGENT_LABEL.opencode}</option>
+          </select>
+        </label>
+        {agent === 'opencode' && (
+          <label>
+            Model{' '}
+            <input
+              list={`opnode-models-${slug}`}
+              disabled={running}
+              value={modelDraft ?? savedModel}
+              onChange={(e) => setModelDraft(e.target.value)}
+              onBlur={saveModel}
+              onKeyDown={(e) => e.key === 'Enter' && saveModel()}
+            />
+            <datalist id={`opnode-models-${slug}`}>
+              {suggestions.map((m) => (
+                <option key={m} value={m} />
+              ))}
+            </datalist>
+          </label>
+        )}
+      </div>
+      {agent === 'opencode' && status?.os_user && <div className="opnode-note">{KEY_NOTE}</div>}
       <div className="opnode-modes" role="group" aria-label="Operator mode">
         {MODES.map((m) => (
           <button

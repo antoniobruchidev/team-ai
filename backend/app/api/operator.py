@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 from typing import Literal
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
@@ -40,6 +41,22 @@ class NotifyRequest(BaseModel):
     text: str
     escalate: bool = False
     run_id: str | None = None
+
+
+@router.get("/operator/models", dependencies=[Depends(require_owner)])
+async def operator_models(request: Request) -> list[str]:
+    """`provider/id` of each model an OpenCode Operator could use: a keyed provider or a local server."""
+    catalog = request.app.state.catalog
+    out: list[str] = []
+    for m in catalog.models:
+        prov = catalog.providers.get(m.provider)
+        if prov is None or prov.kind == "fake":
+            continue
+        local = urlparse(prov.base_url or "").hostname in ("localhost", "127.0.0.1")
+        if not (prov.api_key_env or local):
+            continue
+        out.append(m.id if m.id.startswith(f"{m.provider}/") else f"{m.provider}/{m.id}")
+    return out
 
 
 @router.get("/workflows/{slug}/operator", dependencies=[Depends(require_same_slug())])

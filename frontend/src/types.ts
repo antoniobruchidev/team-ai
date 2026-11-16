@@ -205,7 +205,13 @@ export interface LastRun {
 
 export type OperatorMode = 'edit' | 'monitor'
 
+export type OperatorAgent = 'claude_code' | 'opencode'
+
 export interface OperatorStatus {
+  agent: OperatorAgent
+  model: string
+  /** False when the agent never raises permission menus (OpenCode): the phone hides its choice buttons. */
+  has_menus: boolean
   mode: OperatorMode
   wake_on_run_end: boolean
   /** disconnected: the session runs, but its harness MCP server went away after reporting. */

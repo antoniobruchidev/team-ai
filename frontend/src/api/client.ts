@@ -8,6 +8,7 @@ import type {
   LibrarySpec,
   LibraryVersionFull,
   NodeTypeInfo,
+  OperatorAgent,
   OperatorMode,
   OperatorStatus,
   PortInfo,
@@ -171,6 +172,9 @@ export const api = {
     request<OperatorStatus>('POST', `/api/workflows/${enc(slug)}/operator/start`),
   stopOperator: (slug: string) =>
     request<OperatorStatus>('POST', `/api/workflows/${enc(slug)}/operator/stop`),
+  setOperatorAgent: (slug: string, agent: OperatorAgent, model: string) =>
+    request<OperatorStatus>('PUT', `/api/workflows/${enc(slug)}/operator/agent`, { agent, model }),
+  operatorModels: () => request<string[]>('GET', '/api/operator/models'),
   setOperatorMode: (slug: string, mode: OperatorMode) =>
     request<OperatorStatus>('PUT', `/api/workflows/${enc(slug)}/operator/mode`, { mode }),
   acknowledge: (slug: string) =>

@@ -349,6 +349,7 @@ class OperatorService:
             "mode": wf["operator_mode"], "wake_on_run_end": wf["wake_on_run_end"],
             "state": "stopped", "pid": None, "session_id": None, "started_at": None,
             "pending_wakes": await self.run_store.wakes_pending_count(slug), "os_user": None,
+            "has_menus": self.agents(wf["operator_agent"]).has_menus,
         }
         s = self._live(slug)
         if s is None:
@@ -373,5 +374,5 @@ class OperatorService:
                 s.session_id = sid
                 await self.run_store.operator_session_set_session_id(s.row_id, sid)
         out.update(state=state, pid=s.proc.pid, session_id=s.session_id, started_at=s.started_at,
-                   os_user=s.os_user)
+                   os_user=s.os_user, has_menus=s.agent.has_menus)
         return out

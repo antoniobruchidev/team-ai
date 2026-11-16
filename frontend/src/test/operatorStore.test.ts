@@ -4,7 +4,7 @@ vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
   return {
     ...actual,
-    api: { operator: vi.fn(), startOperator: vi.fn(), stopOperator: vi.fn(), setOperatorMode: vi.fn(), acknowledge: vi.fn() },
+    api: { operator: vi.fn(), startOperator: vi.fn(), stopOperator: vi.fn(), setOperatorMode: vi.fn(), setOperatorAgent: vi.fn(), acknowledge: vi.fn() },
   }
 })
 
@@ -14,6 +14,9 @@ import { useRun } from '../store/run'
 import type { OperatorStatus } from '../types'
 
 const status = (patch: Partial<OperatorStatus> = {}): OperatorStatus => ({
+  agent: 'claude_code',
+  model: '',
+  has_menus: true,
   mode: 'edit',
   wake_on_run_end: false,
   state: 'stopped',
@@ -36,6 +39,19 @@ afterEach(() => {
 })
 
 describe('useOperator', () => {
+  it('setAgent stores the answered status and reports success', async () => {
+    vi.mocked(api.setOperatorAgent).mockResolvedValue(status({ agent: 'opencode', model: 'a/b', has_menus: false }))
+    expect(await useOperator.getState().setAgent('wf', 'opencode', 'a/b')).toBe(true)
+    expect(api.setOperatorAgent).toHaveBeenCalledWith('wf', 'opencode', 'a/b')
+    expect(useOperator.getState().status?.agent).toBe('opencode')
+  })
+
+  it('setAgent keeps the error when the Operator is running', async () => {
+    vi.mocked(api.setOperatorAgent).mockRejectedValue(new Error('stop the Operator first'))
+    expect(await useOperator.getState().setAgent('wf', 'opencode', '')).toBe(false)
+    expect(useOperator.getState().error).toBe('stop the Operator first')
+  })
+
   it('acknowledge posts the ack and reloads status', async () => {
     vi.mocked(api.acknowledge).mockResolvedValue({ acked: 1 })
     vi.mocked(api.operator).mockResolvedValue(status({ open_escalations: 0 }))
