@@ -95,7 +95,7 @@ def _start(client):
 
 def test_status_when_never_started(client):
     assert _status(client) == {
-        "mode": "edit", "wake_on_run_end": True, "state": "stopped", "pid": None,
+        "agent": "claude_code", "model": "", "mode": "edit", "wake_on_run_end": True, "state": "stopped", "pid": None,
         "session_id": None, "started_at": None, "pending_wakes": 0, "open_escalations": 0,
         "os_user": None,
     }
@@ -914,3 +914,26 @@ def test_a_live_workflow_cannot_be_deleted(client):
     _wait(lambda: {(r["operator"], r["run"]) for r in _listed(client).values()} == {(False, None)})
     assert client.delete("/api/workflows/flow").status_code == 204
     assert client.delete("/api/workflows/human").status_code == 204
+
+
+def test_set_agent_refused_while_running(client):
+    _start(client)
+    r = client.put("/api/workflows/flow/operator/agent", json={"agent": "opencode", "model": ""})
+    assert r.status_code == 409 and "stop the Operator first" in r.text
+    assert _status(client)["agent"] == "claude_code"
+    client.post("/api/workflows/flow/operator/stop")
+
+
+def test_status_reports_agent_and_model(client):
+    assert _status(client)["agent"] == "claude_code" and _status(client)["model"] == ""
+    r = client.put("/api/workflows/flow/operator/agent",
+                   json={"agent": "opencode", "model": "openai/gpt-5.4-mini"})
+    assert r.status_code == 200, r.text
+    assert r.json()["agent"] == "opencode" and r.json()["state"] == "stopped"
+    st = _status(client)
+    assert st["agent"] == "opencode" and st["model"] == "openai/gpt-5.4-mini"
+
+
+def test_set_agent_rejects_unknown_agent(client):
+    r = client.put("/api/workflows/flow/operator/agent", json={"agent": "codex", "model": ""})
+    assert r.status_code == 422

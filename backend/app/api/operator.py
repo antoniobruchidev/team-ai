@@ -29,6 +29,11 @@ class ModeRequest(BaseModel):
     mode: Literal["edit", "monitor"]
 
 
+class AgentRequest(BaseModel):
+    agent: Literal["claude_code", "opencode"]
+    model: str = ""
+
+
 class NotifyRequest(BaseModel):
     text: str
     escalate: bool = False
@@ -109,6 +114,17 @@ async def set_mode(
     slug: str, body: ModeRequest, request: Request, p: Principal = Depends(require_owner)
 ) -> dict:
     return await request.app.state.operator.set_mode(slug, body.mode, p.kind)
+
+
+@router.put("/workflows/{slug}/operator/agent")
+async def set_agent(
+    slug: str, body: AgentRequest, request: Request, p: Principal = Depends(require_owner)
+) -> dict:
+    operator = request.app.state.operator
+    if operator.is_running(slug):
+        raise HTTPException(409, "stop the Operator first")
+    await request.app.state.run_store.set_operator_agent(slug, body.agent, body.model, p.kind)
+    return await operator.status(slug)
 
 
 async def _client_to_pty(ws: WebSocket, service, slug: str) -> None:
