@@ -221,7 +221,10 @@ export interface OperatorStatus {
   started_at: number | null
   pending_wakes: number
   open_escalations: number
+  /** The live session's OS user; null while stopped. */
   os_user: string | null
+  /** The OS user a Start runs as (HARNESS_OPERATOR_OS_USER), known while stopped too. */
+  runs_as: string | null
 }
 
 export interface TelegramStatus {

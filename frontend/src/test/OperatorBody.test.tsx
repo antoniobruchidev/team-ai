@@ -21,6 +21,7 @@ const status = (patch: Partial<OperatorStatus> = {}): OperatorStatus => ({
   pending_wakes: 0,
   open_escalations: 0,
   os_user: null,
+  runs_as: null,
   ...patch,
 })
 const outputs = [{ name: 'answer', type: 'any', required: false, many: false }]
@@ -94,15 +95,16 @@ describe('OperatorBody agent choice', () => {
 
   it('warns about the key only with an OS user and OpenCode', () => {
     const note = "This Operator can read its provider's API key. Set a spending cap on it."
-    useOperator.setState({ status: status({ agent: 'opencode', os_user: 'harness-operator' }) })
+    // Stopped: os_user is null and the backend names the configured user in runs_as.
+    useOperator.setState({ status: status({ agent: 'opencode', runs_as: 'harness-operator' }) })
     const { unmount } = render(<OperatorBody outputs={outputs} />)
     expect(screen.getByText(note)).toBeTruthy()
     unmount()
-    useOperator.setState({ status: status({ agent: 'claude_code', os_user: 'harness-operator' }) })
+    useOperator.setState({ status: status({ agent: 'claude_code', runs_as: 'harness-operator' }) })
     const second = render(<OperatorBody outputs={outputs} />)
     expect(screen.queryByText(note)).toBeNull()
     second.unmount()
-    useOperator.setState({ status: status({ agent: 'opencode', os_user: null }) })
+    useOperator.setState({ status: status({ agent: 'opencode', runs_as: null }) })
     render(<OperatorBody outputs={outputs} />)
     expect(screen.queryByText(note)).toBeNull()
   })

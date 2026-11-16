@@ -349,6 +349,8 @@ class OperatorService:
             "mode": wf["operator_mode"], "wake_on_run_end": wf["wake_on_run_end"],
             "state": "stopped", "pid": None, "session_id": None, "started_at": None,
             "pending_wakes": await self.run_store.wakes_pending_count(slug), "os_user": None,
+            # The OS user a Start would run as, known while stopped (os_user is the live session's).
+            "runs_as": self.settings.operator_os_user,
             "has_menus": self.agents(wf["operator_agent"]).has_menus,
         }
         s = self._live(slug)

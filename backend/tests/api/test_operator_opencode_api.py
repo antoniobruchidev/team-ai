@@ -249,6 +249,18 @@ def test_missing_opencode_binary_is_a_409(settings, tmp_path, fake_log):
         c.__exit__(None, None, None)
 
 
+def test_status_names_the_configured_os_user_while_stopped(settings, tmp_path, client):
+    assert _status(client)["runs_as"] is None
+    s = settings.model_copy(update={"operator_os_user": "harness-operator", "operator_dir": tmp_path / "opfiles"})
+    c = _app(s)
+    try:
+        st = _status(c)
+        assert st["state"] == "stopped" and st["os_user"] is None
+        assert st["runs_as"] == "harness-operator"  # the 2b key warning shows before any Start
+    finally:
+        c.__exit__(None, None, None)
+
+
 NEVER_SERVES = "import os, sys, time\nopen(os.environ['NEVER_PID'], 'w').write(str(os.getpid()))\ntime.sleep(60)\n"
 
 

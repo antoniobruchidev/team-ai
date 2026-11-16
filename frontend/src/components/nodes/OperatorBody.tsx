@@ -92,7 +92,7 @@ export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
           </label>
         )}
       </div>
-      {agent === 'opencode' && status?.os_user && <div className="opnode-note">{KEY_NOTE}</div>}
+      {agent === 'opencode' && (status?.os_user || status?.runs_as) && <div className="opnode-note">{KEY_NOTE}</div>}
       <div className="opnode-modes" role="group" aria-label="Operator mode">
         {MODES.map((m) => (
           <button
