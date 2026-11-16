@@ -53,9 +53,25 @@ def test_deepinfra_becomes_custom_provider(cat, tmp_path):
     p = c["providers"]["deepinfra"]
     assert p["package"] == "@opencode/ai/providers/openai-compatible"
     assert p["settings"]["baseURL"] == "https://api.deepinfra.com/v1/openai" and p["env"] == ["DEEPINFRA_API_KEY"]
-    assert c["providers"]["together"]["env"] == ["TOGETHER_API_KEY"]
-    for builtin in ("openai", "anthropic", "openrouter", "fake"):
-        assert builtin not in c["providers"]
+    assert list(c["providers"]) == ["deepinfra"]  # only the chosen model's provider
+
+
+def test_only_the_chosen_providers_entry_is_written(tmp_path):
+    yml = tmp_path / "models.yaml"
+    yml.write_text(
+        "providers:\n"
+        "  openai: {kind: openai_compat, base_url: https://api.openai.com/v1, api_key_env: OPENAI_API_KEY}\n"
+        "  local: {kind: openai_compat, base_url: http://localhost:8001/v1}\n"
+        "  broken: {kind: openai_compat}\n"  # no base_url: baseURL null would break every Start
+    )
+    cat = Catalog(yml)
+    args = ({}, Path("/py"), tmp_path, tmp_path, tmp_path / "p.md", tmp_path)
+    assert "providers" not in config("edit", "openai/gpt-5.4-mini", cat, *args)  # built in: no entry
+    assert "providers" not in config("edit", "", cat, *args)
+    c = config("edit", "local/qwen", cat, *args)
+    assert c["providers"] == {"local": {"package": "@opencode/ai/providers/openai-compatible",
+                                        "settings": {"baseURL": "http://localhost:8001/v1"}, "env": []}}
+    assert "null" not in json.dumps(c)
 
 
 def test_provider_key(cat, tmp_path):
@@ -76,3 +92,10 @@ def test_provider_key(cat, tmp_path):
 def test_config_never_contains_the_key(cat, tmp_path):
     c = config("edit", "openai/gpt-5.4-mini", cat, {}, Path("/py"), tmp_path, tmp_path, tmp_path / "p.md", tmp_path)
     assert "sk-" not in json.dumps(c)
+
+
+def test_a_chosen_provider_without_base_url_is_refused(tmp_path):
+    yml = tmp_path / "models.yaml"
+    yml.write_text("providers:\n  broken: {kind: openai_compat}\n")
+    with pytest.raises(ProviderKeyError, match="broken has no base_url in config/models.yaml"):
+        config("edit", "broken/x", Catalog(yml), {}, Path("/py"), tmp_path, tmp_path, tmp_path / "p.md", tmp_path)

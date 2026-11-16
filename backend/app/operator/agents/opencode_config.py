@@ -61,15 +61,16 @@ def config(mode: str, model: str, catalog: Catalog, harness_env: dict[str, str],
     data["permissions"] = _permissions(mode, tokens_dir, tickets_dir)
     data["instructions"] = [str(prompt_file)]
     data["skills"] = [str(skills_dir)]
-    custom = {
-        name: {
+    # Only the chosen model's provider, and only when OpenCode does not know it: another
+    # entry of models.yaml (one without a base_url, say) never reaches this Start.
+    name = model.split("/", 1)[0] if model else ""
+    p = catalog.providers.get(name)
+    if p is not None and p.kind == "openai_compat" and name not in OPENCODE_BUILTIN_PROVIDERS:
+        if not p.base_url:
+            raise ProviderKeyError(f"{name} has no base_url in config/models.yaml")
+        data["providers"] = {name: {
             "package": _OPENAI_COMPATIBLE,
             "settings": {"baseURL": p.base_url},
             "env": [p.api_key_env] if p.api_key_env else [],
-        }
-        for name, p in catalog.providers.items()
-        if p.kind == "openai_compat" and name not in OPENCODE_BUILTIN_PROVIDERS
-    }
-    if custom:
-        data["providers"] = custom
+        }}
     return data
