@@ -21,6 +21,7 @@ from app.main import create_app
 from app.operator.launcher import Launcher
 from app.operator.service import OperatorService
 from conftest import OperatorClient
+from op_user import as_operator_user
 
 HERE = Path(__file__).resolve().parent
 FAKE_OPENCODE = HERE.parent / "operator" / "fake_opencode.py"
@@ -41,7 +42,7 @@ def fake_log(tmp_path, monkeypatch):
     return log
 
 
-def make_settings(tmp_path):
+def _plain_settings(tmp_path):
     env = tmp_path / ".env"
     env.write_text("OPENAI_API_KEY=sk-test\n")
     return Settings(
@@ -49,15 +50,27 @@ def make_settings(tmp_path):
         tokens_dir=tmp_path / "tokens", tickets_dir=tmp_path / "tickets",
         operator_hosts=["127.0.0.1", "::1", "testclient"],
         claude_sessions_dir=tmp_path / "sessions", claude_projects_dir=tmp_path / "projects",
-        claude_command=[sys.executable, "-c", FAKE_CLAUDE],
-        opencode_command=[sys.executable, str(FAKE_OPENCODE)],
         opencode_poll_s=0.05, opencode_wake_retry_s=0.2,
     )
 
 
+def make_settings(tmp_path, monkeypatch):
+    return as_operator_user(_plain_settings(tmp_path), tmp_path, monkeypatch,
+                            claude=FAKE_CLAUDE, opencode=FAKE_OPENCODE)
+
+
 @pytest.fixture
-def settings(tmp_path, fake_log):
-    return make_settings(tmp_path)
+def settings(tmp_path, fake_log, monkeypatch):
+    return make_settings(tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def settings_2a(tmp_path, fake_log):
+    """The owner's own user: for the tests whose subject is setup 2a itself (deleted with it)."""
+    return _plain_settings(tmp_path).model_copy(update={
+        "claude_command": [sys.executable, "-c", FAKE_CLAUDE],
+        "opencode_command": [sys.executable, str(FAKE_OPENCODE)],
+    })
 
 
 def _app(settings):
@@ -72,6 +85,13 @@ def _app(settings):
 @pytest.fixture
 def client(settings):
     c = _app(settings)
+    yield c
+    c.__exit__(None, None, None)
+
+
+@pytest.fixture
+def client_2a(settings_2a):
+    c = _app(settings_2a)
     yield c
     c.__exit__(None, None, None)
 
@@ -159,7 +179,8 @@ def started_by_this_test(log: Path) -> list[int]:
     return found
 
 
-def test_opencode_start_runs_server_and_pane(client, fake_log, settings):
+def test_opencode_start_runs_server_and_pane(client_2a, fake_log, settings_2a):
+    client, settings = client_2a, settings_2a
     body = _start(client)
     assert body["agent"] == "opencode" and body["session_id"].startswith("ses_")
     st = _status(client)
@@ -238,8 +259,8 @@ def test_start_refused_without_a_model(client, fake_log):
     assert not fake_log.exists()  # no server was started
 
 
-def test_missing_opencode_binary_is_a_409(settings, tmp_path, fake_log):
-    s = settings.model_copy(update={"opencode_command": [str(tmp_path / "no-such-opencode")]})
+def test_missing_opencode_binary_is_a_409(settings_2a, tmp_path, fake_log):
+    s = settings_2a.model_copy(update={"opencode_command": [str(tmp_path / "no-such-opencode")]})
     c = _app(s)
     try:
         r = c.post("/api/workflows/wf/operator/start")
@@ -251,9 +272,9 @@ def test_missing_opencode_binary_is_a_409(settings, tmp_path, fake_log):
         c.__exit__(None, None, None)
 
 
-def test_status_names_the_configured_os_user_while_stopped(settings, tmp_path, client):
-    assert _status(client)["runs_as"] is None
-    s = settings.model_copy(update={"operator_os_user": "harness-operator", "operator_dir": tmp_path / "opfiles"})
+def test_status_names_the_configured_os_user_while_stopped(settings_2a, tmp_path, client_2a):
+    assert _status(client_2a)["runs_as"] is None
+    s = settings_2a.model_copy(update={"operator_os_user": "harness-operator", "operator_dir": tmp_path / "opfiles"})
     c = _app(s)
     try:
         st = _status(c)
@@ -298,13 +319,15 @@ def test_agent_change_waits_for_a_start_in_progress(client, monkeypatch):
     assert client.portal.call(store.get_workflow_settings, "wf")["operator_agent"] == "opencode"
 
 
-NEVER_SERVES = "import os, sys, time\nopen(os.environ['NEVER_PID'], 'w').write(str(os.getpid()))\ntime.sleep(60)\n"
+NEVER_SERVES = "import os, sys, time\nopen(os.environ['FAKE_NEVER_PID'], 'w').write(str(os.getpid()))\ntime.sleep(60)\n"
 
 
 def test_a_server_that_never_gets_healthy_is_stopped_and_refused(settings, tmp_path, monkeypatch):
-    monkeypatch.setenv("NEVER_PID", str(tmp_path / "never.pid"))
-    s = settings.model_copy(update={"opencode_command": [sys.executable, "-c", NEVER_SERVES],
-                                    "opencode_start_timeout_s": 1.0})
+    monkeypatch.setenv("FAKE_NEVER_PID", str(tmp_path / "never.pid"))
+    never = tmp_path / "never_serves.py"
+    never.write_text(NEVER_SERVES)
+    s = as_operator_user(settings, tmp_path, monkeypatch, opencode=never)
+    s = s.model_copy(update={"opencode_start_timeout_s": 1.0})
     c = _app(s)
     try:
         r = c.post("/api/workflows/wf/operator/start")
@@ -325,7 +348,7 @@ def test_opencode_resumes_after_stop(client, captured_spawns, settings):
     assert pane.argv[pane.argv.index("--session") + 1] == sid
     client.post("/api/workflows/wf/operator/stop")
     # Its data gone (the dir deleted), the recorded id is unknown to the server: a fresh session.
-    (settings.tokens_dir / "operator" / "wf" / "opencode" / "data" / "fake-opencode-sessions.json").unlink()
+    (settings.operator_dir / "wf" / "opencode" / "data" / "fake-opencode-sessions.json").unlink()
     _start(client)
     fresh = _status(client)["session_id"]
     assert fresh.startswith("ses_") and fresh != sid
@@ -373,28 +396,9 @@ def client_2b_stubborn(request, settings, tmp_path, monkeypatch):
 
     monkeypatch.setattr(opencode, "STOP_GRACE_S", 0.5)
     monkeypatch.setenv("FAKE_OPENCODE_STUBBORN", "1")
-    monkeypatch.setenv("FAKE_SUDO_FORK", "1")  # sudo runs the command as its child, as real sudo does
     if request.param:  # a root pty monitor between sudo and the command, as sudo-rs runs it
         monkeypatch.setenv("FAKE_SUDO_MONITOR", "1")
-    # Everything here runs as the test's own uid: the operator user is this uid, and the fake
-    # sudo's processes count as root's, as the real ones are.
-    real_uid = opencode._pid_uid
-    monkeypatch.setattr(opencode, "_user_uid", lambda user: os.getuid() if user == "harness-operator" else None)
-    monkeypatch.setattr(opencode, "_pid_uid", lambda pid: 0 if "fake_sudo" in _cmdline(pid) else real_uid(pid))
-    # The walk reads the real uid (sudo counts as root's there); the leftover check reads both,
-    # laid out as real sudo's are: real = the invoking owner, effective = root.
-    real_uids = opencode._pid_uids
-    monkeypatch.setattr(opencode, "_pid_uids",
-                        lambda pid: (os.getuid(), 0) if "fake_sudo" in _cmdline(pid) else real_uids(pid))
-    real_comm = opencode._comm
-    monkeypatch.setattr(opencode, "_comm", lambda pid: "sudo" if "fake_sudo" in _cmdline(pid) else real_comm(pid))
-    wrapper = tmp_path / "opencode"
-    wrapper.write_text(f"#!{sys.executable}\nimport runpy\nrunpy.run_path({str(FAKE_OPENCODE)!r}, run_name='__main__')\n")
-    wrapper.chmod(0o755)
-    s = settings.model_copy(update={
-        "operator_os_user": "harness-operator", "operator_sudo": [sys.executable, str(FAKE_SUDO)],
-        "operator_opencode": wrapper, "operator_dir": tmp_path / "opfiles",
-    })
+    s = settings  # already the harness-operator's, through the fake sudo
     c = _app(s)
     pids: list[int] = []
     c.seen_pids = pids
@@ -606,8 +610,9 @@ def test_status_starting_then_idle(client):
 def test_status_disconnected_when_server_gone(client):
     _start(client)
     wait_state(client, "idle")
-    server = client.app.state.operator.session_for("wf").launched.state.server
-    os.kill(server.pid, signal.SIGKILL)
+    live = client.app.state.operator.session_for("wf")
+    server = live.agent.kill_pids(live.launched, None)[0]  # opencode itself, not the sudo around it
+    os.kill(server, signal.SIGKILL)
     wait_state(client, "disconnected")
     client.post("/api/workflows/wf/operator/stop")
 
@@ -719,23 +724,23 @@ def _sleeper(new_session: bool):
     return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=new_session)
 
 
-def test_a_server_left_by_a_crash_is_killed_at_boot(client, settings):
-    _start(client)
-    live = client.app.state.operator.session_for("wf")
+def test_a_server_left_by_a_crash_is_killed_at_boot(client_2a, settings_2a):
+    _start(client_2a)
+    live = client_2a.app.state.operator.session_for("wf")
     server = live.launched.state.server.pid
-    row = _row(client, live.row_id)
+    row = _row(client_2a, live.row_id)
     assert (row["server_pid"], row["server_start"]) == (server, _start_time(server))
-    assert not list((settings.tokens_dir / "operator").rglob("*.pid"))  # no file names it
-    client.post("/api/workflows/wf/operator/stop")
-    assert _row(client, live.row_id)["server_pid"] is None  # a clean stop clears it
-    _start(client)
-    s = _crash(client)
+    assert not list((settings_2a.tokens_dir / "operator").rglob("*.pid"))  # no file names it
+    client_2a.post("/api/workflows/wf/operator/stop")
+    assert _row(client_2a, live.row_id)["server_pid"] is None  # a clean stop clears it
+    _start(client_2a)
+    s = _crash(client_2a)
     server = s.launched.state.server.pid
     try:
-        assert pid_alive(server) and _row(client, s.row_id)["server_pid"] == server
-        _reboot(client)
+        assert pid_alive(server) and _row(client_2a, s.row_id)["server_pid"] == server
+        _reboot(client_2a)
         _wait(lambda: not pid_alive(server), timeout=3)
-        assert _row(client, s.row_id)["server_pid"] is None
+        assert _row(client_2a, s.row_id)["server_pid"] is None
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(server, signal.SIGKILL)
@@ -757,16 +762,16 @@ def test_a_stale_record_kills_nothing(client):
         other.wait()
 
 
-def test_a_record_naming_a_process_that_is_not_our_server_kills_nothing(client, tmp_path):
+def test_a_record_naming_a_process_that_is_not_our_server_kills_nothing(client_2a, tmp_path):
     plain, leader = _sleeper(False), _sleeper(True)
     try:
-        _record(client, plain.pid, _start_time(plain.pid))  # 2a: not leading its own session
-        _reboot(client)
-        # 2b (the mode comes from the settings, never the row): a session leader that is no sudo
-        _record(client, leader.pid, _start_time(leader.pid))
-        s2b = client.app.state.operator.settings.model_copy(
+        _record(client_2a, plain.pid, _start_time(plain.pid))  # 2a: not leading its own session
+        _reboot(client_2a)
+        # 2b (the mode comes from the settings_2a, never the row): a session leader that is no sudo
+        _record(client_2a, leader.pid, _start_time(leader.pid))
+        s2b = client_2a.app.state.operator.settings.model_copy(
             update={"operator_os_user": "harness-operator", "operator_dir": tmp_path / "opfiles"})
-        _reboot(client, s2b)
+        _reboot(client_2a, s2b)
         time.sleep(0.3)
         assert plain.poll() is None and leader.poll() is None
     finally:
@@ -775,7 +780,7 @@ def test_a_record_naming_a_process_that_is_not_our_server_kills_nothing(client, 
             p.wait()
 
 
-def test_a_planted_pid_file_in_2b_is_never_read(client, tmp_path):
+def test_a_planted_pid_file_in_2b_is_never_read(client_2a, tmp_path):
     # In 2b the work dirs are 2775 on the owner's machine: harness-operator can write this file.
     work = tmp_path / "opfiles" / "wf"
     work.mkdir(parents=True)
@@ -785,10 +790,10 @@ def test_a_planted_pid_file_in_2b_is_never_read(client, tmp_path):
         for name in ("opencode-server.pid", "opencode/server.pid"):
             (work / name).parent.mkdir(parents=True, exist_ok=True)
             (work / name).write_text(json.dumps({"pid": leader.pid, "start": _start_time(leader.pid), "os_user": None}))
-        s2b = client.app.state.operator.settings.model_copy(
+        s2b = client_2a.app.state.operator.settings.model_copy(
             update={"operator_os_user": "harness-operator", "operator_dir": tmp_path / "opfiles"})
-        _reboot(client, s2b)
-        _reboot(client)  # nor in 2a
+        _reboot(client_2a, s2b)
+        _reboot(client_2a)  # nor in 2a
         time.sleep(0.3)
         assert leader.poll() is None
     finally:
@@ -819,8 +824,8 @@ def test_a_2b_server_left_by_a_crash_is_killed_at_boot(client_2b_stubborn, tmp_p
     assert _row(c, live.row_id)["server_pid"] is None
 
 
-def test_symlinks_planted_in_the_shared_dir_are_not_followed(client, settings, tmp_path):
-    oc = settings.tokens_dir / "operator" / "wf" / "opencode"
+def test_symlinks_planted_in_the_shared_dir_are_not_followed(client_2a, settings_2a, tmp_path):
+    oc = settings_2a.tokens_dir / "operator" / "wf" / "opencode"
     oc.mkdir(parents=True)
     owner_file, owner_dir = tmp_path / "owner-file", tmp_path / "owner-dir"
     owner_file.write_text("the owner's\n")
@@ -829,16 +834,16 @@ def test_symlinks_planted_in_the_shared_dir_are_not_followed(client, settings, t
     owner_dir.chmod(0o755)
     (oc / "server.log").symlink_to(owner_file)
     (oc / "config").symlink_to(owner_dir, target_is_directory=True)
-    _start(client)
+    _start(client_2a)
     try:
         assert owner_file.read_text() == "the owner's\n" and owner_file.stat().st_mode & 0o777 == 0o644
         assert owner_dir.stat().st_mode & 0o7777 == 0o755
         assert not (oc / "server.log").is_symlink() and not (oc / "config").is_symlink()
     finally:
-        client.post("/api/workflows/wf/operator/stop")
+        client_2a.post("/api/workflows/wf/operator/stop")
 
 
-def test_the_record_stays_when_the_leftover_survives_its_sigkill(client, monkeypatch):
+def test_the_record_stays_when_the_leftover_survives_its_sigkill(client_2a, monkeypatch):
     from app.operator.agents import opencode
 
     leader = _sleeper(True)
@@ -850,10 +855,10 @@ def test_the_record_stays_when_the_leftover_survives_its_sigkill(client, monkeyp
     monkeypatch.setattr(opencode, "_gone", never_gone)
     monkeypatch.setattr(opencode.os, "killpg", lambda pid, sig: sent.append(sig))
     try:
-        row_id = _record(client, leader.pid, _start_time(leader.pid))
-        _reboot(client)
+        row_id = _record(client_2a, leader.pid, _start_time(leader.pid))
+        _reboot(client_2a)
         assert sent == [signal.SIGTERM, signal.SIGKILL]
-        assert _row(client, row_id)["server_pid"] == leader.pid  # the next boot tries again
+        assert _row(client_2a, row_id)["server_pid"] == leader.pid  # the next boot tries again
     finally:
         leader.kill()
         leader.wait()

@@ -1,3 +1,6 @@
+import sys
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -5,6 +8,9 @@ import app.sandbox
 from app.config import Settings
 from app.main import create_app
 from sandbox_fake import PassthroughSandbox
+
+# tests/operator has no package (its name would shadow the stdlib module): helpers import by bare name.
+sys.path.insert(0, str(Path(__file__).parent / "operator"))
 
 # Tests never read the developer's real .env (it may set HARNESS_OPERATOR_OS_USER and friends).
 Settings.model_config["env_file"] = None

@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.main import create_app
 from conftest import OperatorClient
+from op_user import as_operator_user
 from runs_helpers import edge, human_workflow, save, start, wait_status
 from test_ws import _recv
 
@@ -26,13 +27,13 @@ FAKE_CLAUDE = (
 
 
 @pytest.fixture
-def settings(tmp_path):
-    return Settings(
+def settings(tmp_path, monkeypatch):
+    s = Settings(
         workflows_dir=tmp_path / "wf", data_dir=tmp_path / "data", env_file=tmp_path / ".env",
         tokens_dir=tmp_path / "tokens", operator_hosts=["127.0.0.1", "::1", "testclient"],
         claude_sessions_dir=tmp_path / "sessions", claude_projects_dir=tmp_path / "projects",
-        claude_command=[sys.executable, "-c", FAKE_CLAUDE],
     )
+    return as_operator_user(s, tmp_path, monkeypatch, claude=FAKE_CLAUDE)
 
 
 @pytest.fixture
@@ -43,21 +44,39 @@ def client(settings):
 
 
 @pytest.fixture
+def settings_2a(tmp_path):
+    """The owner's own user: for the tests whose subject is setup 2a itself (deleted with it)."""
+    return Settings(
+        workflows_dir=tmp_path / "wf", data_dir=tmp_path / "data", env_file=tmp_path / ".env",
+        tokens_dir=tmp_path / "tokens", operator_hosts=["127.0.0.1", "::1", "testclient"],
+        claude_sessions_dir=tmp_path / "sessions", claude_projects_dir=tmp_path / "projects",
+        claude_command=[sys.executable, "-c", FAKE_CLAUDE],
+    )
+
+
+@pytest.fixture
+def client_2a(settings_2a):
+    with TestClient(create_app(settings_2a)) as c:
+        c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+        yield c
+
+
+@pytest.fixture
 def operator(client):
     return OperatorClient(client, "flow")
 
 
-def test_boot_revokes_leftover_operator_tokens_and_mcp_configs(settings):
+def test_boot_revokes_leftover_operator_tokens_and_mcp_configs(settings_2a):
     """No operator process outlives the backend in 2a: what a crash left behind is cleared."""
     from app.tokens import TokenStore
 
-    leftover = TokenStore(settings.tokens_dir).issue_operator("flow")
-    mcp = settings.tokens_dir / "operator" / "flow" / "mcp.json"
+    leftover = TokenStore(settings_2a.tokens_dir).issue_operator("flow")
+    mcp = settings_2a.tokens_dir / "operator" / "flow" / "mcp.json"
     mcp.parent.mkdir(parents=True)
     mcp.write_text("{}")
     keep = mcp.parent / "settings.json"
     keep.write_text("{}")
-    with TestClient(create_app(settings)) as c:
+    with TestClient(create_app(settings_2a)) as c:
         r = c.get("/api/workflows", headers={"Authorization": f"Bearer {leftover}"})
         assert r.status_code == 401
         assert not mcp.exists() and keep.exists()
@@ -97,7 +116,7 @@ def test_status_when_never_started(client):
     assert _status(client) == {
         "agent": "claude_code", "model": "", "mode": "edit", "wake_on_run_end": True, "state": "stopped", "pid": None,
         "session_id": None, "started_at": None, "pending_wakes": 0, "open_escalations": 0,
-        "os_user": None, "runs_as": None, "has_menus": True,
+        "os_user": None, "runs_as": "harness-operator", "has_menus": True,
     }
 
 
@@ -122,24 +141,24 @@ def _mcp_config(settings):
     return settings.tokens_dir / "operator" / "flow" / "mcp.json"
 
 
-def test_operator_files_live_outside_the_repo_and_go_with_the_session(client, settings):
+def test_operator_files_live_outside_the_repo_and_go_with_the_session(client_2a, settings_2a):
     from app.config import REPO
 
-    _start(client)
-    argv = _wait(lambda: b"argv:" in _scrollback(client) and _scrollback(client)).decode()
-    mcp = _mcp_config(settings)
+    _start(client_2a)
+    argv = _wait(lambda: b"argv:" in _scrollback(client_2a) and _scrollback(client_2a)).decode()
+    mcp = _mcp_config(settings_2a)
     assert mcp.is_file() and f"--mcp-config {mcp}" in argv
     assert not mcp.resolve().is_relative_to(REPO)
-    assert client.app.state.tokens.resolve(json.loads(mcp.read_text())["mcpServers"]["harness"]["env"]["HARNESS_OPERATOR_TOKEN"])
-    client.post("/api/workflows/flow/operator/stop")
+    assert client_2a.app.state.tokens.resolve(json.loads(mcp.read_text())["mcpServers"]["harness"]["env"]["HARNESS_OPERATOR_TOKEN"])
+    client_2a.post("/api/workflows/flow/operator/stop")
     assert not mcp.exists()
 
 
-def test_mcp_config_removed_when_process_exits_on_its_own(client, settings):
-    pid = _start(client)["pid"]
-    assert _mcp_config(settings).is_file()
+def test_mcp_config_removed_when_process_exits_on_its_own(client_2a, settings_2a):
+    pid = _start(client_2a)["pid"]
+    assert _mcp_config(settings_2a).is_file()
     os.kill(pid, signal.SIGKILL)
-    _wait(lambda: not _mcp_config(settings).exists())
+    _wait(lambda: not _mcp_config(settings_2a).exists())
 
 
 def test_harness_variables_are_not_passed_to_claude(client, monkeypatch):
@@ -157,24 +176,24 @@ def test_start_twice_conflicts(client):
     client.post("/api/workflows/flow/operator/stop")
 
 
-def test_session_file_drives_idle_and_resume(client, settings):
-    pid = _start(client)["pid"]
-    assert _status(client)["state"] == "starting"
-    settings.claude_sessions_dir.mkdir(parents=True)
-    (settings.claude_sessions_dir / f"{pid}.json").write_text(json.dumps({"sessionId": "s1", "status": "idle"}))
-    status = _status(client)
+def test_session_file_drives_idle_and_resume(client_2a, settings_2a):
+    pid = _start(client_2a)["pid"]
+    assert _status(client_2a)["state"] == "starting"
+    settings_2a.claude_sessions_dir.mkdir(parents=True)
+    (settings_2a.claude_sessions_dir / f"{pid}.json").write_text(json.dumps({"sessionId": "s1", "status": "idle"}))
+    status = _status(client_2a)
     assert status["state"] == "idle" and status["session_id"] == "s1"
-    assert _last_session(client)["session_id"] == "s1"
-    (settings.claude_sessions_dir / f"{pid}.json").write_text(json.dumps({"sessionId": "s1", "status": "busy"}))
-    assert _status(client)["state"] == "busy"
-    client.post("/api/workflows/flow/operator/stop")
+    assert _last_session(client_2a)["session_id"] == "s1"
+    (settings_2a.claude_sessions_dir / f"{pid}.json").write_text(json.dumps({"sessionId": "s1", "status": "busy"}))
+    assert _status(client_2a)["state"] == "busy"
+    client_2a.post("/api/workflows/flow/operator/stop")
     # Claude Code has a persisted transcript for s1, so the restart resumes it.
-    (settings.claude_projects_dir / "proj").mkdir(parents=True, exist_ok=True)
-    (settings.claude_projects_dir / "proj" / "s1.jsonl").write_text("{}\n")
-    _start(client)
-    argv = _wait(lambda: b"argv:" in _scrollback(client) and _scrollback(client))
+    (settings_2a.claude_projects_dir / "proj").mkdir(parents=True, exist_ok=True)
+    (settings_2a.claude_projects_dir / "proj" / "s1.jsonl").write_text("{}\n")
+    _start(client_2a)
+    argv = _wait(lambda: b"argv:" in _scrollback(client_2a) and _scrollback(client_2a))
     assert b"--resume s1" in argv
-    client.post("/api/workflows/flow/operator/stop")
+    client_2a.post("/api/workflows/flow/operator/stop")
 
 
 def test_restart_without_a_transcript_starts_fresh(client, settings):
@@ -703,20 +722,14 @@ STUBBORN_CLAUDE = (
 
 
 @pytest.fixture
-def os_user_client(settings, tmp_path):
-    claude = tmp_path / "claude"
-    claude.write_text(f"#!{sys.executable}\n{STUBBORN_CLAUDE}")
-    claude.chmod(0o755)
-    s = settings.model_copy(update={
-        "operator_os_user": "harness-operator", "operator_sudo": [sys.executable, FAKE_SUDO],
-        "operator_claude": claude, "operator_python": Path("/opt/mcp-venv/bin/python"),
-        "operator_dir": tmp_path / "opfiles",
-    })
+def os_user_client(settings, tmp_path, monkeypatch):
+    s = as_operator_user(settings, tmp_path, monkeypatch, claude=STUBBORN_CLAUDE)
+    s = s.model_copy(update={"operator_python": Path("/opt/mcp-venv/bin/python")})
     with TestClient(create_app(s)) as c:
         c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
         yield c
     # A stop before any report cannot kill it (that needs the reported pid): reap it here.
-    pids = tmp_path / "claude.pids"
+    pids = tmp_path / "bin" / "claude.pids"
     for pid in pids.read_text().split() if pids.exists() else []:
         with contextlib.suppress(ProcessLookupError):
             os.kill(int(pid), signal.SIGKILL)
@@ -736,10 +749,10 @@ def test_an_os_user_session_runs_through_sudo_and_records_the_user(os_user_clien
     assert _status(client)["os_user"] is None
 
 
-def test_a_session_without_an_os_user_records_none(client):
-    assert _start(client)["os_user"] is None
-    assert _last_session(client)["os_user"] is None
-    client.post("/api/workflows/flow/operator/stop")
+def test_a_session_without_an_os_user_records_none(client_2a):
+    assert _start(client_2a)["os_user"] is None
+    assert _last_session(client_2a)["os_user"] is None
+    client_2a.post("/api/workflows/flow/operator/stop")
 
 
 def test_stop_hangs_up_then_kills_the_reported_pid(os_user_client, tmp_path):
@@ -752,7 +765,7 @@ def test_stop_hangs_up_then_kills_the_reported_pid(os_user_client, tmp_path):
     assert client.post("/api/workflows/flow/operator/stop").status_code == 202
     assert time.monotonic() - started < 5.0 + 2
     assert _status(client)["state"] == "stopped"
-    assert (tmp_path / "claude.hup").exists()
+    assert (tmp_path / "bin" / "claude.hup").exists()
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
 
@@ -763,7 +776,7 @@ HUP_EXITS_CLAUDE = "import sys, time\nprint('argv:' + ' '.join(sys.argv[1:]), fl
 def test_os_user_stop_before_any_report_hangs_up_and_never_signals_sudo(os_user_client, tmp_path, monkeypatch):
     import app.operator.launcher as launcher
 
-    (tmp_path / "claude").write_text(f"#!{sys.executable}\n{HUP_EXITS_CLAUDE}")
+    (tmp_path / "bin" / "claude").write_text(f"#!{sys.executable}\n{HUP_EXITS_CLAUDE}")
     client = os_user_client
     _start(client)
     _wait(lambda: b"argv:" in _scrollback(client))
@@ -804,7 +817,7 @@ def test_os_user_stop_when_the_kill_fails_is_bounded(os_user_client, monkeypatch
 
 
 def test_start_with_an_os_user_and_no_operator_dir_is_a_clear_409(settings):
-    s = settings.model_copy(update={"operator_os_user": "no-such-harness-user"})
+    s = settings.model_copy(update={"operator_os_user": "no-such-harness-user", "operator_dir": None})
     with TestClient(create_app(s)) as c:
         c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
         r = c.post("/api/workflows/flow/operator/start")
@@ -815,7 +828,7 @@ def test_start_with_an_os_user_and_no_operator_dir_is_a_clear_409(settings):
 
 
 def test_start_with_a_missing_os_user_is_a_clear_409(settings, tmp_path):
-    s = settings.model_copy(update={"operator_os_user": "no-such-harness-user",
+    s = settings.model_copy(update={"operator_os_user": "no-such-harness-user", "operator_claude": None,
                                     "operator_dir": tmp_path / "opfiles"})
     with TestClient(create_app(s)) as c:
         c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
@@ -858,12 +871,11 @@ def test_with_an_os_user_the_owners_transcripts_do_not_make_a_session_resumable(
     os_user_client.post("/api/workflows/flow/operator/stop")
 
 
-def test_a_resume_that_exits_before_reporting_is_not_tried_again(settings):
+def test_a_resume_that_exits_before_reporting_is_not_tried_again(settings, tmp_path, monkeypatch):
     """A claude that aborts on --resume exits on its own before its MCP server reports:
     that id is not resumable, so the next Start begins a fresh conversation."""
-    s = settings.model_copy(update={
-        "claude_command": [sys.executable, "-c", "import sys; print('argv:' + ' '.join(sys.argv[1:]), flush=True)"],
-    })
+    s = as_operator_user(settings, tmp_path / "exits", monkeypatch,
+                         claude="import sys; print('argv:' + ' '.join(sys.argv[1:]), flush=True)\n")
     with TestClient(create_app(s)) as c:
         c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
         _seed_session(c, os_user=None, session_id=S9, resumable=True)

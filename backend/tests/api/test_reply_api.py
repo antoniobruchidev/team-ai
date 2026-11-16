@@ -1,5 +1,4 @@
 import json
-import sys
 
 import pytest
 from fastapi.testclient import TestClient
@@ -7,19 +6,20 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.main import create_app
 from conftest import OperatorClient
+from op_user import as_operator_user
 from test_operator_api import CHANNEL, _wait
 
 URL = "/api/workflows/flow/operator/reply"
 
 
 @pytest.fixture
-def settings(tmp_path):
-    return Settings(
+def settings(tmp_path, monkeypatch):
+    s = Settings(
         workflows_dir=tmp_path / "wf", data_dir=tmp_path / "data", env_file=tmp_path / ".env",
         tokens_dir=tmp_path / "tokens", operator_hosts=["127.0.0.1", "::1", "testclient"],
         claude_sessions_dir=tmp_path / "sessions", claude_projects_dir=tmp_path / "projects",
-        claude_command=[sys.executable, "-c", "pass"],
     )
+    return as_operator_user(s, tmp_path, monkeypatch, claude="pass\n")
 
 
 @pytest.fixture

@@ -339,8 +339,8 @@ def test_key_409_when_the_operator_has_no_menus(client, proc):
 
 
 @pytest.fixture
-def opencode_client(tmp_path, fake_log):
-    c = _opencode_app(_opencode_settings(tmp_path))
+def opencode_client(tmp_path, fake_log, monkeypatch):
+    c = _opencode_app(_opencode_settings(tmp_path, monkeypatch))
     c.app.state.transcriber = FakeTranscriber("hello from the fake transcriber")
     yield c
     c.__exit__(None, None, None)

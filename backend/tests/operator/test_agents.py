@@ -10,6 +10,7 @@ from app.operator.launcher import Launcher
 from app.operator.service import OperatorService
 from app.store.runs import RunStore
 from app.tokens import TokenStore
+from op_user import as_operator_user
 
 # Prints its argv once, then echoes stdin lines: stands in for `claude` in a PTY.
 FAKE_CLAUDE = (
@@ -19,13 +20,13 @@ FAKE_CLAUDE = (
 
 
 @pytest.fixture
-def tmp_settings(tmp_path):
-    return Settings(
+def tmp_settings(tmp_path, monkeypatch):
+    s = Settings(
         workflows_dir=tmp_path / "wf", data_dir=tmp_path / "data", env_file=tmp_path / ".env",
         tokens_dir=tmp_path / "tokens", tickets_dir=tmp_path / "tickets",
         claude_sessions_dir=tmp_path / "sessions", claude_projects_dir=tmp_path / "projects",
-        claude_command=[sys.executable, "-c", FAKE_CLAUDE],
     )
+    return as_operator_user(s, tmp_path, monkeypatch, claude=FAKE_CLAUDE)
 
 
 @pytest.fixture
