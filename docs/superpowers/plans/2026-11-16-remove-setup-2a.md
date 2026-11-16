@@ -22,7 +22,7 @@ the spec and all three plans.
 
 - Run tests only through `scripts/test.sh` (backend, from `backend/` with `PYTHONPATH=$PWD`) and
   `scripts/test-web.sh` (frontend). Never run bare `pytest` or `vitest`.
-- Work in the worktree `/media/dev/team-ai-codex`, never in `/media/dev/team-ai`. The live backend
+- Work in the worktree `<worktree>`, never in `<main checkout>`. The live backend
   runs there.
 - Commit after every task with the message the task gives. End each commit message with
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
@@ -302,7 +302,7 @@ git commit -m "docs(operator): one setup: the Operator always runs as harness-op
 ### After the last task
 
 - Run the eyeball step from the skill: file one check, after the commit, with
-  `checkout=/media/dev/team-ai-codex` and feature `remove-setup-2a`.
+  `checkout=<worktree>` and feature `remove-setup-2a`.
   - Title: "Start without setup 2b names the setup script".
   - Path: `/?workflow=example-loop`.
   - Steps: with `HARNESS_OPERATOR_OS_USER` removed from `.env` and the backend restarted, click

@@ -23,7 +23,7 @@ and attaches the real credential.
 proxy for OpenCode".
 
 **Branch:** `feat/opencode-key-proxy`, from `main` after Part 2 is merged. Worktree
-`/media/dev/team-ai-codex`.
+`<worktree>`.
 
 ## Global Constraints
 
@@ -344,7 +344,7 @@ proxy for OpenCode".
 
 ### After the last task
 
-File eyeball checks after the commit, with `checkout=/media/dev/team-ai-codex`, feature
+File eyeball checks after the commit, with `checkout=<worktree>`, feature
 `opencode-key-proxy`, path `/?workflow=example-loop`. They apply after merge, `npm run build`, a
 backend restart and a setup-script re-run:
 1. An OpenCode Operator with `openai/gpt-5.4-mini` starts and answers a wake through the proxy.

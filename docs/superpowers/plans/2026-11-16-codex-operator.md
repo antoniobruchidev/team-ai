@@ -24,7 +24,7 @@ like the other agents.
 adapter", plus "What the spike proved" and "Left to the builder".
 
 **Branch:** `feat/codex-operator`, from `main` after Part 1 (`feat/remove-setup-2a`) is merged.
-Worktree `/media/dev/team-ai-codex`.
+Worktree `<worktree>`.
 
 **Runs locally only.** Task 2 needs the owner, `sudo` and a real Codex sign-in. It cannot run in a
 cloud session.
@@ -33,7 +33,7 @@ cloud session.
 
 - Tests run only through `scripts/test.sh` / `scripts/test-web.sh`. Never run bare `pytest` or
   `vitest`.
-- Work in the worktree, never in `/media/dev/team-ai`. Commit after every task with the message the
+- Work in the worktree, never in `<main checkout>`. Commit after every task with the message the
   task gives, ending with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - The repo is public. Commits carry no hostnames, IPs, local paths or secrets.
 - No real `codex` and no paid call in the automated tests.
@@ -478,7 +478,7 @@ fallback where it names one:
 
 ### After the last task
 
-File eyeball checks after the commit, with `checkout=/media/dev/team-ai-codex`, feature
+File eyeball checks after the commit, with `checkout=<worktree>`, feature
 `codex-operator`, path `/?workflow=example-loop`, one claim each. They apply after merge,
 `npm run build` and a backend restart in the main checkout:
 1. Choosing Codex and starting shows Codex in the pane, and the badge reads `idle · Codex`.
