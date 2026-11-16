@@ -37,8 +37,17 @@ class FakeTranscriber:
 
 @pytest.fixture
 def proc(client):
+    from types import SimpleNamespace
+
+    from app.operator.agents.base import Launched
+    from app.operator.agents.claude_code import ClaudeCodeAgent
+
     p = FakeProc()
     client.app.state.operator.process = lambda slug: p if slug == "flow" else None
+    # Voice and keys reach the session's agent; the fake session's agent is Claude Code's.
+    session = SimpleNamespace(agent=ClaudeCodeAgent(client.app.state.settings),
+                              launched=Launched(proc=p, session_id=None, files=[]))
+    client.app.state.operator.session_for = lambda slug: session if slug == "flow" else None
     return p
 
 
@@ -310,3 +319,13 @@ def test_send_key_runs_on_the_event_loop():
     from app.api.voice import send_key
 
     assert inspect.iscoroutinefunction(send_key)
+
+
+def test_key_409_when_the_operator_has_no_menus(client, proc):
+    from types import SimpleNamespace
+
+    client.app.state.operator.session_for("flow").agent = SimpleNamespace(has_menus=False)
+    r = client.post("/api/workflows/flow/operator/key", json={"key": "1"})
+    assert r.status_code == 409
+    assert r.json()["detail"] == "this Operator has no menus"
+    assert proc.writes == []

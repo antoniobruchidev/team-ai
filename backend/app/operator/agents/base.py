@@ -1,0 +1,52 @@
+"""The interface every Operator agent implements: how it launches, what its pane needs, how text and
+wakes reach it, which pids a stop kills."""
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+from app.operator.launcher import PtyProcess
+
+
+@dataclass
+class LaunchContext:
+    slug: str
+    mode: str            # "edit" | "monitor"
+    model: str           # operator_model; "" for the agent's default
+    token: str           # this Start's operator token
+    resume: str | None   # a session id that passed valid_session_id and resumable
+    os_user: str | None
+    work: Path           # the per-workflow operator dir
+    perm: int            # files.file_mode(settings)
+
+
+@dataclass
+class Launched:
+    proc: PtyProcess              # the process shown in the pane
+    session_id: str | None        # known at launch (OpenCode); None until reported (Claude Code)
+    files: list[Path]             # deleted when the session closes (Claude Code: mcp.json)
+    state: Any = None             # adapter-private per-session state
+
+
+class OperatorAgent(Protocol):
+    name: str                     # "claude_code" | "opencode"
+    pushes_wakes: bool            # True: the service pushes wakes through deliver()
+    has_menus: bool               # True: the owner's menu keys and the phone's choice buttons apply
+
+    def valid_session_id(self, sid: str) -> bool: ...
+
+    def resumable(self, sid: str, recorded: bool) -> bool: ...
+
+    async def launch(self, ctx: LaunchContext) -> Launched: ...
+
+    def on_output(self, launched: Launched, scrollback: bytes) -> bytes | None: ...  # bytes to write back
+
+    async def deliver(self, launched: Launched, wake: dict, busy: bool) -> bool: ...  # push agents only
+
+    def state(self, launched: Launched) -> str | None: ...  # "idle"|"busy"|"disconnected"|None (unknown)
+
+    async def send_text(self, launched: Launched, proc: PtyProcess, text: str) -> None: ...
+
+    def kill_pids(self, launched: Launched, reported_pid: int | None) -> list[int]: ...
+
+    async def close(self, launched: Launched) -> None: ...  # stop helpers and loops; idempotent
