@@ -28,6 +28,9 @@ export const KEY_NOTE = "This Operator can read its provider's API key. Set a sp
 export interface OperatorState {
   status: OperatorStatus | null
   error: string | null
+  /** The error came from a status poll, so the next poll that succeeds clears it. An error from
+   * an action (Start, Stop, a mode or agent switch) stays until the next action. */
+  errorFromPoll: boolean
   paneOpen: boolean
   load: (slug: string) => Promise<void>
   start: (slug: string) => Promise<void>
@@ -43,32 +46,34 @@ export interface OperatorState {
 let timer: ReturnType<typeof setInterval> | null = null
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+const cleared = { error: null, errorFromPoll: false }
 
 export const useOperator = create<OperatorState>()((set, get) => {
   const act = async (call: () => Promise<OperatorStatus | void>, slug: string) => {
     try {
       const status = await call()
-      if (status) set({ status, error: null })
+      set(status ? { status, ...cleared } : cleared)
       await get().load(slug)
     } catch (e) {
-      set({ error: message(e) })
+      set({ error: message(e), errorFromPoll: false })
     }
   }
 
   return {
     status: null,
     error: null,
+    errorFromPoll: false,
     paneOpen: false,
 
     load: async (slug) => {
       try {
         const before = get().status?.open_escalations ?? 0
         const status = await api.operator(slug)
-        set({ status, error: null })
+        set(get().errorFromPoll ? { status, ...cleared } : { status })
         // An acknowledgement after a run ended is stored without a stream to carry it.
         if (status.open_escalations < before) await useRun.getState().reload()
       } catch (e) {
-        set({ error: message(e) })
+        set({ error: message(e), errorFromPoll: true })
       }
     },
 
@@ -86,18 +91,18 @@ export const useOperator = create<OperatorState>()((set, get) => {
 
     setMode: async (slug, mode) => {
       try {
-        set({ status: await api.setOperatorMode(slug, mode), error: null })
+        set({ status: await api.setOperatorMode(slug, mode), ...cleared })
       } catch (e) {
-        set({ error: message(e) })
+        set({ error: message(e), errorFromPoll: false })
       }
     },
 
     setAgent: async (slug, agent, model) => {
       try {
-        set({ status: await api.setOperatorAgent(slug, agent, model), error: null })
+        set({ status: await api.setOperatorAgent(slug, agent, model), ...cleared })
         return true
       } catch (e) {
-        set({ error: message(e) })
+        set({ error: message(e), errorFromPoll: false })
         return false
       }
     },

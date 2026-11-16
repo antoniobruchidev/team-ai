@@ -42,7 +42,7 @@ beforeEach(() => {
   emit.mockResolvedValue(true)
   vi.mocked(api.operatorModels).mockResolvedValue(['openai/gpt-5.5'])
   useWorkflow.setState({ workflow: { slug: 'wf' } as Workflow })
-  useOperator.setState({ status: status(), error: null, paneOpen: false, setMode, start, stop: vi.fn() })
+  useOperator.setState({ status: status(), error: null, errorFromPoll: false, paneOpen: false, setMode, start, stop: vi.fn() })
   useRun.setState({ ...initialRunData(), emit, done })
 })
 
