@@ -202,14 +202,19 @@ class HarnessMcp:
         slug: str,
         channel: Callable[[], AsyncIterator[dict]] | None,
         channel_retry_s: float = 2.0,
+        channel_grace_s: float = 8.0,
     ) -> None:
         """`channel()` yields wake frames `{"id", "content", "meta"}`; the object also has
         `delivered(id)` (sync or async), called once each wake has been written out. When the
-        feed fails, `channel()` is called again after `channel_retry_s`."""
+        feed fails, `channel()` is called again after `channel_retry_s`. No wake is written before
+        `channel_grace_s` after `initialized`, because Claude Code drops a channel notification
+        that arrives while it is still starting. The feed itself opens at once (WsChannel sends
+        the session report on connect); a wake is acknowledged only once it is written."""
         self.api = api
         self.slug = slug
         self.channel = channel
         self.channel_retry_s = channel_retry_s
+        self.channel_grace_s = channel_grace_s
         self._writer: asyncio.StreamWriter | None = None
         self._write_lock = asyncio.Lock()
         self._channel_task: asyncio.Task | None = None
@@ -302,6 +307,9 @@ class HarnessMcp:
     async def _pump_channel(self) -> None:
         """Writes each wake out as a channel notification, for as long as the session lasts:
         a malformed wake is skipped and a failed feed is restarted after channel_retry_s."""
+        # Once per session: ticket 26's live wake was written 0.47 s after a relaunch and lost.
+        loop = asyncio.get_running_loop()
+        writable_at = loop.time() + self.channel_grace_s
         while True:
             try:
                 async for wake in self.channel():
@@ -309,6 +317,7 @@ class HarnessMcp:
                             or "id" not in wake:
                         log.warning("harness mcp: skipping a malformed wake: %r", wake)
                         continue
+                    await asyncio.sleep(max(0.0, writable_at - loop.time()))
                     await self._send({
                         "jsonrpc": "2.0",
                         "method": CHANNEL_METHOD,

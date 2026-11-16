@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import json
 import os
 
@@ -22,6 +23,7 @@ class FakeChannel:
         self.wakes = wakes
         self.acked: list[int] = []
         self.acked_event = asyncio.Event()
+        self.calls = 0
 
     async def _gen(self):
         for w in self.wakes:
@@ -29,6 +31,7 @@ class FakeChannel:
         await asyncio.Event().wait()
 
     def __call__(self):
+        self.calls += 1
         return self._gen()
 
     async def delivered(self, wake_id):
@@ -217,7 +220,7 @@ async def test_channel_wake_is_written_and_acknowledged(api, owner):
     wake = {"type": "wake", "id": 7, "content": "Wake: workflow flow ...",
             "meta": {"wake_id": 7, "run_id": "r1"}}
     channel = FakeChannel([wake])
-    async with Session(HarnessMcp(api, "flow", channel)) as s:
+    async with Session(HarnessMcp(api, "flow", channel, channel_grace_s=0)) as s:
         await s.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})
         await s.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         msg = await s.recv()
@@ -259,13 +262,73 @@ async def test_channel_pump_survives_malformed_wakes_and_errors(api, owner):
     await _save(owner, [])
     good = {"type": "wake", "id": 9, "content": "Wake: ...", "meta": {"wake_id": "9"}}
     channel = FlakyChannel(good)
-    async with Session(HarnessMcp(api, "flow", channel, channel_retry_s=0.01)) as s:
+    async with Session(HarnessMcp(api, "flow", channel, channel_retry_s=0.01, channel_grace_s=0)) as s:
         await s.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})
         await s.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         msg = await s.recv()
         assert msg["params"] == {"content": "Wake: ...", "meta": {"wake_id": "9"}}
         await asyncio.wait_for(channel.acked_event.wait(), 5)
     assert channel.acked == [9] and channel.calls == 2
+
+
+WAKE = {"type": "wake", "id": 7, "content": "Wake: workflow flow ...", "meta": {"wake_id": "7"}}
+
+
+async def _initialized(s):
+    await s.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})
+    await s.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+
+async def test_channel_waits_the_grace_before_the_first_wake(api, owner):
+    # A relaunched Claude Code drops a channel notification that arrives while it is starting.
+    await _save(owner, [])
+    channel = FakeChannel([WAKE])
+    async with Session(HarnessMcp(api, "flow", channel, channel_grace_s=0.5)) as s:
+        await _initialized(s)
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(s.reader.readline(), 0.3)
+        assert channel.acked == []
+        msg = await s.recv()
+        assert msg["method"] == "notifications/claude/channel"
+        assert msg["params"] == {"content": WAKE["content"], "meta": WAKE["meta"]}
+        await asyncio.wait_for(channel.acked_event.wait(), 5)
+        assert channel.acked == [7]
+
+
+async def test_tools_answer_during_channel_grace(api, owner):
+    await _save(owner, [])
+    channel = FakeChannel([WAKE])
+    async with Session(HarnessMcp(api, "flow", channel, channel_grace_s=5)) as s:
+        await _initialized(s)
+        res = await s.call("get_workflow")
+        assert not res.get("isError")
+        assert channel.acked == []
+
+
+async def test_channel_session_closed_during_grace_writes_nothing(api, owner):
+    await _save(owner, [])
+    channel = FakeChannel([WAKE])
+    async with Session(HarnessMcp(api, "flow", channel, channel_grace_s=5)) as s:
+        await _initialized(s)
+    assert channel.acked == []
+
+
+async def test_channel_feed_opens_at_once_during_the_grace(api, owner):
+    # WsChannel sends the session report when the feed connects; the backend's resumable flag
+    # and its stop fallback need that report, so only the writing of wakes waits.
+    await _save(owner, [])
+    channel = FakeChannel([WAKE])
+    async with Session(HarnessMcp(api, "flow", channel, channel_grace_s=5)) as s:
+        await _initialized(s)
+        for _ in range(50):
+            if channel.calls:
+                break
+            await asyncio.sleep(0.01)
+        assert channel.calls == 1 and channel.acked == []
+
+
+def test_channel_grace_defaults_to_eight_seconds():
+    assert inspect.signature(HarnessMcp).parameters["channel_grace_s"].default == 8.0
 
 
 def test_channel_url_maps_http_to_ws():
