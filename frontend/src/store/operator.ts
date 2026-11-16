@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { api } from '../api/client'
-import type { OperatorMode, OperatorStatus } from '../types'
+import type { OperatorAgent, OperatorMode, OperatorStatus } from '../types'
 import { useRun } from './run'
 
 const POLL_MS = 3000
@@ -20,6 +20,11 @@ export const modeLimit = (status: OperatorStatus | null): string =>
     ? `Runs as ${status.os_user}: it cannot read your token files or the workflows directory. In edit it can still run code nodes, which run as you.`
     : MODE_LIMIT_2A
 
+export const AGENT_LABEL: Record<OperatorAgent, string> = { claude_code: 'Claude Code', opencode: 'OpenCode' }
+
+/** Shown in 2b (own OS user) for OpenCode, whose key sits in the server's environment. */
+export const KEY_NOTE = "This Operator can read its provider's API key. Set a spending cap on it."
+
 export interface OperatorState {
   status: OperatorStatus | null
   error: string | null
@@ -28,6 +33,7 @@ export interface OperatorState {
   start: (slug: string) => Promise<void>
   stop: (slug: string) => Promise<void>
   setMode: (slug: string, mode: OperatorMode) => Promise<void>
+  setAgent: (slug: string, agent: OperatorAgent, model: string) => Promise<boolean>
   acknowledge: (slug: string) => Promise<void>
   startPolling: (slug: string) => void
   stopPolling: () => void
@@ -83,6 +89,16 @@ export const useOperator = create<OperatorState>()((set, get) => {
         set({ status: await api.setOperatorMode(slug, mode), error: null })
       } catch (e) {
         set({ error: message(e) })
+      }
+    },
+
+    setAgent: async (slug, agent, model) => {
+      try {
+        set({ status: await api.setOperatorAgent(slug, agent, model), error: null })
+        return true
+      } catch (e) {
+        set({ error: message(e) })
+        return false
       }
     },
 

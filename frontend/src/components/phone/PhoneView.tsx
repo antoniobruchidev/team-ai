@@ -114,6 +114,7 @@ export function PhoneFooter({
   /** True while the recorder is recording, reviewing or sending. */
   onBusy?: (busy: boolean) => void
 }) {
+  const hasMenus = useOperator((s) => s.status?.has_menus !== false)
   const [sayIt, setSayIt] = useState(false)
   const [sent, setSent] = useState('')
   const latest = useRef(lines)
@@ -138,7 +139,7 @@ export function PhoneFooter({
     return () => clearTimeout(id)
   }, [sent])
 
-  if (menu && running && !sayIt) {
+  if (menu && hasMenus && running && !sayIt) {
     return (
       <>
         {sent && <div className="rec-hint">{sent}</div>}

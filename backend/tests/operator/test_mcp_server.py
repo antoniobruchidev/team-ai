@@ -8,7 +8,7 @@ import pytest
 
 from app.main import create_app
 from app.operator.mcp_server import (
-    HarnessMcp, WsChannel, channel_url, find_session_file, session_report, stdio_streams,
+    HarnessMcp, WsChannel, _harness_kwargs, channel_url, find_session_file, session_report, stdio_streams,
 )
 
 GOAL = {"id": "goal", "type": "goal", "config": {"objective": "shout", "criteria": ["loud"]}}
@@ -647,3 +647,31 @@ async def test_list_storage_tool(api, owner):
         assert missing["isError"] and "404" in json.dumps(missing)
         await _monitor(owner)
         assert "list_storage" in {t["name"] for t in (await s.request("tools/list"))["result"]["tools"]}
+
+
+async def test_plain_initialize_has_no_claude_channel(api, owner):
+    await _save(owner, [])
+    async with Session(HarnessMcp(api, "flow", None, claude=False)) as s:
+        r = (await s.request("initialize", {"protocolVersion": "2026-07-28"}))["result"]
+        assert r["protocolVersion"] == "2026-07-28"
+        assert r["capabilities"] == {"tools": {}}
+        assert "channel" not in r["instructions"] and "[harness wake]" in r["instructions"]
+
+
+async def test_claude_initialize_unchanged(api, owner):
+    await _save(owner, [])
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        r = (await s.request("initialize", {"protocolVersion": "2025-11-25"}))["result"]
+        assert "claude/channel" in r["capabilities"]["experimental"]
+
+
+async def test_plain_tools_list_works(api, owner):
+    await _save(owner, [])
+    async with Session(HarnessMcp(api, "flow", None, claude=False)) as s:
+        names = {t["name"] for t in (await s.request("tools/list"))["result"]["tools"]}
+        assert {"emit", "done", "add_node", "get_workflow", "get_mode"} <= names
+
+
+def test_main_picks_plain_mode_for_opencode():
+    assert _harness_kwargs({"HARNESS_AGENT": "opencode"}) == {"claude": False, "channel": False}
+    assert _harness_kwargs({}) == {"claude": True, "channel": True}

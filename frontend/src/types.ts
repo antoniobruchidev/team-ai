@@ -205,7 +205,13 @@ export interface LastRun {
 
 export type OperatorMode = 'edit' | 'monitor'
 
+export type OperatorAgent = 'claude_code' | 'opencode'
+
 export interface OperatorStatus {
+  agent: OperatorAgent
+  model: string
+  /** False when the agent never raises permission menus (OpenCode): the phone hides its choice buttons. */
+  has_menus: boolean
   mode: OperatorMode
   wake_on_run_end: boolean
   /** disconnected: the session runs, but its harness MCP server went away after reporting. */
@@ -215,7 +221,10 @@ export interface OperatorStatus {
   started_at: number | null
   pending_wakes: number
   open_escalations: number
+  /** The live session's OS user; null while stopped. */
   os_user: string | null
+  /** The OS user a Start runs as (HARNESS_OPERATOR_OS_USER), known while stopped too. */
+  runs_as: string | null
 }
 
 export interface TelegramStatus {

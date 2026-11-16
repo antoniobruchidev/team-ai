@@ -17,6 +17,7 @@ RunStatus = Literal["running", "waiting", "paused", "completed", "failed", "stop
 BLOB_THRESHOLD = 4096
 PREVIEW_CHARS = 200
 LAST_RUN_LOGS = 500
+AGENTS = ("claude_code", "opencode")
 _TERMINAL = ("completed", "failed", "stopped", "interrupted")
 _LIVE = ("running", "waiting", "paused")
 # Every table with a workflow_slug column: what a rename moves.
@@ -56,12 +57,15 @@ CREATE TABLE IF NOT EXISTS workflow_settings (
     workflow_slug TEXT PRIMARY KEY,
     operator_mode TEXT NOT NULL DEFAULT 'edit',
     wake_on_run_end INTEGER NOT NULL DEFAULT 1,
+    operator_agent TEXT NOT NULL DEFAULT 'claude_code',
+    operator_model TEXT NOT NULL DEFAULT '',
     updated_at REAL, updated_by TEXT
 );
 CREATE TABLE IF NOT EXISTS operator_sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL, pid INTEGER,
     session_id TEXT, mode TEXT NOT NULL, started_at REAL NOT NULL, stopped_at REAL,
-    started_by TEXT, resumable INTEGER NOT NULL DEFAULT 0, os_user TEXT
+    started_by TEXT, resumable INTEGER NOT NULL DEFAULT 0, os_user TEXT,
+    agent TEXT NOT NULL DEFAULT 'claude_code', server_pid INTEGER, server_start INTEGER
 );
 CREATE TABLE IF NOT EXISTS wake_queue (
     id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL, run_id TEXT NOT NULL,
@@ -176,9 +180,17 @@ class RunStore:
         """Columns added after the first release, for databases created before them."""
         async with self._db.execute("PRAGMA table_info(operator_sessions)") as cur:
             have = {row["name"] for row in await cur.fetchall()}
-        for column, ddl in (("resumable", "INTEGER NOT NULL DEFAULT 0"), ("os_user", "TEXT")):
+        for column, ddl in (("resumable", "INTEGER NOT NULL DEFAULT 0"), ("os_user", "TEXT"),
+                            ("agent", "TEXT NOT NULL DEFAULT 'claude_code'"),
+                            ("server_pid", "INTEGER"), ("server_start", "INTEGER")):
             if column not in have:
                 await self._db.execute(f"ALTER TABLE operator_sessions ADD COLUMN {column} {ddl}")
+        async with self._db.execute("PRAGMA table_info(workflow_settings)") as cur:
+            have = {row["name"] for row in await cur.fetchall()}
+        for column, ddl in (("operator_agent", "TEXT NOT NULL DEFAULT 'claude_code'"),
+                            ("operator_model", "TEXT NOT NULL DEFAULT ''")):
+            if column not in have:
+                await self._db.execute(f"ALTER TABLE workflow_settings ADD COLUMN {column} {ddl}")
         async with self._db.execute("PRAGMA table_info(escalations)") as cur:
             have = {row["name"] for row in await cur.fetchall()}
         for column, ddl in (("kind", "TEXT NOT NULL DEFAULT 'page'"), ("ref", "INTEGER")):
@@ -214,13 +226,29 @@ class RunStore:
     @_serialized
     async def get_workflow_settings(self, slug: str) -> dict:
         async with self.db.execute(
-            "SELECT operator_mode, wake_on_run_end FROM workflow_settings WHERE workflow_slug = ?",
+            "SELECT operator_mode, wake_on_run_end, operator_agent, operator_model"
+            " FROM workflow_settings WHERE workflow_slug = ?",
             (slug,),
         ) as cur:
             row = await cur.fetchone()
         if row is None:
-            return {"operator_mode": "edit", "wake_on_run_end": True}
-        return {"operator_mode": row["operator_mode"], "wake_on_run_end": bool(row["wake_on_run_end"])}
+            return {"operator_mode": "edit", "wake_on_run_end": True,
+                    "operator_agent": "claude_code", "operator_model": ""}
+        return {"operator_mode": row["operator_mode"], "wake_on_run_end": bool(row["wake_on_run_end"]),
+                "operator_agent": row["operator_agent"], "operator_model": row["operator_model"]}
+
+    @_serialized
+    async def set_operator_agent(self, slug: str, agent: str, model: str, by: str) -> None:
+        if agent not in AGENTS:
+            raise ValueError(f"unknown operator agent {agent!r}")
+        await self.db.execute(
+            "INSERT INTO workflow_settings (workflow_slug, operator_agent, operator_model, updated_at, updated_by)"
+            " VALUES (?, ?, ?, ?, ?) ON CONFLICT(workflow_slug) DO UPDATE SET"
+            " operator_agent = excluded.operator_agent, operator_model = excluded.operator_model,"
+            " updated_at = excluded.updated_at, updated_by = excluded.updated_by",
+            (slug, agent, model, time.time(), by),
+        )
+        await self.db.commit()
 
     @_serialized
     async def set_operator_mode(self, slug: str, mode: str, by: str) -> None:
@@ -237,11 +265,11 @@ class RunStore:
 
     @_serialized
     async def operator_session_start(self, slug: str, pid: int, mode: str, by: str,
-                                     os_user: str | None = None) -> int:
+                                     os_user: str | None = None, agent: str = "claude_code") -> int:
         cur = await self.db.execute(
-            "INSERT INTO operator_sessions (workflow_slug, pid, mode, started_at, started_by, os_user)"
-            " VALUES (?, ?, ?, ?, ?, ?)",
-            (slug, pid, mode, time.time(), by, os_user),
+            "INSERT INTO operator_sessions (workflow_slug, pid, mode, started_at, started_by, os_user, agent)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (slug, pid, mode, time.time(), by, os_user, agent),
         )
         await self.db.commit()
         return cur.lastrowid
@@ -257,6 +285,41 @@ class RunStore:
         await self.db.commit()
 
     @_serialized
+    async def operator_session_set_pid(self, id: int, pid: int) -> None:
+        await self.db.execute("UPDATE operator_sessions SET pid = ? WHERE id = ?", (pid, id))
+        await self.db.commit()
+
+    @_serialized
+    async def operator_session_set_server(self, id: int, pid: int, start: int) -> None:
+        """The background server a session's agent started (OpenCode): its pid and its start
+        time (field 22 of /proc/<pid>/stat), so a boot after a crash can stop it."""
+        await self.db.execute("UPDATE operator_sessions SET server_pid = ?, server_start = ? WHERE id = ?",
+                              (pid, start, id))
+        await self.db.commit()
+
+    @_serialized
+    async def operator_session_clear_server(self, id: int) -> None:
+        await self.db.execute("UPDATE operator_sessions SET server_pid = NULL, server_start = NULL WHERE id = ?",
+                              (id,))
+        await self.db.commit()
+
+    @_serialized
+    async def operator_session_discard(self, id: int) -> None:
+        """A row made for a Start that failed: dropped (an earlier row keeps its resume), unless
+        it still names a server that outlived the failure."""
+        await self.db.execute("DELETE FROM operator_sessions WHERE id = ? AND server_pid IS NULL", (id,))
+        await self.db.execute(
+            "UPDATE operator_sessions SET stopped_at = ? WHERE id = ? AND stopped_at IS NULL", (time.time(), id))
+        await self.db.commit()
+
+    @_serialized
+    async def operator_sessions_with_server(self) -> list[dict]:
+        async with self.db.execute(
+            "SELECT * FROM operator_sessions WHERE server_pid IS NOT NULL ORDER BY id"
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+    @_serialized
     async def operator_session_stop(self, id: int) -> None:
         await self.db.execute(
             "UPDATE operator_sessions SET stopped_at = ? WHERE id = ? AND stopped_at IS NULL",
@@ -265,10 +328,13 @@ class RunStore:
         await self.db.commit()
 
     @_serialized
-    async def last_operator_session(self, slug: str) -> dict | None:
-        async with self.db.execute(
-            "SELECT * FROM operator_sessions WHERE workflow_slug = ? ORDER BY id DESC LIMIT 1", (slug,)
-        ) as cur:
+    async def last_operator_session(self, slug: str, agent: str | None = None) -> dict | None:
+        sql = "SELECT * FROM operator_sessions WHERE workflow_slug = ?"
+        args: tuple = (slug,)
+        if agent is not None:
+            sql += " AND agent = ?"
+            args += (agent,)
+        async with self.db.execute(sql + " ORDER BY id DESC LIMIT 1", args) as cur:
             row = await cur.fetchone()
         return dict(row) if row is not None else None
 

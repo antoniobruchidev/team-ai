@@ -1,19 +1,21 @@
 """One resident operator per workflow: start, stop, status, terminal fan-out."""
 
 import asyncio
-import logging
-import re
 import json
-import os
-import subprocess
+import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from app.config import REPO, Settings
-from app.operator import files
+from app.config import Settings
+from app.operator import files, wake_feed
+from app.operator.agents import get_agent
+from app.operator.agents.base import Launched, LaunchContext, OperatorAgent
+from app.operator.agents.opencode import kill_leftover_server
 from app.operator.mcp_server import proc_parent
-from app.operator.launcher import Launcher, PtyProcess, SpawnSpec
+from app.operator.wake import bus_key
+from app.operator.launcher import Launcher, PtyProcess
 from app.store.bus import Bus
 from app.store.runs import RunStore
 from app.tokens import TokenStore
@@ -23,46 +25,38 @@ log = logging.getLogger(__name__)
 SCROLLBACK_BYTES = 64 * 1024
 STOP_GRACE_S = 5.0  # between the hang-up (or SIGTERM) and the kill
 KILL_WAIT_S = 5.0  # after the kill; a session still alive then is abandoned, never waited on
-_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
 @dataclass
 class _Session:
     row_id: int
-    mcp_config: Path
-    proc: PtyProcess
+    agent: OperatorAgent
+    launched: Launched
+    proc: PtyProcess  # launched.proc
     started_at: float
     session_id: str | None
     os_user: str | None = None
+    model: str = ""  # the model it started with; the stored setting may change under it
     scrollback: bytearray = field(default_factory=bytearray)
     reader: asyncio.Task | None = None
+    pusher: asyncio.Task | None = None  # pushes wakes to an agent with pushes_wakes
     report: dict | None = None  # the latest session frame from the operator's MCP server
     channels: int = 0  # its MCP server's open channels; none after a report means it is gone
     abandoned: bool = False  # survived its stop: counted as stopped, its pid left behind
     stopping: bool = False  # Stop was asked for; an exit without it is the session ending itself
 
 
-# The CLI paints this prompt by positioning words with cursor moves, so spaces between words
-# never reach the byte stream. Match on whitespace-stripped tokens.
-CHANNEL_PROMPT_MARKERS = (b"developmentchannels", b"Entertoconfirm")
-
-
-def _asks_channel_confirmation(scrollback: bytes) -> bool:
-    """True once the CLI's --dangerously-load-development-channels prompt is fully painted."""
-    plain = re.sub(rb"\s+", b"", _strip_ansi(bytes(scrollback)))
-    return all(m in plain for m in CHANNEL_PROMPT_MARKERS)
-
-
-def _strip_ansi(data: bytes) -> bytes:
-    return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\x1b[()][A-Z0-9]|\x1b[=>]", b"", data)
-
-
 class OperatorService:
-    def __init__(self, settings: Settings, tokens: TokenStore, run_store: RunStore, launcher: Launcher):
+    def __init__(self, settings: Settings, tokens: TokenStore, run_store: RunStore, launcher: Launcher,
+                 agents: Callable[[str], OperatorAgent] | None = None, wake=None, replies=None):
         self.settings = settings
+        self.wake = wake  # WakeService; None: no wakes are pushed
+        self.replies = replies  # ReplyService
         self.tokens = tokens
         self.run_store = run_store
         self.launcher = launcher
+        # The service's launcher, read at each Start: one injected in tests captures every agent's spawns.
+        self.agents = agents or (lambda name: get_agent(name, settings, self.launcher))  # replaceable in tests
         self.parent_of = proc_parent  # replaceable in tests
         self.terminal_bus = Bus()  # keyed by slug; payloads {"data": bytes}
         self._sessions: dict[str, _Session] = {}
@@ -74,12 +68,22 @@ class OperatorService:
     def _work_dir(self, slug: str) -> Path:
         return self._operator_root() / slug
 
-    def clear_leftovers(self) -> None:
+    async def clear_leftovers(self) -> None:
         """At boot, before any Start: a session the previous backend left running (a crash, a
-        kill -9) is gone, so its operator token is revoked and its mcp.json deleted."""
+        kill -9) is gone, so its operator token is revoked and its mcp.json deleted. An OpenCode
+        server it left (its own session, holding the provider key), as its session row records
+        it, is killed."""
         self.tokens.revoke_all_operators()
         for mcp in self._operator_root().glob("*/mcp.json"):
             mcp.unlink(missing_ok=True)
+        # From the backend's own database only: nothing under the operator dir (which the
+        # operator user can write in 2b) decides what is signalled.
+        for row in await self.run_store.operator_sessions_with_server():
+            try:
+                if await kill_leftover_server(self.settings, int(row["server_pid"]), int(row["server_start"])):
+                    await self.run_store.operator_session_clear_server(row["id"])
+            except Exception:  # noqa: BLE001 - one workflow's leftover must not stop the boot
+                log.exception("operator leftover server of session %s not cleared", row["id"])
 
     def _lock(self, slug: str) -> asyncio.Lock:
         return self._locks.setdefault(slug, asyncio.Lock())
@@ -91,23 +95,13 @@ class OperatorService:
         """The per-slug lock Start and Stop hold; a workflow rename holds it too."""
         return self._lock(slug)
 
-    def _resumable(self, session_id: str, recorded: bool = False) -> bool:
-        """True when the session reported it is resumable (`recorded`, from its row) or Claude
-        Code has a persisted transcript for this id. A session that booted to idle with no
-        turn leaves none, and `--resume` on it aborts the CLI with 'No conversation found
-        with session ID'."""
-        if recorded:
-            return True
-        if self.settings.operator_os_user:
-            return False  # that user's transcripts are not the owner's; only its report counts
-        try:
-            return any(self.settings.claude_projects_dir.glob(f"*/{session_id}.jsonl"))
-        except OSError:
-            return False
-
     def _live(self, slug: str) -> _Session | None:
         s = self._sessions.get(slug)
         return s if s is not None and not s.abandoned and s.proc.alive() else None
+
+    def session_for(self, slug: str) -> _Session | None:
+        """The live session of `slug` (its `agent` and `launched`), else None."""
+        return self._live(slug)
 
     def is_running(self, slug: str) -> bool:
         return self._live(slug) is not None
@@ -134,64 +128,144 @@ class OperatorService:
                 "operator_dir must be set when operator_os_user is set: see scripts/setup-operator-user.sh"
             )
         await self._reap(slug)  # a session that ended on its own may still be cleaning up
-        mode = (await self.run_store.get_workflow_settings(slug))["operator_mode"]
-        last = await self.run_store.last_operator_session(slug)
+        wf = await self.run_store.get_workflow_settings(slug)
+        mode = wf["operator_mode"]
+        agent = self.agents(wf["operator_agent"])
+        last = await self.run_store.last_operator_session(slug, agent.name)
         # A conversation belongs to the OS user that held it: another user's id aborts --resume.
         same_user = last is not None and last["os_user"] == self.settings.operator_os_user
         resume = last["session_id"] if same_user else None
-        if resume and not self._resumable(resume, bool(last["resumable"])):
+        # Not re-checked with valid_session_id here: Claude Code's session file may name an id its
+        # report never would, and today such an id is resumed. The rows are per agent, so another
+        # agent's id never reaches this one.
+        if resume and not agent.resumable(resume, bool(last["resumable"])):
             resume = None  # no persisted transcript: --resume would abort the CLI
-        work = self._work_dir(slug)
-        perm = files.file_mode(self.settings)
+        os_user = self.settings.operator_os_user
         token = self.tokens.issue_operator(slug)
+        row: dict[str, int | None] = {"id": None}
+
+        async def on_server(pid: int, start: int) -> None:
+            # A background server is recorded the moment it exists, before the agent finishes
+            # launching: its session row is made now (its pane's pid follows).
+            if row["id"] is None:
+                row["id"] = await self.run_store.operator_session_start(slug, None, mode, by, os_user,
+                                                                        agent=agent.name)
+            await self.run_store.operator_session_set_server(row["id"], pid, start)
+
+        async def on_server_gone() -> None:
+            if row["id"] is not None:
+                await self.run_store.operator_session_clear_server(row["id"])
+
+        ctx = LaunchContext(slug=slug, mode=mode, model=wf["operator_model"], token=token, resume=resume,
+                            os_user=os_user, work=self._work_dir(slug), perm=files.file_mode(self.settings),
+                            replies=self.replies, on_server=on_server, on_server_gone=on_server_gone)
         try:
-            py = files.python(self.settings)
-            mcp = files.write_mcp_config(work, f"http://127.0.0.1:{self.settings.port}", token, slug, py, perm)
-            sf = files.write_settings(work, mode, self.settings.tokens_dir, self.settings.tickets_dir, perm,
-                                      mcp_config=mcp, python=py)
-            prompt = files.system_prompt(slug, REPO, mode, self.settings.operator_repos)
-            # The harness variables claude needs are set in mcp.json; none of the backend's leak.
-            env = {k: v for k, v in os.environ.items() if not k.startswith("HARNESS_")}
-            env["TERM"] = "xterm-256color"
-            spec = SpawnSpec(slug=slug, cwd=REPO, env=env, argv=files.argv(self.settings, mcp, sf, prompt, resume))
-            proc = self.launcher.spawn(spec)
+            launched = await agent.launch(ctx)
         except BaseException:
             self.tokens.revoke_operator(slug)
-            (work / "mcp.json").unlink(missing_ok=True)
+            if row["id"] is not None:
+                await self.run_store.operator_session_discard(row["id"])
             raise
-        os_user = self.settings.operator_os_user
-        row_id = await self.run_store.operator_session_start(slug, proc.pid, mode, by, os_user)
-        if resume:  # carried forward until Claude Code's session file names the id it resumed into
-            await self.run_store.operator_session_set_session_id(row_id, resume)
-            await self.run_store.operator_session_set_resumable(row_id, True)  # it passed the check
-        session = _Session(row_id=row_id, mcp_config=mcp, proc=proc, started_at=time.time(),
-                           session_id=resume, os_user=os_user)
+        proc = launched.proc
+        row_id = row["id"]
+        try:
+            if row_id is None:
+                row_id = await self.run_store.operator_session_start(slug, proc.pid, mode, by, os_user,
+                                                                     agent=agent.name)
+            else:
+                await self.run_store.operator_session_set_pid(row_id, proc.pid)
+            session_id = launched.session_id or resume
+            if session_id:  # a resumed id is carried forward until the agent names the id it resumed into
+                await self.run_store.operator_session_set_session_id(row_id, session_id)
+                await self.run_store.operator_session_set_resumable(row_id, True)  # it passed the check
+        except BaseException:
+            await self._abort_launch(slug, agent, launched, os_user, row_id)
+            raise
+        session = _Session(row_id=row_id, agent=agent, launched=launched, proc=proc, started_at=time.time(),
+                           session_id=session_id, os_user=os_user, model=ctx.model)
         self._sessions[slug] = session
         session.reader = asyncio.create_task(self._pump(slug, session))
+        if agent.pushes_wakes and self.wake is not None:
+            session.pusher = asyncio.create_task(self._push_wakes(slug, session))
+
+    async def _push_wakes(self, slug: str, session: _Session) -> None:
+        """The channel socket's feed, pushed: the open wakes, then each new one, each through
+        the agent's deliver(). A refused wake is retried, and no later one overtakes it."""
+        while True:  # a failure (the replay's database read, say) starts the feed over
+            queue = self.wake.bus.subscribe(bus_key(slug))  # before the replay, so nothing is missed
+            try:
+                await wake_feed.send_backlog(self.wake, slug, queue, lambda f: self._push(slug, session, f))
+                while True:
+                    await self._push(slug, session, await queue.get())
+            except Exception:  # noqa: BLE001 - the replay sends only open wakes, so a restart is safe
+                log.exception("operator %s: wake push failed; restarting it", slug)
+            finally:
+                self.wake.bus.unsubscribe(bus_key(slug), queue)
+            await asyncio.sleep(self.settings.opencode_wake_retry_s)
+
+    async def _push(self, slug: str, session: _Session, frame: dict) -> None:
+        frame = {**frame, "content": "[harness wake] " + frame["content"]}
+        agent, launched = session.agent, session.launched
+        while True:
+            if session.stopping:  # its server is about to go: the wake stays open for the next Start
+                await asyncio.sleep(self.settings.opencode_wake_retry_s)
+                continue
+            try:
+                if await agent.deliver(launched, frame, busy=agent.state(launched) == "busy"):
+                    await wake_feed.delivered(self.wake, self.replies, slug, int(frame["id"]))
+                    return
+            except Exception:  # noqa: BLE001 - retried like a refusal; the feed must not end
+                log.exception("operator %s: pushing wake %s failed", slug, frame.get("id"))
+            await asyncio.sleep(self.settings.opencode_wake_retry_s)
+
+    async def _abort_launch(self, slug: str, agent: OperatorAgent, launched: Launched, os_user: str | None,
+                            row_id: int | None) -> None:
+        """Start failed after the agent launched: nothing it started may outlive the failure."""
+        self.tokens.revoke_operator(slug)
+        try:
+            await launched.proc.terminate(STOP_GRACE_S, hang_up=bool(os_user), kill_wait_s=KILL_WAIT_S)
+        except Exception:
+            log.exception("operator pane of %s did not stop after a failed start", slug)
+        try:
+            await agent.close(launched)
+        except Exception:
+            log.exception("operator agent %s of %s did not close after a failed start", agent.name, slug)
+        for path in launched.files:
+            path.unlink(missing_ok=True)
+        if row_id is not None:
+            try:
+                await self.run_store.operator_session_stop(row_id)
+            except Exception:
+                log.exception("operator session row of %s not closed after a failed start", slug)
 
     async def _pump(self, slug: str, session: _Session) -> None:
         """Drains the PTY into the scrollback and the terminal subscribers; closes the session at EOF."""
-        confirmed = False
         try:
             while chunk := await session.proc.read():
                 session.scrollback += chunk
                 if len(session.scrollback) > SCROLLBACK_BYTES:
                     del session.scrollback[: len(session.scrollback) - SCROLLBACK_BYTES]
                 self.terminal_bus.publish(slug, {"data": chunk})
-                if not confirmed and _asks_channel_confirmation(session.scrollback):
-                    # The CLI confirms --dangerously-load-development-channels interactively
-                    # at every start; the first choice is the local-development one.
-                    confirmed = True
-                    session.proc.write(b"\r")
+                reply = session.agent.on_output(session.launched, session.scrollback)
+                if reply:
+                    session.proc.write(reply)
             while session.proc.alive():  # EOF can precede the exit by a moment
                 await asyncio.sleep(0.05)
         finally:
             await self._close(slug, session)
 
     async def _close(self, slug: str, session: _Session) -> None:
+        if session.pusher is not None:
+            session.pusher.cancel()
+            await asyncio.gather(session.pusher, return_exceptions=True)
+        try:
+            await session.agent.close(session.launched)
+        except Exception:
+            log.exception("operator agent %s of %s did not close cleanly", session.agent.name, slug)
         if self._sessions.get(slug) is session:
             self.tokens.revoke_operator(slug)
-            session.mcp_config.unlink(missing_ok=True)
+            for path in session.launched.files:
+                path.unlink(missing_ok=True)
         if session.report is None and not session.stopping:
             # Ended on its own before its MCP server reported (a failed --resume does this):
             # never resume into it again.
@@ -225,18 +299,14 @@ class OperatorService:
     def _killer(self, s: _Session):
         """For another OS user's session that reported its pid: SIGKILL through the sudo rule
         (the backend may not signal that user's processes). None means the 2a terminate path."""
-        pid = s.report["pid"] if s.report else None
-        if not s.os_user or pid is None:
+        pids = s.agent.kill_pids(s.launched, s.report["pid"] if s.report else None)
+        if not s.os_user or not pids:
             return None
-        cmd = [*self.settings.operator_sudo, "-u", s.os_user, "--", self.settings.operator_kill, "-KILL", str(pid)]
+        os_user = s.os_user
 
         async def kill() -> None:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
-            )
-            _, err = await proc.communicate()
-            if proc.returncode:
-                log.warning("operator kill %s failed (%s): %s", pid, proc.returncode, err.decode(errors="replace").strip())
+            for pid in pids:
+                await files.sudo_kill(self.settings, os_user, pid)
 
         return kill
 
@@ -262,7 +332,7 @@ class OperatorService:
         sid, state, resumable = frame.get("session_id"), frame.get("status"), frame.get("resumable")
         if not isinstance(state, str) or not isinstance(resumable, bool):
             return
-        if not (isinstance(sid, str) and _UUID.fullmatch(sid)):
+        if not (isinstance(sid, str) and s.agent.valid_session_id(sid)):
             sid = None  # never reaches --resume
         s.report = {"pid": self._own_pid(s, frame.get("pid")), "session_id": sid, "status": state,
                     "resumable": resumable}
@@ -307,9 +377,13 @@ class OperatorService:
     async def status(self, slug: str) -> dict:
         wf = await self.run_store.get_workflow_settings(slug)
         out = {
+            "agent": wf["operator_agent"], "model": wf["operator_model"],
             "mode": wf["operator_mode"], "wake_on_run_end": wf["wake_on_run_end"],
             "state": "stopped", "pid": None, "session_id": None, "started_at": None,
             "pending_wakes": await self.run_store.wakes_pending_count(slug), "os_user": None,
+            # The OS user a Start would run as, known while stopped (os_user is the live session's).
+            "runs_as": self.settings.operator_os_user,
+            "has_menus": self.agents(wf["operator_agent"]).has_menus,
         }
         s = self._live(slug)
         if s is None:
@@ -317,8 +391,11 @@ class OperatorService:
             out["session_id"] = last["session_id"] if last else None
             return out
         state = "starting"
-        info = self._session_file(s.proc.pid) if s.report is None else None
-        if s.report is not None:
+        known = s.agent.state(s.launched)  # None: this agent's state comes from its report or session file
+        info = self._session_file(s.proc.pid) if known is None and s.report is None else None
+        if known is not None:
+            state = known
+        elif s.report is not None:
             if s.channels == 0:  # it reported, then its MCP server went away: wakes cannot reach it
                 state = "disconnected"
             elif s.report["status"] in ("idle", "busy"):
@@ -331,5 +408,5 @@ class OperatorService:
                 s.session_id = sid
                 await self.run_store.operator_session_set_session_id(s.row_id, sid)
         out.update(state=state, pid=s.proc.pid, session_id=s.session_id, started_at=s.started_at,
-                   os_user=s.os_user)
+                   os_user=s.os_user, has_menus=s.agent.has_menus, agent=s.agent.name, model=s.model)
         return out

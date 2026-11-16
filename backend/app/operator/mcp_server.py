@@ -15,7 +15,7 @@ import secrets
 import stat
 import sys
 import threading
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -33,6 +33,18 @@ LEGACY_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-0
 INSTRUCTIONS = (
     "This server makes you the operator of one Harness canvas workflow. Wakes arrive as "
     '<channel source="harness"> blocks naming the run, port and iteration of a value that '
+    "reached the operator node; answer each one with emit(run_id, port, value) to put a value "
+    "on an operator output port, or done(run_id) when you have nothing to add. Graph edits "
+    "(add_node, update_node, remove_node, connect, disconnect) are saved through the same "
+    "revisioned path the canvas uses. In monitor mode only the read tools, notify, relay, file_ticket and revise_ticket exist: report "
+    "to the owner, and never work around a refused call, since only the owner can switch "
+    "the mode, from the canvas. Code you write runs only after the owner approves it: propose it "
+    "(propose_code, propose_node) and wait for the proposal wake."
+)
+# The same server for an agent with no Claude channel (OpenCode): wakes are ordinary messages.
+INSTRUCTIONS_PLAIN = (
+    "This server makes you the operator of one Harness canvas workflow. Wakes arrive as "
+    "messages starting with [harness wake], naming the run, port and iteration of a value that "
     "reached the operator node; answer each one with emit(run_id, port, value) to put a value "
     "on an operator output port, or done(run_id) when you have nothing to add. Graph edits "
     "(add_node, update_node, remove_node, connect, disconnect) are saved through the same "
@@ -203,6 +215,7 @@ class HarnessMcp:
         channel: Callable[[], AsyncIterator[dict]] | None,
         channel_retry_s: float = 2.0,
         channel_grace_s: float = 8.0,
+        claude: bool = True,
     ) -> None:
         """`channel()` yields wake frames `{"id", "content", "meta"}`; the object also has
         `delivered(id)` (sync or async), called once each wake has been written out. When the
@@ -215,6 +228,7 @@ class HarnessMcp:
         self.channel = channel
         self.channel_retry_s = channel_retry_s
         self.channel_grace_s = channel_grace_s
+        self.claude = claude  # False: plain MCP, no Claude Code channel capability
         self._writer: asyncio.StreamWriter | None = None
         self._write_lock = asyncio.Lock()
         self._channel_task: asyncio.Task | None = None
@@ -279,6 +293,13 @@ class HarnessMcp:
         await self._send({"jsonrpc": "2.0", "id": msg["id"], **reply})
 
     async def _dispatch(self, method: str, params: dict) -> dict:
+        if method == "initialize" and not self.claude:
+            return {
+                "protocolVersion": params.get("protocolVersion") or LEGACY_PROTOCOL_VERSIONS[0],
+                "capabilities": {"tools": {}},
+                "serverInfo": SERVER_INFO,
+                "instructions": INSTRUCTIONS_PLAIN,
+            }
         if method == "initialize":
             return {
                 "protocolVersion": (
@@ -758,6 +779,12 @@ def channel_url(api_base: str, slug: str) -> str:
     return f"{base}/ws/operator/{_p(slug)}/channel"
 
 
+def _harness_kwargs(env: Mapping[str, str]) -> dict:
+    """Whether the server runs with Claude Code's extras (the channel and its capability)."""
+    claude = env.get("HARNESS_AGENT", "claude_code") == "claude_code"
+    return {"claude": claude, "channel": claude}
+
+
 async def _main() -> None:
     logging.basicConfig(stream=sys.stderr, level=logging.INFO)
     logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -767,10 +794,13 @@ async def _main() -> None:
     headers = {"Authorization": f"Bearer {token}"}
     async with httpx.AsyncClient(base_url=api_base, headers=headers, timeout=30.0) as api:
         reader, writer = await stdio_streams(sys.stdin.fileno(), sys.stdout.fileno())
-        claude_dir = Path(os.environ.get("HARNESS_CLAUDE_DIR", Path.home() / ".claude"))
-        channel = WsChannel(channel_url(api_base, slug), token, claude_dir=claude_dir,
-                            start_pid=os.getppid())
-        await HarnessMcp(api, slug, channel).serve(reader, writer)
+        kw = _harness_kwargs(os.environ)
+        channel = None
+        if kw["channel"]:
+            claude_dir = Path(os.environ.get("HARNESS_CLAUDE_DIR", Path.home() / ".claude"))
+            channel = WsChannel(channel_url(api_base, slug), token, claude_dir=claude_dir,
+                                start_pid=os.getppid())
+        await HarnessMcp(api, slug, channel, claude=kw["claude"]).serve(reader, writer)
     for thread in _OUTPUT_RELAYS:
         thread.join(timeout=5)
 

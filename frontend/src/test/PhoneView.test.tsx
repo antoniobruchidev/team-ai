@@ -228,6 +228,27 @@ describe('PhoneView', () => {
     term.rows = 3
   })
 
+  it('hides the choice buttons when the agent has no menus', async () => {
+    vi.useFakeTimers()
+    const menu = ['Do you want to run it?', '❯ 1. Yes', '  2. No', '', 'Esc to cancel']
+    term.rows = 5
+    term.buffer.active = {
+      length: 5,
+      baseY: 0,
+      viewportY: 0,
+      getLine: (i: number) => ({ translateToString: () => menu[i]! }),
+    }
+    useOperator.setState({ status: { mode: 'edit', state: 'idle', has_menus: false } as OperatorStatus })
+    render(<PhoneView />)
+    act(() => termSockets()[0]!.onmessage?.({ data: new ArrayBuffer(0) }))
+    act(() => {
+      vi.advanceTimersByTime(200)
+    })
+    expect(screen.queryByRole('button', { name: 'Esc' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^1\s*Yes$/ })).toBeNull()
+    term.rows = 3
+  })
+
   it('test_start_shown_when_not_running', async () => {
     useOperator.setState({ status: { mode: 'edit', state: 'stopped' } as OperatorStatus })
     render(<PhoneView />)

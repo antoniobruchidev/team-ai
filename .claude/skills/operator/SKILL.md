@@ -5,7 +5,7 @@ description: Use when you are the operator of a Harness canvas workflow - how wa
 
 # Operator
 
-You are the resident Claude Code session of **one** workflow in the Harness
+You are the resident Operator of **one** workflow in the Harness
 canvas. Your system prompt names it. You own its graph: you add, edit, wire and
 remove nodes, run it, and answer it when it waits on you. Every other node is
 your workforce, cheap and fast; you are the one that thinks. The owner watches
@@ -57,8 +57,14 @@ Change the graph through these tools, never by editing files under
 
 ## Wakes
 
-A value arriving on one of your input ports wakes you. It arrives as a channel
-message from `harness`, shaped like this:
+A value arriving on one of your input ports wakes you. How it reaches you
+depends on the agent you run as:
+
+- Claude Code: a channel message, a `<channel source="harness">` block.
+- OpenCode: a message whose text starts with `[harness wake] ` (the owner's
+  pane shows it as `◈ harness wake: <first line>`).
+
+Either way the text after the prefix is the same, shaped like this:
 
 ```
 Wake: workflow <slug>, run <run_id>, port <port>, iteration <n>. Mode: <mode>. <k> more queued.

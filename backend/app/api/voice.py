@@ -1,4 +1,3 @@
-import asyncio
 import contextlib
 import logging
 import os
@@ -11,6 +10,8 @@ from pydantic import BaseModel
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from app.api.identity import require_owner
+from app.operator.agents.claude_code import paste_bytes  # noqa: F401  (Claude Code's paste, re-exported)
+from app.operator.agents.opencode_client import OpenCodeError
 from app.voice.transcriber import TranscribeError, TranscribeTimeout
 
 log = logging.getLogger(__name__)
@@ -23,14 +24,6 @@ _TYPES = {
     "audio/webm", "video/webm", "audio/mp4", "video/mp4", "audio/m4a", "audio/x-m4a",
     "audio/ogg", "application/ogg", "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave",
 }
-_KEEP = {"\n", "\t"}
-
-
-def paste_bytes(text: str) -> bytes:
-    """The text as one bracketed paste (Enter is written separately). Escapes and other control characters are
-    removed first, so nothing in a transcript can end the paste early or act as a keystroke."""
-    clean = "".join(c for c in text if c in _KEEP or (ord(c) >= 0x20 and not 0x7F <= ord(c) <= 0x9F))
-    return b"\x1b[200~" + clean.encode() + b"\x1b[201~"
 
 
 class KeyRequest(BaseModel):
@@ -42,6 +35,32 @@ def _running(request: Request, slug: str):
     if proc is None:
         raise HTTPException(409, "the operator is not running")
     return proc
+
+
+def _session(request: Request, slug: str):
+    """The live session behind `_running`'s process: its `agent` and `launched`."""
+    session = request.app.state.operator.session_for(slug)
+    if session is None:
+        raise HTTPException(409, "the operator is not running")
+    return session
+
+
+def _same_session(request: Request, slug: str, proc) -> None:
+    """409 unless `proc` is still this workflow's process (it can die or restart mid-clip)."""
+    if request.app.state.operator.process(slug) is not proc:
+        raise HTTPException(409, "the operator is not running")
+
+
+class _Guarded:
+    """The session's process for the agent to type into; every write first checks the session is
+    still the one the clip was for (it can die or restart while a clip is transcribed or typed)."""
+
+    def __init__(self, request: Request, slug: str, proc):
+        self._request, self._slug, self._proc = request, slug, proc
+
+    def write(self, data: bytes) -> None:
+        _same_session(self._request, self._slug, self._proc)
+        self._proc.write(data)
 
 
 async def _capped(request: Request):
@@ -63,6 +82,7 @@ def _voice_dir(request: Request) -> Path:
 @router.post("/workflows/{slug}/operator/voice", dependencies=[Depends(require_owner)])
 async def send_voice(slug: str, request: Request) -> dict:
     proc = _running(request, slug)
+    session = _session(request, slug)
     busy: set[str] = request.app.state.voice_busy
     if slug in busy:
         raise HTTPException(409, "a clip is already being transcribed")
@@ -99,14 +119,15 @@ async def send_voice(slug: str, request: Request) -> dict:
         if not text:
             return {"text": ""}
         # The session can die or restart while a clip is transcribed.
-        if request.app.state.operator.process(slug) is not proc:
-            raise HTTPException(409, "the operator is not running")
-        proc.write(paste_bytes(text))
-        # Claude Code can read an Enter in the same chunk as a paste as part of the paste.
-        await asyncio.sleep(0.15)
-        if request.app.state.operator.process(slug) is not proc:
-            raise HTTPException(409, "the operator is not running")
-        proc.write(b"\r")
+        _same_session(request, slug, proc)
+        try:
+            await session.agent.send_text(session.launched, _Guarded(request, slug, proc), text)
+        except OpenCodeError as e:  # the Operator's server refused or was unreachable: no cause
+            log.warning("voice text for %s not delivered: %s", slug, e)
+            raise HTTPException(502, "the operator did not accept the message") from None
+        if not session.agent.writes_to_pane:
+            # An HTTP send ignores the guarded proc, so a restart during it is caught here.
+            _same_session(request, slug, proc)
         request.app.state.replies.note_cause(slug, "owner")
         return {"text": text}
     finally:
@@ -121,6 +142,8 @@ async def send_voice(slug: str, request: Request) -> dict:
 @router.post("/workflows/{slug}/operator/key", status_code=204, dependencies=[Depends(require_owner)])
 async def send_key(slug: str, body: KeyRequest, request: Request) -> Response:
     proc = _running(request, slug)
+    if not _session(request, slug).agent.has_menus:
+        raise HTTPException(409, "this Operator has no menus")
     proc.write(b"\x1b" if body.key == "esc" else body.key.encode())
     request.app.state.replies.note_cause(slug, "owner")
     return Response(status_code=204)

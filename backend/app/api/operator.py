@@ -2,11 +2,14 @@ import asyncio
 import json
 import logging
 from typing import Literal
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
 from app.api.identity import Principal, principal_ws, require_owner, require_same_slug
+from app.operator.agents.opencode_config import ProviderKeyError
+from app.operator import wake_feed
 from app.operator.telegram import NotPaired, TelegramError
 from app.operator.wake import bus_key as wake_bus_key
 
@@ -29,10 +32,31 @@ class ModeRequest(BaseModel):
     mode: Literal["edit", "monitor"]
 
 
+class AgentRequest(BaseModel):
+    agent: Literal["claude_code", "opencode"]
+    model: str = ""
+
+
 class NotifyRequest(BaseModel):
     text: str
     escalate: bool = False
     run_id: str | None = None
+
+
+@router.get("/operator/models", dependencies=[Depends(require_owner)])
+async def operator_models(request: Request) -> list[str]:
+    """`provider/id` of each model an OpenCode Operator could use: a keyed provider or a local server."""
+    catalog = request.app.state.catalog
+    out: list[str] = []
+    for m in catalog.models:
+        prov = catalog.providers.get(m.provider)
+        if prov is None or prov.kind == "fake":
+            continue
+        local = urlparse(prov.base_url or "").hostname in ("localhost", "127.0.0.1")
+        if not (prov.api_key_env or local):
+            continue
+        out.append(m.id if m.id.startswith(f"{m.provider}/") else f"{m.provider}/{m.id}")
+    return out
 
 
 @router.get("/workflows/{slug}/operator", dependencies=[Depends(require_same_slug())])
@@ -94,7 +118,7 @@ async def list_replies(slug: str, request: Request) -> list[dict]:
 async def start_operator(slug: str, request: Request, p: Principal = Depends(require_owner)) -> dict:
     try:
         return await request.app.state.operator.start(slug, p.kind)
-    except RuntimeError as exc:
+    except (RuntimeError, ProviderKeyError) as exc:
         raise HTTPException(409, str(exc))
 
 
@@ -109,6 +133,18 @@ async def set_mode(
     slug: str, body: ModeRequest, request: Request, p: Principal = Depends(require_owner)
 ) -> dict:
     return await request.app.state.operator.set_mode(slug, body.mode, p.kind)
+
+
+@router.put("/workflows/{slug}/operator/agent")
+async def set_agent(
+    slug: str, body: AgentRequest, request: Request, p: Principal = Depends(require_owner)
+) -> dict:
+    operator = request.app.state.operator
+    async with operator.lock(slug):  # never under a Start in progress
+        if operator.is_running(slug):
+            raise HTTPException(409, "stop the Operator first")
+        await request.app.state.run_store.set_operator_agent(slug, body.agent, body.model, p.kind)
+    return await operator.status(slug)
 
 
 async def _client_to_pty(ws: WebSocket, service, slug: str) -> None:
@@ -178,16 +214,7 @@ async def _channel_acks(ws: WebSocket, wake, service) -> None:
         try:
             frame = json.loads(msg.get("text") or "")
             if frame["type"] == "delivered":
-                ok = await wake.mark_delivered(int(frame["id"]), slug=slug)
-                if ok:
-                    row = await wake.run_store.wake_get(int(frame["id"]))
-                    if row is not None:
-                        try:
-                            value = json.loads(row["value_json"] or "null")
-                        except ValueError:
-                            log.warning("channel %s: wake %s has a malformed value", slug, frame["id"])
-                            value = None
-                        ws.app.state.replies.note_wake(slug, row["port"], value)
+                ok = await wake_feed.delivered(wake, ws.app.state.replies, slug, int(frame["id"]))
             elif frame["type"] == "seen_run":
                 ok = await wake.seen_run(slug, str(frame["run_id"]))
             elif frame["type"] == "session":
@@ -220,14 +247,7 @@ async def channel(ws: WebSocket, slug: str) -> None:
     receiver = asyncio.create_task(_channel_acks(ws, wake, ws.app.state.operator))
     session = ws.app.state.operator.channel_opened(slug)
     try:
-        replay = await wake.replay(slug)
-        for msg in replay:
-            await ws.send_json(msg)
-        replayed = {m["id"] for m in replay}
-        while not queue.empty():  # published while the replay was read: skip the doubles
-            msg = queue.get_nowait()
-            if msg["id"] not in replayed:
-                await ws.send_json(msg)
+        await wake_feed.send_backlog(wake, slug, queue, ws.send_json)
         while True:
             getter = asyncio.create_task(queue.get())
             await asyncio.wait({getter, receiver}, return_when=asyncio.FIRST_COMPLETED)

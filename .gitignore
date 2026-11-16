@@ -1,5 +1,5 @@
 .eyeball/
-backend/.venv/
+backend/.venv
 data/
 .env
 node_modules/

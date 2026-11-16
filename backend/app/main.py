@@ -109,12 +109,13 @@ async def lifespan(app: FastAPI):
         manager.code_gate = gate
         app.state.run_manager = manager
         app.state.wake = wake
-        app.state.operator = OperatorService(settings, app.state.tokens, run_store, Launcher())
-        app.state.operator.clear_leftovers()
         app.state.telegram = TelegramService(settings, run_store)
+        app.state.replies = ReplyService(app.state.workflow_bus, app.state.telegram)
+        app.state.operator = OperatorService(settings, app.state.tokens, run_store, Launcher(),
+                                             wake=wake, replies=app.state.replies)
+        await app.state.operator.clear_leftovers()
         (settings.tokens_dir / "voice").mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(settings.tokens_dir / "voice", 0o700)  # mkdir leaves an existing directory's mode alone
-        app.state.replies = ReplyService(app.state.workflow_bus, app.state.telegram)
         app.state.transcriber = Transcriber(settings)
         app.state.github = GitHubService(settings)
         app.state.routine = RoutineService(settings)

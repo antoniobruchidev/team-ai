@@ -9,6 +9,9 @@ import { useWorkflow } from '../store/workflow'
 import type { OperatorStatus, Workflow } from '../types'
 
 const status = (patch: Partial<OperatorStatus> = {}): OperatorStatus => ({
+  agent: 'claude_code',
+  model: '',
+  has_menus: true,
   mode: 'edit',
   wake_on_run_end: false,
   state: 'stopped',
@@ -18,13 +21,14 @@ const status = (patch: Partial<OperatorStatus> = {}): OperatorStatus => ({
   pending_wakes: 0,
   open_escalations: 0,
   os_user: null,
+  runs_as: null,
   ...patch,
 })
 const outputs = [{ name: 'answer', type: 'any', required: false, many: false }]
 
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
-  return { ...actual, api: { operator: vi.fn(), acknowledge: vi.fn() } }
+  return { ...actual, api: { operator: vi.fn(), acknowledge: vi.fn(), operatorModels: vi.fn() } }
 })
 const realAcknowledge = useOperator.getState().acknowledge
 const setMode = vi.fn()
@@ -36,9 +40,74 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(api.operator).mockImplementation(async () => useOperator.getState().status as OperatorStatus)
   emit.mockResolvedValue(true)
+  vi.mocked(api.operatorModels).mockResolvedValue(['openai/gpt-5.5'])
   useWorkflow.setState({ workflow: { slug: 'wf' } as Workflow })
   useOperator.setState({ status: status(), error: null, paneOpen: false, setMode, start, stop: vi.fn() })
   useRun.setState({ ...initialRunData(), emit, done })
+})
+
+describe('OperatorBody agent choice', () => {
+  it('picks OpenCode and a model while stopped', async () => {
+    const setAgent = vi.fn().mockResolvedValue(true)
+    useOperator.setState({ setAgent })
+    const { rerender } = render(<OperatorBody outputs={outputs} />)
+    await userEvent.selectOptions(screen.getByLabelText('Agent'), 'opencode')
+    expect(setAgent).toHaveBeenLastCalledWith('wf', 'opencode', '')
+    act(() => useOperator.setState({ status: status({ agent: 'opencode' }) }))
+    rerender(<OperatorBody outputs={outputs} />)
+    await userEvent.type(screen.getByLabelText('Model'), 'openai/gpt-5.4-mini{Enter}')
+    expect(setAgent).toHaveBeenLastCalledWith('wf', 'opencode', 'openai/gpt-5.4-mini')
+  })
+
+  it('saves the model once on blur and not at all when unchanged', async () => {
+    const setAgent = vi.fn().mockResolvedValue(true)
+    useOperator.setState({ status: status({ agent: 'opencode', model: 'a/b' }), setAgent })
+    render(<OperatorBody outputs={outputs} />)
+    const model = screen.getByLabelText('Model')
+    await userEvent.click(model)
+    await userEvent.tab()
+    expect(setAgent).not.toHaveBeenCalled()
+    await userEvent.type(model, 'c')
+    await userEvent.tab()
+    expect(setAgent).toHaveBeenCalledTimes(1)
+    expect(setAgent).toHaveBeenCalledWith('wf', 'opencode', 'a/bc')
+  })
+
+  it('shows a refused save the way a start error shows', async () => {
+    useOperator.setState({ status: status({ agent: 'opencode' }) })
+    const real = useOperator.getInitialState().setAgent
+    useOperator.setState({ setAgent: real })
+    const client = await import('../api/client')
+    ;(client.api as unknown as Record<string, unknown>).setOperatorAgent = vi
+      .fn()
+      .mockRejectedValue(new Error('stop the Operator first'))
+    render(<OperatorBody outputs={outputs} />)
+    await userEvent.type(screen.getByLabelText('Model'), 'x{Enter}')
+    expect(await screen.findByText('stop the Operator first')).toBeTruthy()
+  })
+
+  it('locks the agent while running and names it in the badge', () => {
+    useOperator.setState({ status: status({ state: 'idle', agent: 'opencode', model: 'openai/gpt-5.4-mini', has_menus: false }) })
+    render(<OperatorBody outputs={outputs} />)
+    expect((screen.getByLabelText('Agent') as HTMLSelectElement).disabled).toBe(true)
+    expect(screen.getByText('idle · OpenCode')).toBeTruthy()
+  })
+
+  it('warns about the key only with an OS user and OpenCode', () => {
+    const note = "This Operator can read its provider's API key. Set a spending cap on it."
+    // Stopped: os_user is null and the backend names the configured user in runs_as.
+    useOperator.setState({ status: status({ agent: 'opencode', runs_as: 'harness-operator' }) })
+    const { unmount } = render(<OperatorBody outputs={outputs} />)
+    expect(screen.getByText(note)).toBeTruthy()
+    unmount()
+    useOperator.setState({ status: status({ agent: 'claude_code', runs_as: 'harness-operator' }) })
+    const second = render(<OperatorBody outputs={outputs} />)
+    expect(screen.queryByText(note)).toBeNull()
+    second.unmount()
+    useOperator.setState({ status: status({ agent: 'opencode', runs_as: null }) })
+    render(<OperatorBody outputs={outputs} />)
+    expect(screen.queryByText(note)).toBeNull()
+  })
 })
 
 describe('OperatorBody', () => {
@@ -94,14 +163,14 @@ describe('OperatorBody', () => {
   it('shows Stop operator and the state when running', () => {
     useOperator.setState({ status: status({ state: 'busy' }) })
     render(<OperatorBody outputs={outputs} />)
-    expect(screen.getByText('busy')).toBeTruthy()
+    expect(screen.getByText('busy · Claude Code')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Stop operator' })).toBeTruthy()
   })
 
   it('says a disconnected operator cannot be woken and offers Stop', () => {
     useOperator.setState({ status: status({ state: 'disconnected' }) })
     render(<OperatorBody outputs={outputs} />)
-    expect(screen.getByText('disconnected')).toBeTruthy()
+    expect(screen.getByText('disconnected · Claude Code')).toBeTruthy()
     expect(screen.getByText(/wakes cannot reach it/)).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Stop operator' })).toBeTruthy()
   })
