@@ -9,7 +9,7 @@ vi.mock('../api/client', async (importOriginal) => {
 })
 
 import { api } from '../api/client'
-import { MODE_LIMIT_2A, modeLimit, useOperator } from '../store/operator'
+import { NO_OS_USER_NOTE, modeLimit, useOperator } from '../store/operator'
 import { useRun } from '../store/run'
 import type { OperatorStatus } from '../types'
 
@@ -32,7 +32,7 @@ const status = (patch: Partial<OperatorStatus> = {}): OperatorStatus => ({
 
 beforeEach(() => {
   vi.mocked(api.operator).mockReset().mockResolvedValue(status())
-  useOperator.setState({ status: null, error: null, paneOpen: false })
+  useOperator.setState({ status: null, error: null, errorFromPoll: false, paneOpen: false })
 })
 afterEach(() => {
   useOperator.getState().stopPolling()
@@ -93,12 +93,16 @@ describe('useOperator', () => {
     expect(reload).toHaveBeenCalledTimes(1)
   })
 
-  it('modeLimit names the OS user, else the 2a sentence', () => {
-    expect(modeLimit(status({ os_user: 'harness-operator' }))).toBe(
-      'Runs as harness-operator: it cannot read your token files or the workflows directory. In edit it can still run code nodes, which run as you.',
-    )
-    expect(modeLimit(status())).toBe(MODE_LIMIT_2A)
-    expect(modeLimit(null)).toBe(MODE_LIMIT_2A)
+  it('modeLimit names the OS user, whether the Operator is running or stopped', () => {
+    const named = 'Runs as harness-operator: it cannot read your token files or the workflows directory. In edit it can still run code nodes, which run as you.'
+    expect(modeLimit(status({ os_user: 'harness-operator' }))).toBe(named)
+    expect(modeLimit(status({ runs_as: 'harness-operator' }))).toBe(named)
+  })
+
+  it('modeLimit points at the setup when there is no Operator OS user', () => {
+    expect(modeLimit(status())).toBe(NO_OS_USER_NOTE)
+    expect(modeLimit(null)).toBe(NO_OS_USER_NOTE)
+    expect(modeLimit(status())).not.toMatch(/2a|as your OS user/)
   })
 
   it('start calls the api and reloads status', async () => {
@@ -124,6 +128,29 @@ describe('useOperator', () => {
     await useOperator.getState().setMode('wf', 'monitor')
     expect(api.setOperatorMode).toHaveBeenCalledWith('wf', 'monitor')
     expect(useOperator.getState().status?.mode).toBe('monitor')
+  })
+
+  it("a poll does not clear the error a refused Start left", async () => {
+    vi.mocked(api.startOperator).mockRejectedValue(new Error('The Operator runs as its own OS user'))
+    await useOperator.getState().start('wf')
+    await useOperator.getState().load('wf')
+    expect(useOperator.getState().error).toBe('The Operator runs as its own OS user')
+  })
+
+  it('the next action that succeeds clears the error a refused Start left', async () => {
+    vi.mocked(api.startOperator).mockRejectedValueOnce(new Error('refused'))
+    await useOperator.getState().start('wf')
+    vi.mocked(api.setOperatorMode).mockResolvedValue(status({ mode: 'monitor' }))
+    await useOperator.getState().setMode('wf', 'monitor')
+    expect(useOperator.getState().error).toBeNull()
+  })
+
+  it('a poll that succeeds clears the error a failed poll left', async () => {
+    vi.mocked(api.operator).mockRejectedValueOnce(new Error('backend down'))
+    await useOperator.getState().load('wf')
+    expect(useOperator.getState().error).toBe('backend down')
+    await useOperator.getState().load('wf')
+    expect(useOperator.getState().error).toBeNull()
   })
 
   it('records an error when load fails', async () => {

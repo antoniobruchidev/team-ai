@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import TerminalPane from '../components/TerminalPane'
-import { useOperator } from '../store/operator'
+import { NO_OS_USER_NOTE, useOperator } from '../store/operator'
 import type { OperatorStatus } from '../types'
 
 const fit = vi.hoisted(() => vi.fn())
@@ -141,9 +141,9 @@ describe('TerminalPane', () => {
     expect(screen.getByText('Operator · example-loop · edit')).toBeTruthy()
   })
 
-  it('states under the title how hard the mode switch is in 2a', () => {
+  it('states under the title that the Operator has no OS user set up', () => {
     render(<TerminalPane slug="example-loop" popout={false} />)
-    expect(screen.getByText(/^In 2a the operator runs as your OS user: .* becomes the owner\.$/)).toBeTruthy()
+    expect(screen.getByText(NO_OS_USER_NOTE)).toBeTruthy()
   })
 
   it('writes incoming binary frames to the terminal', () => {
