@@ -35,6 +35,7 @@ class _Session:
     started_at: float
     session_id: str | None
     os_user: str | None = None
+    model: str = ""  # the model it started with; the stored setting may change under it
     scrollback: bytearray = field(default_factory=bytearray)
     reader: asyncio.Task | None = None
     pusher: asyncio.Task | None = None  # pushes wakes to an agent with pushes_wakes
@@ -150,7 +151,7 @@ class OperatorService:
             await self._abort_launch(slug, agent, launched, os_user, row_id)
             raise
         session = _Session(row_id=row_id, agent=agent, launched=launched, proc=proc, started_at=time.time(),
-                           session_id=session_id, os_user=os_user)
+                           session_id=session_id, os_user=os_user, model=ctx.model)
         self._sessions[slug] = session
         session.reader = asyncio.create_task(self._pump(slug, session))
         if agent.pushes_wakes and self.wake is not None:
@@ -376,5 +377,5 @@ class OperatorService:
                 s.session_id = sid
                 await self.run_store.operator_session_set_session_id(s.row_id, sid)
         out.update(state=state, pid=s.proc.pid, session_id=s.session_id, started_at=s.started_at,
-                   os_user=s.os_user, has_menus=s.agent.has_menus)
+                   os_user=s.os_user, has_menus=s.agent.has_menus, agent=s.agent.name, model=s.model)
         return out

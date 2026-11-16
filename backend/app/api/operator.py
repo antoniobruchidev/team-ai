@@ -140,9 +140,10 @@ async def set_agent(
     slug: str, body: AgentRequest, request: Request, p: Principal = Depends(require_owner)
 ) -> dict:
     operator = request.app.state.operator
-    if operator.is_running(slug):
-        raise HTTPException(409, "stop the Operator first")
-    await request.app.state.run_store.set_operator_agent(slug, body.agent, body.model, p.kind)
+    async with operator.lock(slug):  # never under a Start in progress
+        if operator.is_running(slug):
+            raise HTTPException(409, "stop the Operator first")
+        await request.app.state.run_store.set_operator_agent(slug, body.agent, body.model, p.kind)
     return await operator.status(slug)
 
 

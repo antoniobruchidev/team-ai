@@ -261,6 +261,41 @@ def test_status_names_the_configured_os_user_while_stopped(settings, tmp_path, c
         c.__exit__(None, None, None)
 
 
+def test_status_reports_the_running_agent_and_model(client):
+    _start(client)
+    # The stored settings change under a live session (only the route refuses this).
+    client.portal.call(client.app.state.run_store.set_operator_agent, "wf", "claude_code", "", "owner")
+    st = _status(client)
+    assert st["agent"] == "opencode" and st["model"] == MODEL and st["has_menus"] is False
+    client.post("/api/workflows/wf/operator/stop")
+    st = _status(client)
+    assert st["agent"] == "claude_code" and st["model"] == ""
+
+
+def test_agent_change_waits_for_a_start_in_progress(client, monkeypatch):
+    import threading
+
+    store = client.app.state.run_store
+    real = store.operator_session_start
+
+    async def slow(*a, **kw):  # the agent has launched; Start still holds the lock
+        await asyncio.sleep(1.0)
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(store, "operator_session_start", slow)
+    started = threading.Thread(target=lambda: client.post("/api/workflows/wf/operator/start"))
+    started.start()
+    try:
+        _wait(lambda: client.app.state.operator.lock("wf").locked(), timeout=5)
+        r = client.put("/api/workflows/wf/operator/agent", json={"agent": "claude_code", "model": ""})
+        assert r.status_code == 409 and "stop the Operator first" in r.text
+        assert _status(client)["agent"] == "opencode"
+    finally:
+        started.join(10)
+        client.post("/api/workflows/wf/operator/stop")
+    assert client.portal.call(store.get_workflow_settings, "wf")["operator_agent"] == "opencode"
+
+
 NEVER_SERVES = "import os, sys, time\nopen(os.environ['NEVER_PID'], 'w').write(str(os.getpid()))\ntime.sleep(60)\n"
 
 
