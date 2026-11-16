@@ -48,7 +48,7 @@ def _plain_settings(tmp_path):
         workflows_dir=tmp_path / "wf", data_dir=tmp_path / "data", env_file=env,
         tokens_dir=tmp_path / "tokens", tickets_dir=tmp_path / "tickets",
         operator_hosts=["127.0.0.1", "::1", "testclient"],
-        claude_sessions_dir=tmp_path / "sessions", claude_projects_dir=tmp_path / "projects",
+        claude_sessions_dir=tmp_path / "sessions",
         opencode_poll_s=0.05, opencode_wake_retry_s=0.2,
     )
 
@@ -836,7 +836,7 @@ def _looks_like_our_2b_server(monkeypatch):
 
 
 @pytest.mark.parametrize("with_2b", [True, False], ids=["2b", "no-2b"])
-def test_boot_cleanup_ignores_a_2a_row(client, monkeypatch, with_2b):
+def test_boot_cleanup_ignores_a_2a_row(client, monkeypatch, with_2b, caplog):
     """A row an Operator running as the owner left (os_user NULL): its pid is never signalled,
     whatever the settings, and its record is cleared."""
     sent = _looks_like_our_2b_server(monkeypatch)
@@ -846,7 +846,10 @@ def test_boot_cleanup_ignores_a_2a_row(client, monkeypatch, with_2b):
         s = s.model_copy(update={"operator_os_user": None})
     try:
         _record(client, leader.pid, _start_time(leader.pid), os_user=None)
-        _reboot(client, s)
+        with caplog.at_level("WARNING", logger="app.operator.service"):
+            _reboot(client, s)
+        assert any(str(leader.pid) in r.getMessage() and "not signalled" in r.getMessage()
+                   for r in caplog.records)  # the owner is told which server to stop by hand
         time.sleep(0.3)
         os.kill(leader.pid, 0)  # the pid still alive
         assert leader.poll() is None and sent == []

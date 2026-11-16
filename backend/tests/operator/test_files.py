@@ -3,6 +3,8 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 from app.config import Settings
 from app.operator import files
 
@@ -100,8 +102,6 @@ def test_argv_runs_claude_through_sudo_as_the_os_user(tmp_path):
 
 
 def test_command_without_an_os_user_never_runs_the_owners_claude():
-    import pytest
-
     with pytest.raises(RuntimeError, match="operator_os_user is not set"):
         files.command(Settings())
 
@@ -131,8 +131,6 @@ def test_os_user_settings_defaults():
 
 
 def test_an_os_user_that_does_not_exist_is_a_clear_error():
-    import pytest
-
     with pytest.raises(RuntimeError, match="OS user no-such-harness-user does not exist: run scripts/setup-operator-user.sh"):
         files.command(Settings(operator_os_user="no-such-harness-user"))
 

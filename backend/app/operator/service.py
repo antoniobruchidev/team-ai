@@ -85,6 +85,8 @@ class OperatorService:
         for row in await self.run_store.operator_sessions_with_server():
             try:
                 if not row["os_user"]:
+                    log.warning("leftover OpenCode server pid %s from an Operator that ran as the owner "
+                                "is not signalled; stop it by hand", row["server_pid"])
                     await self.run_store.operator_session_clear_server(row["id"])
                     continue
                 if await kill_leftover_server(self.settings, int(row["server_pid"]), int(row["server_start"])):
@@ -304,7 +306,8 @@ class OperatorService:
 
     def _killer(self, s: _Session):
         """For another OS user's session that reported its pid: SIGKILL through the sudo rule
-        (the backend may not signal that user's processes). None means the 2a terminate path."""
+        (the backend may not signal that user's processes). None means the plain terminate
+        path: no OS user, or no pid to kill."""
         pids = s.agent.kill_pids(s.launched, s.report["pid"] if s.report else None)
         if not s.os_user or not pids:
             return None

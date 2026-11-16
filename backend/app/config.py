@@ -33,9 +33,6 @@ class Settings(BaseSettings):
     telegram_api_base: str = "https://api.telegram.org"
     github_api_base: str = "https://api.github.com"
     claude_sessions_dir: Path = Path.home() / ".claude" / "sessions"
-    # Where Claude Code persists conversation transcripts (projects/<dir>/<session>.jsonl).
-    # A recorded session id with no transcript here is not resumable; --resume aborts on it.
-    claude_projects_dir: Path = Path.home() / ".claude" / "projects"
     # Per-slug operator files (mcp.json carries the operator token), set up by
     # scripts/setup-operator-user.sh. None: Start refuses.
     operator_dir: Path | None = None

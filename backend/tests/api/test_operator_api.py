@@ -32,7 +32,7 @@ def settings(tmp_path, monkeypatch):
     s = Settings(
         workflows_dir=tmp_path / "wf", data_dir=tmp_path / "data", env_file=tmp_path / ".env",
         tokens_dir=tmp_path / "tokens", operator_hosts=["127.0.0.1", "::1", "testclient"],
-        claude_sessions_dir=tmp_path / "sessions", claude_projects_dir=tmp_path / "projects",
+        claude_sessions_dir=tmp_path / "sessions",
     )
     return as_operator_user(s, tmp_path, monkeypatch, claude=FAKE_CLAUDE)
 
@@ -816,18 +816,11 @@ def _seed_session(client, *, os_user, session_id, resumable):
     client.portal.call(store.operator_session_stop, row)
 
 
-def _owner_transcript(settings, session_id):
-    path = settings.claude_projects_dir / "proj" / f"{session_id}.jsonl"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("{}\n")
-
-
 def test_a_2a_session_row_is_not_resumed(os_user_client, settings):
     """A row an Operator running as the owner left (os_user NULL) names a conversation in the
     owner's ~/.claude: harness-operator has no such id, and --resume on it aborts the CLI with
     'No conversation found'."""
     _seed_session(os_user_client, os_user=None, session_id=S9, resumable=True)
-    _owner_transcript(settings, S9)
     _start(os_user_client)
     argv = _wait(lambda: b"argv:" in _scrollback(os_user_client) and _scrollback(os_user_client))
     assert b"--resume" not in argv
@@ -836,7 +829,6 @@ def test_a_2a_session_row_is_not_resumed(os_user_client, settings):
 
 def test_with_an_os_user_the_owners_transcripts_do_not_make_a_session_resumable(os_user_client, settings):
     _seed_session(os_user_client, os_user="harness-operator", session_id=S9, resumable=False)
-    _owner_transcript(settings, S9)
     _start(os_user_client)
     argv = _wait(lambda: b"argv:" in _scrollback(os_user_client) and _scrollback(os_user_client))
     assert b"--resume" not in argv

@@ -24,7 +24,7 @@ def tmp_settings(tmp_path, monkeypatch):
     s = Settings(
         workflows_dir=tmp_path / "wf", data_dir=tmp_path / "data", env_file=tmp_path / ".env",
         tokens_dir=tmp_path / "tokens", tickets_dir=tmp_path / "tickets",
-        claude_sessions_dir=tmp_path / "sessions", claude_projects_dir=tmp_path / "projects",
+        claude_sessions_dir=tmp_path / "sessions",
     )
     return as_operator_user(s, tmp_path, monkeypatch, claude=FAKE_CLAUDE)
 
@@ -63,12 +63,9 @@ def test_claude_on_output_confirms_once():
     assert a.on_output(launched, prompt) is None
 
 
-def test_claude_resumes_only_a_session_that_reported_it(tmp_path):
+def test_claude_resumes_only_a_session_that_reported_it():
     """Only the session's own report counts: a transcript in the owner's ~/.claude never does."""
-    projects = tmp_path / "projects" / "proj"
-    projects.mkdir(parents=True)
-    (projects / "s1.jsonl").write_text("{}\n")
-    a = get_agent("claude_code", Settings(claude_projects_dir=tmp_path / "projects"))
+    a = get_agent("claude_code", Settings())
     assert a.resumable("s1", True) is True
     assert a.resumable("s1", False) is False
 

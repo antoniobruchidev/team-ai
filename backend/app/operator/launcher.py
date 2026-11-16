@@ -1,4 +1,4 @@
-"""Spawns the operator under a PTY. 2a runs it as the owner's user; 2b swaps the launcher."""
+"""Spawns the operator under a PTY. It runs as the operator OS user through sudo."""
 
 import asyncio
 import fcntl
