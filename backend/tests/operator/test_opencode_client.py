@@ -136,13 +136,33 @@ async def test_last_assistant_text_none_when_empty():
 
 
 async def test_last_assistant_text_on_real_sample():
-    sample = Path(__file__).parents[3] / ".superpowers/sdd/2026-11-16-operator-agents/opencode-sample-messages.json"
-    if not sample.exists():
-        pytest.skip("spike sample not present")
-    data = json.loads(sample.read_text())
-    first = next(m for m in data["data"] if m["type"] == "assistant")
-    got = await client_returning(200, {"data": [first]}).last_assistant_text("s")
-    assert got is not None and got[0] == first["id"]
+    sample = Path(__file__).parent / "fixtures" / "opencode_messages.json"
+    got = await client_returning(200, json.loads(sample.read_text())).last_assistant_text("s")
+    assert got == ("msg_1e4356c5a0017LNPA40bQDZVCK", "I\u2019ve looked up ticket ids 26, 1, 2, 3, and 27.")
+
+
+async def test_default_wiring(monkeypatch):
+    seen = []
+
+    def handler(req: httpx.Request):
+        seen.append(req)
+        return httpx.Response(200, json={"data": []})
+
+    real = httpx.AsyncClient
+    created = {}
+
+    def factory(**kw):
+        created.update(kw)
+        return real(transport=httpx.MockTransport(handler), **kw)
+
+    monkeypatch.setattr(httpx, "AsyncClient", factory)
+    c = OpenCodeClient("http://oc.test", "pw")
+    assert await c.healthy() is True
+    assert str(seen[0].url) == "http://oc.test/api/session"
+    assert seen[0].headers["authorization"] == AUTH
+    assert created["timeout"] == 10.0
+    assert c._http.timeout == httpx.Timeout(10.0)
+    await c.aclose()
 
 
 async def test_pending_permissions():
