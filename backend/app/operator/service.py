@@ -12,7 +12,7 @@ from app.config import Settings
 from app.operator import files, wake_feed
 from app.operator.agents import get_agent
 from app.operator.agents.base import Launched, LaunchContext, OperatorAgent
-from app.operator.agents.opencode import kill_leftover_server
+from app.operator.agents.opencode import PID_FILE as OPENCODE_PID_FILE, kill_leftover_server
 from app.operator.mcp_server import proc_parent
 from app.operator.wake import bus_key
 from app.operator.launcher import Launcher, PtyProcess
@@ -75,7 +75,8 @@ class OperatorService:
         self.tokens.revoke_all_operators()
         for mcp in self._operator_root().glob("*/mcp.json"):
             mcp.unlink(missing_ok=True)
-        for pid_file in self._operator_root().glob("*/opencode/server.pid"):
+        # Only from the work dir, which the operator user cannot write; never from <work>/opencode/.
+        for pid_file in self._operator_root().glob(f"*/{OPENCODE_PID_FILE}"):
             try:
                 await kill_leftover_server(self.settings, pid_file)
             except Exception:  # noqa: BLE001 - one workflow's leftover must not stop the boot

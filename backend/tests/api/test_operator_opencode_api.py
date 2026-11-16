@@ -380,6 +380,8 @@ def client_2b_stubborn(request, settings, tmp_path, monkeypatch):
     real_uid = opencode._pid_uid
     monkeypatch.setattr(opencode, "_user_uid", lambda user: os.getuid() if user == "harness-operator" else None)
     monkeypatch.setattr(opencode, "_pid_uid", lambda pid: 0 if "fake_sudo" in _cmdline(pid) else real_uid(pid))
+    real_comm = opencode._comm
+    monkeypatch.setattr(opencode, "_comm", lambda pid: "sudo" if "fake_sudo" in _cmdline(pid) else real_comm(pid))
     wrapper = tmp_path / "opencode"
     wrapper.write_text(f"#!{sys.executable}\nimport runpy\nrunpy.run_path({str(FAKE_OPENCODE)!r}, run_name='__main__')\n")
     wrapper.chmod(0o755)
@@ -689,7 +691,7 @@ def _start_time(pid: int) -> int:
 
 
 def test_a_server_left_by_a_crash_is_killed_at_boot(client, settings):
-    pid_file = settings.tokens_dir / "operator" / "wf" / "opencode" / "server.pid"
+    pid_file = settings.tokens_dir / "operator" / "wf" / "opencode-server.pid"
     _start(client)
     server = client.app.state.operator.session_for("wf").launched.state.server.pid
     assert json.loads(pid_file.read_text()) == {"pid": server, "start": _start_time(server), "os_user": None}
@@ -722,13 +724,13 @@ def test_a_stale_pid_file_kills_nothing(client, settings):
             "dead": {"pid": 2 ** 22 + 1, "start": 1, "os_user": None},
             "junk": "not json",
         }.items():
-            (root / slug / "opencode").mkdir(parents=True)
-            (root / slug / "opencode" / "server.pid").write_text(
+            (root / slug).mkdir(parents=True)
+            (root / slug / "opencode-server.pid").write_text(
                 record if isinstance(record, str) else json.dumps(record))
         _reboot(client)
         time.sleep(0.3)
         assert other.poll() is None  # still running
-        assert not list(root.glob("*/opencode/server.pid"))
+        assert not list(root.glob("*/opencode-server.pid"))
     finally:
         other.kill()
         other.wait()
@@ -738,7 +740,7 @@ def test_a_2b_server_left_by_a_crash_is_killed_at_boot(client_2b_stubborn, tmp_p
     c = client_2b_stubborn
     _start(c)
     real, sudo = opencode_pids(c)
-    pid_file = tmp_path / "opfiles" / "wf" / "opencode" / "server.pid"
+    pid_file = tmp_path / "opfiles" / "wf" / "opencode-server.pid"
     record = json.loads(pid_file.read_text())
     assert record["pid"] == c.app.state.operator.session_for("wf").launched.state.server.pid
     assert record["os_user"] == "harness-operator" and pid_file.stat().st_mode & 0o777 == 0o640
@@ -747,3 +749,86 @@ def test_a_2b_server_left_by_a_crash_is_killed_at_boot(client_2b_stubborn, tmp_p
     _reboot(c)  # the stubborn fake ignores SIGTERM: the SIGKILL through the sudo rule ends it
     _wait(lambda: not pid_alive(server_real) and not pid_alive(record["pid"]), timeout=5)
     assert not pid_file.exists()
+
+
+def _sleeper(new_session: bool):
+    import subprocess
+
+    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=new_session)
+
+
+def test_a_forged_pid_file_kills_nothing(client, settings):
+    # Anyone can read /proc/<pid>/stat, so a forged file can carry the right start time.
+    plain, leader = _sleeper(False), _sleeper(True)
+    root = settings.tokens_dir / "operator"
+    try:
+        for slug, rec in {
+            "not-a-group-leader": {"pid": plain.pid, "start": _start_time(plain.pid), "os_user": None},
+            "not-sudo": {"pid": leader.pid, "start": _start_time(leader.pid), "os_user": "harness-operator"},
+        }.items():
+            (root / slug).mkdir(parents=True)
+            (root / slug / "opencode-server.pid").write_text(json.dumps(rec))
+        _reboot(client)
+        time.sleep(0.3)
+        assert plain.poll() is None and leader.poll() is None
+    finally:
+        for p in (plain, leader):
+            p.kill()
+            p.wait()
+
+
+def test_a_pid_file_in_the_shared_opencode_dir_is_ignored(client, settings):
+    # <work>/opencode/ is group-writable in 2b: the operator user could write this one.
+    leader = _sleeper(True)  # it would pass every 2a check
+    old = settings.tokens_dir / "operator" / "wf" / "opencode" / "server.pid"
+    try:
+        old.parent.mkdir(parents=True)
+        old.write_text(json.dumps({"pid": leader.pid, "start": _start_time(leader.pid), "os_user": None}))
+        _reboot(client)
+        time.sleep(0.3)
+        assert leader.poll() is None
+    finally:
+        leader.kill()
+        leader.wait()
+
+
+def test_symlinks_planted_in_the_shared_dir_are_not_followed(client, settings, tmp_path):
+    oc = settings.tokens_dir / "operator" / "wf" / "opencode"
+    oc.mkdir(parents=True)
+    owner_file, owner_dir = tmp_path / "owner-file", tmp_path / "owner-dir"
+    owner_file.write_text("the owner's\n")
+    owner_file.chmod(0o644)
+    owner_dir.mkdir(mode=0o755)
+    owner_dir.chmod(0o755)
+    (oc / "server.log").symlink_to(owner_file)
+    (oc / "config").symlink_to(owner_dir, target_is_directory=True)
+    _start(client)
+    try:
+        assert owner_file.read_text() == "the owner's\n" and owner_file.stat().st_mode & 0o777 == 0o644
+        assert owner_dir.stat().st_mode & 0o7777 == 0o755
+        assert not (oc / "server.log").is_symlink() and not (oc / "config").is_symlink()
+    finally:
+        client.post("/api/workflows/wf/operator/stop")
+
+
+def test_the_pid_file_stays_when_the_leftover_survives_its_sigkill(client, settings, monkeypatch):
+    from app.operator.agents import opencode
+
+    leader = _sleeper(True)
+    sent = []
+
+    async def never_gone(*a):
+        return False
+
+    monkeypatch.setattr(opencode, "_gone", never_gone)
+    monkeypatch.setattr(opencode.os, "killpg", lambda pid, sig: sent.append(sig))
+    pid_file = settings.tokens_dir / "operator" / "wf" / "opencode-server.pid"
+    try:
+        pid_file.parent.mkdir(parents=True)
+        pid_file.write_text(json.dumps({"pid": leader.pid, "start": _start_time(leader.pid), "os_user": None}))
+        _reboot(client)
+        assert sent == [signal.SIGTERM, signal.SIGKILL]
+        assert pid_file.exists()  # the next boot tries again
+    finally:
+        leader.kill()
+        leader.wait()

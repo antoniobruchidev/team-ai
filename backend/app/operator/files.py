@@ -64,10 +64,11 @@ def command(settings: Settings) -> list[str]:
 
 def write_private_text(path: Path, text: str, perm: int = 0o600) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, perm)
+    # Never through a symlink: one planted at `path` fails the write instead of redirecting it.
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, perm)
     with os.fdopen(fd, "w") as f:
+        os.fchmod(f.fileno(), perm)
         f.write(text)
-    path.chmod(perm)
     return path
 
 

@@ -113,8 +113,32 @@ def _start_time(pid: int) -> int | None:
         return None
 
 
+PID_FILE = "opencode-server.pid"  # in the work dir, which the operator user cannot write
+
+
 def _write_pid_file(path: Path, pid: int, os_user: str | None, perm: int) -> None:
     files.write_private_text(path, json.dumps({"pid": pid, "start": _start_time(pid), "os_user": os_user}), perm)
+
+
+def _comm(pid: int) -> str | None:
+    try:
+        return Path(f"/proc/{pid}/comm").read_text().strip()
+    except OSError:
+        return None
+
+
+def _is_our_server(pid: int, start: int, os_user: str | None) -> bool:
+    """Whether `pid` is still the process a backend spawned as an OpenCode server: the recorded
+    start, and in 2a our own uid leading its own session (start_new_session); in 2b a root
+    sudo (or sudo-rs). Anyone can read a pid's start time, so that alone proves nothing."""
+    if pid <= 1 or _start_time(pid) != start:
+        return False
+    if not os_user:
+        try:
+            return _pid_uid(pid) == os.getuid() and os.getsid(pid) == pid and os.getpgid(pid) == pid
+        except OSError:
+            return False
+    return _pid_uid(pid) == 0 and _comm(pid) in ("sudo", "sudo-rs")
 
 
 async def _gone(pid: int, start: int, timeout: float) -> bool:
@@ -127,46 +151,89 @@ async def _gone(pid: int, start: int, timeout: float) -> bool:
     return True
 
 
+def _read_pid_file(path: Path) -> dict:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd) as f:
+        return json.load(f)
+
+
 async def kill_leftover_server(settings: Settings, pid_file: Path) -> None:
     """At boot: the server a backend that died (kill -9) left running, named by its pid file.
-    Only when that pid still runs with the recorded start time: a reused pid is never signalled.
-    The pid file goes either way."""
+    Each signal goes only to a process verified as that server (_is_our_server); in 2b only the
+    OS user's processes below its sudo are signalled, through the sudo rule. The pid file goes,
+    unless the server survived its SIGKILL: the next boot tries again."""
     try:
-        rec = json.loads(pid_file.read_text())
+        rec = _read_pid_file(pid_file)
         pid, start, os_user = int(rec["pid"]), int(rec["start"]), rec.get("os_user")
+        if os_user is not None and not isinstance(os_user, str):
+            raise TypeError("os_user")
     except (OSError, ValueError, KeyError, TypeError):
         pid_file.unlink(missing_ok=True)
         return
-    if pid > 1 and _start_time(pid) == start:
-        log.warning("killing the OpenCode server pid %s a previous backend left running", pid)
+    if _start_time(pid) != start:  # gone, or the pid reused: nothing to do
+        pid_file.unlink(missing_ok=True)
+        return
 
-        async def signal_it(sig: signal.Signals) -> None:
-            targets = _user_pids(pid, os_user) if isinstance(os_user, str) and os_user else []
-            for upid in targets:  # 2b: the user's processes, through the sudo rule
+    async def signal_it(sig: signal.Signals) -> bool:
+        if not _is_our_server(pid, start, os_user):
+            log.warning("leftover OpenCode pid file %s names pid %s, which is not an OpenCode server "
+                        "this backend started; nothing signalled", pid_file, pid)
+            return False
+        if os_user:
+            for upid in _user_pids(pid, os_user):
                 await files.sudo_kill(settings, os_user, upid, sig.name.removeprefix("SIG"))
-            if targets:
-                return
-            try:  # 2a: its own group (the MCP server too); 2b with no user process: sudo itself
-                if os_user:
-                    os.kill(pid, sig)
-                else:
-                    os.killpg(pid, sig)
-            except (ProcessLookupError, PermissionError):
-                pass
+            return True
+        try:
+            os.killpg(pid, sig)  # its own group: the MCP server it started goes too
+        except (ProcessLookupError, PermissionError):
+            pass
+        return True
 
-        await signal_it(signal.SIGTERM)
-        if not await _gone(pid, start, STOP_GRACE_S):
-            await signal_it(signal.SIGKILL)
-            if not await _gone(pid, start, KILL_WAIT_S):
-                log.error("leftover OpenCode server pid %s still alive; leaving it", pid)
+    log.warning("stopping the OpenCode server pid %s a previous backend left running", pid)
+    if await signal_it(signal.SIGTERM) and not await _gone(pid, start, STOP_GRACE_S):
+        if await signal_it(signal.SIGKILL) and not await _gone(pid, start, KILL_WAIT_S):
+            log.error("leftover OpenCode server pid %s still alive; its pid file is kept", pid)
+            return
     pid_file.unlink(missing_ok=True)
+
+
+def _set_dir_mode(path: Path, mode: int) -> None:
+    """chmod of a directory that is never a symlink: one planted there is removed first, and the
+    mode is set on the opened directory, so it cannot land on a directory of the owner's."""
+    if path.is_symlink():
+        path.unlink()
+    path.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
 
 
 def _private_dir(path: Path, perm: int) -> None:
     # 2b: the operator user writes here through the setgid group; nobody else gets in.
-    mode = 0o700 if perm == 0o600 else 0o2770
+    _set_dir_mode(path, 0o700 if perm == 0o600 else 0o2770)
+
+
+def _closed_work_dir(path: Path) -> None:
+    """The work dir holds the pid file: never writable by the group or others."""
     path.mkdir(parents=True, exist_ok=True)
-    path.chmod(mode)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        mode = os.fstat(fd).st_mode & 0o7777
+        if mode & 0o022:
+            os.fchmod(fd, mode & ~0o022)
+    finally:
+        os.close(fd)
+
+
+def _open_log(path: Path, perm: int) -> int:
+    """A fresh server.log in the shared dir: a symlink or file planted there is replaced, never
+    followed (O_EXCL with O_NOFOLLOW: a planted one that reappears fails the Start instead)."""
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, perm)
+    os.fchmod(fd, perm)
+    return fd
 
 
 async def _exited(proc: asyncio.subprocess.Process, timeout: float) -> bool:
@@ -226,6 +293,7 @@ class OpenCodeAgent:
         prompt = files.write_private_text(
             ctx.work / "operator-prompt.md",
             files.system_prompt(ctx.slug, REPO, ctx.mode, self.settings.operator_repos), ctx.perm)
+        _closed_work_dir(ctx.work)
         oc = ctx.work / "opencode"
         for d in (oc, *(oc / x for x in _XDG)):
             _private_dir(d, ctx.perm)
@@ -245,9 +313,8 @@ class OpenCodeAgent:
         server_cmd = self._command(ctx.os_user, server_names)
         pane_cmd = self._command(ctx.os_user, ["OPENCODE_PASSWORD", *xdg])
 
-        log_fd = os.open(oc / "server.log", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, ctx.perm)
+        log_fd = _open_log(oc / "server.log", ctx.perm)
         try:
-            os.fchmod(log_fd, ctx.perm)
             try:
                 server = await asyncio.create_subprocess_exec(
                     *server_cmd, "serve", "--hostname", "127.0.0.1", "--port", str(port),
@@ -259,7 +326,7 @@ class OpenCodeAgent:
         finally:
             os.close(log_fd)
         st = _OcState(client=OpenCodeClient(url, password), server=server, password=password, os_user=ctx.os_user,
-                      pid_file=oc / "server.pid")
+                      pid_file=ctx.work / PID_FILE)
         try:
             _write_pid_file(st.pid_file, server.pid, ctx.os_user, ctx.perm)
             await self._wait_healthy(st)
