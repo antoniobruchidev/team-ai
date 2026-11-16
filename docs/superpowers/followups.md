@@ -120,3 +120,7 @@ Residuals from the Codespace node, Preview and the build route (see `docs/guide/
 ## Packaging
 
 - **The installer does the Operator setup.** When TeamAI gets an install package, its install step runs what `scripts/setup-operator-user.sh` does: the `harness-operator` user and its closed home, `/var/lib/harness/operator` and `/var/lib/harness/repos`, the owner's group membership, both sudo rules, and the four `HARNESS_OPERATOR_*` lines in `.env`. It asks once which user owns TeamAI (or takes the installing user). Left as first-run steps: the Operator's Claude `/login` and the owner's re-login for the group. Decide whether the package ships its own `claude` for the Operator or keeps the copy step. Running the Operator as the owner then becomes a developer-only mode, so `HARNESS_OPERATOR_REPOS` without `HARNESS_OPERATOR_OS_USER` no longer happens on a normal install.
+
+## Operator agents
+
+- **Credential proxy for every Operator agent.** Today, in setup 2b, an OpenCode Operator can read its own provider's API key, and the Claude Code Operator its own login. Both run as `harness-operator`, which edit-mode shell commands run as too. The fix: the backend holds each credential and runs a loopback proxy that adds it to each request, and the agent gets only the proxy's address and a dummy credential. It covers OpenCode's provider keys, Claude Code's login (for example through `ANTHROPIC_BASE_URL`), and Codex and other paid subscriptions once they have adapters. Decided 2026-11-16; see `docs/superpowers/specs/2026-11-16-operator-agents-design.md`.
