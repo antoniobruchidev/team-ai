@@ -51,6 +51,7 @@ class Settings(BaseSettings):
     opencode_command: list[str] = ["opencode"]
     operator_opencode: Path | None = None  # None: <that user's home>/.local/bin/opencode
     opencode_poll_s: float = 1.0
+    opencode_wake_retry_s: float = 2.0  # between pushes of a wake the server refused
     opencode_start_timeout_s: float = 30.0  # for its server to answer after the spawn
     # The operator's own git repos (scripts/setup-operator-user.sh); unset, it has none.
     operator_repos: Path | None = None

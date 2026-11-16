@@ -9,10 +9,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.config import Settings
-from app.operator import files
+from app.operator import files, wake_feed
 from app.operator.agents import get_agent
 from app.operator.agents.base import Launched, LaunchContext, OperatorAgent
 from app.operator.mcp_server import proc_parent
+from app.operator.wake import bus_key
 from app.operator.launcher import Launcher, PtyProcess
 from app.store.bus import Bus
 from app.store.runs import RunStore
@@ -36,6 +37,7 @@ class _Session:
     os_user: str | None = None
     scrollback: bytearray = field(default_factory=bytearray)
     reader: asyncio.Task | None = None
+    pusher: asyncio.Task | None = None  # pushes wakes to an agent with pushes_wakes
     report: dict | None = None  # the latest session frame from the operator's MCP server
     channels: int = 0  # its MCP server's open channels; none after a report means it is gone
     abandoned: bool = False  # survived its stop: counted as stopped, its pid left behind
@@ -44,8 +46,10 @@ class _Session:
 
 class OperatorService:
     def __init__(self, settings: Settings, tokens: TokenStore, run_store: RunStore, launcher: Launcher,
-                 agents: Callable[[str], OperatorAgent] | None = None):
+                 agents: Callable[[str], OperatorAgent] | None = None, wake=None, replies=None):
         self.settings = settings
+        self.wake = wake  # WakeService; None: no wakes are pushed
+        self.replies = replies  # ReplyService
         self.tokens = tokens
         self.run_store = run_store
         self.launcher = launcher
@@ -127,7 +131,8 @@ class OperatorService:
         os_user = self.settings.operator_os_user
         token = self.tokens.issue_operator(slug)
         ctx = LaunchContext(slug=slug, mode=mode, model=wf["operator_model"], token=token, resume=resume,
-                            os_user=os_user, work=self._work_dir(slug), perm=files.file_mode(self.settings))
+                            os_user=os_user, work=self._work_dir(slug), perm=files.file_mode(self.settings),
+                            replies=self.replies)
         try:
             launched = await agent.launch(ctx)
         except BaseException:
@@ -148,6 +153,31 @@ class OperatorService:
                            session_id=session_id, os_user=os_user)
         self._sessions[slug] = session
         session.reader = asyncio.create_task(self._pump(slug, session))
+        if agent.pushes_wakes and self.wake is not None:
+            session.pusher = asyncio.create_task(self._push_wakes(slug, session))
+
+    async def _push_wakes(self, slug: str, session: _Session) -> None:
+        """The channel socket's feed, pushed: the open wakes, then each new one, each through
+        the agent's deliver(). A refused wake is retried, and no later one overtakes it."""
+        queue = self.wake.bus.subscribe(bus_key(slug))  # before the replay, so nothing is missed
+        try:
+            await wake_feed.send_backlog(self.wake, slug, queue, lambda f: self._push(slug, session, f))
+            while True:
+                await self._push(slug, session, await queue.get())
+        finally:
+            self.wake.bus.unsubscribe(bus_key(slug), queue)
+
+    async def _push(self, slug: str, session: _Session, frame: dict) -> None:
+        frame = {**frame, "content": "[harness wake] " + frame["content"]}
+        agent, launched = session.agent, session.launched
+        while True:
+            try:
+                if await agent.deliver(launched, frame, busy=agent.state(launched) == "busy"):
+                    await wake_feed.delivered(self.wake, self.replies, slug, int(frame["id"]))
+                    return
+            except Exception:  # noqa: BLE001 - retried like a refusal; the feed must not end
+                log.exception("operator %s: pushing wake %s failed", slug, frame.get("id"))
+            await asyncio.sleep(self.settings.opencode_wake_retry_s)
 
     async def _abort_launch(self, slug: str, agent: OperatorAgent, launched: Launched, os_user: str | None,
                             row_id: int | None) -> None:
@@ -186,6 +216,9 @@ class OperatorService:
             await self._close(slug, session)
 
     async def _close(self, slug: str, session: _Session) -> None:
+        if session.pusher is not None:
+            session.pusher.cancel()
+            await asyncio.gather(session.pusher, return_exceptions=True)
         try:
             await session.agent.close(session.launched)
         except Exception:

@@ -18,6 +18,7 @@ class LaunchContext:
     os_user: str | None
     work: Path           # the per-workflow operator dir
     perm: int            # files.file_mode(settings)
+    replies: Any = None  # the ReplyService, for an agent that posts its own turns' replies
 
 
 @dataclass

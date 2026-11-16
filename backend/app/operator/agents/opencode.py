@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 STOP_GRACE_S = 5.0  # between the server's SIGTERM and its SIGKILL
 KILL_WAIT_S = 5.0  # after the SIGKILL; a server still alive then is logged and left
 _SID = re.compile(r"ses_[A-Za-z0-9]+")
+_WAKE_PREFIX = "[harness wake] "
 _XDG = ("config", "data", "state", "cache")
 SKILLS_DIR = REPO / ".claude" / "skills"
 
@@ -38,8 +39,13 @@ class _OcState:
     server: asyncio.subprocess.Process
     password: str
     os_user: str | None
-    poll: asyncio.Task | None = None  # follows the session's status (Task 8)
+    poll: asyncio.Task | None = None  # follows the session's status, replies and permission asks
     closed: bool = False
+    status: str | None = None  # "idle" | "busy" | "disconnected"; None before the first poll
+    last_reply: str | None = None  # the id of the last assistant message seen
+    baseline: bool = False  # last_reply was read once, so an old message is never posted again
+    turn: bool = False  # busy was seen since the last reply was read
+    pushed: bool = False  # a wake was accepted since then: its turn may start and end between polls
 
 
 def _free_port() -> int:
@@ -197,7 +203,43 @@ class OpenCodeAgent:
             await self._stop_server(st)
             await st.client.aclose()
             raise
+        st.poll = asyncio.create_task(self._poll(st, sid, ctx.slug, ctx.replies))
         return Launched(proc=pane, session_id=sid, files=[], state=st)
+
+    async def _poll(self, st: _OcState, sid: str, slug: str, replies) -> None:
+        while True:
+            try:
+                await self._poll_once(st, sid, slug, replies)
+            except OpenCodeError as exc:
+                if st.status != "disconnected":
+                    log.warning("operator %s: OpenCode server unreachable: %s", slug, exc)
+                st.status = "disconnected"
+            except Exception:  # noqa: BLE001 - one bad poll must not end the following
+                log.exception("operator %s: polling OpenCode failed", slug)
+            await asyncio.sleep(self.settings.opencode_poll_s)
+
+    async def _poll_once(self, st: _OcState, sid: str, slug: str, replies) -> None:
+        busy = sid in await st.client.active()
+        if not st.baseline:  # a resumed session's last reply was posted by an earlier Start
+            got = await st.client.last_assistant_text(sid)
+            st.last_reply, st.baseline = (got[0] if got else None), True
+        if busy:
+            st.turn = True
+        elif st.turn or st.pushed:
+            got = await st.client.last_assistant_text(sid)
+            if got is not None and got[0] != st.last_reply:
+                st.last_reply, st.pushed = got[0], False
+                if got[1] and replies is not None:  # a turn of tool calls only has no text
+                    if not replies.pending_causes(slug):  # no wake led to it: typed in the pane
+                        replies.note_cause(slug, "owner")
+                    await replies.add(slug, got[1])
+            elif st.turn:
+                st.pushed = False  # the turn ended with nothing new to post
+            st.turn = False
+        st.status = "busy" if busy else "idle"
+        for rid in await st.client.pending_permissions(sid):
+            log.warning("operator %s: rejecting OpenCode permission request %s", slug, rid)
+            await st.client.reject_permission(sid, rid)
 
     async def _wait_healthy(self, st: _OcState) -> None:
         loop = asyncio.get_running_loop()
@@ -246,10 +288,25 @@ class OpenCodeAgent:
         return None
 
     async def deliver(self, launched: Launched, wake: dict, busy: bool) -> bool:
-        return False  # wakes reach the server in Task 8
+        """True once the server accepted the wake: queued when the session is idle, steered into
+        the running turn when it is busy."""
+        st: _OcState = launched.state
+        lines = wake["content"].removeprefix(_WAKE_PREFIX).splitlines()
+        summary = lines[0][:80] if lines else ""
+        try:
+            await st.client.synthetic(
+                launched.session_id, text=wake["content"], description=f"harness wake: {summary}",
+                delivery="steer" if busy else "queue", metadata={"wake_id": str(wake["id"]), **wake["meta"]},
+            )
+        except OpenCodeError as exc:
+            log.info("OpenCode refused wake %s: %s", wake["id"], exc)
+            return False
+        st.pushed = True
+        return True
 
     def state(self, launched: Launched) -> str | None:
-        return None  # followed from the server in Task 8
+        st = launched.state
+        return st.status if isinstance(st, _OcState) else None
 
     async def send_text(self, launched: Launched, proc: PtyProcess, text: str) -> None:
         raise NotImplementedError("OpenCode owner input arrives in Task 9")

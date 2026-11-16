@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from app.api.identity import Principal, principal_ws, require_owner, require_same_slug
 from app.operator.agents.opencode_config import ProviderKeyError
+from app.operator import wake_feed
 from app.operator.telegram import NotPaired, TelegramError
 from app.operator.wake import bus_key as wake_bus_key
 
@@ -195,16 +196,7 @@ async def _channel_acks(ws: WebSocket, wake, service) -> None:
         try:
             frame = json.loads(msg.get("text") or "")
             if frame["type"] == "delivered":
-                ok = await wake.mark_delivered(int(frame["id"]), slug=slug)
-                if ok:
-                    row = await wake.run_store.wake_get(int(frame["id"]))
-                    if row is not None:
-                        try:
-                            value = json.loads(row["value_json"] or "null")
-                        except ValueError:
-                            log.warning("channel %s: wake %s has a malformed value", slug, frame["id"])
-                            value = None
-                        ws.app.state.replies.note_wake(slug, row["port"], value)
+                ok = await wake_feed.delivered(wake, ws.app.state.replies, slug, int(frame["id"]))
             elif frame["type"] == "seen_run":
                 ok = await wake.seen_run(slug, str(frame["run_id"]))
             elif frame["type"] == "session":
@@ -237,14 +229,7 @@ async def channel(ws: WebSocket, slug: str) -> None:
     receiver = asyncio.create_task(_channel_acks(ws, wake, ws.app.state.operator))
     session = ws.app.state.operator.channel_opened(slug)
     try:
-        replay = await wake.replay(slug)
-        for msg in replay:
-            await ws.send_json(msg)
-        replayed = {m["id"] for m in replay}
-        while not queue.empty():  # published while the replay was read: skip the doubles
-            msg = queue.get_nowait()
-            if msg["id"] not in replayed:
-                await ws.send_json(msg)
+        await wake_feed.send_backlog(wake, slug, queue, ws.send_json)
         while True:
             getter = asyncio.create_task(queue.get())
             await asyncio.wait({getter, receiver}, return_when=asyncio.FIRST_COMPLETED)

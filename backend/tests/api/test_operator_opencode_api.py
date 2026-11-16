@@ -11,6 +11,7 @@ import sys
 import time
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -49,6 +50,7 @@ def settings(tmp_path, fake_log):
         claude_sessions_dir=tmp_path / "sessions", claude_projects_dir=tmp_path / "projects",
         claude_command=[sys.executable, "-c", FAKE_CLAUDE],
         opencode_command=[sys.executable, str(FAKE_OPENCODE)],
+        opencode_poll_s=0.05, opencode_wake_retry_s=0.2,
     )
 
 
@@ -347,3 +349,182 @@ def test_opencode_stop_kills_both_under_fake_sudo(client_2b_stubborn, fake_log, 
     _wait(lambda: not any(pid_alive(p) for p in real + sudo), timeout=3)
     assert _status(c)["state"] == "stopped"
     _wait(lambda: started_by_this_test(fake_log) == [], timeout=3)  # the monitors too
+
+
+# --- Pushed wakes, status, replies and stray permission requests ----------------------------
+
+
+@pytest.fixture
+def slow_turns(monkeypatch):
+    monkeypatch.setenv("FAKE_OPENCODE_TURN_S", "3")
+
+
+@pytest.fixture
+def client_down_2s(settings, monkeypatch):
+    monkeypatch.setenv("FAKE_OPENCODE_DOWN_FOR_S", "2")  # /synthetic answers 503 for its first 2 s
+    c = _app(settings)
+    yield c
+    c.__exit__(None, None, None)
+
+
+def _enqueue(c, slug, port, value):
+    return c.portal.call(c.app.state.wake.enqueue, slug, "r-1", port, None, value, "edit")
+
+
+@pytest.fixture
+def enqueue_wake(request):
+    """enqueue_wake(slug, port=, value=) on whichever client fixture the test uses."""
+    c = request.getfixturevalue("client_down_2s" if "client_down_2s" in request.fixturenames else "client")
+    return lambda slug, port, value: _enqueue(c, slug, port, value)
+
+
+def wake_delivered(c, wid):
+    row = c.portal.call(c.app.state.run_store.wake_get, wid)
+    return row is not None and row["delivered"] is not None
+
+
+def _requests(log: Path, path_end: str, status: int | None = None) -> list[dict]:
+    out = []
+    for line in log.read_text().splitlines() if log.exists() else []:
+        entry = json.loads(line)
+        if entry.get("path", "").endswith(path_end) and (status is None or entry.get("status") == status):
+            out.append(entry)
+    return out
+
+
+def wait_for_requests(log, path_end, n, status=None, timeout=8.0):
+    return _wait(lambda: len(r := _requests(log, path_end, status)) >= n and r, timeout)
+
+
+def wait_for_request(log, path_end, status=None, timeout=8.0):
+    return wait_for_requests(log, path_end, 1, status, timeout)[0]
+
+
+def wait_state(c, state, timeout=8.0):
+    return _wait(lambda: _status(c)["state"] == state, timeout)
+
+
+def wait_replies(c, n, timeout=8.0):
+    def got():
+        r = c.get("/api/workflows/wf/operator/replies")
+        assert r.status_code == 200, r.text
+        return len(r.json()) >= n and r.json()
+    return _wait(got, timeout)
+
+
+def _fake_http(c):
+    """A client straight to this session's fake server, as the pane would talk to it."""
+    st = c.app.state.operator.session_for("wf").launched.state
+    return httpx.Client(base_url=st.client._http.base_url, auth=("opencode", st.password), timeout=5)
+
+
+@pytest.fixture
+def fake_prompt_direct(client):
+    def send(text):
+        sid = _status(client)["session_id"]
+        with _fake_http(client) as h:
+            assert h.post(f"/api/session/{sid}/prompt", json={"text": text}).status_code == 200
+    return send
+
+
+@pytest.fixture
+def fake_add_permission(client):
+    def add():
+        sid = _status(client)["session_id"]
+        with _fake_http(client) as h:
+            r = h.post("/test/permission", json={"session": sid})
+            assert r.status_code == 200, r.text
+            return r.json()["data"]["id"]
+    return add
+
+
+TICKET = {"id": 26, "event": "live", "pr_title": "x", "commit": "abc"}
+
+
+def test_wake_pushed_as_synthetic_and_marked_delivered(client, fake_log, enqueue_wake):
+    _start(client)
+    wid = enqueue_wake("wf", port="ticket", value=TICKET)
+    req = wait_for_request(fake_log, "/synthetic")
+    assert req["body"]["delivery"] == "queue" and req["body"]["metadata"]["wake_id"] == str(wid)
+    assert req["body"]["metadata"]["port"] == "ticket"
+    assert req["body"]["description"].startswith("harness wake: Ticket 26 is live")
+    assert req["body"]["text"].startswith("[harness wake] Ticket 26 is live")
+    _wait(lambda: wake_delivered(client, wid))
+    client.post("/api/workflows/wf/operator/stop")
+
+
+def test_open_wakes_replayed_on_start(client, fake_log, enqueue_wake):
+    wid = enqueue_wake("wf", port="ticket", value={"id": 1, "event": "live", "pr_title": "x", "commit": "c"})
+    _start(client)
+    req = wait_for_request(fake_log, "/synthetic")
+    assert req["body"]["metadata"]["wake_id"] == str(wid)
+    assert req["body"]["text"].startswith("[harness wake] ")
+    client.post("/api/workflows/wf/operator/stop")
+
+
+def test_wake_while_busy_is_steered(slow_turns, client, fake_log, enqueue_wake):
+    _start(client)
+    enqueue_wake("wf", port="ticket", value={"id": 1, "event": "live", "pr_title": "x", "commit": "c"})
+    wait_state(client, "busy")
+    enqueue_wake("wf", port="ticket", value={"id": 2, "event": "live", "pr_title": "y", "commit": "d"})
+    reqs = wait_for_requests(fake_log, "/synthetic", 2)
+    assert [r["body"]["delivery"] for r in reqs] == ["queue", "steer"]
+    client.post("/api/workflows/wf/operator/stop")
+
+
+def test_push_retries_until_server_accepts(client_down_2s, fake_log, enqueue_wake):
+    c = client_down_2s
+    _start(c)
+    wid = enqueue_wake("wf", port="ticket", value={"id": 3, "event": "live", "pr_title": "x", "commit": "c"})
+    first = enqueue_wake("wf", port="ticket", value={"id": 4, "event": "live", "pr_title": "y", "commit": "d"})
+    time.sleep(0.8)  # well inside the 2 s the server is down; several 0.2 s retries
+    assert not wake_delivered(c, wid)
+    assert len(_requests(fake_log, "/synthetic", 503)) >= 2  # retried, and only the first wake
+    assert {r["body"]["metadata"]["wake_id"] for r in _requests(fake_log, "/synthetic")} == {str(wid)}
+    ok = wait_for_requests(fake_log, "/synthetic", 2, status=200, timeout=8)
+    assert [r["body"]["metadata"]["wake_id"] for r in ok] == [str(wid), str(first)]  # in order
+    _wait(lambda: wake_delivered(c, wid) and wake_delivered(c, first))
+    c.post("/api/workflows/wf/operator/stop")
+
+
+def test_reply_recorded_with_wake_cause(client, enqueue_wake):
+    _start(client)
+    enqueue_wake("wf", port="ticket", value=TICKET)
+    replies = wait_replies(client, 1)
+    assert replies[0]["text"].startswith("reply to: [harness wake] ")
+    assert "ticket_live" in replies[0]["causes"]
+    client.post("/api/workflows/wf/operator/stop")
+
+
+def test_reply_without_wake_has_owner_cause(client, fake_prompt_direct):
+    _start(client)
+    wait_state(client, "idle")
+    fake_prompt_direct("hello")  # as if typed in the pane
+    replies = wait_replies(client, 1)
+    assert replies[0]["text"] == "reply to: hello" and replies[0]["causes"] == ["owner"]
+    time.sleep(0.3)  # several more polls: the same message is not recorded again
+    assert len(wait_replies(client, 1)) == 1
+    client.post("/api/workflows/wf/operator/stop")
+
+
+def test_stray_permission_request_rejected(client, fake_log, fake_add_permission):
+    _start(client)
+    rid = fake_add_permission()
+    req = wait_for_request(fake_log, f"/permission/{rid}/reply")
+    assert req["body"] == {"decision": "reject"}
+    client.post("/api/workflows/wf/operator/stop")
+
+
+def test_status_starting_then_idle(client):
+    assert _start(client)["state"] in ("starting", "idle")
+    wait_state(client, "idle")
+    client.post("/api/workflows/wf/operator/stop")
+
+
+def test_status_disconnected_when_server_gone(client):
+    _start(client)
+    wait_state(client, "idle")
+    server = client.app.state.operator.session_for("wf").launched.state.server
+    os.kill(server.pid, signal.SIGKILL)
+    wait_state(client, "disconnected")
+    client.post("/api/workflows/wf/operator/stop")

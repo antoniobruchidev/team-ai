@@ -3,6 +3,8 @@
 
 No third-party imports. Environment knobs: OPENCODE_PASSWORD, FAKE_OPENCODE_LOG,
 FAKE_OPENCODE_TURN_S (default 0.3), FAKE_OPENCODE_DOWN_FOR_S, FAKE_OPENCODE_STUBBORN=1.
+Each request is logged with its answer's status. `POST /test/permission {"session": sid}` (test
+only) raises a permission request in that session and returns its id.
 Like the real server, it keeps the sessions it creates under XDG_DATA_HOME (ids and titles
 only), so a later server on the same data dir knows them.
 """
@@ -18,9 +20,9 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-LOCK = threading.Lock()
+LOCK = threading.RLock()  # re-entrant: _send logs while a handler may hold it
 SESSIONS: dict[str, dict] = {}  # sid -> {"title", "directory", "messages": [], "permissions": []}
-ACTIVE: dict[str, bool] = {}
+ACTIVE: dict[str, int] = {}  # sid -> turns still running (a steered turn overlaps the first)
 STARTED = time.monotonic()
 
 
@@ -71,11 +73,13 @@ def finish_turn(sid: str, text: str) -> None:
             "id": "msg_" + uuid.uuid4().hex[:24], "type": "assistant",
             "content": [{"type": "text", "text": f"reply to: {text}"}],
         })
-        ACTIVE.pop(sid, None)
+        ACTIVE[sid] = ACTIVE.get(sid, 1) - 1
+        if ACTIVE[sid] <= 0:
+            del ACTIVE[sid]
 
 
 def start_turn(sid: str, text: str) -> None:
-    ACTIVE[sid] = True
+    ACTIVE[sid] = ACTIVE.get(sid, 0) + 1
     timer = threading.Timer(float(os.environ.get("FAKE_OPENCODE_TURN_S", "0.3")),
                             finish_turn, (sid, text))
     timer.daemon = True
@@ -88,7 +92,12 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):  # silence stderr access log
         pass
 
+    _entry: dict | None = None  # this request, logged with the status it is answered with
+
     def _send(self, status: int, body: dict | None = None) -> None:
+        if self._entry is not None:
+            log({**self._entry, "status": status})
+            self._entry = None
         raw = json.dumps(body if body is not None else {}).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -111,7 +120,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authed():
             return self._send(401, {"error": "unauthorized"})
         path, _, query = self.path.partition("?")
-        log({"method": method, "path": path, "body": body})
+        self._entry = {"method": method, "path": path, "body": body}
         params = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
 
         if path == "/api/session" and method == "GET":
@@ -130,6 +139,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/session/active" and method == "GET":
             with LOCK:
                 return self._send(200, {"data": {s: {"active": True} for s in ACTIVE}})
+
+        if path == "/test/permission" and method == "POST":
+            rid = "per_" + uuid.uuid4().hex[:24]
+            with LOCK:
+                session = SESSIONS.get((body or {}).get("session"))
+                if session is None:
+                    return self._send(404, {"error": "session not found"})
+                session["permissions"].append({"id": rid, "permission": "bash", "patterns": ["*"]})
+            return self._send(200, {"data": {"id": rid}})
 
         m = re.fullmatch(r"/api/session/([^/]+)(?:/(.+))?", path)
         if not m:
