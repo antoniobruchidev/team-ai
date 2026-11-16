@@ -60,7 +60,7 @@ The Codespace is deleted when the ticket's pull request opens (the reaper checks
 4. **Machine names.** The defaults (`basicLinux32gb` for the node and previews, `standardLinux32gb` for builds) are taken from GitHub's documentation, not verified against your repo. Check them with `gh api repos/<owner>/<repo>/codespaces/machines` (using any token that can read the repo) and change the node's `machine` setting if a name is not listed. The preview and build machines are fixed in `backend/app/codespaces/preview.py` and `backend/app/build/launch.py`.
 5. **The devcontainer.** `.devcontainer/devcontainer.json` installs Python, Node and sshd, forwards ports 7440 and 7441, and runs `scripts/cloud-setup.sh --force` and installs Claude Code after create. Previews and builds rely on it.
 
-Both tokens are stored owner-only and never shown again; `Forget` clears one. The dialog refuses tokens while the backend is exposed (see the Security page).
+Both tokens are stored owner-only and never shown again; `Forget` clears one.
 
 ## The push gap
 

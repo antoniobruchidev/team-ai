@@ -22,7 +22,7 @@ Work began on 2026-10-25. These are the problems the history records, what cause
 
 ### The Operator could become the owner
 
-- **What broke:** the Operator is a resident Claude Code session that owns a workflow's graph. In the first stage it ran as the owner's OS user. A session that deliberately read the owner token past its deny rules would have become the owner, with full access to every workflow and secret. The Operator's own token file also started out inside the repo folder.
+- **What broke:** the Operator is a resident Claude Code session that owns a workflow's graph. In the first stage it ran as the owner's OS user, and that setup has since been removed. A session that deliberately read the owner token past its deny rules would have become the owner, with full access to every workflow and secret. The Operator's own token file also started out inside the repo folder.
 - **Why:** deny rules in a session's settings depend on the session behaving. Nothing at the OS level stopped it.
 - **What changed:** enforcement now comes in layers:
   - **Monitor mode.** In `monitor` the API refuses every write the Operator attempts. The mode is stored in the backend's database, not in the workflow file, so rewriting the workflow cannot flip it, and only the owner can change it.
@@ -70,6 +70,6 @@ Talking to the Operator from the phone took a series of fixes, some of them foun
 From the follow-ups list:
 
 - **A prompt-injection detection node.** Until it exists, the owner's approval of each write is the filter.
-- **An installer that does the Operator setup**, so running the Operator as its own OS user is the normal install rather than a manual step.
+- **An installer that does the Operator setup**, so the Operator's OS user is created by the install rather than by a manual script.
 - **More node kinds and providers:** classify, rank and evaluate nodes, a native OpenAI provider and a local GPU provider.
 - **The phone:** the upright layout and exporting through the phone's share menu.

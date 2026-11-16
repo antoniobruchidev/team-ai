@@ -1,6 +1,6 @@
 # The Operator
 
-In TeamAI, a ComfyUI-style canvas for agentic workflows, every workflow has one **Operator** node: a resident agent session (Claude Code or OpenCode) that owns the graph. This page explains how it works, its modes, and how to run it as its own OS user.
+In TeamAI, a ComfyUI-style canvas for agentic workflows, every workflow has one **Operator** node: a resident agent session (Claude Code or OpenCode) that owns the graph. This page explains how it works, its modes, and how to set up its own OS user, which every Operator needs.
 
 ## What it does
 
@@ -22,7 +22,7 @@ A workflow's Operator is Claude Code by default. To use OpenCode instead, stop t
 - **Phone.** Menus and choice buttons on the phone are Claude Code only. Voice works for both.
 - **Installing OpenCode.** Version 2.3.0 is the one TeamAI is built against: `npm i -g @opencode/cli@2.3.0`, or the official installer pinned to 2.3.0.
 
-In setup 2b (below) the OpenCode Operator runs as `harness-operator`, and its tools run as that user too, so it can read its own provider's key in either mode: in `edit` through its shell commands, and in `monitor` too, since its read tool can read the server's environment in `/proc/<pid>/environ`. It cannot read your other secrets. Put a spending cap on that key at the provider. A credential proxy that removes this exposure is planned: see `docs/superpowers/followups.md`.
+The OpenCode Operator runs as the Operator's OS user (`harness-operator`, set up below), and its tools run as that user too, so it can read its own provider's key in either mode: in `edit` through its shell commands, and in `monitor` too, since its read tool can read the server's environment in `/proc/<pid>/environ`. It cannot read your other secrets. Put a spending cap on that key at the provider. A credential proxy that removes this exposure is planned: see `docs/superpowers/followups.md`.
 
 ## Modes
 
@@ -31,11 +31,17 @@ The node's switch sets the mode, `edit` or `monitor`.
 - In `monitor` the Operator can read and talk to you, and every write it attempts is refused by the API. The proposal tools do not exist.
 - In `edit` it can change the graph.
 
-By default the Operator runs as your OS user, so a session that deliberately reads the owner token past its deny rules becomes the owner. Running it as its own OS user (below) stops the Operator's own session from reading your token and your workflows. Even so, in `edit` it can still add a Python node and start a run, but approved code runs in the sandbox: it cannot read the owner token, your home folder or the repo, and sees only the Storage nodes wired to it. It has no network unless you approved `network` (and `lan` for the home network). Use `monitor` while you are away; the sandbox shares the kernel, so it is not a guarantee.
+The Operator always runs as its own OS user (below), so its own session cannot read your token, your workflows or your secrets. In `edit` it can still add a Python node and start a run, but approved code runs in the sandbox: it cannot read the owner token, your home folder or the repo, and sees only the Storage nodes wired to it. It has no network unless you approved `network` (and `lan` for the home network). Use `monitor` while you are away; the sandbox shares the kernel, so it is not a guarantee.
 
 Restarting the backend stops the Operator; Start resumes the same conversation.
 
 ## Operator as its own OS user
+
+The Operator always runs as its own OS user, `harness-operator`. This is a required step before the first Start. Without it, Start is refused and the node shows:
+
+> The Operator runs as its own OS user: run sudo scripts/setup-operator-user.sh, then set the variables it prints in .env (see docs/guide/operator.md).
+
+The badge stays `stopped`. Run the script, add the variables to `.env`, restart the backend, then Start again.
 
 `scripts/setup-operator-user.sh` (run with sudo, safe to re-run) does the following:
 
@@ -70,7 +76,7 @@ HARNESS_OPERATOR_REPOS=/var/lib/harness/repos
 
 The first start shows Claude Code's folder trust prompt in the pane; accept it once. The Operator's status shows `os_user`. Stop hangs the session up and, after 5 s, kills the pid the session reported through the same sudo rule. After a Claude Code update, re-run the script to copy the new binary.
 
-Set `HARNESS_OPERATOR_OS_USER` and `HARNESS_OPERATOR_DIR` together: starting the Operator with the first and not the second is refused (409), because the default Operator directory sits under your own token directory, which the Operator's user cannot read.
+Set `HARNESS_OPERATOR_OS_USER` and `HARNESS_OPERATOR_DIR` together. The default Operator directory sits under your own token directory, which the Operator's user cannot read.
 
 ### The Operator's own repos
 

@@ -29,7 +29,7 @@ Setup script field: paste the contents of `scripts/cloud-setup-field.sh` (it doe
 Claude Code session exist only on the owner's machine, so in a cloud session:
 file no eyeball tasks (list the claims in the commit body instead), skip
 manual smoke steps that spawn `claude`, and leave Tasks 10 and 16 of the
-Stage 2a plan to a local session.
+Stage 2a plan to a local session. (That plan is a historical record; the Operator now always runs as its own OS user.)
 
 ## Current work
 

@@ -8,4 +8,4 @@ A library node declares secret names (`GITHUB_TOKEN`). The node's sidebar shows 
 - **Shared by name:** setting `GITHUB_TOKEN` once serves every node and workflow that declares it.
 - **Scoped to the node:** a run hands a node only the secrets it declares.
 - **Masking:** the node's logs, outputs and errors are masked (`***`) before they are stored or shown, each line of a multi-line value too. Values under 4 characters are not masked. Masking does not stop code that deliberately encodes a value; your approval is what covers that.
-- **The Operator:** it never sees a value, but with the Operator running as your OS user it could read the file from disk. The secret fields say so. Run the Operator as its own OS user (see the Operator page) to put the file out of its reach.
+- **The Operator:** it never sees a value, and because it runs as its own OS user (see the Operator page) it cannot read the file from disk.
