@@ -32,7 +32,7 @@ def test_command_has_limits():
     assert cmd[:7] == ["systemd-run", "--user", "--pipe", "--wait", "--quiet",
                        "--unit=teamai-sbx-abc", "--slice=teamai-sandbox.slice"]
     assert "--collect" not in cmd
-    for prop in ("MemoryMax=1024M", "MemorySwapMax=0", "CPUQuota=100%", "TasksMax=64", "OOMPolicy=kill"):
+    for prop in ("MemoryMax=1024M", "MemorySwapMax=0", "CPUQuota=100%", "TasksMax=64", "OOMPolicy=continue"):
         assert _has_seq(cmd, "-p", prop), prop
     assert cmd[-3:] == ["python", "-c", "pass"]
 

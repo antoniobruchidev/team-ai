@@ -84,7 +84,7 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
         raise ValueError("host_ports needs network")
     cmd = ["systemd-run", "--user", "--pipe", "--wait", "--quiet", f"--unit={unit}", f"--slice={slice_}"]
     props = [f"MemoryMax={limits.memory_mb}M", "MemorySwapMax=0", f"CPUQuota={round(limits.cpus * 100)}%",
-             f"TasksMax={limits.tasks}", "OOMPolicy=kill"]
+             f"TasksMax={limits.tasks}", "OOMPolicy=continue"]
     if runtime_max_s is not None:
         props.append(f"RuntimeMaxSec={runtime_max_s}")
     for prop in props:
