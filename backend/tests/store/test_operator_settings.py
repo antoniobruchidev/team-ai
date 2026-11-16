@@ -72,3 +72,20 @@ async def test_rows_before_migration_read_as_claude_code(legacy_db_store):
     assert row is not None and row["agent"] == "claude_code"
     s = await legacy_db_store.get_workflow_settings("wf")
     assert s["operator_agent"] == "claude_code" and s["operator_model"] == ""
+
+
+async def test_operator_session_server_record(store):
+    a = await store.operator_session_start("wf", 10, "edit", "owner", None, "opencode")
+    b = await store.operator_session_start("wf2", 11, "edit", "owner", None, "opencode")
+    await store.operator_session_set_server(a, 4242, 987654)
+    await store.operator_session_set_server(b, 4343, 123)
+    assert [(r["id"], r["server_pid"], r["server_start"]) for r in await store.operator_sessions_with_server()] == [
+        (a, 4242, 987654), (b, 4343, 123)]
+    await store.operator_session_clear_server(a)
+    assert [r["id"] for r in await store.operator_sessions_with_server()] == [b]
+
+
+async def test_server_columns_added_to_a_legacy_db(legacy_db_store):
+    assert await legacy_db_store.operator_sessions_with_server() == []
+    row = await legacy_db_store.last_operator_session("wf")
+    assert row["server_pid"] is None and row["server_start"] is None

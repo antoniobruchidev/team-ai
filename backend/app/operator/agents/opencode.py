@@ -14,6 +14,7 @@ import socket
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from app.config import REPO, Settings
 from app.operator import files
@@ -40,7 +41,7 @@ class _OcState:
     server: asyncio.subprocess.Process
     password: str
     os_user: str | None
-    pid_file: Path | None = None  # names the server for the next boot, should this backend die first
+    on_server_gone: Any = None  # clears the server's record in the database once it has exited
     poll: asyncio.Task | None = None  # follows the session's status, replies and permission asks
     closed: bool = False
     status: str | None = None  # "idle" | "busy" | "disconnected"; None before the first poll
@@ -132,13 +133,6 @@ def _start_time(pid: int) -> int | None:
         return None
 
 
-PID_FILE = "opencode-server.pid"  # in the work dir, which the operator user cannot write
-
-
-def _write_pid_file(path: Path, pid: int, os_user: str | None, perm: int) -> None:
-    files.write_private_text(path, json.dumps({"pid": pid, "start": _start_time(pid), "os_user": os_user}), perm)
-
-
 def _comm(pid: int) -> str | None:
     try:
         return Path(f"/proc/{pid}/comm").read_text().strip()
@@ -171,33 +165,20 @@ async def _gone(pid: int, start: int, timeout: float) -> bool:
     return True
 
 
-def _read_pid_file(path: Path) -> dict:
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd) as f:
-        return json.load(f)
-
-
-async def kill_leftover_server(settings: Settings, pid_file: Path) -> None:
-    """At boot: the server a backend that died (kill -9) left running, named by its pid file.
-    Each signal goes only to a process verified as that server (_is_our_server); in 2b only the
-    OS user's processes below its sudo are signalled, through the sudo rule. The pid file goes,
-    unless the server survived its SIGKILL: the next boot tries again."""
-    try:
-        rec = _read_pid_file(pid_file)
-        pid, start, os_user = int(rec["pid"]), int(rec["start"]), rec.get("os_user")
-        if os_user is not None and not isinstance(os_user, str):
-            raise TypeError("os_user")
-    except (OSError, ValueError, KeyError, TypeError):
-        pid_file.unlink(missing_ok=True)
-        return
-    if _start_time(pid) != start:  # gone, or the pid reused: nothing to do
-        pid_file.unlink(missing_ok=True)
-        return
+async def kill_leftover_server(settings: Settings, pid: int, start: int) -> bool:
+    """At boot: the server a backend that died (kill -9) left running, as its session row in
+    the database names it. 2a or 2b comes from the settings, never from the record. Each signal
+    goes only to a process verified as that server (_is_our_server); in 2b only the OS user's
+    processes below its sudo, through the sudo rule. True when it is gone (its record may be
+    cleared); False when it survived its SIGKILL, so the next boot tries again."""
+    os_user = settings.operator_os_user
+    if _start_time(pid) != start:  # gone, or the pid reused since
+        return True
 
     async def signal_it(sig: signal.Signals) -> bool:
         if not _is_our_server(pid, start, os_user):
-            log.warning("leftover OpenCode pid file %s names pid %s, which is not an OpenCode server "
-                        "this backend started; nothing signalled", pid_file, pid)
+            log.warning("leftover OpenCode server record names pid %s, which is not an OpenCode server "
+                        "this backend started; nothing signalled", pid)
             return False
         if os_user:
             for upid in _user_pids(pid, os_user):
@@ -210,11 +191,14 @@ async def kill_leftover_server(settings: Settings, pid_file: Path) -> None:
         return True
 
     log.warning("stopping the OpenCode server pid %s a previous backend left running", pid)
-    if await signal_it(signal.SIGTERM) and not await _gone(pid, start, STOP_GRACE_S):
-        if await signal_it(signal.SIGKILL) and not await _gone(pid, start, KILL_WAIT_S):
-            log.error("leftover OpenCode server pid %s still alive; its pid file is kept", pid)
-            return
-    pid_file.unlink(missing_ok=True)
+    if not await signal_it(signal.SIGTERM):
+        return True  # not ours: the record is dropped, nothing is signalled
+    if await _gone(pid, start, STOP_GRACE_S):
+        return True
+    if await signal_it(signal.SIGKILL) and not await _gone(pid, start, KILL_WAIT_S):
+        log.error("leftover OpenCode server pid %s still alive; its record is kept", pid)
+        return False
+    return True
 
 
 def _set_dir_mode(path: Path, mode: int) -> None:
@@ -346,9 +330,11 @@ class OpenCodeAgent:
         finally:
             os.close(log_fd)
         st = _OcState(client=OpenCodeClient(url, password), server=server, password=password, os_user=ctx.os_user,
-                      pid_file=ctx.work / PID_FILE)
+                      on_server_gone=ctx.on_server_gone)
         try:
-            _write_pid_file(st.pid_file, server.pid, ctx.os_user, ctx.perm)
+            start = _start_time(server.pid)
+            if ctx.on_server is not None and start is not None:  # in the database at once: a crash
+                await ctx.on_server(server.pid, start)              # from here on leaves a record
             await self._wait_healthy(st)
             sid = await self._session(st, ctx)
             # The pane gets no key and no config: it only talks to the server.
@@ -444,11 +430,11 @@ class OpenCodeAgent:
             if not await _exited(st.server, STOP_GRACE_S):
                 await self._signal_server(st, signal.SIGKILL)
                 if not await _exited(st.server, KILL_WAIT_S):
-                    # Its pid file stays: the next boot tries again.
+                    # Its record stays: the next boot tries again.
                     log.error("opencode server pid %s still alive after stop; leaving it", st.server.pid)
                     return
-        if st.pid_file is not None:
-            st.pid_file.unlink(missing_ok=True)
+        if st.on_server_gone is not None:
+            await st.on_server_gone()
 
     def on_output(self, launched: Launched, scrollback: bytes) -> bytes | None:
         return None

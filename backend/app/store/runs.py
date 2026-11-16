@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS operator_sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL, pid INTEGER,
     session_id TEXT, mode TEXT NOT NULL, started_at REAL NOT NULL, stopped_at REAL,
     started_by TEXT, resumable INTEGER NOT NULL DEFAULT 0, os_user TEXT,
-    agent TEXT NOT NULL DEFAULT 'claude_code'
+    agent TEXT NOT NULL DEFAULT 'claude_code', server_pid INTEGER, server_start INTEGER
 );
 CREATE TABLE IF NOT EXISTS wake_queue (
     id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL, run_id TEXT NOT NULL,
@@ -181,7 +181,8 @@ class RunStore:
         async with self._db.execute("PRAGMA table_info(operator_sessions)") as cur:
             have = {row["name"] for row in await cur.fetchall()}
         for column, ddl in (("resumable", "INTEGER NOT NULL DEFAULT 0"), ("os_user", "TEXT"),
-                            ("agent", "TEXT NOT NULL DEFAULT 'claude_code'")):
+                            ("agent", "TEXT NOT NULL DEFAULT 'claude_code'"),
+                            ("server_pid", "INTEGER"), ("server_start", "INTEGER")):
             if column not in have:
                 await self._db.execute(f"ALTER TABLE operator_sessions ADD COLUMN {column} {ddl}")
         async with self._db.execute("PRAGMA table_info(workflow_settings)") as cur:
@@ -282,6 +283,41 @@ class RunStore:
     async def operator_session_set_resumable(self, id: int, flag: bool) -> None:
         await self.db.execute("UPDATE operator_sessions SET resumable = ? WHERE id = ?", (int(flag), id))
         await self.db.commit()
+
+    @_serialized
+    async def operator_session_set_pid(self, id: int, pid: int) -> None:
+        await self.db.execute("UPDATE operator_sessions SET pid = ? WHERE id = ?", (pid, id))
+        await self.db.commit()
+
+    @_serialized
+    async def operator_session_set_server(self, id: int, pid: int, start: int) -> None:
+        """The background server a session's agent started (OpenCode): its pid and its start
+        time (field 22 of /proc/<pid>/stat), so a boot after a crash can stop it."""
+        await self.db.execute("UPDATE operator_sessions SET server_pid = ?, server_start = ? WHERE id = ?",
+                              (pid, start, id))
+        await self.db.commit()
+
+    @_serialized
+    async def operator_session_clear_server(self, id: int) -> None:
+        await self.db.execute("UPDATE operator_sessions SET server_pid = NULL, server_start = NULL WHERE id = ?",
+                              (id,))
+        await self.db.commit()
+
+    @_serialized
+    async def operator_session_discard(self, id: int) -> None:
+        """A row made for a Start that failed: dropped (an earlier row keeps its resume), unless
+        it still names a server that outlived the failure."""
+        await self.db.execute("DELETE FROM operator_sessions WHERE id = ? AND server_pid IS NULL", (id,))
+        await self.db.execute(
+            "UPDATE operator_sessions SET stopped_at = ? WHERE id = ? AND stopped_at IS NULL", (time.time(), id))
+        await self.db.commit()
+
+    @_serialized
+    async def operator_sessions_with_server(self) -> list[dict]:
+        async with self.db.execute(
+            "SELECT * FROM operator_sessions WHERE server_pid IS NOT NULL ORDER BY id"
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
 
     @_serialized
     async def operator_session_stop(self, id: int) -> None:

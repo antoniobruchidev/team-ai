@@ -12,7 +12,7 @@ from app.config import Settings
 from app.operator import files, wake_feed
 from app.operator.agents import get_agent
 from app.operator.agents.base import Launched, LaunchContext, OperatorAgent
-from app.operator.agents.opencode import PID_FILE as OPENCODE_PID_FILE, kill_leftover_server
+from app.operator.agents.opencode import kill_leftover_server
 from app.operator.mcp_server import proc_parent
 from app.operator.wake import bus_key
 from app.operator.launcher import Launcher, PtyProcess
@@ -71,16 +71,19 @@ class OperatorService:
     async def clear_leftovers(self) -> None:
         """At boot, before any Start: a session the previous backend left running (a crash, a
         kill -9) is gone, so its operator token is revoked and its mcp.json deleted. An OpenCode
-        server it left (its own session, holding the provider key) is killed."""
+        server it left (its own session, holding the provider key), as its session row records
+        it, is killed."""
         self.tokens.revoke_all_operators()
         for mcp in self._operator_root().glob("*/mcp.json"):
             mcp.unlink(missing_ok=True)
-        # Only from the work dir, which the operator user cannot write; never from <work>/opencode/.
-        for pid_file in self._operator_root().glob(f"*/{OPENCODE_PID_FILE}"):
+        # From the backend's own database only: nothing under the operator dir (which the
+        # operator user can write in 2b) decides what is signalled.
+        for row in await self.run_store.operator_sessions_with_server():
             try:
-                await kill_leftover_server(self.settings, pid_file)
+                if await kill_leftover_server(self.settings, int(row["server_pid"]), int(row["server_start"])):
+                    await self.run_store.operator_session_clear_server(row["id"])
             except Exception:  # noqa: BLE001 - one workflow's leftover must not stop the boot
-                log.exception("operator leftover %s not cleared", pid_file)
+                log.exception("operator leftover server of session %s not cleared", row["id"])
 
     def _lock(self, slug: str) -> asyncio.Lock:
         return self._locks.setdefault(slug, asyncio.Lock())
@@ -139,18 +142,38 @@ class OperatorService:
             resume = None  # no persisted transcript: --resume would abort the CLI
         os_user = self.settings.operator_os_user
         token = self.tokens.issue_operator(slug)
+        row: dict[str, int | None] = {"id": None}
+
+        async def on_server(pid: int, start: int) -> None:
+            # A background server is recorded the moment it exists, before the agent finishes
+            # launching: its session row is made now (its pane's pid follows).
+            if row["id"] is None:
+                row["id"] = await self.run_store.operator_session_start(slug, None, mode, by, os_user,
+                                                                        agent=agent.name)
+            await self.run_store.operator_session_set_server(row["id"], pid, start)
+
+        async def on_server_gone() -> None:
+            if row["id"] is not None:
+                await self.run_store.operator_session_clear_server(row["id"])
+
         ctx = LaunchContext(slug=slug, mode=mode, model=wf["operator_model"], token=token, resume=resume,
                             os_user=os_user, work=self._work_dir(slug), perm=files.file_mode(self.settings),
-                            replies=self.replies)
+                            replies=self.replies, on_server=on_server, on_server_gone=on_server_gone)
         try:
             launched = await agent.launch(ctx)
         except BaseException:
             self.tokens.revoke_operator(slug)
+            if row["id"] is not None:
+                await self.run_store.operator_session_discard(row["id"])
             raise
         proc = launched.proc
-        row_id = None
+        row_id = row["id"]
         try:
-            row_id = await self.run_store.operator_session_start(slug, proc.pid, mode, by, os_user, agent=agent.name)
+            if row_id is None:
+                row_id = await self.run_store.operator_session_start(slug, proc.pid, mode, by, os_user,
+                                                                     agent=agent.name)
+            else:
+                await self.run_store.operator_session_set_pid(row_id, proc.pid)
             session_id = launched.session_id or resume
             if session_id:  # a resumed id is carried forward until the agent names the id it resumed into
                 await self.run_store.operator_session_set_session_id(row_id, session_id)

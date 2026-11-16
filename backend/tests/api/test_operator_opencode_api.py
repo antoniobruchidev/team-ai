@@ -196,7 +196,8 @@ def test_a_start_failing_after_launch_leaves_nothing_running(client, fake_log, s
     async def broken(*a, **kw):
         raise RuntimeError("the session row could not be written")
 
-    monkeypatch.setattr(store, "operator_session_start", broken)
+    # The row is made when the server spawns; the pane's pid is written after the launch.
+    monkeypatch.setattr(store, "operator_session_set_pid", broken)
     r = client.post("/api/workflows/wf/operator/start")
     assert r.status_code == 409 and "could not be written" in r.text
     assert first_env_line(fake_log)  # the server did start
@@ -670,6 +671,8 @@ def test_a_session_gone_from_its_server_shows_disconnected_and_keeps_the_wake(cl
 
 
 # --- A backend that died without stopping its OpenCode server (kill -9) -----------------------
+# The server's pid and start are recorded in the backend's database (the owner's alone), never in
+# a file under the operator dir, which harness-operator can write in 2b.
 
 
 def _crash(c):
@@ -684,10 +687,10 @@ def _crash(c):
     return s
 
 
-def _reboot(c):
-    """A new backend's service over the same files, at boot."""
+def _reboot(c, settings=None):
+    """A new backend's service over the same database and files, at boot."""
     svc = c.app.state.operator
-    new = OperatorService(svc.settings, c.app.state.tokens, c.app.state.run_store, Launcher())
+    new = OperatorService(settings or svc.settings, c.app.state.tokens, c.app.state.run_store, Launcher())
     c.portal.call(new.clear_leftovers)
 
 
@@ -695,65 +698,19 @@ def _start_time(pid: int) -> int:
     return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
 
 
-def test_a_server_left_by_a_crash_is_killed_at_boot(client, settings):
-    pid_file = settings.tokens_dir / "operator" / "wf" / "opencode-server.pid"
-    _start(client)
-    server = client.app.state.operator.session_for("wf").launched.state.server.pid
-    assert json.loads(pid_file.read_text()) == {"pid": server, "start": _start_time(server), "os_user": None}
-    assert pid_file.stat().st_mode & 0o777 == 0o600
-    client.post("/api/workflows/wf/operator/stop")
-    assert not pid_file.exists()  # a clean stop removes it
-    _start(client)
-    s = _crash(client)
-    server = s.launched.state.server.pid
-    try:
-        assert pid_alive(server) and pid_file.exists()
-        _reboot(client)
-        _wait(lambda: not pid_alive(server), timeout=3)
-        assert not pid_file.exists()
-    finally:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(server, signal.SIGKILL)
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(s.launched.proc.pid, signal.SIGKILL)
+def _row(c, row_id):
+    async def get():
+        async with c.app.state.run_store.db.execute("SELECT * FROM operator_sessions WHERE id = ?", (row_id,)) as cur:
+            return dict(await cur.fetchone())
+    return c.portal.call(get)
 
 
-def test_a_stale_pid_file_kills_nothing(client, settings):
-    import subprocess
-
-    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
-    root = settings.tokens_dir / "operator"
-    try:
-        for slug, record in {
-            "reused": {"pid": other.pid, "start": _start_time(other.pid) + 1, "os_user": None},  # pid reused
-            "dead": {"pid": 2 ** 22 + 1, "start": 1, "os_user": None},
-            "junk": "not json",
-        }.items():
-            (root / slug).mkdir(parents=True)
-            (root / slug / "opencode-server.pid").write_text(
-                record if isinstance(record, str) else json.dumps(record))
-        _reboot(client)
-        time.sleep(0.3)
-        assert other.poll() is None  # still running
-        assert not list(root.glob("*/opencode-server.pid"))
-    finally:
-        other.kill()
-        other.wait()
-
-
-def test_a_2b_server_left_by_a_crash_is_killed_at_boot(client_2b_stubborn, tmp_path):
-    c = client_2b_stubborn
-    _start(c)
-    real, sudo = opencode_pids(c)
-    pid_file = tmp_path / "opfiles" / "wf" / "opencode-server.pid"
-    record = json.loads(pid_file.read_text())
-    assert record["pid"] == c.app.state.operator.session_for("wf").launched.state.server.pid
-    assert record["os_user"] == "harness-operator" and pid_file.stat().st_mode & 0o777 == 0o640
-    _crash(c)
-    server_real = real[0]  # kill_pids lists the server's first, then the pane's
-    _reboot(c)  # the stubborn fake ignores SIGTERM: the SIGKILL through the sudo rule ends it
-    _wait(lambda: not pid_alive(server_real) and not pid_alive(record["pid"]), timeout=5)
-    assert not pid_file.exists()
+def _record(c, pid, start):
+    """A session row naming a server, as a backend that died would have left it."""
+    store = c.app.state.run_store
+    row_id = c.portal.call(store.operator_session_start, "wf", 1, "edit", "owner", None, "opencode")
+    c.portal.call(store.operator_session_set_server, row_id, pid, start)
+    return row_id
 
 
 def _sleeper(new_session: bool):
@@ -762,18 +719,54 @@ def _sleeper(new_session: bool):
     return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=new_session)
 
 
-def test_a_forged_pid_file_kills_nothing(client, settings):
-    # Anyone can read /proc/<pid>/stat, so a forged file can carry the right start time.
-    plain, leader = _sleeper(False), _sleeper(True)
-    root = settings.tokens_dir / "operator"
+def test_a_server_left_by_a_crash_is_killed_at_boot(client, settings):
+    _start(client)
+    live = client.app.state.operator.session_for("wf")
+    server = live.launched.state.server.pid
+    row = _row(client, live.row_id)
+    assert (row["server_pid"], row["server_start"]) == (server, _start_time(server))
+    assert not list((settings.tokens_dir / "operator").rglob("*.pid"))  # no file names it
+    client.post("/api/workflows/wf/operator/stop")
+    assert _row(client, live.row_id)["server_pid"] is None  # a clean stop clears it
+    _start(client)
+    s = _crash(client)
+    server = s.launched.state.server.pid
     try:
-        for slug, rec in {
-            "not-a-group-leader": {"pid": plain.pid, "start": _start_time(plain.pid), "os_user": None},
-            "not-sudo": {"pid": leader.pid, "start": _start_time(leader.pid), "os_user": "harness-operator"},
-        }.items():
-            (root / slug).mkdir(parents=True)
-            (root / slug / "opencode-server.pid").write_text(json.dumps(rec))
+        assert pid_alive(server) and _row(client, s.row_id)["server_pid"] == server
         _reboot(client)
+        _wait(lambda: not pid_alive(server), timeout=3)
+        assert _row(client, s.row_id)["server_pid"] is None
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(server, signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(s.launched.proc.pid, signal.SIGKILL)
+
+
+def test_a_stale_record_kills_nothing(client):
+    other = _sleeper(True)
+    try:
+        reused = _record(client, other.pid, _start_time(other.pid) + 1)  # the pid reused since
+        dead = _record(client, 2 ** 22 + 1, 1)
+        _reboot(client)
+        time.sleep(0.3)
+        assert other.poll() is None
+        assert _row(client, reused)["server_pid"] is None and _row(client, dead)["server_pid"] is None
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_a_record_naming_a_process_that_is_not_our_server_kills_nothing(client, tmp_path):
+    plain, leader = _sleeper(False), _sleeper(True)
+    try:
+        _record(client, plain.pid, _start_time(plain.pid))  # 2a: not leading its own session
+        _reboot(client)
+        # 2b (the mode comes from the settings, never the row): a session leader that is no sudo
+        _record(client, leader.pid, _start_time(leader.pid))
+        s2b = client.app.state.operator.settings.model_copy(
+            update={"operator_os_user": "harness-operator", "operator_dir": tmp_path / "opfiles"})
+        _reboot(client, s2b)
         time.sleep(0.3)
         assert plain.poll() is None and leader.poll() is None
     finally:
@@ -782,19 +775,48 @@ def test_a_forged_pid_file_kills_nothing(client, settings):
             p.wait()
 
 
-def test_a_pid_file_in_the_shared_opencode_dir_is_ignored(client, settings):
-    # <work>/opencode/ is group-writable in 2b: the operator user could write this one.
-    leader = _sleeper(True)  # it would pass every 2a check
-    old = settings.tokens_dir / "operator" / "wf" / "opencode" / "server.pid"
+def test_a_planted_pid_file_in_2b_is_never_read(client, tmp_path):
+    # In 2b the work dirs are 2775 on the owner's machine: harness-operator can write this file.
+    work = tmp_path / "opfiles" / "wf"
+    work.mkdir(parents=True)
+    work.chmod(0o2775)
+    leader = subprocess_setsid_sleep()
     try:
-        old.parent.mkdir(parents=True)
-        old.write_text(json.dumps({"pid": leader.pid, "start": _start_time(leader.pid), "os_user": None}))
-        _reboot(client)
+        for name in ("opencode-server.pid", "opencode/server.pid"):
+            (work / name).parent.mkdir(parents=True, exist_ok=True)
+            (work / name).write_text(json.dumps({"pid": leader.pid, "start": _start_time(leader.pid), "os_user": None}))
+        s2b = client.app.state.operator.settings.model_copy(
+            update={"operator_os_user": "harness-operator", "operator_dir": tmp_path / "opfiles"})
+        _reboot(client, s2b)
+        _reboot(client)  # nor in 2a
         time.sleep(0.3)
         assert leader.poll() is None
     finally:
         leader.kill()
         leader.wait()
+
+
+def subprocess_setsid_sleep():
+    import shutil
+    import subprocess
+
+    setsid = shutil.which("setsid")
+    if setsid:
+        return subprocess.Popen([setsid, sys.executable, "-c", "import time; time.sleep(30)"])
+    return _sleeper(True)
+
+
+def test_a_2b_server_left_by_a_crash_is_killed_at_boot(client_2b_stubborn, tmp_path):
+    c = client_2b_stubborn
+    _start(c)
+    real, sudo = opencode_pids(c)
+    live = c.app.state.operator.session_for("wf")
+    assert _row(c, live.row_id)["server_pid"] == live.launched.state.server.pid
+    _crash(c)
+    server_real = real[0]  # kill_pids lists the server's first, then the pane's
+    _reboot(c)  # the stubborn fake ignores SIGTERM: the SIGKILL through the sudo rule ends it
+    _wait(lambda: not pid_alive(server_real) and not pid_alive(live.launched.state.server.pid), timeout=5)
+    assert _row(c, live.row_id)["server_pid"] is None
 
 
 def test_symlinks_planted_in_the_shared_dir_are_not_followed(client, settings, tmp_path):
@@ -816,7 +838,7 @@ def test_symlinks_planted_in_the_shared_dir_are_not_followed(client, settings, t
         client.post("/api/workflows/wf/operator/stop")
 
 
-def test_the_pid_file_stays_when_the_leftover_survives_its_sigkill(client, settings, monkeypatch):
+def test_the_record_stays_when_the_leftover_survives_its_sigkill(client, monkeypatch):
     from app.operator.agents import opencode
 
     leader = _sleeper(True)
@@ -827,13 +849,11 @@ def test_the_pid_file_stays_when_the_leftover_survives_its_sigkill(client, setti
 
     monkeypatch.setattr(opencode, "_gone", never_gone)
     monkeypatch.setattr(opencode.os, "killpg", lambda pid, sig: sent.append(sig))
-    pid_file = settings.tokens_dir / "operator" / "wf" / "opencode-server.pid"
     try:
-        pid_file.parent.mkdir(parents=True)
-        pid_file.write_text(json.dumps({"pid": leader.pid, "start": _start_time(leader.pid), "os_user": None}))
+        row_id = _record(client, leader.pid, _start_time(leader.pid))
         _reboot(client)
         assert sent == [signal.SIGTERM, signal.SIGKILL]
-        assert pid_file.exists()  # the next boot tries again
+        assert _row(client, row_id)["server_pid"] == leader.pid  # the next boot tries again
     finally:
         leader.kill()
         leader.wait()
@@ -847,7 +867,7 @@ def test_uid_line_parser_reads_real_and_effective():
     assert opencode._parse_uids("Uid:\tnope\n") is None
 
 
-def test_a_2b_leftover_needs_a_root_sudo_the_owner_started(client, settings, monkeypatch):
+def test_a_2b_leftover_needs_a_root_sudo_the_owner_started(client, monkeypatch, tmp_path):
     from app.operator.agents import opencode
 
     leader = _sleeper(True)
@@ -859,21 +879,36 @@ def test_a_2b_leftover_needs_a_root_sudo_the_owner_started(client, settings, mon
     sent = []
 
     async def record(settings, user, pid, sig="KILL"):
-        sent.append((pid, sig))
+        sent.append((user, pid, sig))
 
     monkeypatch.setattr(opencode.files, "sudo_kill", record)
-    pid_file = settings.tokens_dir / "operator" / "wf" / "opencode-server.pid"
+    s2b = client.app.state.operator.settings.model_copy(
+        update={"operator_os_user": "harness-operator", "operator_dir": tmp_path / "opfiles"})
     try:
-        pid_file.parent.mkdir(parents=True)
-        pid_file.write_text(json.dumps({"pid": leader.pid, "start": _start_time(leader.pid),
-                                        "os_user": "harness-operator"}))
-        _reboot(client)
+        _record(client, leader.pid, _start_time(leader.pid))
+        _reboot(client, s2b)
         assert sent == []
         monkeypatch.setattr(opencode, "_pid_uids", lambda pid: (os.getuid(), 0))  # the owner's sudo
-        pid_file.write_text(json.dumps({"pid": leader.pid, "start": _start_time(leader.pid),
-                                        "os_user": "harness-operator"}))
-        _reboot(client)
-        assert sent[0] == (leader.pid, "TERM")
+        _record(client, leader.pid, _start_time(leader.pid))
+        _reboot(client, s2b)
+        assert sent[0] == ("harness-operator", leader.pid, "TERM")
     finally:
         leader.kill()
         leader.wait()
+
+
+def test_a_failed_start_keeps_the_last_session_for_resume(client, monkeypatch):
+    from app.operator.agents.opencode import OpenCodeAgent
+
+    _start(client)
+    sid = _status(client)["session_id"]
+    client.post("/api/workflows/wf/operator/stop")
+
+    async def never_healthy(self, st):  # after the spawn, so the server was recorded
+        raise RuntimeError("OpenCode server did not start")
+
+    monkeypatch.setattr(OpenCodeAgent, "_wait_healthy", never_healthy)
+    r = client.post("/api/workflows/wf/operator/start")
+    assert r.status_code == 409 and "did not start" in r.text
+    assert _status(client)["session_id"] == sid  # the failed Start's row was dropped
+    assert client.portal.call(client.app.state.run_store.operator_sessions_with_server) == []

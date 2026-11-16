@@ -19,6 +19,10 @@ class LaunchContext:
     work: Path           # the per-workflow operator dir
     perm: int            # files.file_mode(settings)
     replies: Any = None  # the ReplyService, for an agent that posts its own turns' replies
+    # For an agent with a background server (OpenCode): on_server(pid, start) records it in the
+    # backend's database as soon as it is spawned, on_server_gone() clears it once it has exited.
+    on_server: Any = None
+    on_server_gone: Any = None
 
 
 @dataclass
