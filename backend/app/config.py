@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     operator_kill: str = "/usr/bin/kill"
     # OpenCode as the Operator: the binary in that user's home.
     operator_opencode: Path | None = None  # None: <that user's home>/.local/bin/opencode
+    operator_codex: Path | None = None  # None: <that user's home>/.local/bin/codex
     opencode_poll_s: float = 1.0
     opencode_wake_retry_s: float = 2.0  # between pushes of a wake the server refused
     opencode_start_timeout_s: float = 30.0  # for its server to answer after the spawn
