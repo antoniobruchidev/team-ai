@@ -228,6 +228,27 @@ def test_start_refused_for_unknown_provider(client):
     assert r.status_code == 409 and "nope is not in config/models.yaml" in r.text
 
 
+def test_start_refused_without_a_model(client, fake_log):
+    client.put("/api/workflows/wf/operator/agent", json={"agent": "opencode", "model": ""})
+    r = client.post("/api/workflows/wf/operator/start")
+    assert r.status_code == 409 and "choose a model for OpenCode (provider/model)" in r.text
+    assert _status(client)["state"] == "stopped"
+    assert not fake_log.exists()  # no server was started
+
+
+def test_missing_opencode_binary_is_a_409(settings, tmp_path, fake_log):
+    s = settings.model_copy(update={"opencode_command": [str(tmp_path / "no-such-opencode")]})
+    c = _app(s)
+    try:
+        r = c.post("/api/workflows/wf/operator/start")
+        assert r.status_code == 409, r.text
+        assert "opencode not found: install @opencode/cli@2.3.0 or set HARNESS_OPENCODE_COMMAND" in r.text
+        assert _status(c)["state"] == "stopped"
+        assert started_by_this_test(fake_log) == []
+    finally:
+        c.__exit__(None, None, None)
+
+
 NEVER_SERVES = "import os, sys, time\nopen(os.environ['NEVER_PID'], 'w').write(str(os.getpid()))\ntime.sleep(60)\n"
 
 

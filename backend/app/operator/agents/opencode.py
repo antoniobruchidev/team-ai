@@ -19,7 +19,7 @@ from app.config import REPO, Settings
 from app.operator import files
 from app.operator.agents.base import Launched, LaunchContext
 from app.operator.agents.opencode_client import OpenCodeClient, OpenCodeError
-from app.operator.agents.opencode_config import config, provider_key
+from app.operator.agents.opencode_config import ProviderKeyError, config, provider_key
 from app.operator.launcher import Launcher, PtyProcess, SpawnSpec
 from app.providers.catalog import Catalog
 
@@ -30,6 +30,7 @@ KILL_WAIT_S = 5.0  # after the SIGKILL; a server still alive then is logged and 
 _SID = re.compile(r"ses_[A-Za-z0-9]+")
 _WAKE_PREFIX = "[harness wake] "
 _XDG = ("config", "data", "state", "cache")
+NOT_FOUND = "opencode not found: install @opencode/cli@2.3.0 or set HARNESS_OPENCODE_COMMAND"
 SKILLS_DIR = REPO / ".claude" / "skills"
 
 
@@ -156,6 +157,8 @@ class OpenCodeAgent:
                 if not k.startswith(("HARNESS_", "OPENCODE_")) and k not in keys}
 
     async def launch(self, ctx: LaunchContext) -> Launched:
+        if not ctx.model:  # the server would start with no model it can authenticate to
+            raise ProviderKeyError("choose a model for OpenCode (provider/model)")
         key = provider_key(ctx.model, self.catalog, self.settings.env_file)  # ProviderKeyError propagates
         port, password = _free_port(), secrets.token_urlsafe(24)
         url = f"http://127.0.0.1:{port}"
@@ -184,11 +187,14 @@ class OpenCodeAgent:
         log_fd = os.open(oc / "server.log", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, ctx.perm)
         try:
             os.fchmod(log_fd, ctx.perm)
-            server = await asyncio.create_subprocess_exec(
-                *server_cmd, "serve", "--hostname", "127.0.0.1", "--port", str(port),
-                stdin=subprocess.DEVNULL, stdout=log_fd, stderr=subprocess.STDOUT,
-                cwd=REPO, env=server_env, start_new_session=True,
-            )
+            try:
+                server = await asyncio.create_subprocess_exec(
+                    *server_cmd, "serve", "--hostname", "127.0.0.1", "--port", str(port),
+                    stdin=subprocess.DEVNULL, stdout=log_fd, stderr=subprocess.STDOUT,
+                    cwd=REPO, env=server_env, start_new_session=True,
+                )
+            except OSError as exc:  # no such binary, or not executable
+                raise RuntimeError(NOT_FOUND) from exc
         finally:
             os.close(log_fd)
         st = _OcState(client=OpenCodeClient(url, password), server=server, password=password, os_user=ctx.os_user)
@@ -196,10 +202,13 @@ class OpenCodeAgent:
             await self._wait_healthy(st)
             sid = await self._session(st, ctx)
             # The pane gets no key and no config: it only talks to the server.
-            pane = self.launcher.spawn(SpawnSpec(
-                slug=ctx.slug, cwd=REPO, env={**base, **shared},
-                argv=[*pane_cmd, "--server", url, "--session", sid, str(REPO)],
-            ))
+            try:
+                pane = self.launcher.spawn(SpawnSpec(
+                    slug=ctx.slug, cwd=REPO, env={**base, **shared},
+                    argv=[*pane_cmd, "--server", url, "--session", sid, str(REPO)],
+                ))
+            except OSError as exc:
+                raise RuntimeError(NOT_FOUND) from exc
         except BaseException:
             await self._stop_server(st)
             await st.client.aclose()
