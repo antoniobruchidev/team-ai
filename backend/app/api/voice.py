@@ -11,6 +11,7 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 
 from app.api.identity import require_owner
 from app.operator.agents.claude_code import paste_bytes  # noqa: F401  (Claude Code's paste, re-exported)
+from app.operator.agents.opencode_client import OpenCodeError
 from app.voice.transcriber import TranscribeError, TranscribeTimeout
 
 log = logging.getLogger(__name__)
@@ -44,6 +45,12 @@ def _session(request: Request, slug: str):
     return session
 
 
+def _same_session(request: Request, slug: str, proc) -> None:
+    """409 unless `proc` is still this workflow's process (it can die or restart mid-clip)."""
+    if request.app.state.operator.process(slug) is not proc:
+        raise HTTPException(409, "the operator is not running")
+
+
 class _Guarded:
     """The session's process for the agent to type into; every write first checks the session is
     still the one the clip was for (it can die or restart while a clip is transcribed or typed)."""
@@ -52,8 +59,7 @@ class _Guarded:
         self._request, self._slug, self._proc = request, slug, proc
 
     def write(self, data: bytes) -> None:
-        if self._request.app.state.operator.process(self._slug) is not self._proc:
-            raise HTTPException(409, "the operator is not running")
+        _same_session(self._request, self._slug, self._proc)
         self._proc.write(data)
 
 
@@ -113,9 +119,14 @@ async def send_voice(slug: str, request: Request) -> dict:
         if not text:
             return {"text": ""}
         # The session can die or restart while a clip is transcribed.
-        if request.app.state.operator.process(slug) is not proc:
-            raise HTTPException(409, "the operator is not running")
-        await session.agent.send_text(session.launched, _Guarded(request, slug, proc), text)
+        _same_session(request, slug, proc)
+        try:
+            await session.agent.send_text(session.launched, _Guarded(request, slug, proc), text)
+        except OpenCodeError as e:  # the Operator's server refused or was unreachable: no cause
+            log.warning("voice text for %s not delivered: %s", slug, e)
+            raise HTTPException(502, "the operator did not accept the message") from None
+        # An HTTP send ignores the guarded proc, so a restart during it is caught here (both agents).
+        _same_session(request, slug, proc)
         request.app.state.replies.note_cause(slug, "owner")
         return {"text": text}
     finally:

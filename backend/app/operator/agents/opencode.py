@@ -309,7 +309,10 @@ class OpenCodeAgent:
         return st.status if isinstance(st, _OcState) else None
 
     async def send_text(self, launched: Launched, proc: PtyProcess, text: str) -> None:
-        raise NotImplementedError("OpenCode owner input arrives in Task 9")
+        """The owner's text as a message to the session; the pane is never typed into.
+        OpenCodeError propagates to the caller."""
+        st: _OcState = launched.state
+        await st.client.prompt(launched.session_id, text)
 
     def kill_pids(self, launched: Launched, reported_pid: int | None) -> list[int]:
         """The server's and the pane's real pids: under sudo, the OS user's processes below each sudo."""

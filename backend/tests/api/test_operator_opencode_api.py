@@ -40,8 +40,7 @@ def fake_log(tmp_path, monkeypatch):
     return log
 
 
-@pytest.fixture
-def settings(tmp_path, fake_log):
+def make_settings(tmp_path):
     env = tmp_path / ".env"
     env.write_text("OPENAI_API_KEY=sk-test\n")
     return Settings(
@@ -53,6 +52,11 @@ def settings(tmp_path, fake_log):
         opencode_command=[sys.executable, str(FAKE_OPENCODE)],
         opencode_poll_s=0.05, opencode_wake_retry_s=0.2,
     )
+
+
+@pytest.fixture
+def settings(tmp_path, fake_log):
+    return make_settings(tmp_path)
 
 
 def _app(settings):

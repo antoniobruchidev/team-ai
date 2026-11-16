@@ -4,6 +4,13 @@ import pytest
 
 from app.api.voice import paste_bytes
 from app.voice.transcriber import TranscribeError, TranscribeTimeout
+from test_operator_opencode_api import (  # noqa: F401  (fake_log is a fixture)
+    _app as _opencode_app,
+    _start as _opencode_start,
+    fake_log,
+    make_settings as _opencode_settings,
+    wait_for_request,
+)
 
 
 class FakeProc:
@@ -329,3 +336,60 @@ def test_key_409_when_the_operator_has_no_menus(client, proc):
     assert r.status_code == 409
     assert r.json()["detail"] == "this Operator has no menus"
     assert proc.writes == []
+
+
+@pytest.fixture
+def opencode_client(tmp_path, fake_log):
+    c = _opencode_app(_opencode_settings(tmp_path))
+    c.app.state.transcriber = FakeTranscriber("hello from the fake transcriber")
+    yield c
+    c.__exit__(None, None, None)
+
+
+def _opencode_voice(c):
+    return c.post("/api/workflows/wf/operator/voice", files=_clip())
+
+
+def test_voice_goes_to_opencode_as_prompt(opencode_client, fake_log):
+    _opencode_start(opencode_client)
+    r = _opencode_voice(opencode_client)
+    assert r.status_code == 200 and r.json()["text"] == "hello from the fake transcriber"
+    req = wait_for_request(fake_log, "/prompt")
+    assert req["body"]["text"] == "hello from the fake transcriber"
+    assert opencode_client.app.state.replies.pending_causes("wf") == {"owner"}
+
+
+def test_menu_keys_refused_for_opencode(opencode_client):
+    _opencode_start(opencode_client)
+    r = opencode_client.post("/api/workflows/wf/operator/key", json={"key": "1"})
+    assert r.status_code == 409 and "this Operator has no menus" in r.text
+
+
+def test_voice_opencode_refusal_is_502_and_notes_no_cause(opencode_client, monkeypatch):
+    from app.operator.agents.opencode_client import OpenCodeError
+
+    _opencode_start(opencode_client)
+
+    async def refuse(sid, text):
+        raise OpenCodeError("HTTP 503")
+
+    st = opencode_client.app.state.operator.session_for("wf").launched.state
+    monkeypatch.setattr(st.client, "prompt", refuse)
+    r = _opencode_voice(opencode_client)
+    assert r.status_code == 502
+    assert opencode_client.app.state.replies.pending_causes("wf") == set()
+
+
+def test_voice_opencode_restarted_during_send_409(opencode_client, monkeypatch):
+    _opencode_start(opencode_client)
+    st = opencode_client.app.state.operator.session_for("wf").launched.state
+    real = st.client.prompt
+
+    async def prompt_then_restart(sid, text):
+        await real(sid, text)
+        opencode_client.app.state.operator.process = lambda slug: None  # the session went away
+
+    monkeypatch.setattr(st.client, "prompt", prompt_then_restart)
+    r = _opencode_voice(opencode_client)
+    assert r.status_code == 409 and r.json()["detail"] == "the operator is not running"
+    assert opencode_client.app.state.replies.pending_causes("wf") == set()
