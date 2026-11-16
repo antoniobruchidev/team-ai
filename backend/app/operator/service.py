@@ -12,6 +12,7 @@ from app.config import Settings
 from app.operator import files, wake_feed
 from app.operator.agents import get_agent
 from app.operator.agents.base import Launched, LaunchContext, OperatorAgent
+from app.operator.agents.opencode import kill_leftover_server
 from app.operator.mcp_server import proc_parent
 from app.operator.wake import bus_key
 from app.operator.launcher import Launcher, PtyProcess
@@ -67,12 +68,18 @@ class OperatorService:
     def _work_dir(self, slug: str) -> Path:
         return self._operator_root() / slug
 
-    def clear_leftovers(self) -> None:
+    async def clear_leftovers(self) -> None:
         """At boot, before any Start: a session the previous backend left running (a crash, a
-        kill -9) is gone, so its operator token is revoked and its mcp.json deleted."""
+        kill -9) is gone, so its operator token is revoked and its mcp.json deleted. An OpenCode
+        server it left (its own session, holding the provider key) is killed."""
         self.tokens.revoke_all_operators()
         for mcp in self._operator_root().glob("*/mcp.json"):
             mcp.unlink(missing_ok=True)
+        for pid_file in self._operator_root().glob("*/opencode/server.pid"):
+            try:
+                await kill_leftover_server(self.settings, pid_file)
+            except Exception:  # noqa: BLE001 - one workflow's leftover must not stop the boot
+                log.exception("operator leftover %s not cleared", pid_file)
 
     def _lock(self, slug: str) -> asyncio.Lock:
         return self._locks.setdefault(slug, asyncio.Lock())

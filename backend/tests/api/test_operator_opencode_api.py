@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.main import create_app
 from app.operator.launcher import Launcher
+from app.operator.service import OperatorService
 from conftest import OperatorClient
 
 HERE = Path(__file__).resolve().parent
@@ -659,3 +660,90 @@ def test_a_session_gone_from_its_server_shows_disconnected_and_keeps_the_wake(cl
     gone = [r for r in caplog.records if r.levelname == "WARNING" and "gone" in r.getMessage()]
     assert len(gone) == 1, [r.getMessage() for r in caplog.records]
     client.post("/api/workflows/wf/operator/stop")
+
+
+# --- A backend that died without stopping its OpenCode server (kill -9) -----------------------
+
+
+def _crash(c):
+    """As a kill -9 of the backend leaves it: the session forgotten, its processes running."""
+    svc = c.app.state.operator
+    s = svc.session_for("wf")
+    s.launched.state.closed = True  # nothing will stop its server now
+    s.launched.state.poll.cancel()
+    if s.pusher is not None:
+        s.pusher.cancel()
+    svc._sessions.pop("wf")
+    return s
+
+
+def _reboot(c):
+    """A new backend's service over the same files, at boot."""
+    svc = c.app.state.operator
+    new = OperatorService(svc.settings, c.app.state.tokens, c.app.state.run_store, Launcher())
+    c.portal.call(new.clear_leftovers)
+
+
+def _start_time(pid: int) -> int:
+    return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
+
+
+def test_a_server_left_by_a_crash_is_killed_at_boot(client, settings):
+    pid_file = settings.tokens_dir / "operator" / "wf" / "opencode" / "server.pid"
+    _start(client)
+    server = client.app.state.operator.session_for("wf").launched.state.server.pid
+    assert json.loads(pid_file.read_text()) == {"pid": server, "start": _start_time(server), "os_user": None}
+    assert pid_file.stat().st_mode & 0o777 == 0o600
+    client.post("/api/workflows/wf/operator/stop")
+    assert not pid_file.exists()  # a clean stop removes it
+    _start(client)
+    s = _crash(client)
+    server = s.launched.state.server.pid
+    try:
+        assert pid_alive(server) and pid_file.exists()
+        _reboot(client)
+        _wait(lambda: not pid_alive(server), timeout=3)
+        assert not pid_file.exists()
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(server, signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(s.launched.proc.pid, signal.SIGKILL)
+
+
+def test_a_stale_pid_file_kills_nothing(client, settings):
+    import subprocess
+
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+    root = settings.tokens_dir / "operator"
+    try:
+        for slug, record in {
+            "reused": {"pid": other.pid, "start": _start_time(other.pid) + 1, "os_user": None},  # pid reused
+            "dead": {"pid": 2 ** 22 + 1, "start": 1, "os_user": None},
+            "junk": "not json",
+        }.items():
+            (root / slug / "opencode").mkdir(parents=True)
+            (root / slug / "opencode" / "server.pid").write_text(
+                record if isinstance(record, str) else json.dumps(record))
+        _reboot(client)
+        time.sleep(0.3)
+        assert other.poll() is None  # still running
+        assert not list(root.glob("*/opencode/server.pid"))
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_a_2b_server_left_by_a_crash_is_killed_at_boot(client_2b_stubborn, tmp_path):
+    c = client_2b_stubborn
+    _start(c)
+    real, sudo = opencode_pids(c)
+    pid_file = tmp_path / "opfiles" / "wf" / "opencode" / "server.pid"
+    record = json.loads(pid_file.read_text())
+    assert record["pid"] == c.app.state.operator.session_for("wf").launched.state.server.pid
+    assert record["os_user"] == "harness-operator" and pid_file.stat().st_mode & 0o777 == 0o640
+    _crash(c)
+    server_real = real[0]  # kill_pids lists the server's first, then the pane's
+    _reboot(c)  # the stubborn fake ignores SIGTERM: the SIGKILL through the sudo rule ends it
+    _wait(lambda: not pid_alive(server_real) and not pid_alive(record["pid"]), timeout=5)
+    assert not pid_file.exists()

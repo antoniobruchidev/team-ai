@@ -40,6 +40,7 @@ class _OcState:
     server: asyncio.subprocess.Process
     password: str
     os_user: str | None
+    pid_file: Path | None = None  # names the server for the next boot, should this backend die first
     poll: asyncio.Task | None = None  # follows the session's status, replies and permission asks
     closed: bool = False
     status: str | None = None  # "idle" | "busy" | "disconnected"; None before the first poll
@@ -100,6 +101,65 @@ def _user_pids(pid: int, os_user: str) -> list[int]:
         else:
             todo.extend(_children(cur))
     return found
+
+
+def _start_time(pid: int) -> int | None:
+    """Field 22 of /proc/<pid>/stat (its start, in clock ticks since boot); None when the pid is
+    gone or a zombie. With the pid it names one process: a reused pid has another start."""
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return None if fields[0] == "Z" else int(fields[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _write_pid_file(path: Path, pid: int, os_user: str | None, perm: int) -> None:
+    files.write_private_text(path, json.dumps({"pid": pid, "start": _start_time(pid), "os_user": os_user}), perm)
+
+
+async def _gone(pid: int, start: int, timeout: float) -> bool:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while _start_time(pid) == start:
+        if loop.time() >= deadline:
+            return False
+        await asyncio.sleep(0.05)
+    return True
+
+
+async def kill_leftover_server(settings: Settings, pid_file: Path) -> None:
+    """At boot: the server a backend that died (kill -9) left running, named by its pid file.
+    Only when that pid still runs with the recorded start time: a reused pid is never signalled.
+    The pid file goes either way."""
+    try:
+        rec = json.loads(pid_file.read_text())
+        pid, start, os_user = int(rec["pid"]), int(rec["start"]), rec.get("os_user")
+    except (OSError, ValueError, KeyError, TypeError):
+        pid_file.unlink(missing_ok=True)
+        return
+    if pid > 1 and _start_time(pid) == start:
+        log.warning("killing the OpenCode server pid %s a previous backend left running", pid)
+
+        async def signal_it(sig: signal.Signals) -> None:
+            targets = _user_pids(pid, os_user) if isinstance(os_user, str) and os_user else []
+            for upid in targets:  # 2b: the user's processes, through the sudo rule
+                await files.sudo_kill(settings, os_user, upid, sig.name.removeprefix("SIG"))
+            if targets:
+                return
+            try:  # 2a: its own group (the MCP server too); 2b with no user process: sudo itself
+                if os_user:
+                    os.kill(pid, sig)
+                else:
+                    os.killpg(pid, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+        await signal_it(signal.SIGTERM)
+        if not await _gone(pid, start, STOP_GRACE_S):
+            await signal_it(signal.SIGKILL)
+            if not await _gone(pid, start, KILL_WAIT_S):
+                log.error("leftover OpenCode server pid %s still alive; leaving it", pid)
+    pid_file.unlink(missing_ok=True)
 
 
 def _private_dir(path: Path, perm: int) -> None:
@@ -198,8 +258,10 @@ class OpenCodeAgent:
                 raise RuntimeError(NOT_FOUND) from exc
         finally:
             os.close(log_fd)
-        st = _OcState(client=OpenCodeClient(url, password), server=server, password=password, os_user=ctx.os_user)
+        st = _OcState(client=OpenCodeClient(url, password), server=server, password=password, os_user=ctx.os_user,
+                      pid_file=oc / "server.pid")
         try:
+            _write_pid_file(st.pid_file, server.pid, ctx.os_user, ctx.perm)
             await self._wait_healthy(st)
             sid = await self._session(st, ctx)
             # The pane gets no key and no config: it only talks to the server.
@@ -290,14 +352,16 @@ class OpenCodeAgent:
             pass
 
     async def _stop_server(self, st: _OcState) -> None:
-        if st.server.returncode is not None:
-            return
-        await self._signal_server(st, signal.SIGTERM)
-        if await _exited(st.server, STOP_GRACE_S):
-            return
-        await self._signal_server(st, signal.SIGKILL)
-        if not await _exited(st.server, KILL_WAIT_S):
-            log.error("opencode server pid %s still alive after stop; leaving it", st.server.pid)
+        if st.server.returncode is None:
+            await self._signal_server(st, signal.SIGTERM)
+            if not await _exited(st.server, STOP_GRACE_S):
+                await self._signal_server(st, signal.SIGKILL)
+                if not await _exited(st.server, KILL_WAIT_S):
+                    # Its pid file stays: the next boot tries again.
+                    log.error("opencode server pid %s still alive after stop; leaving it", st.server.pid)
+                    return
+        if st.pid_file is not None:
+            st.pid_file.unlink(missing_ok=True)
 
     def on_output(self, launched: Launched, scrollback: bytes) -> bytes | None:
         return None

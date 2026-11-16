@@ -113,7 +113,7 @@ async def lifespan(app: FastAPI):
         app.state.replies = ReplyService(app.state.workflow_bus, app.state.telegram)
         app.state.operator = OperatorService(settings, app.state.tokens, run_store, Launcher(),
                                              wake=wake, replies=app.state.replies)
-        app.state.operator.clear_leftovers()
+        await app.state.operator.clear_leftovers()
         (settings.tokens_dir / "voice").mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(settings.tokens_dir / "voice", 0o700)  # mkdir leaves an existing directory's mode alone
         app.state.transcriber = Transcriber(settings)
