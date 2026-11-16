@@ -159,18 +159,25 @@ class OperatorService:
     async def _push_wakes(self, slug: str, session: _Session) -> None:
         """The channel socket's feed, pushed: the open wakes, then each new one, each through
         the agent's deliver(). A refused wake is retried, and no later one overtakes it."""
-        queue = self.wake.bus.subscribe(bus_key(slug))  # before the replay, so nothing is missed
-        try:
-            await wake_feed.send_backlog(self.wake, slug, queue, lambda f: self._push(slug, session, f))
-            while True:
-                await self._push(slug, session, await queue.get())
-        finally:
-            self.wake.bus.unsubscribe(bus_key(slug), queue)
+        while True:  # a failure (the replay's database read, say) starts the feed over
+            queue = self.wake.bus.subscribe(bus_key(slug))  # before the replay, so nothing is missed
+            try:
+                await wake_feed.send_backlog(self.wake, slug, queue, lambda f: self._push(slug, session, f))
+                while True:
+                    await self._push(slug, session, await queue.get())
+            except Exception:  # noqa: BLE001 - the replay sends only open wakes, so a restart is safe
+                log.exception("operator %s: wake push failed; restarting it", slug)
+            finally:
+                self.wake.bus.unsubscribe(bus_key(slug), queue)
+            await asyncio.sleep(self.settings.opencode_wake_retry_s)
 
     async def _push(self, slug: str, session: _Session, frame: dict) -> None:
         frame = {**frame, "content": "[harness wake] " + frame["content"]}
         agent, launched = session.agent, session.launched
         while True:
+            if session.stopping:  # its server is about to go: the wake stays open for the next Start
+                await asyncio.sleep(self.settings.opencode_wake_retry_s)
+                continue
             try:
                 if await agent.deliver(launched, frame, busy=agent.state(launched) == "busy"):
                     await wake_feed.delivered(self.wake, self.replies, slug, int(frame["id"]))

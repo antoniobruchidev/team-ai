@@ -2,6 +2,7 @@
 
 The fake in tests/operator/fake_opencode.py stands in for `opencode`; no real agent runs."""
 
+import asyncio
 import contextlib
 import json
 import os
@@ -528,3 +529,42 @@ def test_status_disconnected_when_server_gone(client):
     os.kill(server.pid, signal.SIGKILL)
     wait_state(client, "disconnected")
     client.post("/api/workflows/wf/operator/stop")
+
+
+def test_push_survives_a_failed_replay(client, fake_log, enqueue_wake, monkeypatch):
+    wake = client.app.state.wake
+    real, calls = wake.replay, []
+
+    async def flaky(slug):
+        calls.append(slug)
+        if len(calls) == 1:
+            raise RuntimeError("database is locked")
+        return await real(slug)
+
+    monkeypatch.setattr(wake, "replay", flaky)
+    wid = enqueue_wake("wf", port="ticket", value=TICKET)  # open before Start: only a replay sends it
+    _start(client)
+    _wait(lambda: wake_delivered(client, wid))
+    assert len(calls) >= 2
+    assert [r["body"]["metadata"]["wake_id"] for r in _requests(fake_log, "/synthetic")] == [str(wid)]
+    client.post("/api/workflows/wf/operator/stop")
+
+
+def test_wake_held_during_stop(client, fake_log):
+    _start(client)
+    wait_state(client, "idle")
+    proc = client.app.state.operator.session_for("wf").proc
+    real, woken = proc.terminate, []
+
+    async def slow_terminate(*a, **kw):  # a wake arrives while the pane is being stopped
+        woken.append(await client.app.state.wake.enqueue(
+            "wf", "r-1", "ticket", None, TICKET, "edit"))
+        await asyncio.sleep(0.6)  # several retry and poll intervals
+        return await real(*a, **kw)
+
+    proc.terminate = slow_terminate
+    assert client.post("/api/workflows/wf/operator/stop").status_code == 202
+    [wid] = woken
+    assert not wake_delivered(client, wid)
+    assert _requests(fake_log, "/synthetic") == []
+    assert [r["id"] for r in client.portal.call(client.app.state.run_store.wakes_open, "wf")] == [wid]
