@@ -76,6 +76,40 @@ async def test_memory_limit(make_sandbox):
     os.kill(os.getpid(), 0)  # the test process itself is still here
 
 
+def _journal(unit: str) -> str:
+    return subprocess.run(["journalctl", "--user", "-u", f"{unit}.service", "--no-pager", "-o", "cat"],
+                          capture_output=True, text=True).stdout
+
+
+async def test_memory_limit_leaves_no_oom_kill_result(make_sandbox):
+    """GNOME shows "forced to stop" for every user unit that fails with result 'oom-kill'; the cap must not."""
+    sb = await make_sandbox()
+    spawned, out, err = await _run(sb, "b = b'x' * (300 * 1024 * 1024); print('survived')",
+                                   limits=Limits(memory_mb=128))
+    assert await spawned.outcome() == "out of memory (limit 128 MB)"
+    for _ in range(50):  # the journal lags the unit a little
+        log = _journal(spawned.unit)
+        if "OOM killer" in log and ("Failed with result" in log or "Deactivated" in log or "Stopped" in log):
+            break
+        await asyncio.sleep(0.1)
+    else:
+        pytest.skip("the user journal does not show the unit")
+    assert "oom-kill" not in log, log
+
+
+async def test_memory_limit_in_a_helper_ends_the_whole_run(make_sandbox):
+    """A helper process over the cap ends the run at once, not when the main process finishes."""
+    sb = await make_sandbox()
+    code = ("import subprocess, sys, time\n"
+            "subprocess.run([sys.executable, '-I', '-c', \"b = b'x' * (300 * 1024 * 1024)\"])\n"
+            "time.sleep(20); print('survived')\n")
+    start = asyncio.get_running_loop().time()
+    spawned, out, err = await _run(sb, code, limits=Limits(memory_mb=128))
+    assert "survived" not in out
+    assert asyncio.get_running_loop().time() - start < 10
+    assert await spawned.outcome() == "out of memory (limit 128 MB)"
+
+
 async def test_memory_limit_message_is_own(make_sandbox):
     """The node's own limit is named every time, never the limit of all sandboxes together."""
     sb = await make_sandbox()

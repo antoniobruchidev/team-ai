@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
 CGROUP = Path("/sys/fs/cgroup")
 POLL_S = 0.25
+UNSET = 2**64 - 1  # how systemctl show prints a counter it does not have
 START_POLL_S = 0.01  # until the run's cgroup exists
 IN_MODIFY = 0x2
 IN_NONBLOCK = 0o4000
@@ -292,6 +293,7 @@ class SystemdSpawned:
         self._oom_kills = 0
         self._own_oom = 0
         self._pids_max = 0
+        self._stopping: asyncio.Future | None = None
         self._exited = asyncio.ensure_future(proc.wait())
         self._watch = asyncio.ensure_future(self._watch_cgroup())
 
@@ -329,6 +331,10 @@ class SystemdSpawned:
         # slice's limit counts `oom_kill` here too (on the victim), but `oom` only in the slice.
         self._own_oom = max(self._own_oom, mem.get("oom", 0))
         self._pids_max = max(self._pids_max, pids.get("max", 0))
+        if self._oom_kills > 0 and self._stopping is None:
+            # OOMPolicy=continue (so no unit ends 'oom-kill' and the desktop stays quiet): the kernel killed one
+            # process; the rest of the run goes too, as with OOMPolicy=kill.
+            self._stopping = asyncio.ensure_future(self.sandbox._stop_units([f"{self.unit}.service"]))
 
     async def kill(self) -> None:
         """SIGKILL everything in the unit, then stop it; repeats until the client exits (the unit may be starting)."""
@@ -348,10 +354,16 @@ class SystemdSpawned:
         """The limit the run hit, in the run's error wording, or None."""
         await self._exited
         await self._watch
-        rc, out, _ = await _run("systemctl", "--user", "show", "-p", "Result", "--value", f"{self.unit}.service")
-        result = out.strip() if rc == 0 else ""
+        if self._stopping is not None:
+            await self._stopping
+        # The cgroup can vanish before its counters are read; systemd keeps the unit's own kill count.
+        rc, out, _ = await _run("systemctl", "--user", "show", "-p", "Result", "-p", "OOMKills", f"{self.unit}.service")
+        props = dict(line.split("=", 1) for line in out.splitlines() if "=" in line) if rc == 0 else {}
         await _run("systemctl", "--user", "reset-failed", f"{self.unit}.service")
-        if result == "oom-kill" or self._oom_kills > 0:
+        oom_kills = int(props["OOMKills"]) if props.get("OOMKills", "").isdigit() else 0
+        if oom_kills == UNSET:  # systemd's "not counted" (no kill seen, an unknown unit, or an older systemd)
+            oom_kills = 0
+        if props.get("Result") == "oom-kill" or oom_kills > 0 or self._oom_kills > 0:
             if await self._slice_full():
                 return f"out of memory (all sandboxes together, limit {mb_text(self.sandbox.memory_max_mb)})"
             return f"out of memory (limit {mb_text(self.limits.memory_mb)})"
