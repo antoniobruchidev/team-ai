@@ -12,7 +12,7 @@ from app.config import Settings
 from app.operator import files, wake_feed
 from app.operator.agents import get_agent
 from app.operator.agents.base import Launched, LaunchContext, OperatorAgent
-from app.operator.agents.opencode import kill_leftover_server
+from app.operator.agents.server_proc import kill_leftover_server
 from app.operator.mcp_server import proc_parent
 from app.operator.wake import bus_key
 from app.operator.launcher import Launcher, PtyProcess
@@ -89,7 +89,8 @@ class OperatorService:
                                 "is not signalled; stop it by hand", row["server_pid"])
                     await self.run_store.operator_session_clear_server(row["id"])
                     continue
-                if await kill_leftover_server(self.settings, int(row["server_pid"]), int(row["server_start"])):
+                if await kill_leftover_server(self.settings, int(row["server_pid"]), int(row["server_start"]),
+                                              "OpenCode"):
                     await self.run_store.operator_session_clear_server(row["id"])
             except Exception:  # noqa: BLE001 - one workflow's leftover must not stop the boot
                 log.exception("operator leftover server of session %s not cleared", row["id"])

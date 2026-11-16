@@ -31,7 +31,7 @@ def as_operator_user(settings: Settings, tmp_path: Path, monkeypatch, *, claude:
                      opencode: Path | None = None) -> Settings:
     """`settings` with the Operator running as harness-operator: `claude` (Python source) and
     `opencode` (a script run with runpy) become executable wrappers in tmp_path/bin."""
-    import app.operator.agents.opencode as oc
+    import app.operator.agents.server_proc as oc
 
     real_pid_uid, real_pid_uids, real_comm = oc._pid_uid, oc._pid_uids, oc._comm
     monkeypatch.setattr(oc, "_user_uid", lambda user: os.getuid() if user == OPERATOR_USER else None)

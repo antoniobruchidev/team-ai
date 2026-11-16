@@ -375,9 +375,9 @@ def test_switch_back_resumes_each_agents_own_session(client):
 
 @pytest.fixture(params=[False, True], ids=["sudo", "sudo-rs-monitor"])
 def client_2b_stubborn(request, settings, tmp_path, monkeypatch):
-    import app.operator.agents.opencode as opencode
+    from app.operator.agents import server_proc
 
-    monkeypatch.setattr(opencode, "STOP_GRACE_S", 0.5)
+    monkeypatch.setattr(server_proc, "STOP_GRACE_S", 0.5)
     monkeypatch.setenv("FAKE_OPENCODE_STUBBORN", "1")
     if request.param:  # a root pty monitor between sudo and the command, as sudo-rs runs it
         monkeypatch.setenv("FAKE_SUDO_MONITOR", "1")
@@ -797,7 +797,7 @@ def test_symlinks_planted_in_the_shared_dir_are_not_followed(client, settings, t
 
 
 def test_the_record_stays_when_the_leftover_survives_its_sigkill(client, monkeypatch):
-    from app.operator.agents import opencode
+    from app.operator.agents import server_proc
 
     leader = _sleeper(True)
     sent = _looks_like_our_2b_server(monkeypatch)
@@ -805,7 +805,7 @@ def test_the_record_stays_when_the_leftover_survives_its_sigkill(client, monkeyp
     async def never_gone(*a):
         return False
 
-    monkeypatch.setattr(opencode, "_gone", never_gone)
+    monkeypatch.setattr(server_proc, "_gone", never_gone)
     try:
         row_id = _record(client, leader.pid, _start_time(leader.pid))
         _reboot(client)
@@ -819,19 +819,19 @@ def test_the_record_stays_when_the_leftover_survives_its_sigkill(client, monkeyp
 def _looks_like_our_2b_server(monkeypatch):
     """Every process passes the 2b leftover check; the signals sent through the sudo rule are
     recorded, never sent."""
-    from app.operator.agents import opencode
+    from app.operator.agents import server_proc
 
-    monkeypatch.setattr(opencode, "_comm", lambda pid: "sudo")
-    monkeypatch.setattr(opencode, "_pid_uids", lambda pid: (os.getuid(), 0))
-    monkeypatch.setattr(opencode, "_user_pids", lambda pid, user: [pid])
-    monkeypatch.setattr(opencode, "STOP_GRACE_S", 0.1)
-    monkeypatch.setattr(opencode, "KILL_WAIT_S", 0.1)
+    monkeypatch.setattr(server_proc, "_comm", lambda pid: "sudo")
+    monkeypatch.setattr(server_proc, "_pid_uids", lambda pid: (os.getuid(), 0))
+    monkeypatch.setattr(server_proc, "user_pids", lambda pid, user: [pid])
+    monkeypatch.setattr(server_proc, "STOP_GRACE_S", 0.1)
+    monkeypatch.setattr(server_proc, "KILL_WAIT_S", 0.1)
     sent = []
 
     async def record(settings, user, pid, sig="KILL"):
         sent.append((user, pid, sig))
 
-    monkeypatch.setattr(opencode.files, "sudo_kill", record)
+    monkeypatch.setattr(server_proc.files, "sudo_kill", record)
     return sent
 
 
@@ -877,35 +877,35 @@ def test_a_2b_row_at_a_boot_without_2b_is_kept_for_a_later_boot(client, monkeypa
 
 
 def test_uid_line_parser_reads_real_and_effective():
-    from app.operator.agents import opencode
+    from app.operator.agents import server_proc
 
-    assert opencode._parse_uids("Name:\tsudo\nUid:\t1000\t0\t0\t0\nGid:\t1000\t1000\t1000\t1000\n") == (1000, 0)
-    assert opencode._parse_uids("Name:\tx\n") is None
-    assert opencode._parse_uids("Uid:\tnope\n") is None
+    assert server_proc._parse_uids("Name:\tsudo\nUid:\t1000\t0\t0\t0\nGid:\t1000\t1000\t1000\t1000\n") == (1000, 0)
+    assert server_proc._parse_uids("Name:\tx\n") is None
+    assert server_proc._parse_uids("Uid:\tnope\n") is None
 
 
 def test_a_2b_leftover_needs_a_root_sudo_the_owner_started(client, monkeypatch, tmp_path):
-    from app.operator.agents import opencode
+    from app.operator.agents import server_proc
 
     leader = _sleeper(True)
-    monkeypatch.setattr(opencode, "_comm", lambda pid: "sudo")
-    monkeypatch.setattr(opencode, "_pid_uids", lambda pid: (os.getuid() + 1, 0))  # not the owner's
-    monkeypatch.setattr(opencode, "_user_pids", lambda pid, user: [pid])
-    monkeypatch.setattr(opencode, "STOP_GRACE_S", 0.1)
-    monkeypatch.setattr(opencode, "KILL_WAIT_S", 0.1)
+    monkeypatch.setattr(server_proc, "_comm", lambda pid: "sudo")
+    monkeypatch.setattr(server_proc, "_pid_uids", lambda pid: (os.getuid() + 1, 0))  # not the owner's
+    monkeypatch.setattr(server_proc, "user_pids", lambda pid, user: [pid])
+    monkeypatch.setattr(server_proc, "STOP_GRACE_S", 0.1)
+    monkeypatch.setattr(server_proc, "KILL_WAIT_S", 0.1)
     sent = []
 
     async def record(settings, user, pid, sig="KILL"):
         sent.append((user, pid, sig))
 
-    monkeypatch.setattr(opencode.files, "sudo_kill", record)
+    monkeypatch.setattr(server_proc.files, "sudo_kill", record)
     s2b = client.app.state.operator.settings.model_copy(
         update={"operator_os_user": "harness-operator", "operator_dir": tmp_path / "opfiles"})
     try:
         _record(client, leader.pid, _start_time(leader.pid))
         _reboot(client, s2b)
         assert sent == []
-        monkeypatch.setattr(opencode, "_pid_uids", lambda pid: (os.getuid(), 0))  # the owner's sudo
+        monkeypatch.setattr(server_proc, "_pid_uids", lambda pid: (os.getuid(), 0))  # the owner's sudo
         _record(client, leader.pid, _start_time(leader.pid))
         _reboot(client, s2b)
         assert sent[0] == ("harness-operator", leader.pid, "TERM")
