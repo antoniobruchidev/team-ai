@@ -125,8 +125,9 @@ async def send_voice(slug: str, request: Request) -> dict:
         except OpenCodeError as e:  # the Operator's server refused or was unreachable: no cause
             log.warning("voice text for %s not delivered: %s", slug, e)
             raise HTTPException(502, "the operator did not accept the message") from None
-        # An HTTP send ignores the guarded proc, so a restart during it is caught here (both agents).
-        _same_session(request, slug, proc)
+        if not session.agent.writes_to_pane:
+            # An HTTP send ignores the guarded proc, so a restart during it is caught here.
+            _same_session(request, slug, proc)
         request.app.state.replies.note_cause(slug, "owner")
         return {"text": text}
     finally:

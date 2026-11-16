@@ -118,6 +118,7 @@ async def _exited(proc: asyncio.subprocess.Process, timeout: float) -> bool:
 class OpenCodeAgent:
     name = "opencode"
     pushes_wakes = True  # the service will push wakes through its server (Task 8)
+    writes_to_pane = False  # owner text goes over HTTP, not into the pane
     has_menus = False  # no ask rules, so no permission menus
 
     def __init__(self, settings: Settings, catalog: Catalog, launcher: Launcher | None = None):

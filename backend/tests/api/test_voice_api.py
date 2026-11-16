@@ -393,3 +393,18 @@ def test_voice_opencode_restarted_during_send_409(opencode_client, monkeypatch):
     r = _opencode_voice(opencode_client)
     assert r.status_code == 409 and r.json()["detail"] == "the operator is not running"
     assert opencode_client.app.state.replies.pending_causes("wf") == set()
+
+
+def test_voice_claude_restart_after_the_final_write_still_200(client, proc):
+    t = FakeTranscriber("ciao")
+    client.app.state.transcriber = t
+    real = proc.write
+
+    def write_then_restart(data):
+        real(data)
+        if data == b"\r":
+            client.app.state.operator.process = lambda slug: None
+
+    proc.write = write_then_restart
+    r = client.post("/api/workflows/flow/operator/voice", files=_clip())
+    assert r.status_code == 200 and proc.writes[-1] == b"\r"

@@ -38,6 +38,7 @@ def paste_bytes(text: str) -> bytes:
 class ClaudeCodeAgent:
     name = "claude_code"
     pushes_wakes = False  # its MCP server pulls wakes through the channel
+    writes_to_pane = True
     has_menus = True
 
     def __init__(self, settings: Settings, launcher: Launcher | None = None):
