@@ -133,8 +133,17 @@ async def test_stale_steer_and_unknown_method(server):
     assert (await rpc.call("skills/extraRoots/set", {}))["result"] == {}
 
 
-async def test_steer_folds_into_reply_and_wrong_id_fails(server):
-    url, _ = server
+async def test_steer_folds_into_reply_and_wrong_id_fails(tmp_path):
+    # A long turn, so both steers land before it ends on a loaded worker.
+    proc, url, _ = start(tmp_path, FAKE_CODEX_TURN_S="3")
+    try:
+        await _steer_folds(url)
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+async def _steer_folds(url):
     rpc = await open_rpc(url)
     tid = (await rpc.call("thread/start"))["result"]["thread"]["id"]
     turn = (await rpc.call("turn/start", {"threadId": tid, "input": [{"type": "text", "text": "a"}]}))["result"]["turn"]["id"]
