@@ -98,7 +98,7 @@ class Handler(BaseHTTPRequestHandler):
         if self._entry is not None:
             log({**self._entry, "status": status})
             self._entry = None
-        raw = json.dumps(body if body is not None else {}).encode()
+        raw = b"" if status == 204 else json.dumps(body if body is not None else {}).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
@@ -159,6 +159,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "session not found"})
         if rest is None and method == "GET":
             return self._send(200, {"data": {"id": sid, "title": session["title"]}})
+        if rest is None and method == "DELETE":
+            with LOCK:
+                SESSIONS.pop(sid, None)
+                ACTIVE.pop(sid, None)
+                save_sessions()
+            return self._send(204)
         if rest in ("synthetic", "prompt") and method == "POST":
             down = os.environ.get("FAKE_OPENCODE_DOWN_FOR_S")
             if rest == "synthetic" and down and time.monotonic() - STARTED < float(down):
@@ -191,6 +197,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self._handle("POST")
+
+    def do_DELETE(self):
+        self._handle("DELETE")
 
 
 def serve(host: str, port: int) -> None:

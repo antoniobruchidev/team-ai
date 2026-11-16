@@ -9,7 +9,12 @@ import httpx
 
 
 class OpenCodeError(Exception):
-    """A non-2xx answer or a connection failure from the OpenCode server."""
+    """A non-2xx answer or a connection failure from the OpenCode server. `status` is the
+    HTTP status of a non-2xx answer, None for a connection failure."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 def _items(body: Any) -> list[Any]:
@@ -38,7 +43,7 @@ class OpenCodeClient:
     async def _call(self, method: str, path: str, **kw: Any) -> Any:
         resp = await self._send(method, path, **kw)
         if not resp.is_success:
-            raise OpenCodeError(f"{method} {path}: HTTP {resp.status_code}")
+            raise OpenCodeError(f"{method} {path}: HTTP {resp.status_code}", resp.status_code)
         try:
             return resp.json()
         except ValueError:

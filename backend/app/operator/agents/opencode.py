@@ -47,6 +47,7 @@ class _OcState:
     baseline: bool = False  # last_reply was read once, so an old message is never posted again
     turn: bool = False  # busy was seen since the last reply was read
     pushed: bool = False  # a wake was accepted since then: its turn may start and end between polls
+    gone: bool = False  # the server no longer knows the session (a 404): nothing reaches it until a restart
 
 
 def _free_port() -> int:
@@ -218,6 +219,10 @@ class OpenCodeAgent:
 
     async def _poll(self, st: _OcState, sid: str, slug: str, replies) -> None:
         while True:
+            if st.gone:
+                st.status = "disconnected"
+                await asyncio.sleep(self.settings.opencode_poll_s)
+                continue
             try:
                 await self._poll_once(st, sid, slug, replies)
             except OpenCodeError as exc:
@@ -246,10 +251,10 @@ class OpenCodeAgent:
             elif st.turn:
                 st.pushed = False  # the turn ended with nothing new to post
             st.turn = False
-        st.status = "busy" if busy else "idle"
         for rid in await st.client.pending_permissions(sid):
             log.warning("operator %s: rejecting OpenCode permission request %s", slug, rid)
             await st.client.reject_permission(sid, rid)
+        st.status = "busy" if busy else "idle"  # only once every call answered: no idle between failures
 
     async def _wait_healthy(self, st: _OcState) -> None:
         loop = asyncio.get_running_loop()
@@ -301,6 +306,8 @@ class OpenCodeAgent:
         """True once the server accepted the wake: queued when the session is idle, steered into
         the running turn when it is busy."""
         st: _OcState = launched.state
+        if st.gone:
+            return False  # the wake stays open for the next Start
         lines = wake["content"].removeprefix(_WAKE_PREFIX).splitlines()
         summary = lines[0][:80] if lines else ""
         try:
@@ -309,7 +316,12 @@ class OpenCodeAgent:
                 delivery="steer" if busy else "queue", metadata={"wake_id": str(wake["id"]), **wake["meta"]},
             )
         except OpenCodeError as exc:
-            log.info("OpenCode refused wake %s: %s", wake["id"], exc)
+            if exc.status == 404:  # the session is gone from its server: every later push would be too
+                st.gone, st.status = True, "disconnected"
+                log.warning("OpenCode session %s is gone from its server: wakes are held until the "
+                            "Operator is restarted", launched.session_id)
+            else:
+                log.info("OpenCode refused wake %s: %s", wake["id"], exc)
             return False
         st.pushed = True
         return True

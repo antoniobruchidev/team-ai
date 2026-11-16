@@ -640,3 +640,22 @@ def test_wake_held_during_stop(client, fake_log):
     assert not wake_delivered(client, wid)
     assert _requests(fake_log, "/synthetic") == []
     assert [r["id"] for r in client.portal.call(client.app.state.run_store.wakes_open, "wf")] == [wid]
+
+
+def test_a_session_gone_from_its_server_shows_disconnected_and_keeps_the_wake(client, fake_log, enqueue_wake, caplog):
+    _start(client)
+    wait_state(client, "idle")
+    sid = _status(client)["session_id"]
+    with _fake_http(client) as h:
+        assert h.delete(f"/api/session/{sid}").status_code == 204
+    wid = enqueue_wake("wf", port="ticket", value=TICKET)
+    wait_for_request(fake_log, "/synthetic", status=404)
+    wait_state(client, "disconnected")
+    for _ in range(10):  # several polls and push retries: it stays disconnected
+        assert _status(client)["state"] == "disconnected"
+        time.sleep(0.05)
+    assert not wake_delivered(client, wid)
+    assert [r["id"] for r in client.portal.call(client.app.state.run_store.wakes_open, "wf")] == [wid]
+    gone = [r for r in caplog.records if r.levelname == "WARNING" and "gone" in r.getMessage()]
+    assert len(gone) == 1, [r.getMessage() for r in caplog.records]
+    client.post("/api/workflows/wf/operator/stop")
