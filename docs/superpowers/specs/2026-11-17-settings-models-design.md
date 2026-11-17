@@ -165,7 +165,7 @@ These would make it a failure even if it worked:
 - **The running backend holds one catalog.** Every consumer reads it through one shared holder, so a save swaps it for all of them at once. The consumers are the runner, the key proxy, OpenCode's launch and `/api/operator/models`.
 - **In-flight work.** Runs already in flight finish with the provider object they already hold.
 - **A running OpenCode Operator keeps its grant,** with its provider, model and price, until Stop. A price edit applies at the next Start. The tab says so when an Operator is running.
-- **Deleting a provider or model that a workflow names.** It is allowed. That node's next call fails with the existing "unknown provider" or "unknown model" message.
+- **Deleting a provider or model that a workflow names.** It is allowed. The run keeps going and the model's cost is counted as $0; the node's details say so ("Not in Settings → Models: its cost is counted as $0.").
 
 ### Cache prices
 

@@ -7,6 +7,7 @@ import { PriceInput } from './settings/PriceInput'
 import { SettingsWindow } from './settings/SettingsWindow'
 import { KEY_CHIP } from './settings/ModelsTab'
 
+export const NOT_IN_CATALOG_NOTE = 'Not in Settings → Models: its cost is counted as $0.'
 export const NO_PRICE_NOTE = 'No price for this model. With a cap set, Start is refused until it has one.'
 
 const COLS = [
@@ -46,7 +47,21 @@ export function ModelDetails({ provider, model, locked }: { provider: string; mo
       </div>
     )
   }
-  if (!data || !m || !p) return null
+  if (!data || !p) return null
+  const openSettings = () => setSettingsOpen(true)
+  const settingsWindow =
+    settingsOpen && createPortal(<SettingsWindow initialTab="models" onClose={() => setSettingsOpen(false)} />, document.body)
+  if (!m) {
+    return (
+      <div className="model-details nodrag nowheel" onKeyDown={(e) => e.stopPropagation()} onKeyUp={(e) => e.stopPropagation()}>
+        <div className="model-details-warn" role="alert">{NOT_IN_CATALOG_NOTE}</div>
+        <button type="button" className="settings-ghost" onClick={openSettings}>
+          open in Settings
+        </button>
+        {settingsWindow}
+      </div>
+    )
+  }
 
   const chip = KEY_CHIP[p.key]
   const current: ModelPrices = prices ?? {
@@ -119,11 +134,10 @@ export function ModelDetails({ provider, model, locked }: { provider: string; mo
         </div>
       )}
       {error && <div className="model-details-warn">{error}</div>}
-      <button type="button" className="settings-ghost" onClick={() => setSettingsOpen(true)}>
+      <button type="button" className="settings-ghost" onClick={openSettings}>
         open in Settings
       </button>
-      {settingsOpen &&
-        createPortal(<SettingsWindow initialTab="models" onClose={() => setSettingsOpen(false)} />, document.body)}
+      {settingsWindow}
     </div>
   )
 }

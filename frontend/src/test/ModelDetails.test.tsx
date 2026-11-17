@@ -58,6 +58,19 @@ describe('ModelDetails', () => {
     expect(screen.getAllByRole('spinbutton')).toHaveLength(4)
   })
 
+  it('a model missing from the catalog says its cost counts as $0 and can open Settings', async () => {
+    render(<ModelDetails provider="openai" model="gone" locked={false} />)
+    expect(screen.getByText('Not in Settings → Models: its cost is counted as $0.')).toBeInTheDocument()
+    expect(screen.queryAllByRole('spinbutton')).toHaveLength(0)
+    await userEvent.click(screen.getByRole('button', { name: 'open in Settings' }))
+    expect(screen.getByRole('dialog')).toHaveTextContent('settings window on models')
+  })
+
+  it('an unknown provider renders nothing', () => {
+    const { container } = render(<ModelDetails provider="nobody" model="gone" locked={false} />)
+    expect(container).toBeEmptyDOMElement()
+  })
+
   it('locked hides Edit and disables inputs', () => {
     const { unmount } = render(<ModelDetails provider="openai" model="gpt-5.5" locked />)
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
@@ -87,11 +100,6 @@ describe('ModelDetails', () => {
     await userEvent.click(screen.getByRole('button', { name: 'open in Settings' }))
     expect(screen.getByText('settings window on models')).toBeInTheDocument()
     expect(screen.getByRole('dialog').parentElement).toBe(document.body)
-  })
-
-  it('unknown model renders nothing', () => {
-    const { container } = render(<ModelDetails provider="openai" model="nope" locked={false} />)
-    expect(container).toBeEmptyDOMElement()
   })
 
   it('a failed first load shows the error and Retry reloads', async () => {
