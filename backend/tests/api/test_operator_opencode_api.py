@@ -359,6 +359,31 @@ def start_claude_capture_argv(c):
     return _claude_argv(c)
 
 
+def _model_switches(fake_log, sid):
+    out = []
+    for line in fake_log.read_text().splitlines():
+        e = json.loads(line)
+        if e.get("path") == f"/api/session/{sid}/model" and e.get("method") == "POST":
+            out.append((e["body"], e["status"]))
+    return out
+
+
+def test_resumed_session_switches_to_the_chosen_model(client, fake_log, settings):
+    # OpenCode keeps the model a session last used: a session resumed after the owner changed the
+    # model would go on asking for the old one, which enabled_providers now makes unavailable.
+    settings.env_file.write_text("OPENAI_API_KEY=sk-test\nDEEPINFRA_API_KEY=di-test\n")
+    _start(client)
+    sid = _status(client)["session_id"]
+    assert _model_switches(fake_log, sid) == [({"model": {"providerID": "openai", "id": "gpt-5.4-mini"}}, 204)]
+    client.post("/api/workflows/wf/operator/stop")
+    r = client.put("/api/workflows/wf/operator/agent", json={"agent": "opencode", "model": "deepinfra/nvidia/x"})
+    assert r.status_code == 200, r.text
+    _start(client)
+    assert _status(client)["session_id"] == sid
+    assert _model_switches(fake_log, sid)[-1] == ({"model": {"providerID": "deepinfra", "id": "nvidia/x"}}, 204)
+    client.post("/api/workflows/wf/operator/stop")
+
+
 def test_switch_back_resumes_each_agents_own_session(client):
     claude_sid = start_claude_with_reported_session(client)
     client.post("/api/workflows/wf/operator/stop")

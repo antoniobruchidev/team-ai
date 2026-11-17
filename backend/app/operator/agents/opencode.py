@@ -224,12 +224,17 @@ class OpenCodeAgent:
         """The recorded session when this workflow's server still knows it, else a new one."""
         try:
             if ctx.resume and self.valid_session_id(ctx.resume) and await st.client.session_exists(ctx.resume):
-                return ctx.resume
-            sid = await st.client.create_session(REPO, f"Operator · {ctx.slug}")
+                sid = ctx.resume
+            else:
+                sid = await st.client.create_session(REPO, f"Operator · {ctx.slug}")
+                if not (isinstance(sid, str) and self.valid_session_id(sid)):
+                    raise RuntimeError("OpenCode server returned an invalid session id")
+            # A session keeps the model it last used, also over the config's: one resumed after the
+            # model was changed would go on asking for the old one, now outside enabled_providers.
+            provider, _, model_id = ctx.model.partition("/")
+            await st.client.switch_model(sid, provider, model_id)
         except OpenCodeError as exc:
             raise RuntimeError(f"OpenCode session could not be opened: {exc}") from exc
-        if not (isinstance(sid, str) and self.valid_session_id(sid)):
-            raise RuntimeError("OpenCode server returned an invalid session id")
         return sid
 
     async def _stop_server(self, st: _OcState) -> None:
