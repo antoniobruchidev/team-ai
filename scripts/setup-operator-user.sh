@@ -11,7 +11,7 @@
 # --opencode keeps that rule while $OP_HOME/.local/bin/opencode exists (copied by an earlier run).
 # --codex PATH does the same for Codex CLI: PATH is the npm install's node_modules/.bin/codex (or the
 # native binary). The platform's whole vendor/<triple> dir is copied to $OP_HOME/.local/lib/codex
-# (the native binary finds bwrap and rg beside itself, and needs no Node), and
+# (root's: the native binary finds bwrap and rg beside itself, and needs no Node), and
 # $OP_HOME/.local/bin/codex is a small wrapper script that runs it. sudo keeps, for Codex, the
 # variables its harness MCP server reads and the pane's app-server token (never a ChatGPT token).
 # --print-sudoers without root cannot see into the operator's home: pass --opencode or --codex there
@@ -146,19 +146,25 @@ fi
 
 # 3c. Optional: Codex. The whole platform vendor dir (the native binary finds bwrap and rg beside
 #     itself), replaced cleanly on a re-run, behind a wrapper script (not a symlink, so any sudo
-#     matches the rule path). The native binary is static: no Node needed.
+#     matches the rule path). The native binary is static: no Node needed. The copy is root's
+#     (the operator only reads and runs it), staged in a root-owned temp dir, never in a dir the
+#     operator can write, and moved into place whole (-T: never into a dir put at its path).
 if [ -n "$CODEX_SRC" ]; then
   CX_VENDOR="$(resolve_codex_vendor "$CODEX_SRC")" || exit 1
   CX_LIB="$OP_HOME/.local/lib/codex"
   install -d -o "$OP_USER" -g "$OP_USER" -m 755 "$OP_HOME/.local/lib"
+  CX_STAGE="$(mktemp -d)"
+  trap 'rm -rf "$CX_STAGE"' EXIT
+  install -d -o root -g root -m 755 "$CX_STAGE/codex"
+  cp -a "$CX_VENDOR/." "$CX_STAGE/codex/"
+  chown -R root:root "$CX_STAGE/codex"
+  chmod -R go-w "$CX_STAGE/codex"  # cp -a copied the source's modes, the top dir's too
+  printf '#!/bin/sh\nexec %s "$@"\n' "$CX_LIB/bin/codex" > "$CX_STAGE/wrapper"
   rm -rf "$CX_LIB"
-  install -d -o "$OP_USER" -g "$OP_USER" -m 755 "$CX_LIB"
-  cp -a "$CX_VENDOR/." "$CX_LIB/"
-  chown -R "$OP_USER:$OP_USER" "$CX_LIB"
-  CX_TMP="$(mktemp)"
-  printf '#!/bin/sh\nexec %s "$@"\n' "$CX_LIB/bin/codex" > "$CX_TMP"
-  install -o "$OP_USER" -g "$OP_USER" -m 755 "$CX_TMP" "$OP_HOME/.local/bin/codex"
-  rm -f "$CX_TMP"
+  mv -T "$CX_STAGE/codex" "$CX_LIB"
+  install -o "$OP_USER" -g "$OP_USER" -m 755 "$CX_STAGE/wrapper" "$OP_HOME/.local/bin/codex"
+  rm -rf "$CX_STAGE"
+  trap - EXIT
 fi
 
 # 4. A venv for the harness MCP server, which runs from the repo as this user.

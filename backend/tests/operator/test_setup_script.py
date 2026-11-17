@@ -126,3 +126,75 @@ def test_codex_missing_value_prints_usage():
     r = subprocess.run(["bash", str(SCRIPT), "--print-sudoers", "--codex"], capture_output=True, text=True, timeout=30)
     assert r.returncode == 2
     assert "usage:" in r.stderr and "--codex PATH" in r.stderr and "unbound variable" not in r.stderr
+
+
+def _block(start: str, end: str) -> str:
+    text = SCRIPT.read_text()
+    i = text.index(start)
+    return text[i:text.index(end, i)]
+
+
+def run_codex_step(tmp_path: Path, **env: str) -> tuple[subprocess.CompletedProcess, list[list[str]], Path]:
+    """Step 3c alone, not as root: shims log each install/chown/cp/mv and drop the ownership
+    (-o/-g, chown) a non-root run cannot set. Returns the run, the logged calls and $OP_HOME."""
+    shims, log, home, tmp = tmp_path / "shims", tmp_path / "calls.log", tmp_path / "home", tmp_path / "t"
+    for d in (shims, home / ".local" / "bin", tmp):
+        d.mkdir(parents=True, exist_ok=True)
+    for name in ("install", "chown", "cp", "mv"):
+        real = shutil.which(name, path="/usr/bin:/bin")
+        shim = shims / name
+        shim.write_text(f"""#!/bin/bash
+printf '%s\\0' {name} "$@" >> "$SHIM_LOG"; printf '\\n' >> "$SHIM_LOG"
+[ "{name}" = cp ] && [ -n "${{SHIM_FAIL_CP:-}}" ] && exit 1
+[ "{name}" = chown ] && exit 0
+args=(); skip=0
+for a in "$@"; do
+  if [ $skip = 1 ]; then skip=0; continue; fi
+  if [ "{name}" = install ] && {{ [ "$a" = -o ] || [ "$a" = -g ]; }}; then skip=1; continue; fi
+  args+=("$a")
+done
+exec {real} "${{args[@]}}"
+""")
+        shim.chmod(0o755)
+    src = tmp_path / "prefix/node_modules/.bin/codex"
+    if not src.is_symlink():
+        src = fake_codex_npm(tmp_path)
+    script = tmp_path / "step3c.sh"
+    script.write_text("set -euo pipefail\n" + _block("resolve_codex_vendor() {", "\n# The sudo rules")
+                      + "\n" + _block("# 3c.", "# 4."))
+    run = subprocess.run(
+        ["bash", str(script)], capture_output=True, text=True, timeout=30,
+        env={"PATH": f"{shims}:/usr/bin:/bin", "SHIM_LOG": str(log), "TMPDIR": str(tmp),
+             "OP_HOME": str(home), "OP_USER": "harness-operator",
+             "CODEX_SRC": str(src), **env})
+    calls = [line.split("\0")[:-1] for line in log.read_text().splitlines()] if log.exists() else []
+    return run, calls, home
+
+
+def test_codex_copy_is_root_owned_and_staged_outside_the_operators_home(tmp_path):
+    run, calls, home = run_codex_step(tmp_path)
+    assert run.returncode == 0, run.stderr
+    lib = home / ".local" / "lib" / "codex"
+    for call in calls:
+        name, args = call[0], call[1:]
+        if name == "cp":  # root copies only into its own staging dir
+            assert not args[-1].startswith(str(home)), call
+        if name in ("chown", "install") and any(str(lib) in a for a in args) or name == "chown":
+            assert "harness-operator" not in " ".join(args), call
+    assert any(c[0] == "chown" and c[1:3] == ["-R", "root:root"] for c in calls)
+    # The source's own modes may be group-writable (umask 002); the copy is not.
+    assert all(p.stat().st_mode & 0o022 == 0 for p in [lib, *lib.rglob("*")])
+    assert any(c[0] == "mv" and c[-1] == str(lib) for c in calls)
+    assert (lib / "bin" / "codex").is_file() and lib.stat().st_mode & 0o777 == 0o755
+    assert f"exec {lib}/bin/codex" in (home / ".local" / "bin" / "codex").read_text()
+    assert list((tmp_path / "t").iterdir()) == []  # the staging dir is gone
+    run, _, _ = run_codex_step(tmp_path)  # a re-run replaces the copy
+    assert run.returncode == 0, run.stderr
+    assert (lib / "bin" / "codex").is_file() and not (lib / "codex").exists()
+
+
+def test_a_failed_codex_copy_leaves_no_staging_dir(tmp_path):
+    run, _, home = run_codex_step(tmp_path, SHIM_FAIL_CP="1")
+    assert run.returncode != 0
+    assert list((tmp_path / "t").iterdir()) == []
+    assert not (home / ".local" / "lib" / "codex").exists()
