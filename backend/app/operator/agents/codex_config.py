@@ -59,5 +59,7 @@ def overrides(mode: str, repo: Path, python: Path, backend: Path, tokens_dir: Pa
         "mcp_servers.harness.args": json.dumps(["-P", "-m", "app.operator.mcp_server"]),
         "mcp_servers.harness.cwd": json.dumps(str(backend)),
         "mcp_servers.harness.env_vars": json.dumps(_MCP_ENV),
+        # Without it every harness tool call is refused under approval_policy "never".
+        "mcp_servers.harness.default_tools_approval_mode": json.dumps("approve"),
     }
     return _flags({**safety, **tools})

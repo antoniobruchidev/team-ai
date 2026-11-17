@@ -22,6 +22,9 @@ COMMON = {
     "mcp_servers.harness.cwd": '"/r/backend"',
     "mcp_servers.harness.env_vars":
         '["HARNESS_API", "HARNESS_OPERATOR_TOKEN", "HARNESS_SLUG", "HARNESS_AGENT", "PYTHONPATH"]',
+    # Codex asks before an MCP tool call by default, which approval_policy "never" turns into a
+    # refusal (seen live); the harness tools are pre-approved, and the API still guards them.
+    "mcp_servers.harness.default_tools_approval_mode": '"approve"',
 }
 
 
