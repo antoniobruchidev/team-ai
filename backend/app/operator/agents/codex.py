@@ -292,6 +292,12 @@ class CodexAgent:
         tid = _thread_id(got)
         if not (tid is not None and self.valid_session_id(tid)):
             raise RuntimeError("Codex server returned an invalid thread id")
+        # A new thread has no rollout until it is named or has a turn, and until then the pane's
+        # resume fails with "no rollout found"; naming it writes the rollout.
+        try:
+            await rpc("thread/name/set", {"threadId": tid, "name": f"harness {ctx.slug}"})
+        except CodexError as exc:
+            raise RuntimeError(f"Codex thread could not be saved: {exc}") from exc
         return tid
 
     async def _events(self, st: _CxState, slug: str, replies) -> None:
