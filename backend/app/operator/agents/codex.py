@@ -23,7 +23,7 @@ from app.operator import files
 from app.operator.agents import server_proc
 from app.operator.agents.base import Launched, LaunchContext
 from app.operator.agents.codex_client import CodexClient, CodexError, error_kind
-from app.operator.agents.codex_config import SUPPORTED_MINOR, overrides, safety_overrides, supported
+from app.operator.agents.codex_config import SUPPORTED_MINOR, overrides, supported
 from app.operator.launcher import Launcher, PtyProcess, SpawnSpec
 
 log = logging.getLogger(__name__)
@@ -158,9 +158,6 @@ class CodexAgent:
                                f"{ctx.model.rsplit('/', 1)[1]}")
         cfg = overrides(ctx.mode, REPO, files.python(self.settings), files.BACKEND, self.settings.tokens_dir,
                         self.settings.tickets_dir, self.settings.codex_sandbox_ok)  # the monitor refusal
-        # The pane runs nothing itself, but starts with the same approval policy and permissions.
-        pane_cfg = safety_overrides(ctx.mode, REPO, self.settings.tokens_dir, self.settings.tickets_dir,
-                                    self.settings.codex_sandbox_ok)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.settings.codex_start_timeout_s  # one for the whole launch
         port, token = server_proc.free_port(), secrets.token_urlsafe(32)
@@ -223,7 +220,7 @@ class CodexAgent:
             try:
                 pane = self.launcher.spawn(SpawnSpec(
                     slug=ctx.slug, cwd=workspace, env={**base, "TERM": "xterm-256color", PANE_TOKEN_ENV: token},
-                    argv=[*pane_cmd, *pane_cfg, "--remote", url, "--remote-auth-token-env", PANE_TOKEN_ENV,
+                    argv=[*pane_cmd, "--remote", url, "--remote-auth-token-env", PANE_TOKEN_ENV,
                           "resume", st.thread_id],
                 ))
             except OSError as exc:

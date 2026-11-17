@@ -243,14 +243,15 @@ def test_a_mode_switch_resumes_with_the_new_mode(client_codex, fake_log):
     _stop(client_codex, fake_log, "wf")
 
 
-def test_the_pane_gets_the_servers_safety_overrides(tmp_path, fake_log, monkeypatch):
+def test_the_pane_takes_no_config_overrides(tmp_path, fake_log, monkeypatch):
+    # Codex 0.169's TUI refuses permission overrides when it resumes a remote thread, so the
+    # thread's sandbox and approvals are the server's alone and the pane cannot change them.
     c = _app(make_settings(tmp_path, monkeypatch), mode="monitor")
     try:
         _start(c)
         argv = _wait(lambda: [e["pane_argv"] for e in _entries(fake_log) if "pane_argv" in e])[-1]
-        assert 'approval_policy="never"' in argv
-        assert 'default_permissions="harness"' in argv
-        assert 'permissions.harness.extends=":read-only"' in argv
+        assert "-c" not in argv
+        _wait(lambda: b"pane: ws://127.0.0.1:" in c.app.state.operator.scrollback("wf"))
         launched = c.app.state.operator.session_for("wf").launched
         assert argv[-2:] == ["resume", launched.session_id]
         assert launched.state.token not in " ".join(argv)

@@ -266,6 +266,9 @@ def main(argv: list[str]) -> None:
     if "--remote" in argv:
         addr = arg(argv, "--remote")
         log({"pane_argv": argv})
+        if "-c" in argv:  # as the real 0.169 TUI does when resuming a remote thread
+            print("Error: Permission overrides are not supported when resuming a remote task.", flush=True)
+            sys.exit(1)
         print(f"pane: {addr} {argv[argv.index('resume') + 1]}", flush=True)
         signal.pause()
         return
