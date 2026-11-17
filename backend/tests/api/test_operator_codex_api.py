@@ -159,6 +159,10 @@ def test_codex_start_runs_server_and_pane_through_sudo(client_codex, fake_log, s
     assert roots == {"extraRoots": [str(cx / "skills")]}
     start = next(e["params"] for e in _entries(fake_log) if e.get("method") == "thread/start")
     assert 'load the "operator" skill' in start["developerInstructions"]
+    # Codex's sandbox makes mount points in its workspace, so the thread works in a dir the
+    # Operator user can write, never in the repo (which it cannot).
+    assert start["cwd"] == str(cx / "workspace")
+    assert (cx / "workspace").stat().st_mode & 0o7777 == 0o2770
     client_codex.post("/api/workflows/wf/operator/stop")
     _wait(lambda: started_by_this_test(fake_log) == [], timeout=5)
 
@@ -166,6 +170,13 @@ def test_codex_start_runs_server_and_pane_through_sudo(client_codex, fake_log, s
 def test_codex_start_refuses_when_signed_out(client_codex, fake_log, monkeypatch):
     monkeypatch.setenv("FAKE_CODEX_SIGNED_OUT", "1")
     _refused(client_codex, fake_log, SIGN_IN)
+
+
+def test_codex_start_refuses_a_provider_prefixed_model(client_codex, fake_log):
+    # An OpenCode model left over from a switch would make Codex fail on an unknown model.
+    r = client_codex.put("/api/workflows/wf/operator/agent", json={"agent": "codex", "model": "openai/gpt-5.5"})
+    assert r.status_code == 200, r.text
+    _refused(client_codex, fake_log, "Codex model names have no provider prefix")
 
 
 def test_codex_start_refuses_another_minor_version(client_codex, fake_log, monkeypatch):
