@@ -14,6 +14,7 @@ class ProviderBody(BaseModel):
     kind: str
     base_url: str | None = None
     file: str
+    create: bool = False
 
 
 class ModelBody(BaseModel):
@@ -22,6 +23,7 @@ class ModelBody(BaseModel):
     cache_write_per_m: float | None = None
     cache_read_per_m: float | None = None
     file: str
+    create: bool = False
 
 
 class MoveBody(BaseModel):
@@ -78,7 +80,7 @@ def reload(request: Request) -> dict:
 
 @router.put("/providers/{name}")
 def put_provider(name: str, body: ProviderBody, request: Request) -> dict:
-    _run(request.app.state.catalog_store.put_provider, name, body.kind, body.base_url, body.file)
+    _run(request.app.state.catalog_store.put_provider, name, body.kind, body.base_url, body.file, body.create)
     return _payload(request)
 
 
@@ -92,8 +94,8 @@ def delete_provider(name: str, request: Request) -> dict:
 
 @router.put("/models/{provider}/{model_id:path}")
 def put_model(provider: str, model_id: str, body: ModelBody, request: Request) -> dict:
-    prices = body.model_dump(exclude={"file"})
-    _run(request.app.state.catalog_store.put_model, provider, model_id, prices, body.file)
+    prices = body.model_dump(exclude={"file", "create"})
+    _run(request.app.state.catalog_store.put_model, provider, model_id, prices, body.file, body.create)
     return _payload(request)
 
 

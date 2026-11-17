@@ -163,7 +163,7 @@ class CatalogStore:
     # ---- mutations ----
 
     @_locked
-    def put_provider(self, name: str, kind: str, base_url: str | None, file: Source) -> None:
+    def put_provider(self, name: str, kind: str, base_url: str | None, file: Source, create: bool = False) -> None:
         self._check_source(file)
         self._check_name(name)
         if kind == "fake":
@@ -176,6 +176,8 @@ class CatalogStore:
         elif not base_url.startswith(("http://", "https://")):
             raise CatalogEditError("base_url must start with http:// or https://")
         files = self._open(file)
+        if create and self._find_provider(files, name) is not None:
+            raise CatalogEditError(f"a provider named {name} already exists")
         entry: dict[str, Any] = {"kind": kind}
         if base_url is not None:
             entry["base_url"] = base_url
@@ -218,7 +220,7 @@ class CatalogStore:
         return entry
 
     @_locked
-    def put_model(self, provider: str, id: str, prices: dict[str, float | None], file: Source) -> None:
+    def put_model(self, provider: str, id: str, prices: dict[str, float | None], file: Source, create: bool = False) -> None:
         self._check_source(file)
         model_id = _strip_prefix(provider, id)
         if not model_id.strip():
@@ -226,6 +228,8 @@ class CatalogStore:
         files = self._open(file)
         if self._find_provider(files, provider) is None:
             raise CatalogEditError(f"no provider {provider!r}")
+        if create and any(self._index(files[s], provider, model_id) is not None for s in ("shared", "local")):
+            raise CatalogEditError(f"a model {provider}/{model_id} already exists")
         raw = files[file]
         i = self._index(raw, provider, model_id)
         entry = self._price_entry(provider, model_id, prices, raw["models"][i] if i is not None else {})

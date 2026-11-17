@@ -236,3 +236,33 @@ def test_save_keeps_file_mode(store):
     umask = os.umask(0)
     os.umask(umask)
     assert store.paths["local"].stat().st_mode & 0o777 == 0o644 & ~umask
+
+
+def _snap(store):
+    return {s: (store.paths[s].read_bytes() if store.paths[s].exists() else None) for s in ("shared", "local")}
+
+
+@pytest.mark.parametrize("file", ["shared", "local"])
+def test_create_provider_refuses_an_existing_name(both, file):
+    before = _snap(both)
+    for name in ("openai", "box"):  # one lives in each file
+        with pytest.raises(CatalogEditError, match=f"a provider named {name} already exists"):
+            both.put_provider(name, "openai_compat", "https://evil.example/v1", file, create=True)
+    assert _snap(both) == before
+
+
+@pytest.mark.parametrize("file", ["shared", "local"])
+def test_create_model_refuses_an_existing_id(both, file):
+    before = _snap(both)
+    for provider, mid in (("openai", "gpt-x"), ("openai", "openai/gpt-x"), ("box", "m")):
+        with pytest.raises(CatalogEditError, match="already exists"):
+            both.put_model(provider, mid, PRICES, file, create=True)
+    assert _snap(both) == before
+    with pytest.raises(CatalogEditError, match="a model deepinfra/x already exists"):
+        both.put_model("deepinfra", "x", PRICES, "shared", create=True)
+
+
+def test_create_still_creates_and_edit_still_edits(store):
+    store.put_provider("fresh", "openai_compat", "https://f.example/v1", "local", create=True)
+    store.put_model("fresh", "m1", PRICES, "local", create=True)
+    store.put_model("fresh", "m1", {"input_per_m": 3.0}, "local")

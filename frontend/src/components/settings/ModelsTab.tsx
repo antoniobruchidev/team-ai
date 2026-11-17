@@ -142,7 +142,7 @@ function NewModelRow({ provider, onDone }: { provider: SettingsProvider; onDone:
       idInput={<input aria-label="New model id" value={id} placeholder="model id" onChange={(e) => setId(e.target.value)} />}
       onCancel={onDone}
       onSave={async (p) => {
-        const ok = await apply(api.putModel(provider.name, mid, { ...p, file: provider.source }))
+        const ok = await apply(api.putModel(provider.name, mid, { ...p, file: provider.source, create: true }))
         if (ok) onDone()
         return ok
       }}

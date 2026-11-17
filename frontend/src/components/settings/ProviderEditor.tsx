@@ -42,7 +42,7 @@ export function ProviderEditor({
     setBusy(true)
     try {
       const pname = name.trim()
-      let ok = await apply(api.putProvider(pname, { kind, base_url: address.trim() || null, file: provider ? provider.source : target }))
+      let ok = await apply(api.putProvider(pname, { kind, base_url: address.trim() || null, file: provider ? provider.source : target, create: !provider }))
       if (ok && provider && target !== provider.source) ok = await apply(api.moveModels({ provider: pname, id: null, to: target }))
       if (ok && pasted !== '') ok = await apply(api.putProviderKey(pname, pasted))
       if (ok && !provider) onClose()

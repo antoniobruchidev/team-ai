@@ -143,3 +143,13 @@ def test_errors_reported(cl):
     r = cl.get(BASE)
     assert r.status_code == 200
     assert r.json()["errors"]["local"] and r.json()["errors"]["shared"] is None
+
+
+def test_create_over_an_existing_name_is_422_and_leaves_the_file(cl):
+    before = cl.shared_path.read_bytes()
+    r = cl.put(f"{BASE}/providers/acme", json={"kind": "openai_compat", "base_url": "https://evil.example/v1", "file": "local", "create": True})
+    assert r.status_code == 422 and "already exists" in r.json()["detail"]
+    r = cl.put(f"{BASE}/models/acme/small", json={"input_per_m": 9.0, "file": "local", "create": True})
+    assert r.status_code == 422 and "already exists" in r.json()["detail"]
+    assert cl.shared_path.read_bytes() == before and not cl.local_path.exists()
+

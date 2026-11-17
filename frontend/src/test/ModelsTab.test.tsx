@@ -197,7 +197,7 @@ describe('ModelsTab', () => {
     await userEvent.type(key, 'sk-secret-123')
     await userEvent.click(screen.getByRole('button', { name: 'Save provider' }))
     await waitFor(() => expect(api.putProviderKey).toHaveBeenCalledWith('deepinfra', 'sk-secret-123'))
-    expect(api.putProvider).toHaveBeenCalledWith('deepinfra', { kind: 'openai_compat', base_url: 'https://api.deepinfra.com/v1/openai', file: 'shared' })
+    expect(api.putProvider).toHaveBeenCalledWith('deepinfra', { kind: 'openai_compat', base_url: 'https://api.deepinfra.com/v1/openai', file: 'shared', create: false })
     expect((screen.getByLabelText('API key') as HTMLInputElement).value).toBe('')
     expect(document.body.innerHTML).not.toContain('sk-secret-123')
   })
@@ -358,7 +358,20 @@ describe('ModelsTab', () => {
       cache_write_per_m: null,
       cache_read_per_m: null,
       file: 'shared',
+      create: true,
     })
+  })
+
+  it('+ Provider saves with create: true', async () => {
+    vi.mocked(api.putProvider).mockResolvedValue(payload())
+    render(<ModelsTab />)
+    await userEvent.click(screen.getByRole('button', { name: '+ Provider' }))
+    await userEvent.type(screen.getByPlaceholderText('e.g. fireworks'), 'fireworks')
+    await userEvent.type(screen.getByLabelText('Address'), 'https://api.fireworks.example/v1')
+    await userEvent.click(screen.getByRole('button', { name: 'Save provider' }))
+    await waitFor(() => expect(api.putProvider).toHaveBeenCalledWith('fireworks', {
+      kind: 'openai_compat', base_url: 'https://api.fireworks.example/v1', file: 'shared', create: true,
+    }))
   })
 
   it('filter matches provider name and model id', async () => {
