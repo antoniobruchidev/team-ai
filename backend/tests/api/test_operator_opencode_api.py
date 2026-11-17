@@ -63,11 +63,11 @@ def settings(tmp_path, fake_log, monkeypatch):
     return make_settings(tmp_path, monkeypatch)
 
 
-def _app(settings):
+def _app(settings, cap=None):
     c = TestClient(create_app(settings))
     c.__enter__()
     c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
-    r = c.put("/api/workflows/wf/operator/agent", json={"agent": "opencode", "model": MODEL})
+    r = c.put("/api/workflows/wf/operator/agent", json={"agent": "opencode", "model": MODEL, "cap_usd": cap})
     assert r.status_code == 200, r.text
     return c
 
@@ -168,7 +168,7 @@ def test_opencode_start_runs_server_and_pane(client, fake_log, settings):
     st = _status(client)
     assert st["agent"] == "opencode" and st["session_id"].startswith("ses_")
     env = first_env_line(fake_log)
-    assert "OPENAI_API_KEY" in env["API_KEY_NAMES"] and "sk-test" not in fake_log.read_text()
+    assert env["API_KEY_NAMES"] == [] and "sk-test" not in fake_log.read_text()
     assert "sk-test" not in env["OPENCODE_CONFIG_CONTENT"]
     cfg = json.loads(env["OPENCODE_CONFIG_CONTENT"])
     harness = cfg["mcp"]["servers"]["harness"]["environment"]
@@ -376,7 +376,7 @@ def test_resumed_session_switches_to_the_chosen_model(client, fake_log, settings
     sid = _status(client)["session_id"]
     assert _model_switches(fake_log, sid) == [({"model": {"providerID": "openai", "id": "gpt-5.4-mini"}}, 204)]
     client.post("/api/workflows/wf/operator/stop")
-    r = client.put("/api/workflows/wf/operator/agent", json={"agent": "opencode", "model": "deepinfra/nvidia/x"})
+    r = client.put("/api/workflows/wf/operator/agent", json={"agent": "opencode", "model": "deepinfra/nvidia/x", "cap_usd": None})
     assert r.status_code == 200, r.text
     _start(client)
     assert _status(client)["session_id"] == sid
@@ -387,7 +387,7 @@ def test_resumed_session_switches_to_the_chosen_model(client, fake_log, settings
 def test_switch_back_resumes_each_agents_own_session(client):
     claude_sid = start_claude_with_reported_session(client)
     client.post("/api/workflows/wf/operator/stop")
-    client.put("/api/workflows/wf/operator/agent", json={"agent": "opencode", "model": MODEL})
+    client.put("/api/workflows/wf/operator/agent", json={"agent": "opencode", "model": MODEL, "cap_usd": None})
     _start(client)
     oc_sid = _status(client)["session_id"]
     assert oc_sid.startswith("ses_") and oc_sid != claude_sid
@@ -435,7 +435,7 @@ def test_opencode_stop_kills_both_under_fake_sudo(client_2b_stubborn, fake_log, 
     assert not set(real) & set(sudo)  # the children, not the sudo processes
     assert all(pid_alive(p) for p in real)
     env = first_env_line(fake_log)  # what crossed the sudo env reset
-    assert "OPENAI_API_KEY" in env["API_KEY_NAMES"] and env["OPENCODE_CONFIG_CONTENT"]
+    assert env["API_KEY_NAMES"] == [] and env["OPENCODE_CONFIG_CONTENT"]
     assert (tmp_path / "opfiles" / "wf" / "opencode" / "server.log").stat().st_mode & 0o777 == 0o640
     started = time.monotonic()
     assert c.post("/api/workflows/wf/operator/stop").status_code == 202
@@ -954,3 +954,106 @@ def test_a_failed_start_keeps_the_last_session_for_resume(client, monkeypatch):
     assert r.status_code == 409 and "did not start" in r.text
     assert _status(client)["session_id"] == sid  # the failed Start's row was dropped
     assert client.portal.call(client.app.state.run_store.operator_sessions_with_server) == []
+
+
+def _config(fake_log) -> dict:
+    return json.loads(first_env_line(fake_log)["OPENCODE_CONFIG_CONTENT"])
+
+
+def test_opencode_server_env_has_no_provider_key(client, fake_log):
+    _start(client)
+    raw = fake_log.read_text()
+    env = first_env_line(fake_log)
+    assert "sk-test" not in raw and env["API_KEY_NAMES"] == []
+    p = _config(fake_log)["providers"]["openai"]
+    grant = client.app.state.proxy_grants.get(p["settings"]["apiKey"])
+    assert grant is not None and grant.slug == "wf" and grant.provider == "openai"
+    assert grant.model == "gpt-5.4-mini" and grant.upstream == "https://api.openai.com/v1"
+    assert p["settings"]["baseURL"] == f"{client.app.state.proxy_server.url}/p/openai"
+    assert p["env"] == [] and grant.cap_usd is None
+    client.post("/api/workflows/wf/operator/stop")
+
+
+def _priced(settings, tmp_path, input_per_m=1.0, output_per_m=2.0):
+    yml = tmp_path / "models.yaml"
+    yml.write_text(
+        "providers:\n"
+        "  openai: {kind: openai_compat, base_url: https://api.openai.com/v1, api_key_env: OPENAI_API_KEY}\n"
+        "  local: {kind: openai_compat, base_url: http://localhost:8001/v1}\n"
+        "models:\n"
+        f"  - {{id: gpt-5.4-mini, provider: openai, input_per_m: {input_per_m}, output_per_m: {output_per_m}}}\n")
+    return settings.model_copy(update={"models_yaml": yml})
+
+
+def test_start_refuses_unpriced_model_with_cap(settings, tmp_path, fake_log):
+    c = _app(_priced(settings, tmp_path, 0, 0), cap=5.0)  # a `# fill in` price
+    try:
+        r = c.post("/api/workflows/wf/operator/start")
+        assert r.status_code == 409
+        assert "add a price for this model in config/models.yaml, or clear the cap." in r.text
+        assert not fake_log.exists()  # no server was started
+        c.put("/api/workflows/wf/operator/agent", json={"agent": "opencode", "model": MODEL, "cap_usd": None})
+        _start(c)  # no cap: it starts, counting nothing
+        c.post("/api/workflows/wf/operator/stop")
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_start_with_a_cap_and_a_price_issues_a_priced_grant(settings, tmp_path, fake_log):
+    c = _app(_priced(settings, tmp_path), cap=2.5)
+    try:
+        assert _status(c)["cap_usd"] == 2.5
+        _start(c)
+        g = c.app.state.proxy_grants.get(_config(fake_log)["providers"]["openai"]["settings"]["apiKey"])
+        assert (g.input_per_m, g.output_per_m, g.cap_usd) == (1.0, 2.0, 2.5)
+        c.post("/api/workflows/wf/operator/stop")
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_model_missing_from_the_catalog_has_no_price(client, fake_log):
+    r = client.put("/api/workflows/wf/operator/agent", json={"agent": "opencode", "model": MODEL, "cap_usd": 5})
+    assert r.status_code == 200  # gpt-5.4-mini is not in the repo's catalog
+    r = client.post("/api/workflows/wf/operator/start")
+    assert r.status_code == 409 and "add a price for this model" in r.text
+
+
+def test_put_agent_rejects_negative_cap(client):
+    r = client.put("/api/workflows/wf/operator/agent", json={"agent": "opencode", "model": MODEL, "cap_usd": -1})
+    assert r.status_code == 422
+    r = client.put("/api/workflows/wf/operator/agent", json={"agent": "opencode", "model": MODEL})
+    assert r.status_code == 200 and r.json()["cap_usd"] == 5.0  # the default
+
+
+def test_stop_revokes_the_grant(client, fake_log):
+    _start(client)
+    token = _config(fake_log)["providers"]["openai"]["settings"]["apiKey"]
+    grants = client.app.state.proxy_grants
+    assert grants.get(token) is not None
+    client.post("/api/workflows/wf/operator/stop")
+    assert grants.get(token) is None
+
+
+def test_a_failed_launch_revokes_the_grant(client, fake_log, monkeypatch):
+    store = client.app.state.run_store
+
+    async def broken(*a, **kw):
+        raise RuntimeError("the session row could not be written")
+
+    monkeypatch.setattr(store, "operator_session_set_pid", broken)
+    r = client.post("/api/workflows/wf/operator/start")
+    assert r.status_code == 409
+    assert client.app.state.proxy_grants._by_token == {}
+
+
+def test_local_provider_not_proxied(settings, tmp_path, fake_log):
+    c = _app(_priced(settings, tmp_path), cap=5.0)
+    try:
+        c.put("/api/workflows/wf/operator/agent", json={"agent": "opencode", "model": "local/x", "cap_usd": 5})
+        _start(c)
+        p = _config(fake_log)["providers"]["local"]
+        assert "apiKey" not in p["settings"] and p["settings"]["baseURL"] == "http://localhost:8001/v1"
+        assert c.app.state.proxy_grants._by_token == {}
+        c.post("/api/workflows/wf/operator/stop")
+    finally:
+        c.__exit__(None, None, None)

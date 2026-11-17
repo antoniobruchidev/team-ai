@@ -22,6 +22,7 @@ const status = (patch: Partial<OperatorStatus> = {}): OperatorStatus => ({
   open_escalations: 0,
   os_user: null,
   runs_as: null,
+  cap_usd: 5,
   ...patch,
 })
 const outputs = [{ name: 'answer', type: 'any', required: false, many: false }]
@@ -52,11 +53,11 @@ describe('OperatorBody agent choice', () => {
     useOperator.setState({ setAgent })
     const { rerender } = render(<OperatorBody outputs={outputs} />)
     await userEvent.selectOptions(screen.getByLabelText('Agent'), 'opencode')
-    expect(setAgent).toHaveBeenLastCalledWith('wf', 'opencode', '')
+    expect(setAgent).toHaveBeenLastCalledWith('wf', 'opencode', '', 5)
     act(() => useOperator.setState({ status: status({ agent: 'opencode' }) }))
     rerender(<OperatorBody outputs={outputs} />)
     await userEvent.type(screen.getByLabelText('Model'), 'openai/gpt-5.4-mini{Enter}')
-    expect(setAgent).toHaveBeenLastCalledWith('wf', 'opencode', 'openai/gpt-5.4-mini')
+    expect(setAgent).toHaveBeenLastCalledWith('wf', 'opencode', 'openai/gpt-5.4-mini', 5)
   })
 
   it('saves the model once on blur and not at all when unchanged', async () => {
@@ -70,7 +71,7 @@ describe('OperatorBody agent choice', () => {
     await userEvent.type(model, 'c')
     await userEvent.tab()
     expect(setAgent).toHaveBeenCalledTimes(1)
-    expect(setAgent).toHaveBeenCalledWith('wf', 'opencode', 'a/bc')
+    expect(setAgent).toHaveBeenCalledWith('wf', 'opencode', 'a/bc', 5)
   })
 
   it('shows a refused save the way a start error shows', async () => {
@@ -93,20 +94,130 @@ describe('OperatorBody agent choice', () => {
     expect(screen.getByText('idle · OpenCode')).toBeTruthy()
   })
 
-  it('warns about the key only with an OS user and OpenCode', () => {
-    const note = "This Operator can read its provider's API key. Set a spending cap on it."
-    // Stopped: os_user is null and the backend names the configured user in runs_as.
-    useOperator.setState({ status: status({ agent: 'opencode', runs_as: 'harness-operator' }) })
+  const NOTE = 'This Operator can spend up to its cap per Start through the harness. Set a spending cap at the provider too.'
+
+  it('shows the cap note whenever the agent is OpenCode, and not for the others', () => {
+    useOperator.setState({ status: status({ agent: 'opencode' }) })
     const { unmount } = render(<OperatorBody outputs={outputs} />)
-    expect(screen.getByText(note)).toBeTruthy()
+    expect(screen.getByText(NOTE)).toBeTruthy()
+    expect(KEY_NOTE).toBe(NOTE)
     unmount()
-    useOperator.setState({ status: status({ agent: 'claude_code', runs_as: 'harness-operator' }) })
-    const second = render(<OperatorBody outputs={outputs} />)
-    expect(screen.queryByText(note)).toBeNull()
-    second.unmount()
-    useOperator.setState({ status: status({ agent: 'opencode', runs_as: null }) })
+    for (const agent of ['claude_code', 'codex'] as const) {
+      useOperator.setState({ status: status({ agent, runs_as: 'harness-operator' }) })
+      const r = render(<OperatorBody outputs={outputs} />)
+      expect(screen.queryByText(NOTE)).toBeNull()
+      r.unmount()
+    }
+  })
+
+  it('shows the cap field only for OpenCode, with its limits', () => {
+    useOperator.setState({ status: status({ agent: 'opencode', cap_usd: 2 }) })
+    const { unmount } = render(<OperatorBody outputs={outputs} />)
+    const cap = screen.getByLabelText('Cap per Start ($)') as HTMLInputElement
+    expect(cap.type).toBe('number')
+    expect(cap.min).toBe('0')
+    expect(cap.step).toBe('0.5')
+    expect(cap.value).toBe('2')
+    unmount()
+    for (const agent of ['claude_code', 'codex'] as const) {
+      useOperator.setState({ status: status({ agent }) })
+      const r = render(<OperatorBody outputs={outputs} />)
+      expect(screen.queryByLabelText('Cap per Start ($)')).toBeNull()
+      r.unmount()
+    }
+  })
+
+  it('saves a typed cap on Enter and on blur, and an empty one as null', async () => {
+    const setAgent = vi.fn().mockResolvedValue(true)
+    useOperator.setState({ status: status({ agent: 'opencode', model: 'a/b' }), setAgent })
     render(<OperatorBody outputs={outputs} />)
-    expect(screen.queryByText(note)).toBeNull()
+    const cap = screen.getByLabelText('Cap per Start ($)')
+    await userEvent.clear(cap)
+    await userEvent.type(cap, '2.5{Enter}')
+    expect(setAgent).toHaveBeenLastCalledWith('wf', 'opencode', 'a/b', 2.5)
+    await userEvent.clear(cap)
+    await userEvent.type(cap, '3')
+    await userEvent.tab()
+    expect(setAgent).toHaveBeenLastCalledWith('wf', 'opencode', 'a/b', 3)
+    await userEvent.clear(cap)
+    await userEvent.tab()
+    expect(setAgent).toHaveBeenLastCalledWith('wf', 'opencode', 'a/b', null)
+  })
+
+  const CAP_ERR = 'Enter a number of dollars, 0 or more; leave it empty for no cap.'
+
+  it('refuses unparsable input instead of saving it as no cap', async () => {
+    const setAgent = vi.fn().mockResolvedValue(true)
+    useOperator.setState({ status: status({ agent: 'opencode' }), setAgent })
+    render(<OperatorBody outputs={outputs} />)
+    const cap = screen.getByLabelText('Cap per Start ($)')
+    // A number input reports value '' for text it cannot parse, with validity.badInput set.
+    Object.defineProperty(cap, 'validity', { value: { badInput: true }, configurable: true })
+    await userEvent.clear(cap)
+    await userEvent.keyboard('{Enter}')
+    expect(setAgent).not.toHaveBeenCalled()
+    expect(cap).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText(CAP_ERR)).toBeTruthy()
+    // A real clear (no badInput) is still null, and the message goes away.
+    Object.defineProperty(cap, 'validity', { value: { badInput: false }, configurable: true })
+    await userEvent.keyboard('{Enter}')
+    expect(setAgent).toHaveBeenLastCalledWith('wf', 'opencode', '', null)
+    expect(screen.queryByText(CAP_ERR)).toBeNull()
+    expect(cap).not.toHaveAttribute('aria-invalid')
+  })
+
+  it('refuses a negative cap with a message, and sends 0', async () => {
+    const setAgent = vi.fn().mockResolvedValue(true)
+    useOperator.setState({ status: status({ agent: 'opencode' }), setAgent })
+    render(<OperatorBody outputs={outputs} />)
+    const cap = screen.getByLabelText('Cap per Start ($)')
+    await userEvent.clear(cap)
+    await userEvent.type(cap, '-1{Enter}')
+    expect(setAgent).not.toHaveBeenCalled()
+    expect(cap).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText(CAP_ERR)).toBeTruthy()
+    await userEvent.clear(cap)
+    expect(screen.queryByText(CAP_ERR)).toBeNull()
+    await userEvent.type(cap, '0{Enter}')
+    expect(setAgent).toHaveBeenCalledTimes(1)
+    expect(setAgent).toHaveBeenLastCalledWith('wf', 'opencode', '', 0)
+    expect(cap).not.toHaveAttribute('aria-invalid')
+  })
+
+  it('does not save an unchanged cap', async () => {
+    const setAgent = vi.fn().mockResolvedValue(true)
+    useOperator.setState({ status: status({ agent: 'opencode' }), setAgent })
+    render(<OperatorBody outputs={outputs} />)
+    await userEvent.click(screen.getByLabelText('Cap per Start ($)'))
+    await userEvent.tab()
+    expect(setAgent).not.toHaveBeenCalled()
+  })
+
+  it('disables the cap while running', () => {
+    useOperator.setState({ status: status({ agent: 'opencode', state: 'idle' }) })
+    render(<OperatorBody outputs={outputs} />)
+    expect((screen.getByLabelText('Cap per Start ($)') as HTMLInputElement).disabled).toBe(true)
+  })
+
+  it('sends a cleared (null) cap with an agent switch and a model save', async () => {
+    const setAgent = vi.fn().mockResolvedValue(true)
+    useOperator.setState({ status: status({ agent: 'opencode', model: 'a/b', cap_usd: null }), setAgent })
+    render(<OperatorBody outputs={outputs} />)
+    expect((screen.getByLabelText('Cap per Start ($)') as HTMLInputElement).value).toBe('')
+    await userEvent.selectOptions(screen.getByLabelText('Agent'), 'codex')
+    expect(setAgent).toHaveBeenLastCalledWith('wf', 'codex', '', null)
+    await userEvent.type(screen.getByLabelText('Model'), 'c{Enter}')
+    expect(setAgent).toHaveBeenLastCalledWith('wf', 'opencode', 'a/bc', null)
+  })
+
+  it('treats a missing cap from an older backend as 5', async () => {
+    const setAgent = vi.fn().mockResolvedValue(true)
+    const old = status({ agent: 'opencode', model: 'a/b' }) as Partial<OperatorStatus>
+    delete old.cap_usd
+    useOperator.setState({ status: old as OperatorStatus, setAgent })
+    render(<OperatorBody outputs={outputs} />)
+    await userEvent.type(screen.getByLabelText('Model'), 'c{Enter}')
+    expect(setAgent).toHaveBeenLastCalledWith('wf', 'opencode', 'a/bc', 5)
   })
 })
 
@@ -255,7 +366,7 @@ describe('OperatorBody with Codex', () => {
     useOperator.setState({ setAgent, status: status({ agent: 'opencode', model: 'openai/gpt-5.5' }) })
     render(<OperatorBody outputs={outputs} />)
     await userEvent.selectOptions(screen.getByLabelText('Agent'), 'codex')
-    expect(setAgent).toHaveBeenLastCalledWith('wf', 'codex', '')
+    expect(setAgent).toHaveBeenLastCalledWith('wf', 'codex', '', 5)
   })
 
   it('offers three agents and picks Codex', async () => {
@@ -265,7 +376,7 @@ describe('OperatorBody with Codex', () => {
     const options = screen.getByLabelText('Agent').querySelectorAll('option')
     expect([...options].map((o) => o.textContent)).toEqual(['Claude Code', 'OpenCode', 'Codex'])
     await userEvent.selectOptions(screen.getByLabelText('Agent'), 'codex')
-    expect(setAgent).toHaveBeenLastCalledWith('wf', 'codex', '')
+    expect(setAgent).toHaveBeenLastCalledWith('wf', 'codex', '', 5)
   })
 
   it('shows a Model field with a Codex placeholder, no suggestions, no key note', () => {

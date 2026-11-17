@@ -7,7 +7,8 @@
 #   scripts/setup-operator-user.sh --print-sudoers [--owner USER] [--opencode PATH] [--codex PATH]   (no root, no changes)
 #
 # --opencode PATH also copies that OpenCode binary into the operator's home, lets the owner run it
-# as the operator, and keeps the provider key variables through sudo for it. A re-run without
+# as the operator, and keeps OpenCode's own variables through sudo for it (no provider key: it
+# reaches its provider through the key proxy, with a proxy token in its config). A re-run without
 # --opencode keeps that rule while $OP_HOME/.local/bin/opencode exists (copied by an earlier run).
 # --codex PATH does the same for Codex CLI: PATH is the npm install's node_modules/.bin/codex (or the
 # native binary). The platform's whole vendor/<triple> dir is copied to $OP_HOME/.local/lib/codex
@@ -83,19 +84,18 @@ resolve_codex_vendor() {
   return 1
 }
 
-# The sudo rules as text. Every environment name is listed literally (no wildcards): OpenCode's
-# own, its four XDG homes, and each api_key_env of config/models.yaml as read now (adding a
-# provider there means re-running this script).
+# The sudo rules as text. Every environment name is listed literally (no wildcards). OpenCode's
+# own variables and its four XDG homes are kept; no provider key is, since OpenCode gets only its
+# proxy token (in its config).
 sudoers_text() {
-  local upload_pack cmds="$OP_HOME/.local/bin/claude, /usr/bin/kill" keys
+  local upload_pack cmds="$OP_HOME/.local/bin/claude, /usr/bin/kill"
   upload_pack="$(command -v git-upload-pack || echo /usr/bin/git-upload-pack)"
   if with_opencode; then cmds="$cmds, $OP_HOME/.local/bin/opencode"; fi
   if with_codex; then cmds="$cmds, $OP_HOME/.local/bin/codex"; fi
   echo "$OWNER ALL=($OP_USER) NOPASSWD: $cmds"
   echo "$OWNER ALL=($OP_USER) NOPASSWD: ${UPLOAD_PACK:-$upload_pack}"
   if with_opencode; then
-    keys="$(sed -n 's/^[[:space:]]*api_key_env:[[:space:]]*\([A-Za-z0-9_]*\).*/\1/p' "$REPO/config/models.yaml" | sort -u | tr '\n' ' ')"
-    echo "Defaults!$OP_HOME/.local/bin/opencode env_keep += \"OPENCODE_PASSWORD OPENCODE_CONFIG_CONTENT XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME ${keys% }\""
+    echo "Defaults!$OP_HOME/.local/bin/opencode env_keep += \"OPENCODE_PASSWORD OPENCODE_CONFIG_CONTENT XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME\""
   fi
   if with_codex; then
     echo "Defaults!$OP_HOME/.local/bin/codex env_keep += \"HARNESS_API HARNESS_OPERATOR_TOKEN HARNESS_SLUG HARNESS_AGENT PYTHONPATH HARNESS_CODEX_WS_TOKEN\""

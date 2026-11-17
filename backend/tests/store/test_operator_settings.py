@@ -89,3 +89,15 @@ async def test_server_columns_added_to_a_legacy_db(legacy_db_store):
     assert await legacy_db_store.operator_sessions_with_server() == []
     row = await legacy_db_store.last_operator_session("wf")
     assert row["server_pid"] is None and row["server_start"] is None
+
+
+async def test_cap_column_defaults_to_5_and_accepts_null(store, legacy_db_store):
+    assert (await store.get_workflow_settings("wf"))["operator_cap_usd"] == 5.0
+    await store.set_operator_agent("wf", "opencode", "openai/gpt-5.5", "owner")
+    assert (await store.get_workflow_settings("wf"))["operator_cap_usd"] == 5.0
+    await store.set_operator_agent("wf", "opencode", "openai/gpt-5.5", "owner", cap_usd=None)
+    assert (await store.get_workflow_settings("wf"))["operator_cap_usd"] is None
+    await store.set_operator_agent("wf", "opencode", "openai/gpt-5.5", "owner", cap_usd=0.5)
+    assert (await store.get_workflow_settings("wf"))["operator_cap_usd"] == 0.5
+    # a database made before the column: the row reads as the default
+    assert (await legacy_db_store.get_workflow_settings("wf"))["operator_cap_usd"] == 5.0

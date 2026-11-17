@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS workflow_settings (
     wake_on_run_end INTEGER NOT NULL DEFAULT 1,
     operator_agent TEXT NOT NULL DEFAULT 'claude_code',
     operator_model TEXT NOT NULL DEFAULT '',
+    operator_cap_usd REAL DEFAULT 5.0,
     updated_at REAL, updated_by TEXT
 );
 CREATE TABLE IF NOT EXISTS operator_sessions (
@@ -188,7 +189,8 @@ class RunStore:
         async with self._db.execute("PRAGMA table_info(workflow_settings)") as cur:
             have = {row["name"] for row in await cur.fetchall()}
         for column, ddl in (("operator_agent", "TEXT NOT NULL DEFAULT 'claude_code'"),
-                            ("operator_model", "TEXT NOT NULL DEFAULT ''")):
+                            ("operator_model", "TEXT NOT NULL DEFAULT ''"),
+                            ("operator_cap_usd", "REAL DEFAULT 5.0")):
             if column not in have:
                 await self._db.execute(f"ALTER TABLE workflow_settings ADD COLUMN {column} {ddl}")
         async with self._db.execute("PRAGMA table_info(escalations)") as cur:
@@ -226,27 +228,30 @@ class RunStore:
     @_serialized
     async def get_workflow_settings(self, slug: str) -> dict:
         async with self.db.execute(
-            "SELECT operator_mode, wake_on_run_end, operator_agent, operator_model"
+            "SELECT operator_mode, wake_on_run_end, operator_agent, operator_model, operator_cap_usd"
             " FROM workflow_settings WHERE workflow_slug = ?",
             (slug,),
         ) as cur:
             row = await cur.fetchone()
         if row is None:
             return {"operator_mode": "edit", "wake_on_run_end": True,
-                    "operator_agent": "claude_code", "operator_model": ""}
+                    "operator_agent": "claude_code", "operator_model": "", "operator_cap_usd": 5.0}
         return {"operator_mode": row["operator_mode"], "wake_on_run_end": bool(row["wake_on_run_end"]),
-                "operator_agent": row["operator_agent"], "operator_model": row["operator_model"]}
+                "operator_agent": row["operator_agent"], "operator_model": row["operator_model"],
+                "operator_cap_usd": row["operator_cap_usd"]}
 
     @_serialized
-    async def set_operator_agent(self, slug: str, agent: str, model: str, by: str) -> None:
+    async def set_operator_agent(self, slug: str, agent: str, model: str, by: str,
+                                 cap_usd: float | None = 5.0) -> None:
         if agent not in AGENTS:
             raise ValueError(f"unknown operator agent {agent!r}")
         await self.db.execute(
-            "INSERT INTO workflow_settings (workflow_slug, operator_agent, operator_model, updated_at, updated_by)"
-            " VALUES (?, ?, ?, ?, ?) ON CONFLICT(workflow_slug) DO UPDATE SET"
+            "INSERT INTO workflow_settings (workflow_slug, operator_agent, operator_model, operator_cap_usd,"
+            " updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(workflow_slug) DO UPDATE SET"
             " operator_agent = excluded.operator_agent, operator_model = excluded.operator_model,"
+            " operator_cap_usd = excluded.operator_cap_usd,"
             " updated_at = excluded.updated_at, updated_by = excluded.updated_by",
-            (slug, agent, model, time.time(), by),
+            (slug, agent, model, cap_usd, time.time(), by),
         )
         await self.db.commit()
 

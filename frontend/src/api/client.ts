@@ -172,8 +172,8 @@ export const api = {
     request<OperatorStatus>('POST', `/api/workflows/${enc(slug)}/operator/start`),
   stopOperator: (slug: string) =>
     request<OperatorStatus>('POST', `/api/workflows/${enc(slug)}/operator/stop`),
-  setOperatorAgent: (slug: string, agent: OperatorAgent, model: string) =>
-    request<OperatorStatus>('PUT', `/api/workflows/${enc(slug)}/operator/agent`, { agent, model }),
+  setOperatorAgent: (slug: string, agent: OperatorAgent, model: string, capUsd: number | null) =>
+    request<OperatorStatus>('PUT', `/api/workflows/${enc(slug)}/operator/agent`, { agent, model, cap_usd: capUsd }),
   operatorModels: () => request<string[]>('GET', '/api/operator/models'),
   setOperatorMode: (slug: string, mode: OperatorMode) =>
     request<OperatorStatus>('PUT', `/api/workflows/${enc(slug)}/operator/mode`, { mode }),

@@ -225,6 +225,8 @@ export interface OperatorStatus {
   os_user: string | null
   /** The OS user a Start runs as (HARNESS_OPERATOR_OS_USER), known while stopped too. */
   runs_as: string | null
+  /** The spending cap per OpenCode Start in dollars; null means no cap. */
+  cap_usd: number | null
 }
 
 export interface TelegramStatus {

@@ -49,6 +49,8 @@ class Settings(BaseSettings):
     codex_start_timeout_s: float = 30.0  # the whole launch: from the spawn to the thread opened
     codex_rpc_timeout_s: float = 10.0  # for each turn/start or turn/steer the server must answer
     codex_sandbox_ok: bool = True  # false where Codex's sandbox is broken: monitor mode then refuses
+    # The Operator key proxy's loopback listener: 0 picks a free port at boot.
+    operator_proxy_port: int = 0
     opencode_poll_s: float = 1.0
     opencode_wake_retry_s: float = 2.0  # between pushes of a wake the server refused
     opencode_start_timeout_s: float = 30.0  # for its server to answer after the spawn

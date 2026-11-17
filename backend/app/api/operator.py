@@ -35,6 +35,7 @@ class ModeRequest(BaseModel):
 class AgentRequest(BaseModel):
     agent: Literal["claude_code", "opencode", "codex"]
     model: str = ""
+    cap_usd: float | None = Field(5.0, ge=0)
 
 
 class NotifyRequest(BaseModel):
@@ -143,7 +144,8 @@ async def set_agent(
     async with operator.lock(slug):  # never under a Start in progress
         if operator.is_running(slug):
             raise HTTPException(409, "stop the Operator first")
-        await request.app.state.run_store.set_operator_agent(slug, body.agent, body.model, p.kind)
+        await request.app.state.run_store.set_operator_agent(slug, body.agent, body.model, p.kind,
+                                                           body.cap_usd)
     return await operator.status(slug)
 
 

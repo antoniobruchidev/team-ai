@@ -14,7 +14,7 @@ When a Claude Code Operator starts or restarts, wakes wait about 8 seconds befor
 
 A workflow's Operator is Claude Code by default. To use OpenCode instead, stop the Operator and, on the Operator node, set **Agent** to `OpenCode`, then **Model** as `provider/model`, for example `openai/gpt-5.4-mini`. The Agent select is locked while the Operator runs.
 
-- **The key.** Put the provider's key in `.env` under that provider's `api_key_env` (`OPENAI_API_KEY` for `openai`). Start is refused with "set OPENAI_API_KEY in .env" when it is missing. With no model chosen, Start is refused with "choose a model for OpenCode (provider/model)". Only the key of the chosen model's provider reaches OpenCode.
+- **The key.** Put the provider's key in `.env` under that provider's `api_key_env` (`OPENAI_API_KEY` for `openai`). Start is refused with "set OPENAI_API_KEY in .env" when it is missing. With no model chosen, Start is refused with "choose a model for OpenCode (provider/model)". The key stays in `.env` and is read by the backend; it never reaches OpenCode.
 - **Suggestions.** The Model field suggests the models in `config/models.yaml` whose provider has an `api_key_env` or runs on localhost. To see another model suggested, add it there with its price.
 - **Pushed wakes.** An OpenCode Operator receives wakes as messages that start with `[harness wake]`; its pane shows them as `◈ harness wake: ...`. They need no startup wait.
 - **A cheaper model** may follow the Operator skill less well: it may miss an `emit` or `done`, or build a poorer graph. Try a stronger model before blaming the workflow.
@@ -22,7 +22,12 @@ A workflow's Operator is Claude Code by default. To use OpenCode instead, stop t
 - **Phone.** Menus and choice buttons on the phone are Claude Code only. Voice works for every agent.
 - **Installing OpenCode.** Version 2.3.0 is the one TeamAI is built against: `npm i -g @opencode/cli@2.3.0`, or the official installer pinned to 2.3.0.
 
-The OpenCode Operator runs as the Operator's OS user (`harness-operator`, set up below), and its tools run as that user too, so it can read its own provider's key in either mode: in `edit` through its shell commands, and in `monitor` too, since its read tool can read the server's environment in `/proc/<pid>/environ`. It cannot read your other secrets. Put a spending cap on that key at the provider. A credential proxy that removes this exposure is planned: see `docs/superpowers/followups.md`.
+The OpenCode Operator runs as the Operator's OS user (`harness-operator`, set up below), and its tools run as that user too, but it never holds the provider key. The backend runs a loopback-only key proxy and adds the key to each request. At each Start the Operator gets a random token for `http://127.0.0.1:<port>/p/<provider>`; the token is revoked at Stop and allows one provider and one model, the one on the Operator node. The `local` provider (no `api_key_env`) is reached directly and is not capped.
+
+- **What the proxy allows.** Anthropic `messages` and `models`, and OpenAI-style `chat/completions`, `responses` and `models`. Anything else (embeddings, images, audio, files, batches) is refused with "not allowed through the Operator proxy".
+- **The cap.** The **Cap per Start ($)** field on the Operator node applies to OpenCode only and can be edited only while the Operator is stopped. The default is 5.00; empty means no cap. Spend is counted from each response's usage, priced with `input_per_m` and `output_per_m` in `config/models.yaml`. At the cap, requests are refused with "spending cap of $X for this Start reached: Stop and Start again to reset." A request already running finishes, and several requests in flight at once can each pass the check, so spend can go over the cap by the requests that were already running. Cached input (prompt caching) is counted at the full input price, so the proxy's count can run above the provider's bill, and a long session can reach the cap sooner than the provider's dashboard suggests. A cap of 0 refuses every request.
+- **No price.** With a cap set, Start refuses a model that has no price: "add a price for this model in config/models.yaml, or clear the cap."
+- **What remains.** While it runs, the Operator can still spend through its token, up to the cap. Keep a spending cap at the provider too.
 
 ### Codex
 
@@ -71,7 +76,7 @@ The badge stays `stopped`. Run the script, add the variables to `.env`, restart 
 - closes the repo's `workflows/`, `data/` (creating it, closed, if the backend has not run yet) and `.env` to other users;
 - installs two sudo rules: you may run that copy of `claude` and `/usr/bin/kill` as `harness-operator`, and `git-upload-pack` as `harness-operator`, without a password;
 - with `--codex PATH`, copies Codex (from an npm install's `node_modules/.bin/codex`, or the native binary) into its home, adds it to the first sudo rule, and adds an `env_keep` line for the variables the Codex server and its pane need; a re-run without `--codex` keeps them while the copy exists;
-- with `--opencode PATH`, also copies OpenCode into its home, adds it to the first sudo rule, and adds an `env_keep` line so the OpenCode server keeps its own variables and the provider keys through sudo. The names are every `api_key_env` in `config/models.yaml`, read when the script runs: after adding a provider there, re-run it. A re-run without `--opencode` keeps the OpenCode rule and the `env_keep` line while an earlier run's copy of OpenCode is in the operator's home. `--print-sudoers` without sudo cannot see into that home, so pass `--opencode` to it to print them.
+- with `--opencode PATH`, also copies OpenCode into its home, adds it to the first sudo rule, and adds an `env_keep` line that keeps only OpenCode's own variables and XDG homes through sudo, with no provider key. An install made before the key proxy still has the old key names in that line: re-run the script with `--opencode` as before to drop them. A re-run without `--opencode` keeps the OpenCode rule and the `env_keep` line while an earlier run's copy of OpenCode is in the operator's home. `--print-sudoers` without sudo cannot see into that home, so pass `--opencode` to it to print them.
 
 ```bash
 sudo scripts/setup-operator-user.sh            # --owner USER --repo PATH to override
