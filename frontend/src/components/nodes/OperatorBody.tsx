@@ -67,7 +67,11 @@ export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
           <select
             value={agent}
             disabled={running}
-            onChange={(e) => void setAgent(slug, e.target.value as OperatorAgent, savedModel)}
+            onChange={(e) => {
+              const next = e.target.value as OperatorAgent
+              // An OpenCode model (provider/model) means nothing to Codex: it starts on its default.
+              void setAgent(slug, next, next === 'codex' ? '' : savedModel)
+            }}
           >
             <option value="claude_code">{AGENT_LABEL.claude_code}</option>
             <option value="opencode">{AGENT_LABEL.opencode}</option>

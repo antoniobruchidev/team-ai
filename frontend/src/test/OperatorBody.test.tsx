@@ -250,6 +250,14 @@ describe('OperatorBody', () => {
 })
 
 describe('OperatorBody with Codex', () => {
+  it('does not carry an OpenCode model over to Codex', async () => {
+    const setAgent = vi.fn().mockResolvedValue(true)
+    useOperator.setState({ setAgent, status: status({ agent: 'opencode', model: 'openai/gpt-5.5' }) })
+    render(<OperatorBody outputs={outputs} />)
+    await userEvent.selectOptions(screen.getByLabelText('Agent'), 'codex')
+    expect(setAgent).toHaveBeenLastCalledWith('wf', 'codex', '')
+  })
+
   it('offers three agents and picks Codex', async () => {
     const setAgent = vi.fn().mockResolvedValue(true)
     useOperator.setState({ setAgent })

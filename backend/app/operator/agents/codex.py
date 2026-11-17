@@ -153,6 +153,9 @@ class CodexAgent:
         return root
 
     async def launch(self, ctx: LaunchContext) -> Launched:
+        if "/" in (ctx.model or ""):  # an OpenCode provider/model, which Codex would not know
+            raise RuntimeError(f"Codex model names have no provider prefix: clear Model or use one like "
+                               f"{ctx.model.rsplit('/', 1)[1]}")
         cfg = overrides(ctx.mode, REPO, files.python(self.settings), files.BACKEND, self.settings.tokens_dir,
                         self.settings.tickets_dir, self.settings.codex_sandbox_ok)  # the monitor refusal
         # The pane runs nothing itself, but starts with the same approval policy and permissions.
@@ -163,8 +166,12 @@ class CodexAgent:
         port, token = server_proc.free_port(), secrets.token_urlsafe(32)
         url = f"ws://127.0.0.1:{port}"
         cx = ctx.work / "codex"
+        # The thread's workspace: Codex's sandbox makes mount points in it (.codex, .git, .agents, ...),
+        # so it must be a dir the Operator user can write. The repo stays readable, never writable.
+        workspace = cx / "workspace"
         try:
             server_proc.set_dir_mode(cx, 0o2770)
+            server_proc.set_dir_mode(workspace, 0o2770)
         except OSError as exc:
             raise RuntimeError(f"the Codex dir {cx} could not be set up: {exc.strerror or exc}") from exc
         skills = self._skills_root(cx, ctx.perm)
@@ -211,11 +218,11 @@ class CodexAgent:
                 raise RuntimeError(f"Codex account could not be read: {exc}") from exc
             if not (isinstance(account, dict) and account.get("account")):
                 raise RuntimeError(SIGN_IN)
-            st.thread_id = await self._thread(rpc, ctx, skills)
+            st.thread_id = await self._thread(rpc, ctx, skills, workspace)
             st.status = "idle"  # a thread just opened has no turn running
             try:
                 pane = self.launcher.spawn(SpawnSpec(
-                    slug=ctx.slug, cwd=REPO, env={**base, "TERM": "xterm-256color", PANE_TOKEN_ENV: token},
+                    slug=ctx.slug, cwd=workspace, env={**base, "TERM": "xterm-256color", PANE_TOKEN_ENV: token},
                     argv=[*pane_cmd, *pane_cfg, "--remote", url, "--remote-auth-token-env", PANE_TOKEN_ENV,
                           "resume", st.thread_id],
                 ))
@@ -259,7 +266,7 @@ class CodexAgent:
         lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
         return lines[-1][:300] if lines else "(no output)"
 
-    async def _thread(self, rpc: "_Rpc", ctx: LaunchContext, skills: Path) -> str:
+    async def _thread(self, rpc: "_Rpc", ctx: LaunchContext, skills: Path, workspace: Path) -> str:
         """The recorded thread when the server still knows it, else a new one."""
         try:
             await rpc("skills/extraRoots/set", {"extraRoots": [str(skills)]})
@@ -267,7 +274,7 @@ class CodexAgent:
             raise RuntimeError(f"Codex skills could not be set: {exc}") from exc
         # Both a resume and a new thread take the current mode's instructions and the model.
         params: dict[str, Any] = {
-            "cwd": str(REPO),
+            "cwd": str(workspace),
             "developerInstructions": files.system_prompt(ctx.slug, REPO, ctx.mode, self.settings.operator_repos),
         }
         if ctx.model:
