@@ -121,6 +121,12 @@ Residuals from the Codespace node, Preview and the build route (see `docs/guide/
 
 - **The installer does the Operator setup.** When TeamAI gets an install package, its install step runs what `scripts/setup-operator-user.sh` does: the `harness-operator` user and its closed home, `/var/lib/harness/operator` and `/var/lib/harness/repos`, the owner's group membership, both sudo rules, and the four `HARNESS_OPERATOR_*` lines in `.env`. It asks once which user owns TeamAI (or takes the installing user). Left as first-run steps: the Operator's Claude `/login` and the owner's re-login for the group. Decide whether the package ships its own `claude` for the Operator or keeps the copy step. (The note about running the Operator as the owner as a developer-only mode is moot: that setup, 2a, is gone and every Operator runs as `harness-operator`.)
 
+## Settings
+
+- **An installer that creates `config/models.yaml` only when it is missing.** There is no installer yet; the Settings window writes nothing that depends on one.
+- **Keep YAML comments on save.** A save from the Models tab drops comments in `config/models.yaml` and `config/local-models.yaml`. A round-trip writer (for example `ruamel.yaml`) would keep them.
+- **LLM nodes hide unpriced models.** The owner wants this once a budget applies to every run, so it belongs to the piece 3 budget (one budget per workflow), not to the Models tab.
+
 ## Operator agents
 
 - **Credential proxy for every Operator agent.** OpenCode part done (key proxy, branch `feat/opencode-key-proxy`); Claude Code's login and Codex remain open. Today an OpenCode Operator can read its own provider's API key, and the Claude Code Operator its own login. Both run as `harness-operator`, which edit-mode shell commands run as too. The fix: the backend holds each credential and runs a loopback proxy that adds it to each request, and the agent gets only the proxy's address and a dummy credential. It covers OpenCode's provider keys, Claude Code's login (for example through `ANTHROPIC_BASE_URL`), and Codex and other paid subscriptions once they have adapters. Decided 2026-11-16; see `docs/superpowers/specs/2026-11-16-operator-agents-design.md`.

@@ -990,7 +990,7 @@ def test_start_refuses_unpriced_model_with_cap(settings, tmp_path, fake_log):
     try:
         r = c.post("/api/workflows/wf/operator/start")
         assert r.status_code == 409
-        assert "add a price for this model in config/models.yaml, or clear the cap." in r.text
+        assert "add a price for this model in Settings → Models, or clear the cap." in r.text
         assert not fake_log.exists()  # no server was started
         c.put("/api/workflows/wf/operator/agent", json={"agent": "opencode", "model": MODEL, "cap_usd": None})
         _start(c)  # no cap: it starts, counting nothing

@@ -26,7 +26,7 @@ In the Tickets window:
 4. Install Claude's GitHub app on the repo (`/install-github-app` in Claude Code). The session opens its pull request as that app.
 5. The labels `claude:subscription` and `claude:api` on the repository (Issues → Labels → New label, or `gh label create claude:subscription` and `gh label create claude:api`). Without them GitHub drops the label when the backend opens the issue, the backend refuses with "GitHub dropped the label ...", and `claude.yml` never runs. A recreated repository starts without them.
 6. Actions secrets for the choices you use: `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, bills your subscription) and/or `ANTHROPIC_API_KEY` (billed per use). A run without its secret fails on GitHub and the ticket stays `sent`, with the issue link to look at.
-7. A fine-grained personal access token for this repo only, with Issues read/write and Pull requests read. Enter it in the GitHub dialog; it is stored owner-only and never shown again.
+7. A fine-grained personal access token for this repo only, with Issues read/write and Pull requests read. Enter it in the `GitHub` tab of Settings (top bar); it is stored owner-only and never shown again.
 
 A crash between GitHub creating the issue and the backend recording it can leave the ticket `open`; sending it again would then make a second issue.
 
@@ -83,10 +83,10 @@ It uses the same `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY` secrets as `S
 
 ### Setup, once
 
-1. The GitHub token (the GitHub dialog) needs two more permissions on this repo: **Contents: read and write** and **Actions: read and write**. Create a new token or edit the old one, then enter it again.
+1. The GitHub token (the `GitHub` tab of Settings) needs two more permissions on this repo: **Contents: read and write** and **Actions: read and write**. Create a new token or edit the old one, then enter it again.
 2. Have the `CLAUDE_CODE_OAUTH_TOKEN` and/or `ANTHROPIC_API_KEY` Actions secrets from the `Send to Claude` setup.
 3. Create the Routine at claude.ai/code/routines (now called a scheduled task) with an **API** trigger only. Under **Advanced settings**, pick the repo `team-ai` and the cloud environment that has the setup script. Paste the prompt from [The Routine prompt](routine-prompt.md) exactly. The fire text arrives in a `<routine-fire-payload>` block, and the session acts on it only because that prompt names the block. Copy the token from the **API token** dialog as soon as you click **Create**: it is shown once.
-4. Copy the routine's id (`trig_...`) and its token. Press `Routine` in the top bar, beside `GitHub`, and enter both. The token is stored owner-only and never shown again; `Forget` clears it.
+4. Copy the routine's id (`trig_...`) and its token. Open `Settings` in the top bar, choose the `Routine` tab, and enter both. The token is stored owner-only and never shown again; `Forget` clears it.
 
 The Routine API is experimental. If a fire is refused, the build falls back to Actions.
 
