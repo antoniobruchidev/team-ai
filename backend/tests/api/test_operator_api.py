@@ -916,6 +916,7 @@ def test_set_agent_rejects_unknown_agent(client):
 
 
 def test_operator_models_lists_keyed_providers(client):
+    client.app.state.keys.set_key("anthropic", "k")  # a provider with no key is not offered
     models = client.get("/api/operator/models").json()
     assert "anthropic/claude-haiku-5-5" in models and not any(m.startswith("fake/") for m in models)
     assert not any(m.count("/") > 1 for m in models)

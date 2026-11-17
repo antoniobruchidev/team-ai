@@ -20,7 +20,7 @@ class Source:
 
     async def header(self, provider):
         if provider == "nokey":
-            raise ProviderKeyError("set NOKEY_API_KEY in .env")
+            raise ProviderKeyError("add a key for nokey in Settings → Models")
         if self.kinds.get(provider, "anthropic") == "anthropic":
             return "x-api-key", KEY
         return "Authorization", f"Bearer {KEY}"

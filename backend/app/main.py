@@ -30,7 +30,6 @@ from app.nodes.builtin.video_render import VideoRender
 from app.nodes.registry import Registry
 from app.operator.escalation import EscalationService
 from app.operator.launcher import Launcher
-from app.operator.proxy.credentials import EnvKeySource
 from app.providers.keys import KeySource
 from app.operator.proxy.grants import Grants
 from app.operator.proxy.server import ProxyServer
@@ -81,8 +80,7 @@ async def lifespan(app: FastAPI):
         app.state.keys = KeySource(app.state.catalog, settings.tokens_dir / "provider-keys", settings.env_file)
         app.state.run_store = run_store
         app.state.proxy_grants = Grants()
-        app.state.proxy_server = ProxyServer(app.state.proxy_grants,
-                                             EnvKeySource(app.state.catalog, settings.env_file))
+        app.state.proxy_server = ProxyServer(app.state.proxy_grants, app.state.keys)
         await app.state.proxy_server.start(settings.operator_proxy_port)
         manager = RunManager(app.state.registry, run_store, app.state.catalog, app.state.keys)
         manager.settings = settings

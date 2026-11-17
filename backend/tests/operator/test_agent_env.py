@@ -22,7 +22,7 @@ def test_no_agent_gets_the_owners_display(monkeypatch, tmp_path):
     envs = {
         "claude_code": ClaudeCodeAgent(s)._base_env(),
         "codex": CodexAgent._base_env(),
-        "opencode": OpenCodeAgent(s, Catalog(REPO / "config" / "models.yaml"))._base_env(),
+        "opencode": OpenCodeAgent(s, Catalog(REPO / "config" / "models.yaml"), None)._base_env(),
     }
     for agent, env in envs.items():
         assert not set(DESKTOP) & set(env), agent

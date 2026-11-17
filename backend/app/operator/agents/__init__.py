@@ -7,6 +7,7 @@ from app.operator.agents.codex import CodexAgent
 from app.operator.agents.opencode import OpenCodeAgent
 from app.operator.launcher import Launcher
 from app.providers.catalog import Catalog
+from app.providers.keys import KeySource
 
 __all__ = ["ClaudeCodeAgent", "CodexAgent", "LaunchContext", "Launched", "OpenCodeAgent", "OperatorAgent", "get_agent"]
 
@@ -17,7 +18,9 @@ def get_agent(name: str, settings: Settings, launcher: Launcher | None = None) -
     if name == "claude_code":
         return ClaudeCodeAgent(settings, launcher)
     if name == "opencode":
-        return OpenCodeAgent(settings, Catalog(settings.models_yaml, settings.local_models_yaml), launcher)
+        catalog = Catalog(settings.models_yaml, settings.local_models_yaml)  # read afresh at each Start
+        keys = KeySource(catalog, settings.tokens_dir / "provider-keys", settings.env_file)
+        return OpenCodeAgent(settings, catalog, keys, launcher)
     if name == "codex":
         return CodexAgent(settings, launcher)
     raise KeyError(name)
