@@ -1095,6 +1095,9 @@ img.dw-clip { object-fit: contain; }
 .settings-tab-on { color: var(--txt); border-bottom-color: var(--acc); }
 .settings-body { flex: 1; min-height: 0; overflow: auto; }
 .settings-panel { display: flex; flex-direction: column; gap: 10px; }
+.settings-panel fieldset { border: none; margin: 0; padding: 0; min-width: 0; }
+.settings-panel fieldset legend { padding: 0; margin-bottom: 4px; }
+.settings-panel fieldset label { display: inline-flex; align-items: center; gap: 4px; margin-right: 14px; }
 @media (max-width: 640px) {
   .settings-window { width: 100vw; height: 100dvh; max-width: none; border-radius: 0; border: none; }
   .settings-tabs { overflow-x: auto; flex-shrink: 0; }
