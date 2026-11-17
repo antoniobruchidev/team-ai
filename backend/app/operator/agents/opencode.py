@@ -233,7 +233,7 @@ class OpenCodeAgent:
         return sid
 
     async def _stop_server(self, st: _OcState) -> None:
-        await server_proc.stop_server(self.settings, st.server, st.os_user, st.on_server_gone)
+        await server_proc.stop_server(self.settings, st.server, st.os_user, st.on_server_gone, "OpenCode")
 
     def on_output(self, launched: Launched, scrollback: bytes) -> bytes | None:
         return None

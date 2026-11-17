@@ -34,7 +34,7 @@ class Launched:
 
 
 class OperatorAgent(Protocol):
-    name: str                     # "claude_code" | "opencode"
+    name: str                     # "claude_code" | "opencode" | "codex"
     pushes_wakes: bool            # True: the service pushes wakes through deliver()
     writes_to_pane: bool          # True: send_text types into proc, whose guard re-checks the session per write
     has_menus: bool               # True: the owner's menu keys and the phone's choice buttons apply

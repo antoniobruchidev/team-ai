@@ -8,6 +8,7 @@ import logging
 from typing import Any
 
 from websockets.asyncio.client import ClientConnection, connect
+from websockets.exceptions import ConnectionClosed
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +45,7 @@ class CodexClient:
         self._pending: dict[int, asyncio.Future] = {}
         self._events: asyncio.Queue[dict] = asyncio.Queue()
         self._reader: asyncio.Task | None = None
+        self._refusals: set[asyncio.Task] = set()  # held until done: the loop keeps only weak refs
         self.closed = asyncio.Event()
         self.version = ""
 
@@ -87,8 +89,10 @@ class CodexClient:
         try:
             async for raw in self._ws:
                 self._dispatch(json.loads(raw))
-        except Exception as e:
+        except ConnectionClosed as e:
             log.info("codex connection ended: %s", type(e).__name__)
+        except Exception as e:
+            log.warning("codex connection failed: %s", type(e).__name__)
         finally:
             self.closed.set()
             for fut in self._pending.values():
@@ -99,7 +103,9 @@ class CodexClient:
         if "method" in msg and "id" in msg:
             # A server request (an approval, say): nothing here can answer it.
             log.warning("codex server request %s refused", msg["method"])
-            asyncio.get_running_loop().create_task(self._refuse(msg["id"]))
+            task = asyncio.get_running_loop().create_task(self._refuse(msg["id"]))
+            self._refusals.add(task)
+            task.add_done_callback(self._refusals.discard)
         elif "method" in msg:
             self._events.put_nowait({"method": msg["method"], "params": msg.get("params") or {}})
         else:

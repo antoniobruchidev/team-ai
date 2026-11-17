@@ -46,6 +46,8 @@ class Settings(BaseSettings):
     # OpenCode as the Operator: the binary in that user's home.
     operator_opencode: Path | None = None  # None: <that user's home>/.local/bin/opencode
     operator_codex: Path | None = None  # None: <that user's home>/.local/bin/codex
+    codex_start_timeout_s: float = 30.0  # for its app-server to accept the connection after the spawn
+    codex_sandbox_ok: bool = True  # false where Codex's sandbox is broken: monitor mode then refuses
     opencode_poll_s: float = 1.0
     opencode_wake_retry_s: float = 2.0  # between pushes of a wake the server refused
     opencode_start_timeout_s: float = 30.0  # for its server to answer after the spawn

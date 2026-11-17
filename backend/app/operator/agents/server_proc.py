@@ -142,7 +142,7 @@ async def kill_leftover_server(settings: Settings, pid: int, start: int, what: s
 
     async def signal_it(sig: signal.Signals) -> bool:
         if not is_our_server(pid, start, os_user):
-            log.warning("leftover %s server record names pid %s, which is not a %s server "
+            log.warning("leftover %s server record names pid %s, which is not the %s server "
                         "this backend started; nothing signalled", what, pid, what)
             return False
         for upid in user_pids(pid, os_user):
@@ -190,7 +190,8 @@ async def _exited(proc: asyncio.subprocess.Process, timeout: float) -> bool:
     return True
 
 
-async def stop_server(settings: Settings, server: asyncio.subprocess.Process, os_user: str | None, on_gone) -> None:
+async def stop_server(settings: Settings, server: asyncio.subprocess.Process, os_user: str | None, on_gone,
+                      what: str) -> None:
     """SIGTERM, a grace period, SIGKILL, a last wait. sudo runs as root, so the signals go to the
     user's own processes through the sudo rule. A server still alive at the end keeps its record
     (the next boot tries again); otherwise `on_gone` clears it."""
@@ -203,7 +204,7 @@ async def stop_server(settings: Settings, server: asyncio.subprocess.Process, os
         if not await _exited(server, STOP_GRACE_S):
             await signal_it(signal.SIGKILL)
             if not await _exited(server, KILL_WAIT_S):
-                log.error("server pid %s still alive after stop; leaving it", server.pid)
+                log.error("%s server pid %s still alive after stop; leaving it", what, server.pid)
                 return
     if on_gone is not None:
         await on_gone()

@@ -17,7 +17,7 @@ RunStatus = Literal["running", "waiting", "paused", "completed", "failed", "stop
 BLOB_THRESHOLD = 4096
 PREVIEW_CHARS = 200
 LAST_RUN_LOGS = 500
-AGENTS = ("claude_code", "opencode")
+AGENTS = ("claude_code", "opencode", "codex")
 _TERMINAL = ("completed", "failed", "stopped", "interrupted")
 _LIVE = ("running", "waiting", "paused")
 # Every table with a workflow_slug column: what a rename moves.
