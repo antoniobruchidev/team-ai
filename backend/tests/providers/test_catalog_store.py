@@ -182,3 +182,57 @@ def test_keeps_api_key_env(store):
     store.put_provider("openai", "openai_compat", "https://other.example/v1", "shared")
     assert _read(store)["providers"]["openai"]["api_key_env"] == "OPENAI_API_KEY"
     assert store.catalog.providers["openai"].base_url == "https://other.example/v1"
+
+
+def test_concurrent_saves_both_land(store, monkeypatch):
+    import threading
+    import time
+
+    real = os.replace
+
+    def slow(src, dst):
+        time.sleep(0.2)
+        real(src, dst)
+
+    monkeypatch.setattr(os, "replace", slow)
+    errors = []
+
+    def save(name):
+        try:
+            store.put_model("deepinfra", name, PRICES, "shared")
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    ts = [threading.Thread(target=save, args=(n,)) for n in ("a", "b")]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    ids = {m["id"] for m in _read(store)["models"]}
+    assert not errors and {"a", "b"} <= ids
+
+
+def test_failed_move_loses_nothing_and_leaves_no_false_drift(store, monkeypatch):
+    real = os.replace
+    calls = []
+
+    def flaky(src, dst):
+        calls.append(dst)
+        if len(calls) == 2:
+            raise OSError("disk full")
+        real(src, dst)
+
+    monkeypatch.setattr(os, "replace", flaky)
+    with pytest.raises(OSError):
+        store.move_provider("deepinfra", "local")
+    assert store.catalog.find("deepinfra", "x") is not None
+    assert "deepinfra" in _read(store, "local")["providers"] or "deepinfra" in _read(store)["providers"]
+    store.put_model("openai", "next", PRICES, "shared")  # no false DriftError
+
+
+def test_save_keeps_file_mode(store):
+    store.paths["shared"].chmod(0o644)
+    store.put_model("deepinfra", "n", PRICES, "shared")
+    assert store.paths["shared"].stat().st_mode & 0o777 == 0o644
+    store.put_provider("box", "openai_compat", "http://box.lan/v1", "local")
+    umask = os.umask(0)
+    os.umask(umask)
+    assert store.paths["local"].stat().st_mode & 0o777 == 0o644 & ~umask

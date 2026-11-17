@@ -6,7 +6,10 @@ import hashlib
 import math
 import os
 import re
+import stat
 import tempfile
+import threading
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -32,10 +35,20 @@ def _hash(data: bytes | None) -> str | None:
     return None if data is None else hashlib.sha256(data).hexdigest()
 
 
+def _locked(fn):
+    @wraps(fn)
+    def run(self, *args, **kwargs):
+        with self._lock:
+            return fn(self, *args, **kwargs)
+
+    return run
+
+
 class CatalogStore:
     def __init__(self, shared: Path, local: Path) -> None:
         self.paths: dict[Source, Path] = {"shared": Path(shared), "local": Path(local)}
         self._hashes: dict[Source, str | None] = {}
+        self._lock = threading.Lock()
         self.catalog = Catalog(self.paths["shared"], self.paths["local"])
         self._snapshot()
 
@@ -48,6 +61,7 @@ class CatalogStore:
         except FileNotFoundError:
             return None
 
+    @_locked
     def reload(self) -> None:
         self._snapshot()
         self.catalog.replace_with(Catalog(self.paths["shared"], self.paths["local"]))
@@ -91,8 +105,15 @@ class CatalogStore:
                 {"providers": raw["providers"], "models": raw["models"]}, sort_keys=False, allow_unicode=True
             )
         path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            mode = stat.S_IMODE(path.stat().st_mode)
+        except FileNotFoundError:
+            umask = os.umask(0)
+            os.umask(umask)
+            mode = 0o644 & ~umask
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
         try:
+            os.chmod(tmp, mode)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(text)
             os.replace(tmp, path)
@@ -104,11 +125,14 @@ class CatalogStore:
             raise
         self._hashes[source] = _hash(text.encode())
 
-    def _commit(self, files: dict[Source, dict[str, Any]], *sources: Source) -> None:
-        for s in ("shared", "local"):  # shared first
-            if s in sources:
+    def _commit(self, files: dict[Source, dict[str, Any]], *order: Source) -> None:
+        """Write the files in `order` (a move lists the destination first, so a failure in between
+        leaves a duplicate, never a loss), then swap the catalog; it is rebuilt from disk even on failure."""
+        try:
+            for s in order:
                 self._write(s, files[s])
-        self.catalog.replace_with(Catalog(self.paths["shared"], self.paths["local"]))
+        finally:
+            self.catalog.replace_with(Catalog(self.paths["shared"], self.paths["local"]))
 
     # ---- validation ----
 
@@ -138,6 +162,7 @@ class CatalogStore:
 
     # ---- mutations ----
 
+    @_locked
     def put_provider(self, name: str, kind: str, base_url: str | None, file: Source) -> None:
         self._check_source(file)
         self._check_name(name)
@@ -160,6 +185,7 @@ class CatalogStore:
         files[file]["providers"][name] = entry
         self._commit(files, file)
 
+    @_locked
     def delete_provider(self, name: str) -> int:
         files = self._open()
         src = self._find_provider(files, name)
@@ -191,6 +217,7 @@ class CatalogStore:
             entry[key] = float(value)
         return entry
 
+    @_locked
     def put_model(self, provider: str, id: str, prices: dict[str, float | None], file: Source) -> None:
         self._check_source(file)
         model_id = _strip_prefix(provider, id)
@@ -208,6 +235,7 @@ class CatalogStore:
             raw["models"][i] = entry
         self._commit(files, file)
 
+    @_locked
     def delete_model(self, provider: str, id: str) -> None:
         model_id = _strip_prefix(provider, id)
         files = self._open()
@@ -218,6 +246,7 @@ class CatalogStore:
         del files[src]["models"][self._index(files[src], provider, model_id)]
         self._commit(files, src)
 
+    @_locked
     def move_provider(self, name: str, to: Source) -> None:
         self._check_source(to)
         files = self._open("shared", "local")
@@ -233,8 +262,9 @@ class CatalogStore:
             moving = [m for m in files[src]["models"] if m.get("provider") == name]
             files[src]["models"] = [m for m in files[src]["models"] if m.get("provider") != name]
             files[to]["models"].extend(moving)
-        self._commit(files, "shared", "local")
+        self._commit(files, to, src)
 
+    @_locked
     def move_model(self, provider: str, id: str, to: Source) -> None:
         self._check_source(to)
         model_id = _strip_prefix(provider, id)
@@ -251,4 +281,4 @@ class CatalogStore:
             files[to]["models"].append(entry)
         else:
             files[to]["models"][j] = entry
-        self._commit(files, "shared", "local")
+        self._commit(files, to, src)
