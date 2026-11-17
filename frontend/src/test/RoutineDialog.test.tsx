@@ -7,7 +7,7 @@ vi.mock('../api/client', async (importOriginal) => {
 })
 
 import { api } from '../api/client'
-import RoutineDialog from '../components/RoutineDialog'
+import { RoutinePanel } from '../components/RoutineDialog'
 
 beforeEach(() => {
   vi.mocked(api.routineStatus).mockReset().mockResolvedValue({ configured: false, routine_id: null })
@@ -19,7 +19,7 @@ afterEach(cleanup)
 describe('RoutineDialog', () => {
   it('saves the id and token and never shows the token again', async () => {
     vi.mocked(api.configureRoutine).mockResolvedValue({ configured: true, routine_id: 'rt_9' })
-    render(<RoutineDialog onClose={() => {}} />)
+    render(<RoutinePanel onClose={() => {}} />)
     fireEvent.change(await screen.findByLabelText('Routine id'), { target: { value: 'rt_9' } })
     const token = screen.getByLabelText('Token') as HTMLInputElement
     expect(token.type).toBe('password')
@@ -34,7 +34,7 @@ describe('RoutineDialog', () => {
   })
 
   it('shows the fields without asking the GitHub status', async () => {
-    render(<RoutineDialog onClose={() => {}} />)
+    render(<RoutinePanel onClose={() => {}} />)
     expect(await screen.findByLabelText('Token')).toBeTruthy()
     expect(screen.getByLabelText('Routine id')).toBeTruthy()
     expect(api.github).not.toHaveBeenCalled()
@@ -42,7 +42,7 @@ describe('RoutineDialog', () => {
 
   it('forgets the routine', async () => {
     vi.mocked(api.routineStatus).mockResolvedValue({ configured: true, routine_id: 'rt_1' })
-    render(<RoutineDialog onClose={() => {}} />)
+    render(<RoutinePanel onClose={() => {}} />)
     await screen.findByText(/rt_1/)
     vi.mocked(api.routineStatus).mockResolvedValue({ configured: false, routine_id: null })
     await act(async () => {

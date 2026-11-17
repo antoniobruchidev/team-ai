@@ -151,7 +151,47 @@ export interface ModelInfo {
   provider: string
   input_per_m: number
   output_per_m: number
+  cache_write_per_m: number | null
+  cache_read_per_m: number | null
   context: number | null
+}
+
+export type KeyState = 'saved' | 'env' | 'none' | 'not_needed'
+export type ModelSource = 'shared' | 'local'
+
+export interface SettingsProvider {
+  name: string
+  kind: ProviderInfo['kind']
+  base_url: string | null
+  api_key_env: string | null
+  source: ModelSource
+  local: boolean
+  key: KeyState
+}
+
+export interface SettingsModel {
+  provider: string
+  id: string
+  input_per_m: number | null
+  output_per_m: number | null
+  cache_write_per_m: number | null
+  cache_read_per_m: number | null
+  source: ModelSource
+  shadows_shared: boolean
+  priced: boolean
+}
+
+export interface SettingsModels {
+  providers: SettingsProvider[]
+  models: SettingsModel[]
+  errors: { shared: string | null; local: string | null }
+}
+
+export interface ModelPrices {
+  input_per_m: number | null
+  output_per_m: number | null
+  cache_write_per_m: number | null
+  cache_read_per_m: number | null
 }
 
 export interface ModelsResponse {

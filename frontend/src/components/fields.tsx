@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { api } from '../api/client'
+import { useModels } from '../store/models'
 import type { ModelsResponse } from '../types'
 import CodeEditor, { type CodeEditorHandle } from './CodeEditor'
 
@@ -165,22 +165,12 @@ export function PromptField({ value, variables, onChange }: FieldProps<unknown> 
   )
 }
 
-let catalog: Promise<ModelsResponse> | null = null
-
 function useCatalog(): ModelsResponse | null {
-  const [data, setData] = useState<ModelsResponse | null>(null)
+  const catalog = useModels((s) => s.catalog)
   useEffect(() => {
-    let live = true
-    catalog ??= api.models().catch((err: unknown) => {
-      catalog = null // retry on next mount
-      throw err
-    })
-    catalog.then((d) => live && setData(d)).catch(() => {})
-    return () => {
-      live = false
-    }
+    if (!useModels.getState().catalog) void useModels.getState().loadCatalog()
   }, [])
-  return data
+  return catalog
 }
 
 /** Select over a catalog list; free text when the catalog has nothing to offer. */

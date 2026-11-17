@@ -1066,3 +1066,36 @@ img.dw-clip { object-fit: contain; }
 .storage-viewer-body audio { width: min(90vw, 560px); }
 .storage-error { color: #b3261e; }
 .pp-network { font-weight: 600; }
+
+/* --- settings window: tabs over one panel, full screen on the phone --- */
+.settings-window {
+  width: min(720px, calc(100vw - 32px));
+  height: min(560px, calc(100vh - 32px));
+  background: var(--panel);
+  border: 1px solid var(--acc);
+  border-radius: 8px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.6);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  outline: none;
+}
+.settings-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
+.settings-tab {
+  background: transparent;
+  color: var(--mut);
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 5px 12px;
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.settings-tab-on { color: var(--txt); border-bottom-color: var(--acc); }
+.settings-body { flex: 1; min-height: 0; overflow: auto; }
+.settings-panel { display: flex; flex-direction: column; gap: 10px; }
+@media (max-width: 640px) {
+  .settings-window { width: 100vw; height: 100dvh; max-width: none; border-radius: 0; border: none; }
+  .settings-tabs { overflow-x: auto; flex-shrink: 0; }
+}

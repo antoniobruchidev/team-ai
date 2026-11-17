@@ -10,7 +10,7 @@ vi.mock('../api/client', async (importOriginal) => {
 })
 
 import { ApiError, api } from '../api/client'
-import TelegramDialog from '../components/TelegramDialog'
+import { TelegramPanel } from '../components/TelegramDialog'
 import type { TelegramStatus } from '../types'
 
 const status = (patch: Partial<TelegramStatus> = {}): TelegramStatus => ({
@@ -36,13 +36,13 @@ afterEach(() => {
 describe('TelegramDialog', () => {
   it('shows the pairing instruction with the code', async () => {
     vi.mocked(api.telegram).mockResolvedValue(status({ configured: true, bot: '@harness_bot', pairing_code: '482913' }))
-    render(<TelegramDialog onClose={() => {}} />)
+    render(<TelegramPanel onClose={() => {}} />)
     expect(await screen.findByText('Send /pair 482913 to @harness_bot in Telegram.')).toBeTruthy()
   })
 
   it('save sends the token and clears the field', async () => {
     vi.mocked(api.configureTelegram).mockResolvedValue(status({ configured: true, bot: '@b', pairing_code: '111' }))
-    render(<TelegramDialog onClose={() => {}} />)
+    render(<TelegramPanel onClose={() => {}} />)
     const field = (await screen.findByLabelText('Bot token')) as HTMLInputElement
     expect(field.type).toBe('password')
     fireEvent.change(field, { target: { value: 's3cret' } })
@@ -59,7 +59,7 @@ describe('TelegramDialog', () => {
     vi.mocked(api.configureTelegram).mockRejectedValue(
       new ApiError(400, { error: 'telegram_rejected', message: 'Unauthorized' }),
     )
-    render(<TelegramDialog onClose={() => {}} />)
+    render(<TelegramPanel onClose={() => {}} />)
     const field = (await screen.findByLabelText('Bot token')) as HTMLInputElement
     fireEvent.change(field, { target: { value: 'bad' } })
     await act(async () => {
@@ -71,7 +71,7 @@ describe('TelegramDialog', () => {
 
   it('paired shows the chat and Forget calls forgetTelegram', async () => {
     vi.mocked(api.telegram).mockResolvedValue(status({ configured: true, paired: true, bot: '@b', chat: 'Antonio' }))
-    render(<TelegramDialog onClose={() => {}} />)
+    render(<TelegramPanel onClose={() => {}} />)
     expect(await screen.findByText('Paired with Antonio.')).toBeTruthy()
     vi.mocked(api.telegram).mockResolvedValue(status())
     await act(async () => {
@@ -85,14 +85,14 @@ describe('TelegramDialog', () => {
     vi.mocked(api.telegram).mockResolvedValue(
       status({ configured: true, bot: '@b', pairing_code: '9', error: 'Telegram unreachable' }),
     )
-    render(<TelegramDialog onClose={() => {}} />)
+    render(<TelegramPanel onClose={() => {}} />)
     expect(await screen.findByText('Telegram unreachable')).toBeTruthy()
   })
 
   it('polls every 3 s while unpaired and stops on unmount', async () => {
     vi.useFakeTimers()
     vi.mocked(api.telegram).mockResolvedValue(status({ configured: true, bot: '@b', pairing_code: '9' }))
-    const { unmount } = render(<TelegramDialog onClose={() => {}} />)
+    const { unmount } = render(<TelegramPanel onClose={() => {}} />)
     await act(async () => {})
     expect(api.telegram).toHaveBeenCalledTimes(1)
     await act(async () => {
@@ -109,7 +109,7 @@ describe('TelegramDialog', () => {
     vi.mocked(api.telegram)
       .mockResolvedValueOnce(status({ configured: true, bot: '@b', pairing_code: '9' }))
       .mockResolvedValue(status({ configured: true, paired: true, bot: '@b', chat: 'Antonio' }))
-    render(<TelegramDialog onClose={() => {}} />)
+    render(<TelegramPanel onClose={() => {}} />)
     await act(async () => {})
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3000)
@@ -123,7 +123,7 @@ describe('TelegramDialog', () => {
 
   it('configured but unpaired offers Forget, which goes back to the token field', async () => {
     vi.mocked(api.telegram).mockResolvedValue(status({ configured: true, bot: '@b', pairing_code: '9' }))
-    render(<TelegramDialog onClose={() => {}} />)
+    render(<TelegramPanel onClose={() => {}} />)
     await screen.findByText('Send /pair 9 to @b in Telegram.')
     vi.mocked(api.telegram).mockResolvedValue(status())
     await act(async () => {
@@ -135,7 +135,7 @@ describe('TelegramDialog', () => {
 
   it('a closed pairing window says so instead of /pair null', async () => {
     vi.mocked(api.telegram).mockResolvedValue(status({ configured: true, bot: '@b', pairing_code: null }))
-    render(<TelegramDialog onClose={() => {}} />)
+    render(<TelegramPanel onClose={() => {}} />)
     expect(
       await screen.findByText('Pairing closed after too many wrong codes. Forget and save the token again to get a new code.'),
     ).toBeTruthy()
@@ -149,7 +149,7 @@ describe('TelegramDialog', () => {
       .mockResolvedValueOnce(status({ configured: true, bot: '@b', pairing_code: '9' }))
       .mockRejectedValueOnce(new Error('backend unreachable'))
       .mockResolvedValue(status({ configured: true, bot: '@b', pairing_code: '9' }))
-    render(<TelegramDialog onClose={() => {}} />)
+    render(<TelegramPanel onClose={() => {}} />)
     await act(async () => {})
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3000)

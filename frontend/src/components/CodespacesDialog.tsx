@@ -3,7 +3,7 @@ import { api, apiMessage } from '../api/client'
 import type { CodespacesConfig } from '../types'
 
 /** The tokens a Codespace job runs under; both are write-only. */
-export default function CodespacesDialog({ onClose }: { onClose: () => void }) {
+export function CodespacesPanel({ onClose }: { onClose: () => void }) {
   const [config, setConfig] = useState<CodespacesConfig | null>(null)
   const [claudeToken, setClaudeToken] = useState('')
   const [githubToken, setGithubToken] = useState('')
@@ -45,49 +45,46 @@ export default function CodespacesDialog({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <div className="hid-overlay">
-      <div className="hid-dialog" role="dialog" aria-modal="true" aria-label="Codespaces">
-        <div className="hid-head">Codespaces</div>
-        {config && (
-          <>
-            <div>
-              Claude token: {config.claude_token ? 'set' : 'not set'}
-              {config.claude_token && (
-                <button type="button" disabled={busy} onClick={() => void forget('claude_token')} aria-label="Forget Claude token">
-                  Forget
-                </button>
-              )}
-            </div>
-            <div>
-              Codespaces token: {config.separate_github_token ? 'set' : 'not set (the GitHub token is used)'}
-              {config.separate_github_token && (
-                <button type="button" disabled={busy} onClick={() => void forget('github_token')} aria-label="Forget Codespaces token">
-                  Forget
-                </button>
-              )}
-            </div>
-          </>
-        )}
-        <div>Make the Claude token with claude setup-token, just for this route, so you can revoke it alone.</div>
-        <label className="tg-field">
-          Claude token
-          <input type="password" className="sf-input" autoComplete="off" value={claudeToken} onChange={(e) => setClaudeToken(e.target.value)} />
-        </label>
-        <label className="tg-field">
-          Codespaces token (optional)
-          <input type="password" className="sf-input" autoComplete="off" value={githubToken} onChange={(e) => setGithubToken(e.target.value)} />
-        </label>
-        <div className="hid-actions">
-          <button type="button" disabled={busy || (!claudeToken && !githubToken)} onClick={() => void save()}>
-            Save
-          </button>
-        </div>
-        {error && <div className="sf-error">{error}</div>}
-        <div className="hid-actions">
-          <button type="button" onClick={onClose}>
-            Close
-          </button>
-        </div>
+    <div className="settings-panel">
+      {config && (
+        <>
+          <div>
+            Claude token: {config.claude_token ? 'set' : 'not set'}
+            {config.claude_token && (
+              <button type="button" disabled={busy} onClick={() => void forget('claude_token')} aria-label="Forget Claude token">
+                Forget
+              </button>
+            )}
+          </div>
+          <div>
+            Codespaces token: {config.separate_github_token ? 'set' : 'not set (the GitHub token is used)'}
+            {config.separate_github_token && (
+              <button type="button" disabled={busy} onClick={() => void forget('github_token')} aria-label="Forget Codespaces token">
+                Forget
+              </button>
+            )}
+          </div>
+        </>
+      )}
+      <div>Make the Claude token with claude setup-token, just for this route, so you can revoke it alone.</div>
+      <label className="tg-field">
+        Claude token
+        <input type="password" className="sf-input" autoComplete="off" value={claudeToken} onChange={(e) => setClaudeToken(e.target.value)} />
+      </label>
+      <label className="tg-field">
+        Codespaces token (optional)
+        <input type="password" className="sf-input" autoComplete="off" value={githubToken} onChange={(e) => setGithubToken(e.target.value)} />
+      </label>
+      <div className="hid-actions">
+        <button type="button" disabled={busy || (!claudeToken && !githubToken)} onClick={() => void save()}>
+          Save
+        </button>
+      </div>
+      {error && <div className="sf-error">{error}</div>}
+      <div className="hid-actions">
+        <button type="button" onClick={onClose}>
+          Close
+        </button>
       </div>
     </div>
   )

@@ -11,7 +11,7 @@ const errorMessage = (err: unknown): string => {
   return err instanceof Error ? err.message : String(err)
 }
 
-export default function TelegramDialog({ onClose }: { onClose: () => void }) {
+export function TelegramPanel({ onClose }: { onClose: () => void }) {
   const [status, setStatus] = useState<TelegramStatus | null>(null)
   const [token, setToken] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -67,50 +67,47 @@ export default function TelegramDialog({ onClose }: { onClose: () => void }) {
   const shownError = error ?? status?.error ?? null
 
   return (
-    <div className="hid-overlay">
-      <div className="hid-dialog" role="dialog" aria-modal="true" aria-label="Telegram">
-        <div className="hid-head">Telegram</div>
-        {status && !status.configured && (
-          <>
-            <label className="tg-field">
-              Bot token
-              <input
-                type="password"
-                className="sf-input"
-                autoComplete="off"
-                autoFocus
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-              />
-            </label>
-            <div className="hid-actions">
-              <button type="button" disabled={busy || !token} onClick={() => void save()}>
-                Save
-              </button>
-            </div>
-          </>
-        )}
-        {status?.configured && !status.paired && (
-          <div>
-            {status.pairing_code
-              ? `Send /pair ${status.pairing_code} to ${status.bot} in Telegram.`
-              : 'Pairing closed after too many wrong codes. Forget and save the token again to get a new code.'}
-          </div>
-        )}
-        {status?.paired && <div>Paired with {status.chat}.</div>}
-        {status?.configured && (
+    <div className="settings-panel">
+      {status && !status.configured && (
+        <>
+          <label className="tg-field">
+            Bot token
+            <input
+              type="password"
+              className="sf-input"
+              autoComplete="off"
+              autoFocus
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+            />
+          </label>
           <div className="hid-actions">
-            <button type="button" disabled={busy} onClick={() => void forget()}>
-              Forget
+            <button type="button" disabled={busy || !token} onClick={() => void save()}>
+              Save
             </button>
           </div>
-        )}
-        {shownError && <div className="sf-error">{shownError}</div>}
+        </>
+      )}
+      {status?.configured && !status.paired && (
+        <div>
+          {status.pairing_code
+            ? `Send /pair ${status.pairing_code} to ${status.bot} in Telegram.`
+            : 'Pairing closed after too many wrong codes. Forget and save the token again to get a new code.'}
+        </div>
+      )}
+      {status?.paired && <div>Paired with {status.chat}.</div>}
+      {status?.configured && (
         <div className="hid-actions">
-          <button type="button" onClick={onClose}>
-            Close
+          <button type="button" disabled={busy} onClick={() => void forget()}>
+            Forget
           </button>
         </div>
+      )}
+      {shownError && <div className="sf-error">{shownError}</div>}
+      <div className="hid-actions">
+        <button type="button" onClick={onClose}>
+          Close
+        </button>
       </div>
     </div>
   )

@@ -7,7 +7,7 @@ vi.mock('../api/client', async (importOriginal) => {
 })
 
 import { ApiError, api } from '../api/client'
-import GitHubDialog from '../components/GitHubDialog'
+import { GitHubPanel } from '../components/GitHubDialog'
 import type { GitHubStatus } from '../types'
 
 const status = (patch: Partial<GitHubStatus> = {}): GitHubStatus => ({
@@ -24,7 +24,7 @@ afterEach(cleanup)
 describe('GitHubDialog', () => {
   it('shows the repo and that a token is set, never a token value', async () => {
     vi.mocked(api.github).mockResolvedValue(status({ configured: true, repo: 'o/r' }))
-    render(<GitHubDialog onClose={() => {}} />)
+    render(<GitHubPanel onClose={() => {}} />)
     expect(await screen.findByText(/o\/r/)).toBeTruthy()
     expect(screen.getByText(/A token is set/)).toBeTruthy()
     const field = screen.getByLabelText('Token') as HTMLInputElement
@@ -34,7 +34,7 @@ describe('GitHubDialog', () => {
 
   it('saves the token with the chosen default and clears the field', async () => {
     vi.mocked(api.configureGitHub).mockResolvedValue(status({ configured: true, repo: 'o/r', default_auth: 'api' }))
-    render(<GitHubDialog onClose={() => {}} />)
+    render(<GitHubPanel onClose={() => {}} />)
     const field = (await screen.findByLabelText('Token')) as HTMLInputElement
     fireEvent.change(field, { target: { value: 'ghp_s3cret' } })
     fireEvent.click(screen.getByRole('radio', { name: 'API key' }))
@@ -50,7 +50,7 @@ describe('GitHubDialog', () => {
   it('changes only the default when the token field is empty', async () => {
     vi.mocked(api.github).mockResolvedValue(status({ configured: true, repo: 'o/r' }))
     vi.mocked(api.configureGitHub).mockResolvedValue(status({ configured: true, repo: 'o/r', default_auth: 'api' }))
-    render(<GitHubDialog onClose={() => {}} />)
+    render(<GitHubPanel onClose={() => {}} />)
     await screen.findByText(/o\/r/)
     fireEvent.click(screen.getByRole('radio', { name: 'API key' }))
     await act(async () => {
@@ -63,7 +63,7 @@ describe('GitHubDialog', () => {
     vi.mocked(api.configureGitHub).mockRejectedValue(
       new ApiError(400, { error: 'github_rejected', message: 'Bad credentials' }),
     )
-    render(<GitHubDialog onClose={() => {}} />)
+    render(<GitHubPanel onClose={() => {}} />)
     fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'nope' } })
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Save' }))
@@ -74,7 +74,7 @@ describe('GitHubDialog', () => {
 
   it('forgets the token', async () => {
     vi.mocked(api.github).mockResolvedValue(status({ configured: true, repo: 'o/r' }))
-    render(<GitHubDialog onClose={() => {}} />)
+    render(<GitHubPanel onClose={() => {}} />)
     await screen.findByText(/o\/r/)
     vi.mocked(api.github).mockResolvedValue(status())
     await act(async () => {
@@ -86,7 +86,7 @@ describe('GitHubDialog', () => {
 
   it('always asks for a token', async () => {
     vi.mocked(api.github).mockResolvedValue(status())
-    render(<GitHubDialog onClose={() => {}} />)
+    render(<GitHubPanel onClose={() => {}} />)
     expect(await screen.findByLabelText('Token')).toBeTruthy()
   })
 })
