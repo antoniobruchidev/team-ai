@@ -19,17 +19,20 @@ interface ModelsState {
 }
 
 let catalogInFlight: Promise<void> | null = null
+let loadInFlight: Promise<void> | null = null
 
 export const useModels = create<ModelsState>((set, get) => ({
   data: null,
   catalog: null,
   error: null,
-  load: async () => {
-    try {
-      set({ data: await api.settingsModels(), error: null })
-    } catch (err) {
-      set({ error: detail(err) })
-    }
+  load: () => {
+    loadInFlight ??= (async () => api.settingsModels())()
+      .then((data) => set({ data, error: null }))
+      .catch((err) => set({ error: detail(err) }))
+      .finally(() => {
+        loadInFlight = null
+      })
+    return loadInFlight
   },
   loadCatalog: () => {
     catalogInFlight ??= api

@@ -1145,3 +1145,18 @@ img.dw-clip { object-fit: contain; }
   .settings-edit .settings-hint { grid-column: 1; }
   .settings-prov-url { flex-basis: 100%; }
 }
+
+/* Model details under a model field (Operator node, LLM node) */
+.model-details { display: flex; flex-direction: column; gap: 6px; min-width: 0; max-width: 100%; box-sizing: border-box; margin-top: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); font-size: 12px; }
+.model-details-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.model-details-warn { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; color: var(--run); border: 1px solid var(--run); border-radius: 4px; padding: 4px 6px; }
+.model-details-prices { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; min-width: 0; }
+.model-details-prices > span { display: contents; color: var(--mut); }
+.model-details-prices > span b { color: var(--txt); font-weight: 400; text-align: right; }
+.model-details-prices > button { grid-column: 1 / -1; justify-self: start; }
+.model-details-form { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; min-width: 0; }
+.model-details-form > label { display: flex; flex-direction: column; gap: 2px; min-width: 0; color: var(--mut); }
+.model-details-form .settings-price { align-items: stretch; }
+.model-details-form .settings-price input { width: 100%; min-width: 0; box-sizing: border-box; text-align: left; }
+.model-details-form .settings-price .settings-err { max-width: 100%; text-align: left; }
+.model-details-actions { grid-column: 1 / -1; display: flex; flex-wrap: nowrap; gap: 6px; }

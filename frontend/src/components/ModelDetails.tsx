@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { api } from '../api/client'
 import { useModels } from '../store/models'
 import type { ModelPrices } from '../types'
@@ -32,8 +33,19 @@ export function ModelDetails({ provider, model, locked }: { provider: string; mo
     if (!useModels.getState().data) void useModels.getState().load()
   }, [])
 
+  const load = useModels((s) => s.load)
   const m = data?.models.find((x) => x.provider === provider && x.id === model)
   const p = data?.providers.find((x) => x.name === provider)
+  if (!data && error) {
+    return (
+      <div className="model-details model-details-warn nodrag nowheel">
+        <span>{error}</span>
+        <button type="button" onClick={() => void load()}>
+          Retry
+        </button>
+      </div>
+    )
+  }
   if (!data || !m || !p) return null
 
   const chip = KEY_CHIP[p.key]
@@ -74,21 +86,23 @@ export function ModelDetails({ provider, model, locked }: { provider: string; mo
               />
             </label>
           ))}
-          <button type="button" disabled={locked || anyBad} onClick={() => void save()}>
-            Save price
-          </button>
-          {m.priced && (
-            <button
-              type="button"
-              onClick={() => {
-                setEditing(false)
-                setPrices(null)
-                setBad({})
-              }}
-            >
-              Cancel
+          <div className="model-details-actions">
+            <button type="button" disabled={locked || anyBad} onClick={() => void save()}>
+              Save price
             </button>
-          )}
+            {m.priced && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditing(false)
+                  setPrices(null)
+                  setBad({})
+                }}
+              >
+                Cancel
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="model-details-prices">
@@ -108,7 +122,8 @@ export function ModelDetails({ provider, model, locked }: { provider: string; mo
       <button type="button" className="settings-ghost" onClick={() => setSettingsOpen(true)}>
         open in Settings
       </button>
-      {settingsOpen && <SettingsWindow initialTab="models" onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen &&
+        createPortal(<SettingsWindow initialTab="models" onClose={() => setSettingsOpen(false)} />, document.body)}
     </div>
   )
 }

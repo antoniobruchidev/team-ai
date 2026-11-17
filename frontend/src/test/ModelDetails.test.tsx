@@ -7,7 +7,7 @@ vi.mock('../api/client', async (importOriginal) => {
   return { ...actual, api: { models: vi.fn(), settingsModels: vi.fn(), putModel: vi.fn() } }
 })
 vi.mock('../components/settings/SettingsWindow', () => ({
-  SettingsWindow: ({ initialTab }: { initialTab?: string }) => <div>settings window on {initialTab}</div>,
+  SettingsWindow: ({ initialTab }: { initialTab?: string }) => <div role="dialog">settings window on {initialTab}</div>,
 }))
 
 import { api } from '../api/client'
@@ -86,10 +86,32 @@ describe('ModelDetails', () => {
     render(<ModelDetails provider="openai" model="raw" locked={false} />)
     await userEvent.click(screen.getByRole('button', { name: 'open in Settings' }))
     expect(screen.getByText('settings window on models')).toBeInTheDocument()
+    expect(screen.getByRole('dialog').parentElement).toBe(document.body)
   })
 
   it('unknown model renders nothing', () => {
     const { container } = render(<ModelDetails provider="openai" model="nope" locked={false} />)
     expect(container).toBeEmptyDOMElement()
+  })
+
+  it('a failed first load shows the error and Retry reloads', async () => {
+    useModels.setState({ data: null })
+    vi.mocked(api.settingsModels).mockRejectedValueOnce(new Error('backend down')).mockResolvedValueOnce(payload())
+    render(<ModelDetails provider="openai" model="gpt-5.5" locked={false} />)
+    expect(await screen.findByText('backend down')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByRole('button', { name: 'Edit' })).toBeInTheDocument()
+    expect(api.settingsModels).toHaveBeenCalledTimes(2)
+  })
+
+  it('two concurrent load() calls make one request', async () => {
+    useModels.setState({ data: null, error: null })
+    vi.mocked(api.settingsModels).mockResolvedValue(payload())
+    await Promise.all([useModels.getState().load(), useModels.getState().load()])
+    expect(api.settingsModels).toHaveBeenCalledTimes(1)
+    vi.mocked(api.settingsModels).mockRejectedValueOnce(new Error('x')).mockResolvedValue(payload())
+    await useModels.getState().load()
+    await useModels.getState().load()
+    expect(api.settingsModels).toHaveBeenCalledTimes(3)
   })
 })
