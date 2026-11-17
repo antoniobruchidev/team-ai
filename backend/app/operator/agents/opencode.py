@@ -19,8 +19,10 @@ from app.operator import files
 from app.operator.agents.base import Launched, LaunchContext
 from app.operator.agents.opencode_client import OpenCodeClient, OpenCodeError
 from app.operator.agents import server_proc
-from app.operator.agents.opencode_config import ProviderKeyError, config, provider_key
+from app.operator.agents.opencode_config import ProviderKeyError, config
 from app.operator.launcher import Launcher, PtyProcess, SpawnSpec
+from app.operator.proxy.credentials import EnvKeySource
+from app.operator.proxy.grants import Grant
 from app.providers.catalog import Catalog
 
 log = logging.getLogger(__name__)
@@ -28,6 +30,8 @@ log = logging.getLogger(__name__)
 _SID = re.compile(r"ses_[A-Za-z0-9]+")
 _WAKE_PREFIX = "[harness wake] "
 _XDG = ("config", "data", "state", "cache")
+NO_PRICE = "add a price for this model in config/models.yaml, or clear the cap."
+ANTHROPIC_BASE = "https://api.anthropic.com/v1"
 NOT_FOUND = "opencode not found: install @opencode/cli@2.3.0 as the Operator's OS user (see docs/guide/operator.md)"
 SKILLS_DIR = REPO / ".claude" / "skills"
 
@@ -46,6 +50,8 @@ class _OcState:
     baseline: bool = False  # last_reply was read once, so an old message is never posted again
     turn: bool = False  # busy was seen since the last reply was read
     pushed: bool = False  # a wake was accepted since then: its turn may start and end between polls
+    grants: Any = None  # the proxy's Grants, and the Start's token in it: revoked when the session closes
+    token: str | None = None
     gone: bool = False  # the server no longer knows the session (a 404): nothing reaches it until a restart
 
 
@@ -105,10 +111,43 @@ class OpenCodeAgent:
         keys = {p.api_key_env for p in self.catalog.providers.values() if p.api_key_env}
         return server_proc.agent_env("HARNESS_", "OPENCODE_", drop=keys)
 
+    def _price(self, name: str, model_id: str) -> tuple[float, float] | None:
+        """The catalog's price for the provider-side id, or None when it has none (or only zeros)."""
+        for m in self.catalog.models:
+            if m.provider == name and m.id in (model_id, f"{name}/{model_id}"):
+                return (m.input_per_m, m.output_per_m) if (m.input_per_m or m.output_per_m) else None
+        return None
+
     async def launch(self, ctx: LaunchContext) -> Launched:
         if not ctx.model:  # the server would start with no model it can authenticate to
             raise ProviderKeyError("choose a model for OpenCode (provider/model)")
-        key = provider_key(ctx.model, self.catalog, self.settings.env_file)  # ProviderKeyError propagates
+        name, _, model_id = ctx.model.partition("/")
+        cfg = self.catalog.providers.get(name)
+        if cfg is None:
+            raise ProviderKeyError(f"{name} is not in config/models.yaml")
+        if not cfg.api_key_env:  # a local server: reached directly, no key, no cap
+            return await self._launch(ctx, None, None, None)
+        if ctx.proxy is None:
+            raise RuntimeError("the Operator key proxy is not running")
+        grants, proxy = ctx.proxy
+        price = self._price(name, model_id)
+        if ctx.cap_usd is not None and price is None:
+            raise ProviderKeyError(NO_PRICE)
+        upstream = cfg.base_url or (ANTHROPIC_BASE if cfg.kind == "anthropic" else None)
+        if not upstream:
+            raise ProviderKeyError(f"{name} has no base_url in config/models.yaml")
+        await EnvKeySource(self.catalog, self.settings.env_file).header(name)  # ProviderKeyError propagates
+        token = grants.issue(Grant(slug=ctx.slug, provider=name, kind=cfg.kind, upstream=upstream, model=model_id,
+                                   input_per_m=price[0] if price else 0.0, output_per_m=price[1] if price else 0.0,
+                                   cap_usd=ctx.cap_usd))
+        try:
+            launched = await self._launch(ctx, proxy.url, token, grants)
+        except BaseException:
+            grants.revoke(token)
+            raise
+        return launched
+
+    async def _launch(self, ctx: LaunchContext, proxy_url: str | None, token: str | None, grants) -> Launched:
         port, password = server_proc.free_port(), secrets.token_urlsafe(24)
         url = f"http://127.0.0.1:{port}"
         prompt = files.write_private_text(
@@ -119,18 +158,17 @@ class OpenCodeAgent:
         for d in (oc, *(oc / x for x in _XDG)):
             _private_dir(d, ctx.perm)
         xdg = {f"XDG_{x.upper()}_HOME": str(oc / x) for x in _XDG}
-        # Only what the harness MCP server reads; never a provider key.
+        # Only what the harness MCP server reads. The provider's key stays in the backend: the server
+        # holds a per-Start proxy token (in its config) instead.
         harness_env = {"HARNESS_API": f"http://127.0.0.1:{self.settings.port}",
                        "HARNESS_OPERATOR_TOKEN": ctx.token, "HARNESS_SLUG": ctx.slug}
         cfg = config(ctx.mode, ctx.model, self.catalog, harness_env, files.python(self.settings),
-                     self.settings.tokens_dir, self.settings.tickets_dir, prompt, SKILLS_DIR)
+                     self.settings.tokens_dir, self.settings.tickets_dir, prompt, SKILLS_DIR,
+                     proxy_url=proxy_url, proxy_token=token)
         base = self._base_env()
         shared = {"TERM": "xterm-256color", "OPENCODE_PASSWORD": password, **xdg}
         server_env = {**base, **shared, "OPENCODE_CONFIG_CONTENT": json.dumps(cfg)}
         server_names = ["OPENCODE_PASSWORD", "OPENCODE_CONFIG_CONTENT", *xdg]
-        if key:
-            server_env[key[0]] = key[1]
-            server_names.append(key[0])
         server_cmd = self._command(ctx.os_user, server_names)
         pane_cmd = self._command(ctx.os_user, ["OPENCODE_PASSWORD", *xdg])
 
@@ -147,7 +185,7 @@ class OpenCodeAgent:
         finally:
             os.close(log_fd)
         st = _OcState(client=OpenCodeClient(url, password), server=server, password=password, os_user=ctx.os_user,
-                      on_server_gone=ctx.on_server_gone)
+                      on_server_gone=ctx.on_server_gone, grants=grants, token=token)
         try:
             start = server_proc.start_time(server.pid)
             if ctx.on_server is not None and start is not None:  # in the database at once: a crash
@@ -290,5 +328,9 @@ class OpenCodeAgent:
         if st.poll is not None:
             st.poll.cancel()
             await asyncio.gather(st.poll, return_exceptions=True)
-        await self._stop_server(st)
-        await st.client.aclose()
+        try:
+            await self._stop_server(st)
+            await st.client.aclose()
+        finally:
+            if st.grants is not None and st.token is not None:
+                st.grants.revoke(st.token)

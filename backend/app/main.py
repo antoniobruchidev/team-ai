@@ -119,7 +119,8 @@ async def lifespan(app: FastAPI):
         app.state.telegram = TelegramService(settings, run_store)
         app.state.replies = ReplyService(app.state.workflow_bus, app.state.telegram)
         app.state.operator = OperatorService(settings, app.state.tokens, run_store, Launcher(),
-                                             wake=wake, replies=app.state.replies)
+                                             wake=wake, replies=app.state.replies,
+                                             proxy=(app.state.proxy_grants, app.state.proxy_server))
         await app.state.operator.clear_leftovers()
         (settings.tokens_dir / "voice").mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(settings.tokens_dir / "voice", 0o700)  # mkdir leaves an existing directory's mode alone

@@ -52,10 +52,12 @@ class _Session:
 
 class OperatorService:
     def __init__(self, settings: Settings, tokens: TokenStore, run_store: RunStore, launcher: Launcher,
-                 agents: Callable[[str], OperatorAgent] | None = None, wake=None, replies=None):
+                 agents: Callable[[str], OperatorAgent] | None = None, wake=None, replies=None,
+                 proxy=None):
         self.settings = settings
         self.wake = wake  # WakeService; None: no wakes are pushed
         self.replies = replies  # ReplyService
+        self.proxy = proxy  # (Grants, ProxyServer) or None
         self.tokens = tokens
         self.run_store = run_store
         self.launcher = launcher
@@ -169,7 +171,8 @@ class OperatorService:
 
         ctx = LaunchContext(slug=slug, mode=mode, model=wf["operator_model"], token=token, resume=resume,
                             os_user=os_user, work=self._work_dir(slug), perm=files.file_mode(self.settings),
-                            replies=self.replies, on_server=on_server, on_server_gone=on_server_gone)
+                            replies=self.replies, on_server=on_server, on_server_gone=on_server_gone,
+                            cap_usd=wf["operator_cap_usd"], proxy=self.proxy)
         try:
             launched = await agent.launch(ctx)
         except BaseException:
@@ -389,7 +392,7 @@ class OperatorService:
     async def status(self, slug: str) -> dict:
         wf = await self.run_store.get_workflow_settings(slug)
         out = {
-            "agent": wf["operator_agent"], "model": wf["operator_model"],
+            "agent": wf["operator_agent"], "model": wf["operator_model"], "cap_usd": wf["operator_cap_usd"],
             "mode": wf["operator_mode"], "wake_on_run_end": wf["wake_on_run_end"],
             "state": "stopped", "pid": None, "session_id": None, "started_at": None,
             "pending_wakes": await self.run_store.wakes_pending_count(slug), "os_user": None,

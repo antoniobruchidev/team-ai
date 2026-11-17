@@ -1,11 +1,8 @@
-"""The JSON config an OpenCode Operator starts with (OPENCODE_CONFIG_CONTENT), and its provider key.
+"""The JSON config an OpenCode Operator starts with (OPENCODE_CONFIG_CONTENT).
 
-The key itself never goes in the config: OpenCode reads it from the environment variable
-the provider entry names."""
+The real provider key never goes in it: a proxied provider gets the proxy's URL and a per-Start token."""
 
 from pathlib import Path
-
-from dotenv import dotenv_values
 
 from app.operator import files
 from app.providers.catalog import Catalog
@@ -16,21 +13,6 @@ _OPENAI_COMPATIBLE = "@opencode/ai/providers/openai-compatible"
 
 class ProviderKeyError(Exception):
     """The message is the text shown to the owner."""
-
-
-def provider_key(model: str, catalog: Catalog, env_file: Path) -> tuple[str, str] | None:
-    if not model:
-        return None
-    provider = model.split("/", 1)[0]
-    cfg = catalog.providers.get(provider)
-    if cfg is None:
-        raise ProviderKeyError(f"{provider} is not in config/models.yaml")
-    if not cfg.api_key_env:
-        return None
-    value = (dotenv_values(env_file).get(cfg.api_key_env) if env_file.is_file() else None) or ""
-    if not value.strip():
-        raise ProviderKeyError(f"set {cfg.api_key_env} in .env")
-    return cfg.api_key_env, value
 
 
 def _permissions(mode: str, tokens_dir: Path, tickets_dir: Path) -> list[dict[str, str]]:
@@ -49,7 +31,8 @@ def _permissions(mode: str, tokens_dir: Path, tickets_dir: Path) -> list[dict[st
 
 
 def config(mode: str, model: str, catalog: Catalog, harness_env: dict[str, str], python: Path,
-           tokens_dir: Path, tickets_dir: Path, prompt_file: Path, skills_dir: Path) -> dict:
+           tokens_dir: Path, tickets_dir: Path, prompt_file: Path, skills_dir: Path,
+           proxy_url: str | None = None, proxy_token: str | None = None) -> dict:
     data: dict = {}
     name, _, model_id = model.partition("/") if model else ("", "", "")
     if model:
@@ -79,6 +62,11 @@ def config(mode: str, model: str, catalog: Catalog, harness_env: dict[str, str],
             "settings": {"baseURL": p.base_url},
             "env": [p.api_key_env] if p.api_key_env else [],
         }
+    if model and proxy_url and proxy_token:
+        # Through the proxy: it adds the real key. The base is the proxy's alone: the proxy appends
+        # the provider's own base (Anthropic's /v1 included) to the path OpenCode asks for.
+        entry = {**entry, "settings": {**entry.get("settings", {}), "baseURL": f"{proxy_url}/p/{name}",
+                                       "apiKey": proxy_token}, "env": []}
     if model:
         data["providers"] = {name: {**entry, "models": {model_id: {}}}}
     return data

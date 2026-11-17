@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from app.operator.agents.opencode_config import ProviderKeyError, config, provider_key
+from app.operator.agents.opencode_config import ProviderKeyError, config
 from app.providers.catalog import Catalog
 
 REPO = Path(__file__).resolve().parents[3]
@@ -76,21 +76,6 @@ def test_only_the_chosen_providers_entry_is_written(tmp_path):
     assert "null" not in json.dumps(c)
 
 
-def test_provider_key(cat, tmp_path):
-    env = tmp_path / ".env"; env.write_text("OPENAI_API_KEY=sk-test\nTOGETHER_API_KEY=\n")
-    assert provider_key("openai/gpt-5.4-mini", cat, env) == ("OPENAI_API_KEY", "sk-test")
-    assert provider_key("local/qwen", cat, env) is None
-    assert provider_key("", cat, env) is None
-    with pytest.raises(ProviderKeyError, match="set DEEPINFRA_API_KEY in .env"):
-        provider_key("deepinfra/x", cat, env)
-    with pytest.raises(ProviderKeyError, match="set TOGETHER_API_KEY in .env"):
-        provider_key("together/x", cat, env)
-    with pytest.raises(ProviderKeyError, match="set OPENAI_API_KEY in .env"):
-        provider_key("openai/x", cat, tmp_path / "missing.env")
-    with pytest.raises(ProviderKeyError, match="nope is not in config/models.yaml"):
-        provider_key("nope/x", cat, env)
-
-
 def test_config_never_contains_the_key(cat, tmp_path):
     c = config("edit", "openai/gpt-5.4-mini", cat, {}, Path("/py"), tmp_path, tmp_path, tmp_path / "p.md", tmp_path)
     assert "sk-" not in json.dumps(c)
@@ -117,3 +102,24 @@ def test_opencode_may_use_only_the_chosen_model(cat, tmp_path):
         assert c["providers"][provider]["models"] == {model_id: {}}
     c = config("edit", "", cat, *args)
     assert "small_model" not in c and "enabled_providers" not in c
+
+
+def test_config_points_provider_at_proxy(cat, tmp_path):
+    args = ({}, Path("/py"), tmp_path, tmp_path, tmp_path / "p.md", tmp_path)
+    proxy = {"proxy_url": "http://127.0.0.1:7777", "proxy_token": "tok-1"}
+    # built in providers get an entry now: models, the proxy as base, the token as key, no env
+    for model, provider, model_id in (("openai/gpt-5.4-mini", "openai", "gpt-5.4-mini"),
+                                      ("anthropic/claude-opus-5-5", "anthropic", "claude-opus-5-5"),
+                                      ("openrouter/x/y", "openrouter", "x/y")):
+        p = config("edit", model, cat, *args, **proxy)["providers"][provider]
+        assert p == {"settings": {"baseURL": f"http://127.0.0.1:7777/p/{provider}", "apiKey": "tok-1"},
+                     "env": [], "models": {model_id: {}}}
+    c = config("edit", "deepinfra/zai-org/GLM-4.6", cat, *args, **proxy)
+    assert c["providers"]["deepinfra"] == {
+        "package": "@opencode/ai/providers/openai-compatible",
+        "settings": {"baseURL": "http://127.0.0.1:7777/p/deepinfra", "apiKey": "tok-1"},
+        "env": [], "models": {"zai-org/GLM-4.6": {}}}
+    assert list(c["providers"]) == ["deepinfra"]
+    assert "https://api.deepinfra.com" not in json.dumps(c)
+    # without a token (a local provider) the entry is as before
+    assert "apiKey" not in json.dumps(config("edit", "local/qwen", cat, *args))
