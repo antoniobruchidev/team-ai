@@ -79,7 +79,7 @@ interface TerminalPaneProps {
   onScreen?: (lines: string[]) => void
 }
 
-/** Floating window over the canvas showing the Operator's session (Claude Code or OpenCode). */
+/** Floating window over the canvas showing the Operator's session (Claude Code, OpenCode or Codex). */
 export default function TerminalPane({ slug, popout, readOnly, fill, onScreen }: TerminalPaneProps) {
   const onScreenRef = useRef(onScreen)
   useEffect(() => {

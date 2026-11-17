@@ -911,7 +911,7 @@ def test_status_reports_agent_and_model(client):
 
 
 def test_set_agent_rejects_unknown_agent(client):
-    r = client.put("/api/workflows/flow/operator/agent", json={"agent": "codex", "model": ""})
+    r = client.put("/api/workflows/flow/operator/agent", json={"agent": "gemini", "model": ""})
     assert r.status_code == 422
 
 

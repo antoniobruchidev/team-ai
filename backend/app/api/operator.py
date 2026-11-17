@@ -33,7 +33,7 @@ class ModeRequest(BaseModel):
 
 
 class AgentRequest(BaseModel):
-    agent: Literal["claude_code", "opencode"]
+    agent: Literal["claude_code", "opencode", "codex"]
     model: str = ""
 
 

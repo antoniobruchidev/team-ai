@@ -3,11 +3,12 @@
 from app.config import Settings
 from app.operator.agents.base import Launched, LaunchContext, OperatorAgent
 from app.operator.agents.claude_code import ClaudeCodeAgent
+from app.operator.agents.codex import CodexAgent
 from app.operator.agents.opencode import OpenCodeAgent
 from app.operator.launcher import Launcher
 from app.providers.catalog import Catalog
 
-__all__ = ["ClaudeCodeAgent", "LaunchContext", "Launched", "OpenCodeAgent", "OperatorAgent", "get_agent"]
+__all__ = ["ClaudeCodeAgent", "CodexAgent", "LaunchContext", "Launched", "OpenCodeAgent", "OperatorAgent", "get_agent"]
 
 
 def get_agent(name: str, settings: Settings, launcher: Launcher | None = None) -> OperatorAgent:
@@ -17,4 +18,6 @@ def get_agent(name: str, settings: Settings, launcher: Launcher | None = None) -
         return ClaudeCodeAgent(settings, launcher)
     if name == "opencode":
         return OpenCodeAgent(settings, Catalog(settings.models_yaml), launcher)
+    if name == "codex":
+        return CodexAgent(settings, launcher)
     raise KeyError(name)

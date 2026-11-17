@@ -1,4 +1,6 @@
+import platform
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -58,3 +60,141 @@ def test_a_flag_without_its_value_prints_the_usage(flag):
     r = subprocess.run(["bash", str(SCRIPT), "--print-sudoers", flag], capture_output=True, text=True, timeout=30)
     assert r.returncode == 2
     assert "usage:" in r.stderr and "unbound variable" not in r.stderr
+
+
+def fake_codex_npm(tmp_path: Path) -> Path:
+    """An npm layout like `npm i @openai/codex`: .bin/codex -> the Node wrapper, platform package beside it."""
+    triple, pkg = (("aarch64-unknown-linux-musl", "codex-linux-arm64") if platform.machine() in ("aarch64", "arm64")
+                   else ("x86_64-unknown-linux-musl", "codex-linux-x64"))
+    nm = tmp_path / "prefix/node_modules"
+    (nm / "@openai/codex/bin").mkdir(parents=True)
+    (nm / "@openai/codex/bin/codex.js").write_text("")
+    native = nm / "@openai" / pkg / "vendor" / triple / "bin" / "codex"
+    native.parent.mkdir(parents=True)
+    native.write_text("")
+    native.chmod(0o755)
+    (nm / ".bin").mkdir()
+    (nm / ".bin/codex").symlink_to("../@openai/codex/bin/codex.js")
+    return nm / ".bin/codex"
+
+
+def test_print_sudoers_with_codex_lists_it(tmp_path):
+    out = print_sudoers("--codex", str(fake_codex_npm(tmp_path)))
+    first = out.splitlines()[0]
+    assert first.endswith("/var/lib/harness-operator/.local/bin/claude, /usr/bin/kill, /var/lib/harness-operator/.local/bin/codex")
+    keep = [ln for ln in out.splitlines() if ln.startswith("Defaults!/var/lib/harness-operator/.local/bin/codex env_keep += ")]
+    assert keep == ['Defaults!/var/lib/harness-operator/.local/bin/codex env_keep += '
+                    '"HARNESS_API HARNESS_OPERATOR_TOKEN HARNESS_SLUG HARNESS_AGENT PYTHONPATH HARNESS_CODEX_WS_TOKEN"']
+
+
+def test_print_sudoers_with_the_native_binary_path(tmp_path):
+    npm_bin = fake_codex_npm(tmp_path)
+    native = next(npm_bin.parents[1].glob("@openai/codex-linux-*/vendor/*/bin/codex"))
+    assert "/.local/bin/codex" in print_sudoers("--codex", str(native))
+
+
+def test_codex_path_that_is_not_codex_fails_naming_it(tmp_path):
+    r = subprocess.run(["bash", str(SCRIPT), "--print-sudoers", "--codex", "/usr/bin/true"],
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 1
+    assert "/usr/bin/true" in r.stderr
+
+
+def test_codex_wrapper_without_its_platform_package_fails(tmp_path):
+    npm_bin = fake_codex_npm(tmp_path)
+    shutil.rmtree(next(npm_bin.parents[1].glob("@openai/codex-linux-*")))
+    r = subprocess.run(["bash", str(SCRIPT), "--print-sudoers", "--codex", str(npm_bin)],
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 1 and str(npm_bin) in r.stderr
+
+
+def test_rerun_without_codex_keeps_the_rule_while_the_copy_exists(tmp_path):
+    installed = tmp_path / "var/lib/harness-operator/.local/bin/codex"
+    installed.parent.mkdir(parents=True)
+    installed.write_text("")
+    r = subprocess.run(["bash", str(SCRIPT), "--print-sudoers", "--owner", "someone"],
+                       capture_output=True, text=True, timeout=30,
+                       env={"PATH": "/usr/bin:/bin", "SETUP_OPERATOR_TEST_ROOT": str(tmp_path)})
+    assert r.returncode == 0, r.stderr
+    assert "/var/lib/harness-operator/.local/bin/claude, /usr/bin/kill, /var/lib/harness-operator/.local/bin/codex" in r.stdout
+    assert "Defaults!/var/lib/harness-operator/.local/bin/codex env_keep += " in r.stdout
+    assert "opencode" not in r.stdout
+    assert str(tmp_path) not in r.stdout
+
+
+def test_codex_missing_value_prints_usage():
+    r = subprocess.run(["bash", str(SCRIPT), "--print-sudoers", "--codex"], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 2
+    assert "usage:" in r.stderr and "--codex PATH" in r.stderr and "unbound variable" not in r.stderr
+
+
+def _block(start: str, end: str) -> str:
+    text = SCRIPT.read_text()
+    i = text.index(start)
+    return text[i:text.index(end, i)]
+
+
+def run_codex_step(tmp_path: Path, **env: str) -> tuple[subprocess.CompletedProcess, list[list[str]], Path]:
+    """Step 3c alone, not as root: shims log each install/chown/cp/mv and drop the ownership
+    (-o/-g, chown) a non-root run cannot set. Returns the run, the logged calls and $OP_HOME."""
+    shims, log, home, tmp = tmp_path / "shims", tmp_path / "calls.log", tmp_path / "home", tmp_path / "t"
+    for d in (shims, home / ".local" / "bin", tmp):
+        d.mkdir(parents=True, exist_ok=True)
+    for name in ("install", "chown", "cp", "mv"):
+        real = shutil.which(name, path="/usr/bin:/bin")
+        shim = shims / name
+        shim.write_text(f"""#!/bin/bash
+printf '%s\\0' {name} "$@" >> "$SHIM_LOG"; printf '\\n' >> "$SHIM_LOG"
+[ "{name}" = cp ] && [ -n "${{SHIM_FAIL_CP:-}}" ] && exit 1
+[ "{name}" = chown ] && exit 0
+args=(); skip=0
+for a in "$@"; do
+  if [ $skip = 1 ]; then skip=0; continue; fi
+  if [ "{name}" = install ] && {{ [ "$a" = -o ] || [ "$a" = -g ]; }}; then skip=1; continue; fi
+  args+=("$a")
+done
+exec {real} "${{args[@]}}"
+""")
+        shim.chmod(0o755)
+    src = tmp_path / "prefix/node_modules/.bin/codex"
+    if not src.is_symlink():
+        src = fake_codex_npm(tmp_path)
+    script = tmp_path / "step3c.sh"
+    script.write_text("set -euo pipefail\n" + _block("resolve_codex_vendor() {", "\n# The sudo rules")
+                      + "\n" + _block("# 3c.", "# 4."))
+    run = subprocess.run(
+        ["bash", str(script)], capture_output=True, text=True, timeout=30,
+        env={"PATH": f"{shims}:/usr/bin:/bin", "SHIM_LOG": str(log), "TMPDIR": str(tmp),
+             "OP_HOME": str(home), "OP_USER": "harness-operator",
+             "CODEX_SRC": str(src), **env})
+    calls = [line.split("\0")[:-1] for line in log.read_text().splitlines()] if log.exists() else []
+    return run, calls, home
+
+
+def test_codex_copy_is_root_owned_and_staged_outside_the_operators_home(tmp_path):
+    run, calls, home = run_codex_step(tmp_path)
+    assert run.returncode == 0, run.stderr
+    lib = home / ".local" / "lib" / "codex"
+    for call in calls:
+        name, args = call[0], call[1:]
+        if name == "cp":  # root copies only into its own staging dir
+            assert not args[-1].startswith(str(home)), call
+        if name in ("chown", "install") and any(str(lib) in a for a in args) or name == "chown":
+            assert "harness-operator" not in " ".join(args), call
+    assert any(c[0] == "chown" and c[1:3] == ["-R", "root:root"] for c in calls)
+    # The source's own modes may be group-writable (umask 002); the copy is not.
+    assert all(p.stat().st_mode & 0o022 == 0 for p in [lib, *lib.rglob("*")])
+    assert any(c[0] == "mv" and c[-1] == str(lib) for c in calls)
+    assert (lib / "bin" / "codex").is_file() and lib.stat().st_mode & 0o777 == 0o755
+    assert f"exec {lib}/bin/codex" in (home / ".local" / "bin" / "codex").read_text()
+    assert list((tmp_path / "t").iterdir()) == []  # the staging dir is gone
+    run, _, _ = run_codex_step(tmp_path)  # a re-run replaces the copy
+    assert run.returncode == 0, run.stderr
+    assert (lib / "bin" / "codex").is_file() and not (lib / "codex").exists()
+
+
+def test_a_failed_codex_copy_leaves_no_staging_dir(tmp_path):
+    run, _, home = run_codex_step(tmp_path, SHIM_FAIL_CP="1")
+    assert run.returncode != 0
+    assert list((tmp_path / "t").iterdir()) == []
+    assert not (home / ".local" / "lib" / "codex").exists()

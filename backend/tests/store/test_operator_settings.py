@@ -55,7 +55,7 @@ async def test_set_operator_agent_keeps_mode(store):
 
 async def test_set_operator_agent_rejects_unknown(store):
     with pytest.raises(ValueError):
-        await store.set_operator_agent("wf", "codex", "", "owner")
+        await store.set_operator_agent("wf", "gemini", "", "owner")
 
 
 async def test_last_session_per_agent(store):

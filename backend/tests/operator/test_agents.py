@@ -46,7 +46,16 @@ def test_get_agent_names():
     s = Settings()
     assert get_agent("claude_code", s).name == "claude_code"
     with pytest.raises(KeyError):
-        get_agent("codex", s)
+        get_agent("gemini", s)
+
+
+def test_get_agent_codex():
+    a = get_agent("codex", Settings())
+    assert a.name == "codex" and a.pushes_wakes and not a.writes_to_pane and not a.has_menus
+    assert a.valid_session_id("019a3c1e-5b7d-7c3e-8a10-0123456789ab")
+    assert a.valid_session_id("5E1F0C2A-9B7D-4C3E-8A10-0123456789AB")
+    assert not a.valid_session_id("ses_abc") and not a.valid_session_id("5e1f0c2a-9b7d-4c3e-8a10")
+    assert a.resumable("x", True) is True and a.resumable("x", False) is False
 
 
 def test_claude_session_id_rule():

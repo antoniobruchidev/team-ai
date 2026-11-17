@@ -21,7 +21,7 @@ export const modeLimit = (status: OperatorStatus | null): string => {
     : NO_OS_USER_NOTE
 }
 
-export const AGENT_LABEL: Record<OperatorAgent, string> = { claude_code: 'Claude Code', opencode: 'OpenCode' }
+export const AGENT_LABEL: Record<OperatorAgent, string> = { claude_code: 'Claude Code', opencode: 'OpenCode', codex: 'Codex' }
 
 /** Shown in 2b (own OS user) for OpenCode, whose key sits in the server's environment. */
 export const KEY_NOTE = "This Operator can read its provider's API key. Set a spending cap on it."

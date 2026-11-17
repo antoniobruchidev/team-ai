@@ -28,10 +28,11 @@ def _write_wrapper(path: Path, body: str) -> Path:
 
 
 def as_operator_user(settings: Settings, tmp_path: Path, monkeypatch, *, claude: str | None = None,
-                     opencode: Path | None = None) -> Settings:
+                     opencode: Path | None = None,
+                     codex: Path | None = None) -> Settings:
     """`settings` with the Operator running as harness-operator: `claude` (Python source) and
-    `opencode` (a script run with runpy) become executable wrappers in tmp_path/bin."""
-    import app.operator.agents.opencode as oc
+    `opencode` and `codex` (scripts run with runpy) become executable wrappers in tmp_path/bin."""
+    import app.operator.agents.server_proc as oc
 
     real_pid_uid, real_pid_uids, real_comm = oc._pid_uid, oc._pid_uids, oc._comm
     monkeypatch.setattr(oc, "_user_uid", lambda user: os.getuid() if user == OPERATOR_USER else None)
@@ -52,4 +53,7 @@ def as_operator_user(settings: Settings, tmp_path: Path, monkeypatch, *, claude:
     if opencode is not None:
         update["operator_opencode"] = _write_wrapper(
             bin_dir / "opencode", f"import runpy\nrunpy.run_path({str(opencode)!r}, run_name='__main__')\n")
+    if codex is not None:
+        update["operator_codex"] = _write_wrapper(
+            bin_dir / "codex", f"import runpy\nrunpy.run_path({str(codex)!r}, run_name='__main__')\n")
     return settings.model_copy(update=update)

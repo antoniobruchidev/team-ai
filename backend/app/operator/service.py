@@ -12,7 +12,7 @@ from app.config import Settings
 from app.operator import files, wake_feed
 from app.operator.agents import get_agent
 from app.operator.agents.base import Launched, LaunchContext, OperatorAgent
-from app.operator.agents.opencode import kill_leftover_server
+from app.operator.agents.server_proc import kill_leftover_server
 from app.operator.mcp_server import proc_parent
 from app.operator.wake import bus_key
 from app.operator.launcher import Launcher, PtyProcess
@@ -25,6 +25,7 @@ log = logging.getLogger(__name__)
 SCROLLBACK_BYTES = 64 * 1024
 STOP_GRACE_S = 5.0  # between the hang-up (or SIGTERM) and the kill
 KILL_WAIT_S = 5.0  # after the kill; a session still alive then is abandoned, never waited on
+_SERVER_NAMES = {"opencode": "OpenCode", "codex": "Codex"}  # an agent's background server, for the logs
 # Start's refusal without setup 2b: the Operator never runs as the owner.
 NO_2B = ("The Operator runs as its own OS user: run sudo scripts/setup-operator-user.sh, then set the "
          "variables it prints in .env (see docs/guide/operator.md).")
@@ -74,7 +75,7 @@ class OperatorService:
     async def clear_leftovers(self) -> None:
         """At boot, before any Start: a session the previous backend left running (a crash, a
         kill -9) is gone, so its operator token is revoked and its mcp.json deleted. An OpenCode
-        server it left (its own session, holding the provider key), as its session row records
+        or Codex server it left (holding the session), as its session row records
         it, is killed. A row with no OS user (an Operator that ran as the owner) is never
         signalled: its record is cleared."""
         self.tokens.revoke_all_operators()
@@ -83,13 +84,15 @@ class OperatorService:
         # From the backend's own database only: nothing under the operator dir (which the
         # operator user can write in 2b) decides what is signalled.
         for row in await self.run_store.operator_sessions_with_server():
+            what = _SERVER_NAMES.get(row["agent"], row["agent"])
             try:
                 if not row["os_user"]:
-                    log.warning("leftover OpenCode server pid %s from an Operator that ran as the owner "
-                                "is not signalled; stop it by hand", row["server_pid"])
+                    log.warning("leftover %s server pid %s from an Operator that ran as the owner "
+                                "is not signalled; stop it by hand", what, row["server_pid"])
                     await self.run_store.operator_session_clear_server(row["id"])
                     continue
-                if await kill_leftover_server(self.settings, int(row["server_pid"]), int(row["server_start"])):
+                if await kill_leftover_server(self.settings, int(row["server_pid"]), int(row["server_start"]),
+                                              what):
                     await self.run_store.operator_session_clear_server(row["id"])
             except Exception:  # noqa: BLE001 - one workflow's leftover must not stop the boot
                 log.exception("operator leftover server of session %s not cleared", row["id"])
