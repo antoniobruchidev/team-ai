@@ -39,7 +39,7 @@ from app.operator.routing import Router
 from app.operator.replies import ReplyService
 from app.operator.telegram import NotPaired, TelegramError, TelegramService
 from app.operator.wake import WakeService
-from app.providers.catalog import Catalog
+from app.providers.catalog_store import CatalogStore
 from app import sandbox as sandbox_mod
 from app.store.bus import Bus
 from app.store.runs import RunStore
@@ -262,7 +262,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings.user_workflows_dir or settings.data_dir / "workflows", examples=settings.workflows_dir
     )
     app.state.workflow_bus = Bus()
-    app.state.catalog = Catalog(app.state.settings.models_yaml)
+    app.state.catalog_store = CatalogStore(settings.models_yaml, settings.local_models_yaml)
+    app.state.catalog = app.state.catalog_store.catalog
     app.state.tokens = TokenStore(app.state.settings.tokens_dir)
     app.state.secrets = SecretStore(app.state.settings.tokens_dir / "secrets.json")
     app.state.library = LibraryStore(settings.data_dir / "library")

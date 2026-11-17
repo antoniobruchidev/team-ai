@@ -1,0 +1,184 @@
+import os
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from app.providers.catalog_store import CatalogEditError, CatalogStore, DriftError
+
+SHARED = """\
+providers:
+  openai:
+    kind: openai_compat
+    base_url: https://api.openai.example/v1
+    api_key_env: OPENAI_API_KEY
+  deepinfra:
+    kind: openai_compat
+    base_url: https://deepinfra.example/v1
+models:
+  - id: gpt-x
+    provider: openai
+    input_per_m: 1.0
+    output_per_m: 2.0
+  - id: x
+    provider: deepinfra
+    input_per_m: 0.1
+    output_per_m: 0.2
+  - id: y
+    provider: deepinfra
+    input_per_m: 0.1
+    output_per_m: 0.2
+"""
+LOCAL = """\
+providers:
+  box:
+    kind: openai_compat
+    base_url: http://box.lan/v1
+models:
+  - id: x
+    provider: deepinfra
+    input_per_m: 9.0
+    output_per_m: 9.0
+  - id: m
+    provider: box
+"""
+PRICES = {"input_per_m": 0.5, "output_per_m": 1.5}
+USAGE = SimpleNamespace(input_tokens=10, output_tokens=10)
+
+
+@pytest.fixture
+def store(tmp_path):
+    (tmp_path / "models.yaml").write_text(SHARED)
+    return CatalogStore(tmp_path / "models.yaml", tmp_path / "local-models.yaml")
+
+
+@pytest.fixture
+def both(tmp_path):
+    (tmp_path / "models.yaml").write_text(SHARED)
+    (tmp_path / "local-models.yaml").write_text(LOCAL)
+    return CatalogStore(tmp_path / "models.yaml", tmp_path / "local-models.yaml")
+
+
+def _read(store, which="shared"):
+    return yaml.safe_load(store.paths[which].read_text())
+
+
+def test_put_model_writes_and_swaps(store):
+    live = store.catalog
+    store.put_model("deepinfra", "nvidia/N", PRICES, "shared")
+    assert any(m["id"] == "nvidia/N" for m in _read(store)["models"])
+    assert live.find("deepinfra", "nvidia/N").output_per_m == 1.5
+    assert store.catalog is live
+    assert store.paths["shared"].read_text().startswith("# Prices are USD per 1M tokens. Edited by Settings")
+
+
+def test_save_refused_when_file_changed_on_disk(store):
+    with store.paths["shared"].open("a") as f:
+        f.write("# hand edit\n")
+    with pytest.raises(DriftError) as e:
+        store.put_model("deepinfra", "n", PRICES, "shared")
+    assert str(e.value) == "config/models.yaml changed on disk; reload Settings"
+    assert store.paths["shared"].read_text().endswith("# hand edit\n")
+    store.reload()
+    store.put_model("deepinfra", "n", PRICES, "shared")
+
+
+def test_touch_without_change_is_not_drift(store):
+    os.utime(store.paths["shared"], (1, 1))
+    store.put_model("deepinfra", "n", PRICES, "shared")
+
+
+def test_atomic_write_leaves_no_temp(store):
+    store.put_model("deepinfra", "n", PRICES, "shared")
+    store.put_provider("box", "openai_compat", "http://box.lan/v1", "local")
+    assert sorted(p.name for p in store.paths["shared"].parent.iterdir()) == ["local-models.yaml", "models.yaml"]
+
+
+def test_local_file_created_on_first_local_save(store):
+    before = store.paths["shared"].read_bytes()
+    assert not store.paths["local"].exists()
+    store.put_provider("box", "openai_compat", "http://box.lan/v1", "local")
+    assert store.paths["local"].exists()
+    assert store.paths["shared"].read_bytes() == before
+    assert store.catalog.source_of_provider("box") == "local"
+
+
+def test_move_provider_to_local_takes_models(store):
+    store.move_provider("deepinfra", "local")
+    assert [m["id"] for m in _read(store, "local")["models"]] == ["x", "y"]
+    assert "deepinfra" not in _read(store)["providers"]
+    assert all(m["provider"] != "deepinfra" for m in _read(store)["models"])
+    assert store.catalog.source_of_model("deepinfra", "y") == "local"
+
+
+def test_move_provider_to_shared_leaves_local_models(both):
+    both.move_provider("box", "shared")
+    assert "box" in _read(both)["providers"]
+    assert [m["id"] for m in _read(both, "local")["models"]] == ["x", "m"]
+    assert both.catalog.source_of_provider("box") == "shared"
+    assert both.catalog.source_of_model("box", "m") == "local"
+
+
+def test_move_model(both):
+    both.move_model("box", "m", "shared")
+    assert both.catalog.source_of_model("box", "m") == "shared"
+
+
+def test_delete_then_lookup_is_clean(store):
+    store.delete_model("deepinfra", "x")
+    assert store.catalog.find("deepinfra", "x") is None
+    assert store.catalog.cost("deepinfra", "x", USAGE) == 0.0
+
+
+def test_delete_local_unshadows_shared(both):
+    assert both.catalog.find("deepinfra", "x").input_per_m == 9.0
+    both.delete_model("deepinfra", "x")
+    assert both.catalog.find("deepinfra", "x").input_per_m == 0.1
+
+
+def test_delete_provider_counts_models(store):
+    assert store.delete_provider("deepinfra") == 2
+    assert "deepinfra" not in store.catalog.providers
+
+
+def test_delete_last_local_entries_writes_empty(both):
+    both.delete_provider("box")
+    both.delete_model("deepinfra", "x")
+    assert both.paths["local"].read_text() == "providers: {}\nmodels: []\n"
+
+
+@pytest.mark.parametrize("call", [
+    lambda s: s.put_provider("p", "fake", None, "shared"),
+    lambda s: s.put_provider("p", "openai_compat", "ftp://x", "shared"),
+    lambda s: s.put_provider("Bad Name", "openai_compat", "http://x.example", "shared"),
+    lambda s: s.put_model("deepinfra", "n", {"input_per_m": -1}, "shared"),
+    lambda s: s.put_model("deepinfra", "n", {"input_per_m": float("inf")}, "shared"),
+    lambda s: s.put_model("nope", "n", PRICES, "shared"),
+    lambda s: s.put_model("deepinfra", "deepinfra/", PRICES, "shared"),
+])
+def test_validation_errors(store, call):
+    before = store.paths["shared"].read_bytes()
+    with pytest.raises(CatalogEditError):
+        call(store)
+    assert store.paths["shared"].read_bytes() == before
+
+
+def test_none_price_omitted_and_prefix_stripped(store):
+    store.put_model("deepinfra", "deepinfra/z", {"input_per_m": 1, "output_per_m": 2, "cache_read_per_m": None}, "shared")
+    z = next(m for m in _read(store)["models"] if m["id"] == "z")
+    assert "cache_read_per_m" not in z and z["input_per_m"] == 1.0
+
+
+def test_unparseable_file_refuses_save(both):
+    both.paths["shared"].write_text("providers: [\n")
+    both.reload()
+    with pytest.raises(CatalogEditError, match="config/models.yaml does not parse: fix it by hand, then Reload"):
+        both.put_model("box", "q", PRICES, "shared")
+    both.put_model("box", "q", PRICES, "local")
+    assert both.catalog.find("box", "q") is not None
+
+
+def test_keeps_api_key_env(store):
+    store.put_provider("openai", "openai_compat", "https://other.example/v1", "shared")
+    assert _read(store)["providers"]["openai"]["api_key_env"] == "OPENAI_API_KEY"
+    assert store.catalog.providers["openai"].base_url == "https://other.example/v1"

@@ -17,7 +17,7 @@ def get_agent(name: str, settings: Settings, launcher: Launcher | None = None) -
     if name == "claude_code":
         return ClaudeCodeAgent(settings, launcher)
     if name == "opencode":
-        return OpenCodeAgent(settings, Catalog(settings.models_yaml), launcher)
+        return OpenCodeAgent(settings, Catalog(settings.models_yaml, settings.local_models_yaml), launcher)
     if name == "codex":
         return CodexAgent(settings, launcher)
     raise KeyError(name)

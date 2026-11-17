@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     # The user's workflows (gitignored); None means data_dir / "workflows".
     user_workflows_dir: Path | None = None
     models_yaml: Path = REPO / "config" / "models.yaml"
+    local_models_yaml: Path = REPO / "config" / "local-models.yaml"  # this machine's own models; gitignored
     env_file: Path = REPO / ".env"
     frontend_dist: Path = REPO / "frontend" / "dist"
     # Origins whose pages may use the owner cookie for writes and WebSockets.
