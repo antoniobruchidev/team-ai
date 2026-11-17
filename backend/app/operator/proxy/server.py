@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 
 import anyio
 import httpx
@@ -57,6 +58,33 @@ def _candidate_tokens(request: Request):
             yield kind, t
 
 
+def _mask(text: str, secrets_: list[str]) -> str:
+    """Replace the key, and any whitespace- or quote-delimited token ending in its last four characters
+    (providers echo masked keys such as sk-proj-****abcd)."""
+    for s in secrets_:
+        text = text.replace(s, "***")
+        if len(s) >= 8:
+            text = re.sub(r"[^\s\"']*" + re.escape(s[-4:]) + r"[.,;:!?)\]}]*(?![^\s\"'])", "***", text)
+    return text
+
+
+class _Relay(StreamingResponse):
+    """Owns the cleanup: Starlette may cancel before the body generator is ever entered."""
+
+    def __init__(self, finish, gen, **kw):
+        super().__init__(gen, **kw)
+        self._finish, self._gen = finish, gen
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                with contextlib.suppress(Exception):
+                    await self._gen.aclose()
+                await self._finish()
+
+
 class _Server(uvicorn.Server):
     def capture_signals(self):  # the backend owns the process's signals
         return contextlib.nullcontext()
@@ -75,7 +103,7 @@ class ProxyServer:
         self.url = ""
 
     async def start(self, port: int) -> None:
-        config = uvicorn.Config(self.app, host="127.0.0.1", port=port, log_level="warning",
+        config = uvicorn.Config(self.app, host="127.0.0.1", port=port, log_config=None,
                                 lifespan="off", timeout_graceful_shutdown=2)
         server = _Server(config)
         task = asyncio.create_task(server.serve())
@@ -165,43 +193,16 @@ class ProxyServer:
                 raw = await resp.aread()
             finally:
                 await resp.aclose()
-            text = raw.decode("utf-8", "replace")
-            for s in secrets_:
-                text = text.replace(s, "***")
+            text = _mask(raw.decode("utf-8", "replace"), secrets_)
             log.info("proxy %s %s %s cost=0", grant.slug, rest, resp.status_code)
             out_headers.pop("set-cookie", None)
             return Response(text.encode(), status_code=resp.status_code, headers=out_headers)
 
-        return StreamingResponse(self._relay(resp, grant, rest, body, payload, strip),
-                                 status_code=resp.status_code, headers=out_headers)
+        relay = self._relay(resp, grant, rest, body, payload, strip)
+        return _Relay(relay.finish, relay.body(), status_code=resp.status_code, headers=out_headers)
 
-    async def _relay(self, resp: httpx.Response, grant: Grant, rest: str, body: bytes,
-                     payload: dict | None, strip: bool):
-        sse = "text/event-stream" in resp.headers.get("content-type", "")
-        billed = rest in BILLED
-        stream = StreamUsage(grant.kind, rest, strip_usage_chunk=strip) if sse and billed else None
-        whole: list[bytes] = []
-        try:
-            async for chunk in resp.aiter_bytes():
-                if stream is not None:
-                    chunk = stream.feed(chunk)
-                elif billed:
-                    whole.append(chunk)
-                if chunk:
-                    yield chunk
-            if stream is not None:
-                tail = stream.flush()
-                if tail:
-                    yield tail
-        finally:
-            # Runs also when the client went away: charge what was seen, close the upstream.
-            if billed:
-                usage = stream.result() if stream is not None else usage_from_body(
-                    grant.kind, rest, b"".join(whole))
-                self._charge(grant, rest, resp.status_code, usage, body, payload)
-            with anyio.CancelScope(shield=True):
-                with contextlib.suppress(Exception):
-                    await resp.aclose()
+    def _relay(self, resp, grant, rest, body, payload, strip):
+        return _RelayState(self, resp, grant, rest, body, payload, strip)
 
     def _charge(self, grant: Grant, rest: str, status: int, usage: Usage | None, body: bytes,
                 payload: dict | None) -> None:
@@ -222,3 +223,45 @@ class ProxyServer:
             amount = cost(usage, grant.input_per_m, grant.output_per_m)
             grant.spent += amount
         log.info("proxy %s %s %s cost=%.6f", grant.slug, rest, status, amount)
+
+
+class _RelayState:
+    def __init__(self, proxy: ProxyServer, resp: httpx.Response, grant: Grant, rest: str, body: bytes,
+                 payload: dict | None, strip: bool):
+        self.proxy, self.resp, self.grant, self.rest = proxy, resp, grant, rest
+        self.request_body, self.payload = body, payload
+        self.billed = rest in BILLED
+        sse = "text/event-stream" in resp.headers.get("content-type", "")
+        self.stream = StreamUsage(grant.kind, rest, strip_usage_chunk=strip) if sse and self.billed else None
+        self.whole: list[bytes] = []
+        self.finished = False
+
+    async def body(self):
+        try:
+            async for chunk in self.resp.aiter_bytes():
+                if self.stream is not None:
+                    chunk = self.stream.feed(chunk)
+                elif self.billed:
+                    self.whole.append(chunk)
+                if chunk:
+                    yield chunk
+            if self.stream is not None:
+                tail = self.stream.flush()
+                if tail:
+                    yield tail
+        finally:
+            await self.finish()
+
+    async def finish(self) -> None:
+        """Charge what was seen and close the upstream, once, however the response ended."""
+        if self.finished:
+            return
+        self.finished = True
+        if self.billed:
+            usage = self.stream.result() if self.stream is not None else usage_from_body(
+                self.grant.kind, self.rest, b"".join(self.whole))
+            self.proxy._charge(self.grant, self.rest, self.resp.status_code, usage, self.request_body,
+                               self.payload)
+        with anyio.CancelScope(shield=True):
+            with contextlib.suppress(Exception):
+                await self.resp.aclose()

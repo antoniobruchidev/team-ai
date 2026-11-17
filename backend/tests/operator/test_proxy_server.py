@@ -302,7 +302,8 @@ async def test_missing_usage_and_max_tokens_blocks():
 
 
 async def test_upstream_error_passes_through_uncounted():
-    err = json.dumps({"error": {"message": f"Incorrect API key provided: {KEY}"}}).encode()
+    err = json.dumps({"error": {"message": f"Incorrect API key provided: sk-real-****{KEY[-4:]}. "
+                                 f"You can find it at https://example.test/keys; key={KEY}"}}).encode()
     up = Upstream(status=401, body=err, headers={"content-type": "application/json"})
     grants, proxy = make(up)
     g = anth_grant(cap_usd=5.0)
@@ -310,7 +311,8 @@ async def test_upstream_error_passes_through_uncounted():
     async with client(proxy) as c:
         r = await c.post("/p/anthropic/messages", content=msg(), headers=a_headers(token))
     assert r.status_code == 401
-    assert KEY not in r.text and KEY[-4:] not in r.text.replace("***", "")
+    assert KEY not in r.text and KEY[-4:] not in r.text and "sk-real-****" not in r.text
+    assert "You can find it at https://example.test/keys" in r.text
     assert "***" in r.text
     assert g.spent == 0 and not g.blocked
 
@@ -423,3 +425,48 @@ async def test_listener_binds_loopback():
     with pytest.raises(httpx.ConnectError):
         async with httpx.AsyncClient() as c:
             await c.get(f"http://127.0.0.1:{port}/p/anthropic/models")
+
+
+async def test_disconnect_before_the_relay_starts_charges_once_and_closes_upstream():
+    import asyncio
+    stream = Hanging()
+    up = Upstream(headers={"content-type": "application/json"}, stream=stream)
+    grants, proxy = make(up)
+    g = anth_grant(cap_usd=5.0)
+    token = grants.issue(g)
+    body = msg().encode()
+    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1",
+             "method": "POST", "path": "/p/anthropic/messages", "raw_path": b"/p/anthropic/messages",
+             "query_string": b"", "scheme": "http", "server": ("127.0.0.1", 1), "client": ("127.0.0.1", 9),
+             "headers": [(k.lower().encode(), v.encode()) for k, v in a_headers(token).items()]}
+    state = {"body": False}
+
+    async def receive():
+        if not state["body"]:
+            state["body"] = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        await asyncio.sleep(30)  # a slow client: the disconnect lands while the response start is sent
+
+    await asyncio.wait_for(proxy.app(scope, receive, send), 5)
+    assert stream.closed.is_set()
+    assert g.spent == pytest.approx(cost(Usage(-(-len(body) // 4), 50), 3.0, 15.0))
+
+
+async def test_start_leaves_uvicorn_logging_alone():
+    def snap():
+        out = {}
+        for n in ("uvicorn", "uvicorn.error", "uvicorn.access", "uvicorn.asgi"):
+            lg = logging.getLogger(n)
+            out[n] = (lg.level, list(lg.handlers), lg.propagate, lg.disabled)
+        return out
+
+    before = snap()
+    grants, proxy = make(Upstream())
+    await proxy.start(0)
+    try:
+        assert snap() == before
+    finally:
+        await proxy.stop()
