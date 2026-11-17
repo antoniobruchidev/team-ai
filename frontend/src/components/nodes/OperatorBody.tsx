@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { AGENT_LABEL, DISCONNECTED_NOTE, KEY_NOTE, modeLimit, useOperator } from '../../store/operator'
+import { AGENT_LABEL, DEFAULT_CAP_USD, DISCONNECTED_NOTE, KEY_NOTE, modeLimit, useOperator } from '../../store/operator'
 import { useRun } from '../../store/run'
 import { useWorkflow } from '../../store/workflow'
 import { api } from '../../api/client'
@@ -23,9 +23,12 @@ export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
   const [acking, setAcking] = useState(false)
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [modelDraft, setModelDraft] = useState<string | null>(null)
+  const [capDraft, setCapDraft] = useState<string | null>(null)
   const [suggestions, setSuggestions] = useState<string[]>([])
   const agent = status?.agent ?? 'claude_code'
   const savedModel = status?.model ?? ''
+  // Every save sends the current cap: the backend resets an omitted one to its default. null is a cleared cap.
+  const savedCap = status?.cap_usd === undefined ? DEFAULT_CAP_USD : status.cap_usd
 
   useEffect(() => {
     if (!slug) return
@@ -47,7 +50,14 @@ export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
   const stop_ = (e: React.SyntheticEvent) => e.stopPropagation()
   const saveModel = async () => {
     if (modelDraft === null || modelDraft === savedModel) return
-    if (await setAgent(slug, agent, modelDraft)) setModelDraft(null)
+    if (await setAgent(slug, agent, modelDraft, savedCap)) setModelDraft(null)
+  }
+  const saveCap = async () => {
+    if (capDraft === null) return
+    const next = capDraft.trim() === '' ? null : Number(capDraft)
+    if (next !== null && !(next >= 0)) return
+    if (next === savedCap) return setCapDraft(null)
+    if (await setAgent(slug, agent, savedModel, next)) setCapDraft(null)
   }
 
   return (
@@ -70,7 +80,7 @@ export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
             onChange={(e) => {
               const next = e.target.value as OperatorAgent
               // An OpenCode model (provider/model) means nothing to Codex: it starts on its default.
-              void setAgent(slug, next, next === 'codex' ? '' : savedModel)
+              void setAgent(slug, next, next === 'codex' ? '' : savedModel, savedCap)
             }}
           >
             <option value="claude_code">{AGENT_LABEL.claude_code}</option>
@@ -100,7 +110,24 @@ export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
           </label>
         )}
       </div>
-      {agent === 'opencode' && (status?.os_user || status?.runs_as) && <div className="opnode-note">{KEY_NOTE}</div>}
+      {agent === 'opencode' && (
+        <div className="opnode-row">
+          <label>
+            Cap per Start ($){' '}
+            <input
+              type="number"
+              min={0}
+              step={0.5}
+              disabled={running}
+              value={capDraft ?? (savedCap === null ? '' : String(savedCap))}
+              onChange={(e) => setCapDraft(e.target.value)}
+              onBlur={saveCap}
+              onKeyDown={(e) => e.key === 'Enter' && saveCap()}
+            />
+          </label>
+        </div>
+      )}
+      {agent === 'opencode' && <div className="opnode-note">{KEY_NOTE}</div>}
       <div className="opnode-modes" role="group" aria-label="Operator mode">
         {MODES.map((m) => (
           <button

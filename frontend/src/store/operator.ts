@@ -23,8 +23,12 @@ export const modeLimit = (status: OperatorStatus | null): string => {
 
 export const AGENT_LABEL: Record<OperatorAgent, string> = { claude_code: 'Claude Code', opencode: 'OpenCode', codex: 'Codex' }
 
-/** Shown in 2b (own OS user) for OpenCode, whose key sits in the server's environment. */
-export const KEY_NOTE = "This Operator can read its provider's API key. Set a spending cap on it."
+/** Shown for OpenCode, whose provider calls go through the harness key proxy. */
+export const KEY_NOTE =
+  'This Operator can spend up to its cap per Start through the harness. Set a spending cap at the provider too.'
+
+/** The cap an older backend (no cap_usd in its status) applies. */
+export const DEFAULT_CAP_USD = 5
 
 export interface OperatorState {
   status: OperatorStatus | null
@@ -37,7 +41,7 @@ export interface OperatorState {
   start: (slug: string) => Promise<void>
   stop: (slug: string) => Promise<void>
   setMode: (slug: string, mode: OperatorMode) => Promise<void>
-  setAgent: (slug: string, agent: OperatorAgent, model: string) => Promise<boolean>
+  setAgent: (slug: string, agent: OperatorAgent, model: string, capUsd: number | null) => Promise<boolean>
   acknowledge: (slug: string) => Promise<void>
   startPolling: (slug: string) => void
   stopPolling: () => void
@@ -98,9 +102,9 @@ export const useOperator = create<OperatorState>()((set, get) => {
       }
     },
 
-    setAgent: async (slug, agent, model) => {
+    setAgent: async (slug, agent, model, capUsd) => {
       try {
-        set({ status: await api.setOperatorAgent(slug, agent, model), ...cleared })
+        set({ status: await api.setOperatorAgent(slug, agent, model, capUsd), ...cleared })
         return true
       } catch (e) {
         set({ error: message(e), errorFromPoll: false })

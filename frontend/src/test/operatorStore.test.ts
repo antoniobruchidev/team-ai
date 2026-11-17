@@ -42,14 +42,14 @@ afterEach(() => {
 describe('useOperator', () => {
   it('setAgent stores the answered status and reports success', async () => {
     vi.mocked(api.setOperatorAgent).mockResolvedValue(status({ agent: 'opencode', model: 'a/b', has_menus: false }))
-    expect(await useOperator.getState().setAgent('wf', 'opencode', 'a/b')).toBe(true)
-    expect(api.setOperatorAgent).toHaveBeenCalledWith('wf', 'opencode', 'a/b')
+    expect(await useOperator.getState().setAgent('wf', 'opencode', 'a/b', 2.5)).toBe(true)
+    expect(api.setOperatorAgent).toHaveBeenCalledWith('wf', 'opencode', 'a/b', 2.5)
     expect(useOperator.getState().status?.agent).toBe('opencode')
   })
 
   it('setAgent keeps the error when the Operator is running', async () => {
     vi.mocked(api.setOperatorAgent).mockRejectedValue(new Error('stop the Operator first'))
-    expect(await useOperator.getState().setAgent('wf', 'opencode', '')).toBe(false)
+    expect(await useOperator.getState().setAgent('wf', 'opencode', '', null)).toBe(false)
     expect(useOperator.getState().error).toBe('stop the Operator first')
   })
 
