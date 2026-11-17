@@ -19,11 +19,20 @@ Settings.model_config["env_file"] = None
 @pytest.fixture(autouse=True, scope="session")
 def _no_real_tokens_dir(tmp_path_factory):
     """An app booted on the default tokens_dir revokes the live operators' tokens in ~/.config/harness."""
-    fields = {"tokens_dir": "default-tokens", "tickets_dir": "default-tickets", "local_models_yaml": "default-local-models"}
+    fields = {
+        "tokens_dir": "default-tokens", "tickets_dir": "default-tickets",
+        "local_models_yaml": "default-local-models", "models_yaml": "default-models",
+    }
     real = {name: Settings.model_fields[name].default for name in fields}
     for name, folder in fields.items():
         made = tmp_path_factory.mktemp(folder)
-        Settings.model_fields[name].default = made / "local-models.yaml" if name == "local_models_yaml" else made
+        if name == "local_models_yaml":
+            made = made / "local-models.yaml"
+        elif name == "models_yaml":  # a copy of the real file, so tests read the same data but never write it
+            copy = made / "models.yaml"
+            copy.write_bytes(real[name].read_bytes())
+            made = copy
+        Settings.model_fields[name].default = made
     Settings.model_rebuild(force=True)
     yield
     for name, value in real.items():
