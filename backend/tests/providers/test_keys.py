@@ -129,3 +129,33 @@ def test_key_never_in_repr(catalog, tmp_path):
     ks.set_key("anthropic", "sekret-saved")
     for s in (repr(ks), str(ks)):
         assert "sekret" not in s
+
+
+@pytest.mark.parametrize("name", ["../x", "/abs", 1, "A", "a/b"])
+def test_provider_name_cannot_leave_keys_dir(catalog, tmp_path, name):
+    from app.providers.catalog import ProviderConfig
+
+    catalog.providers[name] = ProviderConfig.model_construct(
+        name=str(name), kind="openai_compat", base_url="https://x/v1", api_key_env=None)
+    ks = make(catalog, tmp_path)
+    outside = tmp_path / "x"
+    outside.write_text("planted")
+    with pytest.raises(ValueError) as e:
+        ks.set_key(name, "k")
+    assert str(name) not in str(e.value)
+    with pytest.raises(ValueError):
+        ks.remove_key(name)
+    assert outside.read_text() == "planted"
+    assert ks.key(name) is None
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name != "keys") == ["models.yaml", "x"]
+
+
+def test_changed_env_key_rebuilds_cached_provider(catalog, tmp_path):
+    ks = make(catalog, tmp_path)
+    env = tmp_path / ".env"
+    env.write_text("DEEPINFRA_API_KEY=A\n")
+    p1 = registry.get_provider("deepinfra", catalog, ks)
+    assert registry.get_provider("deepinfra", catalog, ks) is p1
+    env.write_text("DEEPINFRA_API_KEY=B\n")
+    p2 = registry.get_provider("deepinfra", catalog, ks)
+    assert p2 is not p1 and p2._api_key == "B"

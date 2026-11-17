@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Literal, Mapping
 
@@ -12,6 +13,7 @@ from app.operator.agents.opencode_config import ProviderKeyError
 from app.providers.catalog import Catalog
 from app.tokens import _write_secret
 
+_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
 KeyState = Literal["saved", "env", "none", "not_needed"]
 
 
@@ -26,17 +28,19 @@ class KeySource:
     def __repr__(self) -> str:
         return "KeySource()"
 
-    def _path(self, provider: str) -> Path:
-        if provider not in self._catalog.providers:  # also keeps names from escaping keys_dir
-            raise ValueError(f"{provider} is not in config/models.yaml")
-        return self._dir / provider
+    def _path(self, provider: object) -> Path:
+        """The one place a provider name becomes a path; it cannot leave keys_dir."""
+        if not isinstance(provider, str) or not _NAME.fullmatch(provider) or provider not in self._catalog.providers:
+            raise ValueError("not a provider name that can hold a saved key")
+        path = self._dir / provider
+        if path.resolve().parent != self._dir.resolve():
+            raise ValueError("not a provider name that can hold a saved key")
+        return path
 
     def _saved(self, provider: str) -> str | None:
-        if provider not in self._catalog.providers:
-            return None
         try:
-            value = (self._dir / provider).read_text().strip()
-        except OSError:
+            value = self._path(provider).read_text().strip()
+        except (ValueError, OSError):
             return None
         return value or None
 

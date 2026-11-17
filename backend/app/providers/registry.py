@@ -11,7 +11,7 @@ from app.providers.openai_compat import OpenAICompatProvider
 if TYPE_CHECKING:
     from app.providers.keys import KeySource
 
-_cache: dict[str, tuple[tuple, Provider]] = {}  # name -> (kind, base_url), provider
+_cache: dict[str, tuple[tuple, str | None, Provider]] = {}  # name -> (kind, base_url), key built with, provider
 
 
 def forget(name: str) -> None:
@@ -24,12 +24,12 @@ def get_provider(name: str, catalog: Catalog, keys: KeySource) -> Provider:
         _cache.pop(name, None)
         raise ProviderError(f"unknown provider: {name}")
     ident = (cfg.kind, cfg.base_url)
+    api_key = keys.key(name)
     hit = _cache.get(name)
     if hit is not None:
-        if hit[0] == ident:
-            return hit[1]
+        if hit[0] == ident and hit[1] == api_key:
+            return hit[2]
         del _cache[name]
-    api_key = keys.key(name)
     if not api_key and cfg.api_key_env and not cfg.local:
         raise ProviderError(f"missing API key: add a key for {name} in Settings → Models")
     provider: Provider
@@ -43,5 +43,5 @@ def get_provider(name: str, catalog: Catalog, keys: KeySource) -> Provider:
         provider = FakeProvider()
     else:
         raise ProviderError(f"unknown provider kind: {cfg.kind}")
-    _cache[name] = (ident, provider)
+    _cache[name] = (ident, api_key, provider)
     return provider
