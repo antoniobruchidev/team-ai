@@ -220,9 +220,11 @@ export function ModelsTab() {
   const q = filter.trim().toLowerCase()
   const groups = (data?.providers ?? []).flatMap((p) => {
     const all = data!.models.filter((m) => m.provider === p.name)
-    if (!q || p.name.toLowerCase().includes(q)) return [{ p, shown: all, count: all.length }]
+    // delete_provider removes only the models in the provider's own file
+    const count = all.filter((m) => m.source === p.source).length
+    if (!q || p.name.toLowerCase().includes(q)) return [{ p, shown: all, count }]
     const shown = all.filter((m) => m.id.toLowerCase().includes(q))
-    return shown.length ? [{ p, shown, count: all.length }] : []
+    return shown.length ? [{ p, shown, count }] : []
   })
 
   return (

@@ -51,7 +51,8 @@ export function ProviderEditor({
     }
   }
   const remove = async () => {
-    if (!provider || !window.confirm(`Delete ${provider.name} and its ${modelCount} models?`)) return
+    if (!provider) return
+    if (modelCount > 0 && !window.confirm(`Delete ${provider.name} and its ${modelCount} ${modelCount === 1 ? 'model' : 'models'}?`)) return
     if (await apply(api.deleteProvider(provider.name))) onClose()
   }
   const removeKey = () => {
@@ -98,6 +99,9 @@ export function ProviderEditor({
         />{' '}
         this machine only
       </label>
+      {provider && initialLocal && !local && (
+        <div className="settings-hint">Its models stay in this machine's file; move each one with its own switch.</div>
+      )}
       {!local && isLocalUrl(address) && <div className="settings-hint settings-warn">This file is committed to a public repo.</div>}
       <span />
       <div className="settings-edit-actions">

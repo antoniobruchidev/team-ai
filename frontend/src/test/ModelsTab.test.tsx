@@ -87,8 +87,9 @@ describe('isLocalUrl', () => {
     'http://gpu.local/v1',
     'http://x.internal/v1',
     'http://Box.LAN./v1',
+    ' http://box.lan/v1',
   ])('%s is local', (url) => expect(isLocalUrl(url)).toBe(true))
-  it.each(['https://api.deepinfra.com/v1/openai', 'http://172.32.0.1/v1', 'not a url', '', null, undefined])(
+  it.each(['https://api.deepinfra.com/v1/openai', 'http://172.32.0.1/v1', 'http://[127.0.0.1]/', 'http://[box.lan]/', 'not a url', '', null, undefined])(
     '%s is not local',
     (url) => expect(isLocalUrl(url as string)).toBe(false),
   )
@@ -223,7 +224,7 @@ describe('ModelsTab', () => {
     expect(api.deleteProviderKey).toHaveBeenCalledWith('anthropic')
   })
 
-  it('delete provider confirms with the model count', async () => {
+  it('delete provider confirms with the count of its own file', async () => {
     const confirm = vi.fn().mockReturnValue(true)
     vi.stubGlobal('confirm', confirm)
     vi.mocked(api.deleteProvider).mockResolvedValue({ ...payload(), removed_models: [] })
@@ -232,6 +233,59 @@ describe('ModelsTab', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Delete provider' }))
     expect(confirm).toHaveBeenCalledWith('Delete deepinfra and its 2 models?')
     expect(api.deleteProvider).toHaveBeenCalledWith('deepinfra')
+  })
+
+  it('the delete confirm counts only models in the provider file', async () => {
+    const confirm = vi.fn().mockReturnValue(true)
+    vi.stubGlobal('confirm', confirm)
+    const d = payload({
+      providers: [provider({ name: 'p' })],
+      models: [model({ provider: 'p', id: 'a' }), model({ provider: 'p', id: 'b', source: 'local' })],
+    })
+    vi.mocked(api.settingsModels).mockResolvedValue(d)
+    useModels.setState({ data: d })
+    vi.mocked(api.deleteProvider).mockResolvedValue({ ...d, removed_models: [] })
+    render(<ModelsTab />)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit provider p' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete provider' }))
+    expect(confirm).toHaveBeenCalledWith('Delete p and its 1 model?')
+  })
+
+  it('deleting a provider with no models asks nothing', async () => {
+    const confirm = vi.fn()
+    vi.stubGlobal('confirm', confirm)
+    const d = payload({ providers: [provider({ name: 'p' })], models: [] })
+    vi.mocked(api.settingsModels).mockResolvedValue(d)
+    useModels.setState({ data: d })
+    vi.mocked(api.deleteProvider).mockResolvedValue({ ...d, removed_models: [] })
+    render(<ModelsTab />)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit provider p' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete provider' }))
+    expect(confirm).not.toHaveBeenCalled()
+    expect(api.deleteProvider).toHaveBeenCalledWith('p')
+  })
+
+  it('the stay-in-local-file hint shows only when an existing provider is switched to shared', async () => {
+    const HINT = "Its models stay in this machine's file; move each one with its own switch."
+    render(<ModelsTab />)
+    // a local provider switched off: hint
+    await userEvent.click(screen.getByRole('button', { name: 'Edit provider local' }))
+    expect(screen.queryByText(HINT)).toBeNull()
+    const sw = screen.getByLabelText('Provider file: this machine only')
+    await userEvent.click(sw)
+    expect(screen.getByText(HINT)).toBeTruthy()
+    await userEvent.click(sw)
+    expect(screen.queryByText(HINT)).toBeNull()
+  })
+
+  it('no hint for a shared provider switched to local, nor for a new provider', async () => {
+    const HINT = "Its models stay in this machine's file; move each one with its own switch."
+    render(<ModelsTab />)
+    await userEvent.click(screen.getByRole('button', { name: '+ Provider' }))
+    const sw = screen.getByLabelText('Provider file: this machine only')
+    await userEvent.click(sw)
+    await userEvent.click(sw)
+    expect(screen.queryByText(HINT)).toBeNull()
   })
 
   it('declining the confirm deletes nothing', async () => {

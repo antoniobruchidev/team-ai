@@ -17,6 +17,7 @@ function hostnameOf(url: string): string | null {
     const end = netloc.indexOf(']')
     if (end < 0) return null
     host = netloc.slice(1, end)
+    if (!parseV6(host)) return null // a bracketed host must be IPv6, as in ipaddress
   } else {
     host = netloc.split(':')[0]
   }
@@ -69,7 +70,7 @@ const v4Local = ([a, b]: number[]): boolean =>
 
 export function isLocalUrl(url: string | null | undefined): boolean {
   if (!url) return false
-  const host = hostnameOf(url)?.replace(/\.+$/, '')
+  const host = hostnameOf(url.trim())?.replace(/\.+$/, '')
   if (!host) return false
   if (host === 'localhost' || LOCAL_SUFFIXES.some((s) => host.endsWith(s))) return true
   const v4 = parseV4(host)
