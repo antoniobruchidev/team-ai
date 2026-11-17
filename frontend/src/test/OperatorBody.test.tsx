@@ -144,6 +144,46 @@ describe('OperatorBody agent choice', () => {
     expect(setAgent).toHaveBeenLastCalledWith('wf', 'opencode', 'a/b', null)
   })
 
+  const CAP_ERR = 'Enter a number of dollars, 0 or more; leave it empty for no cap.'
+
+  it('refuses unparsable input instead of saving it as no cap', async () => {
+    const setAgent = vi.fn().mockResolvedValue(true)
+    useOperator.setState({ status: status({ agent: 'opencode' }), setAgent })
+    render(<OperatorBody outputs={outputs} />)
+    const cap = screen.getByLabelText('Cap per Start ($)')
+    // A number input reports value '' for text it cannot parse, with validity.badInput set.
+    Object.defineProperty(cap, 'validity', { value: { badInput: true }, configurable: true })
+    await userEvent.clear(cap)
+    await userEvent.keyboard('{Enter}')
+    expect(setAgent).not.toHaveBeenCalled()
+    expect(cap).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText(CAP_ERR)).toBeTruthy()
+    // A real clear (no badInput) is still null, and the message goes away.
+    Object.defineProperty(cap, 'validity', { value: { badInput: false }, configurable: true })
+    await userEvent.keyboard('{Enter}')
+    expect(setAgent).toHaveBeenLastCalledWith('wf', 'opencode', '', null)
+    expect(screen.queryByText(CAP_ERR)).toBeNull()
+    expect(cap).not.toHaveAttribute('aria-invalid')
+  })
+
+  it('refuses a negative cap with a message, and sends 0', async () => {
+    const setAgent = vi.fn().mockResolvedValue(true)
+    useOperator.setState({ status: status({ agent: 'opencode' }), setAgent })
+    render(<OperatorBody outputs={outputs} />)
+    const cap = screen.getByLabelText('Cap per Start ($)')
+    await userEvent.clear(cap)
+    await userEvent.type(cap, '-1{Enter}')
+    expect(setAgent).not.toHaveBeenCalled()
+    expect(cap).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText(CAP_ERR)).toBeTruthy()
+    await userEvent.clear(cap)
+    expect(screen.queryByText(CAP_ERR)).toBeNull()
+    await userEvent.type(cap, '0{Enter}')
+    expect(setAgent).toHaveBeenCalledTimes(1)
+    expect(setAgent).toHaveBeenLastCalledWith('wf', 'opencode', '', 0)
+    expect(cap).not.toHaveAttribute('aria-invalid')
+  })
+
   it('does not save an unchanged cap', async () => {
     const setAgent = vi.fn().mockResolvedValue(true)
     useOperator.setState({ status: status({ agent: 'opencode' }), setAgent })

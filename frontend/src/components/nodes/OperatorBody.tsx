@@ -5,6 +5,7 @@ import { useWorkflow } from '../../store/workflow'
 import { api } from '../../api/client'
 import type { OperatorAgent, OperatorMode, PortInfo } from '../../types'
 
+const CAP_INVALID_NOTE = 'Enter a number of dollars, 0 or more; leave it empty for no cap.'
 const MODES: OperatorMode[] = ['edit', 'monitor']
 const MODE_NOTE: Record<OperatorMode, string> = {
   edit: 'Operator may change and run the graph.',
@@ -24,6 +25,7 @@ export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [modelDraft, setModelDraft] = useState<string | null>(null)
   const [capDraft, setCapDraft] = useState<string | null>(null)
+  const [capInvalid, setCapInvalid] = useState(false)
   const [suggestions, setSuggestions] = useState<string[]>([])
   const agent = status?.agent ?? 'claude_code'
   const savedModel = status?.model ?? ''
@@ -52,10 +54,16 @@ export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
     if (modelDraft === null || modelDraft === savedModel) return
     if (await setAgent(slug, agent, modelDraft, savedCap)) setModelDraft(null)
   }
-  const saveCap = async () => {
+  const saveCap = async (el: HTMLInputElement) => {
     if (capDraft === null) return
-    const next = capDraft.trim() === '' ? null : Number(capDraft)
-    if (next !== null && !(next >= 0)) return
+    // A number input reports '' for text it cannot parse: that is a bad value, not a cleared cap.
+    const bad = el.validity?.badInput === true
+    const next = capDraft.trim() === '' && !bad ? null : Number(capDraft)
+    if (bad || (next !== null && !(Number.isFinite(next) && next >= 0))) {
+      setCapInvalid(true)
+      return
+    }
+    setCapInvalid(false)
     if (next === savedCap) return setCapDraft(null)
     if (await setAgent(slug, agent, savedModel, next)) setCapDraft(null)
   }
@@ -120,11 +128,16 @@ export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
               step={0.5}
               disabled={running}
               value={capDraft ?? (savedCap === null ? '' : String(savedCap))}
-              onChange={(e) => setCapDraft(e.target.value)}
-              onBlur={saveCap}
-              onKeyDown={(e) => e.key === 'Enter' && saveCap()}
+              aria-invalid={capInvalid || undefined}
+              onChange={(e) => {
+                setCapDraft(e.target.value)
+                setCapInvalid(false)
+              }}
+              onBlur={(e) => void saveCap(e.currentTarget)}
+              onKeyDown={(e) => e.key === 'Enter' && void saveCap(e.currentTarget)}
             />
           </label>
+          {capInvalid && <div className="opnode-error">{CAP_INVALID_NOTE}</div>}
         </div>
       )}
       {agent === 'opencode' && <div className="opnode-note">{KEY_NOTE}</div>}
