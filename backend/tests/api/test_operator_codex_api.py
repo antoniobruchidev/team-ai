@@ -146,6 +146,7 @@ def test_codex_start_runs_server_and_pane_through_sudo(client_codex, fake_log, s
     assert (cx / "server.log").stat().st_mode & 0o777 == 0o640
     assert token not in (cx / "server.log").read_text()
     skill = cx / "skills" / "operator" / "SKILL.md"
+    assert all(d.stat().st_mode & 0o7777 == 0o2750 for d in (cx / "skills", skill.parent))
     assert skill.stat().st_mode & 0o777 == 0o640 and "operator" in skill.read_text()
     calls = [e["method"] for e in _entries(fake_log) if "method" in e]
     assert calls.index("skills/extraRoots/set") < calls.index("thread/start")
@@ -274,3 +275,36 @@ def test_boot_kills_a_leftover_codex_server(client_monitor_sudo, fake_log, caplo
     _wait(lambda: not pid_alive(real[0]) and not pid_alive(live.launched.state.server.pid), timeout=5)
     assert _row(c, live.row_id)["server_pid"] is None
     assert "stopping the Codex server pid" in caplog.text
+
+
+def test_a_server_that_stalls_fails_start_cleanly(tmp_path, fake_log, monkeypatch):
+    monkeypatch.setenv("FAKE_CODEX_STALL", "thread/start")
+    c = _app(make_settings(tmp_path, monkeypatch).model_copy(update={"codex_start_timeout_s": 1.5}))
+    try:
+        started = time.monotonic()
+        _refused(c, fake_log, "Codex server did not answer thread/start")
+        assert time.monotonic() - started < 10
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_an_invalid_recorded_thread_id_never_reaches_the_server(client_codex, fake_log):
+    store = client_codex.app.state.run_store
+    row = client_codex.portal.call(store.operator_session_start, "wf", 1, "edit", "owner", "harness-operator", "codex")
+    client_codex.portal.call(store.operator_session_set_session_id, row, "not-a-uuid")
+    client_codex.portal.call(store.operator_session_set_resumable, row, True)
+    client_codex.portal.call(store.operator_session_stop, row)
+    _start(client_codex)
+    calls = [e["method"] for e in _entries(fake_log) if "method" in e]
+    assert "thread/start" in calls and "thread/resume" not in calls
+    client_codex.post("/api/workflows/wf/operator/stop")
+    _wait(lambda: started_by_this_test(fake_log) == [], timeout=5)
+
+
+def test_an_unreadable_skill_is_a_409_naming_it(client_codex, fake_log, monkeypatch, tmp_path):
+    from app.operator.agents import codex
+
+    missing = tmp_path / "no-skill" / "SKILL.md"
+    monkeypatch.setattr(codex, "SKILL", missing)
+    _refused(client_codex, fake_log, str(missing))
+    assert not fake_log.exists()  # refused before any spawn

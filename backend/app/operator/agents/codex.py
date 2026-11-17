@@ -42,6 +42,35 @@ def unsupported(found: str) -> str:
             "(sudo scripts/setup-operator-user.sh --codex PATH).")
 
 
+def _describe(exc: BaseException) -> str:
+    """An exception's type and message, for a refusal; the token is only ever in a header, never
+    in a connect error's text."""
+    msg = str(exc).strip()
+    return f"{type(exc).__name__}: {msg[:200]}" if msg else type(exc).__name__
+
+
+def _thread_id(result: Any) -> str | None:
+    thread = result.get("thread") if isinstance(result, dict) else None
+    tid = thread.get("id") if isinstance(thread, dict) else None
+    return tid if isinstance(tid, str) else None
+
+
+class _Rpc:
+    """Calls on the launch's connection, each bounded by the launch's one deadline: a server that
+    stops answering fails the Start instead of holding its lock."""
+
+    def __init__(self, client: CodexClient, deadline: float):
+        self.client, self.deadline = client, deadline
+
+    async def __call__(self, method: str, params: dict) -> Any:
+        left = self.deadline - asyncio.get_running_loop().time()
+        try:
+            async with asyncio.timeout(max(left, 0)):
+                return await self.client.call(method, params)
+        except TimeoutError:
+            raise RuntimeError(f"Codex server did not answer {method}") from None
+
+
 @dataclass
 class _CxState:
     client: CodexClient
@@ -96,18 +125,31 @@ class CodexAgent:
         """A root holding only the operator skill: the repo's skills dir has every dev skill too.
         The operator user's group reads it; only the owner writes it."""
         root = cx / "skills"
-        for d in (root, root / "operator"):
-            server_proc.set_dir_mode(d, 0o2750)
-        files.write_private_text(root / "operator" / "SKILL.md", SKILL.read_text(), perm)
+        try:
+            text = SKILL.read_text()
+        except OSError as exc:
+            raise RuntimeError(f"the operator skill {SKILL} could not be read: {exc.strerror or exc}") from exc
+        target = root / "operator" / "SKILL.md"
+        try:
+            for d in (root, root / "operator"):
+                server_proc.set_dir_mode(d, 0o2750)
+            files.write_private_text(target, text, perm)
+        except OSError as exc:
+            raise RuntimeError(f"the operator skill could not be copied to {target}: {exc.strerror or exc}") from exc
         return root
 
     async def launch(self, ctx: LaunchContext) -> Launched:
         cfg = overrides(ctx.mode, REPO, files.python(self.settings), files.BACKEND, self.settings.tokens_dir,
                         self.settings.tickets_dir, self.settings.codex_sandbox_ok)  # the monitor refusal
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.settings.codex_start_timeout_s  # one for the whole launch
         port, token = server_proc.free_port(), secrets.token_urlsafe(32)
         url = f"ws://127.0.0.1:{port}"
         cx = ctx.work / "codex"
-        server_proc.set_dir_mode(cx, 0o2770)
+        try:
+            server_proc.set_dir_mode(cx, 0o2770)
+        except OSError as exc:
+            raise RuntimeError(f"the Codex dir {cx} could not be set up: {exc.strerror or exc}") from exc
         skills = self._skills_root(cx, ctx.perm)
         base = self._base_env()
         server_env = {**base, "HARNESS_API": f"http://127.0.0.1:{self.settings.port}",
@@ -118,7 +160,10 @@ class CodexAgent:
         digest = hashlib.sha256(token.encode()).hexdigest()
 
         log_path = cx / "server.log"
-        log_fd = server_proc.open_log(log_path, ctx.perm)
+        try:
+            log_fd = server_proc.open_log(log_path, ctx.perm)
+        except OSError as exc:
+            raise RuntimeError(f"the Codex server log {log_path} could not be opened: {exc.strerror or exc}") from exc
         try:
             try:
                 server = await asyncio.create_subprocess_exec(
@@ -137,18 +182,19 @@ class CodexAgent:
             start = server_proc.start_time(server.pid)
             if ctx.on_server is not None and start is not None:  # in the database at once: a crash
                 await ctx.on_server(server.pid, start)              # from here on leaves a record
-            client = await self._connect(server, url, token, log_path)
+            client = await self._connect(server, url, token, log_path, deadline)
             st = _CxState(client=client, server=server, token=token, os_user=ctx.os_user,
                           on_server_gone=ctx.on_server_gone)
             if not supported(client.version):
                 raise RuntimeError(unsupported(client.version or "(unknown version)"))
+            rpc = _Rpc(client, deadline)
             try:
-                account = await client.call("account/read", {})  # carries an email: never logged
+                account = await rpc("account/read", {})  # carries an email: never logged
             except CodexError as exc:
                 raise RuntimeError(f"Codex account could not be read: {exc}") from exc
-            if not account.get("account"):
+            if not (isinstance(account, dict) and account.get("account")):
                 raise RuntimeError(SIGN_IN)
-            st.thread_id = await self._thread(client, ctx, skills)
+            st.thread_id = await self._thread(rpc, ctx, skills)
             st.status = "idle"  # a thread just opened has no turn running
             try:
                 pane = self.launcher.spawn(SpawnSpec(
@@ -166,17 +212,20 @@ class CodexAgent:
         st.events = asyncio.create_task(self._events(st, ctx.slug, ctx.replies))
         return Launched(proc=pane, session_id=st.thread_id, files=[], state=st)
 
-    async def _connect(self, server: asyncio.subprocess.Process, url: str, token: str, log_path: Path) -> CodexClient:
-        """The client, once the server accepts it; retried until the timeout or the server's exit."""
+    async def _connect(self, server: asyncio.subprocess.Process, url: str, token: str, log_path: Path,
+                       deadline: float) -> CodexClient:
+        """The client, once the server accepts it; retried until the deadline or the server's exit."""
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + self.settings.codex_start_timeout_s
+        last: Exception | None = None
         while server.returncode is None:
             left = deadline - loop.time()
             if left <= 0:
-                raise RuntimeError("Codex server did not start")
+                why = f" (last attempt: {_describe(last)})" if last is not None else ""
+                raise RuntimeError(f"Codex server did not start{why}")
             try:
                 return await CodexClient.connect(url, token, min(left, 5.0))
-            except Exception:  # noqa: BLE001 - not listening yet; the server's exit ends the wait
+            except Exception as exc:  # noqa: BLE001 - not listening yet; the server's exit ends the wait
+                last = exc
                 await asyncio.sleep(0.1)
         await server.wait()
         raise RuntimeError(f"Codex server exited: {self._last_line(log_path)}")
@@ -189,18 +238,18 @@ class CodexAgent:
             lines = []
         return lines[-1][:300] if lines else "(no output)"
 
-    async def _thread(self, client: CodexClient, ctx: LaunchContext, skills: Path) -> str:
+    async def _thread(self, rpc: "_Rpc", ctx: LaunchContext, skills: Path) -> str:
         """The recorded thread when the server still knows it, else a new one."""
         try:
-            await client.call("skills/extraRoots/set", {"extraRoots": [str(skills)]})
+            await rpc("skills/extraRoots/set", {"extraRoots": [str(skills)]})
         except CodexError as exc:
             raise RuntimeError(f"Codex skills could not be set: {exc}") from exc
         if ctx.resume and self.valid_session_id(ctx.resume):
             try:
-                got = await client.call("thread/resume", {"threadId": ctx.resume})
-                tid = (got.get("thread") or {}).get("id")
-                if isinstance(tid, str) and self.valid_session_id(tid):
+                tid = _thread_id(await rpc("thread/resume", {"threadId": ctx.resume}))
+                if tid is not None and self.valid_session_id(tid):
                     return tid
+                log.info("operator %s: Codex resumed no usable thread; starting a new one", ctx.slug)
             except CodexError as exc:
                 log.info("operator %s: Codex thread %s not resumed (%s); starting a new one",
                          ctx.slug, ctx.resume, exc)
@@ -211,11 +260,11 @@ class CodexAgent:
         if ctx.model:
             params["model"] = ctx.model
         try:
-            got = await client.call("thread/start", params)
+            got = await rpc("thread/start", params)
         except CodexError as exc:
             raise RuntimeError(f"Codex thread could not be started: {exc}") from exc
-        tid = (got.get("thread") or {}).get("id")
-        if not (isinstance(tid, str) and self.valid_session_id(tid)):
+        tid = _thread_id(got)
+        if not (tid is not None and self.valid_session_id(tid)):
             raise RuntimeError("Codex server returned an invalid thread id")
         return tid
 
@@ -253,5 +302,7 @@ class CodexAgent:
         if st.events is not None:
             st.events.cancel()
             await asyncio.gather(st.events, return_exceptions=True)
-        await server_proc.stop_server(self.settings, st.server, st.os_user, st.on_server_gone, "Codex")
-        await st.client.aclose()
+        try:
+            await server_proc.stop_server(self.settings, st.server, st.os_user, st.on_server_gone, "Codex")
+        finally:
+            await st.client.aclose()

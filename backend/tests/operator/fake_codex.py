@@ -5,7 +5,8 @@
 Needs `websockets` (the venv's Python). Environment knobs: FAKE_CODEX_LOG (a JSON line per request,
 flushed as it arrives, plus the argv once), FAKE_CODEX_VERSION (0.169.0), FAKE_CODEX_TURN_S (0.3),
 FAKE_CODEX_SIGNED_OUT, FAKE_CODEX_TOOL_ONLY, FAKE_CODEX_LIMIT, FAKE_CODEX_SIDE_THREAD,
-FAKE_CODEX_EXIT_AT_START, FAKE_CODEX_SERVER_REQUEST (an approval request to the client on each turn).
+FAKE_CODEX_EXIT_AT_START, FAKE_CODEX_SERVER_REQUEST (an approval request to the client on each turn),
+FAKE_CODEX_STALL=<method> (that request is logged and never answered).
 Known thread ids are kept in a JSON file under CODEX_HOME (else $HOME/.codex).
 """
 
@@ -186,6 +187,8 @@ class Server:
                     continue
                 params = msg.get("params") or {}
                 log({"method": method, "params": params})
+                if method == os.environ.get("FAKE_CODEX_STALL"):
+                    continue
                 if "id" not in msg:  # notification, e.g. `initialized`
                     if method == "initialized":
                         plan = None if flag("FAKE_CODEX_SIGNED_OUT") else "plus"
