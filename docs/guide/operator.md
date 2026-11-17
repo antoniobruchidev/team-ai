@@ -19,10 +19,28 @@ A workflow's Operator is Claude Code by default. To use OpenCode instead, stop t
 - **Pushed wakes.** An OpenCode Operator receives wakes as messages that start with `[harness wake]`; its pane shows them as `◈ harness wake: ...`. They need no startup wait.
 - **A cheaper model** may follow the Operator skill less well: it may miss an `emit` or `done`, or build a poorer graph. Try a stronger model before blaming the workflow.
 - **Resuming.** Each agent resumes its own last conversation. Switch from OpenCode back to Claude Code and Start shows the old Claude conversation.
-- **Phone.** Menus and choice buttons on the phone are Claude Code only. Voice works for both.
+- **Phone.** Menus and choice buttons on the phone are Claude Code only. Voice works for every agent.
 - **Installing OpenCode.** Version 2.3.0 is the one TeamAI is built against: `npm i -g @opencode/cli@2.3.0`, or the official installer pinned to 2.3.0.
 
 The OpenCode Operator runs as the Operator's OS user (`harness-operator`, set up below), and its tools run as that user too, so it can read its own provider's key in either mode: in `edit` through its shell commands, and in `monitor` too, since its read tool can read the server's environment in `/proc/<pid>/environ`. It cannot read your other secrets. Put a spending cap on that key at the provider. A credential proxy that removes this exposure is planned: see `docs/superpowers/followups.md`.
+
+### Codex
+
+To use Codex, stop the Operator and set **Agent** to `Codex`. **Model** is optional; empty means Codex's own default.
+
+- **The login.** Codex uses the ChatGPT login of `harness-operator`, made once and shared by every workflow, the same way Claude Code's login is:
+
+  ```bash
+  sudo scripts/setup-operator-user.sh --codex $(command -v codex)
+  sudo -iu harness-operator /var/lib/harness-operator/.local/bin/codex login --device-auth
+  ```
+
+  Without it, Start is refused with "Codex isn't signed in: run sudo -iu harness-operator /var/lib/harness-operator/.local/bin/codex login --device-auth". The backend never reads or copies that login.
+- **The version.** TeamAI is built against Codex `0.169` (`npm i -g @openai/codex@0.169`). Any other minor version is refused at Start with the command to install the right one.
+- **The pane** is Codex's own terminal, connected to a Codex server that runs as `harness-operator`; you can type into it as usual.
+- **Pushed wakes.** A wake arrives as a new turn when Codex is idle, and is added to the running turn when it is busy. Only Codex's answers are posted to the replies list, not its progress lines.
+- **The allowance.** When your ChatGPT plan's allowance runs out, Codex shows its own message in the pane, and the wake that hit it is not retried. It counts as delivered.
+- **Monitor mode** runs Codex in its read-only sandbox, so it never asks to approve anything. On a machine where Codex's sandbox does not work, set `HARNESS_CODEX_SANDBOX_OK=false` in `.env`: `edit` then runs without the sandbox and `monitor` is refused with "Codex's sandbox does not work on this machine: use edit mode or another agent."
 
 ## Modes
 
@@ -52,6 +70,7 @@ The badge stays `stopped`. Run the script, add the variables to `.env`, restart 
 - creates `/var/lib/harness/repos` for the Operator's own git repos (the Operator's, group `harness-operator`, mode 2750), adds your user to that group, and gives the Operator a git name and email;
 - closes the repo's `workflows/`, `data/` (creating it, closed, if the backend has not run yet) and `.env` to other users;
 - installs two sudo rules: you may run that copy of `claude` and `/usr/bin/kill` as `harness-operator`, and `git-upload-pack` as `harness-operator`, without a password;
+- with `--codex PATH`, copies Codex (from an npm install's `node_modules/.bin/codex`, or the native binary) into its home, adds it to the first sudo rule, and adds an `env_keep` line for the variables the Codex server and its pane need; a re-run without `--codex` keeps them while the copy exists;
 - with `--opencode PATH`, also copies OpenCode into its home, adds it to the first sudo rule, and adds an `env_keep` line so the OpenCode server keeps its own variables and the provider keys through sudo. The names are every `api_key_env` in `config/models.yaml`, read when the script runs: after adding a provider there, re-run it. A re-run without `--opencode` keeps the OpenCode rule and the `env_keep` line while an earlier run's copy of OpenCode is in the operator's home. `--print-sudoers` without sudo cannot see into that home, so pass `--opencode` to it to print them.
 
 ```bash
@@ -60,6 +79,9 @@ sudo -iu harness-operator /var/lib/harness-operator/.local/bin/claude   # then /
 
 # with an OpenCode Operator too:
 sudo scripts/setup-operator-user.sh --opencode $(command -v opencode)
+
+# with a Codex Operator too (then sign it in, once, as in "Codex" above):
+sudo scripts/setup-operator-user.sh --codex $(command -v codex)
 
 # print the sudo rules without changing anything (needs no root):
 scripts/setup-operator-user.sh --print-sudoers --opencode $(command -v opencode)
