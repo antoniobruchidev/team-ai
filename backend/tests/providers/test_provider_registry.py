@@ -4,8 +4,13 @@ from app.config import Settings
 from app.providers import registry
 from app.providers.base import Done, Message, ProviderError, ProviderRequest, TextDelta
 from app.providers.catalog import Catalog
+from app.providers.keys import KeySource
 from app.providers.fake import FakeProvider
 from app.providers.openai_compat import OpenAICompatProvider
+
+
+def _ks(catalog, tmp_path, environ=None):
+    return KeySource(catalog, tmp_path / "keys", tmp_path / ".env", environ=environ or {})
 
 
 @pytest.fixture(autouse=True)
@@ -20,19 +25,20 @@ def catalog():
     return Catalog(Settings().models_yaml)
 
 
-def test_missing_key_raises(catalog):
-    with pytest.raises(ProviderError, match="missing API key: set OPENAI_API_KEY in .env"):
-        registry.get_provider("openai", catalog, {})
+def test_missing_key_raises(catalog, tmp_path):
+    ks = _ks(catalog, tmp_path)
+    with pytest.raises(ProviderError, match="missing API key: add a key for openai in Settings"):
+        registry.get_provider("openai", catalog, ks)
     with pytest.raises(ProviderError, match="missing API key"):
-        registry.get_provider("anthropic", catalog, {"ANTHROPIC_API_KEY": ""})
+        registry.get_provider("anthropic", catalog, _ks(catalog, tmp_path, {"ANTHROPIC_API_KEY": ""}))
     with pytest.raises(ProviderError, match="unknown provider: nope"):
-        registry.get_provider("nope", catalog, {})
+        registry.get_provider("nope", catalog, ks)
 
 
-async def test_fake_provider_from_catalog(catalog):
-    p = registry.get_provider("fake", catalog, {})
+async def test_fake_provider_from_catalog(catalog, tmp_path):
+    p = registry.get_provider("fake", catalog, _ks(catalog, tmp_path))
     assert isinstance(p, FakeProvider)
-    assert registry.get_provider("fake", catalog, {}) is p
+    assert registry.get_provider("fake", catalog, _ks(catalog, tmp_path)) is p
 
     req = ProviderRequest(model="fake-echo", messages=[
         Message(role="user", content="first"), Message(role="assistant", content="x"),
@@ -52,17 +58,17 @@ async def test_fake_provider_reply_callable():
     assert events[-1].text == "model=m"
 
 
-def test_openai_compat_built_without_key_for_local(catalog):
-    p = registry.get_provider("local", catalog, {})
+def test_openai_compat_built_without_key_for_local(catalog, tmp_path):
+    p = registry.get_provider("local", catalog, _ks(catalog, tmp_path))
     assert isinstance(p, OpenAICompatProvider)
     assert p.name == "local"
 
 
-def test_unknown_kind_raises(catalog):
+def test_unknown_kind_raises(catalog, tmp_path):
     from app.providers.catalog import ProviderConfig
     catalog.providers["weird"] = ProviderConfig.model_construct(name="weird", kind="bogus", base_url=None, api_key_env=None)
     with pytest.raises(ProviderError, match="unknown provider kind: bogus"):
-        registry.get_provider("weird", catalog, {})
+        registry.get_provider("weird", catalog, _ks(catalog, tmp_path))
 
 
 async def test_fake_slow_model_pauses_before_each_chunk(monkeypatch):

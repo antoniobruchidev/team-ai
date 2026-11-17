@@ -9,7 +9,7 @@ import os
 import shutil
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from app.engine.codegate import CodeGate
 from app.engine.events import EventType, RunEvent
@@ -27,6 +27,7 @@ from app.store.runs import RunRecord, RunStore, deref
 
 if TYPE_CHECKING:
     from app.config import Settings
+    from app.providers.keys import KeySource
 
 log = logging.getLogger(__name__)
 
@@ -124,7 +125,7 @@ class NodeContext:
         await self._m._emit(self._live, "usage", payload, self.node_id, self.iteration)
 
     async def provider(self, name: str) -> Any:
-        return get_provider(name, self._m.catalog, self._m.env)
+        return get_provider(name, self._m.catalog, self._m.keys)
 
     async def wait_input(self, prompt: str, schema: dict | None) -> Any:
         return await self._live.scheduler.wait_input(self.node_id, prompt, schema)
@@ -310,12 +311,12 @@ Hook = Callable[[_LiveRun, RunEvent], Awaitable[None]]
 
 class RunManager:
     def __init__(
-        self, registry: Registry, run_store: RunStore, catalog: Catalog, env: Mapping[str, str]
+        self, registry: Registry, run_store: RunStore, catalog: Catalog, keys: KeySource
     ) -> None:
         self.registry = registry
         self.run_store = run_store
         self.catalog = catalog
-        self.env = env
+        self.keys = keys
         self.code_gate: CodeGate | None = None
         self.settings: Settings | None = None  # set by the app; Storage needs it to mount folders
         self.escalations: Any = None  # EscalationService: pages the owner for write approvals

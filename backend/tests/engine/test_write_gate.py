@@ -2,6 +2,7 @@ import asyncio
 
 import pytest
 
+from sandbox_fake import _keys
 from app.config import Settings
 from app.engine.codegate import CodeGate
 from app.engine.graph import Edge, Node, Workflow
@@ -37,7 +38,7 @@ async def run_store(tmp_path):
 async def manager(run_store):
     registry = Registry()
     register_builtin(registry)
-    m = RunManager(registry, run_store, Catalog(Settings().models_yaml), {})
+    m = RunManager(registry, run_store, Catalog(Settings().models_yaml), _keys())
     gate = CodeGate()
     await gate.load(run_store)
     await gate.approve(["effect:write\nresult = inputs['input'] + '!'", "effect:read\nresult = 'x'"], "owner")
