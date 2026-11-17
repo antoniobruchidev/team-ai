@@ -131,3 +131,16 @@ async def test_in_band_error_chunk_raises_provider_error():
             events.append(e)
     assert ei.value.status is None
     assert events == [TextDelta(text="par")]
+
+
+async def test_openai_cached_tokens_split():
+    stream = _sse(
+        {"choices": [{"index": 0, "delta": {"content": "x"}, "finish_reason": "stop"}]},
+        {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 5,
+                                  "prompt_tokens_details": {"cached_tokens": 60}}},
+    )
+    handler = lambda r: httpx.Response(200, content=stream, headers={"content-type": "text/event-stream"})
+    done = [e async for e in _provider(handler).stream(_req())][-1]
+    assert done.usage.input_tokens == 40
+    assert done.usage.cache_read_tokens == 60
+    assert done.usage.output_tokens == 5

@@ -7,7 +7,7 @@ from typing import Any, ClassVar, Literal, Protocol
 from pydantic import BaseModel
 
 from app.engine.events import EventType
-from app.providers.base import ToolSpec
+from app.providers.base import ToolSpec, Usage
 
 PortType = Literal["text", "json", "list", "documents", "messages", "number", "boolean", "storage", "any"]
 
@@ -82,7 +82,7 @@ class RunContext(Protocol):
 
     async def provider(self, name: str) -> Any: ...
 
-    def usage(self, tokens_in: int, tokens_out: int, model: str, provider: str) -> None: ...
+    def usage(self, usage: Usage, model: str, provider: str) -> None: ...
 
     async def wait_input(self, prompt: str, schema: dict | None) -> Any: ...
 

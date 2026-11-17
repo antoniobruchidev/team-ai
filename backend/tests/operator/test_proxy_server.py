@@ -11,6 +11,7 @@ from app.operator.proxy.server import ProxyServer
 from app.operator.proxy.usage import Usage, cost
 
 FX = Path(__file__).parent / "fixtures" / "proxy"
+GD = dict(slug="wf", provider="p", kind="anthropic", upstream="https://u", model="m", cap_usd=None)
 KEY = "sk-real-0123456789abcd"
 
 
@@ -200,7 +201,7 @@ async def test_real_key_reaches_upstream_and_token_never_does():
     blob = json.dumps(dict(req.headers)) + req.content.decode()
     assert token not in blob
     assert "authorization" not in req.headers
-    assert grants.get(token).spent == pytest.approx(cost(Usage(19, 7), 3.0, 15.0))
+    assert grants.get(token).spent == pytest.approx(cost(Usage(19, 7), Grant(**{**GD, 'input_per_m': 3.0, 'output_per_m': 15.0})))
 
 
 async def test_openai_compat_credential_header():
@@ -225,7 +226,7 @@ async def test_stream_passes_through_and_counts():
     async with client(proxy) as c:
         r = await c.post("/p/anthropic/messages", content=msg(stream=True), headers=a_headers(token))
     assert r.content == data
-    assert g.spent == pytest.approx(cost(Usage(19, 7), 3.0, 15.0))
+    assert g.spent == pytest.approx(cost(Usage(19, 7), Grant(**{**GD, 'input_per_m': 3.0, 'output_per_m': 15.0})))
 
 
 async def test_chat_stream_usage_injected_and_stripped():
@@ -241,7 +242,7 @@ async def test_chat_stream_usage_injected_and_stripped():
     assert sent["stream_options"]["include_usage"] is True
     assert b'"choices":[]' not in r.content and b"prompt_tokens" not in r.content
     assert b"[DONE]" in r.content
-    assert g.spent == pytest.approx(cost(Usage(21, 9), 1.0, 2.0))
+    assert g.spent == pytest.approx(cost(Usage(21, 9), Grant(**{**GD, 'input_per_m': 1.0, 'output_per_m': 2.0})))
 
 
 async def test_chat_stream_usage_kept_when_client_asked_for_it():
@@ -282,7 +283,7 @@ async def test_missing_usage_charges_estimate():
         r = await c.post("/p/anthropic/messages", content=body, headers=a_headers(token))
     assert r.status_code == 200
     est = Usage(-(-len(body.encode()) // 4), 50)
-    assert g.spent == pytest.approx(cost(est, 3.0, 15.0))
+    assert g.spent == pytest.approx(cost(est, Grant(**{**GD, 'input_per_m': 3.0, 'output_per_m': 15.0})))
     assert not g.blocked
 
 
@@ -375,7 +376,7 @@ async def test_client_disconnect_mid_stream_closes_upstream():
 
     await asyncio.wait_for(proxy.app(scope, receive, send), 5)
     assert stream.closed.is_set()
-    assert g.spent == pytest.approx(cost(Usage(19, 1), 3.0, 15.0))
+    assert g.spent == pytest.approx(cost(Usage(19, 1), Grant(**{**GD, 'input_per_m': 3.0, 'output_per_m': 15.0})))
 
 
 async def test_grants_count_separately():
@@ -389,7 +390,7 @@ async def test_grants_count_separately():
         await c.post("/p/anthropic/messages", content=msg(), headers=a_headers(t1))
         await c.post("/p/anthropic/messages", content=msg(), headers=a_headers(t1))
         await c.post("/p/anthropic/messages", content=msg(), headers=a_headers(t2))
-    one = cost(Usage(19, 7), 3.0, 15.0)
+    one = cost(Usage(19, 7), Grant(**{**GD, 'input_per_m': 3.0, 'output_per_m': 15.0}))
     assert g1.spent == pytest.approx(2 * one) and g2.spent == pytest.approx(one)
 
 
@@ -452,7 +453,7 @@ async def test_disconnect_before_the_relay_starts_charges_once_and_closes_upstre
 
     await asyncio.wait_for(proxy.app(scope, receive, send), 5)
     assert stream.closed.is_set()
-    assert g.spent == pytest.approx(cost(Usage(-(-len(body) // 4), 50), 3.0, 15.0))
+    assert g.spent == pytest.approx(cost(Usage(-(-len(body) // 4), 50), Grant(**{**GD, 'input_per_m': 3.0, 'output_per_m': 15.0})))
 
 
 async def test_start_leaves_uvicorn_logging_alone():
@@ -546,7 +547,7 @@ async def test_max_completion_tokens_is_an_estimate_source():
     async with client(proxy) as c:
         await c.post("/p/deepinfra/chat/completions", content=body, headers=o_headers(token))
     assert not g.blocked
-    assert g.spent == pytest.approx(cost(Usage(-(-len(body.encode()) // 4), 40), 1.0, 2.0))
+    assert g.spent == pytest.approx(cost(Usage(-(-len(body.encode()) // 4), 40), Grant(**{**GD, 'input_per_m': 1.0, 'output_per_m': 2.0})))
 
 
 async def test_blocked_grant_has_its_own_message_and_logs_the_slug(caplog):
@@ -613,3 +614,16 @@ async def test_billing_selection_headers_are_not_forwarded():
     for h in ("openai-organization", "openai-project", "x-forwarded-for", "x-forwarded-host"):
         assert h not in seen
     assert seen["x-custom"] == "keep"
+
+
+async def test_proxy_charges_cache_read_at_cache_price():
+    body = json.dumps({"content": [], "usage": {"input_tokens": 0, "output_tokens": 0,
+                                                "cache_read_input_tokens": 1_000_000}}).encode()
+    up = Upstream(body=body, headers={"content-type": "application/json"})
+    grants, proxy = make(up)
+    g = anth_grant(input_per_m=2.0, output_per_m=10.0, cache_read_per_m=0.2, cap_usd=5.0)
+    token = grants.issue(g)
+    async with client(proxy) as c:
+        r = await c.post("/p/anthropic/messages", content=msg(), headers=a_headers(token))
+    assert r.status_code == 200
+    assert g.spent == pytest.approx(0.2)

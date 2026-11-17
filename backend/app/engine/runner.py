@@ -109,8 +109,10 @@ class NodeContext:
     def reset_chunks(self) -> None:
         self._emit("node_chunk", {"text": "", "reset": True})
 
-    def usage(self, tokens_in: int, tokens_out: int, model: str, provider: str) -> None:
-        cost = self._m.catalog.cost(provider, model, Usage(input_tokens=tokens_in, output_tokens=tokens_out))
+    def usage(self, usage: Usage, model: str, provider: str) -> None:
+        cost = self._m.catalog.cost(provider, model, usage)
+        tokens_in = usage.input_tokens + usage.cache_write_tokens + usage.cache_read_tokens
+        tokens_out = usage.output_tokens
         acc = self._live.usage.setdefault(
             (self.node_id, self.iteration), {"tokens_in": 0, "tokens_out": 0, "cost": 0.0}
         )

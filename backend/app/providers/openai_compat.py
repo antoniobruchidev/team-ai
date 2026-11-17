@@ -87,9 +87,13 @@ class OpenAICompatProvider:
                         msg = err.get("message") if isinstance(err, dict) else None
                         raise ProviderError(str(msg or err), status=None)
                     if chunk.get("usage"):
+                        u = chunk["usage"]
+                        details = u.get("prompt_tokens_details")
+                        cached = (details.get("cached_tokens") if isinstance(details, dict) else 0) or 0
                         usage = Usage(
-                            input_tokens=chunk["usage"].get("prompt_tokens") or 0,
-                            output_tokens=chunk["usage"].get("completion_tokens") or 0,
+                            input_tokens=(u.get("prompt_tokens") or 0) - cached,
+                            output_tokens=u.get("completion_tokens") or 0,
+                            cache_read_tokens=cached,
                         )
                     for choice in chunk.get("choices") or []:
                         if choice.get("index", 0) != 0:
