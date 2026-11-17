@@ -49,11 +49,6 @@ def _safety(mode: str, repo: Path, tokens_dir: Path, tickets_dir: Path, sandbox_
     return pairs
 
 
-def safety_overrides(mode: str, repo: Path, tokens_dir: Path, tickets_dir: Path, sandbox_ok: bool) -> list[str]:
-    """The approval policy and the mode's permissions alone: what the pane starts with too."""
-    return _flags(_safety(mode, repo, tokens_dir, tickets_dir, sandbox_ok))
-
-
 def overrides(mode: str, repo: Path, python: Path, backend: Path, tokens_dir: Path,
               tickets_dir: Path, sandbox_ok: bool) -> list[str]:
     """The app-server's: the safety overrides, the harness MCP server, and the shell's environment."""

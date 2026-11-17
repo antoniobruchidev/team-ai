@@ -73,14 +73,3 @@ def test_supported():
     assert not codex_config.supported("1.169.0")
     assert not codex_config.supported("garbage")
     assert not codex_config.supported("")
-
-
-def test_safety_overrides_are_the_servers_without_its_tools():
-    for mode, ok in (("edit", True), ("edit", False), ("monitor", True)):
-        out = codex_config.safety_overrides(mode, REPO, TOK, TIC, ok)
-        got = dict(kv.split("=", 1) for kv in out[1::2])
-        server = ov(mode, ok)
-        assert got == {k: v for k, v in server.items() if not k.startswith(("mcp_servers.", "shell_"))}
-        assert got["approval_policy"] == '"never"'
-    with pytest.raises(RuntimeError):
-        codex_config.safety_overrides("monitor", REPO, TOK, TIC, False)
