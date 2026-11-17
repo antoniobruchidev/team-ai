@@ -195,6 +195,18 @@ def test_server_that_exits_fails_start_cleanly(client_codex, fake_log, monkeypat
     _refused(client_codex, fake_log, "Codex server exited: fatal: bad config")
 
 
+def test_the_server_logs_last_line_is_never_read_through_a_symlink(tmp_path):
+    from app.operator.agents.codex import CodexAgent
+
+    secret, log = tmp_path / "secret", tmp_path / "server.log"
+    secret.write_text("a secret line\n")
+    log.symlink_to(secret)  # as the OS user could leave it in its own dir
+    assert CodexAgent._last_line(log) == ""
+    log.unlink()
+    log.write_text("one\nfatal: two\n\n")
+    assert CodexAgent._last_line(log) == "fatal: two"
+
+
 def test_start_resumes_the_last_thread(client_codex, fake_log):
     first = _start(client_codex)["session_id"]
     client_codex.post("/api/workflows/wf/operator/stop")
@@ -205,6 +217,35 @@ def test_start_resumes_the_last_thread(client_codex, fake_log):
     _wait(lambda: first.encode() in client_codex.app.state.operator.scrollback("wf"))  # the pane resumes it
     client_codex.post("/api/workflows/wf/operator/stop")
     _wait(lambda: started_by_this_test(fake_log) == [], timeout=5)
+
+
+def test_a_mode_switch_resumes_with_the_new_mode(client_codex, fake_log):
+    first = _start(client_codex)["session_id"]
+    _wait(lambda: _status(client_codex)["state"] == "idle")
+    r = client_codex.put("/api/workflows/wf/operator/mode", json={"mode": "monitor"})  # stops, resumes
+    assert r.status_code == 200, r.text
+    resumed = _wait(lambda: [e["params"] for e in _entries(fake_log) if e.get("method") == "thread/resume"])
+    assert resumed[-1]["threadId"] == first
+    assert "Operator mode: monitor" in resumed[-1]["developerInstructions"]
+    assert resumed[-1]["cwd"] == next(
+        e["params"]["cwd"] for e in _entries(fake_log) if e.get("method") == "thread/start")
+    _stop(client_codex, fake_log, "wf")
+
+
+def test_the_pane_gets_the_servers_safety_overrides(tmp_path, fake_log, monkeypatch):
+    c = _app(make_settings(tmp_path, monkeypatch), mode="monitor")
+    try:
+        _start(c)
+        argv = _wait(lambda: [e["pane_argv"] for e in _entries(fake_log) if "pane_argv" in e])[-1]
+        assert 'approval_policy="never"' in argv
+        assert 'default_permissions="harness"' in argv
+        assert 'permissions.harness.extends=":read-only"' in argv
+        launched = c.app.state.operator.session_for("wf").launched
+        assert argv[-2:] == ["resume", launched.session_id]
+        assert launched.state.token not in " ".join(argv)
+        _stop(c, fake_log, "wf")
+    finally:
+        c.__exit__(None, None, None)
 
 
 def test_start_with_an_unknown_thread_starts_a_new_one(client_codex, fake_log, tmp_path):
@@ -280,6 +321,13 @@ def test_boot_kills_a_leftover_codex_server(client_monitor_sudo, fake_log, caplo
     _wait(lambda: not pid_alive(real[0]) and not pid_alive(live.launched.state.server.pid), timeout=5)
     assert _row(c, live.row_id)["server_pid"] is None
     assert "stopping the Codex server pid" in caplog.text
+    first_pane = set(started_by_this_test(fake_log))  # the fake pane outlives its server
+    c.seen_pids.extend(first_pane)
+    resumes = len(_calls(fake_log, "thread/resume"))
+    assert _start(c)["session_id"] == live.launched.session_id  # the thread outlives its server
+    assert len(_calls(fake_log, "thread/resume")) == resumes + 1
+    c.post("/api/workflows/wf/operator/stop")
+    _wait(lambda: set(started_by_this_test(fake_log)) <= first_pane, timeout=5)  # the fixture kills it
 
 
 def test_a_server_that_stalls_fails_start_cleanly(tmp_path, fake_log, monkeypatch):

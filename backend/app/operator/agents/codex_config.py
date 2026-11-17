@@ -22,18 +22,17 @@ def supported(version: str) -> bool:
     return re.fullmatch(r"0\.169\.\d+(?:[-+].*)?", version or "") is not None
 
 
-def overrides(mode: str, repo: Path, python: Path, backend: Path, tokens_dir: Path,
-              tickets_dir: Path, sandbox_ok: bool) -> list[str]:
+def _flags(pairs: dict[str, str]) -> list[str]:
+    out: list[str] = []
+    for key, value in pairs.items():
+        out += ["-c", f"{key}={value}"]
+    return out
+
+
+def _safety(mode: str, repo: Path, tokens_dir: Path, tickets_dir: Path, sandbox_ok: bool) -> dict[str, str]:
     if mode == "monitor" and not sandbox_ok:
         raise RuntimeError(MONITOR_REFUSAL)
-    pairs: dict[str, str] = {
-        "approval_policy": json.dumps("never"),
-        "shell_environment_policy.exclude": json.dumps(["HARNESS_*"]),
-        "mcp_servers.harness.command": json.dumps(str(python)),
-        "mcp_servers.harness.args": json.dumps(["-P", "-m", "app.operator.mcp_server"]),
-        "mcp_servers.harness.cwd": json.dumps(str(backend)),
-        "mcp_servers.harness.env_vars": json.dumps(_MCP_ENV),
-    }
+    pairs: dict[str, str] = {"approval_policy": json.dumps("never")}
     denies = {str(tokens_dir): "deny", str(tickets_dir): "deny"}
     if mode == "monitor":
         pairs["default_permissions"] = json.dumps("harness")
@@ -47,7 +46,23 @@ def overrides(mode: str, repo: Path, python: Path, backend: Path, tokens_dir: Pa
     else:
         # No profile: sandbox_mode and default_permissions cannot both be set.
         pairs["sandbox_mode"] = json.dumps("danger-full-access")
-    out: list[str] = []
-    for key, value in pairs.items():
-        out += ["-c", f"{key}={value}"]
-    return out
+    return pairs
+
+
+def safety_overrides(mode: str, repo: Path, tokens_dir: Path, tickets_dir: Path, sandbox_ok: bool) -> list[str]:
+    """The approval policy and the mode's permissions alone: what the pane starts with too."""
+    return _flags(_safety(mode, repo, tokens_dir, tickets_dir, sandbox_ok))
+
+
+def overrides(mode: str, repo: Path, python: Path, backend: Path, tokens_dir: Path,
+              tickets_dir: Path, sandbox_ok: bool) -> list[str]:
+    """The app-server's: the safety overrides, the harness MCP server, and the shell's environment."""
+    safety = _safety(mode, repo, tokens_dir, tickets_dir, sandbox_ok)
+    tools = {
+        "shell_environment_policy.exclude": json.dumps(["HARNESS_*"]),
+        "mcp_servers.harness.command": json.dumps(str(python)),
+        "mcp_servers.harness.args": json.dumps(["-P", "-m", "app.operator.mcp_server"]),
+        "mcp_servers.harness.cwd": json.dumps(str(backend)),
+        "mcp_servers.harness.env_vars": json.dumps(_MCP_ENV),
+    }
+    return _flags({**safety, **tools})

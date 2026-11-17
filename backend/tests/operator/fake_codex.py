@@ -3,7 +3,7 @@
 (`--remote ADDR resume ID`). Imitates the shapes recorded in docs/superpowers/spikes/2026-11-16-codex-2b.md.
 
 Needs `websockets` (the venv's Python). Environment knobs: FAKE_CODEX_LOG (a JSON line per request,
-flushed as it arrives, plus the argv once), FAKE_CODEX_VERSION (0.169.0), FAKE_CODEX_TURN_S (0.3),
+flushed as it arrives, plus the argv once: `argv` for the server, `pane_argv` for the pane), FAKE_CODEX_VERSION (0.169.0), FAKE_CODEX_TURN_S (0.3),
 FAKE_CODEX_SIGNED_OUT, FAKE_CODEX_TOOL_ONLY=<n> (the first n turns end with a tool item and no
 reply), FAKE_CODEX_LIMIT, FAKE_CODEX_SIDE_THREAD (a side thread goes active with each turn, and
 again after it, with a reply of its own), FAKE_CODEX_STALE_ONCE (the first steer waits for its turn
@@ -265,6 +265,7 @@ def main(argv: list[str]) -> None:
         return
     if "--remote" in argv:
         addr = arg(argv, "--remote")
+        log({"pane_argv": argv})
         print(f"pane: {addr} {argv[argv.index('resume') + 1]}", flush=True)
         signal.pause()
         return

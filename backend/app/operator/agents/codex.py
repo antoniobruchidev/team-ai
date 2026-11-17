@@ -23,7 +23,7 @@ from app.operator import files
 from app.operator.agents import server_proc
 from app.operator.agents.base import Launched, LaunchContext
 from app.operator.agents.codex_client import CodexClient, CodexError, error_kind
-from app.operator.agents.codex_config import SUPPORTED_MINOR, overrides, supported
+from app.operator.agents.codex_config import SUPPORTED_MINOR, overrides, safety_overrides, supported
 from app.operator.launcher import Launcher, PtyProcess, SpawnSpec
 
 log = logging.getLogger(__name__)
@@ -155,6 +155,9 @@ class CodexAgent:
     async def launch(self, ctx: LaunchContext) -> Launched:
         cfg = overrides(ctx.mode, REPO, files.python(self.settings), files.BACKEND, self.settings.tokens_dir,
                         self.settings.tickets_dir, self.settings.codex_sandbox_ok)  # the monitor refusal
+        # The pane runs nothing itself, but starts with the same approval policy and permissions.
+        pane_cfg = safety_overrides(ctx.mode, REPO, self.settings.tokens_dir, self.settings.tickets_dir,
+                                    self.settings.codex_sandbox_ok)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.settings.codex_start_timeout_s  # one for the whole launch
         port, token = server_proc.free_port(), secrets.token_urlsafe(32)
@@ -213,7 +216,7 @@ class CodexAgent:
             try:
                 pane = self.launcher.spawn(SpawnSpec(
                     slug=ctx.slug, cwd=REPO, env={**base, "TERM": "xterm-256color", PANE_TOKEN_ENV: token},
-                    argv=[*pane_cmd, "--remote", url, "--remote-auth-token-env", PANE_TOKEN_ENV,
+                    argv=[*pane_cmd, *pane_cfg, "--remote", url, "--remote-auth-token-env", PANE_TOKEN_ENV,
                           "resume", st.thread_id],
                 ))
             except OSError as exc:
@@ -246,10 +249,14 @@ class CodexAgent:
 
     @staticmethod
     def _last_line(path: Path) -> str:
+        """The log's last line; "" when it cannot be read, or is a symlink the OS user put there."""
         try:
-            lines = [ln.strip() for ln in path.read_text(errors="replace").splitlines() if ln.strip()]
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            with os.fdopen(fd, "rb") as f:
+                text = f.read().decode(errors="replace")
         except OSError:
-            lines = []
+            return ""
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
         return lines[-1][:300] if lines else "(no output)"
 
     async def _thread(self, rpc: "_Rpc", ctx: LaunchContext, skills: Path) -> str:
@@ -258,21 +265,22 @@ class CodexAgent:
             await rpc("skills/extraRoots/set", {"extraRoots": [str(skills)]})
         except CodexError as exc:
             raise RuntimeError(f"Codex skills could not be set: {exc}") from exc
-        if ctx.resume and self.valid_session_id(ctx.resume):
-            try:
-                tid = _thread_id(await rpc("thread/resume", {"threadId": ctx.resume}))
-                if tid is not None and self.valid_session_id(tid):
-                    return tid
-                log.info("operator %s: Codex resumed no usable thread; starting a new one", ctx.slug)
-            except CodexError as exc:
-                log.info("operator %s: Codex thread %s not resumed (%s); starting a new one",
-                         ctx.slug, ctx.resume, exc)
+        # Both a resume and a new thread take the current mode's instructions and the model.
         params: dict[str, Any] = {
             "cwd": str(REPO),
             "developerInstructions": files.system_prompt(ctx.slug, REPO, ctx.mode, self.settings.operator_repos),
         }
         if ctx.model:
             params["model"] = ctx.model
+        if ctx.resume and self.valid_session_id(ctx.resume):
+            try:
+                tid = _thread_id(await rpc("thread/resume", {"threadId": ctx.resume, **params}))
+                if tid is not None and self.valid_session_id(tid):
+                    return tid
+                log.info("operator %s: Codex resumed no usable thread; starting a new one", ctx.slug)
+            except CodexError as exc:
+                log.info("operator %s: Codex thread %s not resumed (%s); starting a new one",
+                         ctx.slug, ctx.resume, exc)
         try:
             got = await rpc("thread/start", params)
         except CodexError as exc:
