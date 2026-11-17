@@ -88,7 +88,15 @@ class CodexClient:
     async def _read(self) -> None:
         try:
             async for raw in self._ws:
-                self._dispatch(json.loads(raw))
+                try:
+                    msg = json.loads(raw)
+                except ValueError:
+                    log.warning("codex frame that is not JSON skipped")
+                    continue
+                if not isinstance(msg, dict):
+                    log.warning("codex frame that is not an object skipped")
+                    continue
+                self._dispatch(msg)
         except ConnectionClosed as e:
             log.info("codex connection ended: %s", type(e).__name__)
         except Exception as e:
@@ -115,6 +123,9 @@ class CodexClient:
             err = msg.get("error")
             if err is None:
                 fut.set_result(msg.get("result") or {})
+            elif not isinstance(err, dict):
+                log.warning("codex reply with a malformed error")
+                fut.set_exception(CodexError("the Codex server sent a malformed error"))
             else:
                 fut.set_exception(CodexError(str(err.get("message", "")), err.get("code"), error_kind(err)))
 

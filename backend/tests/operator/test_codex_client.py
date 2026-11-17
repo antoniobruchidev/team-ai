@@ -101,6 +101,32 @@ async def test_closed_server_fails_pending_call(server):
         await c.aclose()
 
 
+class _Frames:
+    """A connection that yields these raw frames, then ends."""
+
+    def __init__(self, frames):
+        self.frames = frames
+
+    def __aiter__(self):
+        return self._gen()
+
+    async def _gen(self):
+        for f in self.frames:
+            yield f
+
+
+async def test_a_malformed_frame_is_skipped_not_the_end_of_the_reader():
+    c = CodexClient(_Frames(['[1, 2]', '"text"', 'not json', '{"id": 1, "error": "boom"}',
+                             '{"method": "after", "params": {}}']))
+    fut = asyncio.get_running_loop().create_future()
+    c._pending[1] = fut
+    await c._read()
+    assert (await asyncio.wait_for(c.events().get(), 1))["method"] == "after"
+    with pytest.raises(CodexError) as e:
+        fut.result()
+    assert "malformed" in e.value.message  # failed by its own reply, not by the connection's end
+
+
 def test_error_kind():
     assert error_kind({"message": "x", "codexErrorInfo": "usageLimitExceeded"}) == "limit"
     assert error_kind({"code": -32000, "message": "x", "data": {"codexErrorInfo": "usageLimitExceeded"}}) == "limit"
