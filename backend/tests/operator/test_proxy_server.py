@@ -297,7 +297,7 @@ async def test_missing_usage_and_max_tokens_blocks():
         r2 = await c.post("/p/anthropic/messages", content=body, headers=a_headers(token))
     assert r.status_code == 200
     assert g.blocked
-    assert r2.status_code == 403 and "spending cap of $5.00" in message(r2)
+    assert r2.status_code == 403 and "could not be read" in message(r2)
     assert len(up.seen) == 1
 
 
@@ -470,3 +470,146 @@ async def test_start_leaves_uvicorn_logging_alone():
         assert snap() == before
     finally:
         await proxy.stop()
+
+
+FEATURE_CASES = [
+    ("anthropic", "messages", {"mcp_servers": [{"name": "x"}]}, "mcp_servers"),
+    ("anthropic", "messages", {"container": "c1"}, "container"),
+    ("anthropic", "messages", {"tools": [{"type": "web_search_20250305", "name": "web_search"}]},
+     "tools: web_search_20250305"),
+    ("anthropic", "messages", {"tools": [{"type": "bash_20250124", "name": "bash"}]}, "tools: bash_20250124"),
+    ("openai_compat", "chat/completions", {"background": True}, "background"),
+    ("openai_compat", "responses", {"background": True}, "background"),
+    ("openai_compat", "chat/completions", {"models": ["a", "b"]}, "models"),
+    ("openai_compat", "chat/completions", {"route": "fallback"}, "route"),
+    ("openai_compat", "chat/completions", {"plugins": [{"id": "web"}]}, "plugins"),
+    ("openai_compat", "chat/completions", {"provider": {"order": ["x"]}}, "provider"),
+    ("openai_compat", "chat/completions", {"tools": [{"type": "web_search"}]}, "tools: web_search"),
+    ("openai_compat", "responses", {"tools": [{"type": "web_search_preview"}]}, "tools: web_search_preview"),
+    ("openai_compat", "responses", {"tools": [{"type": "image_generation"}]}, "tools: image_generation"),
+    ("openai_compat", "responses", {"tools": [{"type": "code_interpreter"}]}, "tools: code_interpreter"),
+    ("openai_compat", "responses", {"tools": [{"type": "file_search"}]}, "tools: file_search"),
+]
+
+
+@pytest.mark.parametrize("kind,rest,extra,field", FEATURE_CASES)
+async def test_body_features_the_cap_cannot_price_are_refused(kind, rest, extra, field):
+    up = Upstream()
+    grants, proxy = make(up)
+    if kind == "anthropic":
+        token, hdr, prov, model = grants.issue(anth_grant()), a_headers, "anthropic", "claude-x"
+    else:
+        token, hdr, prov, model = grants.issue(oai_grant()), o_headers, "deepinfra", "zai-org/GLM-4.6"
+    body = json.dumps({"model": model, "max_tokens": 5, "messages": [], **extra})
+    async with client(proxy) as c:
+        r = await c.post(f"/p/{prov}/{rest}", content=body, headers=hdr(token))
+    assert r.status_code == 403
+    assert r.json()["error"]["type"] == "harness_proxy"
+    assert message(r) == f"this Operator may not use {field} through the proxy"
+    assert up.seen == []
+
+
+async def test_background_false_and_plain_tools_pass():
+    up = Upstream(body=(FX / "anthropic_messages.json").read_bytes(), headers={"content-type": "application/json"})
+    grants, proxy = make(up)
+    token = grants.issue(anth_grant())
+    body = msg(tools=[{"name": "t", "input_schema": {}}, {"type": "custom", "name": "u", "input_schema": {}}],
+               stream=False)
+    async with client(proxy) as c:
+        r = await c.post("/p/anthropic/messages", content=body, headers=a_headers(token))
+    assert r.status_code == 200
+
+
+async def test_opencode_shaped_body_passes():
+    data = (FX / "openai_chat.sse").read_bytes()
+    up = Upstream(headers={"content-type": "text/event-stream"}, body=data)
+    grants, proxy = make(up)
+    token = grants.issue(oai_grant())
+    body = json.dumps({"model": "zai-org/GLM-4.6", "stream": True, "max_tokens": 100,
+                       "messages": [{"role": "user", "content": "hi"}],
+                       "tools": [{"type": "function", "function": {"name": "read", "parameters": {}}}]})
+    async with client(proxy) as c:
+        r = await c.post("/p/deepinfra/chat/completions", content=body, headers=o_headers(token))
+    assert r.status_code == 200
+    resp_body = json.dumps({"model": "zai-org/GLM-4.6", "tools": [{"type": "custom", "name": "x"}], "input": "hi"})
+    async with client(proxy) as c:
+        r = await c.post("/p/deepinfra/responses", content=resp_body, headers=o_headers(token))
+    assert r.status_code == 200
+
+
+async def test_max_completion_tokens_is_an_estimate_source():
+    up = Upstream(body=b'{"choices": []}', headers={"content-type": "application/json"})
+    grants, proxy = make(up)
+    g = oai_grant(cap_usd=5.0)
+    token = grants.issue(g)
+    body = json.dumps({"model": "zai-org/GLM-4.6", "max_completion_tokens": 40, "messages": []})
+    async with client(proxy) as c:
+        await c.post("/p/deepinfra/chat/completions", content=body, headers=o_headers(token))
+    assert not g.blocked
+    assert g.spent == pytest.approx(cost(Usage(-(-len(body.encode()) // 4), 40), 1.0, 2.0))
+
+
+async def test_blocked_grant_has_its_own_message_and_logs_the_slug(caplog):
+    up = Upstream(body=b'{"content": []}', headers={"content-type": "application/json"})
+    grants, proxy = make(up)
+    g = anth_grant(cap_usd=5.0)
+    token = grants.issue(g)
+    body = json.dumps({"model": "claude-x", "messages": []})
+    with caplog.at_level(logging.WARNING):
+        async with client(proxy) as c:
+            await c.post("/p/anthropic/messages", content=body, headers=a_headers(token))
+            r2 = await c.post("/p/anthropic/messages", content=body, headers=a_headers(token))
+    assert r2.status_code == 403
+    assert message(r2) == "the usage of a response could not be read: Stop and Start again to reset."
+    assert any(r.levelno == logging.WARNING and "wf" in r.getMessage() and "blocked" in r.getMessage()
+               for r in caplog.records)
+    assert KEY not in caplog.text and token not in caplog.text
+
+
+async def test_capped_grant_over_its_cap_keeps_the_cap_text():
+    up = Upstream()
+    grants, proxy = make(up)
+    token = grants.issue(anth_grant(cap_usd=0.01, spent=0.02))
+    async with client(proxy) as c:
+        r = await c.post("/p/anthropic/messages", content=msg(), headers=a_headers(token))
+    assert message(r) == "spending cap of $0.01 for this Start reached: Stop and Start again to reset."
+
+
+async def test_cap_zero_refuses_every_request():
+    up = Upstream()
+    grants, proxy = make(up)
+    token = grants.issue(anth_grant(cap_usd=0.0))
+    async with client(proxy) as c:
+        r = await c.post("/p/anthropic/messages", content=msg(), headers=a_headers(token))
+    assert r.status_code == 403 and "spending cap of $0.00" in message(r)
+    assert up.seen == []
+
+
+async def test_forwarded_for_does_not_change_the_peer():
+    up = Upstream(body=(FX / "anthropic_messages.json").read_bytes(), headers={"content-type": "application/json"})
+    grants, proxy = make(up)
+    token = grants.issue(anth_grant())
+    await proxy.start(0)
+    try:
+        assert proxy._server.config.proxy_headers is False
+        async with httpx.AsyncClient() as c:
+            r = await c.post(f"{proxy.url}/p/anthropic/messages", content=msg(),
+                             headers={**a_headers(token), "X-Forwarded-For": "10.0.0.1"})
+        assert r.status_code == 200
+    finally:
+        await proxy.stop()
+
+
+async def test_billing_selection_headers_are_not_forwarded():
+    up = Upstream(body=b'{"choices": []}', headers={"content-type": "application/json"})
+    grants, proxy = make(up)
+    token = grants.issue(oai_grant())
+    body = json.dumps({"model": "zai-org/GLM-4.6", "max_tokens": 5, "messages": []})
+    hdrs = {**o_headers(token), "OpenAI-Organization": "org-x", "OpenAI-Project": "proj-x",
+            "X-Forwarded-For": "10.0.0.1", "X-Forwarded-Host": "evil", "x-custom": "keep"}
+    async with client(proxy) as c:
+        await c.post("/p/deepinfra/chat/completions", content=body, headers=hdrs)
+    seen = up.seen[0].headers
+    for h in ("openai-organization", "openai-project", "x-forwarded-for", "x-forwarded-host"):
+        assert h not in seen
+    assert seen["x-custom"] == "keep"

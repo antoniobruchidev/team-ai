@@ -36,8 +36,31 @@ BILLED = {"messages", "chat/completions", "responses"}
 NOT_ALLOWED = "not allowed through the Operator proxy"
 # Not forwarded upstream: hop-by-hop, ours to recompute, or credentials.
 DROP_REQUEST = {"host", "content-length", "connection", "transfer-encoding", "keep-alive", "te", "upgrade",
-                "authorization", "x-api-key", "accept-encoding", "cookie", "proxy-authorization"}
+                "authorization", "x-api-key", "accept-encoding", "cookie", "proxy-authorization",
+                # the agent must not pick which provider project is billed
+                "openai-organization", "openai-project"}
 DROP_RESPONSE = {"content-length", "content-encoding", "transfer-encoding", "connection", "keep-alive"}
+
+
+SERVER_SIDE_ONLY = ("models", "route", "plugins", "provider")
+TOOL_TYPES = {"anthropic": {None, "custom"}, "chat": {"function"}, "responses": {"function", "custom"}}
+
+
+def _unpriced_feature(kind: str, rest: str, payload: dict) -> str | None:
+    """The first body field that spends outside the pinned model's token usage, or None."""
+    if payload.get("background"):
+        return "background"
+    for f in SERVER_SIDE_ONLY + (("mcp_servers", "container") if kind == "anthropic" else ()):
+        if f in payload:
+            return f
+    tools = payload.get("tools")
+    if tools is not None:
+        fmt = "anthropic" if kind == "anthropic" else ("responses" if rest == "responses" else "chat")
+        for t in tools if isinstance(tools, list) else [tools]:
+            ty = t.get("type") if isinstance(t, dict) else "?"
+            if not isinstance(t, dict) or ty not in TOOL_TYPES[fmt]:
+                return f"tools: {ty}"
+    return None
 
 
 def _refuse(message: str, status: int = 403) -> JSONResponse:
@@ -104,7 +127,7 @@ class ProxyServer:
 
     async def start(self, port: int) -> None:
         config = uvicorn.Config(self.app, host="127.0.0.1", port=port, log_config=None,
-                                lifespan="off", timeout_graceful_shutdown=2)
+                                lifespan="off", proxy_headers=False, timeout_graceful_shutdown=2)
         server = _Server(config)
         task = asyncio.create_task(server.serve())
         while not server.started:
@@ -153,7 +176,12 @@ class ProxyServer:
                 payload = None
             if not isinstance(payload, dict) or payload.get("model") != grant.model:
                 return _refuse(f"this Operator may only use model {grant.model}")
-        if grant.blocked or (grant.cap_usd is not None and grant.spent >= grant.cap_usd):
+            field = _unpriced_feature(grant.kind, rest, payload)
+            if field is not None:
+                return _refuse(f"this Operator may not use {field} through the proxy")
+        if grant.blocked:
+            return _refuse("the usage of a response could not be read: Stop and Start again to reset.")
+        if grant.cap_usd is not None and grant.spent >= grant.cap_usd:
             return _refuse(f"spending cap of ${grant.cap_usd or 0:.2f} for this Start reached: "
                            "Stop and Start again to reset.")
 
@@ -174,7 +202,8 @@ class ProxyServer:
             return _refuse(str(e), 502)
         secrets_ = [s for s in {value, value.removeprefix("Bearer ")} if s]
 
-        headers = {k: v for k, v in request.headers.items() if k.lower() not in DROP_REQUEST}
+        headers = {k: v for k, v in request.headers.items()
+                   if k.lower() not in DROP_REQUEST and not k.lower().startswith("x-forwarded-")}
         headers[name] = value
         headers["accept-encoding"] = "identity"
         url = grant.upstream.rstrip("/") + "/" + rest
@@ -210,7 +239,7 @@ class ProxyServer:
         if usage is None:
             # No numbers in the response: estimate from the request, or fail closed under a cap.
             out = None
-            for k in ("max_tokens", "max_output_tokens"):
+            for k in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
                 v = (payload or {}).get(k)
                 if isinstance(v, int) and not isinstance(v, bool):
                     out = v
@@ -219,6 +248,7 @@ class ProxyServer:
                 usage = Usage(-(-len(body) // 4), out)
             elif grant.cap_usd is not None:
                 grant.blocked = True
+                log.warning("proxy %s blocked: the usage of a response could not be read", grant.slug)
         if usage is not None:
             amount = cost(usage, grant.input_per_m, grant.output_per_m)
             grant.spent += amount

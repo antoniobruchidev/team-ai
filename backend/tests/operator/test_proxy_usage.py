@@ -101,3 +101,10 @@ def test_responses_stream_counts_incomplete_and_failed(end):
     s, out = run("openai_compat", "responses", data, 7)
     assert s.result() == Usage(31, 13)
     assert out == data
+
+
+def test_responses_usage_only_from_terminal_events():
+    data = (b'data: {"type":"response.created","response":{"usage":{"input_tokens":0,"output_tokens":0}}}\n\n'
+            b'data: {"type":"response.output_text.delta","delta":"x"}\n\n')
+    s, _ = run("openai_compat", "responses", data, 7)
+    assert s.result() is None

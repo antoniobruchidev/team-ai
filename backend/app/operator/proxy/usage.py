@@ -118,7 +118,7 @@ class StreamUsage:
             if u:
                 self._in, self._out, self._seen = u.input_tokens, u.output_tokens, True
                 return self._strip and obj.get("choices") == []
-        elif str(obj.get("type", "")).startswith("response."):
+        elif obj.get("type") in ("response.completed", "response.incomplete", "response.failed"):
             u = _from_usage("responses", (obj.get("response") or {}).get("usage"))
             if u:
                 self._in, self._out, self._seen = u.input_tokens, u.output_tokens, True
