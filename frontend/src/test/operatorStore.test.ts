@@ -27,6 +27,7 @@ const status = (patch: Partial<OperatorStatus> = {}): OperatorStatus => ({
   open_escalations: 0,
   os_user: null,
   runs_as: null,
+  cap_usd: 5,
   ...patch,
 })
 
