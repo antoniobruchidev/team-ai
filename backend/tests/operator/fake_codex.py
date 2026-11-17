@@ -4,8 +4,10 @@
 
 Needs `websockets` (the venv's Python). Environment knobs: FAKE_CODEX_LOG (a JSON line per request,
 flushed as it arrives, plus the argv once), FAKE_CODEX_VERSION (0.169.0), FAKE_CODEX_TURN_S (0.3),
-FAKE_CODEX_SIGNED_OUT, FAKE_CODEX_TOOL_ONLY, FAKE_CODEX_LIMIT, FAKE_CODEX_SIDE_THREAD,
-FAKE_CODEX_EXIT_AT_START, FAKE_CODEX_SERVER_REQUEST (an approval request to the client on each turn),
+FAKE_CODEX_SIGNED_OUT, FAKE_CODEX_TOOL_ONLY=<n> (the first n turns end with a tool item and no
+reply), FAKE_CODEX_LIMIT, FAKE_CODEX_SIDE_THREAD (a side thread goes active with each turn, and
+again after it, with a reply of its own), FAKE_CODEX_STALE_ONCE (the first steer waits for its turn
+to end and is then refused as stale), FAKE_CODEX_EXIT_AT_START, FAKE_CODEX_SERVER_REQUEST (an approval request to the client on each turn),
 FAKE_CODEX_STALL=<method> (that request is logged and never answered).
 Known thread ids are kept in a JSON file under CODEX_HOME (else $HOME/.codex).
 """
@@ -23,6 +25,7 @@ from pathlib import Path
 
 VERSION = os.environ.get("FAKE_CODEX_VERSION", "0.169.0")
 TURN_S = float(os.environ.get("FAKE_CODEX_TURN_S", "0.3"))
+TOOL_ONLY = int(os.environ.get("FAKE_CODEX_TOOL_ONLY") or 0)
 LIMIT_ERROR = {"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded",
                "additionalDetails": None}
 
@@ -68,6 +71,8 @@ class Server:
         self.turn: dict | None = None  # the active turn: thread, id, texts, task
         self.replies: dict[str, asyncio.Future] = {}
         self.srv_n = 0
+        self.turn_n = 0
+        self.stale_once = flag("FAKE_CODEX_STALE_ONCE")
 
     async def notify(self, method: str, params: dict) -> None:
         msg = json.dumps({"jsonrpc": "2.0", "method": method, "params": params})
@@ -82,6 +87,8 @@ class Server:
 
     async def run_turn(self, turn: dict) -> None:
         tid, turn_id = turn["thread"], turn["id"]
+        self.turn_n += 1
+        tool_only = self.turn_n <= TOOL_ONLY
         body = lambda status, error=None: {"id": turn_id, "status": status, "error": error, "items": []}  # noqa: E731
         side = uuid.uuid4().hex if flag("FAKE_CODEX_SIDE_THREAD") else None
         await self.status(tid, "active")
@@ -100,7 +107,7 @@ class Server:
             await self.notify("error", {"threadId": tid, "turnId": turn_id, "willRetry": False,
                                         "error": LIMIT_ERROR})
             done = body("failed", LIMIT_ERROR)
-        elif flag("FAKE_CODEX_TOOL_ONLY"):
+        elif tool_only:
             await item({"type": "commandExecution", "id": uuid.uuid4().hex, "command": "true",
                         "exitCode": 0, "aggregatedOutput": ""})
             done = body("completed")
@@ -111,8 +118,13 @@ class Server:
         self.turn = None
         await self.notify("turn/completed", {"threadId": tid, "turn": done})
         await self.status(tid, "idle")
-        if side:
-            await self.status(side, "idle")
+        if side:  # still working after the main thread is idle, and replying in its own turn
+            await self.status(side, "active")
+            side_turn = uuid.uuid4().hex
+            await self.notify("item/completed", {"threadId": side, "turnId": side_turn, "item": {
+                "type": "agentMessage", "id": uuid.uuid4().hex, "phase": "final_answer", "text": "side reply"}})
+            await self.notify("turn/completed", {"threadId": side, "turn": {
+                "id": side_turn, "status": "completed", "error": None, "items": []}})
 
     async def server_request(self, tid: str, turn_id: str) -> None:
         self.srv_n += 1
@@ -160,6 +172,10 @@ class Server:
             return {"turn": {"id": turn["id"], "status": "inProgress", "error": None, "items": []}}
         if method == "turn/steer":
             t = self.turn
+            if t and self.stale_once:  # the turn ends just as the steer arrives
+                self.stale_once = False
+                await asyncio.wait({t["task"]})
+                raise RpcError(-32600, "no active turn to steer")
             if not t or t["thread"] != p.get("threadId") or t["id"] != p.get("expectedTurnId"):
                 raise RpcError(-32600, "no active turn to steer")
             t["texts"].append(text_of(p.get("input")))

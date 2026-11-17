@@ -42,19 +42,24 @@ def make_settings(tmp_path, monkeypatch, **extra):
         workflows_dir=tmp_path / "wf", data_dir=tmp_path / "data", env_file=tmp_path / ".env",
         tokens_dir=tmp_path / "tokens", tickets_dir=tmp_path / "tickets",
         operator_hosts=["127.0.0.1", "::1", "testclient"],
-        claude_sessions_dir=tmp_path / "sessions", codex_start_timeout_s=8.0, **extra,
+        claude_sessions_dir=tmp_path / "sessions", codex_start_timeout_s=8.0, opencode_wake_retry_s=0.2,
+        **extra,
     )
     return as_operator_user(s, tmp_path, monkeypatch, codex=FAKE_CODEX)
+
+
+def _use_codex(c, slug="wf", mode="edit"):
+    r = c.put(f"/api/workflows/{slug}/operator/agent", json={"agent": "codex", "model": ""})
+    assert r.status_code == 200, r.text
+    r = c.put(f"/api/workflows/{slug}/operator/mode", json={"mode": mode})
+    assert r.status_code == 200, r.text
 
 
 def _app(settings, mode="edit"):
     c = TestClient(create_app(settings))
     c.__enter__()
     c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
-    r = c.put("/api/workflows/wf/operator/agent", json={"agent": "codex", "model": ""})
-    assert r.status_code == 200, r.text
-    r = c.put("/api/workflows/wf/operator/mode", json={"mode": mode})
-    assert r.status_code == 200, r.text
+    _use_codex(c, mode=mode)
     return c
 
 
@@ -70,14 +75,14 @@ def client_codex(settings):
     c.__exit__(None, None, None)
 
 
-def _status(c):
-    r = c.get("/api/workflows/wf/operator")
+def _status(c, slug="wf"):
+    r = c.get(f"/api/workflows/{slug}/operator")
     assert r.status_code == 200, r.text
     return r.json()
 
 
-def _start(c):
-    r = c.post("/api/workflows/wf/operator/start")
+def _start(c, slug="wf"):
+    r = c.post(f"/api/workflows/{slug}/operator/start")
     assert r.status_code == 202, r.text
     return r.json()
 
@@ -308,3 +313,203 @@ def test_an_unreadable_skill_is_a_409_naming_it(client_codex, fake_log, monkeypa
     monkeypatch.setattr(codex, "SKILL", missing)
     _refused(client_codex, fake_log, str(missing))
     assert not fake_log.exists()  # refused before any spawn
+
+
+# --- Wakes as turns and steers, status and replies from the server's events, voice ------------
+
+
+TICKET = {"id": 26, "event": "live", "pr_title": "x", "commit": "abc"}
+
+
+def _enqueue(c, value=TICKET, slug="wf"):
+    return c.portal.call(c.app.state.wake.enqueue, slug, "r-1", "ticket", None, value, "edit")
+
+
+def wake_delivered(c, wid):
+    row = c.portal.call(c.app.state.run_store.wake_get, wid)
+    return row is not None and row["delivered"] is not None
+
+
+def _calls(log: Path, method: str) -> list[dict]:
+    return [e["params"] for e in _entries(log) if e.get("method") == method]
+
+
+def _input(params: dict) -> str:
+    return "".join(p.get("text", "") for p in params.get("input") or [])
+
+
+def replies(c, slug="wf"):
+    r = c.get(f"/api/workflows/{slug}/operator/replies")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def wait_replies(c, n, slug="wf", timeout=8.0):
+    return _wait(lambda: len(got := replies(c, slug)) >= n and got, timeout)
+
+
+def _stop(c, fake_log, *slugs):
+    for slug in slugs or ("wf",):
+        c.post(f"/api/workflows/{slug}/operator/stop")
+    _wait(lambda: started_by_this_test(fake_log) == [], timeout=5)
+
+
+@pytest.fixture
+def turns_2s(monkeypatch):
+    monkeypatch.setenv("FAKE_CODEX_TURN_S", "2")
+
+
+@pytest.fixture
+def client_voice(client_codex):
+    from test_voice_api import FakeTranscriber
+
+    client_codex.app.state.transcriber = FakeTranscriber("hello from the fake transcriber")
+    return client_codex
+
+
+def test_wake_while_idle_starts_a_turn_and_reply_reaches_replies(client_codex, fake_log):
+    tid = _start(client_codex)["session_id"]
+    _wait(lambda: _status(client_codex)["state"] == "idle")
+    wid = _enqueue(client_codex)
+    got = wait_replies(client_codex, 1)
+    starts = _calls(fake_log, "turn/start")
+    assert len(starts) == 1 and starts[0]["threadId"] == tid
+    assert _input(starts[0]).startswith("[harness wake] Ticket 26 is live")
+    assert not _input(starts[0]).startswith("[harness wake] [harness wake]")
+    assert got[0]["text"] == "echo: " + _input(starts[0])  # the final answer, never the commentary
+    assert "ticket_live" in got[0]["causes"]
+    _wait(lambda: wake_delivered(client_codex, wid))
+    _wait(lambda: _status(client_codex)["state"] == "idle")
+    _stop(client_codex, fake_log)
+
+
+def test_wake_while_busy_steers_the_active_turn(turns_2s, client_voice, fake_log):
+    c = client_voice
+    _start(c)
+    assert c.post("/api/workflows/wf/operator/voice", files={"audio": ("a.webm", b"x" * 100, "audio/webm")}).status_code == 200
+    _wait(lambda: _status(c)["state"] == "busy")
+    turn = c.app.state.operator.session_for("wf").launched.state.active_turn
+    wid = _enqueue(c)
+    _wait(lambda: wake_delivered(c, wid))
+    steers = _calls(fake_log, "turn/steer")
+    assert len(steers) == 1 and steers[0]["expectedTurnId"] == turn
+    assert _input(steers[0]).startswith("[harness wake] ")
+    assert len(_calls(fake_log, "turn/start")) == 1
+    got = wait_replies(c, 1)
+    assert got[0]["text"] == "echo: hello from the fake transcriber | " + _input(steers[0])
+    _stop(c, fake_log)
+
+
+def test_steer_refused_as_turn_ends_retries_as_turn_start(turns_2s, client_voice, fake_log, monkeypatch):
+    monkeypatch.setenv("FAKE_CODEX_STALE_ONCE", "1")
+    c = client_voice
+    _start(c)
+    assert c.post("/api/workflows/wf/operator/voice", files={"audio": ("a.webm", b"x" * 100, "audio/webm")}).status_code == 200
+    _wait(lambda: _status(c)["state"] == "busy")
+    wid = _enqueue(c)
+    _wait(lambda: wake_delivered(c, wid))
+    sent = [(e["method"], _input(e["params"])) for e in _entries(fake_log)
+            if e.get("method") in ("turn/start", "turn/steer")]
+    wake_text = sent[1][1]
+    assert wake_text.startswith("[harness wake] ")
+    assert sent == [("turn/start", "hello from the fake transcriber"), ("turn/steer", wake_text),
+                    ("turn/start", wake_text)]
+    got = wait_replies(c, 2, timeout=10)
+    assert [r["text"] for r in got] == ["echo: hello from the fake transcriber", "echo: " + wake_text]
+    time.sleep(3 * c.app.state.settings.opencode_wake_retry_s)
+    assert [m for m, t in ((e.get("method"), _input(e.get("params") or {})) for e in _entries(fake_log))
+            if t == wake_text] == ["turn/steer", "turn/start"]  # delivered exactly once
+    _stop(c, fake_log)
+
+
+def test_limit_refusal_counts_the_wake_delivered(client_codex, fake_log, monkeypatch, caplog):
+    monkeypatch.setenv("FAKE_CODEX_LIMIT", "1")
+    _start(client_codex)
+    with caplog.at_level("INFO", logger="app.operator.agents.codex"):
+        wid = _enqueue(client_codex)
+        _wait(lambda: wake_delivered(client_codex, wid))
+        _wait(lambda: "usage limit" in caplog.text)
+        time.sleep(3 * client_codex.app.state.settings.opencode_wake_retry_s)
+    assert len(_calls(fake_log, "turn/start")) == 1
+    assert caplog.text.count("usage limit") == 1
+    assert replies(client_codex) == []
+    assert client_codex.portal.call(client_codex.app.state.run_store.wakes_open, "wf") == []
+    _wait(lambda: _status(client_codex)["state"] == "idle")
+    _stop(client_codex, fake_log)
+
+
+def test_two_workflows_never_see_each_others_replies(client_codex, fake_log):
+    c = client_codex
+    _use_codex(c, "wf2")
+    first, second = _start(c)["session_id"], _start(c, "wf2")["session_id"]
+    assert first != second
+    _wait(lambda: _status(c)["state"] == "idle" and _status(c, "wf2")["state"] == "idle")
+    _enqueue(c, slug="wf2")
+    got = wait_replies(c, 1, slug="wf2")
+    assert got[0]["text"].startswith("echo: [harness wake] Ticket 26 is live")
+    assert [p["threadId"] for p in _calls(fake_log, "turn/start")] == [second]
+    time.sleep(0.3)
+    assert replies(c) == [] and len(replies(c, "wf2")) == 1
+    _stop(c, fake_log, "wf", "wf2")
+
+
+def test_side_thread_events_are_ignored(client_codex, fake_log, monkeypatch):
+    monkeypatch.setenv("FAKE_CODEX_SIDE_THREAD", "1")  # a side thread active after the turn, replying itself
+    _start(client_codex)
+    _wait(lambda: _status(client_codex)["state"] == "idle")
+    _enqueue(client_codex)
+    got = wait_replies(client_codex, 1)
+    time.sleep(0.3)  # the side thread's events, sent after the main thread went idle, are read by now
+    assert _status(client_codex)["state"] == "idle"
+    assert [r["text"] for r in replies(client_codex)] == [got[0]["text"]]
+    assert "side reply" not in got[0]["text"]
+    _stop(client_codex, fake_log)
+
+
+def test_tool_only_turn_posts_nothing(client_codex, fake_log, monkeypatch):
+    monkeypatch.setenv("FAKE_CODEX_TOOL_ONLY", "1")  # the first turn only
+    _start(client_codex)
+    first = _enqueue(client_codex, {"id": 1, "event": "live", "pr_title": "x", "commit": "c"})
+    _wait(lambda: wake_delivered(client_codex, first))
+    _wait(lambda: len(_calls(fake_log, "turn/start")) == 1 and _status(client_codex)["state"] == "idle")
+    time.sleep(0.5)  # the first turn ended (0.3 s): nothing posted for it
+    assert replies(client_codex) == []
+    _enqueue(client_codex, {"id": 2, "event": "live", "pr_title": "y", "commit": "d"})
+    got = wait_replies(client_codex, 1)
+    assert got[0]["text"].startswith("echo: [harness wake] Ticket 2 is live")
+    time.sleep(0.3)
+    assert len(replies(client_codex)) == 1
+    _stop(client_codex, fake_log)
+
+
+def test_codex_send_key_is_409(client_codex, fake_log):
+    _start(client_codex)
+    r = client_codex.post("/api/workflows/wf/operator/key", json={"key": "1"})
+    assert r.status_code == 409 and r.json()["detail"] == "this Operator has no menus"
+    _stop(client_codex, fake_log)
+
+
+def test_status_disconnected_when_server_gone(client_codex, fake_log):
+    _start(client_codex)
+    _wait(lambda: _status(client_codex)["state"] == "idle")
+    live = client_codex.app.state.operator.session_for("wf")
+    server = _wait(lambda: (pids := live.agent.kill_pids(live.launched, None)) and pids[0])  # codex, not sudo
+    os.kill(server, signal.SIGKILL)
+    _wait(lambda: _status(client_codex)["state"] == "disconnected")
+    _stop(client_codex, fake_log)
+
+
+def test_a_malformed_event_does_not_end_the_event_task(client_codex, fake_log, caplog):
+    tid = _start(client_codex)["session_id"]
+    _wait(lambda: _status(client_codex)["state"] == "idle")
+    st = client_codex.app.state.operator.session_for("wf").launched.state
+    for bad in ({"method": "turn/completed", "params": {"threadId": tid, "turn": "garbage"}},
+                {"method": "item/completed", "params": {"threadId": tid, "item": ["not", "a", "dict"]}},
+                {"method": "thread/status/changed", "params": {"threadId": tid, "status": None}},
+                {"method": "error", "params": {"threadId": tid, "error": 3}},
+                {"params": None}):
+        client_codex.portal.call(st.client.events().put, bad)
+    _enqueue(client_codex)
+    assert wait_replies(client_codex, 1)[0]["text"].startswith("echo: [harness wake] ")
+    assert not st.events.done()
+    _stop(client_codex, fake_log)

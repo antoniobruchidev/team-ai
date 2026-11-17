@@ -13,7 +13,8 @@ import pwd
 import re
 import secrets
 import subprocess
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,7 @@ from app.config import REPO, Settings
 from app.operator import files
 from app.operator.agents import server_proc
 from app.operator.agents.base import Launched, LaunchContext
-from app.operator.agents.codex_client import CodexClient, CodexError
+from app.operator.agents.codex_client import CodexClient, CodexError, error_kind
 from app.operator.agents.codex_config import SUPPORTED_MINOR, overrides, supported
 from app.operator.launcher import Launcher, PtyProcess, SpawnSpec
 
@@ -82,6 +83,19 @@ class _CxState:
     events: asyncio.Task | None = None  # follows the server's notifications
     closed: bool = False
     status: str | None = None  # "idle" | "busy" | "disconnected"; None before the thread is open
+    slug: str = ""
+    thread_active: bool = False  # the thread's own status is active
+    active_turn: str | None = None  # the running turn's id: a wake steers it
+    finished: deque = field(default_factory=lambda: deque(maxlen=16))  # turns completed, newest last
+    finals: dict = field(default_factory=dict)  # turn id -> its last non-commentary agentMessage
+    limit_logged: bool = False  # the usage limit is logged once per Start
+    send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # one turn/start or steer at a time
+
+    def settle(self) -> None:
+        """Busy while the thread is active or a turn is running, so the outcome does not depend on
+        whether turn/completed or the idle status arrives first."""
+        if self.status != "disconnected":
+            self.status = "busy" if self.thread_active or self.active_turn else "idle"
 
 
 class CodexAgent:
@@ -184,7 +198,7 @@ class CodexAgent:
                 await ctx.on_server(server.pid, start)              # from here on leaves a record
             client = await self._connect(server, url, token, log_path, deadline)
             st = _CxState(client=client, server=server, token=token, os_user=ctx.os_user,
-                          on_server_gone=ctx.on_server_gone)
+                          on_server_gone=ctx.on_server_gone, slug=ctx.slug)
             if not supported(client.version):
                 raise RuntimeError(unsupported(client.version or "(unknown version)"))
             rpc = _Rpc(client, deadline)
@@ -269,24 +283,125 @@ class CodexAgent:
         return tid
 
     async def _events(self, st: _CxState, slug: str, replies) -> None:
-        """The server's notifications. Task 7 turns them into status, replies and limits; until
-        then they are drained so the queue does not grow."""
-        queue = st.client.events()
-        while True:
-            await queue.get()
+        """The server's notifications for this thread: its status, its turns and their replies.
+        Ends as "disconnected" once the connection closes and what it sent has been read."""
+        queue, client = st.client.events(), st.client
+        closed = asyncio.create_task(client.closed.wait())
+        try:
+            while True:
+                if queue.empty() and client.closed.is_set():
+                    st.status = "disconnected"
+                    log.warning("operator %s: Codex server connection closed", slug)
+                    return
+                get = asyncio.create_task(queue.get())
+                await asyncio.wait({get, closed}, return_when=asyncio.FIRST_COMPLETED)
+                if not get.done():
+                    get.cancel()
+                    await asyncio.gather(get, return_exceptions=True)
+                    if get.cancelled():  # else it got an event just before the cancel
+                        continue
+                try:
+                    await self._event(st, slug, replies, get.result())
+                except Exception:  # noqa: BLE001 - one odd event must not end the following
+                    log.exception("operator %s: a Codex event could not be handled", slug)
+        finally:
+            closed.cancel()
+
+    async def _event(self, st: _CxState, slug: str, replies, ev: Any) -> None:
+        params = ev.get("params") if isinstance(ev, dict) else None
+        if not isinstance(params, dict) or params.get("threadId") != st.thread_id:
+            return  # another thread's (a side thread, say), or no thread's: none of this one's state
+        method = ev.get("method")
+        if method == "thread/status/changed":
+            status = params.get("status")
+            st.thread_active = isinstance(status, dict) and status.get("type") == "active"
+        elif method == "turn/started":
+            turn = params.get("turn")
+            tid = turn.get("id") if isinstance(turn, dict) else None
+            if isinstance(tid, str) and tid not in st.finished:
+                st.active_turn = tid
+        elif method == "item/completed":
+            item = params.get("item")
+            if (isinstance(item, dict) and item.get("type") == "agentMessage" and item.get("phase") != "commentary"
+                    and isinstance(item.get("text"), str) and item["text"].strip()):
+                st.finals[params.get("turnId") or st.active_turn or ""] = item["text"]
+        elif method == "error":
+            if error_kind(params.get("error")) == "limit":
+                self._note_limit(st)
+        elif method == "turn/completed":
+            turn = params.get("turn")
+            if not isinstance(turn, dict):
+                return
+            tid = turn.get("id")
+            st.finished.append(tid)
+            if st.active_turn == tid:
+                st.active_turn = None
+            if error_kind(turn.get("error")) == "limit":
+                self._note_limit(st)
+            text = st.finals.pop(tid, None) or st.finals.pop("", None)
+            st.finals.clear()  # nothing from an earlier turn is posted later
+            st.settle()
+            if text and replies is not None:  # a turn of tool calls or commentary only has no reply
+                if not replies.pending_causes(slug):  # no wake led to it: typed in the pane
+                    replies.note_cause(slug, "owner")
+                await replies.add(slug, text)
+            return
+        st.settle()
+
+    @staticmethod
+    def _note_limit(st: _CxState) -> None:
+        """The usage limit ran out; logged once per Start."""
+        if not st.limit_logged:
+            st.limit_logged = True
+            log.info("operator %s: Codex usage limit reached: wakes are taken but not answered", st.slug)
 
     def on_output(self, launched: Launched, scrollback: bytes) -> bytes | None:
         return None
 
+    async def _send(self, st: _CxState, text: str) -> None:
+        """text into the thread: steered into the running turn, else a new turn. A steer refused
+        because the turn just ended becomes a new turn, once. CodexError propagates."""
+        params = {"threadId": st.thread_id, "input": [{"type": "text", "text": text}]}
+        async with st.send_lock:
+            turn = st.active_turn
+            if turn is not None:
+                try:
+                    await st.client.call("turn/steer", {**params, "expectedTurnId": turn})
+                    return
+                except CodexError as exc:
+                    if exc.kind != "stale_turn":
+                        raise
+                    if st.active_turn == turn:  # its turn/completed is still on the way
+                        st.active_turn = None
+            got = await st.client.call("turn/start", params)
+            turn = got.get("turn") if isinstance(got, dict) else None
+            tid = turn.get("id") if isinstance(turn, dict) else None
+            # Known before turn/started is read, so a wake right after steers it; never one already over.
+            if isinstance(tid, str) and tid not in st.finished and st.active_turn is None:
+                st.active_turn = tid
+                st.settle()
+
     async def deliver(self, launched: Launched, wake: dict, busy: bool) -> bool:
-        return False  # wakes as turns arrive with Task 7; until then a wake stays open
+        """True once the server took the wake (its content already carries the wake prefix), or
+        refused it for the usage limit, which a retry would not change."""
+        st: _CxState = launched.state
+        try:
+            await self._send(st, wake["content"])
+        except CodexError as exc:
+            if exc.kind == "limit":
+                self._note_limit(st)
+                return True
+            log.info("operator %s: Codex refused wake %s: %s", st.slug, wake.get("id"), exc)
+            return False
+        return True
 
     def state(self, launched: Launched) -> str | None:
         st = launched.state
         return st.status if isinstance(st, _CxState) else None
 
     async def send_text(self, launched: Launched, proc: PtyProcess, text: str) -> None:
-        raise CodexError("sending text to Codex is not supported yet")
+        """The owner's text into the thread; the pane is never typed into. CodexError propagates."""
+        await self._send(launched.state, text)
 
     def kill_pids(self, launched: Launched, reported_pid: int | None) -> list[int]:
         """The server's and the pane's real pids: under sudo, the OS user's processes below each sudo."""

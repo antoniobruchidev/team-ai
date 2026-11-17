@@ -11,6 +11,7 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 
 from app.api.identity import require_owner
 from app.operator.agents.claude_code import paste_bytes  # noqa: F401  (Claude Code's paste, re-exported)
+from app.operator.agents.codex_client import CodexError
 from app.operator.agents.opencode_client import OpenCodeError
 from app.voice.transcriber import TranscribeError, TranscribeTimeout
 
@@ -122,7 +123,7 @@ async def send_voice(slug: str, request: Request) -> dict:
         _same_session(request, slug, proc)
         try:
             await session.agent.send_text(session.launched, _Guarded(request, slug, proc), text)
-        except OpenCodeError as e:  # the Operator's server refused or was unreachable: no cause
+        except (OpenCodeError, CodexError) as e:  # the Operator's server refused or was unreachable: no cause
             log.warning("voice text for %s not delivered: %s", slug, e)
             raise HTTPException(502, "the operator did not accept the message") from None
         if not session.agent.writes_to_pane:

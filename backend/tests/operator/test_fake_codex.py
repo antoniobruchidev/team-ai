@@ -248,3 +248,25 @@ async def test_server_request_is_sent_and_reply_logged(tmp_path):
     finally:
         proc.kill()
         proc.wait()
+
+
+async def test_tool_only_is_a_count_and_stale_once_refuses_one_steer(tmp_path):
+    proc, url, _ = start(tmp_path, FAKE_CODEX_TOOL_ONLY="1", FAKE_CODEX_STALE_ONCE="1")
+    try:
+        rpc = await open_rpc(url)
+        tid = (await rpc.call("thread/start"))["result"]["thread"]["id"]
+        finals = []
+        for text in ("a", "b"):
+            turn = (await rpc.call("turn/start", {"threadId": tid, "input": [{"type": "text", "text": text}]}))
+            steer = {"threadId": tid, "expectedTurnId": turn["result"]["turn"]["id"],
+                     "input": [{"type": "text", "text": "s"}]}
+            if text == "a":  # refused once the turn is over, though it was active when sent
+                assert (await rpc.call("turn/steer", steer))["error"]["message"] == "no active turn to steer"
+            await rpc.until("turn/completed")
+            finals += [e["params"]["item"]["text"] for e in rpc.events
+                       if e["method"] == "item/completed" and e["params"]["item"].get("phase") == "final_answer"]
+            rpc.events.clear()
+        assert finals == ["echo: b"]  # only the first turn was tool-only
+    finally:
+        proc.kill()
+        proc.wait()

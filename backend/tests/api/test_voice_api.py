@@ -417,3 +417,51 @@ def test_voice_claude_restart_after_the_final_write_still_200(client, proc):
     proc.write = write_then_restart
     r = client.post("/api/workflows/flow/operator/voice", files=_clip())
     assert r.status_code == 200 and proc.writes[-1] == b"\r"
+
+
+@pytest.fixture
+def codex_client(tmp_path, monkeypatch):
+    import test_operator_codex_api as cx
+
+    log = tmp_path / "codex.log"
+    monkeypatch.setenv("FAKE_CODEX_LOG", str(log))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))  # the fake keeps its threads under $HOME/.codex
+    c = cx._app(cx.make_settings(tmp_path, monkeypatch))
+    c.app.state.transcriber = FakeTranscriber("hello from the fake transcriber")
+    c.fake_log = log
+    yield c
+    c.__exit__(None, None, None)
+    cx._wait(lambda: cx.started_by_this_test(log) == [], timeout=5)
+
+
+def test_codex_voice_send_reaches_the_thread(codex_client):
+    import test_operator_codex_api as cx
+
+    tid = cx._start(codex_client)["session_id"]
+    r = codex_client.post("/api/workflows/wf/operator/voice", files=_clip())
+    assert r.status_code == 200 and r.json()["text"] == "hello from the fake transcriber"
+    starts = cx._calls(codex_client.fake_log, "turn/start")
+    assert [(p["threadId"], cx._input(p)) for p in starts] == [(tid, "hello from the fake transcriber")]
+    got = cx.wait_replies(codex_client, 1)
+    assert got[0]["text"] == "echo: hello from the fake transcriber" and got[0]["causes"] == ["owner"]
+    codex_client.post("/api/workflows/wf/operator/stop")
+
+
+def test_voice_codex_refusal_is_502_and_notes_no_cause(codex_client):
+    from app.operator.agents.codex_client import CodexError
+    import test_operator_codex_api as cx
+
+    cx._start(codex_client)
+    st = codex_client.app.state.operator.session_for("wf").launched.state
+
+    async def refuse(method, params):
+        raise CodexError("the Codex connection closed")
+
+    st.client.call = refuse
+    try:
+        r = codex_client.post("/api/workflows/wf/operator/voice", files=_clip())
+    finally:
+        del st.client.call  # the class's own again
+    assert r.status_code == 502
+    assert codex_client.app.state.replies.pending_causes("wf") == set()
+    codex_client.post("/api/workflows/wf/operator/stop")
