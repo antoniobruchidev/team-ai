@@ -89,6 +89,8 @@ def delete_provider(name: str, request: Request) -> dict:
     if name not in request.app.state.catalog.providers:
         raise HTTPException(404, f"no provider {name!r}")
     removed = _run(request.app.state.catalog_store.delete_provider, name)
+    if name not in request.app.state.catalog.providers:  # the other file may still define it
+        request.app.state.keys.forget_file(name)
     return {"removed_models": removed, **_payload(request)}
 
 

@@ -153,3 +153,12 @@ def test_create_over_an_existing_name_is_422_and_leaves_the_file(cl):
     assert r.status_code == 422 and "already exists" in r.json()["detail"]
     assert cl.shared_path.read_bytes() == before and not cl.local_path.exists()
 
+
+
+def test_deleting_a_provider_deletes_its_saved_key(cl):
+    body = {"kind": "openai_compat", "base_url": "https://api.acme.example/v1", "file": "shared"}
+    assert cl.put(f"{BASE}/providers/acme/key", json={"key": "sk-secret-123"}).status_code == 200
+    assert cl.delete(f"{BASE}/providers/acme").status_code == 200
+    r = cl.put(f"{BASE}/providers/acme", json={**body, "create": True})
+    assert r.status_code == 200
+    assert next(p for p in r.json()["providers"] if p["name"] == "acme")["key"] == "none"

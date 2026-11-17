@@ -80,6 +80,16 @@ class KeySource:
         self._path(provider).unlink(missing_ok=True)
         registry.forget(provider)
 
+    def forget_file(self, provider: str) -> None:
+        """Delete a saved key for a provider that has left the catalog; the same name check, minus the catalog."""
+        from app.providers import registry
+
+        if isinstance(provider, str) and _NAME.fullmatch(provider):
+            path = self._dir / provider
+            if path.resolve().parent == self._dir.resolve():
+                path.unlink(missing_ok=True)
+        registry.forget(provider)
+
     async def header(self, provider: str) -> tuple[str, str]:
         cfg = self._catalog.providers.get(provider)
         if cfg is None:
