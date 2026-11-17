@@ -205,7 +205,7 @@ export interface LastRun {
 
 export type OperatorMode = 'edit' | 'monitor'
 
-export type OperatorAgent = 'claude_code' | 'opencode'
+export type OperatorAgent = 'claude_code' | 'opencode' | 'codex'
 
 export interface OperatorStatus {
   agent: OperatorAgent

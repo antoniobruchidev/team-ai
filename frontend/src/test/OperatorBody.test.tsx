@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api/client'
 import OperatorBody from '../components/nodes/OperatorBody'
-import { NO_OS_USER_NOTE, useOperator } from '../store/operator'
+import { KEY_NOTE, NO_OS_USER_NOTE, useOperator } from '../store/operator'
 import { initialRunData, useRun } from '../store/run'
 import { useWorkflow } from '../store/workflow'
 import type { OperatorStatus, Workflow } from '../types'
@@ -246,5 +246,38 @@ describe('OperatorBody', () => {
   it('shows no wake controls without open wakes', () => {
     render(<OperatorBody outputs={outputs} />)
     expect(screen.queryByRole('button', { name: 'Done' })).toBeNull()
+  })
+})
+
+describe('OperatorBody with Codex', () => {
+  it('offers three agents and picks Codex', async () => {
+    const setAgent = vi.fn().mockResolvedValue(true)
+    useOperator.setState({ setAgent })
+    render(<OperatorBody outputs={outputs} />)
+    const options = screen.getByLabelText('Agent').querySelectorAll('option')
+    expect([...options].map((o) => o.textContent)).toEqual(['Claude Code', 'OpenCode', 'Codex'])
+    await userEvent.selectOptions(screen.getByLabelText('Agent'), 'codex')
+    expect(setAgent).toHaveBeenLastCalledWith('wf', 'codex', '')
+  })
+
+  it('shows a Model field with a Codex placeholder, no suggestions, no key note', () => {
+    useOperator.setState({ status: status({ agent: 'codex', os_user: 'harness-operator' }) })
+    const { container } = render(<OperatorBody outputs={outputs} />)
+    expect(screen.getByLabelText('Model')).toHaveAttribute('placeholder', 'Codex default')
+    expect(container.querySelector('datalist')).toBeNull()
+    expect(screen.getByLabelText('Model')).not.toHaveAttribute('list')
+    expect(api.operatorModels).not.toHaveBeenCalled()
+    expect(screen.queryByText(KEY_NOTE)).toBeNull()
+  })
+
+  it('labels the running badge', () => {
+    useOperator.setState({ status: status({ agent: 'codex', state: 'idle' }) })
+    render(<OperatorBody outputs={outputs} />)
+    expect(screen.getByText('idle · Codex')).toBeInTheDocument()
+  })
+
+  it('keeps Claude Code without a Model field', () => {
+    render(<OperatorBody outputs={outputs} />)
+    expect(screen.queryByLabelText('Model')).toBeNull()
   })
 })

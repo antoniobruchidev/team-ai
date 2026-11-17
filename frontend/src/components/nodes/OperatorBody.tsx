@@ -71,24 +71,28 @@ export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
           >
             <option value="claude_code">{AGENT_LABEL.claude_code}</option>
             <option value="opencode">{AGENT_LABEL.opencode}</option>
+            <option value="codex">{AGENT_LABEL.codex}</option>
           </select>
         </label>
-        {agent === 'opencode' && (
+        {agent !== 'claude_code' && (
           <label>
             Model{' '}
             <input
-              list={`opnode-models-${slug}`}
+              list={agent === 'opencode' ? `opnode-models-${slug}` : undefined}
+              placeholder={agent === 'codex' ? 'Codex default' : undefined}
               disabled={running}
               value={modelDraft ?? savedModel}
               onChange={(e) => setModelDraft(e.target.value)}
               onBlur={saveModel}
               onKeyDown={(e) => e.key === 'Enter' && saveModel()}
             />
-            <datalist id={`opnode-models-${slug}`}>
-              {suggestions.map((m) => (
-                <option key={m} value={m} />
-              ))}
-            </datalist>
+            {agent === 'opencode' && (
+              <datalist id={`opnode-models-${slug}`}>
+                {suggestions.map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+            )}
           </label>
         )}
       </div>
