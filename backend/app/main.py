@@ -31,6 +31,9 @@ from app.nodes.builtin.video_render import VideoRender
 from app.nodes.registry import Registry
 from app.operator.escalation import EscalationService
 from app.operator.launcher import Launcher
+from app.operator.proxy.credentials import EnvKeySource
+from app.operator.proxy.grants import Grants
+from app.operator.proxy.server import ProxyServer
 from app.operator.service import OperatorService
 from app.operator.routing import Router
 from app.operator.replies import ReplyService
@@ -78,6 +81,10 @@ async def lifespan(app: FastAPI):
         file_env = dotenv_values(settings.env_file) if settings.env_file.is_file() else {}
         env = {**{k: v for k, v in file_env.items() if v is not None}, **os.environ}
         app.state.run_store = run_store
+        app.state.proxy_grants = Grants()
+        app.state.proxy_server = ProxyServer(app.state.proxy_grants,
+                                             EnvKeySource(app.state.catalog, settings.env_file))
+        await app.state.proxy_server.start(settings.operator_proxy_port)
         manager = RunManager(app.state.registry, run_store, app.state.catalog, env)
         manager.settings = settings
         wake = WakeService(run_store, Bus())
@@ -234,6 +241,9 @@ async def lifespan(app: FastAPI):
             await app.state.telegram.stop()
             await _cancel(resend)
     finally:
+        proxy_server = getattr(app.state, "proxy_server", None)
+        if proxy_server is not None:
+            await proxy_server.stop()
         CodespaceNode.service = None
         VideoRender.secrets = None
         ImageEdit.secrets = None
