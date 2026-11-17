@@ -63,3 +63,41 @@ def test_no_usage_is_none():
 
 def test_cost():
     assert cost(Usage(1_000_000, 500_000), 3.0, 15.0) == pytest.approx(10.5)
+
+
+EMPTY_BODIES = [
+    ("anthropic", "messages", b'{"usage": {}}'),
+    ("anthropic", "messages", b'{"usage": {"input_tokens": null, "output_tokens": null}}'),
+    ("openai_compat", "chat/completions", b'{"usage": {}}'),
+    ("openai_compat", "chat/completions", b'{"usage": {"prompt_tokens": null}}'),
+    ("openai_compat", "responses", b'{"usage": {}}'),
+    ("openai_compat", "responses", b'{"usage": {"input_tokens": null}}'),
+]
+
+
+@pytest.mark.parametrize("kind,path,body", EMPTY_BODIES)
+def test_numberless_usage_body_is_none(kind, path, body):
+    assert usage_from_body(kind, path, body) is None
+
+
+EMPTY_STREAMS = [
+    ("anthropic", "messages", b'data: {"type":"message_start","message":{"usage":{}}}\n\n'
+                              b'data: {"type":"message_delta","usage":{"output_tokens":null}}\n\n'),
+    ("openai_compat", "chat/completions", b'data: {"choices":[],"usage":{}}\n\n'
+                                          b'data: {"choices":[],"usage":{"prompt_tokens":null}}\n\n'),
+    ("openai_compat", "responses", b'data: {"type":"response.completed","response":{"usage":{}}}\n\n'),
+]
+
+
+@pytest.mark.parametrize("kind,path,data", EMPTY_STREAMS)
+def test_numberless_usage_stream_is_none(kind, path, data):
+    s, _ = run(kind, path, data, 7)
+    assert s.result() is None
+
+
+@pytest.mark.parametrize("end", ["incomplete", "failed"])
+def test_responses_stream_counts_incomplete_and_failed(end):
+    data = (FX / "openai_responses.sse").read_bytes().replace(b"response.completed", f"response.{end}".encode())
+    s, out = run("openai_compat", "responses", data, 7)
+    assert s.result() == Usage(31, 13)
+    assert out == data

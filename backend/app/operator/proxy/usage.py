@@ -19,6 +19,10 @@ def _fmt(kind: str, path: str) -> str:
     return "chat"
 
 
+def _is_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
 def _int(v) -> int:
     return v if isinstance(v, int) and not isinstance(v, bool) else 0
 
@@ -26,6 +30,12 @@ def _int(v) -> int:
 def _from_usage(fmt: str, u) -> Usage | None:
     if not isinstance(u, dict):
         return None
+    keys = {"anthropic": ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
+                          "output_tokens"),
+            "chat": ("prompt_tokens", "completion_tokens"),
+            "responses": ("input_tokens", "output_tokens")}[fmt]
+    if not any(_is_int(u.get(k)) for k in keys):
+        return None  # no numbers: not usage, so the caller falls back to its estimate
     if fmt == "anthropic":
         i = sum(_int(u.get(k)) for k in
                 ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
@@ -101,14 +111,14 @@ class StreamUsage:
                     self._out = u.output_tokens
             elif t == "message_delta":
                 u = obj.get("usage")
-                if isinstance(u, dict) and "output_tokens" in u:
+                if isinstance(u, dict) and _is_int(u.get("output_tokens")):
                     self._out, self._seen = _int(u["output_tokens"]), True
         elif self._fmt == "chat":
             u = _from_usage("chat", obj.get("usage"))
             if u:
                 self._in, self._out, self._seen = u.input_tokens, u.output_tokens, True
                 return self._strip and obj.get("choices") == []
-        elif obj.get("type") == "response.completed":
+        elif str(obj.get("type", "")).startswith("response."):
             u = _from_usage("responses", (obj.get("response") or {}).get("usage"))
             if u:
                 self._in, self._out, self._seen = u.input_tokens, u.output_tokens, True
