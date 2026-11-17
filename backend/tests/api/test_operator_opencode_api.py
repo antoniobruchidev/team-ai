@@ -1059,6 +1059,9 @@ def test_local_provider_not_proxied(settings, tmp_path, fake_log):
         c.__exit__(None, None, None)
 
 
+SECRET = "sk-acme-SECRET-7f3a"
+
+
 def _acme(settings, tmp_path, *, key=True, host="https://api.acme.example/v1", name="acme"):
     """A provider added in Settings (no api_key_env), in the shared file; its key saved by Settings."""
     from app.providers.catalog import Catalog
@@ -1072,7 +1075,7 @@ def _acme(settings, tmp_path, *, key=True, host="https://api.acme.example/v1", n
     store.put_model(name, "m", {"input_per_m": 1, "output_per_m": 2}, "shared")
     if key:
         KeySource(Catalog(settings.models_yaml, settings.local_models_yaml),
-                  settings.tokens_dir / "provider-keys", settings.env_file).set_key(name, "k")
+                  settings.tokens_dir / "provider-keys", settings.env_file).set_key(name, SECRET)
     return settings
 
 
@@ -1093,13 +1096,15 @@ def test_tab_added_cloud_provider_is_proxied(settings, tmp_path, fake_log):
         assert grant is not None and grant.provider == "acme" and grant.cap_usd == 5
         assert grant.upstream == "https://api.acme.example/v1"
         assert p["settings"]["baseURL"] == f"{c.app.state.proxy_server.url}/p/acme"
-        # the saved key "k" is in no env value and no config value: only the proxy token is
-        def values(x):
-            return [v for item in (x.values() if isinstance(x, dict) else x if isinstance(x, list) else [x])
-                    for v in (values(item) if isinstance(item, (dict, list)) else [item])]
-
-        assert "k" not in values(env) and "k" not in values(cfg)
-        assert "k" not in values(json.loads(env["OPENCODE_CONFIG_CONTENT"]))
+        assert SECRET not in json.dumps(env) and SECRET not in json.dumps(cfg)
+        assert SECRET not in fake_log.read_text()
+        work = c.app.state.operator.work_dir("wf")
+        for f in (f for f in work.rglob("*") if f.is_file()):
+            try:
+                data = f.read_bytes()
+            except OSError:
+                continue
+            assert SECRET.encode() not in data, f
         c.post("/api/workflows/wf/operator/stop")
     finally:
         c.__exit__(None, None, None)

@@ -109,8 +109,10 @@ class OpenCodeAgent:
     def _base_env(self) -> dict[str, str]:
         """The backend's env without its harness variables, any provider key, or an OpenCode
         setting of the owner's own (nothing reads the owner's OpenCode setup)."""
-        keys = {p.api_key_env for p in self.catalog.providers.values() if p.api_key_env}
-        return server_proc.agent_env("HARNESS_", "OPENCODE_", drop=keys)
+        names = {p.api_key_env for p in self.catalog.providers.values() if p.api_key_env}
+        # Also any other *_API_KEY: sudo's env_reset is the real guard, this does not lean on it.
+        names |= {k for k in os.environ if k.upper().endswith("_API_KEY")}
+        return server_proc.agent_env("HARNESS_", "OPENCODE_", drop=names)
 
     def _price(self, name: str, model_id: str) -> tuple[float, float] | None:
         """The catalog's price for the provider-side id, or None when it has none (or only zeros)."""
