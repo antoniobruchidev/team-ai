@@ -1,6 +1,6 @@
 # The Operator
 
-In TeamAI, a ComfyUI-style canvas for agentic workflows, every workflow has one **Operator** node: a resident agent session (Claude Code or OpenCode) that owns the graph. This page explains how it works, its modes, and how to set up its own OS user, which every Operator needs.
+In TeamAI, a ComfyUI-style canvas for agentic workflows, every workflow has one **Operator** node: a resident agent session (Claude Code, OpenCode or Codex) that owns the graph. This page explains how it works, its modes, and how to set up its own OS user, which every Operator needs.
 
 ## What it does
 
@@ -40,7 +40,7 @@ To use Codex, stop the Operator and set **Agent** to `Codex`. **Model** is optio
 - **The pane** is Codex's own terminal, connected to a Codex server that runs as `harness-operator`; you can type into it as usual.
 - **Pushed wakes.** A wake arrives as a new turn when Codex is idle, and is added to the running turn when it is busy. Only Codex's answers are posted to the replies list, not its progress lines.
 - **The allowance.** When your ChatGPT plan's allowance runs out, Codex shows its own message in the pane, and the wake that hit it is not retried. It counts as delivered.
-- **Monitor mode** runs Codex in its read-only sandbox, so it never asks to approve anything. On a machine where Codex's sandbox does not work, set `HARNESS_CODEX_SANDBOX_OK=false` in `.env`: `edit` then runs without the sandbox and `monitor` is refused with "Codex's sandbox does not work on this machine: use edit mode or another agent."
+- **Monitor mode** runs Codex in its read-only sandbox, so it never asks to approve anything. On a machine where Codex's sandbox does not work, set `HARNESS_CODEX_SANDBOX_OK=false` in `.env`: `edit` then runs without the sandbox and `monitor` is refused with "Codex's sandbox does not work on this machine: use edit mode or another agent." With the sandbox off, `edit` has none of the sandbox's denies: the tokens and tickets dirs are not denied and `workflows` is not read-only, so only the API's own refusals remain.
 
 ## Modes
 
