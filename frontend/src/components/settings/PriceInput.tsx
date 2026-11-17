@@ -11,12 +11,14 @@ export function PriceInput({
   onCommit,
   label,
   onValidity,
+  disabled,
 }: {
   value: number | null
   onCommit: (v: number | null) => void
   label: string
   /** Told whenever the field turns bad or good, so a Save can wait for it. */
   onValidity?: (bad: boolean) => void
+  disabled?: boolean
 }) {
   const [draft, setDraft] = useState(value === null ? '' : String(value))
   const [bad, setBad] = useState(false)
@@ -41,6 +43,7 @@ export function PriceInput({
         step="any"
         inputMode="decimal"
         aria-label={label}
+        disabled={disabled}
         aria-invalid={bad || undefined}
         value={draft}
         onChange={(e) => setDraft(e.target.value)}

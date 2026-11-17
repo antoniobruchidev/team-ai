@@ -5,7 +5,7 @@ import type { ModelPrices, SettingsModel, SettingsProvider } from '../../types'
 import { PriceInput } from './PriceInput'
 import { ProviderEditor } from './ProviderEditor'
 
-const KEY_CHIP: Record<SettingsProvider['key'], { text: string; cls: string }> = {
+export const KEY_CHIP: Record<SettingsProvider['key'], { text: string; cls: string }> = {
   saved: { text: 'key saved here', cls: 'settings-chip-ok' },
   env: { text: 'key from .env', cls: 'settings-chip-ok' },
   none: { text: 'no key', cls: 'settings-chip-err' },

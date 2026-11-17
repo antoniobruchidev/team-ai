@@ -3,6 +3,7 @@ import { AGENT_LABEL, DEFAULT_CAP_USD, DISCONNECTED_NOTE, KEY_NOTE, modeLimit, u
 import { useRun } from '../../store/run'
 import { useWorkflow } from '../../store/workflow'
 import { api } from '../../api/client'
+import { ModelDetails } from '../ModelDetails'
 import type { OperatorAgent, OperatorMode, PortInfo } from '../../types'
 
 const CAP_INVALID_NOTE = 'Enter a number of dollars, 0 or more; leave it empty for no cap.'
@@ -118,6 +119,13 @@ export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
           </label>
         )}
       </div>
+      {agent === 'opencode' && savedModel.includes('/') && (
+        <ModelDetails
+          provider={savedModel.slice(0, savedModel.indexOf('/'))}
+          model={savedModel.slice(savedModel.indexOf('/') + 1)}
+          locked={running}
+        />
+      )}
       {agent === 'opencode' && (
         <div className="opnode-row">
           <label>

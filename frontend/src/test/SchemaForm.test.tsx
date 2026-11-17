@@ -28,6 +28,7 @@ vi.mock('../api/client', async (importOriginal) => {
 })
 
 import SchemaForm from '../components/SchemaForm'
+import { useModels } from '../store/models'
 
 const schema = {
   type: 'object',
@@ -100,5 +101,25 @@ describe('SchemaForm', () => {
     expect(options('Model')).toEqual(['fake-echo'])
     await userEvent.selectOptions(screen.getByLabelText('Provider'), 'anthropic')
     expect(onChange).toHaveBeenLastCalledWith({ provider: 'anthropic', model: 'claude-opus-5-5' })
+  })
+  it('LLM model field shows the model details', async () => {
+    useModels.setState({
+      data: {
+        providers: [{ name: 'anthropic', kind: 'anthropic', base_url: null, api_key_env: null, source: 'shared', local: false, key: 'env' }],
+        models: [
+          { provider: 'anthropic', id: 'claude-opus-5-5', input_per_m: 5, output_per_m: 25, cache_write_per_m: null, cache_read_per_m: null, source: 'shared', shadows_shared: false, priced: true },
+        ],
+        errors: { shared: null, local: null },
+      },
+    })
+    const llm = {
+      properties: {
+        provider: { title: 'Provider', type: 'string', default: 'anthropic' },
+        model: { title: 'Model', type: 'string', default: 'claude-opus-5-5' },
+      },
+    }
+    render(<SchemaForm schema={llm} value={{ provider: 'anthropic', model: 'claude-opus-5-5' }} widgets={{ model: 'model' }} onChange={vi.fn()} />)
+    expect(await screen.findByText(/key from \.env/)).toBeInTheDocument()
+    expect(screen.getByText('25.00')).toBeInTheDocument()
   })
 })

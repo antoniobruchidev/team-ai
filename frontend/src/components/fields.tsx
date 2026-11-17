@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useModels } from '../store/models'
+import { isLive, useRun } from '../store/run'
 import type { ModelsResponse } from '../types'
+import { ModelDetails } from './ModelDetails'
 import CodeEditor, { type CodeEditorHandle } from './CodeEditor'
 
 export interface FieldProps<T> {
@@ -210,5 +212,13 @@ export function ProviderField(
 export function ModelField(props: FieldProps<unknown> & { provider: unknown }) {
   const data = useCatalog()
   const options = data?.models.filter((m) => m.provider === props.provider).map((m) => m.id) ?? []
-  return <CatalogSelect {...props} options={options} />
+  const locked = isLive(useRun((s) => s.status))
+  return (
+    <>
+      <CatalogSelect {...props} options={options} />
+      {typeof props.provider === 'string' && typeof props.value === 'string' && (
+        <ModelDetails provider={props.provider} model={props.value} locked={locked} />
+      )}
+    </>
+  )
 }
