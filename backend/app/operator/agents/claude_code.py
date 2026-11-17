@@ -1,11 +1,11 @@
 """Claude Code as the Operator: the CLI in a PTY, wakes pulled through its MCP server's channel."""
 
 import asyncio
-import os
 import re
 
 from app.config import REPO, Settings
 from app.operator import files
+from app.operator.agents import server_proc
 from app.operator.agents.base import Launched, LaunchContext
 from app.operator.launcher import Launcher, PtyProcess, SpawnSpec
 
@@ -48,6 +48,10 @@ class ClaudeCodeAgent:
     def valid_session_id(self, sid: str) -> bool:
         return bool(_UUID.fullmatch(sid))
 
+    @staticmethod
+    def _base_env() -> dict[str, str]:
+        return server_proc.agent_env("HARNESS_")
+
     def resumable(self, sid: str, recorded: bool) -> bool:
         """True when the session reported it is resumable (`recorded`, from its row). The
         transcripts live in the operator user's home, which the backend does not read; a
@@ -65,7 +69,7 @@ class ClaudeCodeAgent:
                                       ctx.perm, mcp_config=mcp, python=py)
             prompt = files.system_prompt(ctx.slug, REPO, ctx.mode, self.settings.operator_repos)
             # The harness variables claude needs are set in mcp.json; none of the backend's leak.
-            env = {k: v for k, v in os.environ.items() if not k.startswith("HARNESS_")}
+            env = self._base_env()
             env["TERM"] = "xterm-256color"
             spec = SpawnSpec(slug=ctx.slug, cwd=REPO, env=env,
                              argv=files.argv(self.settings, mcp, sf, prompt, ctx.resume))

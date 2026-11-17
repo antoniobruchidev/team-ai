@@ -17,6 +17,16 @@ log = logging.getLogger(__name__)
 STOP_GRACE_S = 5.0  # between the server's SIGTERM and its SIGKILL
 KILL_WAIT_S = 5.0  # after the SIGKILL; a server still alive then is logged and left
 
+# The owner's desktop session: the Operator user cannot open it, and a TUI that sees these tries
+# the X11/Wayland clipboard and prints the refusal into its pane instead of copying with OSC 52.
+DESKTOP_VARS = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XAUTHORIZATION")
+
+
+def agent_env(*drop_prefixes: str, drop: set[str] | frozenset[str] = frozenset()) -> dict[str, str]:
+    """The backend's env for an agent: without the given prefixes and names, or the desktop session."""
+    return {k: v for k, v in os.environ.items()
+            if not k.startswith(drop_prefixes) and k not in drop and k not in DESKTOP_VARS}
+
 
 def free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
