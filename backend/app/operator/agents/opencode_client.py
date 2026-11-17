@@ -74,6 +74,10 @@ class OpenCodeClient:
             raise OpenCodeError(f"GET session: HTTP {resp.status_code}")
         return True
 
+    async def switch_model(self, sid: str, provider: str, model_id: str) -> None:
+        await self._call("POST", f"/api/session/{sid}/model",
+                         json={"model": {"providerID": provider, "id": model_id}})
+
     async def synthetic(
         self, sid: str, text: str, description: str, delivery: str, metadata: dict
     ) -> None:

@@ -66,11 +66,13 @@ def test_only_the_chosen_providers_entry_is_written(tmp_path):
     )
     cat = Catalog(yml)
     args = ({}, Path("/py"), tmp_path, tmp_path, tmp_path / "p.md", tmp_path)
-    assert "providers" not in config("edit", "openai/gpt-5.4-mini", cat, *args)  # built in: no entry
+    # built in: only the model is declared; OpenCode keeps its own URL and key variable
+    assert config("edit", "openai/gpt-5.4-mini", cat, *args)["providers"] == {"openai": {"models": {"gpt-5.4-mini": {}}}}
     assert "providers" not in config("edit", "", cat, *args)
     c = config("edit", "local/qwen", cat, *args)
     assert c["providers"] == {"local": {"package": "@opencode/ai/providers/openai-compatible",
-                                        "settings": {"baseURL": "http://localhost:8001/v1"}, "env": []}}
+                                        "settings": {"baseURL": "http://localhost:8001/v1"}, "env": [],
+                                        "models": {"qwen": {}}}}
     assert "null" not in json.dumps(c)
 
 
@@ -99,3 +101,19 @@ def test_a_chosen_provider_without_base_url_is_refused(tmp_path):
     yml.write_text("providers:\n  broken: {kind: openai_compat}\n")
     with pytest.raises(ProviderKeyError, match="broken has no base_url in config/models.yaml"):
         config("edit", "broken/x", Catalog(yml), {}, Path("/py"), tmp_path, tmp_path, tmp_path / "p.md", tmp_path)
+
+
+def test_opencode_may_use_only_the_chosen_model(cat, tmp_path):
+    # OpenCode 2.3.0, checked offline: without these it swaps an unknown id for another model of the
+    # provider, makes side calls on its own small model, and with no usable provider falls back to
+    # its free online model.
+    args = ({}, Path("/py"), tmp_path, tmp_path, tmp_path / "p.md", tmp_path)
+    for model, provider, model_id in (("openai/gpt-5.4-mini", "openai", "gpt-5.4-mini"),
+                                      ("anthropic/claude-opus-5-5", "anthropic", "claude-opus-5-5"),
+                                      ("deepinfra/meta-llama/x", "deepinfra", "meta-llama/x")):
+        c = config("edit", model, cat, *args)
+        assert c["model"] == model and c["small_model"] == model
+        assert c["enabled_providers"] == [provider]
+        assert c["providers"][provider]["models"] == {model_id: {}}
+    c = config("edit", "", cat, *args)
+    assert "small_model" not in c and "enabled_providers" not in c

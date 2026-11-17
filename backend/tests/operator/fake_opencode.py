@@ -172,6 +172,14 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 start_turn(sid, (body or {}).get("text", ""))
             return self._send(200, {"data": {}})
+        if rest == "model" and method == "POST":  # as 2.3.0: {"model": {"providerID", "id"}}, 204
+            ref = (body or {}).get("model")
+            if not (isinstance(ref, dict) and ref.get("providerID") and ref.get("id")):
+                return self._send(400, {"_tag": "InvalidRequestError", "message": "Expected Model.Ref"})
+            with LOCK:
+                session["model"] = ref
+                save_sessions()
+            return self._send(204)
         if rest == "message" and method == "GET":
             with LOCK:
                 msgs = list(session["messages"])
