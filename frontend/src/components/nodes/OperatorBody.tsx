@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { AGENT_LABEL, DEFAULT_CAP_USD, DISCONNECTED_NOTE, KEY_NOTE, modeLimit, useOperator } from '../../store/operator'
 import { useRun } from '../../store/run'
 import { useWorkflow } from '../../store/workflow'
+import { useModels } from '../../store/models'
 import { api } from '../../api/client'
 import { ModelDetails } from '../ModelDetails'
 import type { OperatorAgent, OperatorMode, PortInfo } from '../../types'
@@ -22,6 +23,7 @@ export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
   const openWakes = useRun((s) => s.openWakes)
   const emit = useRun((s) => s.emit)
   const done = useRun((s) => s.done)
+  const catalog = useModels((s) => s.data) // a Settings save changes the suggestions
   const [acking, setAcking] = useState(false)
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [modelDraft, setModelDraft] = useState<string | null>(null)
@@ -43,7 +45,7 @@ export default function OperatorBody({ outputs }: { outputs: PortInfo[] }) {
   useEffect(() => {
     if (agent !== 'opencode') return
     api.operatorModels().then(setSuggestions, () => {})
-  }, [agent])
+  }, [agent, catalog])
 
   if (!slug) return null
   const state = status?.state ?? 'stopped'

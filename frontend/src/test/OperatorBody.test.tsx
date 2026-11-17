@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api/client'
@@ -388,6 +388,14 @@ describe('OperatorBody with Codex', () => {
     expect(screen.getByLabelText('Model')).not.toHaveAttribute('list')
     expect(api.operatorModels).not.toHaveBeenCalled()
     expect(screen.queryByText(KEY_NOTE)).toBeNull()
+  })
+
+  it('suggestions are fetched again when the Settings catalog changes', async () => {
+    useOperator.setState({ status: status({ agent: 'opencode' }) })
+    render(<OperatorBody outputs={outputs} />)
+    await waitFor(() => expect(api.operatorModels).toHaveBeenCalledTimes(1))
+    act(() => useModels.setState({ data: { providers: [], models: [], errors: { shared: null, local: null } } }))
+    await waitFor(() => expect(api.operatorModels).toHaveBeenCalledTimes(2))
   })
 
   it('labels the running badge', () => {

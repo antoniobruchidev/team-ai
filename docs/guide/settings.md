@@ -30,6 +30,8 @@ TeamAI reads both and shows one list. A provider is taken whole from the local f
 
 **This repo is public.** Do not put a private address or host in `config/models.yaml`. A local provider saved to the shared file shows "This file is committed to a public repo."
 
+Adding a provider or model whose name already exists is refused, so a new entry never overwrites one. Deleting a provider also deletes its saved key.
+
 A comment in `config/models.yaml` or `config/local-models.yaml` is not kept when you save from the tab; the entries and their order are.
 
 ### Saved keys
