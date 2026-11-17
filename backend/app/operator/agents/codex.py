@@ -133,7 +133,7 @@ class CodexAgent:
     @staticmethod
     def _base_env() -> dict[str, str]:
         """The backend's env without its harness variables or a Codex setting of the owner's own."""
-        return {k: v for k, v in os.environ.items() if not k.startswith(("HARNESS_", "CODEX_"))}
+        return server_proc.agent_env("HARNESS_", "CODEX_")
 
     def _skills_root(self, cx: Path, perm: int) -> Path:
         """A root holding only the operator skill: the repo's skills dir has every dev skill too.

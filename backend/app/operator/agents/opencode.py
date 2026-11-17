@@ -103,8 +103,7 @@ class OpenCodeAgent:
         """The backend's env without its harness variables, any provider key, or an OpenCode
         setting of the owner's own (nothing reads the owner's OpenCode setup)."""
         keys = {p.api_key_env for p in self.catalog.providers.values() if p.api_key_env}
-        return {k: v for k, v in os.environ.items()
-                if not k.startswith(("HARNESS_", "OPENCODE_")) and k not in keys}
+        return server_proc.agent_env("HARNESS_", "OPENCODE_", drop=keys)
 
     async def launch(self, ctx: LaunchContext) -> Launched:
         if not ctx.model:  # the server would start with no model it can authenticate to
