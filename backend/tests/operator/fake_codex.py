@@ -161,15 +161,19 @@ class Server:
         if method == "skills/extraRoots/set":
             return {}
         if method == "thread/start":
-            tid = str(uuid.uuid4())
-            remember_thread(tid)
-            return {"thread": {"id": tid, "status": {"type": "idle"}}}
+            # As the real one: no rollout is written until the thread is named or has a turn, and
+            # until then thread/resume fails with "no rollout found".
+            return {"thread": {"id": str(uuid.uuid4()), "status": {"type": "idle"}}}
+        if method == "thread/name/set":
+            remember_thread(p.get("threadId"))
+            return {}
         if method == "thread/resume":
             tid = p.get("threadId")
             if tid not in known_threads():
                 raise RpcError(-32600, f"no rollout found for thread id {tid}")
             return {"thread": {"id": tid, "status": {"type": "idle"}}}
         if method == "turn/start":
+            remember_thread(p.get("threadId"))
             turn = {"thread": p.get("threadId"), "id": str(uuid.uuid4()), "texts": [text_of(p.get("input"))]}
             self.turn = turn
             turn["task"] = asyncio.create_task(self.run_turn(turn))

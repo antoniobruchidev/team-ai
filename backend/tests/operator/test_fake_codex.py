@@ -129,6 +129,8 @@ async def test_stale_steer_and_unknown_method(server):
     assert r["error"] == {"code": -32600, "message": "no active turn to steer"}
     assert (await rpc.call("nope"))["error"]["code"] == -32601
     assert (await rpc.call("thread/resume", {"threadId": "unknown"}))["error"]
+    assert (await rpc.call("thread/resume", {"threadId": tid}))["error"]["message"].startswith("no rollout found")
+    assert (await rpc.call("thread/name/set", {"threadId": tid, "name": "n"}))["result"] == {}
     assert (await rpc.call("thread/resume", {"threadId": tid}))["result"]["thread"]["id"] == tid
     assert (await rpc.call("skills/extraRoots/set", {}))["result"] == {}
 
