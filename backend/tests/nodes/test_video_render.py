@@ -15,6 +15,7 @@ import pytest
 import respx
 from pydantic import BaseModel
 
+from sandbox_fake import _keys
 from app.config import Settings
 from app.engine import runner as runner_mod
 from app.engine.codegate import CodeGate
@@ -320,7 +321,7 @@ async def manager(tmp_path, monkeypatch, mounts):
     registry = Registry()
     register_builtin(registry)
     registry.register(SpecSource())
-    m = RunManager(registry, s, Catalog(Settings().models_yaml), {})
+    m = RunManager(registry, s, Catalog(Settings().models_yaml), _keys())
     gate = CodeGate()
     await gate.load(s)
     m.code_gate = gate

@@ -84,7 +84,12 @@ class AnthropicProvider:
             raise ProviderError(f"refused: {getattr(final.stop_details, 'category', None)}")
         yield Done(
             text="".join(b.text for b in final.content if b.type == "text"),
-            usage=Usage(input_tokens=final.usage.input_tokens, output_tokens=final.usage.output_tokens),
+            usage=Usage(
+                input_tokens=final.usage.input_tokens,
+                output_tokens=final.usage.output_tokens,
+                cache_write_tokens=getattr(final.usage, "cache_creation_input_tokens", None) or 0,
+                cache_read_tokens=getattr(final.usage, "cache_read_input_tokens", None) or 0,
+            ),
             stop_reason=final.stop_reason,
             model=final.model,
             tool_calls=[

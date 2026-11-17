@@ -14,6 +14,8 @@ class Grant:
     input_per_m: float
     output_per_m: float
     cap_usd: float | None
+    cache_write_per_m: float | None = None  # carried; the proxy prices cache tokens with them
+    cache_read_per_m: float | None = None
     spent: float = 0.0
     blocked: bool = False
 

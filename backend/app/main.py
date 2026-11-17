@@ -4,12 +4,11 @@ import os
 from contextlib import asynccontextmanager
 
 import httpx
-from dotenv import dotenv_values
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import build, codespaces, github, library, login, models, nodes, operator, proposals, runs, secrets, storage, telegram, tickets, voice, workflows, ws
+from app.api import build, codespaces, github, library, login, models, nodes, operator, proposals, runs, secrets, settings_models, storage, telegram, tickets, voice, workflows, ws
 from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate, node_texts
@@ -31,7 +30,7 @@ from app.nodes.builtin.video_render import VideoRender
 from app.nodes.registry import Registry
 from app.operator.escalation import EscalationService
 from app.operator.launcher import Launcher
-from app.operator.proxy.credentials import EnvKeySource
+from app.providers.keys import KeySource
 from app.operator.proxy.grants import Grants
 from app.operator.proxy.server import ProxyServer
 from app.operator.service import OperatorService
@@ -39,7 +38,7 @@ from app.operator.routing import Router
 from app.operator.replies import ReplyService
 from app.operator.telegram import NotPaired, TelegramError, TelegramService
 from app.operator.wake import WakeService
-from app.providers.catalog import Catalog
+from app.providers.catalog_store import CatalogStore
 from app import sandbox as sandbox_mod
 from app.store.bus import Bus
 from app.store.runs import RunStore
@@ -78,14 +77,12 @@ async def lifespan(app: FastAPI):
                 )
             except Exception:  # noqa: BLE001 - one bad version must not stop the app
                 log.exception("library version %s skipped", version.type_key)
-        file_env = dotenv_values(settings.env_file) if settings.env_file.is_file() else {}
-        env = {**{k: v for k, v in file_env.items() if v is not None}, **os.environ}
+        app.state.keys = KeySource(app.state.catalog, settings.tokens_dir / "provider-keys", settings.env_file)
         app.state.run_store = run_store
         app.state.proxy_grants = Grants()
-        app.state.proxy_server = ProxyServer(app.state.proxy_grants,
-                                             EnvKeySource(app.state.catalog, settings.env_file))
+        app.state.proxy_server = ProxyServer(app.state.proxy_grants, app.state.keys)
         await app.state.proxy_server.start(settings.operator_proxy_port)
-        manager = RunManager(app.state.registry, run_store, app.state.catalog, env)
+        manager = RunManager(app.state.registry, run_store, app.state.catalog, app.state.keys)
         manager.settings = settings
         wake = WakeService(run_store, Bus())
         manager.on_operator_woken = wake.on_operator_woken
@@ -262,7 +259,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings.user_workflows_dir or settings.data_dir / "workflows", examples=settings.workflows_dir
     )
     app.state.workflow_bus = Bus()
-    app.state.catalog = Catalog(app.state.settings.models_yaml)
+    app.state.catalog_store = CatalogStore(settings.models_yaml, settings.local_models_yaml)
+    app.state.catalog = app.state.catalog_store.catalog
     app.state.tokens = TokenStore(app.state.settings.tokens_dir)
     app.state.secrets = SecretStore(app.state.settings.tokens_dir / "secrets.json")
     app.state.library = LibraryStore(settings.data_dir / "library")
@@ -271,7 +269,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.voice_busy = set()
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)
     app.state.preview_tasks = {}
-    for module in (workflows, nodes, models, runs, operator, telegram, github, secrets, library, proposals, tickets, voice, build, codespaces, storage):
+    for module in (workflows, nodes, models, runs, operator, telegram, github, secrets, library, proposals, tickets, voice, build, codespaces, storage, settings_models):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(ws.router)
     app.include_router(operator.ws_router)

@@ -107,3 +107,12 @@ async def test_service_uses_injected_agent(tmp_settings, run_store, tokens):
     await svc.stop("wf")
     assert not mcp.exists()
     assert svc.session_for("wf") is None
+
+
+def test_get_agent_opencode_sees_local_models(tmp_path):
+    local = tmp_path / "local-models.yaml"
+    local.write_text(
+        "providers:\n  box: {kind: openai_compat, base_url: http://box.lan/v1}\n"
+        "models:\n  - {id: tiny, provider: box}\n")
+    a = get_agent("opencode", Settings(local_models_yaml=local))
+    assert a.catalog.find("box", "tiny") is not None

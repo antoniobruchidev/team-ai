@@ -8,6 +8,8 @@ from dataclasses import dataclass
 class Usage:
     input_tokens: int
     output_tokens: int
+    cache_write_tokens: int = 0
+    cache_read_tokens: int = 0
 
 
 def _fmt(kind: str, path: str) -> str:
@@ -27,6 +29,10 @@ def _int(v) -> int:
     return v if isinstance(v, int) and not isinstance(v, bool) else 0
 
 
+def _cached(details) -> int:
+    return _int(details.get("cached_tokens")) if isinstance(details, dict) else 0
+
+
 def _from_usage(fmt: str, u) -> Usage | None:
     if not isinstance(u, dict):
         return None
@@ -37,12 +43,13 @@ def _from_usage(fmt: str, u) -> Usage | None:
     if not any(_is_int(u.get(k)) for k in keys):
         return None  # no numbers: not usage, so the caller falls back to its estimate
     if fmt == "anthropic":
-        i = sum(_int(u.get(k)) for k in
-                ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
-        return Usage(i, _int(u.get("output_tokens")))
+        return Usage(_int(u.get("input_tokens")), _int(u.get("output_tokens")),
+                     _int(u.get("cache_creation_input_tokens")), _int(u.get("cache_read_input_tokens")))
     if fmt == "chat":
-        return Usage(_int(u.get("prompt_tokens")), _int(u.get("completion_tokens")))
-    return Usage(_int(u.get("input_tokens")), _int(u.get("output_tokens")))
+        cached = _cached(u.get("prompt_tokens_details"))
+        return Usage(max(_int(u.get("prompt_tokens")) - cached, 0), _int(u.get("completion_tokens")), 0, cached)
+    cached = _cached(u.get("input_tokens_details"))
+    return Usage(max(_int(u.get("input_tokens")) - cached, 0), _int(u.get("output_tokens")), 0, cached)
 
 
 def usage_from_body(kind: str, path: str, body: bytes) -> Usage | None:
@@ -63,6 +70,8 @@ class StreamUsage:
         self._buf = b""
         self._in = 0
         self._out = 0
+        self._cw = 0
+        self._cr = 0
         self._seen = False
 
     def feed(self, chunk: bytes) -> bytes:
@@ -109,6 +118,7 @@ class StreamUsage:
                 if u:
                     self._in, self._seen = u.input_tokens, True
                     self._out = u.output_tokens
+                    self._cw, self._cr = u.cache_write_tokens, u.cache_read_tokens
             elif t == "message_delta":
                 u = obj.get("usage")
                 if isinstance(u, dict) and _is_int(u.get("output_tokens")):
@@ -117,16 +127,21 @@ class StreamUsage:
             u = _from_usage("chat", obj.get("usage"))
             if u:
                 self._in, self._out, self._seen = u.input_tokens, u.output_tokens, True
+                self._cw, self._cr = u.cache_write_tokens, u.cache_read_tokens
                 return self._strip and obj.get("choices") == []
         elif obj.get("type") in ("response.completed", "response.incomplete", "response.failed"):
             u = _from_usage("responses", (obj.get("response") or {}).get("usage"))
             if u:
                 self._in, self._out, self._seen = u.input_tokens, u.output_tokens, True
+                self._cw, self._cr = u.cache_write_tokens, u.cache_read_tokens
         return False
 
     def result(self) -> Usage | None:
-        return Usage(self._in, self._out) if self._seen else None
+        return Usage(self._in, self._out, self._cw, self._cr) if self._seen else None
 
 
-def cost(usage: Usage, input_per_m: float, output_per_m: float) -> float:
-    return (usage.input_tokens * input_per_m + usage.output_tokens * output_per_m) / 1_000_000
+def cost(usage: Usage, grant) -> float:
+    w = grant.input_per_m if grant.cache_write_per_m is None else grant.cache_write_per_m
+    r = grant.input_per_m if grant.cache_read_per_m is None else grant.cache_read_per_m
+    return (usage.input_tokens * grant.input_per_m + usage.output_tokens * grant.output_per_m
+            + usage.cache_write_tokens * w + usage.cache_read_tokens * r) / 1_000_000

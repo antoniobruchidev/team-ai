@@ -2,7 +2,10 @@ import type {
   GitHubStatus,
   LastRun,
   LeftoverStorage,
+  ModelPrices,
   ModelsResponse,
+  ModelSource,
+  SettingsModels,
   NodeHistoryEntry,
   LibraryRow,
   LibrarySpec,
@@ -91,11 +94,30 @@ export interface OperatorReply {
   causes: string[]
 }
 
+/** A model id keeps its `/`: the backend route takes the rest of the path. */
+const encPath = (id: string) => id.split('/').map(encodeURIComponent).join('/')
+const SM = '/api/settings/models'
+
 export const api = {
   nodes: () => request<NodeTypeInfo[]>('GET', '/api/nodes'),
   ports: (type: string, config: Record<string, unknown>) =>
     request<{ inputs: PortInfo[]; outputs: PortInfo[] }>('POST', `/api/nodes/${enc(type)}/ports`, { config }),
   models: () => request<ModelsResponse>('GET', '/api/models'),
+  settingsModels: () => request<SettingsModels>('GET', SM),
+  putProvider: (name: string, body: { kind: string; base_url: string | null; file: ModelSource; create?: boolean }) =>
+    request<SettingsModels>('PUT', `${SM}/providers/${enc(name)}`, body),
+  deleteProvider: (name: string) =>
+    request<SettingsModels & { removed_models: number }>('DELETE', `${SM}/providers/${enc(name)}`),
+  putModel: (provider: string, id: string, body: ModelPrices & { file: ModelSource; create?: boolean }) =>
+    request<SettingsModels>('PUT', `${SM}/models/${enc(provider)}/${encPath(id)}`, body),
+  deleteModel: (provider: string, id: string) =>
+    request<SettingsModels>('DELETE', `${SM}/models/${enc(provider)}/${encPath(id)}`),
+  moveModels: (body: { provider: string; id: string | null; to: ModelSource }) =>
+    request<SettingsModels>('POST', `${SM}/move`, body),
+  putProviderKey: (name: string, key: string) =>
+    request<SettingsModels>('PUT', `${SM}/providers/${enc(name)}/key`, { key }),
+  deleteProviderKey: (name: string) => request<SettingsModels>('DELETE', `${SM}/providers/${enc(name)}/key`),
+  reloadModels: () => request<SettingsModels>('POST', `${SM}/reload`),
   workflows: () => request<WorkflowListItem[]>('GET', '/api/workflows'),
   workflow: (slug: string) => request<WorkflowResult>('GET', `/api/workflows/${enc(slug)}`),
   /** The nodes whose code waits for the owner's approval. */

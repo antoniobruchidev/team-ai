@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Mapping
+from typing import TYPE_CHECKING
 
 from app.providers.anthropic_provider import AnthropicProvider
 from app.providers.base import Provider, ProviderError
@@ -8,21 +8,30 @@ from app.providers.catalog import Catalog
 from app.providers.fake import FakeProvider
 from app.providers.openai_compat import OpenAICompatProvider
 
-_cache: dict[str, Provider] = {}
+if TYPE_CHECKING:
+    from app.providers.keys import KeySource
+
+_cache: dict[str, tuple[tuple, str | None, Provider]] = {}  # name -> (kind, base_url), key built with, provider
 
 
-def get_provider(name: str, catalog: Catalog, env: Mapping[str, str]) -> Provider:
-    if name in _cache:
-        return _cache[name]
-    try:
-        cfg = catalog.providers[name]
-    except KeyError:
-        raise ProviderError(f"unknown provider: {name}") from None
-    api_key: str | None = None
-    if cfg.api_key_env:
-        api_key = env.get(cfg.api_key_env)
-        if not api_key:
-            raise ProviderError(f"missing API key: set {cfg.api_key_env} in .env")
+def forget(name: str) -> None:
+    _cache.pop(name, None)
+
+
+def get_provider(name: str, catalog: Catalog, keys: KeySource) -> Provider:
+    cfg = catalog.providers.get(name)
+    if cfg is None:
+        _cache.pop(name, None)
+        raise ProviderError(f"unknown provider: {name}")
+    ident = (cfg.kind, cfg.base_url)
+    api_key = keys.key(name)
+    hit = _cache.get(name)
+    if hit is not None:
+        if hit[0] == ident and hit[1] == api_key:
+            return hit[2]
+        del _cache[name]
+    if not api_key and cfg.api_key_env and not cfg.local:
+        raise ProviderError(f"missing API key: add a key for {name} in Settings → Models")
     provider: Provider
     if cfg.kind == "anthropic":
         provider = AnthropicProvider(api_key=api_key)
@@ -34,5 +43,5 @@ def get_provider(name: str, catalog: Catalog, env: Mapping[str, str]) -> Provide
         provider = FakeProvider()
     else:
         raise ProviderError(f"unknown provider kind: {cfg.kind}")
-    _cache[name] = provider
+    _cache[name] = (ident, api_key, provider)
     return provider

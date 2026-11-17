@@ -8,7 +8,7 @@ from app.providers.anthropic_provider import AnthropicProvider
 from app.providers.base import Done, Message, ProviderError, ProviderRequest, TextDelta
 
 
-def _sse(stop_reason: str, stop_details: dict | None = None) -> bytes:
+def _sse(stop_reason: str, stop_details: dict | None = None, start_usage: dict | None = None) -> bytes:
     delta = {"stop_reason": stop_reason, "stop_sequence": None}
     if stop_details is not None:
         delta["stop_details"] = stop_details
@@ -16,7 +16,7 @@ def _sse(stop_reason: str, stop_details: dict | None = None) -> bytes:
         ("message_start", {"type": "message_start", "message": {
             "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-5",
             "content": [], "stop_reason": None, "stop_sequence": None,
-            "usage": {"input_tokens": 12, "output_tokens": 1}}}),
+            "usage": start_usage or {"input_tokens": 12, "output_tokens": 1}}}),
         ("content_block_start", {"type": "content_block_start", "index": 0,
                                  "content_block": {"type": "text", "text": ""}}),
         ("content_block_delta", {"type": "content_block_delta", "index": 0,
@@ -110,3 +110,11 @@ async def test_api_status_error_maps_to_provider_error():
         async for _ in _provider(err, captured, status=400).stream(REQ):
             pass
     assert ei.value.status == 400
+
+
+async def test_anthropic_usage_has_cache_counts():
+    start = {"input_tokens": 12, "output_tokens": 1,
+             "cache_creation_input_tokens": 7, "cache_read_input_tokens": 11}
+    events = [e async for e in _provider(_sse("end_turn", start_usage=start), {}).stream(REQ)]
+    u = events[-1].usage
+    assert (u.input_tokens, u.cache_write_tokens, u.cache_read_tokens) == (12, 7, 11)

@@ -250,7 +250,7 @@ class ProxyServer:
                 grant.blocked = True
                 log.warning("proxy %s blocked: the usage of a response could not be read", grant.slug)
         if usage is not None:
-            amount = cost(usage, grant.input_per_m, grant.output_per_m)
+            amount = cost(usage, grant)
             grant.spent += amount
         log.info("proxy %s %s %s cost=%.6f", grant.slug, rest, status, amount)
 

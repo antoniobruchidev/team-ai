@@ -2,12 +2,15 @@ from pathlib import Path
 
 import pytest
 
+from app.operator.proxy.grants import Grant
 from app.operator.proxy.usage import StreamUsage, Usage, cost, usage_from_body
 
+G = dict(slug="wf", provider="p", kind="anthropic", upstream="https://u", model="m",
+         input_per_m=2.0, output_per_m=10.0, cap_usd=None)
 FX = Path(__file__).parent / "fixtures" / "proxy"
 
 CASES = [
-    ("anthropic", "messages?beta=true", "anthropic_messages", Usage(19, 7)),
+    ("anthropic", "messages?beta=true", "anthropic_messages", Usage(11, 7, 3, 5)),
     ("openai_compat", "chat/completions", "openai_chat", Usage(21, 9)),
     ("openai_compat", "responses", "openai_responses", Usage(31, 13)),
 ]
@@ -62,7 +65,7 @@ def test_no_usage_is_none():
 
 
 def test_cost():
-    assert cost(Usage(1_000_000, 500_000), 3.0, 15.0) == pytest.approx(10.5)
+    assert cost(Usage(1_000_000, 500_000), Grant(**{**G, 'input_per_m': 3.0, 'output_per_m': 15.0})) == pytest.approx(10.5)
 
 
 EMPTY_BODIES = [
@@ -108,3 +111,40 @@ def test_responses_usage_only_from_terminal_events():
             b'data: {"type":"response.output_text.delta","delta":"x"}\n\n')
     s, _ = run("openai_compat", "responses", data, 7)
     assert s.result() is None
+
+
+def test_anthropic_cache_counts_split():
+    body = (b'{"usage":{"input_tokens":10,"cache_creation_input_tokens":20,'
+            b'"cache_read_input_tokens":30,"output_tokens":5}}')
+    u = usage_from_body("anthropic", "messages", body)
+    assert (u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_read_tokens) == (10, 5, 20, 30)
+
+
+def test_anthropic_stream_cache_counts_split():
+    ev = (b'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":10,'
+          b'"cache_creation_input_tokens":20,"cache_read_input_tokens":30,"output_tokens":1}}}\n\n'
+          b'event: message_delta\ndata: {"type":"message_delta","usage":{"output_tokens":5}}\n\n')
+    s, _ = run("anthropic", "messages", ev, 1000)
+    u = s.result()
+    assert (u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_read_tokens) == (10, 5, 20, 30)
+
+
+def test_chat_cached_tokens():
+    body = (b'{"usage":{"prompt_tokens":100,"completion_tokens":5,'
+            b'"prompt_tokens_details":{"cached_tokens":60}}}')
+    u = usage_from_body("openai_compat", "chat/completions", body)
+    assert (u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_read_tokens) == (40, 5, 0, 60)
+
+
+def test_responses_cached_tokens():
+    body = (b'{"usage":{"input_tokens":100,"output_tokens":5,'
+            b'"input_tokens_details":{"cached_tokens":60}}}')
+    u = usage_from_body("openai_compat", "responses", body)
+    assert (u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_read_tokens) == (40, 5, 0, 60)
+
+
+def test_cost_falls_back_to_input_price():
+    u = Usage(0, 0, 1_000_000, 1_000_000)
+    assert cost(u, Grant(**G)) == pytest.approx(4.0)
+    g = Grant(**{**G, "cache_write_per_m": 2.5, "cache_read_per_m": 0.2})
+    assert cost(u, g) == pytest.approx(2.7)

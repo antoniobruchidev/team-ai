@@ -225,7 +225,7 @@ def test_opencode_pane_argv_has_no_key(client, captured_spawns, monkeypatch):
 
 def test_start_refused_without_provider_key(client_no_key):
     r = client_no_key.post("/api/workflows/wf/operator/start")
-    assert r.status_code == 409 and "set OPENAI_API_KEY in .env" in r.text
+    assert r.status_code == 409 and "add a key for openai in Settings → Models" in r.text
     assert _status(client_no_key)["state"] == "stopped"
 
 
@@ -990,7 +990,7 @@ def test_start_refuses_unpriced_model_with_cap(settings, tmp_path, fake_log):
     try:
         r = c.post("/api/workflows/wf/operator/start")
         assert r.status_code == 409
-        assert "add a price for this model in config/models.yaml, or clear the cap." in r.text
+        assert "add a price for this model in Settings → Models, or clear the cap." in r.text
         assert not fake_log.exists()  # no server was started
         c.put("/api/workflows/wf/operator/agent", json={"agent": "opencode", "model": MODEL, "cap_usd": None})
         _start(c)  # no cap: it starts, counting nothing
@@ -1055,5 +1055,98 @@ def test_local_provider_not_proxied(settings, tmp_path, fake_log):
         assert "apiKey" not in p["settings"] and p["settings"]["baseURL"] == "http://localhost:8001/v1"
         assert c.app.state.proxy_grants._by_token == {}
         c.post("/api/workflows/wf/operator/stop")
+    finally:
+        c.__exit__(None, None, None)
+
+
+SECRET = "sk-acme-SECRET-7f3a"
+
+
+def _acme(settings, tmp_path, *, key=True, host="https://api.acme.example/v1", name="acme"):
+    """A provider added in Settings (no api_key_env), in the shared file; its key saved by Settings."""
+    from app.providers.catalog import Catalog
+    from app.providers.catalog_store import CatalogStore
+    from app.providers.keys import KeySource
+
+    settings = settings.model_copy(update={"models_yaml": tmp_path / "models.yaml",
+                                           "local_models_yaml": tmp_path / "local-models.yaml"})
+    store = CatalogStore(settings.models_yaml, settings.local_models_yaml)
+    store.put_provider(name, "openai_compat", host, "shared")
+    store.put_model(name, "m", {"input_per_m": 1, "output_per_m": 2}, "shared")
+    if key:
+        KeySource(Catalog(settings.models_yaml, settings.local_models_yaml),
+                  settings.tokens_dir / "provider-keys", settings.env_file).set_key(name, SECRET)
+    return settings
+
+
+def _use(c, model):
+    r = c.put("/api/workflows/wf/operator/agent", json={"agent": "opencode", "model": model, "cap_usd": 5})
+    assert r.status_code == 200, r.text
+
+
+def test_tab_added_cloud_provider_is_proxied(settings, tmp_path, fake_log):
+    c = _app(_acme(settings, tmp_path), cap=5.0)
+    try:
+        _use(c, "acme/m")
+        _start(c)
+        env = first_env_line(fake_log)
+        cfg = _config(fake_log)
+        p = cfg["providers"]["acme"]
+        grant = c.app.state.proxy_grants.get(p["settings"]["apiKey"])
+        assert grant is not None and grant.provider == "acme" and grant.cap_usd == 5
+        assert grant.upstream == "https://api.acme.example/v1"
+        assert p["settings"]["baseURL"] == f"{c.app.state.proxy_server.url}/p/acme"
+        assert SECRET not in json.dumps(env) and SECRET not in json.dumps(cfg)
+        assert SECRET not in fake_log.read_text()
+        work = c.app.state.operator.work_dir("wf")
+        for f in (f for f in work.rglob("*") if f.is_file()):
+            try:
+                data = f.read_bytes()
+            except OSError:
+                continue
+            assert SECRET.encode() not in data, f
+        c.post("/api/workflows/wf/operator/stop")
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_cloud_provider_without_key_refused(settings, tmp_path, fake_log):
+    c = _app(_acme(settings, tmp_path, key=False), cap=5.0)
+    try:
+        _use(c, "acme/m")
+        r = c.post("/api/workflows/wf/operator/start")
+        assert r.status_code == 409 and "add a key for acme in Settings → Models" in r.text
+        assert c.app.state.proxy_grants._by_token == {}
+        assert _status(c)["state"] == "stopped"
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_lan_provider_is_direct(settings, tmp_path, fake_log):
+    c = _app(_acme(settings, tmp_path, key=False, host="http://box.lan/v1", name="box"), cap=5.0)
+    try:
+        _use(c, "box/m")
+        _start(c)
+        p = _config(fake_log)["providers"]["box"]
+        assert "apiKey" not in p["settings"] and p["settings"]["baseURL"] == "http://box.lan/v1"
+        assert c.app.state.proxy_grants._by_token == {}
+        c.post("/api/workflows/wf/operator/stop")
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_operator_models_lists_saved_key_provider(settings, tmp_path, fake_log):
+    from app.providers.catalog import Catalog
+    from app.providers.keys import KeySource
+
+    s = _acme(settings, tmp_path, key=False)
+    c = _app(s)
+    try:
+        c.app.state.catalog_store.put_provider("box", "openai_compat", "http://box.lan/v1", "shared")
+        c.app.state.catalog_store.put_model("box", "tiny", {"input_per_m": 0, "output_per_m": 0}, "shared")
+        models = c.get("/api/operator/models").json()
+        assert "acme/m" not in models and "box/tiny" in models
+        c.app.state.keys.set_key("acme", "k")
+        assert "acme/m" in c.get("/api/operator/models").json()
     finally:
         c.__exit__(None, None, None)

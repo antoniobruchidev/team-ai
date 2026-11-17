@@ -1,0 +1,85 @@
+import { useEffect, useRef, useState } from 'react'
+import { CodespacesPanel } from '../CodespacesDialog'
+import { GitHubPanel } from '../GitHubDialog'
+import { RoutinePanel } from '../RoutineDialog'
+import { TelegramPanel } from '../TelegramDialog'
+import { ModelsTab } from './ModelsTab'
+
+export type SettingsTab = 'models' | 'telegram' | 'github' | 'routine' | 'codespaces'
+
+const TABS: { id: SettingsTab; label: string }[] = [
+  { id: 'models', label: 'Models' },
+  { id: 'telegram', label: 'Telegram' },
+  { id: 'github', label: 'GitHub' },
+  { id: 'routine', label: 'Routine' },
+  { id: 'codespaces', label: 'Codespaces' },
+]
+const KEY = 'teamai.settings.tab'
+const isTab = (v: unknown): v is SettingsTab => TABS.some((t) => t.id === v)
+
+function remembered(): SettingsTab {
+  try {
+    const v = localStorage.getItem(KEY)
+    if (isTab(v)) return v
+  } catch {
+    // storage blocked: start on Models
+  }
+  return 'models'
+}
+
+export function SettingsWindow({ onClose, initialTab }: { onClose: () => void; initialTab?: SettingsTab }) {
+  const [tab, setTab] = useState<SettingsTab>(() => initialTab ?? remembered())
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    ref.current?.focus()
+  }, [])
+
+  const pick = (t: SettingsTab) => {
+    setTab(t)
+    try {
+      localStorage.setItem(KEY, t)
+    } catch {
+      // storage blocked: the tab still switches
+    }
+  }
+
+  return (
+    <div className="hid-overlay">
+      <div
+        ref={ref}
+        tabIndex={-1}
+        className="settings-window"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Settings"
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') onClose()
+        }}
+      >
+        <div className="hid-head">Settings</div>
+        <div className="settings-tabs" role="tablist">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === t.id}
+              className={tab === t.id ? 'settings-tab settings-tab-on' : 'settings-tab'}
+              onClick={() => pick(t.id)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+        <div className="settings-body" role="tabpanel">
+          {tab === 'models' && <ModelsTab />}
+          {tab === 'telegram' && <TelegramPanel onClose={onClose} />}
+          {tab === 'github' && <GitHubPanel onClose={onClose} />}
+          {tab === 'routine' && <RoutinePanel onClose={onClose} />}
+          {tab === 'codespaces' && <CodespacesPanel onClose={onClose} />}
+        </div>
+      </div>
+    </div>
+  )
+}

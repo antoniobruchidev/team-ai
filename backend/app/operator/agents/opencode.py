@@ -21,16 +21,16 @@ from app.operator.agents.opencode_client import OpenCodeClient, OpenCodeError
 from app.operator.agents import server_proc
 from app.operator.agents.opencode_config import ProviderKeyError, config
 from app.operator.launcher import Launcher, PtyProcess, SpawnSpec
-from app.operator.proxy.credentials import EnvKeySource
 from app.operator.proxy.grants import Grant
 from app.providers.catalog import Catalog
+from app.providers.keys import KeySource
 
 log = logging.getLogger(__name__)
 
 _SID = re.compile(r"ses_[A-Za-z0-9]+")
 _WAKE_PREFIX = "[harness wake] "
 _XDG = ("config", "data", "state", "cache")
-NO_PRICE = "add a price for this model in config/models.yaml, or clear the cap."
+NO_PRICE = "add a price for this model in Settings → Models, or clear the cap."
 ANTHROPIC_BASE = "https://api.anthropic.com/v1"
 NOT_FOUND = "opencode not found: install @opencode/cli@2.3.0 as the Operator's OS user (see docs/guide/operator.md)"
 SKILLS_DIR = REPO / ".claude" / "skills"
@@ -78,9 +78,10 @@ class OpenCodeAgent:
     writes_to_pane = False  # owner text goes over HTTP, not into the pane
     has_menus = False  # no ask rules, so no permission menus
 
-    def __init__(self, settings: Settings, catalog: Catalog, launcher: Launcher | None = None):
+    def __init__(self, settings: Settings, catalog: Catalog, keys: KeySource, launcher: Launcher | None = None):
         self.settings = settings
         self.catalog = catalog
+        self.keys = keys
         self.launcher = launcher or Launcher()
 
     def valid_session_id(self, sid: str) -> bool:
@@ -108,15 +109,15 @@ class OpenCodeAgent:
     def _base_env(self) -> dict[str, str]:
         """The backend's env without its harness variables, any provider key, or an OpenCode
         setting of the owner's own (nothing reads the owner's OpenCode setup)."""
-        keys = {p.api_key_env for p in self.catalog.providers.values() if p.api_key_env}
-        return server_proc.agent_env("HARNESS_", "OPENCODE_", drop=keys)
+        names = {p.api_key_env for p in self.catalog.providers.values() if p.api_key_env}
+        # Also any other *_API_KEY: sudo's env_reset is the real guard, this does not lean on it.
+        names |= {k for k in os.environ if k.upper().endswith("_API_KEY")}
+        return server_proc.agent_env("HARNESS_", "OPENCODE_", drop=names)
 
     def _price(self, name: str, model_id: str) -> tuple[float, float] | None:
         """The catalog's price for the provider-side id, or None when it has none (or only zeros)."""
-        for m in self.catalog.models:
-            if m.provider == name and m.id in (model_id, f"{name}/{model_id}"):
-                return (m.input_per_m, m.output_per_m) if (m.input_per_m or m.output_per_m) else None
-        return None
+        m = self.catalog.find(name, model_id)
+        return (m.input_per_m, m.output_per_m) if m is not None and m.priced else None
 
     async def launch(self, ctx: LaunchContext) -> Launched:
         if not ctx.model:  # the server would start with no model it can authenticate to
@@ -125,7 +126,7 @@ class OpenCodeAgent:
         cfg = self.catalog.providers.get(name)
         if cfg is None:
             raise ProviderKeyError(f"{name} is not in config/models.yaml")
-        if not cfg.api_key_env:  # a local server: reached directly, no key, no cap
+        if cfg.local:  # a server on this machine or its network: reached directly, no key, no cap
             return await self._launch(ctx, None, None, None)
         if ctx.proxy is None:
             raise RuntimeError("the Operator key proxy is not running")
@@ -136,10 +137,13 @@ class OpenCodeAgent:
         upstream = cfg.base_url or (ANTHROPIC_BASE if cfg.kind == "anthropic" else None)
         if not upstream:
             raise ProviderKeyError(f"{name} has no base_url in config/models.yaml")
-        await EnvKeySource(self.catalog, self.settings.env_file).header(name)  # ProviderKeyError propagates
+        await self.keys.header(name)  # ProviderKeyError propagates
+        model = self.catalog.find(name, model_id)
         token = grants.issue(Grant(slug=ctx.slug, provider=name, kind=cfg.kind, upstream=upstream, model=model_id,
                                    input_per_m=price[0] if price else 0.0, output_per_m=price[1] if price else 0.0,
-                                   cap_usd=ctx.cap_usd))
+                                   cap_usd=ctx.cap_usd,
+                                   cache_write_per_m=model.cache_write_per_m if model else None,
+                                   cache_read_per_m=model.cache_read_per_m if model else None))
         try:
             launched = await self._launch(ctx, proxy.url, token, grants)
         except BaseException:

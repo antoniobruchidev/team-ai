@@ -3,7 +3,7 @@ import { api, apiMessage } from '../api/client'
 import type { RoutineStatus } from '../types'
 
 /** Sets up the claude.ai/code routine that builds approved plans; the token is write-only. */
-export default function RoutineDialog({ onClose }: { onClose: () => void }) {
+export function RoutinePanel({ onClose }: { onClose: () => void }) {
   const [status, setStatus] = useState<RoutineStatus | null>(null)
   const [routineId, setRoutineId] = useState('')
   const [token, setToken] = useState('')
@@ -43,34 +43,31 @@ export default function RoutineDialog({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <div className="hid-overlay">
-      <div className="hid-dialog" role="dialog" aria-modal="true" aria-label="Routine">
-        <div className="hid-head">Routine</div>
-        {status?.configured ? <div>Routine {status.routine_id}. A token is set.</div> : status && <div>No routine is set.</div>}
-        <label className="tg-field">
-          Routine id
-          <input className="sf-input" autoComplete="off" value={routineId} onChange={(e) => setRoutineId(e.target.value)} />
-        </label>
-        <label className="tg-field">
-          Token
-          <input type="password" className="sf-input" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} />
-        </label>
-        <div className="hid-actions">
-          {status?.configured && (
-            <button type="button" disabled={busy} onClick={() => void forget()}>
-              Forget
-            </button>
-          )}
-          <button type="button" disabled={busy || !routineId.trim() || !token} onClick={() => void save()}>
-            Save
+    <div className="settings-panel">
+      {status?.configured ? <div>Routine {status.routine_id}. A token is set.</div> : status && <div>No routine is set.</div>}
+      <label className="tg-field">
+        Routine id
+        <input className="sf-input" autoComplete="off" value={routineId} onChange={(e) => setRoutineId(e.target.value)} />
+      </label>
+      <label className="tg-field">
+        Token
+        <input type="password" className="sf-input" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} />
+      </label>
+      <div className="hid-actions">
+        {status?.configured && (
+          <button type="button" disabled={busy} onClick={() => void forget()}>
+            Forget
           </button>
-        </div>
-        {error && <div className="sf-error">{error}</div>}
-        <div className="hid-actions">
-          <button type="button" onClick={onClose}>
-            Close
-          </button>
-        </div>
+        )}
+        <button type="button" disabled={busy || !routineId.trim() || !token} onClick={() => void save()}>
+          Save
+        </button>
+      </div>
+      {error && <div className="sf-error">{error}</div>}
+      <div className="hid-actions">
+        <button type="button" onClick={onClose}>
+          Close
+        </button>
       </div>
     </div>
   )

@@ -1066,3 +1066,101 @@ img.dw-clip { object-fit: contain; }
 .storage-viewer-body audio { width: min(90vw, 560px); }
 .storage-error { color: #b3261e; }
 .pp-network { font-weight: 600; }
+
+/* --- settings window: tabs over one panel, full screen on the phone --- */
+.settings-window {
+  width: min(720px, calc(100vw - 32px));
+  height: min(560px, calc(100vh - 32px));
+  background: var(--panel);
+  border: 1px solid var(--acc);
+  border-radius: 8px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.6);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  outline: none;
+}
+.settings-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
+.settings-tab {
+  background: transparent;
+  color: var(--mut);
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 5px 12px;
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.settings-tab-on { color: var(--txt); border-bottom-color: var(--acc); }
+.settings-body { flex: 1; min-height: 0; overflow: auto; padding: 2px; }
+.settings-panel { display: flex; flex-direction: column; gap: 10px; }
+.settings-panel .tg-field { max-width: 420px; }
+.settings-panel fieldset { border: none; margin: 0; padding: 0; min-width: 0; }
+.settings-panel fieldset legend { padding: 0; margin-bottom: 4px; }
+.settings-panel fieldset label { display: inline-flex; align-items: center; gap: 4px; margin-right: 14px; }
+@media (max-width: 640px) {
+  .settings-window { width: 100vw; height: 100dvh; max-width: none; border-radius: 0; border: none; }
+  .settings-tabs { overflow-x: auto; flex-shrink: 0; }
+}
+
+/* --- settings: Models tab --- */
+.settings-toolbar { display: flex; gap: 8px; }
+.settings-toolbar input { flex: 1; min-width: 0; }
+.settings-err { color: var(--err); font-size: 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.settings-price { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.settings-price input { width: 70px; text-align: right; }
+.settings-price input[aria-invalid] { border-color: var(--err); }
+.settings-price .settings-err { max-width: 160px; text-align: right; display: block; }
+.settings-prov { border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.settings-prov-h { display: flex; align-items: center; gap: 8px; padding: 6px 10px; flex-wrap: wrap; }
+.settings-prov-name { font-weight: 600; }
+.settings-prov-url { color: var(--mut); font: 11px ui-monospace, monospace; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-prov-b { border-top: 1px solid var(--line); padding: 6px 10px 10px; display: flex; flex-direction: column; gap: 6px; }
+.settings-chip { font-size: 10px; border: 1px solid var(--line); border-radius: 8px; padding: 0 6px; color: var(--mut); white-space: nowrap; }
+.settings-chip-ok { color: var(--ok); border-color: var(--ok); }
+.settings-chip-warn { color: var(--run); border-color: var(--run); }
+.settings-chip-err { color: var(--err); border-color: var(--err); }
+.settings-ghost { background: none; border-color: transparent; color: var(--mut); }
+.settings-ghost:hover { color: var(--txt); }
+.settings-danger { color: var(--err); }
+.settings-pri { background: var(--acc); border-color: var(--acc); color: #0b1220; }
+.settings-scroll { overflow-x: auto; max-width: 100%; }
+.settings-table { width: 100%; border-collapse: collapse; }
+.settings-table th { color: var(--mut); font-weight: 500; font-size: 11px; text-align: right; padding: 4px 6px; }
+.settings-table th:first-child, .settings-table td:first-child { text-align: left; }
+.settings-table td { padding: 5px 6px; border-top: 1px solid var(--line); text-align: right; font-variant-numeric: tabular-nums; vertical-align: top; }
+.settings-mid { font: 12px ui-monospace, monospace; overflow-wrap: anywhere; }
+.settings-none { color: var(--run); text-align: center !important; }
+.settings-row-sel td { background: rgba(90, 169, 255, 0.08); }
+.settings-rowact { white-space: nowrap; }
+.settings-switch { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--mut); margin-left: 6px; }
+.settings-foot { display: flex; justify-content: flex-end; }
+.settings-hint { color: var(--mut); font-size: 11px; }
+.settings-warn { color: var(--run); }
+.settings-edit { display: grid; grid-template-columns: 110px 1fr; gap: 6px 10px; align-items: center; padding: 8px 0 10px; border-bottom: 1px dashed var(--line); }
+.settings-edit > label, .settings-edit-label { color: var(--mut); font-size: 12px; }
+.settings-edit input, .settings-edit select { min-width: 0; }
+.settings-edit .settings-hint { grid-column: 2; }
+.settings-edit-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.settings-edit-actions .settings-danger { margin-left: auto; }
+@media (max-width: 640px) {
+  .settings-edit { grid-template-columns: 1fr; }
+  .settings-edit .settings-hint { grid-column: 1; }
+  .settings-prov-url { flex-basis: 100%; }
+}
+
+/* Model details under a model field (Operator node, LLM node) */
+.model-details { display: flex; flex-direction: column; gap: 6px; min-width: 0; max-width: 100%; box-sizing: border-box; margin-top: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); font-size: 12px; }
+.model-details-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.model-details-warn { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; color: var(--run); border: 1px solid var(--run); border-radius: 4px; padding: 4px 6px; }
+.model-details-prices { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; min-width: 0; }
+.model-details-prices > span { display: contents; color: var(--mut); }
+.model-details-prices > span b { color: var(--txt); font-weight: 400; text-align: right; }
+.model-details-prices > button { grid-column: 1 / -1; justify-self: start; }
+.model-details-form { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; min-width: 0; }
+.model-details-form > label { display: flex; flex-direction: column; gap: 2px; min-width: 0; color: var(--mut); }
+.model-details-form .settings-price { align-items: stretch; }
+.model-details-form .settings-price input { width: 100%; min-width: 0; box-sizing: border-box; text-align: left; }
+.model-details-form .settings-price .settings-err { max-width: 100%; text-align: left; }
+.model-details-actions { grid-column: 1 / -1; display: flex; flex-wrap: nowrap; gap: 6px; }

@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api/client'
@@ -6,6 +6,7 @@ import OperatorBody from '../components/nodes/OperatorBody'
 import { KEY_NOTE, NO_OS_USER_NOTE, useOperator } from '../store/operator'
 import { initialRunData, useRun } from '../store/run'
 import { useWorkflow } from '../store/workflow'
+import { useModels } from '../store/models'
 import type { OperatorStatus, Workflow } from '../types'
 
 const status = (patch: Partial<OperatorStatus> = {}): OperatorStatus => ({
@@ -389,6 +390,14 @@ describe('OperatorBody with Codex', () => {
     expect(screen.queryByText(KEY_NOTE)).toBeNull()
   })
 
+  it('suggestions are fetched again when the Settings catalog changes', async () => {
+    useOperator.setState({ status: status({ agent: 'opencode' }) })
+    render(<OperatorBody outputs={outputs} />)
+    await waitFor(() => expect(api.operatorModels).toHaveBeenCalledTimes(1))
+    act(() => useModels.setState({ data: { providers: [], models: [], errors: { shared: null, local: null } } }))
+    await waitFor(() => expect(api.operatorModels).toHaveBeenCalledTimes(2))
+  })
+
   it('labels the running badge', () => {
     useOperator.setState({ status: status({ agent: 'codex', state: 'idle' }) })
     render(<OperatorBody outputs={outputs} />)
@@ -398,5 +407,33 @@ describe('OperatorBody with Codex', () => {
   it('keeps Claude Code without a Model field', () => {
     render(<OperatorBody outputs={outputs} />)
     expect(screen.queryByLabelText('Model')).toBeNull()
+  })
+})
+
+describe('OperatorBody model details', () => {
+  const seed = () =>
+    useModels.setState({
+      data: {
+        providers: [{ name: 'openai', kind: 'openai_compat', base_url: null, api_key_env: null, source: 'shared', local: false, key: 'saved' }],
+        models: [
+          { provider: 'openai', id: 'org/raw', input_per_m: null, output_per_m: null, cache_write_per_m: null, cache_read_per_m: null, source: 'shared', shadows_shared: false, priced: false },
+        ],
+        errors: { shared: null, local: null },
+      },
+    })
+
+  it('OpenCode model shows its details below the field', () => {
+    seed()
+    useOperator.setState({ status: status({ agent: 'opencode', model: 'openai/org/raw' }) })
+    render(<OperatorBody outputs={outputs} />)
+    expect(screen.getByText(/No price for this model/)).toBeInTheDocument()
+    for (const i of screen.getAllByLabelText(/^(Input|Output|Cache)/)) expect(i).not.toBeDisabled()
+  })
+
+  it('details are locked while running', () => {
+    seed()
+    useOperator.setState({ status: status({ agent: 'opencode', model: 'openai/org/raw', state: 'idle' }) })
+    render(<OperatorBody outputs={outputs} />)
+    for (const i of screen.getAllByLabelText(/^(Input|Output|Cache)/)) expect(i).toBeDisabled()
   })
 })

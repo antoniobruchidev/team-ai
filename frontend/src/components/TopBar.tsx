@@ -2,10 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { isLive, useRun } from '../store/run'
 import { useWorkflow } from '../store/workflow'
 import ProposalsBadge from './Proposals'
-import GitHubDialog from './GitHubDialog'
-import RoutineDialog from './RoutineDialog'
-import CodespacesDialog from './CodespacesDialog'
-import TelegramDialog from './TelegramDialog'
+import { SettingsWindow } from './settings/SettingsWindow'
 import SandboxNotice from './SandboxNotice'
 import TicketsBadge from './Tickets'
 import WorkflowPicker from './WorkflowPicker'
@@ -172,10 +169,7 @@ export default function TopBar() {
   const runStatus = useRun((s) => s.status)
   const live = isLive(runStatus)
   const [error, setError] = useState<string | null>(null)
-  const [telegramOpen, setTelegramOpen] = useState(false)
-  const [githubOpen, setGithubOpen] = useState(false)
-  const [routineOpen, setRoutineOpen] = useState(false)
-  const [codespacesOpen, setCodespacesOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const runError = useRun((s) => s.error)
   const shownError = error ?? runError
 
@@ -222,23 +216,11 @@ export default function TopBar() {
         {slug && <RunsMenu slug={slug} onError={setError} />}
         <ProposalsBadge />
         <TicketsBadge />
-        <button type="button" onClick={() => setTelegramOpen(true)} aria-haspopup="dialog">
-          Telegram
-        </button>
-        <button type="button" onClick={() => setGithubOpen(true)} aria-haspopup="dialog">
-          GitHub
-        </button>
-        <button type="button" onClick={() => setRoutineOpen(true)} aria-haspopup="dialog">
-          Routine
-        </button>
-        <button type="button" onClick={() => setCodespacesOpen(true)} aria-haspopup="dialog">
-          Codespaces
+        <button type="button" onClick={() => setSettingsOpen(true)} aria-haspopup="dialog">
+          Settings
         </button>
       </div>
-      {telegramOpen && <TelegramDialog onClose={() => setTelegramOpen(false)} />}
-      {githubOpen && <GitHubDialog onClose={() => setGithubOpen(false)} />}
-      {routineOpen && <RoutineDialog onClose={() => setRoutineOpen(false)} />}
-      {codespacesOpen && <CodespacesDialog onClose={() => setCodespacesOpen(false)} />}
+      {settingsOpen && <SettingsWindow onClose={() => setSettingsOpen(false)} />}
     </div>
   )
 }

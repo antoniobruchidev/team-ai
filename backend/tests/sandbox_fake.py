@@ -57,3 +57,16 @@ class RecordingSandbox(PassthroughSandbox):
     async def spawn(self, argv, **kw) -> PassthroughSpawned:
         self.calls.append(kw)
         return await super().spawn(argv, **kw)
+
+
+def _keys():
+    """A KeySource with no keys, for tests that build a RunManager."""
+    import tempfile
+    from pathlib import Path
+
+    from app.config import Settings
+    from app.providers.catalog import Catalog
+    from app.providers.keys import KeySource
+
+    d = Path(tempfile.mkdtemp())
+    return KeySource(Catalog(Settings().models_yaml), d / "keys", d / ".env", environ={})

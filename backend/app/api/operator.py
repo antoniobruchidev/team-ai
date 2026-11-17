@@ -2,7 +2,6 @@ import asyncio
 import json
 import logging
 from typing import Literal
-from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
@@ -46,15 +45,14 @@ class NotifyRequest(BaseModel):
 
 @router.get("/operator/models", dependencies=[Depends(require_owner)])
 async def operator_models(request: Request) -> list[str]:
-    """`provider/id` of each model an OpenCode Operator could use: a keyed provider or a local server."""
-    catalog = request.app.state.catalog
+    """`provider/id` of each model an OpenCode Operator could use: a provider with a key or a local one."""
+    catalog, keys = request.app.state.catalog, request.app.state.keys
     out: list[str] = []
     for m in catalog.models:
         prov = catalog.providers.get(m.provider)
         if prov is None or prov.kind == "fake":
             continue
-        local = urlparse(prov.base_url or "").hostname in ("localhost", "127.0.0.1")
-        if not (prov.api_key_env or local):
+        if not (prov.local or keys.state(m.provider) in ("saved", "env")):
             continue
         out.append(m.id if m.id.startswith(f"{m.provider}/") else f"{m.provider}/{m.id}")
     return out

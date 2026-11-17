@@ -19,10 +19,20 @@ Settings.model_config["env_file"] = None
 @pytest.fixture(autouse=True, scope="session")
 def _no_real_tokens_dir(tmp_path_factory):
     """An app booted on the default tokens_dir revokes the live operators' tokens in ~/.config/harness."""
-    fields = {"tokens_dir": "default-tokens", "tickets_dir": "default-tickets"}
+    fields = {
+        "tokens_dir": "default-tokens", "tickets_dir": "default-tickets",
+        "local_models_yaml": "default-local-models", "models_yaml": "default-models",
+    }
     real = {name: Settings.model_fields[name].default for name in fields}
     for name, folder in fields.items():
-        Settings.model_fields[name].default = tmp_path_factory.mktemp(folder)
+        made = tmp_path_factory.mktemp(folder)
+        if name == "local_models_yaml":
+            made = made / "local-models.yaml"
+        elif name == "models_yaml":  # a copy of the real file, so tests read the same data but never write it
+            copy = made / "models.yaml"
+            copy.write_bytes(real[name].read_bytes())
+            made = copy
+        Settings.model_fields[name].default = made
     Settings.model_rebuild(force=True)
     yield
     for name, value in real.items():
@@ -53,7 +63,7 @@ def _passthrough_sandbox(request, monkeypatch):
 def settings(tmp_path):
     return Settings(
         workflows_dir=tmp_path / "wf", data_dir=tmp_path / "data", env_file=tmp_path / ".env",
-        tokens_dir=tmp_path / "tokens", tickets_dir=tmp_path / "tickets",
+        tokens_dir=tmp_path / "tokens", local_models_yaml=tmp_path / "local-models.yaml", tickets_dir=tmp_path / "tickets",
         operator_hosts=["127.0.0.1", "::1", "testclient"],
     )
 

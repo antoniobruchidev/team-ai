@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 
+from sandbox_fake import _keys
 from app.config import Settings
 from app.engine.codegate import CodeGate
 from app.engine.graph import Edge, Node, Workflow, RunSettings
@@ -22,7 +23,7 @@ async def manager(tmp_path):
     await s.open()
     r = Registry()
     register_builtin(r)
-    m = RunManager(r, s, Catalog(Settings().models_yaml), {})
+    m = RunManager(r, s, Catalog(Settings().models_yaml), _keys())
     g = CodeGate()
     await g.load(s)
     m.code_gate = g

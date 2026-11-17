@@ -7,6 +7,7 @@ from collections import namedtuple
 import pytest
 
 import app.sandbox
+from sandbox_fake import _keys
 from app.config import Settings
 from app.engine.codegate import CodeGate, node_texts
 from app.engine.graph import Edge, Node, Workflow, validate
@@ -52,7 +53,7 @@ async def manager(tmp_path, settings):
     await s.open()
     r = Registry()
     register_builtin(r)
-    m = RunManager(r, s, Catalog(Settings().models_yaml), {})
+    m = RunManager(r, s, Catalog(Settings().models_yaml), _keys())
     m.settings = settings
     g = CodeGate()
     await g.load(s)

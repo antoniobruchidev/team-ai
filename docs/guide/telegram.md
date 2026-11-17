@@ -5,8 +5,8 @@ TeamAI is a ComfyUI-style canvas for agentic workflows run by one owner on their
 ## Setup
 
 1. Create a bot with [@BotFather](https://t.me/BotFather) (`/newbot`) and copy its token.
-2. Click `Telegram` in the canvas top bar, paste the token and Save. The dialog shows a six-digit code.
-3. In a private chat with your bot, send `/pair <code>`. The dialog shows `Paired with <you>.` Ten wrong codes close the pairing window; Forget and save the token again for a new one.
+2. Open `Settings` in the canvas top bar, choose the `Telegram` tab, paste the token and Save. The tab shows a six-digit code.
+3. In a private chat with your bot, send `/pair <code>`. The tab shows `Paired with <you>.` Ten wrong codes close the pairing window; Forget and save the token again for a new one.
 
 ## What you can do once paired
 

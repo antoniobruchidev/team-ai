@@ -30,14 +30,20 @@ models:
     provider: anthropic
     input_per_m: 4.00
     output_per_m: 20.00
+    cache_write_per_m: 5.00
+    cache_read_per_m: 0.40
   - id: claude-sonnet-5-5
     provider: anthropic
     input_per_m: 2.00
     output_per_m: 10.00
+    cache_write_per_m: 2.50
+    cache_read_per_m: 0.20
   - id: claude-haiku-5-5
     provider: anthropic
     input_per_m: 0.10
     output_per_m: 0.50
+    cache_write_per_m: 0.125
+    cache_read_per_m: 0.01
   - id: gpt-5.5
     provider: openai
     input_per_m: 0  # fill in

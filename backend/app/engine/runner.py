@@ -9,7 +9,7 @@ import os
 import shutil
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from app.engine.codegate import CodeGate
 from app.engine.events import EventType, RunEvent
@@ -19,7 +19,7 @@ from app.engine.wiring import storage_wiring, texts_for_node
 from app.nodes.base import network_text, NodeError, NodeType, Port, Quote, StorageMount, ToolRefused, cut_text, tool_error
 from app.nodes.registry import Registry
 from app.operator.escalation import clip, visible
-from app.providers.base import ToolSpec
+from app.providers.base import ToolSpec, Usage
 from app.providers.catalog import Catalog
 from app.providers.registry import get_provider
 from app.sandbox.paths import managed_dir, refused_reason
@@ -27,6 +27,7 @@ from app.store.runs import RunRecord, RunStore, deref
 
 if TYPE_CHECKING:
     from app.config import Settings
+    from app.providers.keys import KeySource
 
 log = logging.getLogger(__name__)
 
@@ -108,8 +109,10 @@ class NodeContext:
     def reset_chunks(self) -> None:
         self._emit("node_chunk", {"text": "", "reset": True})
 
-    def usage(self, tokens_in: int, tokens_out: int, model: str) -> None:
-        cost = self._m.catalog.cost(model, tokens_in, tokens_out)
+    def usage(self, usage: Usage, model: str, provider: str) -> None:
+        cost = self._m.catalog.cost(provider, model, usage)
+        tokens_in = usage.input_tokens + usage.cache_write_tokens + usage.cache_read_tokens
+        tokens_out = usage.output_tokens
         acc = self._live.usage.setdefault(
             (self.node_id, self.iteration), {"tokens_in": 0, "tokens_out": 0, "cost": 0.0}
         )
@@ -124,7 +127,7 @@ class NodeContext:
         await self._m._emit(self._live, "usage", payload, self.node_id, self.iteration)
 
     async def provider(self, name: str) -> Any:
-        return get_provider(name, self._m.catalog, self._m.env)
+        return get_provider(name, self._m.catalog, self._m.keys)
 
     async def wait_input(self, prompt: str, schema: dict | None) -> Any:
         return await self._live.scheduler.wait_input(self.node_id, prompt, schema)
@@ -310,12 +313,12 @@ Hook = Callable[[_LiveRun, RunEvent], Awaitable[None]]
 
 class RunManager:
     def __init__(
-        self, registry: Registry, run_store: RunStore, catalog: Catalog, env: Mapping[str, str]
+        self, registry: Registry, run_store: RunStore, catalog: Catalog, keys: KeySource
     ) -> None:
         self.registry = registry
         self.run_store = run_store
         self.catalog = catalog
-        self.env = env
+        self.keys = keys
         self.code_gate: CodeGate | None = None
         self.settings: Settings | None = None  # set by the app; Storage needs it to mount folders
         self.escalations: Any = None  # EscalationService: pages the owner for write approvals

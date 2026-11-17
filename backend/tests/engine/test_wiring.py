@@ -1,5 +1,6 @@
 import pytest
 
+from sandbox_fake import _keys
 from app.engine.codegate import CodeGate, code_hash, node_texts
 from app.engine.graph import Edge, Node, Workflow
 from app.engine.runner import CODE_WAITS, RunManager
@@ -142,7 +143,7 @@ async def manager(tmp_path):
     await s.open()
     r = Registry()
     register_builtin(r)
-    m = RunManager(r, s, Catalog(Settings().models_yaml), {})
+    m = RunManager(r, s, Catalog(Settings().models_yaml), _keys())
     g = CodeGate()
     await g.load(s)
     m.code_gate = g

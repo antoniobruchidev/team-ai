@@ -33,6 +33,4 @@ Stage 2a plan to a local session. (That plan is a historical record; the Operato
 
 ## Current work
 
-Phone voice is merged (PR #11) and its live round trip worked on the phone; eyeball
-checks #77-85 await the owner. Next: the Codespaces node brainstorm, then
-`docs/superpowers/followups.md`.
+Settings window and Models tab (PR pending); next: piece 2, prices for other paid services (config/external-resources.yaml), then piece 3, one budget per workflow.
