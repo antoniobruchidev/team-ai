@@ -358,22 +358,35 @@ class CodexAgent:
     def on_output(self, launched: Launched, scrollback: bytes) -> bytes | None:
         return None
 
+    async def _call(self, st: _CxState, method: str, params: dict) -> Any:
+        """A call bounded by codex_rpc_timeout_s: a server that stops answering refuses, so it
+        never holds the send lock (the wake push, the owner's voice) until Stop."""
+        try:
+            async with asyncio.timeout(self.settings.codex_rpc_timeout_s):
+                return await st.client.call(method, params)
+        except TimeoutError:
+            raise CodexError(f"Codex server did not answer {method}") from None
+
     async def _send(self, st: _CxState, text: str) -> None:
         """text into the thread: steered into the running turn, else a new turn. A steer refused
         because the turn just ended becomes a new turn, once. CodexError propagates."""
         params = {"threadId": st.thread_id, "input": [{"type": "text", "text": text}]}
         async with st.send_lock:
             turn = st.active_turn
+            if turn is None and st.thread_active:
+                # A turn (typed in the pane) is starting, its id not known yet: a turn/start now
+                # would race it, and there is nothing to steer yet.
+                raise CodexError("Codex is starting a turn; try again")
             if turn is not None:
                 try:
-                    await st.client.call("turn/steer", {**params, "expectedTurnId": turn})
+                    await self._call(st, "turn/steer", {**params, "expectedTurnId": turn})
                     return
                 except CodexError as exc:
                     if exc.kind != "stale_turn":
                         raise
                     if st.active_turn == turn:  # its turn/completed is still on the way
                         st.active_turn = None
-            got = await st.client.call("turn/start", params)
+            got = await self._call(st, "turn/start", params)
             turn = got.get("turn") if isinstance(got, dict) else None
             tid = turn.get("id") if isinstance(turn, dict) else None
             # Known before turn/started is read, so a wake right after steers it; never one already over.

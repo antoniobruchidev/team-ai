@@ -457,12 +457,17 @@ def test_side_thread_events_are_ignored(client_codex, fake_log, monkeypatch):
     monkeypatch.setenv("FAKE_CODEX_SIDE_THREAD", "1")  # a side thread active after the turn, replying itself
     _start(client_codex)
     _wait(lambda: _status(client_codex)["state"] == "idle")
-    _enqueue(client_codex)
-    got = wait_replies(client_codex, 1)
-    time.sleep(0.3)  # the side thread's events, sent after the main thread went idle, are read by now
-    assert _status(client_codex)["state"] == "idle"
-    assert [r["text"] for r in replies(client_codex)] == [got[0]["text"]]
-    assert "side reply" not in got[0]["text"]
+    _enqueue(client_codex, {"id": 1, "event": "live", "pr_title": "x", "commit": "c"})
+    first = wait_replies(client_codex, 1)[0]["text"]
+    # The side thread's events come before a second turn's: once its reply is in, they were read.
+    # Taken as this thread's, they would leave it busy (the wake never sent) and post "side reply".
+    _enqueue(client_codex, {"id": 2, "event": "live", "pr_title": "y", "commit": "d"})
+    got = wait_replies(client_codex, 2)
+    assert [r["text"] for r in got] == [first, got[1]["text"]]
+    assert first.startswith("echo: [harness wake] Ticket 1 is live")
+    assert got[1]["text"].startswith("echo: [harness wake] Ticket 2 is live")
+    assert len(_calls(fake_log, "turn/start")) == 2 and _calls(fake_log, "turn/steer") == []
+    _wait(lambda: _status(client_codex)["state"] == "idle")
     _stop(client_codex, fake_log)
 
 
@@ -513,3 +518,72 @@ def test_a_malformed_event_does_not_end_the_event_task(client_codex, fake_log, c
     assert wait_replies(client_codex, 1)[0]["text"].startswith("echo: [harness wake] ")
     assert not st.events.done()
     _stop(client_codex, fake_log)
+
+
+VOICE = {"audio": ("a.webm", b"x" * 100, "audio/webm")}
+
+
+@pytest.fixture
+def client_stalled(tmp_path, fake_log, monkeypatch):
+    from test_voice_api import FakeTranscriber
+
+    monkeypatch.setenv("FAKE_CODEX_STALL", "turn/start")  # logged, never answered
+    c = _app(make_settings(tmp_path, monkeypatch, codex_rpc_timeout_s=0.5))
+    c.app.state.transcriber = FakeTranscriber("hello from the fake transcriber")
+    yield c
+    c.__exit__(None, None, None)
+
+
+def test_a_wake_to_a_server_that_stops_answering_is_retried(client_stalled, fake_log):
+    c = client_stalled
+    _start(c)
+    wid = _enqueue(c)
+    _wait(lambda: len(_calls(fake_log, "turn/start")) >= 2)  # the first timed out; the wake was pushed again
+    assert not wake_delivered(c, wid)
+    _stop(c, fake_log)
+
+
+def test_voice_to_a_server_that_stops_answering_is_502(client_stalled, fake_log):
+    c = client_stalled
+    _start(c)
+    began = time.monotonic()
+    r = c.post("/api/workflows/wf/operator/voice", files=VOICE)
+    assert r.status_code == 502 and time.monotonic() - began < 5
+    assert c.app.state.replies.pending_causes("wf") == set()
+    _stop(c, fake_log)
+
+
+def _pane_turn(c, fake_log, text):
+    """A turn/start from another connection to the same server, as the pane sends a typed line."""
+    from websockets.sync.client import connect
+
+    argv = next(e["argv"] for e in _entries(fake_log) if "argv" in e)
+    url = argv[argv.index("--listen") + 1]
+    st = c.app.state.operator.session_for("wf").launched.state
+    with connect(url, additional_headers={"Authorization": f"Bearer {st.token}"}) as ws:
+        ws.send(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "turn/start", "params": {
+            "threadId": st.thread_id, "input": [{"type": "text", "text": text}]}}))
+        while json.loads(ws.recv(timeout=5)).get("id") != 1:
+            pass
+
+
+def test_nothing_is_sent_while_a_pane_turn_is_starting(client_voice, fake_log, monkeypatch):
+    monkeypatch.setenv("FAKE_CODEX_STARTED_DELAY_S", "1.5")  # active, then turn/started 1.5 s later
+    monkeypatch.setenv("FAKE_CODEX_TURN_S", "1.5")
+    c = client_voice
+    _start(c)
+    _wait(lambda: _status(c)["state"] == "idle")
+    _pane_turn(c, fake_log, "typed in the pane")
+    _wait(lambda: _status(c)["state"] == "busy")
+    st = c.app.state.operator.session_for("wf").launched.state
+    assert st.active_turn is None  # its turn/started is not here yet
+    r = c.post("/api/workflows/wf/operator/voice", files=VOICE)
+    assert r.status_code == 502
+    wid = _enqueue(c)
+    _wait(lambda: wake_delivered(c, wid))  # held back, then steered into the pane's turn
+    assert len(_calls(fake_log, "turn/start")) == 1
+    steers = _calls(fake_log, "turn/steer")
+    assert len(steers) == 1 and _input(steers[0]).startswith("[harness wake] ")
+    got = wait_replies(c, 1)
+    assert got[0]["text"] == "echo: typed in the pane | " + _input(steers[0])
+    _stop(c, fake_log)
