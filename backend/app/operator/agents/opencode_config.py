@@ -51,8 +51,14 @@ def _permissions(mode: str, tokens_dir: Path, tickets_dir: Path) -> list[dict[st
 def config(mode: str, model: str, catalog: Catalog, harness_env: dict[str, str], python: Path,
            tokens_dir: Path, tickets_dir: Path, prompt_file: Path, skills_dir: Path) -> dict:
     data: dict = {}
+    name, _, model_id = model.partition("/") if model else ("", "", "")
     if model:
+        # OpenCode 2.3.0 otherwise drifts off the chosen model without saying so (checked offline):
+        # it swaps an id it does not know for another of the provider's models, makes title and
+        # summary calls on its own small model, and with no usable provider uses its free online one.
         data["model"] = model
+        data["small_model"] = model
+        data["enabled_providers"] = [name]
     data["mcp"] = {"servers": {files.SERVER_NAME: {
         "type": "local",
         "command": [str(python), "-P", "-m", "app.operator.mcp_server"],
@@ -61,16 +67,18 @@ def config(mode: str, model: str, catalog: Catalog, harness_env: dict[str, str],
     data["permissions"] = _permissions(mode, tokens_dir, tickets_dir)
     data["instructions"] = [str(prompt_file)]
     data["skills"] = [str(skills_dir)]
-    # Only the chosen model's provider, and only when OpenCode does not know it: another
-    # entry of models.yaml (one without a base_url, say) never reaches this Start.
-    name = model.split("/", 1)[0] if model else ""
+    # Only the chosen model's provider: another entry of models.yaml (one without a base_url, say)
+    # never reaches this Start. A provider OpenCode knows keeps its own URL and key variable.
     p = catalog.providers.get(name)
+    entry: dict = {}
     if p is not None and p.kind == "openai_compat" and name not in OPENCODE_BUILTIN_PROVIDERS:
         if not p.base_url:
             raise ProviderKeyError(f"{name} has no base_url in config/models.yaml")
-        data["providers"] = {name: {
+        entry = {
             "package": _OPENAI_COMPATIBLE,
             "settings": {"baseURL": p.base_url},
             "env": [p.api_key_env] if p.api_key_env else [],
-        }}
+        }
+    if model:
+        data["providers"] = {name: {**entry, "models": {model_id: {}}}}
     return data
