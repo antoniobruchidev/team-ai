@@ -33,7 +33,7 @@ class Recorder:
     def log(self, msg, level="info"):
         self.logs.append((level, msg))
 
-    def usage(self, tokens_in, tokens_out, model):
+    def usage(self, tokens_in, tokens_out, model, provider):
         self.usages.append((tokens_in, tokens_out, model))
 
     def tools(self):

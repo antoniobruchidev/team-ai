@@ -19,7 +19,7 @@ from app.engine.wiring import storage_wiring, texts_for_node
 from app.nodes.base import network_text, NodeError, NodeType, Port, Quote, StorageMount, ToolRefused, cut_text, tool_error
 from app.nodes.registry import Registry
 from app.operator.escalation import clip, visible
-from app.providers.base import ToolSpec
+from app.providers.base import ToolSpec, Usage
 from app.providers.catalog import Catalog
 from app.providers.registry import get_provider
 from app.sandbox.paths import managed_dir, refused_reason
@@ -108,8 +108,8 @@ class NodeContext:
     def reset_chunks(self) -> None:
         self._emit("node_chunk", {"text": "", "reset": True})
 
-    def usage(self, tokens_in: int, tokens_out: int, model: str) -> None:
-        cost = self._m.catalog.cost(model, tokens_in, tokens_out)
+    def usage(self, tokens_in: int, tokens_out: int, model: str, provider: str) -> None:
+        cost = self._m.catalog.cost(provider, model, Usage(input_tokens=tokens_in, output_tokens=tokens_out))
         acc = self._live.usage.setdefault(
             (self.node_id, self.iteration), {"tokens_in": 0, "tokens_out": 0, "cost": 0.0}
         )

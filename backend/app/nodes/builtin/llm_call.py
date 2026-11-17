@@ -88,7 +88,7 @@ class LlmCall(NodeType):
                 attempt += 1
                 ctx.log(f"provider error ({err}); retry {attempt}/{config.retries}", level="warning")
                 await asyncio.sleep(attempt)
-        ctx.usage(done.usage.input_tokens, done.usage.output_tokens, done.model)
+        ctx.usage(done.usage.input_tokens, done.usage.output_tokens, done.model, config.provider)
         return done
 
     async def run(self, ctx, inputs, config):

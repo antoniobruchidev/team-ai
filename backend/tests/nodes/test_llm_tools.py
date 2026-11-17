@@ -52,7 +52,7 @@ class ToolCtx:
     def log(self, msg, level="info"):
         pass
 
-    def usage(self, tokens_in, tokens_out, model):
+    def usage(self, tokens_in, tokens_out, model, provider):
         self.usages.append((tokens_in, tokens_out))
 
 
