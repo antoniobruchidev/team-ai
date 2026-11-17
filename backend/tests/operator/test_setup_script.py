@@ -30,15 +30,21 @@ def test_setup_sudoers_includes_opencode():
     assert "/.local/bin/opencode" in out
     line = next(ln for ln in out.splitlines() if ln.startswith("Defaults!"))
     assert line.startswith("Defaults!/var/lib/harness-operator/.local/bin/opencode env_keep += ")
-    names = re.search(r'"([^"]*)"', line).group(1).split()
+    assert "*" not in line
+    assert "NOPASSWD" in out.splitlines()[0] and "opencode" in out.splitlines()[0]
+
+
+def test_env_keep_has_no_provider_keys():
+    # OpenCode gets only its proxy token (in its config), so no provider key name is kept through sudo.
+    out = print_sudoers("--opencode", "/usr/bin/true")
+    line = next(ln for ln in out.splitlines() if ln.startswith("Defaults!"))
+    assert line == ('Defaults!/var/lib/harness-operator/.local/bin/opencode env_keep += '
+                    '"OPENCODE_PASSWORD OPENCODE_CONFIG_CONTENT XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME"')
     keys = {p["api_key_env"] for p in yaml.safe_load((REPO / "config" / "models.yaml").read_text())["providers"].values()
             if p.get("api_key_env")}
     assert keys and "OPENAI_API_KEY" in keys
-    expected = {"OPENCODE_PASSWORD", "OPENCODE_CONFIG_CONTENT", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
-                "XDG_STATE_HOME", "XDG_CACHE_HOME"} | keys
-    assert set(names) == expected
-    assert not any("*" in n for n in names)
-    assert "NOPASSWD" in out.splitlines()[0] and "opencode" in out.splitlines()[0]
+    names = set(re.search(r'"([^"]*)"', line).group(1).split())
+    assert not (names & keys)
 
 
 def test_rerun_without_opencode_keeps_its_rule_when_it_is_installed(tmp_path):
