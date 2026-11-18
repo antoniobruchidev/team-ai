@@ -7,6 +7,7 @@ import sys
 import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 from app.nodes.base import NodeError, StorageMount
 from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox, mb_text
@@ -45,6 +46,14 @@ if payload.get("secrets") is not None:
     ns["secrets"] = payload["secrets"]
 real = sys.stdout
 writer = _LogWriter(real)
+
+def spend(service, quantity):
+    """Report use of a paid service this node declares; the run prices it."""
+    real.write("SPEND " + json.dumps({"service": service, "quantity": quantity}, default=str) + "\n")
+    real.flush()
+
+if payload.get("spend"):
+    ns["spend"] = spend
 sys.stdout = writer
 try:
     exec(payload["code"], ns)
@@ -128,9 +137,12 @@ async def run_python(
     host_ports: list[int] | None = None,
     mounts: list[Mount] = [],
     storage: Sequence[StorageMount] = (),
+    on_spend: Callable[[str, Any], None] | None = None,
 ) -> dict:
     """storage: wired Storage folders; each port's input becomes the path the code sees, and
-    while the code runs a writable one that outgrows its cap kills it."""
+    while the code runs a writable one that outgrows its cap kills it.
+    on_spend: the code gets spend(service, quantity); each call reaches on_spend as it is made,
+    with the service masked and the quantity unchecked. Without it the code has no spend."""
     hidden = list((secrets or {}).values())
 
     def scrub(value):
@@ -191,13 +203,22 @@ async def run_python(
             on_log(mask(line[4:], hidden))
         elif line.startswith("RESULT "):
             result = scrub(json.loads(line[7:]))
+        elif line.startswith("SPEND ") and on_spend is not None:
+            try:
+                report = json.loads(line[6:])
+            except ValueError:
+                report = None
+            if not isinstance(report, dict) or not isinstance(report.get("service"), str):
+                on_log("spend refused: malformed SPEND line")
+                return
+            on_spend(mask(report["service"], hidden), report.get("quantity"))  # never a cost
 
     async def feed_stdin() -> None:
         assert proc.stdin is not None
         try:
             payload = json.dumps(
                 {"code": code, "inputs": inputs, "outputs": outputs, "goal": goal,
-                 "extra": extra, "secrets": secrets}, default=str
+                 "extra": extra, "secrets": secrets, "spend": on_spend is not None}, default=str
             )
             proc.stdin.write(payload.encode())
             await proc.stdin.drain()

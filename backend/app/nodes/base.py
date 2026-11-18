@@ -137,6 +137,7 @@ class NodeType:
     ui: ClassVar[dict] = {}
     accepts_tools: ClassVar[bool] = False  # takes tool edges into its `tools` handle
     spends_money: ClassVar[bool] = False  # a run costs real money (shown on the palette)
+    services: ClassVar[tuple[str, ...]] = ()  # paid services it reports use of; any makes it spend money
 
     def ports(self, config: BaseModel | None) -> tuple[list[Port], list[Port]]:
         return list(self.inputs), list(self.outputs)

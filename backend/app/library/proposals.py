@@ -103,7 +103,7 @@ class ProposalDecided(Exception):
 
 class ProposalService:
     def __init__(self, run_store, code_gate, library_store, envs, registry, escalations, wake, workflow_store,
-                 secrets, library_lock: asyncio.Lock | None = None) -> None:
+                 secrets, library_lock: asyncio.Lock | None = None, services=None) -> None:
         self.run_store = run_store
         self.code_gate = code_gate
         self.library = library_store
@@ -113,6 +113,7 @@ class ProposalService:
         self.wake = wake
         self.workflow_store = workflow_store
         self.secrets = secrets
+        self.services = services  # the ServiceCatalog a published node finds its services' keys in
         self.library_lock = library_lock or asyncio.Lock()  # one version published at a time
         self._deciding: set[int] = set()  # a double tap decides once
         self._background: set[asyncio.Task] = set()
@@ -293,7 +294,7 @@ class ProposalService:
                 except KeyError:
                     raise ProposalError(f"{spec.name} v{proposal.replaces} no longer exists")
             version = publish_version(
-                self.library, self.envs, self.registry, self.secrets, spec,
+                self.library, self.envs, self.registry, self.secrets, spec, services=self.services,
                 proposal={"id": row["id"], "case": proposal.case.model_dump(), "replaces": proposal.replaces},
                 proposed_by=f"operator:{row['workflow_slug']}", proposed_at=row["created"], approved_by="owner",
             )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import shutil
 import time
@@ -50,6 +51,20 @@ def _arg_schema(free: list[Port], descriptions: dict[str, str]) -> dict:
         for p in free
     }
     return {"type": "object", "properties": props, "required": [p.name for p in free if p.required]}
+
+
+SPEND_BAD_QUANTITY = "spend refused: quantity must be a finite number ≥ 0"
+
+
+def _spend_quantity(quantity: Any) -> float | None:
+    """The quantity as a float, or None when it is not a finite, non-bool number 0 or more."""
+    if isinstance(quantity, bool) or not isinstance(quantity, (int, float)):
+        return None
+    try:
+        q = float(quantity)
+    except OverflowError:
+        return None
+    return q if math.isfinite(q) and q >= 0 else None
 
 
 class RunNotLive(Exception):
@@ -114,9 +129,7 @@ class NodeContext:
         cost = self._m.catalog.cost(provider, model, usage)
         tokens_in = usage.input_tokens + usage.cache_write_tokens + usage.cache_read_tokens
         tokens_out = usage.output_tokens
-        acc = self._live.usage.setdefault(
-            (self.node_id, self.iteration), {"tokens_in": 0, "tokens_out": 0, "cost": 0.0}
-        )
+        acc = self._usage_acc()
         acc["tokens_in"] += tokens_in
         acc["tokens_out"] += tokens_out
         acc["cost"] += cost
@@ -128,11 +141,17 @@ class NodeContext:
         await self._m._emit(self._live, "usage", payload, self.node_id, self.iteration)
 
     def warn(self, message: str) -> None:
+        warnings = self._usage_acc().setdefault("warnings", [])
+        if message in warnings:
+            return  # kept and logged once per node run
+        warnings.append(message)
         self.log(message, "warn")
-        acc = self._usage_acc()
-        acc.setdefault("warnings", []).append(message)
 
     def spend(self, service: str, quantity: float) -> None:
+        quantity = _spend_quantity(quantity)
+        if quantity is None:
+            self.warn(SPEND_BAD_QUANTITY)
+            return
         cost = self._m.services.cost(service, quantity)
         acc = self._usage_acc()
         acc["cost"] += cost

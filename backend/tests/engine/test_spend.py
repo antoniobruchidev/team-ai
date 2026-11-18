@@ -85,3 +85,36 @@ async def test_spend_and_llm_usage_add_up(tmp_path):
     assert acc["cost"] == pytest.approx(4.0)
     assert acc["tokens_in"] == 1_000_000
     assert sum(c for *_, c in recorded) == pytest.approx(4.0)
+
+
+QTY = "spend refused: quantity must be a finite number ≥ 0"
+
+
+@pytest.mark.parametrize("quantity", [True, False, "5", None, float("nan"), float("inf"), -1, -0.5, 10 ** 400, [1]])
+async def test_spend_refuses_a_bad_quantity(tmp_path, quantity):
+    ctx, live, recorded, events = _ctx(tmp_path)
+    ctx.spend("render-farm", quantity)
+    await asyncio.gather(*live.pending)
+    acc = live.usage[("n", 0)]
+    assert acc["warnings"] == [QTY]
+    assert acc["cost"] == 0.0 and "services" not in acc
+    assert recorded == []
+    assert [p for t, p in events] == [{"level": "warn", "message": QTY}]
+
+
+async def test_spend_takes_zero(tmp_path):
+    ctx, live, recorded, _ = _ctx(tmp_path)
+    ctx.spend("render-farm", 0)
+    await asyncio.gather(*live.pending)
+    assert live.usage[("n", 0)]["services"]["render-farm"] == {"quantity": 0, "cost": 0.0}
+    assert "warnings" not in live.usage[("n", 0)]
+
+
+async def test_warn_keeps_and_logs_a_message_once(tmp_path):
+    ctx, live, _, events = _ctx(tmp_path)
+    ctx.warn("a")
+    ctx.warn("b")
+    ctx.warn("a")
+    await asyncio.gather(*live.pending)
+    assert live.usage[("n", 0)]["warnings"] == ["a", "b"]
+    assert [p["message"] for t, p in events if t == "log"] == ["a", "b"]

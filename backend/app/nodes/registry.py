@@ -47,7 +47,8 @@ class Registry:
                 "ui": t.ui,
                 "library": t.library(),
                 "accepts_tools": t.accepts_tools,
-                "spends_money": t.spends_money,
+                "spends_money": t.spends_money or bool(t.services),
+                "services": list(t.services),
                 "secrets": t.secret_names(),
             }
             for t in self._types.values()

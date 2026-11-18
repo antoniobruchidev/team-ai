@@ -8,6 +8,7 @@ from pydantic import BaseModel, field_validator, model_validator
 from app.engine.graph import slugify
 from app.nodes.base import PortType
 from app.sandbox import Limits
+from app.services.catalog import SERVICE_ID
 from app.store.secrets import SECRET_NAME
 
 # The backend and the dev server: a node may never reach them, whatever the owner approves.
@@ -34,6 +35,7 @@ class LibrarySpec(BaseModel):
     outputs: list[LibraryOutput]
     config_schema: dict = {"type": "object", "properties": {}}
     secrets: list[str] = []
+    services: list[str] = []  # ids of the paid services it reports use of with spend()
     packages: list[str] = []
     effect: Literal["read", "write"]
     code: str
@@ -73,6 +75,16 @@ class LibrarySpec(BaseModel):
         for n in v:
             if not SECRET_NAME.match(n):
                 raise ValueError("secret names are upper-case letters, digits and underscores")
+        return v
+
+    @field_validator("services")
+    @classmethod
+    def _services(cls, v: list[str]) -> list[str]:
+        for n in v:
+            if not SERVICE_ID.match(n):
+                raise ValueError(f"service ids are lower-case letters, digits and hyphens: {n!r}")
+        if len(set(v)) != len(v):
+            raise ValueError("services must be unique")
         return v
 
     @field_validator("packages")

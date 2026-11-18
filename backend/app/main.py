@@ -75,7 +75,7 @@ async def lifespan(app: FastAPI):
         for version in app.state.library.versions():
             try:
                 app.state.registry.register_library(
-                    LibraryNodeType(version, app.state.library_envs, app.state.secrets)
+                    LibraryNodeType(version, app.state.library_envs, app.state.secrets, app.state.service_catalog)
                 )
             except Exception:  # noqa: BLE001 - one bad version must not stop the app
                 log.exception("library version %s skipped", version.type_key)
@@ -146,7 +146,7 @@ async def lifespan(app: FastAPI):
         proposal_service = ProposalService(
             run_store, gate, app.state.library, app.state.library_envs, app.state.registry, escalations, wake,
             app.state.workflow_store, app.state.secrets,
-            library_lock=app.state.library_lock,
+            library_lock=app.state.library_lock, services=app.state.service_catalog,
         )
         app.state.proposals = proposal_service
 
