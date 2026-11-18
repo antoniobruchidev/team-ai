@@ -25,6 +25,9 @@ def test_run_history_pages(client):
     after = client.get("/api/runs", params={"workflow": "hist", "limit": 2,
                                             "before": page[1]["started_at"]}).json()
     assert [r["id"] for r in after] == newest[2:4]
+    tied = client.get("/api/runs", params={"workflow": "hist", "limit": 2, "before": page[1]["started_at"],
+                                           "before_id": page[1]["id"]}).json()
+    assert tied and tied[0]["id"] not in {r["id"] for r in page}
     # no paging asked for: the newest 50, as the top bar's runs list asks
     assert [r["id"] for r in client.get("/api/runs", params={"workflow": "hist"}).json()] == newest
 

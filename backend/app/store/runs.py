@@ -458,14 +458,19 @@ class RunStore:
 
     @_serialized
     async def list_runs(
-        self, workflow_slug: str | None = None, *, before: float | None = None, limit: int | None = None,
+        self, workflow_slug: str | None = None, *, before: float | None = None, before_id: str | None = None,
+        limit: int | None = None,
     ) -> list[RunRecord]:
-        """Newest first; `before` keeps runs started earlier than it, `limit` caps the page."""
+        """Newest first; `before` keeps runs started earlier than it, `limit` caps the page.
+        With `before_id` (the oldest run shown), runs sharing that start time but listed after it stay."""
         where, args = [], []
         if workflow_slug is not None:
             where.append("workflow_slug = ?")
             args.append(workflow_slug)
-        if before is not None:
+        if before is not None and before_id is not None:
+            where.append("(started_at < ? OR (started_at = ? AND rowid < (SELECT rowid FROM runs WHERE id = ?)))")
+            args += [before, before, before_id]
+        elif before is not None:
             where.append("started_at < ?")
             args.append(before)
         sql = "SELECT * FROM runs" + (" WHERE " + " AND ".join(where) if where else "")

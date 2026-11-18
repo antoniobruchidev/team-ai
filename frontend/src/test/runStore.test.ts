@@ -430,4 +430,59 @@ describe('operator events', () => {
     await expect(useRun.getState().done()).resolves.toBe(false)
     expect(useRun.getState().error).toBe('run not live')
   })
+
+  describe('budget ping refresh', () => {
+    const PING = { id: 7, budget_usd: 20, spent: 20.1 }
+    const attachLive = async (ping: typeof PING | null = null) => {
+      vi.mocked(api.run).mockResolvedValueOnce({ run: record('running'), events: [], budget_ping: ping })
+      await useRun.getState().attach('run-abc123', titleFor)
+      return vi.mocked(connectRun).mock.calls[0][2] as (e: RunEvent) => void
+    }
+
+    afterEach(() => vi.useRealTimers())
+
+    it('a burst of usage events makes no run request', async () => {
+      const onEvent = await attachLive()
+      for (let i = 0; i < 20; i++) onEvent(ev('usage', 'draft', 1, { cost: 0.01 }))
+      await Promise.resolve()
+      expect(api.run).toHaveBeenCalledTimes(1) // the attach
+    })
+
+    it('a notified event re-reads the ping', async () => {
+      const onEvent = await attachLive()
+      vi.mocked(api.run).mockResolvedValueOnce({ run: record('running'), events: [], budget_ping: PING })
+      onEvent(ev('notified', null, null, {}))
+      await vi.waitFor(() => expect(useRun.getState().budgetPing).toEqual(PING))
+      expect(api.run).toHaveBeenCalledTimes(2)
+    })
+
+    it('a set ping is refreshed every 30 s and cleared when the run has none', async () => {
+      vi.useFakeTimers()
+      await attachLive(PING)
+      expect(useRun.getState().budgetPing).toEqual(PING)
+      vi.mocked(api.run).mockResolvedValue({ run: record('running'), events: [], budget_ping: null })
+      await vi.advanceTimersByTimeAsync(29_000)
+      expect(api.run).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(api.run).toHaveBeenCalledTimes(2)
+      expect(useRun.getState().budgetPing).toBeNull()
+      await vi.advanceTimersByTimeAsync(90_000) // nothing left to refresh
+      expect(api.run).toHaveBeenCalledTimes(2)
+    })
+
+    it('one request at a time, and an older response is ignored', async () => {
+      vi.useFakeTimers()
+      const onEvent = await attachLive(PING)
+      let first!: (v: Awaited<ReturnType<typeof api.run>>) => void
+      vi.mocked(api.run).mockImplementationOnce(() => new Promise((r) => { first = r }))
+      onEvent(ev('notified', null, null, {}))
+      onEvent(ev('notified', null, null, {})) // while the first is in flight
+      expect(api.run).toHaveBeenCalledTimes(2)
+      vi.mocked(api.run).mockResolvedValueOnce({ run: record('running'), events: [], budget_ping: null })
+      first({ run: record('running'), events: [], budget_ping: PING })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(api.run).toHaveBeenCalledTimes(3) // the queued re-read ran after the first
+      expect(useRun.getState().budgetPing).toBeNull() // the later answer wins
+    })
+  })
 })

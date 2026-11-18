@@ -143,11 +143,14 @@ export const api = {
   /** Sets the budget and ceiling (null clears one); a 422 carries the reason as a plain string. */
   setWorkflowLimits: (slug: string, budget_usd: number | null, ceiling_usd: number | null) =>
     request<Limits>('PUT', `/api/workflows/${enc(slug)}/limits`, { budget_usd, ceiling_usd }),
-  /** A page of runs, newest first; `before` is the oldest started_at already shown. */
-  runsPage: (slug: string, before?: number, limit = 50) =>
+  /** A page of runs, newest first; `before` and `beforeId` are the oldest run already shown
+   * (runs can share a start time, so the id breaks the tie). */
+  runsPage: (slug: string, before?: number, beforeId?: string, limit = 50) =>
     request<RunSummary[]>(
       'GET',
-      `/api/runs?workflow=${enc(slug)}&limit=${limit}${before === undefined ? '' : `&before=${before}`}`,
+      `/api/runs?workflow=${enc(slug)}&limit=${limit}` +
+        (before === undefined ? '' : `&before=${before}`) +
+        (beforeId === undefined ? '' : `&before_id=${enc(beforeId)}`),
     ),
   /** Answers a run's budget ping: keep running or stop; 409 when it is no longer open. */
   answerBudget: (runId: string, pingId: number, keep: boolean) =>

@@ -531,6 +531,15 @@ let attachToken = 0 // bumps per attach; stale async results compare against it
 let stepping = false // the attached run is in step mode (pauses between launches)
 let startInStepMode = false // set by start({step}) for the attach that follows
 let statusTimer: ReturnType<typeof setTimeout> | null = null
+const PING_REFRESH_MS = 30_000
+let pingTimer: ReturnType<typeof setTimeout> | null = null
+let pingInFlight = false
+let pingAgain = false
+
+function clearPingTimer() {
+  if (pingTimer !== null) clearTimeout(pingTimer)
+  pingTimer = null
+}
 
 function clearStatusTimer() {
   if (statusTimer !== null) clearTimeout(statusTimer)
@@ -572,17 +581,41 @@ export const useRun = create<RunState>()((set, get) => {
     }
   }
 
-  /** Re-reads the run's open budget ping (a spend or a page may have opened or closed one). */
+  /** Re-reads the run's open budget ping: one request at a time (a call that arrives meanwhile
+   * runs once more afterwards), and while a ping is set it repeats every PING_REFRESH_MS, which
+   * also clears a ping answered elsewhere or withdrawn, neither of which emits an event. */
   const refreshPing = async (token: number) => {
     const id = get().run?.id
     if (!id) return
+    if (pingInFlight) {
+      pingAgain = true
+      return
+    }
+    pingInFlight = true
     try {
       const { budget_ping } = await api.run(id)
       if (token !== attachToken) return
       set({ budgetPing: budget_ping ?? null })
     } catch {
-      // transient: the next event will catch up
+      // transient: the timer or the next notification will catch up
+    } finally {
+      pingInFlight = false
+      if (token === attachToken) {
+        if (pingAgain) {
+          pingAgain = false
+          void refreshPing(token)
+        } else watchPing(token)
+      }
     }
+  }
+
+  const watchPing = (token: number) => {
+    clearPingTimer()
+    if (!get().budgetPing) return
+    pingTimer = setTimeout(() => {
+      pingTimer = null
+      void refreshPing(token)
+    }, PING_REFRESH_MS)
   }
 
   // In step mode the scheduler pauses between launches without emitting an event.
@@ -680,6 +713,7 @@ export const useRun = create<RunState>()((set, get) => {
       // A terminal record without a run_finished event (e.g. interrupted) still settles its nodes.
       data = isLive(run.status) ? { ...data, status: run.status } : settle(data, run.status)
       set({ ...data, budgetPing: budget_ping ?? null, connection: isLive(run.status) ? 'live' : 'closed', error: null })
+      watchPing(token)
       if (!isLive(run.status)) return
       if (stepping) refreshSoon(token)
       const lastSeq = events.length ? events[events.length - 1].seq : -1
@@ -691,9 +725,10 @@ export const useRun = create<RunState>()((set, get) => {
           set((s) => applyEvent(s, e, title))
           if (e.type === 'run_finished') {
             set({ budgetPing: null })
+            clearPingTimer()
             clearStatusTimer()
             void refresh(token)
-          } else if (e.type === 'usage' || e.type === 'notified') {
+          } else if (e.type === 'notified') {
             void refreshPing(token)
           } else if (stepping && (e.type === 'node_finished' || e.type === 'node_failed')) {
             refreshSoon(token)
@@ -720,6 +755,8 @@ export const useRun = create<RunState>()((set, get) => {
 
     detach: () => {
       attachToken += 1
+      pingAgain = false
+      clearPingTimer()
       clearStatusTimer()
       conn?.close()
       conn = null

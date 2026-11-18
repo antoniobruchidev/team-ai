@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../../api/client'
 import { useLimits } from '../../store/limits'
 import { useRun } from '../../store/run'
@@ -85,16 +85,21 @@ export default function HistoryTab() {
   const [rows, setRows] = useState<RunSummary[]>([])
   const [more, setMore] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const loading = useRef(false)
 
   const page = useCallback(
-    async (s: string, before?: number) => {
+    async (s: string, before?: number, beforeId?: string) => {
+      if (loading.current) return
+      loading.current = true
       try {
-        const got = await api.runsPage(s, before)
+        const got = await api.runsPage(s, before, beforeId)
         setRows((prev) => (before === undefined ? got : [...prev, ...got]))
         setMore(got.length >= PAGE)
         setError(null)
       } catch (e) {
         setError(`Failed to load runs: ${message(e)}`)
+      } finally {
+        loading.current = false
       }
     },
     [],
@@ -105,7 +110,7 @@ export default function HistoryTab() {
   }, [slug, page])
 
   if (!slug) return null
-  const oldest = rows.length ? rows[rows.length - 1].started_at : undefined
+  const oldest = rows.length ? rows[rows.length - 1] : undefined
 
   return (
     <div className="history-tab">
@@ -141,7 +146,7 @@ export default function HistoryTab() {
       </table>
       {rows.length === 0 && !error && <div className="runs-empty">No runs yet</div>}
       {more && oldest !== undefined && (
-        <button type="button" onClick={() => void page(slug, oldest)}>
+        <button type="button" onClick={() => void page(slug, oldest.started_at, oldest.id)}>
           Load older
         </button>
       )}

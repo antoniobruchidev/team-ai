@@ -88,15 +88,15 @@ async def start_run(slug: str, body: StartRequest, request: Request) -> dict:
 
 @router.get("/runs")
 async def list_runs(
-    request: Request, workflow: str | None = None, before: float | None = None,
+    request: Request, workflow: str | None = None, before: float | None = None, before_id: str | None = None,
     limit: int = Query(50, ge=1, le=200), p: Principal = Depends(principal),
 ) -> list[dict]:
-    """Runs newest first, a page at a time: `before` is the oldest started_at already shown."""
+    """Runs newest first, a page at a time: `before` is the oldest started_at already shown, `before_id` its run id (runs can share a start time)."""
     if p.kind == "operator":
         if workflow not in (None, p.slug):
             raise HTTPException(403, "operator token is bound to another workflow")
         workflow = p.slug
-    records = await request.app.state.run_store.list_runs(workflow, before=before, limit=limit)
+    records = await request.app.state.run_store.list_runs(workflow, before=before, before_id=before_id, limit=limit)
     # the snapshot is the heavy part of a run; GET /runs/{id} carries it for the one run that needs it
     pending = await request.app.state.run_store.runs_cost_pending([r.id for r in records])
     return [{**_manager(request).overlay(r).model_dump(exclude={"workflow_snapshot"}), "cost_pending": r.id in pending}

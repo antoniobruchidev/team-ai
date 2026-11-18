@@ -51,7 +51,7 @@ describe('HistoryTab', () => {
     expect(cells('cccccc3').getAllByText('running')).toHaveLength(2) // duration and result
     expect(cells('dddddd4').getByText('failed')).toBeTruthy()
     expect(cells('eeeeee5').getByText('interrupted')).toBeTruthy()
-    expect(api.runsPage).toHaveBeenCalledWith('wf', undefined)
+    expect(api.runsPage).toHaveBeenCalledWith('wf', undefined, undefined)
   })
 
   it('history shows stop reason text', async () => {
@@ -85,10 +85,25 @@ describe('HistoryTab', () => {
     vi.mocked(api.runsPage).mockResolvedValueOnce(first).mockResolvedValueOnce([row('older1', { started_at: 5 })])
     render(<HistoryTab />)
     await userEvent.click(await screen.findByRole('button', { name: 'Load older' }))
-    expect(api.runsPage).toHaveBeenLastCalledWith('wf', 1951) // the oldest started_at shown
+    expect(api.runsPage).toHaveBeenLastCalledWith('wf', 1951, 'run0049') // the oldest started_at and id shown
     await screen.findByTestId('hist-older1')
     expect(screen.getByTestId('hist-run0000')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Load older' })).toBeNull() // a short page is the last
+  })
+
+  it('load older ignores clicks while a page is loading', async () => {
+    const first = Array.from({ length: 50 }, (_, i) => row(`run${String(i).padStart(4, '0')}`, { started_at: 2000 - i }))
+    let release!: (v: RunSummary[]) => void
+    vi.mocked(api.runsPage)
+      .mockResolvedValueOnce(first)
+      .mockImplementationOnce(() => new Promise((r) => { release = r }))
+    render(<HistoryTab />)
+    const more = await screen.findByRole('button', { name: 'Load older' })
+    await userEvent.click(more)
+    await userEvent.click(more)
+    expect(api.runsPage).toHaveBeenCalledTimes(2)
+    release([row('older1', { started_at: 5 })])
+    await screen.findByTestId('hist-older1')
   })
 
   it('limits save shows ceiling error', async () => {
