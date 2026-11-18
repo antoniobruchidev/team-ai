@@ -10,14 +10,18 @@ import respx
 
 from app.nodes.base import NodeError, StorageMount
 from app.nodes.builtin.image_edit import IMAGES_API, ImageEdit
+from app.providers.base import Usage
+from app.providers.catalog import ModelInfo
 from app.store.secrets import SecretStore
+from media_catalog import UsageRecorder, media_catalog
 
 BASE = "https://frames.test/f/"
 PNG = b"\x89PNG\r\n\x1a\n" + b"edited"
 
 
-class Ctx:
-    def __init__(self, mounts):
+class Ctx(UsageRecorder):
+    def __init__(self, mounts, catalog=None):
+        super().__init__(catalog or media_catalog())
         self._mounts = mounts
         self._state: dict = {}
         self.logs: list[str] = []
@@ -173,6 +177,44 @@ async def test_unknown_model_needs_a_price(ctx):
     assert q.cost_usd == 0.1
 
 
+# ---------------------------------------------------------------- prices from the model catalog
+
+
+async def test_image_edit_price_from_catalog(ctx, dirs):
+    ctx.catalog = media_catalog(ModelInfo(id="black-forest-labs/FLUX.1-kontext-pro", provider="together",
+                                          per_image=0.05))
+    n, c = ImageEdit(), cfg()
+    q = await n.quote(ctx, {"spec": spec()}, c)
+    assert q.cost_usd == pytest.approx(0.05)
+    assert any("$0.050 per call" in line for line in q.lines)
+    with respx.mock(assert_all_mocked=True) as m:
+        ok_response(m)
+        out = await n.run(ctx, {"spec": spec()}, c)
+    assert out["cost"] == pytest.approx(0.05)
+    assert ctx.cost == pytest.approx(0.05)
+
+
+async def test_image_edit_config_price_overrides(ctx, dirs):
+    n, c = ImageEdit(), cfg(price_per_image=0.2)
+    q = await n.quote(ctx, {"spec": spec()}, c)
+    assert q.cost_usd == pytest.approx(0.2)
+    with respx.mock(assert_all_mocked=True) as m:
+        ok_response(m)
+        out = await n.run(ctx, {"spec": spec()}, c)
+    assert out["cost"] == pytest.approx(0.2)
+    assert ctx.cost == pytest.approx(0.2)  # the run counts what the card showed
+
+
+async def test_image_edit_unpriced_refused(ctx, dirs):
+    ctx.catalog = media_catalog(drop=("black-forest-labs/FLUX.1-kontext-pro",))
+    with respx.mock(assert_all_mocked=True):  # any request would fail the test
+        with pytest.raises(NodeError, match="model black-forest-labs/FLUX.1-kontext-pro: no known price; "
+                                            "set price_per_image in the config"):
+            await ImageEdit().quote(ctx, {"spec": spec()}, cfg())
+    assert ctx.usages == []
+    assert list(dirs["hosted"].iterdir()) == []
+
+
 # ---------------------------------------------------------------- DeepInfra nano-banana-2
 
 DEEPINFRA_API = "https://api.deepinfra.com/v1/inference/google/nano-banana-2"
@@ -224,6 +266,17 @@ async def test_deepinfra_quote_prices_the_input_image_too(ctx, di):
         q = await ImageEdit().quote(ctx, {"spec": di_spec()}, di_cfg())
     assert q.cost_usd == pytest.approx(0.134)  # 1K output ($0.067) + one input image (1120 tokens, $0.067)
     assert any("input image" in line for line in q.lines)
+
+
+async def test_image_edit_reports_usage_on_success(ctx, dirs, di):
+    n, c = ImageEdit(), di_cfg()
+    await n.quote(ctx, {"spec": di_spec()}, c)
+    assert ctx.usages == []  # the card is free
+    with respx.mock(assert_all_mocked=True) as m:
+        di_ok(m, size=(1280, 720))
+        await n.run(ctx, {"spec": di_spec()}, c)
+    assert ctx.usages == [(Usage(images=1, input_images=1), "google/nano-banana-2", "deepinfra")]
+    assert ctx.cost == pytest.approx(0.067 * 2)
 
 
 async def test_deepinfra_run_sends_the_source_inline_as_a_data_url(ctx, dirs, di):
@@ -304,3 +357,33 @@ async def test_failed_sizing_keeps_the_paid_raw_result(ctx, dirs, di, monkeypatc
         with pytest.raises(NodeError, match="raw result is saved"):
             await n.run(ctx, {"spec": di_spec()}, c)
     assert list((dirs["frames"] / "stills").glob("end.raw.*.png"))
+
+
+@pytest.mark.parametrize("reply", [
+    httpx.ReadTimeout("slow"),
+    httpx.Response(500, text="oops"),
+    httpx.Response(200, text="not json"),
+])
+async def test_image_edit_maybe_billed_counts_the_quoted_price(ctx, dirs, reply):
+    n, c = ImageEdit(), cfg()
+    await n.quote(ctx, {"spec": spec()}, c)
+    with respx.mock(assert_all_mocked=True) as m:
+        m.get(url__startswith=BASE).mock(return_value=httpx.Response(206))
+        route = m.post(IMAGES_API)
+        route.mock(side_effect=reply) if isinstance(reply, Exception) else route.mock(return_value=reply)
+        with pytest.raises(NodeError, match="may have been billed"):
+            await n.run(ctx, {"spec": spec()}, c)
+    assert ctx.usages == [(Usage(images=1, input_images=1, reported_cost=0.04),
+                           "black-forest-labs/FLUX.1-kontext-pro", "together")]
+    assert ctx.cost == pytest.approx(0.04)
+
+
+async def test_image_edit_refused_counts_nothing(ctx, dirs):
+    n, c = ImageEdit(), cfg()
+    await n.quote(ctx, {"spec": spec()}, c)
+    with respx.mock(assert_all_mocked=True) as m:
+        m.get(url__startswith=BASE).mock(return_value=httpx.Response(206))
+        m.post(IMAGES_API).mock(return_value=httpx.Response(400, text="bad"))
+        with pytest.raises(NodeError, match="not billed"):
+            await n.run(ctx, {"spec": spec()}, c)
+    assert ctx.usages == []

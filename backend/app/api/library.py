@@ -46,7 +46,7 @@ async def list_library(request: Request, p: Principal = Depends(principal)) -> l
             "name": spec.name, "version": v.version, "type": v.type_key, "title": spec.title,
             "description": spec.description, "effect": spec.effect,
             "secrets": [{"name": n, "set": n in set_names} for n in spec.secrets],
-            "packages": spec.packages, "used_by": used_by,
+            "services": spec.services, "packages": spec.packages, "used_by": used_by,
             "last_ran": ran.get(v.type_key), "proposal": _proposal_for(p, v),
             "proposed_by": v.proposed_by, "approved_at": v.approved_at,
         })
@@ -66,7 +66,8 @@ async def create_version(spec: LibrarySpec, request: Request, p: Principal = Dep
             raise HTTPException(422, str(exc))
         version = publish_version(
             state.library, state.library_envs, state.registry, state.secrets, spec,
-            proposal=None, proposed_by="owner", proposed_at=time.time(), approved_by="owner",
+            services=state.service_catalog, proposal=None, proposed_by="owner", proposed_at=time.time(),
+            approved_by="owner",
         )
     return version.model_dump(mode="json")
 

@@ -195,6 +195,11 @@ function CatalogSelect({ id, value, options, onChange }: FieldProps<unknown> & {
   )
 }
 
+/** The chat models of one provider: image and video models (`media`) are not offered to an LLM node. */
+function chatModels(data: ModelsResponse | null, provider: unknown): string[] {
+  return data?.models.filter((m) => m.provider === provider && !m.media).map((m) => m.id) ?? []
+}
+
 /** Changing provider also resets a model that the new provider's catalog lacks. */
 export function ProviderField(
   props: FieldProps<unknown> & { model: unknown; onPatch: (patch: Record<string, unknown>) => void },
@@ -202,7 +207,7 @@ export function ProviderField(
   const { model, onPatch, ...rest } = props
   const data = useCatalog()
   const onChange = (provider: unknown) => {
-    const ids = data?.models.filter((m) => m.provider === provider).map((m) => m.id) ?? []
+    const ids = chatModels(data, provider)
     if (typeof model === 'string' && ids.includes(model)) onPatch({ provider })
     else onPatch({ provider, model: ids[0] ?? '' })
   }
@@ -211,7 +216,7 @@ export function ProviderField(
 
 export function ModelField(props: FieldProps<unknown> & { provider: unknown }) {
   const data = useCatalog()
-  const options = data?.models.filter((m) => m.provider === props.provider).map((m) => m.id) ?? []
+  const options = chatModels(data, props.provider)
   const locked = isLive(useRun((s) => s.status))
   return (
     <>

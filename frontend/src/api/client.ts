@@ -5,6 +5,8 @@ import type {
   ModelPrices,
   ModelsResponse,
   ModelSource,
+  ServiceBody,
+  ServicesResponse,
   SettingsModels,
   NodeHistoryEntry,
   LibraryRow,
@@ -97,6 +99,7 @@ export interface OperatorReply {
 /** A model id keeps its `/`: the backend route takes the rest of the path. */
 const encPath = (id: string) => id.split('/').map(encodeURIComponent).join('/')
 const SM = '/api/settings/models'
+const SS = '/api/settings/services'
 
 export const api = {
   nodes: () => request<NodeTypeInfo[]>('GET', '/api/nodes'),
@@ -118,6 +121,14 @@ export const api = {
     request<SettingsModels>('PUT', `${SM}/providers/${enc(name)}/key`, { key }),
   deleteProviderKey: (name: string) => request<SettingsModels>('DELETE', `${SM}/providers/${enc(name)}/key`),
   reloadModels: () => request<SettingsModels>('POST', `${SM}/reload`),
+  services: () => request<ServicesResponse>('GET', SS),
+  reloadServices: () => request<ServicesResponse>('POST', `${SS}/reload`),
+  putService: (id: string, body: ServiceBody) => request<ServicesResponse>('PUT', `${SS}/services/${enc(id)}`, body),
+  deleteService: (id: string, forgetKey: boolean) =>
+    request<ServicesResponse>('DELETE', `${SS}/services/${enc(id)}?forget_key=${forgetKey}`),
+  moveService: (id: string, to: ModelSource) => request<ServicesResponse>('POST', `${SS}/move`, { id, to }),
+  putServiceKey: (id: string, value: string) => request<ServicesResponse>('PUT', `${SS}/services/${enc(id)}/key`, { value }),
+  deleteServiceKey: (id: string) => request<ServicesResponse>('DELETE', `${SS}/services/${enc(id)}/key`),
   workflows: () => request<WorkflowListItem[]>('GET', '/api/workflows'),
   workflow: (slug: string) => request<WorkflowResult>('GET', `/api/workflows/${enc(slug)}`),
   /** The nodes whose code waits for the owner's approval. */

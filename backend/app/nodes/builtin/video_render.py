@@ -29,15 +29,13 @@ import httpx
 from pydantic import BaseModel, Field, field_validator
 
 from app.nodes.base import NodeError, NodeType, Port, Quote, StorageMount
+from app.providers.base import Usage
 from app.render import hosting, ledger
-from app.render.providers import (
-    PROVIDERS, SEEDANCE, SEEDANCE_MODEL, WAN, Ambiguous, Provider, Rejected, SpecError, build_payload,
-)
+from app.render.providers import PROVIDERS, SEEDANCE, WAN, Ambiguous, Provider, Rejected, SpecError
 from app.store.secrets import SecretStore
 
 SPEC_KEYS = {"id", "brief", "payload", "chain_from", "notes"}
 FRAME_TYPES = {".png", ".jpg", ".jpeg", ".webp"}
-WAN_MODEL = "Wan-AI/Wan2.7-I2V"
 PLACEHOLDER = "https://placeholder.invalid/"
 SEED_LIMIT = 2147483648
 DOWNLOAD_TRIES = 3
@@ -73,6 +71,7 @@ class _Prep:
     estimate: float
     seconds: int
     resolution: str
+    model: str
     mode: str  # "submit" | "poll" | "download"
     existing: dict | None
     mounts: dict[str, StorageMount]
@@ -190,10 +189,6 @@ def _same_payload(stored: Any, incoming: dict, provider: Provider) -> bool:
     return False
 
 
-def _resolution(provider: Provider, sent: dict) -> str:
-    return sent["resolution"] if provider is SEEDANCE else build_payload(sent)["resolution"]
-
-
 def _summary(prep: _Prep, entry: dict) -> str:
     """One markdown block for a Display: no URLs, no secrets."""
     brief = " ".join(str(prep.spec.get("brief", "")).split())[:200]
@@ -293,10 +288,14 @@ class VideoRender(NodeType):
             if chain_from is not None:
                 sent["first_clip"] = f"{PLACEHOLDER}clip.mp4"
             provider.validate(sent)
-            estimate = provider.estimate(sent)
+            estimate = provider.estimate(sent, ctx.catalog)
             seconds = provider.seconds(sent)
+            resolution = provider.resolution(sent)
         except SpecError as e:
             raise NodeError(f"spec: {e}") from None
+        model = provider.model(sent)
+        if estimate is None:
+            raise NodeError(f"no known price for {model}; add one in Settings → Models")
         pred_clip = None
         if chain_from is not None:
             try:
@@ -310,8 +309,6 @@ class VideoRender(NodeType):
             stored = ledger.read_spec(runs, run_id)
         except ledger.LedgerError as e:
             raise NodeError(str(e)) from None
-        resolution = _resolution(provider, sent)
-        model = SEEDANCE_MODEL if provider is SEEDANCE else WAN_MODEL
         lines = [f"{provider.name}: {model}", f"{seconds} s at {resolution}"]
         lines += [f"{port}: {mounts[port].host}" for port in ("frames", "runs", "clips", "hosted")]
         if chain_from is not None:
@@ -334,7 +331,7 @@ class VideoRender(NodeType):
                 lines.append(f"an earlier attempt for this id ({status}) may already be billed; "
                              "this submits a new request")
         return _Prep(spec, run_id, provider, frames, chain_from, pred_clip, estimate, seconds,
-                     resolution, mode, existing, mounts, lines, frame_names, clip_name)
+                     resolution, model, mode, existing, mounts, lines, frame_names, clip_name)
 
     async def quote(self, ctx, inputs, config) -> Quote:
         prep = self._prepare(ctx, inputs, config)
@@ -342,6 +339,12 @@ class VideoRender(NodeType):
         return Quote(prep.cost, tuple(prep.lines))
 
     # ------------------------------------------------------------ the run
+
+    @staticmethod
+    def _count(ctx, prep: _Prep, reported: float | None) -> None:
+        """Add the billed clip to the run's usage: the provider's own cost when it gave one."""
+        ctx.usage(Usage(seconds=prep.seconds, resolution=prep.resolution, reported_cost=reported),
+                  prep.model, prep.provider.catalog_provider)
 
     def _unspent(self, mounts: dict[str, StorageMount] | None, spec: Any, msg: str) -> NodeError:
         """Record a failure from before anything was sent (billed: false), unless the ledger
@@ -433,10 +436,12 @@ class VideoRender(NodeType):
             self._restore(runs, prep.run_id, previous, previous_spec)
             raise NodeError(f"spec: {e}; nothing was sent") from None
         except Ambiguous as e:
+            self._count(ctx, prep, prep.estimate)  # may be billed: never under-count the run
             ledger.update_result(runs, prep.run_id, {"billed": "unknown", "status": "ambiguous", "error": e.detail})
             raise NodeError(f"the submission may have been billed ({e.detail}); it is not resubmitted") from None
         except Exception as e:  # noqa: BLE001 - after sending, anything unexpected may be billed
             detail = f"unexpected {type(e).__name__}"
+            self._count(ctx, prep, prep.estimate)
             ledger.update_result(runs, prep.run_id, {"billed": "unknown", "status": "ambiguous", "error": detail})
             raise NodeError(f"the submission may have been billed ({detail}); it is not resubmitted") from None
         if prep.provider is SEEDANCE:
@@ -445,6 +450,7 @@ class VideoRender(NodeType):
             prep.existing = ledger.read_result(runs, prep.run_id)
             await self._poll(ctx, prep, config, token, client)
         else:
+            self._count(ctx, prep, out.cost_reported)  # Wan answers with the clip: billed now
             ledger.update_result(runs, prep.run_id, {
                 "status": "downloading", "billed": True, "job_id": out.job_id,
                 "video_url": out.video_url, "cost_reported": out.cost_reported,
@@ -474,8 +480,10 @@ class VideoRender(NodeType):
                 ctx.log(f"poll of job {job} failed ({e}); polling again", "warning")
             else:
                 if out.status == "completed" and out.video_url:
+                    self._count(ctx, prep, out.cost_reported)  # the job is done: billed now
                     break
                 if out.status in ("failed", "cancelled", "canceled", "error"):
+                    self._count(ctx, prep, prep.estimate)  # billed unknown: never under-count the run
                     ledger.update_result(runs, prep.run_id, {
                         "status": "failed", "billed": "unknown", "error": out.error or f"job {out.status}"})
                     raise NodeError(f"job {job} {out.status}: {out.error or 'no reason given'}; not resubmitted")

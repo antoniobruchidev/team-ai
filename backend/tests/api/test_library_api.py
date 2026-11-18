@@ -185,3 +185,30 @@ def test_delete_refuses_a_version_a_live_run_uses(client):
     client.post(f"/api/runs/{run['id']}/stop")
     wait_status(client, run["id"], "stopped", "failed", "completed")
     assert client.delete("/api/library/shout/1").status_code == 204
+
+
+def test_services_listed_and_their_key_handed_by_the_app(client, tmp_path):
+    from app.services.catalog import ServiceCatalog
+
+    path = tmp_path / "services.yaml"
+    path.write_text("services:\n  render-farm: {charge: unit, unit: frame, price: 1.0, key: RENDER_KEY}\n")
+    client.app.state.service_catalog.replace_with(ServiceCatalog(path, tmp_path / "none.yaml"))
+    fake(client)
+    client.put("/api/secrets/TOK", json={"value": "tok-secret-1"})
+    spec = {**SPEC, "services": ["render-farm"],
+            "code": "spend('render-farm', 2)\nout = inputs['text'] + str(sorted(secrets))"}
+    assert client.post("/api/library", json=spec).status_code == 201
+    [row] = client.get("/api/library").json()
+    assert row["services"] == ["render-farm"]
+    assert client.get("/api/library/shout/1").json()["spec"]["services"] == ["render-farm"]
+    node = next(n for n in client.get("/api/nodes").json() if n["name"] == "lib:shout@1")
+    assert node["services"] == ["render-farm"] and node["spends_money"] is True
+    use_in_workflow(client)
+    done = wait_status(client, start(client, "uses")["id"], "completed", "failed")
+    assert done["run"]["status"] == "failed"
+    assert "add a key for render-farm in Settings → Services" in json.dumps(done, ensure_ascii=False)
+    client.put("/api/secrets/RENDER_KEY", json={"value": "rk-secret-1"})
+    done = wait_status(client, start(client, "uses")["id"], "completed", "failed")
+    assert done["run"]["status"] == "completed", done
+    assert done["run"]["goal_result"] == "hi['RENDER_KEY', 'TOK']"
+    assert done["run"]["cost"] == 2.0

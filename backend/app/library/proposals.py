@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -17,6 +18,7 @@ from app.nodes.base import network_text
 from app.nodes.builtin.operator import PROPOSAL
 from app.operator.escalation import MAX_TEXT, clip, visible
 from app.sandbox import Limits
+from app.services.catalog import SERVICE_ID, ServiceFields
 
 log = logging.getLogger(__name__)
 
@@ -29,7 +31,10 @@ def _flat(text: str, limit: int | None = None) -> str:
 
 
 TITLE_MAX, REACH_MAX, WHY_MAX, SECRETS_MAX, PACKAGES_MAX, FOLDER_MAX = 80, 300, 300, 300, 600, 300
+SERVICES_MAX = 600
 
+
+CONFLICT_NOTE = "exists already; the node will use the existing price"
 
 # Room the page keeps for the lines escalation_text adds (a reminder count of up to six digits).
 PAGE_RESERVE = len("\nReminder 999999: I will keep messaging until you tap Approve or Reject.")
@@ -43,6 +48,13 @@ def _limits_text(raw) -> str:
     if limits.is_default():
         return ""
     return "limits: " + limits.text().replace(",", ", ")
+
+
+def _money(price: float) -> str:
+    """`$1.50`, `$0.00001`: fixed-point, at least two decimals, never an exponent."""
+    text = format(Decimal(repr(float(price))), "f")
+    whole, _, frac = text.partition(".")
+    return f"${whole}.{frac.rstrip('0').ljust(2, '0')}"
 
 
 def middle_cut(text: str, limit: int) -> str:
@@ -87,6 +99,7 @@ class NodeProposal(BaseModel):
     case: Case
     spec: LibrarySpec
     replaces: int | None = None
+    new_services: dict[str, ServiceFields] = {}  # definitions of services the catalog lacks
 
 
 class ProposalError(ValueError):
@@ -103,7 +116,7 @@ class ProposalDecided(Exception):
 
 class ProposalService:
     def __init__(self, run_store, code_gate, library_store, envs, registry, escalations, wake, workflow_store,
-                 secrets, library_lock: asyncio.Lock | None = None) -> None:
+                 secrets, library_lock: asyncio.Lock | None = None, services=None, service_store=None) -> None:
         self.run_store = run_store
         self.code_gate = code_gate
         self.library = library_store
@@ -113,6 +126,8 @@ class ProposalService:
         self.wake = wake
         self.workflow_store = workflow_store
         self.secrets = secrets
+        self.services = services  # the ServiceCatalog a published node finds its services' keys in
+        self.service_store = service_store  # where an approved proposal's new services are written
         self.library_lock = library_lock or asyncio.Lock()  # one version published at a time
         self._deciding: set[int] = set()  # a double tap decides once
         self._background: set[asyncio.Task] = set()
@@ -121,7 +136,7 @@ class ProposalService:
         if kind == "code":
             proposal = CodeProposal.model_validate(body)
             title, texts, folders = self._code_target(slug, proposal)
-            what, secrets, packages = "run new code", [], []
+            what, secrets, packages, services = "run new code", [], [], ""
             node_type, config = self._code_config(slug, proposal)
             net = network_text(*node_type.network(config))
             limits = _limits_text(getattr(config, "limits", None))
@@ -132,6 +147,7 @@ class ProposalService:
             title = spec.title
             if proposal.case.effect != spec.effect:
                 raise ProposalError("case.effect must equal the spec's effect")
+            self._check_services(proposal)
             latest = self.library.latest(spec.name)
             if proposal.replaces is None:
                 if latest is not None:
@@ -143,7 +159,10 @@ class ProposalService:
                 except KeyError:
                     raise ProposalError(f"{spec.name} has no version {proposal.replaces}")
                 what = f"change library node {spec.name} (a new version, replacing v{proposal.replaces})"
-            texts, secrets, packages, folders = None, spec.secrets, spec.packages, ""
+            texts, packages, folders = None, spec.packages, ""
+            # Every key the node will be handed: its declared secrets and each service's key.
+            secrets = [*spec.secrets, *self._service_key_names(proposal)]
+            services = self._services_text(proposal) if spec.services else ""
             net = network_text(spec.network, spec.lan)
             if spec.host_ports:
                 net += ". this machine's ports: " + ", ".join(str(p) for p in spec.host_ports)
@@ -152,12 +171,16 @@ class ProposalService:
         else:
             raise ProposalError(f"unknown proposal kind {kind!r}")
         case = proposal.case
+        keys = ", ".join(secrets)
+        if len(keys) > SECRETS_MAX:  # every key the node gets is shown whole, or the proposal is refused
+            raise ProposalError("too many secrets to show on one page: declare fewer or shorter secret names")
         # Generated facts first (what it may reach, read or write), then what the Operator wrote:
         # a page too long for the phone loses the end of the Operator's text, never a fact.
         facts = (f"wants to {what}. Effect: {case.effect}. "
                  f"{folders + '. ' if folders else ''}{net + '. ' if net else ''}{limits + '. ' if limits else ''}"
-                 f"Secrets: {clip(', '.join(secrets), SECRETS_MAX) or 'none'}. "
-                 f"Packages: {clip(', '.join(packages), PACKAGES_MAX) or 'none'}. ")
+                 f"Secrets: {keys or 'none'}. "
+                 f"Packages: {clip(', '.join(packages), PACKAGES_MAX) or 'none'}. "
+                 f"{'Services: ' + services + '. ' if services else ''}")
         if len(f"[{slug}] {facts}") + PAGE_RESERVE > MAX_TEXT:
             raise ProposalError("too many folders to show on one page: wire fewer Storage nodes into the node")
         id = await self.run_store.proposal_add(slug, kind, stored, texts)
@@ -168,6 +191,75 @@ class ProposalService:
             kind="proposal", ref=id,
         )
         return {"id": id, "status": "pending"}
+
+    def _check_services(self, proposal: NodeProposal) -> None:
+        for sid in proposal.new_services:
+            if not SERVICE_ID.match(sid):
+                raise ProposalError(f"service ids are lower-case letters, digits and hyphens: {sid!r}")
+            if sid not in proposal.spec.services:
+                raise ProposalError(f"new service {sid} is not listed in spec.services")
+        for sid in proposal.spec.services:
+            if sid not in proposal.new_services and (self.services is None or self.services.find(sid) is None):
+                raise ProposalError(f"unknown service {sid}: add it to new_services")
+
+    def _service_entries(self, proposal: NodeProposal, open_: bool) -> list[dict]:
+        found: list[dict] = []
+        for sid in proposal.spec.services:
+            have = self.services.find(sid) if self.services is not None else None
+            defined = proposal.new_services.get(sid)
+            if defined is None or (have is not None and not open_):
+                # Decided: the catalog is what the node uses, whoever put the entry there.
+                entry = {"id": sid, **(have.model_dump(exclude={"id"}) if have else {}), "state": "existing"}
+            elif have is None:
+                entry = {"id": sid, **defined.model_dump(), "state": "new"}
+            else:
+                entry = {"id": sid, **defined.model_dump(), "state": "conflict",
+                         "existing": have.model_dump(), "note": CONFLICT_NOTE}
+            found.append(entry)
+        return found
+
+    def _service_key_names(self, proposal: NodeProposal) -> list[str]:
+        """`KEY (service id)` per declared service with a key: for a conflict the existing service's
+        key, the one the node will get."""
+        names = []
+        for e in self._service_entries(proposal, True):
+            key = (e.get("existing") or {}).get("key") if e["state"] == "conflict" else e.get("key")
+            if key:
+                names.append(f"{key} (service {e['id'][:64]})")
+        return names
+
+    def _with_services(self, row: dict) -> dict:
+        """The row, plus the services its node proposal declares and what each is."""
+        if row["kind"] != "node":
+            return row
+        proposal = NodeProposal.model_validate(row["body"])
+        return {**row, "services": self._service_entries(proposal, row["status"] in ("pending", "failed"))}
+
+    def _services_text(self, proposal: NodeProposal) -> str:
+        """`Services: PDF parsing (new), $1.50 per 1000 page; ...`: what the node will be charged at,
+        built from the proposal, so the owner sees every price before approving."""
+        parts = []
+        for e in self._service_entries(proposal, True):
+            name = _flat(e.get("title") or e["id"], TITLE_MAX)
+            if e["state"] == "conflict":
+                parts.append(f"{name}: {CONFLICT_NOTE}")
+                continue
+            if e.get("price") is None:
+                price = "no price"
+            elif e["charge"] == "hour":
+                price = f"{_money(e['price'])} per hour"
+            else:
+                per = f"{e['per']} " if e["per"] != 1 else ""
+                price = f"{_money(e['price'])} per {per}{_flat(e['unit'] or '')}"
+            parts.append(f"{name} (new), {price}" if e["state"] == "new" else f"{name}, {price}")
+        # Whole entries only: one that does not fit is counted, never cut in half.
+        for kept in range(len(parts), -1, -1):
+            text = "; ".join(parts[:kept])
+            if kept < len(parts):
+                text += f"{'; ' if kept else ''}+{len(parts) - kept} more (see the proposal in the dashboard)"
+            if len(text) <= SERVICES_MAX:
+                return text
+        return text
 
     def _code_config(self, slug: str, proposal: CodeProposal):
         wf = self.workflow_store.load(slug)
@@ -200,10 +292,10 @@ class ProposalService:
         row = await self.run_store.proposal_get(id)
         if row is None:
             raise ProposalNotFound(id)
-        return row
+        return self._with_services(row)
 
     async def list(self, slug: str | None = None, status: str | None = None) -> list[dict]:
-        return await self.run_store.proposal_list(slug, status)
+        return [self._with_services(r) for r in await self.run_store.proposal_list(slug, status)]
 
     async def start_decision(self, id: int, approved: bool, via: str) -> bool:
         """Begin a decision in the background (an install can take minutes) and return at once;
@@ -292,8 +384,11 @@ class ProposalService:
                     self.library.get(spec.name, proposal.replaces)
                 except KeyError:
                     raise ProposalError(f"{spec.name} v{proposal.replaces} no longer exists")
+            if self.service_store is not None:
+                for sid, fields in proposal.new_services.items():  # an existing entry is kept
+                    self.service_store.add_if_missing(sid, fields.model_dump(exclude_none=True))
             version = publish_version(
-                self.library, self.envs, self.registry, self.secrets, spec,
+                self.library, self.envs, self.registry, self.secrets, spec, services=self.services,
                 proposal={"id": row["id"], "case": proposal.case.model_dump(), "replaces": proposal.replaces},
                 proposed_by=f"operator:{row['workflow_slug']}", proposed_at=row["created"], approved_by="owner",
             )

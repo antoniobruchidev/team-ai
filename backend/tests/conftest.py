@@ -22,12 +22,19 @@ def _no_real_tokens_dir(tmp_path_factory):
     fields = {
         "tokens_dir": "default-tokens", "tickets_dir": "default-tickets",
         "local_models_yaml": "default-local-models", "models_yaml": "default-models",
+        "local_services_yaml": "default-local-services", "services_yaml": "default-services",
     }
     real = {name: Settings.model_fields[name].default for name in fields}
     for name, folder in fields.items():
         made = tmp_path_factory.mktemp(folder)
         if name == "local_models_yaml":
             made = made / "local-models.yaml"
+        elif name == "local_services_yaml":
+            made = made / "local-external-resources.yaml"
+        elif name == "services_yaml":
+            copy = made / "external-resources.yaml"
+            copy.write_bytes(real[name].read_bytes())
+            made = copy
         elif name == "models_yaml":  # a copy of the real file, so tests read the same data but never write it
             copy = made / "models.yaml"
             copy.write_bytes(real[name].read_bytes())
@@ -63,7 +70,8 @@ def _passthrough_sandbox(request, monkeypatch):
 def settings(tmp_path):
     return Settings(
         workflows_dir=tmp_path / "wf", data_dir=tmp_path / "data", env_file=tmp_path / ".env",
-        tokens_dir=tmp_path / "tokens", local_models_yaml=tmp_path / "local-models.yaml", tickets_dir=tmp_path / "tickets",
+        tokens_dir=tmp_path / "tokens", local_models_yaml=tmp_path / "local-models.yaml",
+        local_services_yaml=tmp_path / "local-services.yaml", tickets_dir=tmp_path / "tickets",
         operator_hosts=["127.0.0.1", "::1", "testclient"],
     )
 

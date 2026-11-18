@@ -115,6 +115,28 @@ describe('applyEvent', () => {
     expect(s.timeline[0].tokens).toBe(360)
   })
 
+  it('service usage adds up per node and service, and warn logs collect once per node', () => {
+    const spend = (q: number, cost: number) => ({ tokens_in: 0, tokens_out: 0, model: null, service: 'pdf-parse', quantity: q, cost })
+    const s = play(
+      ev('node_started', 'pdf', 1),
+      ev('usage', 'pdf', 1, spend(300, 0.45)),
+      ev('log', 'pdf', 1, { level: 'warn', message: 'speech: no price; counted as $0' }),
+      ev('node_finished', 'pdf', 1, { outputs: {} }),
+      ev('node_started', 'pdf', 2),
+      ev('usage', 'pdf', 2, spend(40, 0.06)),
+      ev('usage', 'pdf', 2, { tokens_in: 0, tokens_out: 0, model: null, service: 'speech', quantity: 2, cost: 0 }),
+      ev('log', 'pdf', 2, { level: 'warn', message: 'speech: no price; counted as $0' }),
+      ev('log', 'pdf', 2, { level: 'info', message: 'not a warning' }),
+      ev('usage', 'draft', 1, { tokens_in: 5, tokens_out: 5, model: 'fake', cost: 0.01 }),
+    )
+    expect(s.services.pdf['pdf-parse'].quantity).toBe(340)
+    expect(s.services.pdf['pdf-parse'].cost).toBeCloseTo(0.51)
+    expect(s.services.pdf.speech).toEqual({ quantity: 2, cost: 0 })
+    expect(s.services.draft).toBeUndefined()
+    expect(s.warnings).toEqual({ pdf: ['speech: no price; counted as $0'] })
+    expect(s.cost).toBeCloseTo(0.52)
+  })
+
   it('run_finished sets status', () => {
     const s = play(ev('run_started', null, null), ev('run_finished', null, null, { status: 'completed' }))
     expect(s.status).toBe('completed')

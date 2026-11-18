@@ -187,6 +187,15 @@ Python node you already saved in the graph, whose code is not yet approved.
 - **Secrets by name only** (`API_KEY`). Never ask the owner for a value in
   chat and never put one in code or the case; the owner sets it on the canvas.
 - **Packages pinned** as `name==version`. The owner approves what is pinned.
+- **Paid services.** List in `services` the id of every paid service the node
+  calls, and call `spend(service, quantity)` in its code for what was used
+  (hours for a `charge: hour` service, units for a `charge: unit` one). If a
+  service is not in the catalog, put its definition in `new_services`
+  (`{id: {title, charge, unit, per, price, key}}`), with the price taken from
+  the service's public pricing and the source named in `why`; the owner sees it
+  on the proposal and an existing id keeps its existing price. If the service
+  charges in a way neither kind fits, propose nothing for it and file a ticket
+  describing the charge.
 - **Code namespace.** Library and Python code read `inputs["name"]` (a dict),
   `config["key"]` (library nodes only), `secrets["API_KEY"]` (library nodes
   only, declared names) and `goal`, and assign each declared output as a top-level variable

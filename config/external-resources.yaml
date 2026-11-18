@@ -1,0 +1,17 @@
+# Paid services the workflows can use, priced so a run's cost can include them.
+# Shared file (committed). Machine-only entries go in config/local-external-resources.yaml.
+#
+# services:
+#   runpod-gpu:
+#     title: RunPod GPU pod
+#     charge: hour          # hour | unit
+#     price: 0.69           # USD per hour
+#     key: RUNPOD_API_KEY   # optional: the secret name the key is stored under
+#   pdf-parse:
+#     title: PDF parsing
+#     charge: unit
+#     unit: page            # free word, singular
+#     per: 1000             # price is for this many units; default 1
+#     price: 1.50
+#     key: PDFPARSE_API_KEY
+services: {}

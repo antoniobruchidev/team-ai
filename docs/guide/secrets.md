@@ -9,3 +9,4 @@ A library node declares secret names (`GITHUB_TOKEN`). The node's sidebar shows 
 - **Scoped to the node:** a run hands a node only the secrets it declares.
 - **Masking:** the node's logs, outputs and errors are masked (`***`) before they are stored or shown, each line of a multi-line value too. Values under 4 characters are not masked. Masking does not stop code that deliberately encodes a value; your approval is what covers that.
 - **The Operator:** it never sees a value, and because it runs as its own OS user (see the Operator page) it cannot read the file from disk.
+- **Service keys:** a paid service's key is set from `Settings → Services` (see [Paid services](services.md)). It goes into the same store, under the name the service gives, and is write-only there too.

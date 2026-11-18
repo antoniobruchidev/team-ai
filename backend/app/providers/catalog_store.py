@@ -20,6 +20,7 @@ from app.providers.catalog import Catalog, Source, _load, _strip_prefix
 HEADER = "# Prices are USD per 1M tokens. Edited by Settings → Models; comments are not kept.\n"
 EMPTY = "providers: {}\nmodels: []\n"
 PRICE_KEYS = ("input_per_m", "output_per_m", "cache_write_per_m", "cache_read_per_m")
+MEDIA_KEYS = ("per_image", "per_input_image", "per_second")
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 
@@ -42,6 +43,33 @@ def _locked(fn):
             return fn(self, *args, **kwargs)
 
     return run
+
+
+def drift_message(path: Path) -> str:
+    return f"config/{path.name} changed on disk; reload Settings"
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    """Write `text` to `path` through a temp file in the same directory, keeping the file's mode."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        umask = os.umask(0)
+        os.umask(umask)
+        mode = 0o644 & ~umask
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        os.chmod(tmp, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise
 
 
 class CatalogStore:
@@ -79,7 +107,7 @@ class CatalogStore:
         except FileNotFoundError:
             data = None
         if writing and _hash(data) != self._hashes.get(source):
-            raise DriftError(f"{self._name(source)} changed on disk; reload Settings")
+            raise DriftError(drift_message(path))
         if data is None:
             return {"providers": {}, "models": []}
         try:
@@ -104,25 +132,7 @@ class CatalogStore:
             text = HEADER + yaml.safe_dump(
                 {"providers": raw["providers"], "models": raw["models"]}, sort_keys=False, allow_unicode=True
             )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            mode = stat.S_IMODE(path.stat().st_mode)
-        except FileNotFoundError:
-            umask = os.umask(0)
-            os.umask(umask)
-            mode = 0o644 & ~umask
-        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-        try:
-            os.chmod(tmp, mode)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(text)
-            os.replace(tmp, path)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except FileNotFoundError:
-                pass
-            raise
+        _atomic_write(path, text)
         self._hashes[source] = _hash(text.encode())
 
     def _commit(self, files: dict[Source, dict[str, Any]], *order: Source) -> None:
@@ -207,16 +217,23 @@ class CatalogStore:
         entry = dict(old)
         entry["id"] = model_id
         entry["provider"] = provider
-        for key in PRICE_KEYS:
+        for key in PRICE_KEYS + MEDIA_KEYS:
             entry.pop(key, None)
+
+        def number(key: str, value: Any) -> float:
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                raise CatalogEditError(f"{key} must be a number of 0 or more")
+            return float(value)
+
         for key, value in prices.items():
-            if key not in PRICE_KEYS:
+            if key not in PRICE_KEYS + MEDIA_KEYS:
                 raise CatalogEditError(f"unknown price {key!r}")
             if value is None:
                 continue
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
-                raise CatalogEditError(f"{key} must be a number of 0 or more")
-            entry[key] = float(value)
+            if key == "per_second" and isinstance(value, dict):
+                entry[key] = {str(r): number(f"per_second[{r}]", v) for r, v in value.items()}
+            else:
+                entry[key] = number(key, value)
         return entry
 
     @_locked

@@ -4,11 +4,13 @@ import { GitHubPanel } from '../GitHubDialog'
 import { RoutinePanel } from '../RoutineDialog'
 import { TelegramPanel } from '../TelegramDialog'
 import { ModelsTab } from './ModelsTab'
+import { ServicesTab } from './ServicesTab'
 
-export type SettingsTab = 'models' | 'telegram' | 'github' | 'routine' | 'codespaces'
+export type SettingsTab = 'models' | 'services' | 'telegram' | 'github' | 'routine' | 'codespaces'
 
 const TABS: { id: SettingsTab; label: string }[] = [
   { id: 'models', label: 'Models' },
+  { id: 'services', label: 'Services' },
   { id: 'telegram', label: 'Telegram' },
   { id: 'github', label: 'GitHub' },
   { id: 'routine', label: 'Routine' },
@@ -57,7 +59,12 @@ export function SettingsWindow({ onClose, initialTab }: { onClose: () => void; i
           if (e.key === 'Escape') onClose()
         }}
       >
-        <div className="hid-head">Settings</div>
+        <div className="hid-head settings-head">
+          Settings
+          <button type="button" className="settings-close" aria-label="Close Settings" title="Close" onClick={onClose}>
+            ×
+          </button>
+        </div>
         <div className="settings-tabs" role="tablist">
           {TABS.map((t) => (
             <button
@@ -74,6 +81,7 @@ export function SettingsWindow({ onClose, initialTab }: { onClose: () => void; i
         </div>
         <div className="settings-body" role="tabpanel">
           {tab === 'models' && <ModelsTab />}
+          {tab === 'services' && <ServicesTab />}
           {tab === 'telegram' && <TelegramPanel onClose={onClose} />}
           {tab === 'github' && <GitHubPanel onClose={onClose} />}
           {tab === 'routine' && <RoutinePanel onClose={onClose} />}

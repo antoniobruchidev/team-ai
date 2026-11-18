@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     user_workflows_dir: Path | None = None
     models_yaml: Path = REPO / "config" / "models.yaml"
     local_models_yaml: Path = REPO / "config" / "local-models.yaml"  # this machine's own models; gitignored
+    services_yaml: Path = REPO / "config" / "external-resources.yaml"
+    local_services_yaml: Path = REPO / "config" / "local-external-resources.yaml"  # this machine's own services; gitignored
     env_file: Path = REPO / ".env"
     frontend_dist: Path = REPO / "frontend" / "dist"
     # Origins whose pages may use the owner cookie for writes and WebSockets.

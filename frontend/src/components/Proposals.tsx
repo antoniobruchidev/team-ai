@@ -2,12 +2,14 @@ import { useEffect, useState } from 'react'
 import { ApiError, api } from '../api/client'
 import { useApprovals } from '../store/approvals'
 import { useWorkflow } from '../store/workflow'
-import type { LibrarySpec, Proposal } from '../types'
+import type { LibrarySpec, Proposal, ProposalService } from '../types'
 import CodeEditor from './CodeEditor'
 import { lineDiff } from './lineDiff'
 import { NetworkLines, networkLines, networkLinesOfTexts } from './NetworkLines'
+import { servicePrice } from './settings/prices'
 
 const POLL_MS = 15_000
+export const CONFLICT_NOTE = 'exists already; the node will use the existing price'
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
 export function SideBySide({ before, after, from, to }: { before: string; after: string; from: string; to: string }) {
@@ -81,6 +83,14 @@ function Code({ proposal, old }: { proposal: Proposal; old: Replaced }) {
 
 const list = (items: string[]) => items.join(', ') || 'none'
 
+/** `KEY (service id)` per declared service with a key; for a conflict the existing key, the one the node gets. */
+function serviceKeys(services: ProposalService[] = []): string[] {
+  return services.flatMap((s) => {
+    const key = s.state === 'conflict' ? s.existing?.key : s.key
+    return key ? [`${key} (service ${s.id})`] : []
+  })
+}
+
 /** "was: …" next to a fact that differs from the replaced version. */
 function Was({ now, before }: { now: string; before: string | undefined }) {
   return before !== undefined && before !== now ? <span className="pp-was"> was: {before}</span> : null
@@ -92,6 +102,39 @@ function what(p: Proposal): string {
   return replaces == null
     ? `add node ${spec.title}`
     : `change ${spec.title} (a new version, replacing v${replaces})`
+}
+
+/** Each declared service with its price: a new one is added to Settings on approval; a conflicting one keeps the existing price. */
+function Services({ services }: { services: ProposalService[] }) {
+  return (
+    <div className="pp-services">
+      <div className="pp-services-head">Services</div>
+      <ul aria-label="Services">
+        {services.map((s) => {
+          const name = s.title || s.id
+          // A decided row may be just {id, state}: the service was deleted since.
+          const priced = s.charge !== undefined
+          return (
+            <li key={s.id} data-testid={`pp-service-${s.id}`}>
+              {s.state === 'conflict' ? (
+                <>
+                  <span>{name}</span>
+                  <div className="pp-was">{s.note ?? CONFLICT_NOTE}</div>
+                  <div>{`proposed: ${servicePrice(s)}`}</div>
+                  {s.existing && <div>{`existing: ${servicePrice(s.existing)}`}</div>}
+                </>
+              ) : (
+                <>
+                  <span>{priced ? `${name}, ${servicePrice(s)}` : name}</span>
+                  {s.state === 'new' && <span className="pill pill-waiting">new service</span>}
+                </>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
 }
 
 function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
@@ -129,7 +172,8 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
   const { case: why, spec } = proposal.body
   const was = old && old !== 'failed' ? old : undefined
   const effect = why.effect === 'write' ? 'write' : 'read'
-  const secrets = list(spec?.secrets ?? [])
+  const declared = list(spec?.secrets ?? [])
+  const secrets = list([...(spec?.secrets ?? []), ...serviceKeys(proposal.services)]) // every key the node gets
   const packages = list(spec?.packages ?? [])
   const settled = proposal.status !== 'pending' && proposal.status !== 'failed'
   const decide = async (approve: boolean) => {
@@ -170,7 +214,7 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
         <dt>Secrets</dt>
         <dd>
           {secrets}
-          <Was now={secrets} before={was && list(was.secrets)} />
+          <Was now={declared} before={was && list(was.secrets)} />
         </dd>
         <dt>Packages</dt>
         <dd>
@@ -179,6 +223,7 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
         </dd>
       </dl>
       <NetworkLines lines={spec ? networkLines(spec.network, spec.lan, spec.host_ports) : networkLinesOfTexts(proposal.code)} />
+      {!!proposal.services?.length && <Services services={proposal.services} />}
       <div className="pp-why">{why.why}</div>
       <div className="pp-code">
         <Code proposal={proposal} old={old} />

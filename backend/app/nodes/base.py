@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from app.engine.events import EventType
 from app.providers.base import ToolSpec, Usage
+from app.providers.catalog import Catalog
 
 PortType = Literal["text", "json", "list", "documents", "messages", "number", "boolean", "storage", "any"]
 
@@ -84,6 +85,19 @@ class RunContext(Protocol):
 
     def usage(self, usage: Usage, model: str, provider: str) -> None: ...
 
+    @property
+    def catalog(self) -> Catalog:
+        """The model catalog `usage` prices with (Settings → Models): read prices here, never from a copy."""
+        ...
+
+    def spend(self, service: str, quantity: float) -> None:
+        """Report use of a paid service; the run prices it and adds it to the totals."""
+        ...
+
+    def warn(self, message: str) -> None:
+        """Log at warn and keep the message in this node run's usage."""
+        ...
+
     async def wait_input(self, prompt: str, schema: dict | None) -> Any: ...
 
     def cancelled(self) -> bool: ...
@@ -129,6 +143,7 @@ class NodeType:
     ui: ClassVar[dict] = {}
     accepts_tools: ClassVar[bool] = False  # takes tool edges into its `tools` handle
     spends_money: ClassVar[bool] = False  # a run costs real money (shown on the palette)
+    services: ClassVar[tuple[str, ...]] = ()  # paid services it reports use of; any makes it spend money
 
     def ports(self, config: BaseModel | None) -> tuple[list[Port], list[Port]]:
         return list(self.inputs), list(self.outputs)

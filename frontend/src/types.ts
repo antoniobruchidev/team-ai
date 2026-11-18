@@ -20,6 +20,8 @@ export interface NodeTypeInfo {
   accepts_tools?: boolean
   /** Running this node spends real money (video_render). */
   spends_money?: boolean
+  /** Paid services the node reports use of (a library node's come from its spec). */
+  services?: string[]
   /** Secrets a built-in declares (a library node declares its own under `library`). */
   secrets?: string[]
   /** Set on a library node type (`lib:<name>@<v>`); null on every other. */
@@ -154,6 +156,8 @@ export interface ModelInfo {
   cache_write_per_m: number | null
   cache_read_per_m: number | null
   context: number | null
+  /** An image or video model (priced per image or per second): kept out of the chat model pickers. */
+  media: boolean
 }
 
 export type KeyState = 'saved' | 'env' | 'none' | 'not_needed'
@@ -176,10 +180,16 @@ export interface SettingsModel {
   output_per_m: number | null
   cache_write_per_m: number | null
   cache_read_per_m: number | null
+  per_image: number | null
+  per_input_image: number | null
+  per_second: PerSecond
   source: ModelSource
   shadows_shared: boolean
   priced: boolean
 }
+
+/** USD per second of video: one number, or one per resolution label as the provider spells it. */
+export type PerSecond = number | Record<string, number> | null
 
 export interface SettingsModels {
   providers: SettingsProvider[]
@@ -187,11 +197,15 @@ export interface SettingsModels {
   errors: { shared: string | null; local: string | null }
 }
 
+/** Every price a model has. A PUT replaces them all, so a save always sends the full set. */
 export interface ModelPrices {
   input_per_m: number | null
   output_per_m: number | null
   cache_write_per_m: number | null
   cache_read_per_m: number | null
+  per_image: number | null
+  per_input_image: number | null
+  per_second: PerSecond
 }
 
 export interface ModelsResponse {
@@ -361,6 +375,25 @@ export interface Proposal {
   created: number
   decided_at: number | null
   via: string | null
+  /** A node proposal's declared services; a decided one may carry only `{id, state}` for a deleted service. */
+  services?: ProposalService[]
+}
+
+export interface ServiceFields {
+  title?: string
+  charge?: 'hour' | 'unit'
+  unit?: string | null
+  per?: number
+  price?: number | null
+  key?: string | null
+}
+
+export interface ProposalService extends ServiceFields {
+  id: string
+  /** new: approving adds it to Settings; conflict: Settings has it already and keeps its own price. */
+  state: 'existing' | 'new' | 'conflict'
+  existing?: ServiceFields
+  note?: string
 }
 
 /** A row of the tickets list; an unreadable file has only `id` (null when the name has no number), `file` and the status. */
@@ -485,4 +518,34 @@ export interface LeftoverStorage {
   slug: string
   node_id: string
   size: number
+}
+
+export type ServiceKeyState = 'set' | 'none' | 'not_needed'
+
+export interface ServiceEntry {
+  id: string
+  title: string
+  charge: 'hour' | 'unit'
+  unit: string | null
+  per: number
+  price: number | null
+  key: string | null
+  source: ModelSource
+  key_state: ServiceKeyState
+}
+
+export interface ServicesResponse {
+  services: ServiceEntry[]
+  errors: string[]
+}
+
+export interface ServiceBody {
+  title: string
+  charge: 'hour' | 'unit'
+  unit: string | null
+  per: number
+  price: number | null
+  key: string | null
+  file: ModelSource
+  create?: boolean
 }

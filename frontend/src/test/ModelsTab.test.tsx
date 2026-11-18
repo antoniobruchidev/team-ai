@@ -41,6 +41,9 @@ const model = (over: Partial<SettingsModel> & { provider: string; id: string }):
   output_per_m: 2,
   cache_write_per_m: null,
   cache_read_per_m: null,
+  per_image: null,
+  per_input_image: null,
+  per_second: null,
   source: 'shared',
   shadows_shared: false,
   priced: true,
@@ -133,8 +136,68 @@ describe('ModelsTab', () => {
       output_per_m: 6,
       cache_write_per_m: null,
       cache_read_per_m: null,
+      per_image: null,
+      per_input_image: null,
+      per_second: null,
       file: 'shared',
     })
+  })
+
+  it('model media prices edit and save', async () => {
+    const video = model({
+      provider: 'deepinfra', id: 'wan-video', input_per_m: null, output_per_m: null,
+      per_second: { '480p': 0.115 }, per_input_image: 0.01,
+    })
+    const media = payload({ models: [video, model({ provider: 'deepinfra', id: 'plain' })] })
+    vi.mocked(api.settingsModels).mockResolvedValue(media)
+    vi.mocked(api.putModel).mockResolvedValue(media)
+    useModels.setState({ data: media })
+    render(<ModelsTab />)
+    // the second row shows only for a model with a media price
+    const mediaRow = screen.getByTestId('media-wan-video')
+    expect(mediaRow).toHaveTextContent('Per input image 0.01')
+    expect(mediaRow).toHaveTextContent('Per second 480p 0.115')
+    expect(screen.queryByTestId('media-plain')).toBeNull()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Edit wan-video' }))
+    await userEvent.type(screen.getByLabelText('wan-video Per image'), '0.04{Enter}')
+    expect(screen.getByLabelText('wan-video resolution 1')).toHaveValue('480p')
+    expect(screen.getByLabelText('wan-video per second 1')).toHaveValue(0.115)
+    await userEvent.click(screen.getByRole('button', { name: 'Add a resolution to wan-video' }))
+    await userEvent.type(screen.getByLabelText('wan-video resolution 2'), '720p')
+    await userEvent.type(screen.getByLabelText('wan-video per second 2'), '0.249{Enter}')
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(api.putModel).toHaveBeenCalledWith('deepinfra', 'wan-video', {
+      input_per_m: null,
+      output_per_m: null,
+      cache_write_per_m: null,
+      cache_read_per_m: null,
+      per_image: 0.04,
+      per_input_image: 0.01,
+      per_second: { '480p': 0.115, '720p': 0.249 },
+      file: 'shared',
+    })
+  })
+
+  it('a flat per-second price saves as a number, and a resolution without a price blocks Save', async () => {
+    vi.mocked(api.putModel).mockResolvedValue(payload())
+    render(<ModelsTab />)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit meta-llama/Llama-5' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add a resolution to meta-llama/Llama-5' }))
+    await userEvent.type(screen.getByLabelText('meta-llama/Llama-5 resolution 1'), '480p')
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: 'Remove resolution 1 of meta-llama/Llama-5' }))
+    await userEvent.type(screen.getByLabelText('meta-llama/Llama-5 Per second'), '0.2{Enter}')
+    // a bad media price blocks Save until it is fixed
+    const perImage = screen.getByLabelText('meta-llama/Llama-5 Per image')
+    await userEvent.type(perImage, '-1{Enter}')
+    expect(screen.getByText('Enter a number of dollars, 0 or more; leave it empty for none.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    await userEvent.clear(perImage)
+    await userEvent.keyboard('{Enter}')
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(api.putModel).toHaveBeenCalledWith('deepinfra', 'meta-llama/Llama-5', expect.objectContaining({ input_per_m: 0.3, per_second: 0.2, per_image: null }))
   })
 
   it('a mistyped price is refused', async () => {
@@ -357,6 +420,9 @@ describe('ModelsTab', () => {
       output_per_m: null,
       cache_write_per_m: null,
       cache_read_per_m: null,
+      per_image: null,
+      per_input_image: null,
+      per_second: null,
       file: 'shared',
       create: true,
     })

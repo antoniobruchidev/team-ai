@@ -8,6 +8,7 @@ import { fmtClock, fmtCost, fmtDuration, shortId } from './runpanel/format'
 import SaveToLibrary from './SaveToLibrary'
 import SchemaForm from './SchemaForm'
 import SecretFields from './SecretFields'
+import { ServiceDetails } from './ServiceDetails'
 
 const TABS = ['Config', 'Last run', 'History', 'Notes'] as const
 type Tab = (typeof TABS)[number]
@@ -256,6 +257,7 @@ export default function Inspector() {
               />
               {!!info.library?.secrets.length && <SecretFields key={node.id} names={info.library.secrets} />}
               {!info.library && !!info.secrets?.length && <SecretFields key={node.id} names={info.secrets} />}
+              {!!info.services?.length && <ServiceDetails key={node.id} ids={info.services} locked={runLive} />}
             </>
           ) : (
             <div className="insp-muted">Unknown node type “{node.type}”</div>

@@ -52,6 +52,12 @@ class ToolCtx:
     def log(self, msg, level="info"):
         pass
 
+    def spend(self, service, quantity):
+        pass
+
+    def warn(self, message):
+        pass
+
     def usage(self, usage, model, provider):
         self.usages.append((usage.input_tokens, usage.output_tokens))
 

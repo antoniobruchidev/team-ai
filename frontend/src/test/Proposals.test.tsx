@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -256,3 +256,69 @@ describe('Proposal network text', () => {
   })
 })
 
+
+describe('Proposal services', () => {
+  it('proposal lists new and conflicting services', async () => {
+    const p = node(1, {
+      services: [
+        { id: 'pdf-parse', title: 'PDF parsing', charge: 'unit', unit: 'page', per: 1000, price: 1.5, key: null, state: 'new' },
+        {
+          id: 'speech', title: 'Speech', charge: 'hour', unit: null, per: 1, price: 0.5, key: null, state: 'conflict',
+          existing: { title: 'Speech', charge: 'hour', unit: null, per: 1, price: 0.3, key: null },
+          note: 'exists already; the node will use the existing price',
+        },
+        { id: 'maps', title: 'Maps', charge: 'unit', unit: 'request', per: 1, price: null, key: 'MAPS_KEY', state: 'existing' },
+        { id: 'gone', state: 'existing' },
+      ],
+    })
+    serve([p])
+    vi.mocked(api.proposal).mockResolvedValue(p)
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add node Shout/ }))
+    const list = await screen.findByRole('list', { name: 'Services' })
+    const item = (id: string) => within(within(list).getByTestId(`pp-service-${id}`))
+    expect(item('pdf-parse').getByText('PDF parsing, $1.50 per 1000 page')).toBeInTheDocument()
+    expect(item('pdf-parse').getByText('new service')).toBeInTheDocument()
+    expect(item('speech').getByText('exists already; the node will use the existing price')).toBeInTheDocument()
+    expect(item('speech').getByText('proposed: $0.50 per hour')).toBeInTheDocument()
+    expect(item('speech').getByText('existing: $0.30 per hour')).toBeInTheDocument()
+    expect(item('speech').queryByText('new service')).toBeNull()
+    expect(item('maps').getByText('Maps, no price')).toBeInTheDocument()
+    expect(item('gone').getByText('gone')).toBeInTheDocument()
+  })
+
+  it('Secrets lists every key the node gets, a conflict showing the existing key', async () => {
+    const p = node(1, {
+      services: [
+        { id: 'runpod-gpu', title: 'GPU', charge: 'hour', unit: null, per: 1, price: 0.69, key: 'RUNPOD_API_KEY', state: 'existing' },
+        {
+          id: 'clash', title: 'Clash', charge: 'hour', unit: null, per: 1, price: 9, key: 'NEW_KEY', state: 'conflict',
+          existing: { title: 'Clash', charge: 'hour', unit: null, per: 1, price: 2, key: 'OLD_KEY' },
+        },
+        { id: 'pdf', title: 'PDF', charge: 'unit', unit: 'page', per: 1, price: 1, key: 'SOME_EXISTING_SECRET', state: 'new' },
+        { id: 'free', title: 'Free', charge: 'hour', unit: null, per: 1, price: null, key: null, state: 'existing' },
+        { id: 'gone', state: 'existing' },
+      ],
+    })
+    serve([p])
+    vi.mocked(api.proposal).mockResolvedValue(p)
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add node Shout/ }))
+    const dd = (await screen.findByText('Secrets', { selector: 'dt' })).nextElementSibling
+    expect(dd?.textContent).toBe(
+      'TOK, RUNPOD_API_KEY (service runpod-gpu), OLD_KEY (service clash), SOME_EXISTING_SECRET (service pdf)',
+    )
+  })
+
+  it('a node without services shows no Services list', async () => {
+    serve([node(1)])
+    vi.mocked(api.proposal).mockResolvedValue(node(1))
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add node Shout/ }))
+    await screen.findByLabelText('Reason')
+    expect(screen.queryByRole('list', { name: 'Services' })).toBeNull()
+  })
+})

@@ -1,6 +1,8 @@
 import { useState } from 'react'
 
 export const PRICE_ERR = 'Enter a number of dollars per 1M tokens, 0 or more; leave it empty for none.'
+/** For a price that is not per token: a service's, or a model's per image or per second. */
+export const DOLLARS_ERR = 'Enter a number of dollars, 0 or more; leave it empty for none.'
 
 /**
  * A USD-per-1M-tokens field. It commits on Enter and on blur: empty commits null,
@@ -12,6 +14,7 @@ export function PriceInput({
   label,
   onValidity,
   disabled,
+  errText = PRICE_ERR,
 }: {
   value: number | null
   onCommit: (v: number | null) => void
@@ -19,6 +22,8 @@ export function PriceInput({
   /** Told whenever the field turns bad or good, so a Save can wait for it. */
   onValidity?: (bad: boolean) => void
   disabled?: boolean
+  /** What a bad value says; the default speaks of dollars per 1M tokens. */
+  errText?: string
 }) {
   const [draft, setDraft] = useState(value === null ? '' : String(value))
   const [bad, setBad] = useState(false)
@@ -52,7 +57,7 @@ export function PriceInput({
           if (e.key === 'Enter') commit(e.currentTarget)
         }}
       />
-      {bad && <span className="settings-err">{PRICE_ERR}</span>}
+      {bad && <span className="settings-err">{errText}</span>}
     </span>
   )
 }

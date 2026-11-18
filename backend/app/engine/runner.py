@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import shutil
 import time
@@ -21,6 +22,7 @@ from app.nodes.registry import Registry
 from app.operator.escalation import clip, visible
 from app.providers.base import ToolSpec, Usage
 from app.providers.catalog import Catalog
+from app.services.catalog import ServiceCatalog
 from app.providers.registry import get_provider
 from app.sandbox.paths import managed_dir, refused_reason
 from app.store.runs import RunRecord, RunStore, deref
@@ -49,6 +51,20 @@ def _arg_schema(free: list[Port], descriptions: dict[str, str]) -> dict:
         for p in free
     }
     return {"type": "object", "properties": props, "required": [p.name for p in free if p.required]}
+
+
+SPEND_BAD_QUANTITY = "spend refused: quantity must be a finite number ≥ 0"
+
+
+def _spend_quantity(quantity: Any) -> float | None:
+    """The quantity as a float, or None when it is not a finite, non-bool number 0 or more."""
+    if isinstance(quantity, bool) or not isinstance(quantity, (int, float)):
+        return None
+    try:
+        q = float(quantity)
+    except OverflowError:
+        return None
+    return q if math.isfinite(q) and q >= 0 else None
 
 
 class RunNotLive(Exception):
@@ -109,13 +125,15 @@ class NodeContext:
     def reset_chunks(self) -> None:
         self._emit("node_chunk", {"text": "", "reset": True})
 
+    @property
+    def catalog(self) -> Catalog:
+        return self._m.catalog
+
     def usage(self, usage: Usage, model: str, provider: str) -> None:
         cost = self._m.catalog.cost(provider, model, usage)
         tokens_in = usage.input_tokens + usage.cache_write_tokens + usage.cache_read_tokens
         tokens_out = usage.output_tokens
-        acc = self._live.usage.setdefault(
-            (self.node_id, self.iteration), {"tokens_in": 0, "tokens_out": 0, "cost": 0.0}
-        )
+        acc = self._usage_acc()
         acc["tokens_in"] += tokens_in
         acc["tokens_out"] += tokens_out
         acc["cost"] += cost
@@ -124,6 +142,46 @@ class NodeContext:
     async def _record_usage(self, tokens_in: int, tokens_out: int, model: str, cost: float) -> None:
         await self._m.run_store.add_usage(self.run_id, tokens_in, tokens_out, cost)
         payload = {"tokens_in": tokens_in, "tokens_out": tokens_out, "model": model, "cost": cost}
+        await self._m._emit(self._live, "usage", payload, self.node_id, self.iteration)
+
+    def warn(self, message: str) -> None:
+        warnings = self._usage_acc().setdefault("warnings", [])
+        if message in warnings:
+            return  # kept and logged once per node run
+        warnings.append(message)
+        self.log(message, "warn")
+
+    def spend(self, service: str, quantity: float) -> None:
+        quantity = _spend_quantity(quantity)
+        if quantity is None:
+            self.warn(SPEND_BAD_QUANTITY)
+            return
+        cost = self._m.services.cost(service, quantity)
+        acc = self._usage_acc()
+        entry = acc.get("services", {}).get(service, {"quantity": 0, "cost": 0.0})
+        # A huge finite quantity can still price, or add up, to infinity: refuse it, record nothing.
+        if not all(math.isfinite(v) for v in (cost, acc["cost"] + cost, entry["quantity"] + quantity,
+                                              entry["cost"] + cost)):
+            self.warn(SPEND_BAD_QUANTITY)
+            return
+        acc["cost"] += cost
+        entry = acc.setdefault("services", {}).setdefault(service, entry)
+        entry["quantity"] += quantity
+        entry["cost"] += cost
+        info = self._m.services.find(service)
+        if info is None or not info.priced:
+            self.warn(f"{service}: no price; counted as $0")
+        self._spawn(self._record_spend(service, quantity, cost))
+
+    def _usage_acc(self) -> dict:
+        return self._live.usage.setdefault(
+            (self.node_id, self.iteration), {"tokens_in": 0, "tokens_out": 0, "cost": 0.0}
+        )
+
+    async def _record_spend(self, service: str, quantity: float, cost: float) -> None:
+        await self._m.run_store.add_usage(self.run_id, 0, 0, cost)
+        payload = {"tokens_in": 0, "tokens_out": 0, "model": None, "service": service,
+                   "quantity": quantity, "cost": cost}
         await self._m._emit(self._live, "usage", payload, self.node_id, self.iteration)
 
     async def provider(self, name: str) -> Any:
@@ -313,12 +371,14 @@ Hook = Callable[[_LiveRun, RunEvent], Awaitable[None]]
 
 class RunManager:
     def __init__(
-        self, registry: Registry, run_store: RunStore, catalog: Catalog, keys: KeySource
+        self, registry: Registry, run_store: RunStore, catalog: Catalog, keys: KeySource,
+        services: ServiceCatalog | None = None,
     ) -> None:
         self.registry = registry
         self.run_store = run_store
         self.catalog = catalog
         self.keys = keys
+        self.services = services or ServiceCatalog(Path(os.devnull) / "none", Path(os.devnull) / "none")
         self.code_gate: CodeGate | None = None
         self.settings: Settings | None = None  # set by the app; Storage needs it to mount folders
         self.escalations: Any = None  # EscalationService: pages the owner for write approvals

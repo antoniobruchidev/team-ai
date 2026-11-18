@@ -40,6 +40,11 @@ class Usage(BaseModel):
     output_tokens: int = 0
     cache_write_tokens: int = 0
     cache_read_tokens: int = 0
+    images: int = 0
+    input_images: int = 0
+    seconds: float = 0
+    resolution: str | None = None
+    reported_cost: float | None = None
 
 
 class TextDelta(BaseModel):

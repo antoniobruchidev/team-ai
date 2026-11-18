@@ -27,10 +27,10 @@ afterEach(() => {
 const selected = () => screen.getAllByRole('tab').filter((t) => t.getAttribute('aria-selected') === 'true').map((t) => t.textContent)
 
 describe('SettingsWindow', () => {
-  it('opens on Models and lists five tabs in order', () => {
+  it('opens on Models and lists the tabs in order', () => {
     render(<SettingsWindow onClose={() => {}} />)
     expect(screen.getByRole('dialog', { name: 'Settings' }).getAttribute('aria-modal')).toBe('true')
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Models', 'Telegram', 'GitHub', 'Routine', 'Codespaces'])
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Models', 'Services', 'Telegram', 'GitHub', 'Routine', 'Codespaces'])
     expect(selected()).toEqual(['Models'])
   })
 
@@ -61,5 +61,13 @@ describe('SettingsWindow', () => {
     await userEvent.click(screen.getByRole('tab', { name: 'Telegram' }))
     await userEvent.keyboard('{Escape}')
     expect(onClose).toHaveBeenCalled()
+  })
+
+  it.each(['Models', 'Services', 'Telegram'])('the header close button closes on %s', async (name) => {
+    const onClose = vi.fn()
+    render(<SettingsWindow onClose={onClose} />)
+    await userEvent.click(screen.getByRole('tab', { name }))
+    await userEvent.click(screen.getByRole('button', { name: 'Close Settings' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 })

@@ -50,7 +50,7 @@ async def operator_models(request: Request) -> list[str]:
     out: list[str] = []
     for m in catalog.models:
         prov = catalog.providers.get(m.provider)
-        if prov is None or prov.kind == "fake":
+        if prov is None or prov.kind == "fake" or m.media:  # image/video models are not chat models
             continue
         if not (prov.local or keys.state(m.provider) in ("saved", "env")):
             continue
