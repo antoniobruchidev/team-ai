@@ -48,12 +48,13 @@ class FakeRunPod:
         self.on_get = None
         self.templates_status = 200
         self.templates = [
-            {"id": "tpl-comfy", "name": "ComfyUI", "imageName": "runpod/comfy:1", "ports": ["8188/http"],
-             "containerDiskInGb": 50, "category": "NVIDIA", "isServerless": False, "readme": "long text",
+            {"id": "tpl-comfy", "name": "ComfyUI", "image": "runpod/comfy:1", "ports": ["8188/http"],
+             "disk": 50, "category": "NVIDIA", "serverless": False, "readme": "long text",
              "env": {"HF_TOKEN": "hf_SECRETVALUE"}},
-            {"id": "tpl-serverless", "name": "Worker", "imageName": "runpod/worker:1", "isServerless": True},
-            {"id": "tpl-noimage", "name": "Empty", "isServerless": False},
+            {"id": "tpl-serverless", "name": "Worker", "image": "runpod/worker:1", "serverless": True},
+            {"id": "tpl-noimage", "name": "Empty", "serverless": False},
         ]
+        self.templates_page = 2  # items per page
         self._n = 0
 
     async def __call__(self, req: httpx.Request) -> httpx.Response:
@@ -63,7 +64,14 @@ class FakeRunPod:
         if req.method == "GET" and path == "/templates":
             if self.templates_status != 200:
                 return httpx.Response(self.templates_status, json={"title": "Forbidden", "detail": "no scope"})
-            return httpx.Response(200, json=self.templates)
+            # The documented v2 shape: items under `templates`, one cursor page at a time.
+            start = int(req.url.params.get("cursor") or 0)
+            end = start + self.templates_page
+            more = end < len(self.templates)
+            return httpx.Response(200, json={
+                "templates": self.templates[start:end],
+                "pagination": {"hasNextPage": more, "nextCursor": str(end) if more else None},
+            })
         if req.method == "POST" and path == "/pods":
             if self.on_create is not None:
                 await self.on_create(body)
@@ -492,6 +500,20 @@ async def test_list_templates_sanitized(env):
                      "disk_gb": 50, "category": "NVIDIA", "serverless": False, "env_names": ["HF_TOKEN"]}
     assert "hf_SECRETVALUE" not in json.dumps(out) and KEY not in json.dumps(out)
     assert fake.calls("POST") == []
+
+
+async def test_list_templates_follows_pagination(env):
+    pods, _, fake, _, _ = env
+    out = await pods.list_templates("runpod-4090")
+    assert sorted(t["id"] for t in out) == ["tpl-comfy", "tpl-noimage", "tpl-serverless"]
+    assert len([r for r in fake.calls("GET") if r[1].endswith("/templates")]) == 2
+
+
+async def test_start_by_template_found_on_second_page(env):
+    pods, _, fake, _, _ = env
+    fake.templates_page = 1
+    await start(pods, spec={"template_id": "tpl-comfy"})
+    assert len(fake.calls("POST")) == 1
 
 
 async def test_list_templates_missing_scope(env):

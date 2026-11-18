@@ -6,6 +6,9 @@ from datetime import datetime, timezone
 import httpx
 
 
+_MAX_PAGES = 50  # a stuck cursor must not loop forever
+
+
 class RunPodError(Exception):
     """A RunPod call failed. The message holds the status and the problem text, never the key."""
 
@@ -61,14 +64,28 @@ class RunPodClient:
     async def list_templates(self) -> list[dict]:
         """The templates the key can read: its own, RunPod's and the public ones."""
         params = {"includePublicTemplates": "true", "includeRunpodTemplates": "true"}
-        r = await self._call("GET", "/templates", params=params)
-        try:
-            body = r.json()  # type: ignore[union-attr]
-        except ValueError:
-            body = None
-        if not isinstance(body, list):
-            raise RunPodError("runpod returned a malformed response", r.status_code)  # type: ignore[union-attr]
-        return [t for t in body if isinstance(t, dict)]
+        templates: list[dict] = []
+        for _ in range(_MAX_PAGES):
+            r = await self._call("GET", "/templates", params=params)
+            try:
+                body = r.json()  # type: ignore[union-attr]
+            except ValueError:
+                body = None
+            # v2 wraps the items: {"templates": [...], "pagination": {...}}. A bare array is still read.
+            if isinstance(body, dict) and isinstance(body.get("templates"), list):
+                items, page = body["templates"], body.get("pagination")
+            elif isinstance(body, list):
+                items, page = body, None
+            else:
+                # Only the status: the body can hold template env values.
+                raise RunPodError("runpod returned a malformed response", r.status_code)  # type: ignore[union-attr]
+            templates.extend(t for t in items if isinstance(t, dict))
+            page = page if isinstance(page, dict) else {}
+            cursor = page.get("nextCursor")
+            if not page.get("hasNextPage") or not isinstance(cursor, str) or not cursor:
+                return templates
+            params["cursor"] = cursor
+        raise RunPodError("runpod template list has too many pages")
 
     async def get_pod(self,pod_id: str) -> dict | None:
         r = await self._call("GET", f"/pods/{pod_id}", ok_404=True)
