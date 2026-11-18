@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo } from 'react'
-import { costByNode, useRun, type ServiceUse } from '../../store/run'
+import { costByNode, nodeTitle, useRun, type NodeRunState, type ServiceUse } from '../../store/run'
 import { useServices } from '../../store/services'
 import type { ServiceEntry } from '../../types'
 import { fmtCost } from './format'
@@ -9,7 +9,37 @@ const quantity = (q: number) => q.toLocaleString('en-US', { maximumFractionDigit
 /** `pdf-parse: 340 page, $0.51`: the unit comes from Settings, and a service missing there shows none. */
 function serviceLine(id: string, use: ServiceUse, known: ServiceEntry | undefined): string {
   const unit = known ? (known.charge === 'hour' ? 'hour' : (known.unit ?? '')) : ''
-  return `${id}: ${quantity(use.quantity)}${unit ? ` ${unit}` : ''}, ${fmtCost(use.cost)}`
+  return `${id}: ${quantity(use.quantity)}${unit ? ` ${unit}` : ''}, ${fmtCost(use.cost)}${known ? '' : ' (not in Settings)'}`
+}
+
+interface CostRow {
+  title: string
+  runs: number | 'running'
+  tokens: number
+  cost: number
+}
+
+/** Per-node rows: finished executions from the timeline, plus any node that spent or warned without one
+ * (stopped mid-run, or still on its first iteration), costed from what its current iteration accrued. */
+function costRows(
+  perNode: [string, { title: string; runs: number; cost: number; tokens: number }][],
+  nodes: Record<string, NodeRunState>,
+  services: Record<string, Record<string, ServiceUse>>,
+  warnings: Record<string, string[]>,
+  title: (id: string) => string,
+): [string, CostRow][] {
+  const rows: [string, CostRow][] = perNode.map(([id, r]) => [id, r])
+  const seen = new Set(perNode.map(([id]) => id))
+  const spent = Object.keys(nodes).filter((id) => (nodes[id].cost ?? 0) > 0 || (nodes[id].tokens ?? 0) > 0)
+  for (const id of [...spent, ...Object.keys(services), ...Object.keys(warnings)]) {
+    if (seen.has(id)) continue
+    seen.add(id)
+    const n = nodes[id]
+    const serviceCost = Object.values(services[id] ?? {}).reduce((sum, u) => sum + u.cost, 0)
+    const live = n?.status === 'running' || n?.status === 'waiting'
+    rows.push([id, { title: title(id), runs: live ? 'running' : 0, tokens: n?.tokens ?? 0, cost: n?.cost ?? serviceCost }])
+  }
+  return rows
 }
 
 export default function CostTab() {
@@ -19,8 +49,13 @@ export default function CostTab() {
   const timeline = useRun((s) => s.timeline)
   const services = useRun((s) => s.services)
   const warnings = useRun((s) => s.warnings)
+  const nodes = useRun((s) => s.nodes)
+  const run = useRun((s) => s.run)
   const catalog = useServices((s) => s.data)
-  const perNode = useMemo(() => costByNode(timeline), [timeline])
+  const rows = useMemo(
+    () => costRows(costByNode(timeline), nodes, services, warnings, (id) => nodeTitle(id, run)),
+    [timeline, nodes, services, warnings, run],
+  )
   const usesServices = Object.keys(services).length > 0
 
   useEffect(() => {
@@ -34,7 +69,7 @@ export default function CostTab() {
         <span>tokens in <b>{tokensIn}</b></span>
         <span>tokens out <b>{tokensOut}</b></span>
       </div>
-      {perNode.length > 0 && (
+      {rows.length > 0 && (
         <table className="rp-table">
           <thead>
             <tr>
@@ -45,7 +80,7 @@ export default function CostTab() {
             </tr>
           </thead>
           <tbody>
-            {perNode.map(([id, r]) => (
+            {rows.map(([id, r]) => (
               <Fragment key={id}>
                 <tr>
                   <td>{r.title}</td>

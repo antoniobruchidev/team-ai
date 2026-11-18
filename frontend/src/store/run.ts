@@ -506,6 +506,14 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
   }
 }
 
+/** A node's title from the open workflow, else from the run's snapshot, else its id. */
+export function nodeTitle(nodeId: string, run: RunRecord | null): string {
+  const t = workflowTitle(nodeId)
+  if (t !== nodeId) return t
+  const n = run?.workflow_snapshot?.nodes?.find((x) => x.id === nodeId)
+  return n?.title || n?.type || nodeId
+}
+
 function workflowTitle(nodeId: string): string {
   const { workflow, registry } = useWorkflow.getState()
   const node = workflow?.nodes.find((n) => n.id === nodeId)
@@ -647,13 +655,7 @@ export const useRun = create<RunState>()((set, get) => {
       if (token !== attachToken) return
       stepping = startInStepMode || run.status === 'paused'
       startInStepMode = false
-      const snapshotTitle = (nodeId: string) => {
-        const t = workflowTitle(nodeId)
-        if (t !== nodeId) return t
-        const n = run.workflow_snapshot?.nodes?.find((x) => x.id === nodeId)
-        return n?.title || n?.type || nodeId
-      }
-      const title = titleFor ?? snapshotTitle
+      const title = titleFor ?? ((nodeId: string) => nodeTitle(nodeId, run))
       let data: RunData = { ...initialRunData(), run, status: run.status }
       for (const e of events) data = applyEvent(data, e, title)
       // The record's status is authoritative (it overlays paused/waiting); totals come from events.
