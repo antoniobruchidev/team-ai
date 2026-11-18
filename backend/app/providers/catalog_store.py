@@ -44,6 +44,33 @@ def _locked(fn):
     return run
 
 
+def drift_message(path: Path) -> str:
+    return f"config/{path.name} changed on disk; reload Settings"
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    """Write `text` to `path` through a temp file in the same directory, keeping the file's mode."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        umask = os.umask(0)
+        os.umask(umask)
+        mode = 0o644 & ~umask
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        os.chmod(tmp, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise
+
+
 class CatalogStore:
     def __init__(self, shared: Path, local: Path) -> None:
         self.paths: dict[Source, Path] = {"shared": Path(shared), "local": Path(local)}
@@ -79,7 +106,7 @@ class CatalogStore:
         except FileNotFoundError:
             data = None
         if writing and _hash(data) != self._hashes.get(source):
-            raise DriftError(f"{self._name(source)} changed on disk; reload Settings")
+            raise DriftError(drift_message(path))
         if data is None:
             return {"providers": {}, "models": []}
         try:
@@ -104,25 +131,7 @@ class CatalogStore:
             text = HEADER + yaml.safe_dump(
                 {"providers": raw["providers"], "models": raw["models"]}, sort_keys=False, allow_unicode=True
             )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            mode = stat.S_IMODE(path.stat().st_mode)
-        except FileNotFoundError:
-            umask = os.umask(0)
-            os.umask(umask)
-            mode = 0o644 & ~umask
-        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-        try:
-            os.chmod(tmp, mode)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(text)
-            os.replace(tmp, path)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except FileNotFoundError:
-                pass
-            raise
+        _atomic_write(path, text)
         self._hashes[source] = _hash(text.encode())
 
     def _commit(self, files: dict[Source, dict[str, Any]], *order: Source) -> None:
