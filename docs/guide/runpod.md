@@ -7,6 +7,7 @@ A node can rent a GPU pod from RunPod, use it and give it back. TeamAI does the 
 Both steps are in `Settings → Services` (see [Paid services](services.md) for the rest of that tab).
 
 1. **Add a provider.** Press `+ Provider`. Give it an id (for example `runpod`), choose the kind `RunPod`, and a key name (for example `RUNPOD_API_KEY`). Then paste your RunPod API key under `Key value` and press `Save key`. Like every key in TeamAI it is write-only.
+   Create the key in RunPod as **Restricted** with: pods read/write, billing read-only and templates read-only. Billing is how TeamAI replaces a pod's estimate with RunPod's charge; without it runs stay an estimate. TeamAI uses nothing else, so volumes, secrets and the rest can stay at None.
 2. **Add a GPU service.** Press `+ Service here` on the provider (or `+ Service`, then pick the provider). Give it the RunPod `GPU type` (for example `NVIDIA GeForce RTX 4090`), a GPU count, and a `Price`. A RunPod service is charged per hour and has no key of its own: it uses the provider's.
 
 **The price is a ceiling on the rate.** It is the most per hour a pod of this service may cost. When RunPod creates the pod, TeamAI reads its real rate, and if that is above the price the pod is terminated and the node fails with `<service>: RunPod charges $X/h, above the $Y/h set in Settings → Services`. A service with no price cannot start pods.
