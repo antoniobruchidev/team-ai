@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from app.api.identity import require_owner
 from app.providers.catalog_store import CatalogEditError, DriftError
-from app.services.catalog import Source
+from app.services.catalog import GpuSpec, Source
 
 router = APIRouter(prefix="/settings/services", dependencies=[Depends(require_owner)])
 
@@ -19,6 +19,16 @@ class ServiceBody(BaseModel):
     per: int = Field(default=1, ge=1)
     price: float | None = None
     key: str | None = None
+    provider: str | None = None
+    gpu: GpuSpec | None = None
+    file: Literal["shared", "local"] = "local"
+    create: bool = False
+
+
+class ProviderBody(BaseModel):
+    title: str = ""
+    kind: Literal["plain", "runpod"] = "plain"
+    key: str | None = None
     file: Literal["shared", "local"] = "local"
     create: bool = False
 
@@ -28,18 +38,29 @@ class MoveBody(BaseModel):
     to: Source
 
 
+def _key_state(key: str | None, names: set[str]) -> str:
+    return "not_needed" if key is None else ("set" if key in names else "none")
+
+
 def _payload(request: Request) -> dict:
     s = request.app.state
     cat = s.service_catalog
     names = s.secrets.names()
+    providers = [
+        {**info.model_dump(), "source": cat.provider_source(info.id), "key_state": _key_state(info.key, names)}
+        for info in cat.providers.values()
+    ]
+    # A service's own key only: one under a provider shows not_needed, its key is on the provider.
     services = [
-        {
-            **info.model_dump(), "source": cat.source(info.id),
-            "key_state": "not_needed" if info.key is None else ("set" if info.key in names else "none"),
-        }
+        {**info.model_dump(), "source": cat.source(info.id), "key_state": _key_state(info.key, names)}
         for info in cat.services.values()
     ]
-    return {"services": services, "errors": list(cat.errors)}
+    return {"providers": providers, "services": services, "errors": list(cat.errors)}
+
+
+def _key_in_use(request: Request, name: str) -> bool:
+    cat = request.app.state.service_catalog
+    return any(s.key == name for s in cat.services.values()) or any(p.key == name for p in cat.providers.values())
 
 
 def _run(fn, *args):
@@ -80,8 +101,7 @@ def put_service(id: str, body: ServiceBody, request: Request) -> dict:
 def delete_service(id: str, request: Request, forget_key: bool = False) -> dict:
     _service(request, id)
     gone = _run(request.app.state.service_store.delete_service, id)
-    cat = request.app.state.service_catalog
-    if forget_key and gone.key and not any(s.key == gone.key for s in cat.services.values()):
+    if forget_key and gone.key and not _key_in_use(request, gone.key):
         request.app.state.secrets.delete(gone.key)
     return _payload(request)
 
@@ -93,16 +113,16 @@ def move(body: MoveBody, request: Request) -> dict:
 
 
 def _key_name(request: Request, id: str) -> str:
-    key = _service(request, id).key
-    if key is None:
+    info = _service(request, id)
+    if info.provider is not None:
+        raise HTTPException(422, f"service {id!r} uses the key of provider {info.provider}")
+    if info.key is None:
         raise HTTPException(422, f"service {id!r} has no key name")
-    return key
+    return info.key
 
 
-@router.put("/services/{id}/key")
-async def put_key(id: str, request: Request) -> dict:
+async def _set_key(request: Request, name: str) -> dict:
     # Parsed by hand: FastAPI's own 422 would echo the submitted value back in `input`.
-    name = _key_name(request, id)
     try:
         body = await request.json()
     except ValueError:
@@ -113,7 +133,62 @@ async def put_key(id: str, request: Request) -> dict:
     return _payload(request)
 
 
+@router.put("/services/{id}/key")
+async def put_key(id: str, request: Request) -> dict:
+    return await _set_key(request, _key_name(request, id))
+
+
 @router.delete("/services/{id}/key")
 def delete_key(id: str, request: Request) -> dict:
     request.app.state.secrets.delete(_key_name(request, id))
+    return _payload(request)
+
+
+# ---- providers ----
+
+
+def _provider(request: Request, id: str):
+    info = request.app.state.service_catalog.providers.get(id)
+    if info is None:
+        raise HTTPException(404, f"no provider {id!r}")
+    return info
+
+
+def _provider_key_name(request: Request, id: str) -> str:
+    key = _provider(request, id).key
+    if key is None:
+        raise HTTPException(422, f"provider {id!r} has no key name")
+    return key
+
+
+@router.post("/providers/move")
+def move_provider(body: MoveBody, request: Request) -> dict:
+    _run(request.app.state.service_store.move_provider, body.id, body.to)
+    return _payload(request)
+
+
+@router.put("/providers/{id}")
+def put_provider(id: str, body: ProviderBody, request: Request) -> dict:
+    fields = body.model_dump(exclude={"file", "create"})
+    _run(request.app.state.service_store.put_provider, id, fields, body.file, body.create)
+    return _payload(request)
+
+
+@router.delete("/providers/{id}")
+def delete_provider(id: str, request: Request, forget_key: bool = False) -> dict:
+    _provider(request, id)
+    gone = _run(request.app.state.service_store.delete_provider, id)
+    if forget_key and gone.key and not _key_in_use(request, gone.key):
+        request.app.state.secrets.delete(gone.key)
+    return _payload(request)
+
+
+@router.put("/providers/{id}/key")
+async def put_provider_key(id: str, request: Request) -> dict:
+    return await _set_key(request, _provider_key_name(request, id))
+
+
+@router.delete("/providers/{id}/key")
+def delete_provider_key(id: str, request: Request) -> dict:
+    request.app.state.secrets.delete(_provider_key_name(request, id))
     return _payload(request)

@@ -1,17 +1,24 @@
 # Paid services the workflows can use, priced so a run's cost can include them.
 # Shared file (committed). Machine-only entries go in config/local-external-resources.yaml.
 #
+# providers:                # optional: a provider holds the one key its services share
+#   runpod:
+#     title: RunPod
+#     kind: runpod          # plain (default) | runpod: TeamAI starts and stops the pods
+#     key: RUNPOD_API_KEY   # the secret name the key is stored under
+#
 # services:
-#   runpod-gpu:
-#     title: RunPod GPU pod
-#     charge: hour          # hour | unit
-#     price: 0.69           # USD per hour
-#     key: RUNPOD_API_KEY   # optional: the secret name the key is stored under
+#   runpod-4090:            # one GPU configuration per service
+#     title: RunPod 1x RTX 4090
+#     charge: hour          # hour | unit; a RunPod service is charged by the hour
+#     price: 0.69           # USD per hour: the most a pod of this service may cost
+#     provider: runpod      # its key is the provider's; a service with a provider has no key
+#     gpu: {type: NVIDIA GeForce RTX 4090, count: 1}   # RunPod GPU type id; only on RunPod services
 #   pdf-parse:
 #     title: PDF parsing
 #     charge: unit
 #     unit: page            # free word, singular
 #     per: 1000             # price is for this many units; default 1
 #     price: 1.50
-#     key: PDFPARSE_API_KEY
+#     key: PDFPARSE_API_KEY # optional, for a service with no provider
 services: {}

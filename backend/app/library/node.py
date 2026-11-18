@@ -104,13 +104,20 @@ class LibraryNodeType(NodeType):
         )
 
     def _service_keys(self) -> dict[str, str]:
-        """The secret name of each declared service's key; a service not in the catalog, or
-        with no key, has none."""
+        """The secret name of each declared service's key, its provider's if it has one; a service
+        not in the catalog, or with no key, has none. A RunPod provider's key never reaches a node:
+        TeamAI starts its pods."""
         keys = {}
+        cat = self.service_catalog
+        if cat is None:
+            return keys
         for service in self.version.spec.services:
-            info = self.service_catalog.find(service) if self.service_catalog is not None else None
-            if info is not None and info.key:
-                keys[service] = info.key
+            provider = cat.provider_of(service)
+            if provider is not None and provider.kind == "runpod":
+                continue
+            key = cat.key_of(service)
+            if key:
+                keys[service] = key
         return keys
 
 
