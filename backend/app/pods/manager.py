@@ -151,7 +151,10 @@ class PodManager:
         if rec is None or rec["status"] != "starting":
             return False
         rec["status"] = "running"
-        return await self.run_store.pod_update(rec_id, when_status="starting", status="running")
+        if not await self.run_store.pod_update(rec_id, when_status="starting", status="running"):
+            return False
+        # A stop may have moved the record while the write was awaited: it wins either way.
+        return self._active.get(rec_id, {}).get("status") == "running"
 
     def _runpod_service(self, service: str) -> tuple[ServiceInfo, ProviderInfo]:
         info = self.services.find(service)
@@ -199,10 +202,10 @@ class PodManager:
         try:
             pod = await client.create_pod(body)
         except RunPodError as e:
-            if e.status is not None and 400 <= e.status < 500:  # refused: RunPod made nothing
+            if e.status is not None and 400 <= e.status < 500 and e.status != 408:  # refused: nothing made
                 await self._set(rec_id, status="failed", stopped_at=self.clock(), last_error=str(e))
             else:
-                # Unreachable or 5xx: RunPod may have made the pod anyway. The record stays live,
+                # Unreachable, 408 or 5xx: RunPod may have made the pod anyway. The record stays live,
                 # blocking a second pod, until the background loop finds it by name.
                 await self._set(rec_id, status="stopping", stop_failing_since=self.clock(), last_error=str(e))
             raise PodError(f"{service}: RunPod could not create the pod ({e})") from None

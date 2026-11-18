@@ -411,3 +411,45 @@ async def test_stop_racing_the_running_write_wins(env):
     [rec] = await store.pods_where(run_id="run1")
     assert rec["status"] == "stopped"
     assert pods.running_for_run("run1") == []
+
+
+async def test_stop_after_the_running_write_still_wins(env):
+    """The other order: start's RUNNING write lands first, a stop changes memory before start resumes."""
+    pods, store, fake, _, _ = env
+    real_update = store.pod_update
+    stops = []
+
+    async def update(rec_id, **fields):
+        result = await real_update(rec_id, **fields)
+        if fields.get("status") == "running" and not stops:
+            stops.append(asyncio.create_task(pods.stop(rec_id)))
+            await asyncio.sleep(0)  # the stop marks the record stopping in memory
+        return result
+
+    store.pod_update = update
+    with pytest.raises(PodError) as ei:
+        await start(pods)
+    assert "stopped before it was ready" in str(ei.value)
+    await asyncio.gather(*stops)
+    assert fake.pods == {}
+    [rec] = await store.pods_where(run_id="run1")
+    assert rec["status"] == "stopped"
+    assert pods.running_for_run("run1") == []
+
+
+async def test_create_408_is_ambiguous(env):
+    pods, store, fake, _, _ = env
+    pods._transport = httpx.MockTransport(lambda req: httpx.Response(408, json={"title": "Request Timeout"}))
+    with pytest.raises(PodError):
+        await start(pods)
+    [rec] = await store.pods_where(run_id="run1")
+    assert rec["status"] == "stopping" and rec["pod_id"] is None
+
+
+async def test_create_429_is_definitive(env):
+    pods, store, fake, _, _ = env
+    pods._transport = httpx.MockTransport(lambda req: httpx.Response(429, json={"title": "Too Many Requests"}))
+    with pytest.raises(PodError):
+        await start(pods)
+    [rec] = await store.pods_where(run_id="run1")
+    assert rec["status"] == "failed"
