@@ -122,8 +122,10 @@ dies.
 - My call: **the service's price is the most a pod may cost.** If RunPod's hourly rate for the pod is
   higher than the service's price, TeamAI refuses to start it ("runpod-4090: RunPod charges $0.79/h,
   above the $0.69/h set in Settings → Services"). A RunPod service with no price can't start pods.
-- My call: a node run may have at most one pod per service at a time. A second `start_pod` for the
-  same service while the first pod is up is refused.
+- **One pod per service provider per run, at a time.** A service is one pod's configuration. While a
+  run has a RunPod pod up, any further `start_pod` in that run, from the same node or another, is
+  refused ("this run already has a RunPod pod running: <service>, started by <node>"). Once that pod
+  is stopped, a new one may start.
 - The approval pages show each RunPod service the node declares with its GPU and price, e.g. "RunPod
   1× RTX 4090, $0.69/h, started and stopped by TeamAI", and a new provider the proposal brings, as
   piece 2 shows new services.
