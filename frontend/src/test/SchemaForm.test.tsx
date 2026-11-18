@@ -139,7 +139,7 @@ describe('SchemaForm', () => {
       data: {
         providers: [{ name: 'anthropic', kind: 'anthropic', base_url: null, api_key_env: null, source: 'shared', local: false, key: 'env' }],
         models: [
-          { provider: 'anthropic', id: 'claude-opus-5-5', input_per_m: 5, output_per_m: 25, cache_write_per_m: null, cache_read_per_m: null, source: 'shared', shadows_shared: false, priced: true },
+          { provider: 'anthropic', id: 'claude-opus-5-5', input_per_m: 5, output_per_m: 25, cache_write_per_m: null, cache_read_per_m: null, per_image: null, per_input_image: null, per_second: null, source: 'shared', shadows_shared: false, priced: true },
         ],
         errors: { shared: null, local: null },
       },

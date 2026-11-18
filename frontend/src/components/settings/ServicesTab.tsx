@@ -2,14 +2,9 @@ import { useEffect, useId, useState } from 'react'
 import { api } from '../../api/client'
 import { useServices } from '../../store/services'
 import type { ModelSource, ServiceEntry } from '../../types'
-import { PriceInput } from './PriceInput'
+import { DOLLARS_ERR, PriceInput } from './PriceInput'
+import { SERVICE_KEY_CHIP } from './prices'
 
-const KEY_CHIP: Record<ServiceEntry['key_state'], { text: string; cls: string }> = {
-  set: { text: 'key set', cls: 'settings-chip-ok' },
-  none: { text: 'no key', cls: 'settings-chip-err' },
-  not_needed: { text: 'no key needed', cls: '' },
-}
-const PRICE_ERR = 'Enter a number of dollars, 0 or more; leave it empty for none.'
 const money = (v: number | null) => (v === null ? '—' : v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 }))
 const chargeText = (s: ServiceEntry) => (s.charge === 'hour' ? 'per hour' : `per ${s.per} ${s.unit ?? 'unit'}`)
 const isDrift = (m: string) => m.includes('changed on disk')
@@ -83,7 +78,7 @@ function ServiceEditor({ service, onClose }: { service?: ServiceEntry; onClose: 
         </>
       )}
       <span className="settings-edit-label">Price</span>
-      <PriceInput label="Price" value={price} errText={PRICE_ERR} onCommit={setPrice} onValidity={setPriceBad} />
+      <PriceInput label="Price" value={price} errText={DOLLARS_ERR} onCommit={setPrice} onValidity={setPriceBad} />
       <label htmlFor={`${id}-keyname`}>Key name</label>
       <input id={`${id}-keyname`} value={keyName} placeholder="e.g. SPEECH_API_KEY" onChange={(e) => setKeyName(e.target.value)} />
       <span className="settings-edit-label">File</span>
@@ -151,7 +146,7 @@ function DeleteAsk({ service, onDone }: { service: ServiceEntry; onDone: () => v
 function ServiceRow({ s }: { s: ServiceEntry }) {
   const [editing, setEditing] = useState(false)
   const [deleting, setDeleting] = useState(false)
-  const chip = KEY_CHIP[s.key_state]
+  const chip = SERVICE_KEY_CHIP[s.key_state]
   return (
     <>
       <tr data-testid={`service-${s.id}`}>

@@ -6,6 +6,7 @@ import type { ModelPrices } from '../types'
 import { PriceInput } from './settings/PriceInput'
 import { SettingsWindow } from './settings/SettingsWindow'
 import { KEY_CHIP } from './settings/ModelsTab'
+import { mediaLines } from './settings/prices'
 
 export const NOT_IN_CATALOG_NOTE = 'Not in Settings → Models: its cost is counted as $0.'
 export const NO_PRICE_NOTE = 'No price for this model. With a cap set, Start is refused until it has one.'
@@ -64,12 +65,18 @@ export function ModelDetails({ provider, model, locked }: { provider: string; mo
   }
 
   const chip = KEY_CHIP[p.key]
+  // The media prices ride along unchanged: a PUT replaces every price the model has.
   const current: ModelPrices = prices ?? {
     input_per_m: m.input_per_m,
     output_per_m: m.output_per_m,
     cache_write_per_m: m.cache_write_per_m,
     cache_read_per_m: m.cache_read_per_m,
+    per_image: m.per_image,
+    per_input_image: m.per_input_image,
+    per_second: m.per_second,
   }
+  const media = mediaLines(m)
+  const tokenPriced = COLS.some(([, field]) => m[field] !== null)
   const form = !m.priced || editing
   const anyBad = Object.values(bad).some(Boolean)
   const stop = (e: React.SyntheticEvent) => e.stopPropagation()
@@ -121,16 +128,26 @@ export function ModelDetails({ provider, model, locked }: { provider: string; mo
         </div>
       ) : (
         <div className="model-details-prices">
-          {COLS.map(([label, field]) => (
-            <span key={field}>
-              {label} <b>{money(m[field])}</b>
-            </span>
-          ))}
+          {(tokenPriced || !media.length) &&
+            COLS.map(([label, field]) => (
+              <span key={field}>
+                <span>{label}</span> <b>{money(m[field])}</b>
+              </span>
+            ))}
           {!locked && (
             <button type="button" onClick={() => setEditing(true)}>
               Edit
             </button>
           )}
+        </div>
+      )}
+      {media.length > 0 && (
+        <div className="model-details-prices">
+          {media.map(([label, text]) => (
+            <span key={label}>
+              <span>{label}</span> <b>{text}</b>
+            </span>
+          ))}
         </div>
       )}
       {error && <div className="model-details-warn">{error}</div>}

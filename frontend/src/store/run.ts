@@ -102,6 +102,15 @@ export interface RunData {
   pendingWrites: PendingWrite[]
   /** Operator wakes delivered and not yet answered by an emit or done. */
   openWakes: OpenWake[]
+  /** Paid services each node reported use of, summed over its iterations: quantity in the service's unit. */
+  services: Record<string, Record<string, ServiceUse>>
+  /** Each node's warnings (a refused or unpriced spend), once each, in arrival order. */
+  warnings: Record<string, string[]>
+}
+
+export interface ServiceUse {
+  quantity: number
+  cost: number
 }
 
 export type RunConnectionState = 'live' | 'stale' | 'closed'
@@ -155,6 +164,8 @@ export function initialRunData(): RunData {
     pendingInputs: [],
     pendingWrites: [],
     openWakes: [],
+    services: {},
+    warnings: {},
   }
 }
 
@@ -370,6 +381,12 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
         tokensOut: state.tokensOut + num(p.tokens_out),
       }
       if (!id) return next
+      if (typeof p.service === 'string') {
+        const mine = next.services[id] ?? {}
+        const use = mine[p.service] ?? { quantity: 0, cost: 0 }
+        const sum = { quantity: use.quantity + num(p.quantity), cost: use.cost + cost }
+        next.services = { ...next.services, [id]: { ...mine, [p.service]: sum } }
+      }
       const rowIdx = state.timeline.findLastIndex((r) => r.nodeId === id && r.iteration === e.iteration && r.kind !== 'note')
       if (rowIdx >= 0) {
         const timeline = [...state.timeline]
@@ -387,6 +404,11 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
     case 'log': {
       const line: LogLine = { ts: e.ts, level: String(p.level ?? 'info'), nodeId: id, message: String(p.message ?? '') }
       const log = state.log.length >= LOG_CAP ? [...state.log.slice(-(LOG_CAP - 1)), line] : [...state.log, line]
+      // Only ctx.warn logs at `warn`: kept apart from the capped log so the cost tab never loses one.
+      const seen = id ? (state.warnings[id] ?? []) : []
+      if (id && line.level === 'warn' && !seen.includes(line.message)) {
+        return { ...state, log, warnings: { ...state.warnings, [id]: [...seen, line.message] } }
+      }
       return { ...state, log }
     }
 

@@ -20,6 +20,9 @@ const model = (over: Partial<SettingsModel> & { provider: string; id: string }):
   output_per_m: null,
   cache_write_per_m: null,
   cache_read_per_m: null,
+  per_image: null,
+  per_input_image: null,
+  per_second: null,
   source: 'shared',
   shadows_shared: false,
   priced: false,
@@ -32,6 +35,8 @@ const payload = (): SettingsModels => ({
   models: [
     model({ provider: 'openai', id: 'gpt-5.5', input_per_m: 1.25, output_per_m: 10, cache_read_per_m: 0.125, priced: true }),
     model({ provider: 'openai', id: 'raw', source: 'local' }),
+    model({ provider: 'openai', id: 'img', per_image: 0.04, per_input_image: 0.01, per_second: { '480p': 0.115, '720p': 0.249 }, priced: true }),
+    model({ provider: 'openai', id: 'mixed', input_per_m: 1, per_image: 0.04, per_second: 0.1, priced: true }),
   ],
   errors: { shared: null, local: null },
 })
@@ -91,7 +96,43 @@ describe('ModelDetails', () => {
       output_per_m: null,
       cache_write_per_m: null,
       cache_read_per_m: null,
+      per_image: null,
+      per_input_image: null,
+      per_second: null,
       file: 'local',
+    })
+  })
+
+  it('model details lists per image and per second', () => {
+    render(<ModelDetails provider="openai" model="img" locked={false} />)
+    expect(screen.getByText('Per image')).toBeInTheDocument()
+    expect(screen.getByText('0.04')).toBeInTheDocument()
+    expect(screen.getByText('Per input image')).toBeInTheDocument()
+    expect(screen.getByText('0.01')).toBeInTheDocument()
+    expect(screen.getByText('Per second')).toBeInTheDocument()
+    expect(screen.getByText('480p 0.115, 720p 0.249')).toBeInTheDocument()
+    // a media-only model shows no token prices
+    expect(screen.queryByText('Input')).toBeNull()
+  })
+
+  it('saving token prices from ModelDetails keeps an existing per_image', async () => {
+    vi.mocked(api.putModel).mockResolvedValue(payload())
+    vi.mocked(api.models).mockResolvedValue({ providers: [], models: [] })
+    render(<ModelDetails provider="openai" model="mixed" locked={false} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    const input = screen.getByLabelText('Input')
+    await userEvent.clear(input)
+    await userEvent.type(input, '2{Enter}')
+    await userEvent.click(screen.getByRole('button', { name: 'Save price' }))
+    expect(api.putModel).toHaveBeenCalledWith('openai', 'mixed', {
+      input_per_m: 2,
+      output_per_m: null,
+      cache_write_per_m: null,
+      cache_read_per_m: null,
+      per_image: 0.04,
+      per_input_image: null,
+      per_second: 0.1,
+      file: 'shared',
     })
   })
 

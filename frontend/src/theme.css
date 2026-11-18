@@ -1164,3 +1164,21 @@ img.dw-clip { object-fit: contain; }
 .model-details-form .settings-price input { width: 100%; min-width: 0; box-sizing: border-box; text-align: left; }
 .model-details-form .settings-price .settings-err { max-width: 100%; text-align: left; }
 .model-details-actions { grid-column: 1 / -1; display: flex; flex-wrap: nowrap; gap: 6px; }
+
+/* media prices: a second row under a model in Settings → Models */
+.settings-media-price { margin-right: 14px; color: var(--mut); }
+.settings-media-price b { color: var(--txt); font-weight: 400; }
+.settings-media-edit { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: flex-start; color: var(--mut); }
+.settings-media-edit > label, .settings-media-sec { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.settings-media-rate { display: inline-flex; gap: 4px; align-items: center; }
+.settings-media-rate > input { width: 70px; }
+/* a node's paid services, under its config */
+.service-details { display: flex; flex-direction: column; gap: 6px; }
+/* a node proposal's services */
+.pp-services ul { margin: 4px 0; padding-left: 18px; }
+.pp-services li { margin: 2px 0; }
+.pp-services .pill { margin-left: 6px; }
+.pp-services .pp-was { margin-left: 0; }
+/* the cost tab's service lines and warnings, under their node */
+.rp-table .rp-service td { padding-left: 18px; color: var(--mut); }
+.rp-table .rp-warn td { padding-left: 18px; color: var(--run); }

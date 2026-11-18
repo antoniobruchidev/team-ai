@@ -1,6 +1,8 @@
 import { useState } from 'react'
 
 export const PRICE_ERR = 'Enter a number of dollars per 1M tokens, 0 or more; leave it empty for none.'
+/** For a price that is not per token: a service's, or a model's per image or per second. */
+export const DOLLARS_ERR = 'Enter a number of dollars, 0 or more; leave it empty for none.'
 
 /**
  * A USD-per-1M-tokens field. It commits on Enter and on blur: empty commits null,
