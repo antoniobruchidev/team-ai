@@ -68,6 +68,7 @@ class FakeRunPod:
         self.delete_fails = False
         self.limited: set[str] = set()  # pod ids whose calls answer 429
         self.lose_create = False  # make the pod, but answer 500
+        self.create_no_id = False  # make the pod, but answer 201 without its id
         self._n = 0
 
     def add(self, name, status="RUNNING", created="2026-11-18T10:00:00Z", pid=None):
@@ -98,6 +99,8 @@ class FakeRunPod:
             pid = self.add(body["name"], status="RUNNING")
             if self.lose_create:
                 return httpx.Response(500, json={"title": "Internal"})
+            if self.create_no_id:
+                return httpx.Response(201, json={k: v for k, v in self.pods[pid].items() if k != "id"})
             return httpx.Response(201, json=self.pods[pid])
         if req.method == "GET" and path == "/pods":
             return httpx.Response(200, json={"pods": list(self.pods.values())})
@@ -550,6 +553,22 @@ async def test_sweep_finishes_stops_of_runs_that_died(h):
     amb = await h.store.pod_get(amb["id"])
     assert amb["status"] == "stopped" and amb["pod_id"] is not None
     assert pods.running_for_run(run_a) == pods.running_for_run(run_b) == []
+
+
+async def test_create_answer_with_no_id_is_found_by_name_and_stopped(h):
+    run_id = await h.ended_run()
+    h.fake.create_no_id = True
+    with pytest.raises(PodError, match="no pod id"):
+        await h.pod(run_id)
+    [rec] = await h.store.pods_where(run_id=run_id)
+    assert rec["status"] == "stopping" and rec["pod_id"] is None  # RunPod made it: it holds the slot
+    with pytest.raises(PodError, match="already has a RunPod pod running"):
+        await h.pod(run_id)
+    [pod_id] = h.fake.pods
+    await h.later(60)
+    rec = await h.store.pod_get(rec["id"])
+    assert rec["pod_id"] == pod_id and rec["status"] == "stopped"
+    assert h.fake.pods == {}
 
 
 async def test_ambiguous_create_with_no_pod_settles_unbilled(h):

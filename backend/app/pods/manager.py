@@ -249,7 +249,9 @@ class PodManager:
                 raise PodError(f"{service}: RunPod could not create the pod ({e})") from None
             pod_id = pod.get("id")
             if not isinstance(pod_id, str) or not pod_id:
-                await self._set(rec_id, status="failed", stopped_at=self.clock(), last_error="no pod id")
+                # A yes with no id: the pod may exist. Like an unclear failure, the record waits for it
+                # by name.
+                await self._set(rec_id, status="stopping", stop_failing_since=self.clock(), last_error="no pod id")
                 raise PodError(f"{service}: RunPod returned no pod id")
             await self._set(rec_id, pod_id=pod_id)
         finally:
