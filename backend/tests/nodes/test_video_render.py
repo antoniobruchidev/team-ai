@@ -26,11 +26,13 @@ from app.nodes.builtin import register_builtin
 from app.nodes.builtin import video_render as vr
 from app.nodes.builtin.video_render import VideoRender
 from app.nodes.registry import Registry
-from app.providers.catalog import Catalog
+from app.providers.base import Usage
+from app.providers.catalog import Catalog, ModelInfo
 from app.render import ledger
 from app.render.providers import SEEDANCE_API, WAN_API
 from app.store.runs import RunStore
 from app.store.secrets import SecretStore
+from media_catalog import UsageRecorder, media_catalog
 from tests.engine.test_tool_edges import (  # noqa: F401
     FakeEscalations, _call, _done, _finished, _requested, provider,
 )
@@ -46,10 +48,11 @@ FRAME = b"\x89PNG frame bytes"
 # ---------------------------------------------------------------- fixtures
 
 
-class Ctx:
+class Ctx(UsageRecorder):
     """A RunContext stand-in: one per run, so run_state lasts for one run."""
 
-    def __init__(self, mounts):
+    def __init__(self, mounts, catalog=None):
+        super().__init__(catalog or media_catalog())
         self.run_id = "r1"
         self.node_id = "render"
         self.iteration = 0
@@ -577,6 +580,87 @@ async def test_reported_cost_recorded_beside_estimate(respx_mock, mounts, dirs):
     assert r["cost_estimate"] == pytest.approx(0.5)
     assert r["cost_reported"] == pytest.approx(0.47)
     assert out["cost"] == pytest.approx(0.5)
+
+
+# ---------------------------------------------------------------- prices from the model catalog
+
+
+async def _quote_and_run_in(ctx, spec, config):
+    n = node()
+    q = await n.quote(ctx, {"spec": spec}, config)
+    return q, await n.run(ctx, {"spec": spec}, config)
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_video_estimate_from_catalog_on_the_card(respx_mock, mounts, dirs):
+    ctx = Ctx(mounts, media_catalog(ModelInfo(id="ByteDance/Seedance-2.5", provider="together",
+                                              per_second={"720p": 0.3})))
+    q = await node().quote(ctx, {"spec": sd_spec()}, cfg())
+    assert q.cost_usd == pytest.approx(1.2)
+    assert respx_mock.calls.call_count == 0
+
+
+@pytest.mark.parametrize("provider, spec, model", [
+    ("seedance", sd_spec, "ByteDance/Seedance-2.5"),
+    ("wan", wan_spec, "Wan-AI/Wan2.7-I2V"),
+])
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_video_unpriced_refused_before_submit(respx_mock, mounts, dirs, provider, spec, model):
+    ctx = Ctx(mounts, media_catalog(drop=(model,)))
+    with pytest.raises(NodeError, match=f"^no known price for {model}; add one in Settings → Models$"):
+        await node().quote(ctx, {"spec": spec()}, cfg(provider))
+    with pytest.raises(NodeError, match=f"no known price for {model}; add one in Settings → Models"):
+        await node().run(ctx, {"spec": spec()}, cfg(provider))
+    assert respx_mock.calls.call_count == 0
+    assert list(dirs["hosted"].iterdir()) == []
+    assert ctx.usages == []
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_video_reported_cost_recorded(respx_mock, mounts, dirs):
+    served(respx_mock)
+    wan_ok(respx_mock, cost=0.47)
+    ctx = Ctx(mounts)
+    await _quote_and_run_in(ctx, wan_spec(), cfg("wan"))
+    assert ctx.usages == [(Usage(seconds=5, resolution="720P", reported_cost=0.47), "Wan-AI/Wan2.7-I2V", "deepinfra")]
+    assert ctx.cost == pytest.approx(0.47)
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_video_seedance_success_counts_the_catalog_price(respx_mock, mounts, dirs):
+    served(respx_mock)
+    seedance_ok(respx_mock)
+    ctx = Ctx(mounts)
+    await _quote_and_run_in(ctx, sd_spec(), cfg())
+    assert ctx.usages == [(Usage(seconds=4, resolution="720p"), "ByteDance/Seedance-2.5", "together")]
+    assert ctx.cost == pytest.approx(0.996)
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_video_ambiguous_records_estimate(respx_mock, mounts, dirs):
+    served(respx_mock)
+    respx_mock.post(SEEDANCE_API).mock(side_effect=httpx.ReadTimeout("slow"))
+    ctx = Ctx(mounts)
+    with pytest.raises(NodeError, match="billed"):
+        await _quote_and_run_in(ctx, sd_spec(), cfg())
+    assert ctx.usages == [(Usage(seconds=4, resolution="720p", reported_cost=0.996),
+                           "ByteDance/Seedance-2.5", "together")]
+    assert ctx.cost == pytest.approx(0.996)
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_video_resumed_download_is_not_counted_twice(respx_mock, mounts, dirs):
+    served(respx_mock)
+    _, _, cdn = seedance_ok(respx_mock)
+    cdn.mock(return_value=httpx.Response(500))
+    first = Ctx(mounts)
+    with pytest.raises(NodeError, match="download"):
+        await _quote_and_run_in(first, sd_spec(), cfg())
+    assert first.cost == pytest.approx(0.996)  # billed once the job completed, counted then
+    cdn.mock(return_value=httpx.Response(200, content=b"MP4"))
+    second = Ctx(mounts)
+    await _quote_and_run_in(second, sd_spec(), cfg())
+    assert second.usages == []  # the resumed download is no new charge
 
 
 def _predecessor(dirs, clip=b"CLIP-1"):

@@ -33,6 +33,8 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.nodes.base import NodeError, NodeType, Port, Quote, StorageMount
 from app.nodes.builtin.video_render import _content_name, _frame, _inside, _regular
+from app.providers.base import Usage
+from app.providers.catalog import Catalog
 from app.render import hosting
 from app.render.providers import Ambiguous, Rejected, SpecError, _submit
 from app.store.secrets import SecretStore
@@ -50,16 +52,7 @@ DEEPINFRA_IN_SCHEMA = {
     DEEPINFRA_MODEL: frozenset({"prompt", "image", "aspect_ratio", "seed", "webhook"}),
 }
 MAX_SOURCE_BYTES = 20 * 1024 * 1024
-# USD per image, from Together's published list. Unverified against the live price page:
-# the price card shows the number used, and `price_per_image` in the config overrides it.
-PRICES = {
-    KONTEXT_PRO: 0.04,
-    "black-forest-labs/FLUX.1-kontext-max": 0.08,
-    "black-forest-labs/FLUX.1-kontext-dev": 0.025,
-    DEEPINFRA_MODEL: 0.067,  # output at 1K (1120 tokens); 512: 0.045, 2K: 0.101, 4K: 0.151
-}
-# nano-banana-2 bills 1120 tokens ($0.067) per input image on top of the output.
-DEEPINFRA_INPUT_IMAGE_PRICES = {DEEPINFRA_MODEL: 0.067}
+INPUT_IMAGES = 1  # every call sends exactly one source image
 SPEC_KEYS = {"image", "instruction", "out"}
 SUBMIT_TIMEOUT_S = 180.0
 MAX_INSTRUCTION = 2000
@@ -111,14 +104,19 @@ class ImageEditConfig(BaseModel):
     def unique(self) -> bool:
         return self.unique_out if self.unique_out is not None else self.provider == "deepinfra"
 
-    def price(self) -> float | None:
-        """USD per call. `price_per_image` overrides the whole call; otherwise DeepInfra adds its input image."""
+    def price(self, catalog: Catalog) -> float | None:
+        """USD per call. `price_per_image` overrides the whole call; otherwise the model catalog's
+        `per_image` (Settings → Models), plus its `per_input_image` for the one source image."""
         if self.price_per_image is not None:
             return self.price_per_image
-        base = PRICES.get(self.resolved_model)
-        if base is None or self.provider != "deepinfra":
-            return base
-        return round(base + DEEPINFRA_INPUT_IMAGE_PRICES.get(self.resolved_model, 0.0), 6)
+        info = catalog.find(self.provider, self.resolved_model)
+        if info is None or not info.per_image:
+            return None
+        return round(info.per_image + INPUT_IMAGES * (info.per_input_image or 0), 6)
+
+    def usage(self) -> Usage:
+        """What one successful call bills; an overriding `price_per_image` is the call's whole cost."""
+        return Usage(images=1, input_images=INPUT_IMAGES, reported_cost=self.price_per_image)
 
 
 @dataclass
@@ -266,7 +264,7 @@ class ImageEdit(NodeType):
         self._token(config.secret)
         if type(self).client_factory is None:
             raise NodeError("the network client is not available")
-        price = config.price()
+        price = config.price(ctx.catalog)
         if price is None:
             raise NodeError(f"model {config.resolved_model}: no known price; set price_per_image in the config")
         mounts = self._mounts(ctx, config)
@@ -344,6 +342,7 @@ class ImageEdit(NodeType):
             except Exception as e:  # noqa: BLE001 - after sending, anything unexpected may be billed
                 raise NodeError(f"the request may have been billed (unexpected {type(e).__name__}); "
                                 "it is not resubmitted") from None
+            ctx.usage(config.usage(), config.resolved_model, config.provider)  # answered: billed
             first = _first_image(body)
             if isinstance(first, str) and first.startswith("https://"):
                 try:  # the result is hosted by the provider: fetching it costs nothing more

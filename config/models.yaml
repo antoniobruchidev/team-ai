@@ -24,7 +24,8 @@ providers:
   fake:
     kind: fake
 
-# Prices are USD per 1M tokens.
+# Prices are USD per 1M tokens; image and video models use per_image, per_input_image and
+# per_second (USD, a number or a map keyed by the provider's resolution label).
 models:
   - id: claude-opus-5-5
     provider: anthropic
@@ -52,3 +53,24 @@ models:
     provider: fake
   - id: fake-slow
     provider: fake
+  # Image edit (Together's published list; nano-banana-2 at its 1K default size).
+  - id: black-forest-labs/FLUX.1-kontext-pro
+    provider: together
+    per_image: 0.04
+  - id: black-forest-labs/FLUX.1-kontext-max
+    provider: together
+    per_image: 0.08
+  - id: black-forest-labs/FLUX.1-kontext-dev
+    provider: together
+    per_image: 0.025
+  - id: google/nano-banana-2
+    provider: deepinfra
+    per_image: 0.067
+    per_input_image: 0.067
+  # Video render: USD per second of video, by resolution.
+  - id: ByteDance/Seedance-2.5
+    provider: together
+    per_second: {"480p": 0.115, "720p": 0.249}
+  - id: Wan-AI/Wan2.7-I2V
+    provider: deepinfra
+    per_second: {"720P": 0.10, "1080P": 0.15}

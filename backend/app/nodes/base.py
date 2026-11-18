@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from app.engine.events import EventType
 from app.providers.base import ToolSpec, Usage
+from app.providers.catalog import Catalog
 
 PortType = Literal["text", "json", "list", "documents", "messages", "number", "boolean", "storage", "any"]
 
@@ -83,6 +84,11 @@ class RunContext(Protocol):
     async def provider(self, name: str) -> Any: ...
 
     def usage(self, usage: Usage, model: str, provider: str) -> None: ...
+
+    @property
+    def catalog(self) -> Catalog:
+        """The model catalog `usage` prices with (Settings → Models): read prices here, never from a copy."""
+        ...
 
     def spend(self, service: str, quantity: float) -> None:
         """Report use of a paid service; the run prices it and adds it to the totals."""

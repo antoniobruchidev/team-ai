@@ -6,9 +6,11 @@ import pytest
 import respx
 
 from app.render import providers as P
+from app.providers.catalog import ModelInfo
 from app.render.providers import (
     PROVIDERS, SEEDANCE, WAN, Ambiguous, Rejected, SpecError,
 )
+from media_catalog import media_catalog
 
 TOKEN = "sk-secret-123"
 
@@ -89,12 +91,36 @@ def test_valid_specs_and_boundaries():
     WAN.validate(p)
 
 
+CAT = media_catalog()
+
+
 def test_estimates():
-    assert SEEDANCE.estimate(sd()) == pytest.approx(0.996)
-    assert SEEDANCE.estimate(sd(resolution="480p", seconds="10")) == pytest.approx(1.15)
-    assert WAN.estimate(wan(resolution="720P", duration=5)) == pytest.approx(0.5)
-    assert WAN.estimate(wan(resolution="1080P", duration=10)) == pytest.approx(1.5)
-    assert WAN.estimate(wan()) == pytest.approx(0.5)  # defaults
+    assert SEEDANCE.estimate(sd(), CAT) == pytest.approx(0.996)
+    assert SEEDANCE.estimate(sd(resolution="480p", seconds="10"), CAT) == pytest.approx(1.15)
+    assert WAN.estimate(wan(resolution="720P", duration=5), CAT) == pytest.approx(0.5)
+    assert WAN.estimate(wan(resolution="1080P", duration=10), CAT) == pytest.approx(1.5)
+    assert WAN.estimate(wan(), CAT) == pytest.approx(0.5)  # defaults
+
+
+def test_video_estimate_from_catalog():
+    cat = media_catalog(
+        ModelInfo(id="ByteDance/Seedance-2.5", provider="together", per_second={"480p": 0.2, "720p": 0.3}),
+        ModelInfo(id="Wan-AI/Wan2.7-I2V", provider="deepinfra", per_second=0.12),
+    )
+    assert SEEDANCE.estimate(sd(), cat) == pytest.approx(1.2)
+    assert SEEDANCE.estimate(sd(resolution="480p", seconds="10"), cat) == pytest.approx(2.0)
+    assert WAN.estimate(wan(resolution="1080P", duration=10), cat) == pytest.approx(1.2)  # one flat price
+    assert (SEEDANCE.catalog_provider, SEEDANCE.model(sd())) == ("together", "ByteDance/Seedance-2.5")
+    assert (WAN.catalog_provider, WAN.model(wan())) == ("deepinfra", "Wan-AI/Wan2.7-I2V")
+
+
+def test_video_estimate_without_a_price_is_none():
+    assert SEEDANCE.estimate(sd(), media_catalog(drop=("ByteDance/Seedance-2.5",))) is None
+    only_480 = media_catalog(ModelInfo(id="ByteDance/Seedance-2.5", provider="together",
+                                       per_second={"480p": 0.115}))
+    assert SEEDANCE.estimate(sd(), only_480) is None  # 720p has no price
+    assert SEEDANCE.estimate(sd(resolution="480p"), only_480) == pytest.approx(0.46)
+    assert WAN.estimate(wan(), media_catalog(drop=("Wan-AI/Wan2.7-I2V",))) is None
 
 
 def test_registry():
@@ -245,13 +271,13 @@ async def test_poll_failed_and_never_rejected(mock):
 
 def test_estimate_never_keyerrors():
     with pytest.raises(SpecError):
-        WAN.estimate(wan(resolution="480P"))
+        WAN.estimate(wan(resolution="480P"), CAT)
     bad = sd()
     del bad["resolution"]
     with pytest.raises(SpecError):
-        SEEDANCE.estimate(bad)
+        SEEDANCE.estimate(bad, CAT)
     with pytest.raises(SpecError):
-        SEEDANCE.estimate(sd(resolution="480P"))
+        SEEDANCE.estimate(sd(resolution="480P"), CAT)
 
 
 async def test_poll_blank_token_sends_nothing(mock):

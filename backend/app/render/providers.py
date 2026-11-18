@@ -5,6 +5,9 @@ Money safety rules enforced here, at the lowest layer:
 - HTTP 4xx -> Rejected (refused, no job).  Everything else that is not a clean,
   well-formed 2xx -> Ambiguous (the provider may have accepted and billed).
 - Secrets and headers never reach logs, exception text or `.detail`.
+
+Prices come from the model catalog (Settings → Models), never from this module: `estimate`
+is None when the catalog has no per-second price for the model at the chosen resolution.
 """
 
 from __future__ import annotations
@@ -13,15 +16,19 @@ import copy
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import httpx
 
+if TYPE_CHECKING:
+    from app.providers.catalog import Catalog
+
 SEEDANCE_API = "https://api.together.xyz/v2/videos"
 SEEDANCE_MODEL = "ByteDance/Seedance-2.5"
-WAN_API = "https://api.deepinfra.com/v1/inference/Wan-AI/Wan2.7-I2V"
-SEEDANCE_PRICE = {"480p": 0.115, "720p": 0.249}
-WAN_PRICE = {"720P": 0.10, "1080P": 0.15}
+WAN_MODEL = "Wan-AI/Wan2.7-I2V"
+WAN_API = "https://api.deepinfra.com/v1/inference/" + WAN_MODEL
+SEEDANCE_RESOLUTIONS = frozenset({"480p", "720p"})
+WAN_RESOLUTIONS = frozenset({"720P", "1080P"})
 WAN_TIMEOUT_S = 900.0
 SEEDANCE_TIMEOUT_S = 60.0
 POLL_TIMEOUT_S = 30.0
@@ -63,11 +70,14 @@ class Outcome:
 class Provider(Protocol):
     name: str
     secret: str
+    catalog_provider: str  # the provider name its model has in the model catalog
 
     def frame_fields(self, payload: dict) -> list[tuple[str, str]]: ...
     def with_urls(self, payload: dict, urls: dict[str, str]) -> dict: ...
     def validate(self, payload: dict) -> None: ...
-    def estimate(self, payload: dict) -> float: ...
+    def model(self, payload: dict) -> str: ...
+    def resolution(self, payload: dict) -> str: ...
+    def estimate(self, payload: dict, catalog: Catalog) -> float | None: ...
     def seconds(self, payload: dict) -> int: ...
     async def submit(self, payload: dict, token: str, client: httpx.AsyncClient) -> Outcome: ...
     async def poll(self, job_id: str, token: str, client: httpx.AsyncClient) -> Outcome: ...
@@ -100,6 +110,14 @@ def _need(cond: bool, msg: str) -> None:
 
 def _headers(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+
+
+def _estimate(provider: Provider, payload: dict, catalog: Catalog) -> float | None:
+    """Seconds x the catalog's per-second price at the payload's resolution; None when unpriced."""
+    secs = provider.seconds(payload)  # validates first: bad resolution -> SpecError
+    info = catalog.find(provider.catalog_provider, provider.model(payload))
+    price = info.per_second_for(provider.resolution(payload)) if info is not None else 0
+    return round(price * secs, 6) if price else None
 
 
 def _check_token(token: str) -> None:
@@ -164,6 +182,7 @@ async def _submit(client, url, token, payload, timeout) -> dict:
 class _Seedance:
     name = "seedance"
     secret = "TOGETHER_API_KEY"
+    catalog_provider = "together"
     _keys = {"model", "prompt", "resolution", "seconds", "media"}
 
     def _frames(self, payload: dict) -> list:
@@ -188,7 +207,7 @@ class _Seedance:
         _need(payload.get("model") == SEEDANCE_MODEL, f"model must be {SEEDANCE_MODEL}")
         p = payload.get("prompt")
         _need(isinstance(p, str) and p.strip() != "", "prompt is required")
-        _need(payload.get("resolution") in SEEDANCE_PRICE, "resolution must be 480p or 720p")
+        _need(payload.get("resolution") in SEEDANCE_RESOLUTIONS, "resolution must be 480p or 720p")
         s = payload.get("seconds")
         _need(isinstance(s, str) and re.fullmatch(r"[1-9][0-9]{0,2}", s) is not None,
               "seconds must be an integer string")
@@ -210,9 +229,14 @@ class _Seedance:
         self.validate(payload)
         return int(payload["seconds"])
 
-    def estimate(self, payload: dict) -> float:
-        secs = self.seconds(payload)  # validates first: bad resolution -> SpecError
-        return round(SEEDANCE_PRICE[payload["resolution"]] * secs, 6)
+    def model(self, payload: dict) -> str:
+        return SEEDANCE_MODEL
+
+    def resolution(self, payload: dict) -> str:
+        return payload["resolution"]
+
+    def estimate(self, payload: dict, catalog: Catalog) -> float | None:
+        return _estimate(self, payload, catalog)
 
     def _outcome(self, body: dict) -> Outcome:
         status = body.get("status")
@@ -267,6 +291,7 @@ def build_payload(payload: dict) -> dict:
 class _Wan:
     name = "wan"
     secret = "DEEPINFRA_TOKEN"
+    catalog_provider = "deepinfra"
     _keys = {"prompt", "negative_prompt", "first_frame", "last_frame", "first_clip", "duration",
              "resolution", "seed", "prompt_extend", "watermark"}
 
@@ -290,7 +315,7 @@ class _Wan:
             _need(isinstance(n, str) and len(n) <= 500, "negative_prompt must be at most 500 characters")
         _need(_is_int(body["duration"]) and 2 <= body["duration"] <= 15,
               "duration must be an integer between 2 and 15")
-        _need(body["resolution"] in WAN_PRICE, "resolution must be 720P or 1080P")
+        _need(body["resolution"] in WAN_RESOLUTIONS, "resolution must be 720P or 1080P")
         _need(isinstance(body["prompt_extend"], bool), "prompt_extend must be a boolean")
         _need(isinstance(body["watermark"], bool), "watermark must be a boolean")
         if "seed" in body:
@@ -309,9 +334,14 @@ class _Wan:
         self.validate(payload)
         return build_payload(payload)["duration"]
 
-    def estimate(self, payload: dict) -> float:
-        secs = self.seconds(payload)  # validates first: bad resolution -> SpecError
-        return round(WAN_PRICE[build_payload(payload)["resolution"]] * secs, 6)
+    def model(self, payload: dict) -> str:
+        return WAN_MODEL
+
+    def resolution(self, payload: dict) -> str:
+        return build_payload(payload)["resolution"]
+
+    def estimate(self, payload: dict, catalog: Catalog) -> float | None:
+        return _estimate(self, payload, catalog)
 
     async def submit(self, payload: dict, token: str, client: httpx.AsyncClient) -> Outcome:
         self.validate(payload)
