@@ -17,6 +17,8 @@ Both steps are in `Settings → Services` (see [Paid services](services.md) for 
 A library node lists the RunPod services it may use in its spec `services`. Its code then has two functions:
 
 - `start_pod(service, spec)` creates the pod, waits until it runs (up to 15 minutes) and returns `pod_id`, `ports` and `proxy_url`. `spec` can hold `image` (required), `ports` (a list such as `["8888/http"]`), `disk_gb` (1 to 2000) and `env` (names to strings). Anything about the GPU comes from the service, not from the node. `proxy_url` is RunPod's address for the first HTTP port.
+- `list_pod_templates(service)` returns the RunPod templates the provider's key can read (it needs the templates read-only scope; without it the call fails and says so). Each entry has `id`, `name`, `image`, `ports`, `disk_gb`, `category`, `serverless` and `env_names`. Env values and readmes are never passed on. Listing creates nothing and costs nothing.
+- `start_pod(service, {"template_id": id})` launches a template instead of an image (give one or the other, not both). `ports`, `disk_gb` and `env` may still be given. TeamAI checks first that the template is visible to the key, is not a serverless template and names an image; a refused template makes no pod and no record. The GPU, the price ceiling, the one-pod-per-run rule, cleanup and billing are the same as for an image launch.
 - `stop_pod(pod_id)` terminates a pod this node started and returns `True` once RunPod confirms it is gone.
 
 ```python

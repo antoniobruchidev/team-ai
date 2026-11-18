@@ -126,6 +126,12 @@ class LibraryNodeType(NodeType):
                                            service, request.get("spec"))
                     started.add(pod["pod_id"])
                     return pod
+                if op == "templates":
+                    service = request.get("service")
+                    if not isinstance(service, str) or service not in pod_services:
+                        shown = str(service)[:SERVICE_ID_SHOWN]
+                        raise RuntimeError(f"{shown} is not a RunPod service this node declares")
+                    return await pods.list_templates(service)
                 if op == "stop":
                     pod_id = request.get("pod_id")
                     if not isinstance(pod_id, str) or pod_id not in started:
