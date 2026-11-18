@@ -177,6 +177,11 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
         "catalog goes in new_services as {id: {title, charge: hour|unit, unit, per, price, key}}, "
         "with the price taken from the service's public pricing and the source named in why; if the "
         "service charges in a way neither kind fits, file a ticket instead of proposing. "
+        "A service under a provider names it with provider and has no key of its own; a provider the "
+        "catalog lacks goes in new_providers as {id: {title, kind: plain|runpod, key}}. A RunPod "
+        "service (provider of kind runpod) is charged by the hour and gives gpu: {type, count}; "
+        "TeamAI starts and stops its pods and holds the RunPod key, which the node never gets. "
+        "timeout_minutes: how long one run of the node may take (default 5, at most 1440). "
         "why (>= 200 characters): the goal, what is missing, how "
         "the graph changes, what you tried.",
         _schema({"name": _STR, "title": _STR, "description": _STR,
@@ -191,8 +196,12 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                  "services": {"type": "array", "items": _STR},
                  "new_services": {"type": "object", "additionalProperties": _schema(
                      {"title": _STR, "charge": {"type": "string", "enum": ["hour", "unit"]},
-                      "unit": _STR, "per": _INT, "price": {"type": "number"}, "key": _STR},
-                     ("charge",))}},
+                      "unit": _STR, "per": _INT, "price": {"type": "number"}, "key": _STR,
+                      "provider": _STR, "gpu": _schema({"type": _STR, "count": _INT}, ("type",))},
+                     ("charge",))},
+                 "new_providers": {"type": "object", "additionalProperties": _schema(
+                     {"title": _STR, "kind": {"type": "string", "enum": ["plain", "runpod"]}, "key": _STR})},
+                 "timeout_minutes": {"type": "integer", "minimum": 1, "maximum": 1440}},
                 ("name", "title", "description", "inputs", "outputs", "code", "effect", "why", "reach")),
         True,
     ),
@@ -583,19 +592,22 @@ class HarnessMcp:
         secrets: list | None = None, packages: list | None = None, replaces: int | None = None,
         network: bool | None = None, limits: dict | None = None, lan: bool | None = None,
         host_ports: list | None = None, services: list | None = None,
-        new_services: dict | None = None,
+        new_services: dict | None = None, new_providers: dict | None = None,
+        timeout_minutes: int | None = None,
     ) -> dict:
         spec = {"name": name, "title": title, "description": description, "inputs": inputs,
                 "outputs": outputs, "code": code, "effect": effect}
         for key, value in (("config_schema", config_schema), ("secrets", secrets), ("packages", packages),
                            ("network", network), ("lan", lan), ("host_ports", host_ports),
-                           ("limits", limits), ("services", services)):
+                           ("limits", limits), ("services", services), ("timeout_minutes", timeout_minutes)):
             if value is not None:
                 spec[key] = value
         body = {"kind": "node", "spec": spec, "replaces": replaces,
                 "case": {"why": why, "reach": reach, "effect": effect}}
         if new_services is not None:
             body["new_services"] = new_services
+        if new_providers is not None:
+            body["new_providers"] = new_providers
         return await self._req("POST", f"{self._wf_path}/proposals", json=body)
 
 

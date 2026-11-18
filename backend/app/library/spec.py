@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.engine.graph import slugify
 from app.nodes.base import PortType
@@ -43,6 +43,7 @@ class LibrarySpec(BaseModel):
     lan: bool = False  # the home network; only with network
     host_ports: list[int] = []  # TCP ports of this machine's own addresses; only with network
     limits: dict = {}
+    timeout_minutes: int = Field(default=5, ge=1, le=1440)  # how long one run of the node may take
 
     @field_validator("host_ports")
     @classmethod

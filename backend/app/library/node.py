@@ -15,6 +15,7 @@ from app.store.secrets import SecretStore
 SERVICE_ID_SHOWN = 64  # characters of an undeclared service id a refusal names
 REFUSED_MAX = 20  # distinct undeclared-service refusals warned about per node run
 REFUSED_MORE = "spend refused: more reports refused"
+MINUTE_S = 60  # seconds in one minute of a node's time limit
 
 
 class LibraryNodeType(NodeType):
@@ -95,7 +96,7 @@ class LibraryNodeType(NodeType):
         has_storage = any(p.type == "storage" for p in self.inputs)
         storage = ctx.storage_mounts(self, config) if has_storage else []
         return await run_python(
-            spec.code, inputs, [o.name for o in spec.outputs], 300,
+            spec.code, inputs, [o.name for o in spec.outputs], spec.timeout_minutes * MINUTE_S,
             on_log=lambda m: ctx.log(m), cancelled=ctx.cancelled, goal=ctx.goal,
             python=python, extra={"config": config.model_dump()}, secrets=values,
             limits=Limits.parse(spec.limits), network=spec.network,

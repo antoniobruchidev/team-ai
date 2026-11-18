@@ -692,6 +692,26 @@ async def test_mcp_propose_node_passes_services():
     assert "new_services" in desc and "spend(" in desc
 
 
+async def test_mcp_propose_node_passes_providers_and_time_limit():
+    rec = _Recorder()
+    mcp = HarnessMcp(rec, "flow", None)
+    providers = {"runpod": {"title": "RunPod", "kind": "runpod", "key": "RUNPOD_API_KEY"}}
+    new = {"runpod-4090": {"title": "RTX 4090", "charge": "hour", "price": 0.69, "provider": "runpod",
+                           "gpu": {"type": "NVIDIA GeForce RTX 4090", "count": 1}}}
+    await mcp.tool_propose_node(**NODE_ARGS, services=["runpod-4090"], new_services=new,
+                                new_providers=providers, timeout_minutes=180)
+    [(_, _, body)] = rec.calls
+    assert body["new_providers"] == providers and body["new_services"] == new
+    assert body["spec"]["timeout_minutes"] == 180
+    await mcp.tool_propose_node(**NODE_ARGS)
+    assert "new_providers" not in rec.calls[1][2] and "timeout_minutes" not in rec.calls[1][2]["spec"]
+    from app.operator.mcp_server import TOOLS
+    desc, schema, _ = TOOLS["propose_node"]
+    assert {"new_providers", "timeout_minutes"} <= set(schema["properties"])
+    assert {"provider", "gpu"} <= set(schema["properties"]["new_services"]["additionalProperties"]["properties"])
+    assert "new_providers" in desc and "timeout_minutes" in desc
+
+
 async def test_stop_run_passes_the_reason(api, owner):
     await _save(owner, [{"id": "ask", "type": "human_input", "config": {"prompt": "?"}}],
                 [{"id": "e1", "source": "ask", "source_port": "value", "target": "goal",
