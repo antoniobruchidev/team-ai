@@ -14,6 +14,11 @@ vi.mock('../api/client', async (importOriginal) => {
       moveService: vi.fn(),
       putServiceKey: vi.fn(),
       deleteServiceKey: vi.fn(),
+      putServiceProvider: vi.fn(),
+      deleteServiceProvider: vi.fn(),
+      moveServiceProvider: vi.fn(),
+      putServiceProviderKey: vi.fn(),
+      deleteServiceProviderKey: vi.fn(),
     },
   }
 })
@@ -21,7 +26,7 @@ vi.mock('../api/client', async (importOriginal) => {
 import { ApiError, api } from '../api/client'
 import { ServicesTab } from '../components/settings/ServicesTab'
 import { useServices } from '../store/services'
-import type { ServiceEntry, ServicesResponse } from '../types'
+import type { ProviderEntry, ServiceEntry, ServicesResponse } from '../types'
 
 const svc = (over: Partial<ServiceEntry> & { id: string }): ServiceEntry => ({
   title: over.id,
@@ -40,8 +45,33 @@ const payload = (): ServicesResponse => ({
     svc({ id: 'tts', title: 'Speech', charge: 'unit', unit: 'characters', per: 1000, price: 0.3, key: 'TTS_KEY', key_state: 'set', source: 'local' }),
     svc({ id: 'maps', title: 'Maps', charge: 'unit', unit: 'request', key: 'MAPS_KEY', key_state: 'none' }),
   ],
+  providers: [],
   errors: [],
 })
+const prov = (over: Partial<ProviderEntry> & { id: string }): ProviderEntry => ({
+  title: over.id,
+  kind: 'plain',
+  key: null,
+  source: 'local',
+  key_state: 'not_needed',
+  ...over,
+})
+const withProviders = (): ServicesResponse => ({
+  providers: [
+    prov({ id: 'speechco', title: 'SpeechCo', key: 'SPEECH_KEY', key_state: 'set' }),
+    prov({ id: 'runpod', title: 'RunPod', kind: 'runpod', key: 'RUNPOD_API_KEY', key_state: 'none', source: 'shared' }),
+  ],
+  services: [
+    svc({ id: 'tts', title: 'Speech', charge: 'unit', unit: 'characters', per: 1000, price: 0.3, provider: 'speechco' }),
+    svc({ id: 'gpu4090', title: 'RTX pod', price: 0.69, provider: 'runpod', gpu: { type: 'NVIDIA GeForce RTX 4090', count: 1 } }),
+    svc({ id: 'maps', title: 'Maps', price: 1 }),
+  ],
+  errors: [],
+})
+const useProviders = () => {
+  vi.mocked(api.services).mockResolvedValue(withProviders())
+  useServices.setState({ data: withProviders(), error: null })
+}
 const row = (id: string) => screen.getByTestId(`service-${id}`)
 
 beforeEach(() => {
@@ -89,6 +119,8 @@ describe('ServicesTab', () => {
       per: 100,
       price: 1.5,
       key: 'OCR_KEY',
+      provider: null,
+      gpu: null,
       file: 'local',
       create: true,
     })
@@ -153,5 +185,95 @@ describe('ServicesTab', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('down')
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(await screen.findByTestId('service-gpu')).toBeTruthy()
+  })
+
+  it('groups services under their provider', () => {
+    useProviders()
+    render(<ServicesTab />)
+    const sp = screen.getByTestId('provider-speechco')
+    expect(within(sp).getByText('SpeechCo')).toBeTruthy()
+    expect(within(sp).getByText('plain')).toBeTruthy()
+    expect(within(sp).getByText('this machine')).toBeTruthy()
+    expect(within(sp).getByText('key set')).toBeTruthy()
+    expect(within(sp).getByTestId('service-tts')).toBeTruthy()
+    const rp = screen.getByTestId('provider-runpod')
+    expect(within(rp).getByText('RunPod', { selector: '.settings-chip' })).toBeTruthy()
+    expect(within(rp).getAllByText('shared').length).toBeGreaterThan(0)
+    expect(within(rp).getByText('no key')).toBeTruthy()
+    expect(within(rp).getByTestId('service-gpu4090')).toBeTruthy()
+    expect(within(rp).queryByTestId('service-tts')).toBeNull()
+    const none = screen.getByTestId('provider-none')
+    expect(within(none).getByText('No provider')).toBeTruthy()
+    expect(within(none).getByTestId('service-maps')).toBeTruthy()
+    expect(within(none).queryByTestId('service-tts')).toBeNull()
+  })
+
+  it('provider key is write-only', async () => {
+    useProviders()
+    vi.mocked(api.putServiceProviderKey).mockResolvedValue(withProviders())
+    render(<ServicesTab />)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit provider speechco' }))
+    const field = screen.getByLabelText('Key value') as HTMLInputElement
+    expect(field.type).toBe('password')
+    await userEvent.type(field, 'sekret')
+    await userEvent.click(screen.getByRole('button', { name: 'Save key' }))
+    expect(api.putServiceProviderKey).toHaveBeenCalledWith('speechco', 'sekret')
+    expect((screen.getByLabelText('Key value') as HTMLInputElement).value).toBe('')
+    expect(document.body.innerHTML).not.toContain('sekret')
+    await userEvent.click(screen.getByRole('button', { name: 'Forget' }))
+    expect(api.deleteServiceProviderKey).toHaveBeenCalledWith('speechco')
+  })
+
+  it('a service under a provider has no key field', async () => {
+    useProviders()
+    render(<ServicesTab />)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit tts' }))
+    expect(screen.queryByLabelText('Key value')).toBeNull()
+    expect(screen.queryByLabelText('Key name')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save key' })).toBeNull()
+  })
+
+  it('runpod service form asks for gpu not unit', async () => {
+    useProviders()
+    vi.mocked(api.putService).mockResolvedValue(withProviders())
+    render(<ServicesTab />)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit gpu4090' }))
+    expect((screen.getByLabelText('GPU type') as HTMLInputElement).value).toBe('NVIDIA GeForce RTX 4090')
+    expect((screen.getByLabelText('GPU count') as HTMLInputElement).value).toBe('1')
+    expect(screen.queryByLabelText('Unit')).toBeNull()
+    expect(screen.queryByLabelText('Per')).toBeNull()
+    expect(screen.queryByLabelText('Charge')).toBeNull()
+    await userEvent.clear(screen.getByLabelText('GPU count'))
+    await userEvent.type(screen.getByLabelText('GPU count'), '2')
+    await userEvent.click(screen.getByRole('button', { name: 'Save service' }))
+    expect(api.putService).toHaveBeenCalledWith('gpu4090', {
+      title: 'RTX pod',
+      charge: 'hour',
+      unit: null,
+      per: 1,
+      price: 0.69,
+      key: null,
+      provider: 'runpod',
+      gpu: { type: 'NVIDIA GeForce RTX 4090', count: 2 },
+      file: 'shared',
+      create: false,
+    })
+  })
+
+  it('adds a provider', async () => {
+    vi.mocked(api.putServiceProvider).mockResolvedValue(withProviders())
+    render(<ServicesTab />)
+    await userEvent.click(screen.getByRole('button', { name: '+ Provider' }))
+    await userEvent.type(screen.getByLabelText('Id'), 'runpod')
+    await userEvent.selectOptions(screen.getByLabelText('Kind'), 'runpod')
+    await userEvent.type(screen.getByLabelText('Key name'), 'RUNPOD_API_KEY')
+    await userEvent.click(screen.getByRole('button', { name: 'Save provider' }))
+    expect(api.putServiceProvider).toHaveBeenCalledWith('runpod', {
+      title: '',
+      kind: 'runpod',
+      key: 'RUNPOD_API_KEY',
+      file: 'local',
+      create: true,
+    })
   })
 })

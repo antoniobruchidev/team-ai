@@ -36,7 +36,7 @@ export const SERVICE_KEY_CHIP: Record<ServiceEntry['key_state'], { text: string;
   not_needed: { text: 'no key needed', cls: '' },
 }
 
-const dollars = (v: number) => `$${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`
+export const dollars = (v: number) => `$${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`
 
 /** `$1.50 per 1000 page`, `$0.40 per hour`, or `no price`. */
 export function servicePrice(s: ServiceFields): string {

@@ -5,6 +5,7 @@ import type {
   ModelPrices,
   ModelsResponse,
   ModelSource,
+  ProviderBody,
   ServiceBody,
   ServicesResponse,
   SettingsModels,
@@ -129,6 +130,16 @@ export const api = {
   moveService: (id: string, to: ModelSource) => request<ServicesResponse>('POST', `${SS}/move`, { id, to }),
   putServiceKey: (id: string, value: string) => request<ServicesResponse>('PUT', `${SS}/services/${enc(id)}/key`, { value }),
   deleteServiceKey: (id: string) => request<ServicesResponse>('DELETE', `${SS}/services/${enc(id)}/key`),
+  putServiceProvider: (id: string, body: ProviderBody) => request<ServicesResponse>('PUT', `${SS}/providers/${enc(id)}`, body),
+  deleteServiceProvider: (id: string, forgetKey: boolean) =>
+    request<ServicesResponse>('DELETE', `${SS}/providers/${enc(id)}?forget_key=${forgetKey}`),
+  moveServiceProvider: (id: string, to: ModelSource) => request<ServicesResponse>('POST', `${SS}/providers/move`, { id, to }),
+  putServiceProviderKey: (id: string, value: string) =>
+    request<ServicesResponse>('PUT', `${SS}/providers/${enc(id)}/key`, { value }),
+  deleteServiceProviderKey: (id: string) => request<ServicesResponse>('DELETE', `${SS}/providers/${enc(id)}/key`),
+  /** A workflow's budget and ceiling now. */
+  workflowLimits: (slug: string) =>
+    request<{ budget_usd: number | null; ceiling_usd: number | null }>('GET', `/api/workflows/${enc(slug)}/limits`),
   workflows: () => request<WorkflowListItem[]>('GET', '/api/workflows'),
   workflow: (slug: string) => request<WorkflowResult>('GET', `/api/workflows/${enc(slug)}`),
   /** The nodes whose code waits for the owner's approval. */

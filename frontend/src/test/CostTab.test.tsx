@@ -18,6 +18,7 @@ const services = (): ServicesResponse => ({
     { id: 'pdf-parse', title: 'PDF parsing', charge: 'unit', unit: 'page', per: 1000, price: 1.5, key: null, source: 'shared', key_state: 'not_needed' },
     { id: 'gpu', title: 'GPU pod', charge: 'hour', unit: null, per: 1, price: 0.4, key: null, source: 'shared', key_state: 'not_needed' },
   ],
+  providers: [],
   errors: [],
 })
 

@@ -366,8 +366,19 @@ export interface LibraryVersionFull {
 export interface Proposal {
   id: number
   workflow_slug: string
-  kind: 'code' | 'node'
-  body: { case: ProposalCase; node_id?: string; spec?: LibrarySpec; replaces?: number | null }
+  kind: 'code' | 'node' | 'limits'
+  body: {
+    case: ProposalCase
+    node_id?: string
+    spec?: LibrarySpec
+    replaces?: number | null
+    /** Providers the proposal's new services name that Settings lacks (a node proposal). */
+    new_providers?: Record<string, ProviderFields>
+    /** A limits proposal: the new budget and ceiling (null leaves a limit unset) and why. */
+    budget_usd?: number | null
+    ceiling_usd?: number | null
+    reason?: string
+  }
   code: string[] | null
   status: ProposalStatus
   reason: string | null
@@ -386,6 +397,21 @@ export interface ServiceFields {
   per?: number
   price?: number | null
   key?: string | null
+  provider?: string | null
+  gpu?: GpuSpec | null
+}
+
+export interface GpuSpec {
+  type: string
+  count: number
+}
+
+export type ProviderKind = 'plain' | 'runpod'
+
+export interface ProviderFields {
+  title?: string
+  kind?: ProviderKind
+  key?: string | null
 }
 
 export interface ProposalService extends ServiceFields {
@@ -394,6 +420,10 @@ export interface ProposalService extends ServiceFields {
   state: 'existing' | 'new' | 'conflict'
   existing?: ServiceFields
   note?: string
+  /** The provider's kind, title and state; null for a service without one. */
+  provider_kind?: ProviderKind | null
+  provider_title?: string | null
+  provider_state?: 'existing' | 'new' | null
 }
 
 /** A row of the tickets list; an unreadable file has only `id` (null when the name has no number), `file` and the status. */
@@ -530,11 +560,31 @@ export interface ServiceEntry {
   per: number
   price: number | null
   key: string | null
+  provider?: string | null
+  gpu?: GpuSpec | null
   source: ModelSource
   key_state: ServiceKeyState
 }
 
+export interface ProviderEntry {
+  id: string
+  title: string
+  kind: ProviderKind
+  key: string | null
+  source: ModelSource
+  key_state: ServiceKeyState
+}
+
+export interface ProviderBody {
+  title: string
+  kind: ProviderKind
+  key: string | null
+  file: ModelSource
+  create?: boolean
+}
+
 export interface ServicesResponse {
+  providers: ProviderEntry[]
   services: ServiceEntry[]
   errors: string[]
 }
@@ -546,6 +596,8 @@ export interface ServiceBody {
   per: number
   price: number | null
   key: string | null
+  provider?: string | null
+  gpu?: GpuSpec | null
   file: ModelSource
   create?: boolean
 }

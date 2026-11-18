@@ -7,6 +7,7 @@ vi.mock('../api/client', async (importOriginal) => {
 
 import { ApiError, api } from '../api/client'
 import { useServices } from '../store/services'
+import type { ServicesResponse } from '../types'
 
 beforeEach(() => {
   vi.mocked(api.services).mockReset()
@@ -15,14 +16,14 @@ beforeEach(() => {
 
 describe('useServices', () => {
   it('load is deduplicated', async () => {
-    let done!: (v: { services: []; errors: [] }) => void
+    let done!: (v: ServicesResponse) => void
     vi.mocked(api.services).mockReturnValue(new Promise((r) => (done = r)))
     const a = useServices.getState().load()
     const b = useServices.getState().load()
-    done({ services: [], errors: [] })
+    done({ providers: [], services: [], errors: [] })
     await Promise.all([a, b])
     expect(api.services).toHaveBeenCalledTimes(1)
-    expect(useServices.getState().data).toEqual({ services: [], errors: [] })
+    expect(useServices.getState().data).toEqual({ providers: [], services: [], errors: [] })
     await useServices.getState().load()
     expect(api.services).toHaveBeenCalledTimes(2)
   })
@@ -34,7 +35,7 @@ describe('useServices', () => {
   })
 
   it('apply sets data, or keeps the detail and returns false', async () => {
-    expect(await useServices.getState().apply(Promise.resolve({ services: [], errors: [] }))).toBe(true)
+    expect(await useServices.getState().apply(Promise.resolve({ providers: [], services: [], errors: [] }))).toBe(true)
     const ok = await useServices.getState().apply(Promise.reject(new ApiError(409, 'config/services.yaml changed on disk; reload Settings')))
     expect(ok).toBe(false)
     expect(useServices.getState().error).toContain('changed on disk')

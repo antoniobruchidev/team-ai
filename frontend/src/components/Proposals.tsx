@@ -2,11 +2,12 @@ import { useEffect, useState } from 'react'
 import { ApiError, api } from '../api/client'
 import { useApprovals } from '../store/approvals'
 import { useWorkflow } from '../store/workflow'
-import type { LibrarySpec, Proposal, ProposalService } from '../types'
+import type { LibrarySpec, Proposal, ProposalService, ProviderFields } from '../types'
 import CodeEditor from './CodeEditor'
 import { lineDiff } from './lineDiff'
 import { NetworkLines, networkLines, networkLinesOfTexts } from './NetworkLines'
-import { servicePrice } from './settings/prices'
+import { dollars, servicePrice } from './settings/prices'
+import { useServices } from '../store/services'
 
 const POLL_MS = 15_000
 export const CONFLICT_NOTE = 'exists already; the node will use the existing price'
@@ -83,12 +84,24 @@ function Code({ proposal, old }: { proposal: Proposal; old: Replaced }) {
 
 const list = (items: string[]) => items.join(', ') || 'none'
 
-/** `KEY (service id)` per declared service with a key; for a conflict the existing key, the one the node gets. */
-function serviceKeys(services: ProposalService[] = []): string[] {
-  return services.flatMap((s) => {
-    const key = s.state === 'conflict' ? s.existing?.key : s.key
-    return key ? [`${key} (service ${s.id})`] : []
-  })
+/** Every key the node's services hand it: `KEY (provider id)` once per plain provider, else
+ * `KEY (service id)`; for a conflict the existing service's. A RunPod provider's key is never
+ * one: TeamAI holds it. `providers` maps a provider id to its fields (Settings, then the proposal's new ones). */
+function serviceKeys(services: ProposalService[] = [], providers: Record<string, ProviderFields> = {}): string[] {
+  const names: string[] = []
+  for (const s of services) {
+    const fields = s.state === 'conflict' ? (s.existing ?? s) : s
+    let name: string | null = null
+    if (fields.provider) {
+      const p = providers[fields.provider]
+      const kind = (s.state === 'conflict' ? null : s.provider_kind) ?? p?.kind
+      if (kind !== 'runpod' && p?.key) name = `${p.key} (provider ${fields.provider})`
+    } else if (fields.key) {
+      name = `${fields.key} (service ${s.id})`
+    }
+    if (name && !names.includes(name)) names.push(name)
+  }
+  return names
 }
 
 /** "was: …" next to a fact that differs from the replaced version. */
@@ -97,12 +110,19 @@ function Was({ now, before }: { now: string; before: string | undefined }) {
 }
 
 function what(p: Proposal): string {
+  if (p.kind === 'limits') return 'change the spending limits'
   const { spec, replaces, node_id } = p.body
   if (!spec) return `run new code in node ${node_id}`
-  return replaces == null
-    ? `add node ${spec.title}`
-    : `change ${spec.title} (a new version, replacing v${replaces})`
+  return replaces == null ? `add node ${spec.title}` : `change ${spec.title} (a new version, replacing v${replaces})`
 }
+
+const providerName = (s: ProposalService) => `${s.provider_title || s.provider}${s.provider_state === 'new' ? ' (new)' : ''}`
+const providerSuffix = (s: ProposalService) => (s.provider_kind ? `, provider ${providerName(s)}` : '')
+/** `RunPod 1× NVIDIA GeForce RTX 4090, $0.69/h, started and stopped by TeamAI`. */
+const runpodLine = (s: ProposalService) =>
+  `${providerName(s)} ${s.gpu?.count ?? 1}× ${s.gpu?.type ?? ''}, ${
+    s.price == null ? 'no price, cannot start pods' : `${dollars(s.price)}/h, started and stopped by TeamAI`
+  }`
 
 /** Each declared service with its price: a new one is added to Settings on approval; a conflicting one keeps the existing price. */
 function Services({ services }: { services: ProposalService[] }) {
@@ -125,7 +145,14 @@ function Services({ services }: { services: ProposalService[] }) {
                 </>
               ) : (
                 <>
-                  <span>{priced ? `${name}, ${servicePrice(s)}` : name}</span>
+                  {s.provider_kind === 'runpod' ? (
+                    <>
+                      <span>{name}</span>
+                      <div>{runpodLine(s)}</div>
+                    </>
+                  ) : (
+                    <span>{priced ? `${name}, ${servicePrice(s)}${providerSuffix(s)}` : name}</span>
+                  )}
                   {s.state === 'new' && <span className="pill pill-waiting">new service</span>}
                 </>
               )}
@@ -137,11 +164,59 @@ function Services({ services }: { services: ProposalService[] }) {
   )
 }
 
+const limit = (v: number | null | undefined) => (v == null ? 'none' : dollars(v))
+
+/** The workflow's limits now: what a pending limits proposal changes (null while loading or if unknown). */
+function useLimitsBefore(proposal: Proposal | null) {
+  const slug = proposal?.kind === 'limits' && proposal.status === 'pending' ? proposal.workflow_slug : null
+  const [now, setNow] = useState<{
+    budget_usd: number | null
+    ceiling_usd: number | null
+  } | null>(null)
+  useEffect(() => {
+    if (!slug) return
+    let live = true
+    api
+      .workflowLimits(slug)
+      .then((v) => live && setNow(v))
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [slug])
+  return now
+}
+
+function LimitsFacts({ proposal, now }: { proposal: Proposal; now: { budget_usd: number | null; ceiling_usd: number | null } | null }) {
+  const { budget_usd, ceiling_usd, reason } = proposal.body
+  const row = (before: number | null | undefined) => (now ? `${limit(before)} → ` : '')
+  return (
+    <dl className="pp-facts">
+      <dt>Workflow</dt>
+      <dd>{proposal.workflow_slug}</dd>
+      <dt>Wants to</dt>
+      <dd>{what(proposal)}</dd>
+      <dt>Budget</dt>
+      <dd>{`${row(now?.budget_usd)}${limit(budget_usd)}`}</dd>
+      <dt>Ceiling</dt>
+      <dd>{`${row(now?.ceiling_usd)}${limit(ceiling_usd)}`}</dd>
+      <dt>Reason</dt>
+      <dd>{reason}</dd>
+    </dl>
+  )
+}
+
 function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
   const refresh = useApprovals((s) => s.refresh)
   const [proposal, setProposal] = useState<Proposal | null>(null)
   const [reason, setReason] = useState('')
   const old = useReplaced(proposal)
+  const limitsNow = useLimitsBefore(proposal)
+  const catalog = useServices((s) => s.data?.providers)
+  const loadServices = useServices((s) => s.load)
+  useEffect(() => {
+    void loadServices()
+  }, [loadServices])
   const [busy, setBusy] = useState<'approve' | 'reject' | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -169,11 +244,21 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
     )
   }
 
-  const { case: why, spec } = proposal.body
+  const isLimits = proposal.kind === 'limits'
+  const { spec } = proposal.body
+  const why = proposal.body.case ?? {
+    why: '',
+    reach: '',
+    effect: 'read' as const,
+  }
+  const providers: Record<string, ProviderFields> = {
+    ...Object.fromEntries((catalog ?? []).map((p) => [p.id, p])),
+    ...proposal.body.new_providers,
+  }
   const was = old && old !== 'failed' ? old : undefined
   const effect = why.effect === 'write' ? 'write' : 'read'
   const declared = list(spec?.secrets ?? [])
-  const secrets = list([...(spec?.secrets ?? []), ...serviceKeys(proposal.services)]) // every key the node gets
+  const secrets = list([...(spec?.secrets ?? []), ...serviceKeys(proposal.services, providers)]) // every key the node gets
   const packages = list(spec?.packages ?? [])
   const settled = proposal.status !== 'pending' && proposal.status !== 'failed'
   const decide = async (approve: boolean) => {
@@ -183,7 +268,8 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
       const after = approve ? await api.approveProposal(id) : await api.rejectProposal(id, reason)
       if (after.status === 'approved') void useWorkflow.getState().followApprovals() // even if the list missed it
       await refresh()
-      if (after.status === 'failed') setProposal(after) // the installer error stays on screen, Approve again
+      if (after.status === 'failed')
+        setProposal(after) // the installer error stays on screen, Approve again
       else onClose()
     } catch (err) {
       setError(message(err))
@@ -199,35 +285,41 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
 
   return (
     <>
-      <dl className="pp-facts">
-        <dt>Workflow</dt>
-        <dd>{proposal.workflow_slug}</dd>
-        <dt>Wants to</dt>
-        <dd>{what(proposal)}</dd>
-        <dt>Reach</dt>
-        <dd>{why.reach}</dd>
-        <dt>Effect</dt>
-        <dd>
-          {effect}
-          <Was now={effect} before={was?.effect} />
-        </dd>
-        <dt>Secrets</dt>
-        <dd>
-          {secrets}
-          <Was now={declared} before={was && list(was.secrets)} />
-        </dd>
-        <dt>Packages</dt>
-        <dd>
-          {packages}
-          <Was now={packages} before={was && list(was.packages)} />
-        </dd>
-      </dl>
-      <NetworkLines lines={spec ? networkLines(spec.network, spec.lan, spec.host_ports) : networkLinesOfTexts(proposal.code)} />
-      {!!proposal.services?.length && <Services services={proposal.services} />}
-      <div className="pp-why">{why.why}</div>
-      <div className="pp-code">
-        <Code proposal={proposal} old={old} />
-      </div>
+      {isLimits ? (
+        <LimitsFacts proposal={proposal} now={limitsNow} />
+      ) : (
+        <>
+          <dl className="pp-facts">
+            <dt>Workflow</dt>
+            <dd>{proposal.workflow_slug}</dd>
+            <dt>Wants to</dt>
+            <dd>{what(proposal)}</dd>
+            <dt>Reach</dt>
+            <dd>{why.reach}</dd>
+            <dt>Effect</dt>
+            <dd>
+              {effect}
+              <Was now={effect} before={was?.effect} />
+            </dd>
+            <dt>Secrets</dt>
+            <dd>
+              {secrets}
+              <Was now={declared} before={was && list(was.secrets)} />
+            </dd>
+            <dt>Packages</dt>
+            <dd>
+              {packages}
+              <Was now={packages} before={was && list(was.packages)} />
+            </dd>
+          </dl>
+          <NetworkLines lines={spec ? networkLines(spec.network, spec.lan, spec.host_ports) : networkLinesOfTexts(proposal.code)} />
+          {!!proposal.services?.length && <Services services={proposal.services} />}
+          <div className="pp-why">{why.why}</div>
+          <div className="pp-code">
+            <Code proposal={proposal} old={old} />
+          </div>
+        </>
+      )}
       {proposal.status === 'failed' && (
         <div className="sf-error" role="alert">
           Install failed: {proposal.error}
