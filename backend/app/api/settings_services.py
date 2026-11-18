@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.api.identity import require_owner
+from app.pods.manager import LIVE
 from app.providers.catalog_store import CatalogEditError, DriftError
 from app.services.catalog import GpuSpec, Source
 
@@ -161,6 +162,13 @@ def _provider_key_name(request: Request, id: str) -> str:
     return key
 
 
+async def _refuse_if_pod_live(request: Request, id: str) -> None:
+    """A provider whose pod may be billing keeps its key: without it TeamAI could not stop the pod."""
+    pods = await request.app.state.run_store.pods_where(status=LIVE)
+    if any(p["provider"] == id for p in pods):
+        raise HTTPException(409, f"{id} has a pod running; stop it first")
+
+
 @router.post("/providers/move")
 def move_provider(body: MoveBody, request: Request) -> dict:
     _run(request.app.state.service_store.move_provider, body.id, body.to)
@@ -168,15 +176,19 @@ def move_provider(body: MoveBody, request: Request) -> dict:
 
 
 @router.put("/providers/{id}")
-def put_provider(id: str, body: ProviderBody, request: Request) -> dict:
+async def put_provider(id: str, body: ProviderBody, request: Request) -> dict:
+    current = request.app.state.service_catalog.providers.get(id)
+    if current is not None and body.key != current.key:
+        await _refuse_if_pod_live(request, id)
     fields = body.model_dump(exclude={"file", "create"})
     _run(request.app.state.service_store.put_provider, id, fields, body.file, body.create)
     return _payload(request)
 
 
 @router.delete("/providers/{id}")
-def delete_provider(id: str, request: Request, forget_key: bool = False) -> dict:
+async def delete_provider(id: str, request: Request, forget_key: bool = False) -> dict:
     _provider(request, id)
+    await _refuse_if_pod_live(request, id)
     gone = _run(request.app.state.service_store.delete_provider, id)
     if forget_key and gone.key and not _key_in_use(request, gone.key):
         request.app.state.secrets.delete(gone.key)
@@ -189,6 +201,8 @@ async def put_provider_key(id: str, request: Request) -> dict:
 
 
 @router.delete("/providers/{id}/key")
-def delete_provider_key(id: str, request: Request) -> dict:
-    request.app.state.secrets.delete(_provider_key_name(request, id))
+async def delete_provider_key(id: str, request: Request) -> dict:
+    name = _provider_key_name(request, id)
+    await _refuse_if_pod_live(request, id)
+    request.app.state.secrets.delete(name)
     return _payload(request)

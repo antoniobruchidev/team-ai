@@ -178,6 +178,16 @@ describe('ServicesTab', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
+  it('a provider with a pod running says so when deleted', async () => {
+    useProviders()
+    vi.mocked(api.deleteServiceProvider).mockRejectedValue(new ApiError(409, 'runpod has a pod running; stop it first'))
+    render(<ServicesTab />)
+    await userEvent.click(screen.getByRole('button', { name: 'Delete provider runpod' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('runpod has a pod running; stop it first')
+    expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull()
+  })
+
   it('a first-load failure shows Retry', async () => {
     useServices.setState({ data: null, error: null })
     vi.mocked(api.services).mockRejectedValueOnce(new ApiError(500, 'down'))
