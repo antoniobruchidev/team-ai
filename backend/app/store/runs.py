@@ -22,7 +22,7 @@ _TERMINAL = ("completed", "failed", "stopped", "interrupted")
 _LIVE = ("running", "waiting", "paused")
 # Every table with a workflow_slug column: what a rename moves.
 _SLUG_TABLES = ("runs", "memory", "workflow_settings", "operator_sessions", "wake_queue",
-                "telegram_messages", "escalations", "write_approvals", "proposals")
+                "telegram_messages", "escalations", "write_approvals", "proposals", "pods")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -102,6 +102,20 @@ CREATE TABLE IF NOT EXISTS proposals (
     body TEXT NOT NULL, code TEXT, status TEXT NOT NULL DEFAULT 'pending', reason TEXT, error TEXT,
     created REAL NOT NULL, decided_at REAL, via TEXT, result TEXT
 );
+CREATE TABLE IF NOT EXISTS budget_pings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, workflow_slug TEXT NOT NULL,
+    budget_usd REAL NOT NULL, status TEXT NOT NULL DEFAULT 'open', via TEXT,
+    created REAL NOT NULL, answered REAL
+);
+CREATE TABLE IF NOT EXISTS pods (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, workflow_slug TEXT NOT NULL,
+    node_id TEXT NOT NULL, iteration INTEGER, service TEXT NOT NULL, provider TEXT NOT NULL,
+    pod_id TEXT, status TEXT NOT NULL, rate REAL, started_at REAL, stopped_at REAL,
+    counted REAL NOT NULL DEFAULT 0, billed REAL, settled INTEGER NOT NULL DEFAULT 0,
+    stop_failing_since REAL, paged INTEGER NOT NULL DEFAULT 0, last_error TEXT,
+    bill_amount REAL, bill_read_at REAL
+);
+CREATE INDEX IF NOT EXISTS pods_run ON pods (run_id);
 """
 
 
@@ -117,6 +131,7 @@ class RunRecord(BaseModel):
     tokens_in: int = 0
     tokens_out: int = 0
     workflow_snapshot: dict
+    stop_reason: str | None = None  # why a stopped run was stopped
 
 
 def deref(value: Any) -> bool:
@@ -141,6 +156,7 @@ def _record(row: aiosqlite.Row) -> RunRecord:
         tokens_in=row["tokens_in"],
         tokens_out=row["tokens_out"],
         workflow_snapshot=json.loads(row["workflow_snapshot"]),
+        stop_reason=row["stop_reason"],
     )
 
 
@@ -179,6 +195,10 @@ class RunStore:
 
     async def _migrate(self) -> None:
         """Columns added after the first release, for databases created before them."""
+        async with self._db.execute("PRAGMA table_info(runs)") as cur:
+            have = {row["name"] for row in await cur.fetchall()}
+        if "stop_reason" not in have:
+            await self._db.execute("ALTER TABLE runs ADD COLUMN stop_reason TEXT")
         async with self._db.execute("PRAGMA table_info(operator_sessions)") as cur:
             have = {row["name"] for row in await cur.fetchall()}
         for column, ddl in (("resumable", "INTEGER NOT NULL DEFAULT 0"), ("os_user", "TEXT"),
@@ -190,7 +210,8 @@ class RunStore:
             have = {row["name"] for row in await cur.fetchall()}
         for column, ddl in (("operator_agent", "TEXT NOT NULL DEFAULT 'claude_code'"),
                             ("operator_model", "TEXT NOT NULL DEFAULT ''"),
-                            ("operator_cap_usd", "REAL DEFAULT 5.0")):
+                            ("operator_cap_usd", "REAL DEFAULT 5.0"),
+                            ("budget_usd", "REAL"), ("ceiling_usd", "REAL")):
             if column not in have:
                 await self._db.execute(f"ALTER TABLE workflow_settings ADD COLUMN {column} {ddl}")
         async with self._db.execute("PRAGMA table_info(escalations)") as cur:
@@ -198,6 +219,11 @@ class RunStore:
         for column, ddl in (("kind", "TEXT NOT NULL DEFAULT 'page'"), ("ref", "INTEGER")):
             if column not in have:
                 await self._db.execute(f"ALTER TABLE escalations ADD COLUMN {column} {ddl}")
+        async with self._db.execute("PRAGMA table_info(pods)") as cur:
+            have = {row["name"] for row in await cur.fetchall()}
+        for column, ddl in (("bill_amount", "REAL"), ("bill_read_at", "REAL")):
+            if column not in have:
+                await self._db.execute(f"ALTER TABLE pods ADD COLUMN {column} {ddl}")
 
     async def close(self) -> None:
         if self._db is not None:
@@ -228,17 +254,31 @@ class RunStore:
     @_serialized
     async def get_workflow_settings(self, slug: str) -> dict:
         async with self.db.execute(
-            "SELECT operator_mode, wake_on_run_end, operator_agent, operator_model, operator_cap_usd"
-            " FROM workflow_settings WHERE workflow_slug = ?",
+            "SELECT operator_mode, wake_on_run_end, operator_agent, operator_model, operator_cap_usd,"
+            " budget_usd, ceiling_usd FROM workflow_settings WHERE workflow_slug = ?",
             (slug,),
         ) as cur:
             row = await cur.fetchone()
         if row is None:
             return {"operator_mode": "edit", "wake_on_run_end": True,
-                    "operator_agent": "claude_code", "operator_model": "", "operator_cap_usd": 5.0}
+                    "operator_agent": "claude_code", "operator_model": "", "operator_cap_usd": 5.0,
+                    "budget_usd": None, "ceiling_usd": None}
         return {"operator_mode": row["operator_mode"], "wake_on_run_end": bool(row["wake_on_run_end"]),
                 "operator_agent": row["operator_agent"], "operator_model": row["operator_model"],
-                "operator_cap_usd": row["operator_cap_usd"]}
+                "operator_cap_usd": row["operator_cap_usd"],
+                "budget_usd": row["budget_usd"], "ceiling_usd": row["ceiling_usd"]}
+
+    @_serialized
+    async def set_limits(self, slug: str, budget_usd: float | None, ceiling_usd: float | None,
+                         by: str) -> None:
+        await self.db.execute(
+            "INSERT INTO workflow_settings (workflow_slug, budget_usd, ceiling_usd, updated_at, updated_by)"
+            " VALUES (?, ?, ?, ?, ?) ON CONFLICT(workflow_slug) DO UPDATE SET"
+            " budget_usd = excluded.budget_usd, ceiling_usd = excluded.ceiling_usd,"
+            " updated_at = excluded.updated_at, updated_by = excluded.updated_by",
+            (slug, budget_usd, ceiling_usd, time.time(), by),
+        )
+        await self.db.commit()
 
     @_serialized
     async def set_operator_agent(self, slug: str, agent: str, model: str, by: str,
@@ -423,11 +463,28 @@ class RunStore:
         return _record(row)
 
     @_serialized
-    async def list_runs(self, workflow_slug: str | None = None) -> list[RunRecord]:
-        sql, args = "SELECT * FROM runs", ()
+    async def list_runs(
+        self, workflow_slug: str | None = None, *, before: float | None = None, before_id: str | None = None,
+        limit: int | None = None,
+    ) -> list[RunRecord]:
+        """Newest first; `before` keeps runs started earlier than it, `limit` caps the page.
+        With `before_id` (the oldest run shown), runs sharing that start time but listed after it stay."""
+        where, args = [], []
         if workflow_slug is not None:
-            sql, args = sql + " WHERE workflow_slug = ?", (workflow_slug,)
-        async with self.db.execute(sql + " ORDER BY started_at DESC, rowid DESC", args) as cur:
+            where.append("workflow_slug = ?")
+            args.append(workflow_slug)
+        if before is not None and before_id is not None:
+            where.append("(started_at < ? OR (started_at = ? AND rowid < (SELECT rowid FROM runs WHERE id = ?)))")
+            args += [before, before, before_id]
+        elif before is not None:
+            where.append("started_at < ?")
+            args.append(before)
+        sql = "SELECT * FROM runs" + (" WHERE " + " AND ".join(where) if where else "")
+        sql += " ORDER BY started_at DESC, rowid DESC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            args.append(limit)
+        async with self.db.execute(sql, args) as cur:
             return [_record(r) for r in await cur.fetchall()]
 
     @_serialized
@@ -460,8 +517,13 @@ class RunStore:
         ]
 
     @_serialized
-    async def set_status(self, run_id: str, status: RunStatus, goal_result: Any = None) -> None:
+    async def set_status(
+        self, run_id: str, status: RunStatus, goal_result: Any = None, stop_reason: str | None = None,
+    ) -> None:
         sets, args = ["status = ?"], [status]
+        if stop_reason is not None:
+            sets.append("stop_reason = ?")
+            args.append(stop_reason)
         if status in _TERMINAL:
             sets.append("finished_at = ?")
             args.append(time.time())
@@ -479,6 +541,44 @@ class RunStore:
             (tokens_in, tokens_out, cost, run_id),
         )
         await self.db.commit()
+
+    @_serialized
+    async def adjust_cost(
+        self, run_id: str, node_id: str, iteration: int, service: str, delta: float, quantity: float | None,
+        *, add_quantity: float | None = None,
+    ) -> None:
+        """Correct a finished run's cost by delta: the run total, and the node's service line and
+        total. A quantity, when given, replaces the line's quantity (add_quantity adds to it instead);
+        a missing line is created."""
+        await self._adjust_cost(run_id, node_id, iteration, service, delta, quantity, add_quantity=add_quantity)
+        await self.db.commit()
+
+    async def _adjust_cost(
+        self, run_id: str, node_id: str, iteration: int, service: str, delta: float, quantity: float | None,
+        *, add_quantity: float | None = None, warning: str | None = None,
+    ) -> None:
+        """adjust_cost's writes, uncommitted, so a caller can join them to its own in one transaction."""
+        await self.db.execute("UPDATE runs SET cost = cost + ? WHERE id = ?", (delta, run_id))
+        async with self.db.execute(
+            "SELECT usage_json FROM node_io WHERE run_id = ? AND node_id = ? AND iteration = ?",
+            (run_id, node_id, iteration),
+        ) as cur:
+            row = await cur.fetchone()
+        if row is not None:
+            usage = _loads(row["usage_json"]) or {"tokens_in": 0, "tokens_out": 0, "cost": 0.0}
+            line = usage.setdefault("services", {}).setdefault(service, {"quantity": 0, "cost": 0.0})
+            line["cost"] += delta
+            if quantity is not None:
+                line["quantity"] = quantity
+            if add_quantity is not None:
+                line["quantity"] += add_quantity
+            usage["cost"] = usage.get("cost", 0.0) + delta
+            if warning is not None and warning not in usage.setdefault("warnings", []):
+                usage["warnings"].append(warning)
+            await self.db.execute(
+                "UPDATE node_io SET usage_json = ? WHERE run_id = ? AND node_id = ? AND iteration = ?",
+                (json.dumps(usage), run_id, node_id, iteration),
+            )
 
     @_serialized
     async def put_blob(self, run_id: str, node_id: str, iteration: int, port: str, value: Any) -> dict:
@@ -886,6 +986,139 @@ class RunStore:
         )
         await self.db.commit()
         return cur.rowcount == 1
+
+    @_serialized
+    async def budget_ping_add(self, run_id: str, slug: str, budget_usd: float, now: float) -> int:
+        cur = await self.db.execute(
+            "INSERT INTO budget_pings (run_id, workflow_slug, budget_usd, created) VALUES (?, ?, ?, ?)",
+            (run_id, slug, budget_usd, now),
+        )
+        await self.db.commit()
+        return cur.lastrowid
+
+    @_serialized
+    async def budget_ping_get(self, id: int) -> dict | None:
+        async with self.db.execute("SELECT * FROM budget_pings WHERE id = ?", (id,)) as cur:
+            row = await cur.fetchone()
+        return dict(row) if row is not None else None
+
+    @_serialized
+    async def budget_pings_for_run(self, run_id: str) -> list[dict]:
+        async with self.db.execute("SELECT * FROM budget_pings WHERE run_id = ? ORDER BY id", (run_id,)) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def budget_pings_open(self) -> list[dict]:
+        async with self.db.execute("SELECT * FROM budget_pings WHERE status = 'open' ORDER BY id") as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def budget_ping_settle(self, id: int, status: str, via: str, at: float) -> bool:
+        """Move an open ping to its outcome; False when it is no longer open (only one caller wins)."""
+        cur = await self.db.execute(
+            "UPDATE budget_pings SET status = ?, via = ?, answered = ? WHERE id = ? AND status = 'open'",
+            (status, via, at, id),
+        )
+        await self.db.commit()
+        return cur.rowcount == 1
+
+    _POD_FIELDS = frozenset({"pod_id", "status", "rate", "started_at", "stopped_at", "counted", "billed",
+                             "settled", "stop_failing_since", "paged", "last_error", "bill_amount",
+                             "bill_read_at"})
+
+    @_serialized
+    async def pod_add(self, run_id: str, slug: str, node_id: str, iteration: int | None, service: str,
+                      provider: str, status: str, started_at: float) -> int:
+        cur = await self.db.execute(
+            "INSERT INTO pods (run_id, workflow_slug, node_id, iteration, service, provider, status, started_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (run_id, slug, node_id, iteration, service, provider, status, started_at),
+        )
+        await self.db.commit()
+        return cur.lastrowid
+
+    @_serialized
+    async def pod_get(self, id: int) -> dict | None:
+        async with self.db.execute("SELECT * FROM pods WHERE id = ?", (id,)) as cur:
+            row = await cur.fetchone()
+        return dict(row) if row is not None else None
+
+    @_serialized
+    async def pod_by_pod_id(self, pod_id: str) -> dict | None:
+        async with self.db.execute("SELECT * FROM pods WHERE pod_id = ? ORDER BY id DESC", (pod_id,)) as cur:
+            row = await cur.fetchone()
+        return dict(row) if row is not None else None
+
+    @_serialized
+    async def pod_update(self, id: int, *, when_status: str | None = None, **fields: Any) -> bool:
+        """Set the fields; with `when_status`, only if the record still has that status. True if it changed."""
+        unknown = set(fields) - self._POD_FIELDS
+        if unknown:
+            raise ValueError(f"unknown pod fields: {sorted(unknown)}")
+        if not fields:
+            return False
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        sql, args = f"UPDATE pods SET {sets} WHERE id = ?", [*fields.values(), id]
+        if when_status is not None:
+            sql, args = sql + " AND status = ?", [*args, when_status]
+        cur = await self.db.execute(sql, args)
+        await self.db.commit()
+        return cur.rowcount == 1
+
+    @_serialized
+    async def pod_charge(
+        self, id: int, *, counted_was: float, counted: float, billed: float | None = None, settle: bool = False,
+        cost: tuple[str, str, int, str, float, float] | None = None, warning: str | None = None,
+    ) -> bool:
+        """Move a pod's counted amount from `counted_was` to `counted` (optionally recording its bill and
+        settling it) and, with `cost` = (run, node, iteration, service, delta, hours added), correct the
+        run's cost and the node's line, all in one transaction. Nothing changes, and False is returned, when the
+        pod is already settled or its counted amount has moved: so no amount is ever counted twice."""
+        sets, args = ["counted = ?"], [counted]
+        if billed is not None:
+            sets, args = [*sets, "billed = ?"], [*args, billed]
+        if settle:
+            sets.append("settled = 1")
+        cur = await self.db.execute(
+            f"UPDATE pods SET {', '.join(sets)} WHERE id = ? AND settled = 0 AND counted = ?",
+            (*args, id, counted_was),
+        )
+        if cur.rowcount != 1:
+            await self.db.rollback()
+            return False
+        if cost is not None:
+            run_id, node_id, iteration, service, delta, hours = cost
+            await self._adjust_cost(run_id, node_id, iteration, service, delta, None, add_quantity=hours,
+                                    warning=warning)
+        await self.db.commit()
+        return True
+
+    @_serialized
+    async def runs_cost_pending(self, run_ids: list[str]) -> set[str]:
+        """Those of the runs with a pod whose cost is not settled yet (still an estimate)."""
+        if not run_ids:
+            return set()
+        marks = ", ".join("?" * len(run_ids))
+        async with self.db.execute(
+            f"SELECT DISTINCT run_id FROM pods WHERE settled = 0 AND run_id IN ({marks})", run_ids
+        ) as cur:
+            return {r["run_id"] for r in await cur.fetchall()}
+
+    @_serialized
+    async def pods_where(self, status: str | tuple[str, ...] | None = None, run_id: str | None = None,
+                         settled: bool | None = None) -> list[dict]:
+        """Pod records matching every filter given; status may be one status or several."""
+        sql, args = "SELECT * FROM pods WHERE 1 = 1", []
+        if status is not None:
+            statuses = (status,) if isinstance(status, str) else tuple(status)
+            sql += f" AND status IN ({', '.join('?' * len(statuses))})"
+            args += statuses
+        if run_id is not None:
+            sql, args = sql + " AND run_id = ?", [*args, run_id]
+        if settled is not None:
+            sql, args = sql + " AND settled = ?", [*args, int(settled)]
+        async with self.db.execute(sql + " ORDER BY id", args) as cur:
+            return [dict(r) for r in await cur.fetchall()]
 
     @_serialized
     async def write_approval_add(self, run_id: str, slug: str, node_id: str, iteration: int | None,

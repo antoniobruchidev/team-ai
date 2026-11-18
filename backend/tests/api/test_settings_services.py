@@ -143,3 +143,24 @@ def test_move(cl):
     assert r.status_code == 200
     assert next(s for s in r.json()["services"] if s["id"] == "render")["source"] == "local"
     assert cl.post(f"{BASE}/move", json={"id": "nope", "to": "local"}).status_code == 422
+
+
+def test_runpod_provider_with_a_live_pod_keeps_its_key(cl):
+    prov = {"title": "RunPod", "kind": "runpod", "key": "RUNPOD_API_KEY", "file": "local"}
+    assert cl.put(f"{BASE}/providers/runpod", json={**prov, "create": True}).status_code == 200
+    cl.app.state.secrets.set("RUNPOD_API_KEY", "rpa_TESTKEY000")
+    store = cl.app.state.run_store
+    rec = cl.portal.call(store.pod_add, "r1", "flow", "n", 1, "runpod-gpu", "runpod", "running", 1.0)
+    detail = "runpod has a pod running; stop it first"
+    for r in (cl.delete(f"{BASE}/providers/runpod"), cl.delete(f"{BASE}/providers/runpod/key"),
+              cl.put(f"{BASE}/providers/runpod", json={**prov, "key": "OTHER_KEY"})):
+        assert r.status_code == 409 and r.json()["detail"] == detail
+    assert cl.app.state.secrets.get_many(["RUNPOD_API_KEY"]) == {"RUNPOD_API_KEY": "rpa_TESTKEY000"}
+    assert cl.app.state.service_catalog.providers["runpod"].key == "RUNPOD_API_KEY"
+    assert cl.put(f"{BASE}/providers/runpod", json={**prov, "title": "Pods"}).status_code == 200  # same key
+    for status in ("starting", "stopping"):
+        cl.portal.call(lambda: store.pod_update(rec, status=status))
+        assert cl.delete(f"{BASE}/providers/runpod/key").status_code == 409
+    cl.portal.call(lambda: store.pod_update(rec, status="stopped"))
+    assert cl.delete(f"{BASE}/providers/runpod/key").status_code == 200
+    assert cl.delete(f"{BASE}/providers/runpod").status_code == 200

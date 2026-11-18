@@ -8,10 +8,11 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import build, codespaces, github, library, login, models, nodes, operator, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tickets, voice, workflows, ws
+from app.api import build, codespaces, github, library, limits, login, models, nodes, operator, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tickets, voice, workflows, ws
 from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate, node_texts
+from app.engine.limits import RunLimits
 from app.engine.runner import RunManager, RunNotLive
 from app.build.routine import RoutineService
 from app.codespaces.claude_token import ClaudeTokenStore
@@ -38,6 +39,7 @@ from app.operator.routing import Router
 from app.operator.replies import ReplyService
 from app.operator.telegram import NotPaired, TelegramError, TelegramService
 from app.operator.wake import WakeService
+from app.pods.manager import PodManager
 from app.providers.catalog_store import CatalogStore
 from app.services.catalog import ServiceCatalog
 from app.services.store import ServiceStore
@@ -142,6 +144,27 @@ async def lifespan(app: FastAPI):
         escalations = EscalationService(run_store, app.state.telegram, app.state.workflow_store, manager.record_event)
         app.state.escalations = escalations
         manager.escalations = escalations
+        run_limits = RunLimits(run_store, manager, escalations)
+        await run_limits.close_stale()
+        app.state.run_limits = run_limits
+        app.state.pods = PodManager(run_store, app.state.service_catalog, app.state.secrets, settings.data_dir)
+        manager.pods = app.state.pods
+        run_limits.pods = app.state.pods
+        app.state.pods.manager = manager
+        app.state.pods.escalations = escalations
+        app.state.pods.limits = run_limits
+        manager.on_cost = run_limits.on_cost
+
+        async def on_run_finished(live, event):
+            try:
+                await wake.on_run_finished(live, event)
+            finally:
+                try:
+                    await app.state.pods.on_run_finished(live, event)  # a pod never outlives its run
+                finally:
+                    await run_limits.run_finished(live)
+
+        manager.on_run_finished = on_run_finished
 
         proposal_service = ProposalService(
             run_store, gate, app.state.library, app.state.library_envs, app.state.registry, escalations, wake,
@@ -149,6 +172,7 @@ async def lifespan(app: FastAPI):
             library_lock=app.state.library_lock, services=app.state.service_catalog,
             service_store=app.state.service_store,
         )
+        proposal_service.run_limits = run_limits
         app.state.proposals = proposal_service
 
         async def on_decision(kind: str, ref: int, approved: bool) -> bool:
@@ -168,6 +192,10 @@ async def lifespan(app: FastAPI):
                     if await proposal_service.start_decision(ref, approved, "telegram"):
                         return True
                     log.info("proposal %s: stale tap ignored", ref)
+                elif kind == "budget":
+                    if await run_limits.answer(ref, approved, "telegram"):
+                        return True
+                    log.info("budget ping %s: stale tap ignored", ref)
                 else:
                     log.info("%s %s: decision ignored, no handler", kind, ref)
             except Exception:  # noqa: BLE001
@@ -216,9 +244,20 @@ async def lifespan(app: FastAPI):
         resend: asyncio.Task | None = None
         timer: asyncio.Task | None = None
         reaper: asyncio.Task | None = None
+        pods_timer: asyncio.Task | None = None
+
+        async def pods_lifecycle():
+            # The sweep runs in the background: RunPod being slow or down must not hold up startup.
+            try:
+                await app.state.pods.sweep()
+            except Exception:  # noqa: BLE001 - the loop below retries what the sweep could not do
+                log.exception("pod sweep failed")
+            await app.state.pods.run_loop()  # ticks the pods, then the run limits
+
         try:
             resend = asyncio.create_task(wake.run_resend_loop())
             timer = asyncio.create_task(escalations.run_loop())
+            pods_timer = asyncio.create_task(pods_lifecycle())
             await app.state.telegram.start()
             await check_live()
             process_start = app.state.codespaces.now()
@@ -237,6 +276,8 @@ async def lifespan(app: FastAPI):
             await watcher.stop()
             await app.state.transcriber.aclose()
             await _cancel(timer)
+            await _cancel(pods_timer)
+            await run_limits.close()
             await proposal_service.close()
             await escalations.close()
             await app.state.telegram.stop()
@@ -274,7 +315,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.voice_busy = set()
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)
     app.state.preview_tasks = {}
-    for module in (workflows, nodes, models, runs, operator, telegram, github, secrets, library, proposals, tickets, voice, build, codespaces, storage, settings_models, settings_services):
+    for module in (workflows, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tickets, voice, build, codespaces, storage, settings_models, settings_services):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(ws.router)
     app.include_router(operator.ws_router)

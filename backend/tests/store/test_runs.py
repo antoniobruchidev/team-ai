@@ -207,3 +207,14 @@ async def test_rename_workflow_rolls_back_on_error(store, monkeypatch):
     monkeypatch.undo()
     for table in _MOVED:
         assert await _count(store, table, "old") == 1, table
+
+
+async def test_list_runs_pages_through_runs_sharing_a_start_time(store):
+    ids = [(await store.create_run(wf())).id for _ in range(3)]
+    await store.db.execute("UPDATE runs SET started_at = 5")
+    await store.db.commit()
+    newest_first = ids[::-1]
+    first = await store.list_runs("flow", limit=2)
+    assert [r.id for r in first] == newest_first[:2]
+    second = await store.list_runs("flow", before=first[-1].started_at, before_id=first[-1].id, limit=2)
+    assert [r.id for r in second] == newest_first[2:]

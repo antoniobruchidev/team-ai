@@ -32,6 +32,7 @@ const payload = (): ServicesResponse => ({
     svc({ id: 'speech', title: 'Speech' }),
     svc({ id: 'maps', title: 'Maps', charge: 'unit', unit: 'request', price: 0.005, key: 'MAPS_KEY', key_state: 'none' }),
   ],
+  providers: [],
   errors: [],
 })
 const card = (id: string) => within(screen.getByTestId(`service-card-${id}`))
@@ -75,6 +76,8 @@ describe('ServiceDetails', () => {
       per: 1,
       price: 0.3,
       key: null,
+      provider: null,
+      gpu: null,
       file: 'shared',
     })
   })

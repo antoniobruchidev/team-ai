@@ -5,6 +5,7 @@ import type {
   ModelPrices,
   ModelsResponse,
   ModelSource,
+  ProviderBody,
   ServiceBody,
   ServicesResponse,
   SettingsModels,
@@ -17,6 +18,7 @@ import type {
   OperatorMode,
   OperatorStatus,
   PortInfo,
+  Limits,
   Proposal,
   ProposalStatus,
   RunDetail,
@@ -129,6 +131,30 @@ export const api = {
   moveService: (id: string, to: ModelSource) => request<ServicesResponse>('POST', `${SS}/move`, { id, to }),
   putServiceKey: (id: string, value: string) => request<ServicesResponse>('PUT', `${SS}/services/${enc(id)}/key`, { value }),
   deleteServiceKey: (id: string) => request<ServicesResponse>('DELETE', `${SS}/services/${enc(id)}/key`),
+  putServiceProvider: (id: string, body: ProviderBody) => request<ServicesResponse>('PUT', `${SS}/providers/${enc(id)}`, body),
+  deleteServiceProvider: (id: string, forgetKey: boolean) =>
+    request<ServicesResponse>('DELETE', `${SS}/providers/${enc(id)}?forget_key=${forgetKey}`),
+  moveServiceProvider: (id: string, to: ModelSource) => request<ServicesResponse>('POST', `${SS}/providers/move`, { id, to }),
+  putServiceProviderKey: (id: string, value: string) =>
+    request<ServicesResponse>('PUT', `${SS}/providers/${enc(id)}/key`, { value }),
+  deleteServiceProviderKey: (id: string) => request<ServicesResponse>('DELETE', `${SS}/providers/${enc(id)}/key`),
+  /** A workflow's budget and ceiling now. */
+  workflowLimits: (slug: string) => request<Limits>('GET', `/api/workflows/${enc(slug)}/limits`),
+  /** Sets the budget and ceiling (null clears one); a 422 carries the reason as a plain string. */
+  setWorkflowLimits: (slug: string, budget_usd: number | null, ceiling_usd: number | null) =>
+    request<Limits>('PUT', `/api/workflows/${enc(slug)}/limits`, { budget_usd, ceiling_usd }),
+  /** A page of runs, newest first; `before` and `beforeId` are the oldest run already shown
+   * (runs can share a start time, so the id breaks the tie). */
+  runsPage: (slug: string, before?: number, beforeId?: string, limit = 50) =>
+    request<RunSummary[]>(
+      'GET',
+      `/api/runs?workflow=${enc(slug)}&limit=${limit}` +
+        (before === undefined ? '' : `&before=${before}`) +
+        (beforeId === undefined ? '' : `&before_id=${enc(beforeId)}`),
+    ),
+  /** Answers a run's budget ping: keep running or stop; 409 when it is no longer open. */
+  answerBudget: (runId: string, pingId: number, keep: boolean) =>
+    request<Record<string, never>>('POST', `/api/runs/${enc(runId)}/budget/${pingId}`, { keep }),
   workflows: () => request<WorkflowListItem[]>('GET', '/api/workflows'),
   workflow: (slug: string) => request<WorkflowResult>('GET', `/api/workflows/${enc(slug)}`),
   /** The nodes whose code waits for the owner's approval. */

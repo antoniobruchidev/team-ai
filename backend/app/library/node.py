@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, create_model
@@ -8,6 +10,7 @@ from app.library.envs import EnvError, LibraryEnvs
 from app.library.spec import LibrarySpec, LibraryVersion
 from app.nodes.base import NodeError, NodeType, Port
 from app.nodes.subprocess_runner import run_python
+from app.pods.manager import PodError
 from app.sandbox import Limits
 from app.services.catalog import ServiceCatalog
 from app.store.secrets import SecretStore
@@ -15,6 +18,9 @@ from app.store.secrets import SecretStore
 SERVICE_ID_SHOWN = 64  # characters of an undeclared service id a refusal names
 REFUSED_MAX = 20  # distinct undeclared-service refusals warned about per node run
 REFUSED_MORE = "spend refused: more reports refused"
+MINUTE_S = 60  # seconds in one minute of a node's time limit
+
+log = logging.getLogger(__name__)
 
 
 class LibraryNodeType(NodeType):
@@ -65,8 +71,13 @@ class LibraryNodeType(NodeType):
 
     async def run(self, ctx, inputs: dict[str, Any], config) -> dict[str, Any]:
         spec = self.version.spec
+        held = self._runpod_keys()
+        for name in spec.secrets:
+            if name in held:
+                raise NodeError(f"{name} is held by TeamAI for RunPod pods; a node can't receive it")
         keys = self._service_keys()
         values = self.secrets.get_many(list(dict.fromkeys([*spec.secrets, *keys.values()])))
+        values = {k: v for k, v in values.items() if k not in held}  # whatever the node declares
         for name in spec.secrets:
             if name not in values:
                 raise NodeError(f"secret {name} is not set")
@@ -75,8 +86,12 @@ class LibraryNodeType(NodeType):
                 raise NodeError(f"add a key for {service} in Settings → Services")
 
         refused: set[str] = set()  # distinct undeclared ids warned about in this node run
+        pod_services = self._pod_services()
 
         def on_spend(service: str, quantity: Any) -> None:
+            if service in pod_services:
+                ctx.warn(f"{service}: pod time is counted by TeamAI")
+                return
             if service not in spec.services:
                 # The id is the child's: clip it, and stop naming new ones after REFUSED_MAX.
                 message = f"spend refused: {str(service)[:SERVICE_ID_SHOWN]} is not declared by this node"
@@ -94,24 +109,98 @@ class LibraryNodeType(NodeType):
             raise NodeError(f"environment failed: {exc}")
         has_storage = any(p.type == "storage" for p in self.inputs)
         storage = ctx.storage_mounts(self, config) if has_storage else []
-        return await run_python(
-            spec.code, inputs, [o.name for o in spec.outputs], 300,
-            on_log=lambda m: ctx.log(m), cancelled=ctx.cancelled, goal=ctx.goal,
-            python=python, extra={"config": config.model_dump()}, secrets=values,
-            limits=Limits.parse(spec.limits), network=spec.network,
-            lan=spec.lan, host_ports=spec.host_ports, storage=storage, on_spend=on_spend,
-            on_warn=lambda m: ctx.warn(m),
-        )
+        pods = ctx.pods if pod_services else None
+        started: set[str] = set()  # pod ids this node run started
+
+        async def on_pod(request: dict) -> Any:
+            if pods is None:
+                raise RuntimeError("RunPod pods are not available in this TeamAI")
+            op = request.get("op")
+            try:
+                if op == "start":
+                    service = request.get("service")
+                    if not isinstance(service, str) or service not in pod_services:
+                        shown = str(service)[:SERVICE_ID_SHOWN]
+                        raise RuntimeError(f"{shown} is not a RunPod service this node declares")
+                    pod = await pods.start(ctx.run_id, ctx.slug, ctx.node_id, ctx.iteration,
+                                           service, request.get("spec"))
+                    started.add(pod["pod_id"])
+                    return pod
+                if op == "stop":
+                    pod_id = request.get("pod_id")
+                    if not isinstance(pod_id, str) or pod_id not in started:
+                        raise RuntimeError("not a pod this node started")
+                    return await pods.stop_pod(ctx.run_id, ctx.node_id, ctx.iteration, pod_id)
+            except (PodError, RuntimeError):
+                raise
+            except Exception:
+                log.exception("library node %s: pod request failed", ctx.node_id)
+                raise RuntimeError("TeamAI could not handle the pod request") from None
+            raise RuntimeError(f"unknown pod request {str(op)[:SERVICE_ID_SHOWN]}")
+
+        try:
+            return await run_python(
+                spec.code, inputs, [o.name for o in spec.outputs], spec.timeout_minutes * MINUTE_S,
+                on_log=lambda m: ctx.log(m), cancelled=ctx.cancelled, goal=ctx.goal,
+                python=python, extra={"config": config.model_dump()}, secrets=values,
+                limits=Limits.parse(spec.limits), network=spec.network,
+                lan=spec.lan, host_ports=spec.host_ports, storage=storage, on_spend=on_spend,
+                on_warn=lambda m: ctx.warn(m), on_pod=on_pod if pod_services else None,
+            )
+        finally:
+            if pods is not None:
+                await _stop_node_pods(pods, ctx)
+
+    def _runpod_keys(self) -> set[str]:
+        """The key of every RunPod provider in the catalog: TeamAI holds them, no node gets one."""
+        cat = self.service_catalog
+        if cat is None:
+            return set()
+        return {p.key for p in cat.providers.values() if p.kind == "runpod" and p.key}
+
+    def _pod_services(self) -> set[str]:
+        """The declared services whose provider is a RunPod one: the node starts their pods."""
+        cat = self.service_catalog
+        if cat is None:
+            return set()
+        return {s for s in self.version.spec.services
+                if (p := cat.provider_of(s)) is not None and p.kind == "runpod"}
 
     def _service_keys(self) -> dict[str, str]:
-        """The secret name of each declared service's key; a service not in the catalog, or
-        with no key, has none."""
+        """The secret name of each declared service's key, its provider's if it has one; a service
+        not in the catalog, or with no key, has none. A RunPod provider's key never reaches a node:
+        TeamAI starts its pods."""
         keys = {}
+        cat = self.service_catalog
+        if cat is None:
+            return keys
         for service in self.version.spec.services:
-            info = self.service_catalog.find(service) if self.service_catalog is not None else None
-            if info is not None and info.key:
-                keys[service] = info.key
+            provider = cat.provider_of(service)
+            if provider is not None and provider.kind == "runpod":
+                continue
+            key = cat.key_of(service)
+            if key:
+                keys[service] = key
         return keys
+
+
+async def _stop_node_pods(pods, ctx) -> None:
+    """Every pod the node started is stopped, awaited to the end even if the node is cancelled
+    (again) meanwhile; a cancel that came in is raised once the stop is done."""
+    task = asyncio.ensure_future(pods.stop_node(ctx.run_id, ctx.node_id, ctx.iteration))
+    interrupted = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            interrupted = True
+        except Exception:  # noqa: BLE001 - logged; the node's own outcome stands
+            break
+    if not task.cancelled() and task.exception() is not None:
+        log.error("library node %s: stopping its pods failed: %s", ctx.node_id,
+                  type(task.exception()).__name__)
+    if interrupted:
+        raise asyncio.CancelledError
 
 
 def publish_version(

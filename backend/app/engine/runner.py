@@ -28,6 +28,7 @@ from app.sandbox.paths import managed_dir, refused_reason
 from app.store.runs import RunRecord, RunStore, deref
 
 if TYPE_CHECKING:
+    from app.pods.manager import PodManager
     from app.config import Settings
     from app.providers.keys import KeySource
 
@@ -67,6 +68,29 @@ def _spend_quantity(quantity: Any) -> float | None:
     return q if math.isfinite(q) and q >= 0 else None
 
 
+def _usage_acc(live: _LiveRun, node_id: str, iteration: int) -> dict:
+    return live.usage.setdefault((node_id, iteration), {"tokens_in": 0, "tokens_out": 0, "cost": 0.0})
+
+
+def _add_service_line(acc: dict, service: str, quantity: float, cost: float) -> None:
+    """Add a service's quantity and cost to a node's usage: its line under `services` and its total."""
+    acc["cost"] += cost
+    entry = acc.setdefault("services", {}).setdefault(service, {"quantity": 0, "cost": 0.0})
+    entry["quantity"] += quantity
+    entry["cost"] += cost
+
+
+async def _record_service(
+    manager: RunManager, live: _LiveRun, node_id: str, iteration: int, service: str, quantity: float,
+    cost: float,
+) -> None:
+    """Store a service line's cost on the run and tell subscribers, as a usage event."""
+    await manager.run_store.add_usage(live.run_id, 0, 0, cost)
+    payload = {"tokens_in": 0, "tokens_out": 0, "model": None, "service": service,
+               "quantity": quantity, "cost": cost}
+    await manager._emit(live, "usage", payload, node_id, iteration)
+
+
 class RunNotLive(Exception):
     """The run is unknown or already finished."""
 
@@ -83,6 +107,8 @@ class _LiveRun:
         self.pending: set[asyncio.Task] = set()  # usage writes scheduled from sync ctx.usage
         self.io: dict[tuple[str, int], dict] = {}  # node_started inputs/time per (node, iteration)
         self.usage: dict[tuple[str, int], dict] = {}
+        self.cost = 0.0  # what the run has cost so far, kept as each usage or spend is reported
+        self.stop_reason: str | None = None  # from run_finished, stored with the final status
         self.node_state: dict[str, dict] = {}  # per node, for the length of the run
         self.decided_via: dict[int, str] = {}  # approval id -> who decided it, until write_gate reads it
 
@@ -137,6 +163,7 @@ class NodeContext:
         acc["tokens_in"] += tokens_in
         acc["tokens_out"] += tokens_out
         acc["cost"] += cost
+        self._m.add_cost(self._live, cost)
         self._spawn(self._record_usage(tokens_in, tokens_out, model, cost))
 
     async def _record_usage(self, tokens_in: int, tokens_out: int, model: str, cost: float) -> None:
@@ -164,25 +191,18 @@ class NodeContext:
                                               entry["cost"] + cost)):
             self.warn(SPEND_BAD_QUANTITY)
             return
-        acc["cost"] += cost
-        entry = acc.setdefault("services", {}).setdefault(service, entry)
-        entry["quantity"] += quantity
-        entry["cost"] += cost
+        _add_service_line(acc, service, quantity, cost)
+        self._m.add_cost(self._live, cost)
         info = self._m.services.find(service)
         if info is None or not info.priced:
             self.warn(f"{service}: no price; counted as $0")
         self._spawn(self._record_spend(service, quantity, cost))
 
     def _usage_acc(self) -> dict:
-        return self._live.usage.setdefault(
-            (self.node_id, self.iteration), {"tokens_in": 0, "tokens_out": 0, "cost": 0.0}
-        )
+        return _usage_acc(self._live, self.node_id, self.iteration)
 
     async def _record_spend(self, service: str, quantity: float, cost: float) -> None:
-        await self._m.run_store.add_usage(self.run_id, 0, 0, cost)
-        payload = {"tokens_in": 0, "tokens_out": 0, "model": None, "service": service,
-                   "quantity": quantity, "cost": cost}
-        await self._m._emit(self._live, "usage", payload, self.node_id, self.iteration)
+        await _record_service(self._m, self._live, self.node_id, self.iteration, service, quantity, cost)
 
     async def provider(self, name: str) -> Any:
         return get_provider(name, self._m.catalog, self._m.keys)
@@ -192,6 +212,15 @@ class NodeContext:
 
     def cancelled(self) -> bool:
         return self._live.stopped
+
+    @property
+    def slug(self) -> str:
+        return self._live.slug
+
+    @property
+    def pods(self) -> PodManager | None:
+        """Starts and stops RunPod pods for nodes; None when TeamAI has no PodManager."""
+        return self._m.pods
 
     async def memory_get(self, key: str) -> Any:
         return await self._m.run_store.memory_get(self._live.slug, key)
@@ -382,6 +411,7 @@ class RunManager:
         self.code_gate: CodeGate | None = None
         self.settings: Settings | None = None  # set by the app; Storage needs it to mount folders
         self.escalations: Any = None  # EscalationService: pages the owner for write approvals
+        self.pods: PodManager | None = None  # starts and stops RunPod pods for nodes; set by the app
         self._live: dict[str, _LiveRun] = {}
         self._subs: dict[str, set[asyncio.Queue]] = {}
         self._drivers: set[asyncio.Task] = set()
@@ -391,6 +421,8 @@ class RunManager:
         self.on_run_finished: Hook | None = None
         self.on_guard_tripped: Hook | None = None
         self.on_waiting_input: Hook | None = None
+        # Called, synchronously, each time a live run's cost grows; a failing one is logged.
+        self.on_cost: Callable[[_LiveRun], None] | None = None
 
     # Every run of a node passes the code gate and, for a write, the owner's decision,
     # however it is reached: as a step (_gate) or called as a tool (_tool_gate).
@@ -557,10 +589,53 @@ class RunManager:
         task.add_done_callback(self._drivers.discard)
         return record
 
+    # --- cost --------------------------------------------------------------
+
+    def add_cost(self, live: _LiveRun, cost: float) -> None:
+        """Add to the live run's cost, then tell on_cost. Never awaits."""
+        live.cost += cost
+        if self.on_cost is not None:
+            try:
+                self.on_cost(live)
+            except Exception:  # noqa: BLE001 - a hook must not break the node reporting its cost
+                log.exception("run %s: on_cost hook failed", live.run_id)
+
+    async def add_node_cost(
+        self, run_id: str, node_id: str, iteration: int, service: str, quantity: float, cost: float,
+    ) -> bool:
+        """Add a service line to a live run's node, as a spend does: the node's usage, the run's
+        cost and a usage event. False, and nothing recorded, when the run is not live."""
+        live = self._live.get(run_id)
+        if live is None:
+            return False
+        _add_service_line(_usage_acc(live, node_id, iteration), service, quantity, cost)
+        self.add_cost(live, cost)
+        # Tracked in pending like a node's own spend, so the run's end waits for it to be stored.
+        task = asyncio.get_running_loop().create_task(
+            _record_service(self, live, node_id, iteration, service, quantity, cost))
+        live.pending.add(task)
+        task.add_done_callback(live.pending.discard)
+        await asyncio.shield(task)  # a cancelled caller leaves the write to finish
+        return True
+
+    def node_running(self, run_id: str, node_id: str, iteration: int) -> bool:
+        """The node has started in the live run and not finished: its step is not stored yet."""
+        live = self._live.get(run_id)
+        return live is not None and (node_id, iteration) in live.io
+
+    def add_live_cost(self, run_id: str, cost: float) -> bool:
+        """Follow, in the live run's total, a cost the caller already stored (e.g. through adjust_cost).
+        False when the run is not live."""
+        live = self._live.get(run_id)
+        if live is None:
+            return False
+        self.add_cost(live, cost)
+        return True
+
     async def shutdown(self) -> None:
         """Stop every live run and wait for its driver to persist the final status."""
         for run_id in list(self._live):
-            await self.stop(run_id)
+            await self.stop(run_id, "TeamAI shut down")
         if self._drivers:
             await asyncio.gather(*self._drivers, return_exceptions=True)
 
@@ -578,14 +653,29 @@ class RunManager:
                 log.exception("run %s: could not record run_finished", live.run_id)
         finally:
             await self._flush(live)
+            await self._record_cancelled(live)
             try:
-                await self.run_store.set_status(live.run_id, status, goal_result=live.scheduler.goal_result)
+                await self.run_store.set_status(live.run_id, status, goal_result=live.scheduler.goal_result,
+                                                stop_reason=live.stop_reason)
             except Exception:  # noqa: BLE001
                 log.exception("run %s: could not persist final status %s", live.run_id, status)
             finally:
                 self._live.pop(live.run_id, None)
                 for q in self._subs.get(live.run_id, ()):
                     q.put_nowait(None)
+
+    async def _record_cancelled(self, live: _LiveRun) -> None:
+        """A node still open at the run's end was cancelled: store its step with what it cost."""
+        now = time.time()
+        for (node_id, iteration), io in list(live.io.items()):
+            live.io.pop((node_id, iteration), None)
+            try:
+                await self.run_store.record_node_io(
+                    live.run_id, node_id, iteration, io.get("inputs", {}), None, "cancelled", None,
+                    io.get("started_at"), now, live.usage.get((node_id, iteration)),
+                )
+            except Exception:  # noqa: BLE001 - the run must still be finalized
+                log.exception("run %s: could not record cancelled node %s", live.run_id, node_id)
 
     async def _flush(self, live: _LiveRun) -> None:
         """Wait until every ctx task (chunks, logs, usage) scheduled so far is done.
@@ -658,6 +748,8 @@ class RunManager:
             except Exception:  # noqa: BLE001 - a hook must not break the run
                 log.exception("run %s: %s hook failed", live.run_id, type_)
         key = (node_id, iteration)
+        if type_ == "run_finished":
+            live.stop_reason = payload.get("reason")
         if type_ == "node_started":
             live.io[key] = {"inputs": payload.get("inputs", {}), "started_at": event.ts}
         elif type_ in ("node_finished", "node_failed"):
@@ -696,6 +788,10 @@ class RunManager:
             if live.scheduler.status in ("running", "waiting", "paused")
             and any(n.type == type_name for n in live.workflow.nodes)
         )
+
+    def live_runs(self, slug: str) -> list[_LiveRun]:
+        """The live runs of one workflow."""
+        return [live for live in self._live.values() if live.slug == slug]
 
     def live_by_slug(self) -> dict[str, str]:
         """The scheduler status (running, waiting, paused) of each workflow's live run."""

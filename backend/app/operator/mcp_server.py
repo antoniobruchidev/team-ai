@@ -101,11 +101,27 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                   _schema({"step": {"type": "boolean"}}), True),
     "step_run": ("Advance a stepping run by one node.", _schema({"run_id": _STR}, ("run_id",)),
                  True),
-    "stop_run": ("Stop a run.", _schema({"run_id": _STR}, ("run_id",)), True),
+    "stop_run": ("Stop a run; reason says why, and run history shows it.",
+                 _schema({"run_id": _STR, "reason": _STR}, ("run_id",)), True),
     "apply_to_run": ("Make a live run adopt the current saved revision of the workflow.",
                      _schema({"run_id": _STR}, ("run_id",)), True),
     "get_run": ("A run's record and its events.", _schema({"run_id": _STR}, ("run_id",)), False),
-    "list_runs": ("The runs of this workflow.", _schema(), False),
+    "list_runs": ("The runs of this workflow, newest first, with what each cost; limit defaults to 50 "
+                  "(at most 200); pass before (the oldest started_at you have) for the next page.",
+                  _schema({"before": {"type": "number"}, "limit": {"type": "integer", "minimum": 1, "maximum": 200}}),
+                  False),
+    "get_limits": ("This workflow's budget and ceiling in dollars (null: unset) and its paid nodes.",
+                   _schema(), False),
+    "propose_limits": (
+        "Ask the owner to set this workflow's budget and ceiling (dollars; null leaves one unset; the "
+        "ceiling must be higher than the budget). Nothing changes until the owner approves on the phone; "
+        "the answer arrives as a proposal wake. You cannot set limits or answer a budget ping yourself. "
+        "reason: cite the run history (run ids and what they cost).",
+        _schema({"budget_usd": {"type": ["number", "null"], "minimum": 0},
+                 "ceiling_usd": {"type": ["number", "null"], "minimum": 0}, "reason": _STR},
+                ("budget_usd", "ceiling_usd", "reason")),
+        True,
+    ),
     "node_history": ("A node's recorded outputs across runs.",
                      _schema({"node_id": _STR}, ("node_id",)), False),
     "answer": ("Answer a waiting Human input node as the operator.",
@@ -176,6 +192,11 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
         "catalog goes in new_services as {id: {title, charge: hour|unit, unit, per, price, key}}, "
         "with the price taken from the service's public pricing and the source named in why; if the "
         "service charges in a way neither kind fits, file a ticket instead of proposing. "
+        "A service under a provider names it with provider and has no key of its own; a provider the "
+        "catalog lacks goes in new_providers as {id: {title, kind: plain|runpod, key}}. A RunPod "
+        "service (provider of kind runpod) is charged by the hour and gives gpu: {type, count}; "
+        "TeamAI starts and stops its pods and holds the RunPod key, which the node never gets. "
+        "timeout_minutes: how long one run of the node may take (default 5, at most 1440). "
         "why (>= 200 characters): the goal, what is missing, how "
         "the graph changes, what you tried.",
         _schema({"name": _STR, "title": _STR, "description": _STR,
@@ -190,8 +211,12 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                  "services": {"type": "array", "items": _STR},
                  "new_services": {"type": "object", "additionalProperties": _schema(
                      {"title": _STR, "charge": {"type": "string", "enum": ["hour", "unit"]},
-                      "unit": _STR, "per": _INT, "price": {"type": "number"}, "key": _STR},
-                     ("charge",))}},
+                      "unit": _STR, "per": _INT, "price": {"type": "number"}, "key": _STR,
+                      "provider": _STR, "gpu": _schema({"type": _STR, "count": _INT}, ("type",))},
+                     ("charge",))},
+                 "new_providers": {"type": "object", "additionalProperties": _schema(
+                     {"title": _STR, "kind": {"type": "string", "enum": ["plain", "runpod"]}, "key": _STR})},
+                 "timeout_minutes": {"type": "integer", "minimum": 1, "maximum": 1440}},
                 ("name", "title", "description", "inputs", "outputs", "code", "effect", "why", "reach")),
         True,
     ),
@@ -511,8 +536,9 @@ class HarnessMcp:
     async def tool_step_run(self, run_id: str) -> dict:
         return await self._req("POST", f"/api/runs/{_p(run_id)}/step")
 
-    async def tool_stop_run(self, run_id: str) -> dict:
-        return await self._req("POST", f"/api/runs/{_p(run_id)}/stop")
+    async def tool_stop_run(self, run_id: str, reason: str | None = None) -> dict:
+        return await self._req("POST", f"/api/runs/{_p(run_id)}/stop",
+                               json={"reason": reason} if reason else None)
 
     async def tool_apply_to_run(self, run_id: str) -> dict:
         return await self._req("POST", f"/api/runs/{_p(run_id)}/apply")
@@ -520,8 +546,21 @@ class HarnessMcp:
     async def tool_get_run(self, run_id: str) -> dict:
         return await self._req("GET", f"/api/runs/{_p(run_id)}")
 
-    async def tool_list_runs(self) -> Any:
-        return await self._req("GET", "/api/runs", params={"workflow": self.slug})
+    async def tool_list_runs(self, before: float | None = None, limit: int | None = None) -> Any:
+        params: dict = {"workflow": self.slug}
+        if before is not None:
+            params["before"] = before
+        if limit is not None:
+            params["limit"] = limit
+        return await self._req("GET", "/api/runs", params=params)
+
+    async def tool_get_limits(self) -> Any:
+        return await self._req("GET", f"{self._wf_path}/limits")
+
+    async def tool_propose_limits(self, budget_usd: float | None, ceiling_usd: float | None,
+                                  reason: str) -> dict:
+        return await self._req("POST", f"{self._wf_path}/proposals", json={
+            "kind": "limits", "budget_usd": budget_usd, "ceiling_usd": ceiling_usd, "reason": reason})
 
     async def tool_node_history(self, node_id: str) -> Any:
         return await self._req("GET", f"{self._wf_path}/nodes/{_p(node_id)}/history")
@@ -581,19 +620,22 @@ class HarnessMcp:
         secrets: list | None = None, packages: list | None = None, replaces: int | None = None,
         network: bool | None = None, limits: dict | None = None, lan: bool | None = None,
         host_ports: list | None = None, services: list | None = None,
-        new_services: dict | None = None,
+        new_services: dict | None = None, new_providers: dict | None = None,
+        timeout_minutes: int | None = None,
     ) -> dict:
         spec = {"name": name, "title": title, "description": description, "inputs": inputs,
                 "outputs": outputs, "code": code, "effect": effect}
         for key, value in (("config_schema", config_schema), ("secrets", secrets), ("packages", packages),
                            ("network", network), ("lan", lan), ("host_ports", host_ports),
-                           ("limits", limits), ("services", services)):
+                           ("limits", limits), ("services", services), ("timeout_minutes", timeout_minutes)):
             if value is not None:
                 spec[key] = value
         body = {"kind": "node", "spec": spec, "replaces": replaces,
                 "case": {"why": why, "reach": reach, "effect": effect}}
         if new_services is not None:
             body["new_services"] = new_services
+        if new_providers is not None:
+            body["new_providers"] = new_providers
         return await self._req("POST", f"{self._wf_path}/proposals", json=body)
 
 

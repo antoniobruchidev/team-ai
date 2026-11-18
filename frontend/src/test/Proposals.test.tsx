@@ -14,6 +14,8 @@ vi.mock('../api/client', async (importOriginal) => {
       libraryVersion: vi.fn(),
       nodes: vi.fn(),
       workflowWaiting: vi.fn(),
+      workflowLimits: vi.fn(),
+      services: vi.fn(),
     },
   }
 })
@@ -28,6 +30,7 @@ import { lineDiff } from '../components/lineDiff'
 import Proposals from '../components/Proposals'
 import { useApprovals } from '../store/approvals'
 import { useWorkflow } from '../store/workflow'
+import { useServices } from '../store/services'
 import type { Proposal } from '../types'
 
 const CASE = { why: 'because '.repeat(30), reach: 'api.example.com', effect: 'read' as const }
@@ -51,6 +54,12 @@ function serve(pending: Proposal[], failed: Proposal[] = []) {
 beforeEach(() => {
   for (const f of Object.values(api)) vi.mocked(f).mockReset()
   useApprovals.setState({ proposals: [], error: null })
+  useServices.setState({ data: null, error: null })
+  vi.mocked(api.services).mockResolvedValue({
+    providers: [{ id: 'speechco', title: 'SpeechCo', kind: 'plain', key: 'SPEECH_KEY', source: 'local', key_state: 'set' }],
+    services: [],
+    errors: [],
+  })
 })
 afterEach(() => {
   cleanup()
@@ -320,5 +329,83 @@ describe('Proposal services', () => {
     await userEvent.click(await screen.findByRole('button', { name: /add node Shout/ }))
     await screen.findByLabelText('Reason')
     expect(screen.queryByRole('list', { name: 'Services' })).toBeNull()
+  })
+})
+
+describe('Proposal providers and limits', () => {
+  const open = async (p: Proposal, name: RegExp) => {
+    serve([p])
+    vi.mocked(api.proposal).mockResolvedValue(p)
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name }))
+  }
+  const RUNPOD = {
+    id: 'pod4090', title: 'RTX pod', charge: 'hour' as const, unit: null, per: 1, price: 0.69, key: null,
+    provider: 'runpod', gpu: { type: 'NVIDIA GeForce RTX 4090', count: 1 },
+    provider_kind: 'runpod' as const, provider_title: 'RunPod', provider_state: 'new' as const, state: 'new' as const,
+  }
+
+  it('runpod row on the proposal card', async () => {
+    const p = node(1, {
+      body: { case: CASE, spec: SPEC, replaces: null, new_providers: { runpod: { title: 'RunPod', kind: 'runpod', key: 'RUNPOD_API_KEY' } } },
+      services: [RUNPOD],
+    })
+    await open(p, /add node Shout/)
+    const li = await screen.findByTestId('pp-service-pod4090')
+    expect(li.textContent).toContain('RunPod (new) 1× NVIDIA GeForce RTX 4090, $0.69/h, started and stopped by TeamAI')
+  })
+
+  it('runpod key not in Secrets', async () => {
+    const p = node(1, {
+      body: {
+        case: CASE, spec: SPEC, replaces: null,
+        new_providers: {
+          runpod: { title: 'RunPod', kind: 'runpod', key: 'RUNPOD_API_KEY' },
+          kitchen: { title: 'Kitchen', kind: 'plain', key: 'KITCHEN_KEY' },
+        },
+      },
+      services: [
+        RUNPOD,
+        { ...RUNPOD, id: 'pod2', provider_state: 'new' },
+        { id: 'oven', title: 'Oven', charge: 'hour', price: 1, key: null, provider: 'kitchen', provider_kind: 'plain', provider_title: 'Kitchen', provider_state: 'new', state: 'new' },
+        { id: 'fridge', title: 'Fridge', charge: 'hour', price: 1, key: null, provider: 'kitchen', provider_kind: 'plain', provider_title: 'Kitchen', provider_state: 'new', state: 'new' },
+        { id: 'tts', title: 'Speech', charge: 'hour', price: 1, key: null, provider: 'speechco', provider_kind: 'plain', provider_title: 'SpeechCo', provider_state: 'existing', state: 'existing' },
+      ],
+    })
+    await open(p, /add node Shout/)
+    const dd = (await screen.findByText('Secrets', { selector: 'dt' })).nextElementSibling
+    await waitFor(() => expect(dd?.textContent).toContain('SPEECH_KEY (provider speechco)'))
+    expect(dd?.textContent).toBe('TOK, KITCHEN_KEY (provider kitchen), SPEECH_KEY (provider speechco)')
+    expect(document.body.textContent).not.toContain('RUNPOD_API_KEY')
+  })
+
+  const limits = (patch: Partial<Proposal> = {}): Proposal => ({
+    ...code(7),
+    kind: 'limits',
+    body: { case: undefined as never, budget_usd: 5, ceiling_usd: 10, reason: 'last 3 runs cost $3.10 to $4.20' },
+    code: null,
+    ...patch,
+  })
+
+  it('limits proposal card', async () => {
+    vi.mocked(api.workflowLimits).mockResolvedValue({ budget_usd: null, ceiling_usd: 2, paid_nodes: [] })
+    vi.mocked(api.approveProposal).mockResolvedValue({ ...limits(), status: 'approved' })
+    await open(limits(), /change the spending limits/)
+    expect(await screen.findByText('none → $5.00')).toBeInTheDocument()
+    expect(screen.getByText('$2.00 → $10.00')).toBeInTheDocument()
+    expect(screen.getByText('last 3 runs cost $3.10 to $4.20')).toBeInTheDocument()
+    expect(api.workflowLimits).toHaveBeenCalledWith('wf')
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect(api.approveProposal).toHaveBeenCalledWith(7)
+  })
+
+  it('a limits proposal can be rejected with a reason', async () => {
+    vi.mocked(api.workflowLimits).mockResolvedValue({ budget_usd: null, ceiling_usd: null, paid_nodes: [] })
+    vi.mocked(api.rejectProposal).mockResolvedValue({ ...limits(), status: 'rejected' })
+    await open(limits(), /change the spending limits/)
+    await userEvent.type(await screen.findByLabelText('Reason'), 'too much')
+    await userEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    expect(api.rejectProposal).toHaveBeenCalledWith(7, 'too much')
   })
 })

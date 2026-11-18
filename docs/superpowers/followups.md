@@ -138,3 +138,15 @@ Residuals from the Codespace node, Preview and the build route (see `docs/guide/
 - **Codex model suggestions.** The Model field has no suggestions for Codex. Its app-server lists the models the login can use (`model/list`); offer those, as OpenCode's field offers `config/models.yaml`.
 - **Codex adapter loose ends** (from the Part 2 reviews): a wake's cause can label the next reply when a turn posts nothing (limit or tool-only turn), as with OpenCode; a wake that arrives between `turn/completed` and the idle status is held and retried; a `turn/start` that times out may still run late.
 - **Agent copies inside the operator's home.** `setup-operator-user.sh` copies Claude Code, OpenCode and Codex under `$OP_HOME/.local`, which `harness-operator` owns. Before a re-run, the Operator could swap `.local` or `.local/lib` for a symlink and steer root's `rm -rf` / `mv` elsewhere. Codex's copy is now staged in a root temp dir and is root-owned, but its parents are not. Fix: install the copies under a root-owned path (for example `/opt/harness-operator`) and point the sudo rule there.
+
+## Run budget and RunPod pods
+
+Deferred from the piece 3 build (none blocks use; each was judged minor by its effect).
+
+- Money and bills: a non-numeric `totalAmount` from RunPod would skip the 24 h bill fallback; an ignored `_charge` result can delay a settle by an hour; bill reads drift by up to one 60 s tick; the ceiling message lists no pods, and its final cost is taken before the pod bills arrive.
+- Pods: changing a live provider's kind isn't refused; the pagination loop in `list_pods` has no repeat-cursor guard; `pod_id` isn't URL-quoted; an adopted pod's unparseable `createdAt` falls back to now without a warning; `_misses` entries aren't cleared when a record resolves another way; `stop_run` inside `run_finished` can delay closing a ping when RunPod is slow.
+- Node channel: a non-pipe stdin-writer error leaves the child waiting until its time limit (its pods are still stopped); internal error text from a pod start reaches the child (secrets masked); the POD request queue is unbounded.
+- Limits and pings: an answer landing while a ping is opening can leave an hourly page; `budget_pings.budget_usd` goes stale when the budget is lowered under an open ping; the ping text is rewritten on every cost event while a ping is open; the Operator's `list_runs` has no `before_id`.
+- UI: the top-bar Runs menu lists the newest 50 runs (History has the rest); History doesn't refresh when a run starts or finishes; a pydantic 422 on the limits form shows "HTTP 422"; editing a service whose provider id is missing drops the reference on save; the limits card's "before" values are the current limits, not the ones at submit time.
+- Tests and tidiness: unused `REASON_MAX`; `ceiling_problem` lives in the API layer; no test of an unfiltered multi-page `list_pods`, of a stop before the create returns, or of `ServiceDetails` saving a real provider/gpu.
+- Install id: copying the data folder between checkouts makes two checkouts share an install id, and they would stop each other's pods (the RunPod guide warns about it).

@@ -10,6 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.api.limits import LimitsRequest, ceiling_problem
 from app.engine.wiring import storage_wiring, texts_for_node
 from app.library.envs import EnvError
 from app.library.node import publish_version
@@ -18,7 +19,8 @@ from app.nodes.base import network_text
 from app.nodes.builtin.operator import PROPOSAL
 from app.operator.escalation import MAX_TEXT, clip, visible
 from app.sandbox import Limits
-from app.services.catalog import SERVICE_ID, ServiceFields
+from app.providers.catalog_store import CatalogEditError
+from app.services.catalog import SERVICE_ID, ProviderFields, ServiceFields, provider_problem
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +37,7 @@ SERVICES_MAX = 600
 
 
 CONFLICT_NOTE = "exists already; the node will use the existing price"
+DEFAULT_TIMEOUT_MINUTES = 5  # LibrarySpec's default: the pages say nothing about it
 
 # Room the page keeps for the lines escalation_text adds (a reminder count of up to six digits).
 PAGE_RESERVE = len("\nReminder 999999: I will keep messaging until you tap Approve or Reject.")
@@ -100,6 +103,16 @@ class NodeProposal(BaseModel):
     spec: LibrarySpec
     replaces: int | None = None
     new_services: dict[str, ServiceFields] = {}  # definitions of services the catalog lacks
+    new_providers: dict[str, ProviderFields] = {}  # providers the new services name that the catalog lacks
+
+
+REASON_MAX = 300
+
+
+class LimitsProposal(LimitsRequest):
+    """New budget and ceiling for the workflow, validated like the limits route; None leaves a
+    limit unset."""
+    reason: str = Field(min_length=1, max_length=2000)
 
 
 class ProposalError(ValueError):
@@ -127,6 +140,7 @@ class ProposalService:
         self.workflow_store = workflow_store
         self.secrets = secrets
         self.services = services  # the ServiceCatalog a published node finds its services' keys in
+        self.run_limits = None  # RunLimits: told when an approved proposal changes a workflow's limits
         self.service_store = service_store  # where an approved proposal's new services are written
         self.library_lock = library_lock or asyncio.Lock()  # one version published at a time
         self._deciding: set[int] = set()  # a double tap decides once
@@ -136,7 +150,7 @@ class ProposalService:
         if kind == "code":
             proposal = CodeProposal.model_validate(body)
             title, texts, folders = self._code_target(slug, proposal)
-            what, secrets, packages, services = "run new code", [], [], ""
+            what, secrets, packages, services, timeout = "run new code", [], [], "", ""
             node_type, config = self._code_config(slug, proposal)
             net = network_text(*node_type.network(config))
             limits = _limits_text(getattr(config, "limits", None))
@@ -148,6 +162,7 @@ class ProposalService:
             if proposal.case.effect != spec.effect:
                 raise ProposalError("case.effect must equal the spec's effect")
             self._check_services(proposal)
+            self._check_runpod_keys(proposal)
             latest = self.library.latest(spec.name)
             if proposal.replaces is None:
                 if latest is not None:
@@ -167,7 +182,11 @@ class ProposalService:
             if spec.host_ports:
                 net += ". this machine's ports: " + ", ".join(str(p) for p in spec.host_ports)
             limits = _limits_text(spec.limits)
+            timeout = (f"Time limit: {spec.timeout_minutes} min"
+                       if spec.timeout_minutes != DEFAULT_TIMEOUT_MINUTES else "")
             stored = proposal.model_dump(mode="json")
+        elif kind == "limits":
+            return await self._submit_limits(slug, LimitsProposal.model_validate(body))
         else:
             raise ProposalError(f"unknown proposal kind {kind!r}")
         case = proposal.case
@@ -178,6 +197,7 @@ class ProposalService:
         # a page too long for the phone loses the end of the Operator's text, never a fact.
         facts = (f"wants to {what}. Effect: {case.effect}. "
                  f"{folders + '. ' if folders else ''}{net + '. ' if net else ''}{limits + '. ' if limits else ''}"
+                 f"{timeout + '. ' if timeout else ''}"
                  f"Secrets: {keys or 'none'}. "
                  f"Packages: {clip(', '.join(packages), PACKAGES_MAX) or 'none'}. "
                  f"{'Services: ' + services + '. ' if services else ''}")
@@ -192,6 +212,26 @@ class ProposalService:
         )
         return {"id": id, "status": "pending"}
 
+    async def _submit_limits(self, slug: str, proposal: LimitsProposal) -> dict:
+        problem = ceiling_problem(proposal.budget_usd, proposal.ceiling_usd)
+        if problem:
+            raise ProposalError(problem)
+        reason = _flat(proposal.reason)
+        if not reason:
+            raise ProposalError("say why: cite the run history in reason")
+        now = await self.run_store.get_workflow_settings(slug)
+
+        def show(value) -> str:
+            return "none" if value is None else _money(value)
+
+        head = (f"{slug}: budget {show(now['budget_usd'])} → {show(proposal.budget_usd)}, "
+                f"ceiling {show(now['ceiling_usd'])} → {show(proposal.ceiling_usd)}. Reason: ")
+        # the figures come first: a reason too long for the phone page is cut, never a figure
+        text = head + clip(reason, max(0, MAX_TEXT - PAGE_RESERVE - len(slug) - 3 - len(head)))
+        id = await self.run_store.proposal_add(slug, "limits", proposal.model_dump(mode="json"), None)
+        await self.escalations.open(slug, text, kind="proposal", ref=id)
+        return {"id": id, "status": "pending"}
+
     def _check_services(self, proposal: NodeProposal) -> None:
         for sid in proposal.new_services:
             if not SERVICE_ID.match(sid):
@@ -201,6 +241,55 @@ class ProposalService:
         for sid in proposal.spec.services:
             if sid not in proposal.new_services and (self.services is None or self.services.find(sid) is None):
                 raise ProposalError(f"unknown service {sid}: add it to new_services")
+        for pid in proposal.new_providers:
+            if not SERVICE_ID.match(pid):
+                raise ProposalError(f"provider ids are lower-case letters, digits and hyphens: {pid!r}")
+            if not any(f.provider == pid for f in proposal.new_services.values()):
+                raise ProposalError(f"new provider {pid} is not named by a new service")
+        for sid, fields in proposal.new_services.items():
+            found = self._provider(proposal, fields.provider)
+            problem = provider_problem(fields, found[0] if found else None)
+            if problem is not None:
+                raise ProposalError(f"new service {sid}: {problem}")
+
+    def _check_runpod_keys(self, proposal: NodeProposal) -> None:
+        """A RunPod provider's key stays with TeamAI: no declared secret, service key or plain
+        provider key, in the catalog or in the proposal, may name it."""
+        catalog = self.services.providers if self.services is not None else {}
+        providers = [*catalog.values(), *proposal.new_providers.values()]
+        held = {p.key for p in providers if p.kind == "runpod" and p.key}
+        given = list(proposal.spec.secrets)
+        for sid in proposal.spec.services:
+            have = self.services.find(sid) if self.services is not None else None
+            for fields in (have, proposal.new_services.get(sid)):
+                if fields is None:
+                    continue
+                given.append(fields.key)
+                if fields.provider is not None:
+                    for p in (catalog.get(fields.provider), proposal.new_providers.get(fields.provider)):
+                        if p is not None and p.kind != "runpod":
+                            given.append(p.key)
+        for key in given:
+            if key and key in held:
+                raise ProposalError(f"{key} is held by TeamAI for RunPod pods; a node can't receive it")
+
+    def _provider(self, proposal: NodeProposal, pid: str | None) -> tuple[ProviderFields, str] | None:
+        """The provider a service names and where the node will find it: the catalog's entry
+        ("existing", kept on approval) or the one the proposal brings ("new")."""
+        if pid is None:
+            return None
+        have = self.services.providers.get(pid) if self.services is not None else None
+        if have is not None:
+            return have, "existing"
+        new = proposal.new_providers.get(pid)
+        return (new, "new") if new is not None else None
+
+    def _with_provider(self, proposal: NodeProposal, fields: dict) -> dict:
+        """A service's fields plus its provider's kind, title and state (None without a provider)."""
+        found = self._provider(proposal, fields.get("provider"))
+        p, state = found if found else (None, None)
+        return {**fields, "provider_kind": p.kind if p else None,
+                "provider_title": (p.title or fields["provider"]) if p else None, "provider_state": state}
 
     def _service_entries(self, proposal: NodeProposal, open_: bool) -> list[dict]:
         found: list[dict] = []
@@ -214,18 +303,29 @@ class ProposalService:
                 entry = {"id": sid, **defined.model_dump(), "state": "new"}
             else:
                 entry = {"id": sid, **defined.model_dump(), "state": "conflict",
-                         "existing": have.model_dump(), "note": CONFLICT_NOTE}
-            found.append(entry)
+                         "existing": self._with_provider(proposal, have.model_dump()), "note": CONFLICT_NOTE}
+            found.append(self._with_provider(proposal, entry))
         return found
 
     def _service_key_names(self, proposal: NodeProposal) -> list[str]:
-        """`KEY (service id)` per declared service with a key: for a conflict the existing service's
-        key, the one the node will get."""
+        """Every key the node's services hand it: `KEY (provider id)` once per provider, else
+        `KEY (service id)`; for a conflict the existing service's, the one the node will get. A
+        RunPod provider's key is never one: TeamAI holds it."""
         names = []
         for e in self._service_entries(proposal, True):
-            key = (e.get("existing") or {}).get("key") if e["state"] == "conflict" else e.get("key")
-            if key:
-                names.append(f"{key} (service {e['id'][:64]})")
+            fields = e["existing"] if e["state"] == "conflict" else e
+            found = self._provider(proposal, fields.get("provider"))
+            if found is not None:
+                p = found[0]
+                if p.kind == "runpod" or not p.key:
+                    continue
+                name = f"{p.key} (provider {fields['provider'][:64]})"
+            elif fields.get("key"):
+                name = f"{fields['key']} (service {e['id'][:64]})"
+            else:
+                continue
+            if name not in names:
+                names.append(name)
         return names
 
     def _with_services(self, row: dict) -> dict:
@@ -244,6 +344,17 @@ class ProposalService:
             if e["state"] == "conflict":
                 parts.append(f"{name}: {CONFLICT_NOTE}")
                 continue
+            new = " (new)" if e["state"] == "new" else ""
+            provider = ""
+            if e.get("provider_kind") is not None:
+                provider = _flat(e["provider_title"], TITLE_MAX) + (" (new)" if e["provider_state"] == "new" else "")
+            if e.get("provider_kind") == "runpod":
+                gpu = e.get("gpu") or {}
+                rate = ("no price, cannot start pods" if e.get("price") is None
+                        else f"{_money(e['price'])}/h, started and stopped by TeamAI")
+                parts.append(f"{name}{new}: {provider} {gpu.get('count', 1)}× "
+                             f"{_flat(str(gpu.get('type', '')), TITLE_MAX)}, {rate}")
+                continue
             if e.get("price") is None:
                 price = "no price"
             elif e["charge"] == "hour":
@@ -251,7 +362,7 @@ class ProposalService:
             else:
                 per = f"{e['per']} " if e["per"] != 1 else ""
                 price = f"{_money(e['price'])} per {per}{_flat(e['unit'] or '')}"
-            parts.append(f"{name} (new), {price}" if e["state"] == "new" else f"{name}, {price}")
+            parts.append(f"{name}{new}, {price}{', provider ' + provider if provider else ''}")
         # Whole entries only: one that does not fit is counted, never cut in half.
         for kept in range(len(parts), -1, -1):
             text = "; ".join(parts[:kept])
@@ -362,6 +473,16 @@ class ProposalService:
         return await self.get(id)
 
     async def _apply(self, row: dict) -> dict | None:
+        if row["kind"] == "limits":
+            proposal = LimitsProposal.model_validate(row["body"])
+            problem = ceiling_problem(proposal.budget_usd, proposal.ceiling_usd)
+            if problem:
+                raise ProposalError(problem)
+            slug = row["workflow_slug"]
+            await self.run_store.set_limits(slug, proposal.budget_usd, proposal.ceiling_usd, by="owner")
+            if self.run_limits is not None:
+                await self.run_limits.limits_changed(slug)
+            return None
         if row["kind"] == "code":
             await self.code_gate.approve(row["code"], via=f"proposal:{row['id']}")
             return None
@@ -384,9 +505,15 @@ class ProposalService:
                     self.library.get(spec.name, proposal.replaces)
                 except KeyError:
                     raise ProposalError(f"{spec.name} v{proposal.replaces} no longer exists")
+            self._check_runpod_keys(proposal)  # the catalog may have changed since the proposal
             if self.service_store is not None:
-                for sid, fields in proposal.new_services.items():  # an existing entry is kept
-                    self.service_store.add_if_missing(sid, fields.model_dump(exclude_none=True))
+                try:  # an existing entry is kept; providers first, as the services name them
+                    for pid, provider in proposal.new_providers.items():
+                        self.service_store.add_provider_if_missing(pid, provider.model_dump(exclude_none=True))
+                    for sid, fields in proposal.new_services.items():
+                        self.service_store.add_if_missing(sid, fields.model_dump(exclude_none=True))
+                except CatalogEditError as exc:  # e.g. a provider a new service names was deleted
+                    raise ProposalError(str(exc))
             version = publish_version(
                 self.library, self.envs, self.registry, self.secrets, spec, services=self.services,
                 proposal={"id": row["id"], "case": proposal.case.model_dump(), "replaces": proposal.replaces},

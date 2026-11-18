@@ -34,7 +34,12 @@ def escalation_text(slug: str, text: str, run_id: str | None, n: int, kind: str 
     lines = [f"[{slug}] {text}"]
     if run_id:
         lines.append(f"Run {run_id}.")
-    if kind in DECISION_PREFIX:  # a decision, not a page: Acknowledge is not one of its buttons
+    if kind == "budget":
+        if n == 1:
+            lines.append("I will message again every hour until you tap Keep running or Stop run.")
+        else:
+            lines.append(f"Reminder {n}: I will message again every hour until you tap Keep running or Stop run.")
+    elif kind in DECISION_PREFIX:  # a decision, not a page: Acknowledge is not one of its buttons
         if n == 1:
             lines.append("I will keep messaging until you tap Approve or Reject.")
         else:
@@ -49,7 +54,7 @@ def escalation_text(slug: str, text: str, run_id: str | None, n: int, kind: str 
 
 
 # Callback prefix of the approve/reject buttons per kind.
-DECISION_PREFIX = {"proposal": "prop", "write": "wr"}
+DECISION_PREFIX = {"proposal": "prop", "write": "wr", "budget": "bud"}
 _KIND_BY_PREFIX = {v: k for k, v in DECISION_PREFIX.items()}
 
 
@@ -57,6 +62,8 @@ def _buttons(row: dict) -> list[tuple[str, str]]:
     prefix = DECISION_PREFIX.get(row.get("kind") or "page")
     if prefix is None:
         return [("Acknowledge", f"ack:{row['id']}")]
+    if row.get("kind") == "budget":
+        return [("Keep running", f"{prefix}:a:{row['ref']}"), ("Stop run", f"{prefix}:r:{row['ref']}")]
     return [("Approve", f"{prefix}:a:{row['ref']}"), ("Reject", f"{prefix}:r:{row['ref']}")]
 
 
@@ -85,16 +92,16 @@ class EscalationService:
                 int(cfg.get("escalation_cap_s", DEFAULT_CAP_S)))
 
     async def _create(self, slug: str, text: str, run_id: str | None, kind: str = "page",
-                      ref: int | None = None) -> dict:
-        interval, cap = self._timing(slug)
+                      ref: int | None = None, interval_s: float | None = None) -> dict:
+        interval, cap = self._timing(slug) if interval_s is None else (interval_s, interval_s)
         id = await self.run_store.esc_add(slug, run_id, text, interval, cap, self.clock(), kind, ref)
         if run_id is not None:
             await self.record_event(run_id, "notified", {"escalation_id": id, "text": text, "escalate": True})
         return await self.run_store.esc_get(id)
 
     async def open(self, slug: str, text: str, run_id: str | None = None, *, kind: str = "page",
-                   ref: int | None = None) -> int:
-        row = await self._create(slug, text, run_id, kind, ref)
+                   ref: int | None = None, interval_s: float | None = None) -> int:
+        row = await self._create(slug, text, run_id, kind, ref, interval_s)
         await self._send(row)
         return row["id"]
 
@@ -220,6 +227,8 @@ class EscalationService:
             if verdict in ("a", "r") and ref.isdigit():
                 if not await self.on_decision(_KIND_BY_PREFIX[kind], int(ref), verdict == "a"):
                     return "Already decided"
+                if kind == "bud":
+                    return "Keeping it running" if verdict == "a" else "Stopping the run"
                 if kind == "prop" and verdict == "a":
                     return "Approving - installing packages if any..."  # the decision finishes in the background
                 return "Approved" if verdict == "a" else "Rejected"
