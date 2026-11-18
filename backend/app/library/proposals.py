@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -47,6 +48,13 @@ def _limits_text(raw) -> str:
     if limits.is_default():
         return ""
     return "limits: " + limits.text().replace(",", ", ")
+
+
+def _money(price: float) -> str:
+    """`$1.50`, `$0.00001`: fixed-point, at least two decimals, never an exponent."""
+    text = format(Decimal(repr(float(price))), "f")
+    whole, _, frac = text.partition(".")
+    return f"${whole}.{frac.rstrip('0').ljust(2, '0')}"
 
 
 def middle_cut(text: str, limit: int) -> str:
@@ -224,12 +232,19 @@ class ProposalService:
             if e.get("price") is None:
                 price = "no price"
             elif e["charge"] == "hour":
-                price = f"${e['price']:g} per hour"
+                price = f"{_money(e['price'])} per hour"
             else:
                 per = f"{e['per']} " if e["per"] != 1 else ""
-                price = f"${e['price']:g} per {per}{_flat(e['unit'] or '')}"
+                price = f"{_money(e['price'])} per {per}{_flat(e['unit'] or '')}"
             parts.append(f"{name} (new), {price}" if e["state"] == "new" else f"{name}, {price}")
-        return clip("; ".join(parts), SERVICES_MAX)
+        # Whole entries only: one that does not fit is counted, never cut in half.
+        for kept in range(len(parts), -1, -1):
+            text = "; ".join(parts[:kept])
+            if kept < len(parts):
+                text += f"{'; ' if kept else ''}+{len(parts) - kept} more (see the proposal in the dashboard)"
+            if len(text) <= SERVICES_MAX:
+                return text
+        return text
 
     def _code_config(self, slug: str, proposal: CodeProposal):
         wf = self.workflow_store.load(slug)

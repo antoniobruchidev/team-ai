@@ -180,7 +180,7 @@ def test_phone_page_lists_each_service_with_its_price(svc_client, operator):
     r = _node(operator, spec=spec, new_services={"pdf-parse": _DEF, "render": {"title": "Render", "charge": "hour", "price": 9.0}})
     assert r.status_code == 201, r.text
     text = _page(svc_client)
-    assert ("Services: PDF parsing (new), $1.5 per 1000 page; RunPod GPU, $0.69 per hour; "
+    assert ("Services: PDF parsing (new), $1.50 per 1000 page; RunPod GPU, $0.69 per hour; "
             "Render: exists already; the node will use the existing price; Free tier, no price. ") in text
     assert text.index("Services: ") < text.index("Node: ")
 
@@ -194,3 +194,31 @@ def test_approve_after_a_declared_service_was_deleted(svc_client, operator):
     assert svc_client.post(f"/api/proposals/{pid}/approve").status_code == 200
     assert _row(svc_client, pid)["status"] == "approved"
     assert svc_client.get("/api/library").json()[0]["services"] == ["pdf-parse"]
+
+
+def test_phone_page_prices_are_plain_fixed_point(svc_client, operator):
+    store = svc_client.app.state.service_store
+    store.add_if_missing("tiny", {"title": "Tiny", "charge": "hour", "price": 0.00001})
+    store.add_if_missing("big", {"title": "Big", "charge": "hour", "price": 1500000})
+    store.add_if_missing("two", {"title": "Two", "charge": "hour", "price": 2})
+    _node(operator, spec={**_SPEC, "services": ["tiny", "big", "two"]})
+    text = _page(svc_client)
+    assert "Tiny, $0.00001 per hour; Big, $1500000.00 per hour; Two, $2.00 per hour" in text
+    assert "e-" not in text.split("Services: ")[1].split("Node: ")[0]
+
+
+def test_phone_page_counts_services_it_cannot_fit(svc_client, operator):
+    from app.library.proposals import SERVICES_MAX
+    store = svc_client.app.state.service_store
+    ids = [f"svc-{i}" for i in range(12)]
+    titles = {i: f"Service {n} " + "x" * 60 for n, i in enumerate(ids)}
+    for i in ids:
+        store.add_if_missing(i, {"title": titles[i], "charge": "hour", "price": 1.0})
+    _node(operator, spec={**_SPEC, "services": ids})
+    seg = _page(svc_client).split("Services: ")[1].split(". Node: ")[0]
+    entries = seg.split("; ")
+    marker = entries.pop()
+    shown = len(entries)
+    assert 0 < shown < 12 and len(seg) <= SERVICES_MAX
+    assert marker == f"+{12 - shown} more (see the proposal in the dashboard)"
+    assert all(e == f"{titles[ids[n]]}, $1.00 per hour" for n, e in enumerate(entries))
