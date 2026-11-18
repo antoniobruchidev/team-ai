@@ -88,6 +88,7 @@ class LibraryNodeType(NodeType):
             python=python, extra={"config": config.model_dump()}, secrets=values,
             limits=Limits.parse(spec.limits), network=spec.network,
             lan=spec.lan, host_ports=spec.host_ports, storage=storage, on_spend=on_spend,
+            on_warn=lambda m: ctx.warn(m),
         )
 
     def _service_keys(self) -> dict[str, str]:

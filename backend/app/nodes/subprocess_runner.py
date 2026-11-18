@@ -138,11 +138,13 @@ async def run_python(
     mounts: list[Mount] = [],
     storage: Sequence[StorageMount] = (),
     on_spend: Callable[[str, Any], None] | None = None,
+    on_warn: Callable[[str], None] | None = None,
 ) -> dict:
     """storage: wired Storage folders; each port's input becomes the path the code sees, and
     while the code runs a writable one that outgrows its cap kills it.
     on_spend: the code gets spend(service, quantity); each call reaches on_spend as it is made,
-    with the service masked and the quantity unchecked. Without it the code has no spend."""
+    with the service masked and the quantity unchecked. Without it the code has no spend.
+    on_warn: where a malformed SPEND line is reported; on_log when not given."""
     hidden = list((secrets or {}).values())
 
     def scrub(value):
@@ -209,7 +211,7 @@ async def run_python(
             except ValueError:
                 report = None
             if not isinstance(report, dict) or not isinstance(report.get("service"), str):
-                on_log("spend refused: malformed SPEND line")
+                (on_warn or on_log)("spend refused: malformed SPEND line")
                 return
             on_spend(mask(report["service"], hidden), report.get("quantity"))  # never a cost
 

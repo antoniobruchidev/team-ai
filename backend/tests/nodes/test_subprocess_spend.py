@@ -61,3 +61,11 @@ async def test_quantity_passed_through_unchecked(value, expected):
     seen = []
     await _run(f"spend('a', {value})\nout = 1", on_spend=lambda *a: seen.append(a))
     assert seen == [("a", expected)]
+
+
+async def test_malformed_spend_line_goes_to_on_warn_when_given():
+    logs, warns = [], []
+    await run_python("import sys\nsys.__stdout__.write('SPEND nope\\n')\nsys.__stdout__.flush()\nout = 1",
+                     {}, ["out"], 10, on_log=logs.append, cancelled=lambda: False,
+                     on_spend=lambda *a: None, on_warn=warns.append)
+    assert warns == ["spend refused: malformed SPEND line"] and logs == []

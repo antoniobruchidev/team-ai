@@ -209,3 +209,17 @@ async def test_spend_before_crash_still_counted(tmp_path):
         assert step["usage"]["services"] == {"free-api": {"quantity": 6, "cost": pytest.approx(3.0)}}
     finally:
         await store.close()
+
+
+async def test_malformed_spend_line_is_a_recorded_warning(tmp_path):
+    code = ("import sys\n"
+            "for line in ('SPEND not json', 'SPEND {\"quantity\": 1}'):\n"
+            "    sys.__stdout__.write(line + '\\n')\n"
+            "sys.__stdout__.flush()\nout = 1")
+    t, _ = lib(tmp_path, code, services=["free-api"])
+    ctx, live, recorded, events = real_ctx(tmp_path)
+    assert await _run(t, ctx, live) == {"out": 1}
+    msg = "spend refused: malformed SPEND line"
+    assert live.usage[("n", 0)]["warnings"] == [msg]
+    assert [p for ty, p in events if ty == "log"] == [{"level": "warn", "message": msg}]
+    assert recorded == []
