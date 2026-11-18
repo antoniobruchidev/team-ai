@@ -148,6 +148,9 @@ dies.
 - My call: the install id is a random id TeamAI creates once and keeps in its data directory. One
   RunPod key may be shared by several TeamAI checkouts, cloud sessions, and the owner's own pods, so
   TeamAI only ever touches pods carrying **its own** install id.
+- My call: **a node's time limit.** A library node runs for at most 5 minutes today, too short for a
+  GPU job. A node gains `timeout_minutes` (default 5, at most 1440), shown on the approval pages as
+  "Time limit: <n> min" when it isn't the default. The ceiling still bounds what that time can cost.
 - A pod that fails to start (no stock, error) is stopped or terminated if RunPod created anything, and
   `start_pod` raises an error the node can handle.
 
