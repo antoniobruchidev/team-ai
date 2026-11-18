@@ -171,11 +171,14 @@ class ProposalService:
         else:
             raise ProposalError(f"unknown proposal kind {kind!r}")
         case = proposal.case
+        keys = ", ".join(secrets)
+        if len(keys) > SECRETS_MAX:  # every key the node gets is shown whole, or the proposal is refused
+            raise ProposalError("too many secrets to show on one page: declare fewer or shorter secret names")
         # Generated facts first (what it may reach, read or write), then what the Operator wrote:
         # a page too long for the phone loses the end of the Operator's text, never a fact.
         facts = (f"wants to {what}. Effect: {case.effect}. "
                  f"{folders + '. ' if folders else ''}{net + '. ' if net else ''}{limits + '. ' if limits else ''}"
-                 f"Secrets: {clip(', '.join(secrets), SECRETS_MAX) or 'none'}. "
+                 f"Secrets: {keys or 'none'}. "
                  f"Packages: {clip(', '.join(packages), PACKAGES_MAX) or 'none'}. "
                  f"{'Services: ' + services + '. ' if services else ''}")
         if len(f"[{slug}] {facts}") + PAGE_RESERVE > MAX_TEXT:
@@ -222,7 +225,7 @@ class ProposalService:
         for e in self._service_entries(proposal, True):
             key = (e.get("existing") or {}).get("key") if e["state"] == "conflict" else e.get("key")
             if key:
-                names.append(f"{key} (service {e['id']})")
+                names.append(f"{key} (service {e['id'][:64]})")
         return names
 
     def _with_services(self, row: dict) -> dict:

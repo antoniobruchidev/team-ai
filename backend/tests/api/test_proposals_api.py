@@ -376,7 +376,7 @@ def test_the_delivered_page_puts_the_risky_facts_first_and_fits_telegram(client,
     client.portal.call(fake.drain, svc)
     _flow(client)
     spec = {**SPEC, "title": "T" * 500, "effect": "write",
-            "secrets": [f"SECRET_{i}" for i in range(200)],
+            "secrets": [f"SECRET_{i}" for i in range(25)],  # as many as fit: more are refused
             "packages": [f"package-number-{i}==1.0.{i}" for i in range(200)]}
     case = {"why": "w" * 5000, "reach": "r" * 300, "effect": "write"}
     assert _propose_node(operator, case=case, spec=spec).status_code == 201
@@ -387,6 +387,7 @@ def test_the_delivered_page_puts_the_risky_facts_first_and_fits_telegram(client,
     text = fake.sent[-1][1]
     assert len(text) < 4096
     assert text.startswith("[flow] wants to add library node shout. Effect: write. Secrets: SECRET_0, ")
+    assert f"Secrets: {', '.join(spec['secrets'])}. Packages:" in text
     assert (text.index("Effect: write") < text.index("Secrets:") < text.index("Packages:")
             < text.index(f"Node: {'T' * 79}…. Reach: {'r' * 300}. ") < text.index("Why:"))
     why = text[text.index("Why: ") + 5:].split("\n")[0]

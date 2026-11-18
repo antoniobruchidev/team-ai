@@ -245,3 +245,25 @@ def test_phone_page_secrets_from_a_service_alone(svc_client, operator):
     store.add_if_missing("pdf-parse", {"title": "PDF", "charge": "hour", "price": 1.0, "key": "RUNPOD_API_KEY"})
     assert _node(operator).status_code == 201
     assert "Secrets: RUNPOD_API_KEY (service pdf-parse). " in _page(svc_client)
+
+
+def test_key_list_too_long_for_the_phone_page_refused(svc_client, operator):
+    store = svc_client.app.state.service_store
+    store.add_if_missing("pdf-parse", {"title": "PDF", "charge": "hour", "price": 1.0, "key": "RUNPOD_API_KEY"})
+    long_secrets = [f"SECRET_{n}_" + "X" * 50 for n in range(5)]
+    r = _node(operator, spec={**_SPEC, "secrets": long_secrets})
+    assert r.status_code == 422
+    assert "too many secrets to show on one page: declare fewer or shorter secret names" in r.json()["detail"]
+    assert svc_client.portal.call(svc_client.app.state.run_store.esc_open, "flow", "proposal") == []
+
+
+def test_key_list_that_fits_is_shown_whole(svc_client, operator):
+    from app.library.proposals import SECRETS_MAX
+    store = svc_client.app.state.service_store
+    store.add_if_missing("pdf-parse", {"title": "PDF", "charge": "hour", "price": 1.0, "key": "RUNPOD_API_KEY"})
+    tail = ", RUNPOD_API_KEY (service pdf-parse)"
+    secrets = [f"S{n}" + "X" * 62 for n in range(4)]
+    shown = ", ".join(secrets) + tail
+    assert len(shown) > SECRETS_MAX - 10 and len(shown) <= SECRETS_MAX
+    assert _node(operator, spec={**_SPEC, "secrets": secrets}).status_code == 201
+    assert f"Secrets: {shown}. " in _page(svc_client)
