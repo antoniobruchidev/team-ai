@@ -61,7 +61,10 @@ class FakeRunPod:
         self.requests: list[tuple[str, str]] = []
         self.pods: dict[str, dict] = {}
         self.cost = 0.50
-        self.bills: dict[str, float] = {}  # pod id -> totalAmount; no entry = no billing record yet
+        # pod id -> totalAmount, or a list read in turn (the last one stays): a bill that grows
+        # between reads. No entry = no billing record yet.
+        self.bills: dict[str, float | list[float]] = {}
+        self.bill_fails = False  # billing reads answer 500
         self.delete_fails = False
         self.limited: set[str] = set()  # pod ids whose calls answer 429
         self.lose_create = False  # make the pod, but answer 500
@@ -83,7 +86,12 @@ class FakeRunPod:
             pid = req.url.params["podId"]
             if pid in self.limited:
                 return httpx.Response(429, json={"title": "Too Many Requests"})
-            records = [{"podId": pid, "totalAmount": self.bills[pid]}] if pid in self.bills else []
+            if self.bill_fails:
+                return httpx.Response(500, json={"title": "Internal"})
+            bill = self.bills.get(pid)
+            if isinstance(bill, list):
+                bill = bill.pop(0) if len(bill) > 1 else bill[0]
+            records = [{"podId": pid, "totalAmount": bill}] if bill is not None else []
             return httpx.Response(200, json={"records": records})
         if req.method == "POST" and path == "/pods":
             body = json.loads(req.content)
@@ -106,6 +114,9 @@ class FakeRunPod:
                 self.pods.pop(pid, None)
                 return httpx.Response(204)
         return httpx.Response(400, json={"title": "unexpected"})
+
+    def bill_reads(self):
+        return [p for m, p in self.requests if p == "/v2/billing/pods"]
 
     def deletes(self, pid=None):
         return [p for m, p in self.requests if m == "DELETE" and (pid is None or p.endswith(f"/{pid}"))]
@@ -368,7 +379,9 @@ async def test_settle_replaces_estimate_once(h):
     assert live.cost == pytest.approx(1.00)
     assert not (await h.store.pod_get(rec_id))["settled"]
     h.fake.bills[pod_id] = 0.93
-    await h.later(60)
+    await h.later(HOUR)  # the first read: a bill may still be growing, so it is read again
+    assert live.cost == pytest.approx(1.00)
+    await h.later(HOUR)  # an hour later it agrees: settled
     assert live.cost == pytest.approx(0.93)
     assert (await h.store.get_run(run_id)).cost == pytest.approx(0.93)
     rec = await h.store.pod_get(rec_id)
@@ -392,8 +405,8 @@ async def test_settle_after_the_run_ended(h):
     await h.later(HOUR)  # the tail since the last tick is counted, up to the stop
     assert (await h.store.get_run(run_id)).cost == pytest.approx(0.50)
     h.fake.bills[pod_id] = 0.47
-    await h.later(60)
-    await h.later(60)
+    await h.later(HOUR)
+    await h.later(HOUR)
     assert (await h.store.get_run(run_id)).cost == pytest.approx(0.47)
     [step] = await h.store.node_history("flow", "n")
     assert _line(step["usage"]) == {"quantity": pytest.approx(1.0), "cost": pytest.approx(0.47)}
@@ -421,6 +434,86 @@ async def test_no_bill_after_24h_estimate_stands_with_warning(h):
     assert (await h.store.get_run(run_id)).cost == pytest.approx(0.50)
 
 
+async def _ended_pod(h, hours=2):
+    """A pod that ran `hours` at $0.50/h for a run that has ended; returns (run, pod id, record, stop time)."""
+    run_id = await h.live_run()
+    pod_id, rec_id = await h.pod(run_id)
+    await h.later(hours * HOUR)
+    await h.manager.stop(run_id, "stopped by you")
+    await h.finished(run_id)
+    await h.pods.tick()
+    return run_id, pod_id, rec_id, (await h.store.pod_get(rec_id))["stopped_at"]
+
+
+async def test_partial_bill_waits_for_two_reads_that_agree(h):
+    run_id, pod_id, rec_id, stopped = await _ended_pod(h)
+    assert (await h.store.get_run(run_id)).cost == pytest.approx(1.00)  # the estimate
+    h.fake.bills[pod_id] = [0.69, 1.38, 1.38]  # the first read is a bill still being written
+    h.clock.t = stopped + HOUR - 1
+    await h.pods.tick()
+    assert h.fake.bill_reads() == []  # not read until an hour after the stop
+    h.clock.t = stopped + HOUR
+    await h.pods.tick()
+    rec = await h.store.pod_get(rec_id)
+    assert len(h.fake.bill_reads()) == 1 and not rec["settled"]
+    assert rec["bill_amount"] == pytest.approx(0.69) and rec["bill_read_at"] == stopped + HOUR
+    assert (await h.store.get_run(run_id)).cost == pytest.approx(1.00)  # the estimate stands meanwhile
+    await h.later(60)
+    assert len(h.fake.bill_reads()) == 1  # one read an hour
+    h.clock.t = stopped + 2 * HOUR
+    await h.pods.tick()
+    assert not (await h.store.pod_get(rec_id))["settled"]  # 1.38 is not 0.69: read again
+    h.pods = h.pod_manager()  # a restart keeps the last read
+    h.clock.t = stopped + 3 * HOUR
+    await h.pods.tick()
+    rec = await h.store.pod_get(rec_id)
+    assert rec["settled"] == 1 and rec["billed"] == pytest.approx(1.38) and rec["counted"] == pytest.approx(1.38)
+    assert (await h.store.get_run(run_id)).cost == pytest.approx(1.38)
+    [step] = await h.store.node_history("flow", "n")
+    assert _line(step["usage"]) == {"quantity": pytest.approx(2.0), "cost": pytest.approx(1.38)}
+    await h.later(2 * HOUR)
+    assert len(h.fake.bill_reads()) == 3
+    assert (await h.store.get_run(run_id)).cost == pytest.approx(1.38)
+
+
+async def test_bill_that_keeps_changing_settles_at_the_last_read_after_24h(h):
+    run_id, pod_id, rec_id, stopped = await _ended_pod(h)
+    h.fake.bills[pod_id] = [round(0.90 + 0.01 * i, 2) for i in range(30)]
+    for hour in range(1, 24):
+        h.clock.t = stopped + hour * HOUR
+        await h.pods.tick()
+    assert not (await h.store.pod_get(rec_id))["settled"]
+    h.clock.t = stopped + 24 * HOUR
+    await h.pods.tick()
+    rec = await h.store.pod_get(rec_id)
+    assert rec["settled"] == 1 and rec["billed"] == pytest.approx(1.13)  # the 24th read
+    assert (await h.store.get_run(run_id)).cost == pytest.approx(1.13)
+    [step] = await h.store.node_history("flow", "n")
+    assert "warnings" not in step["usage"] or step["usage"]["warnings"] == []
+
+
+@pytest.mark.parametrize("why", ["error", "no key", "no provider"])
+async def test_unreadable_bill_still_settles_at_24h(h, why):
+    run_id, pod_id, rec_id, stopped = await _ended_pod(h, hours=1)
+    if why == "error":
+        h.fake.bill_fails = True
+    elif why == "no key":
+        h.secrets.delete("RUNPOD_API_KEY")
+    else:
+        del h.services.providers["runpod"]
+    for k in range(1, 19):  # three hours of ticks, ten minutes apart
+        h.clock.t = stopped + k * 600
+        await h.pods.tick()
+    assert len(h.fake.bill_reads()) == (3 if why == "error" else 0)  # tried once an hour, no more
+    h.clock.t = stopped + 24 * HOUR
+    await h.pods.tick()
+    rec = await h.store.pod_get(rec_id)
+    assert rec["settled"] == 1 and rec["billed"] is None
+    assert (await h.store.get_run(run_id)).cost == pytest.approx(0.50)
+    [step] = await h.store.node_history("flow", "n")
+    assert step["usage"]["warnings"] == [f"RunPod sent no bill for pod {pod_id}; the estimate stands"]
+
+
 async def test_sweep_adopts_named_pod_with_no_record(h):
     run_id = await h.ended_run()
     pid = h.fake.add(pod_name(h.pods.install_id, run_id), created="2026-11-18T10:00:00Z")
@@ -430,7 +523,8 @@ async def test_sweep_adopts_named_pod_with_no_record(h):
     assert pid not in h.fake.pods
     [rec] = await h.store.pods_where(run_id=run_id)
     assert rec["pod_id"] == pid and rec["status"] == "stopped" and rec["started_at"] == created
-    await h.pods.tick()
+    await h.later(HOUR)
+    await h.later(HOUR)
     assert (await h.store.pod_get(rec["id"]))["settled"] == 1
     assert (await h.store.get_run(run_id)).cost == pytest.approx(0.25)
 
@@ -513,7 +607,8 @@ async def test_late_listed_pod_is_adopted_and_billed_while_run_live(h):
     await h.later(60)  # no bill yet: estimated from its start to the stop
     assert live.cost == pytest.approx(0.50 * 120 / HOUR)
     h.fake.bills[pod_id] = 0.02
-    await h.later(60)
+    await h.later(HOUR)
+    await h.later(HOUR)
     assert live.cost == pytest.approx(0.02)
     assert (await h.store.pod_get(rec["id"]))["settled"] == 1
 
@@ -583,3 +678,27 @@ async def test_run_loop_ticks_pods_then_limits(h):
     with pytest.raises(asyncio.CancelledError):
         await h.pods.run_loop(every_s=0)
     assert order == ["pods", "limits", "pods", "limits"]
+
+
+async def test_old_pods_table_gets_the_bill_columns(tmp_path):
+    import aiosqlite
+
+    path = tmp_path / "old.sqlite"
+    async with aiosqlite.connect(path) as db:
+        await db.execute(
+            "CREATE TABLE pods (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL,"
+            " workflow_slug TEXT NOT NULL, node_id TEXT NOT NULL, iteration INTEGER, service TEXT NOT NULL,"
+            " provider TEXT NOT NULL, pod_id TEXT, status TEXT NOT NULL, rate REAL, started_at REAL,"
+            " stopped_at REAL, counted REAL NOT NULL DEFAULT 0, billed REAL, settled INTEGER NOT NULL DEFAULT 0,"
+            " stop_failing_since REAL, paged INTEGER NOT NULL DEFAULT 0, last_error TEXT)")
+        await db.execute("INSERT INTO pods (run_id, workflow_slug, node_id, service, provider, status)"
+                         " VALUES ('r', 'flow', 'n', 'runpod-gpu', 'runpod', 'stopped')")
+        await db.commit()
+    store = RunStore(path)
+    await store.open()
+    try:
+        assert await store.pod_update(1, bill_amount=0.69, bill_read_at=5.0)
+        rec = await store.pod_get(1)
+        assert rec["bill_amount"] == pytest.approx(0.69) and rec["bill_read_at"] == 5.0
+    finally:
+        await store.close()

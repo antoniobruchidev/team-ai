@@ -112,7 +112,8 @@ CREATE TABLE IF NOT EXISTS pods (
     node_id TEXT NOT NULL, iteration INTEGER, service TEXT NOT NULL, provider TEXT NOT NULL,
     pod_id TEXT, status TEXT NOT NULL, rate REAL, started_at REAL, stopped_at REAL,
     counted REAL NOT NULL DEFAULT 0, billed REAL, settled INTEGER NOT NULL DEFAULT 0,
-    stop_failing_since REAL, paged INTEGER NOT NULL DEFAULT 0, last_error TEXT
+    stop_failing_since REAL, paged INTEGER NOT NULL DEFAULT 0, last_error TEXT,
+    bill_amount REAL, bill_read_at REAL
 );
 CREATE INDEX IF NOT EXISTS pods_run ON pods (run_id);
 """
@@ -218,6 +219,11 @@ class RunStore:
         for column, ddl in (("kind", "TEXT NOT NULL DEFAULT 'page'"), ("ref", "INTEGER")):
             if column not in have:
                 await self._db.execute(f"ALTER TABLE escalations ADD COLUMN {column} {ddl}")
+        async with self._db.execute("PRAGMA table_info(pods)") as cur:
+            have = {row["name"] for row in await cur.fetchall()}
+        for column, ddl in (("bill_amount", "REAL"), ("bill_read_at", "REAL")):
+            if column not in have:
+                await self._db.execute(f"ALTER TABLE pods ADD COLUMN {column} {ddl}")
 
     async def close(self) -> None:
         if self._db is not None:
@@ -1017,7 +1023,8 @@ class RunStore:
         return cur.rowcount == 1
 
     _POD_FIELDS = frozenset({"pod_id", "status", "rate", "started_at", "stopped_at", "counted", "billed",
-                             "settled", "stop_failing_since", "paged", "last_error"})
+                             "settled", "stop_failing_since", "paged", "last_error", "bill_amount",
+                             "bill_read_at"})
 
     @_serialized
     async def pod_add(self, run_id: str, slug: str, node_id: str, iteration: int | None, service: str,

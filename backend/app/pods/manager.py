@@ -6,8 +6,9 @@ to its run. A stop counts only once RunPod confirms the pod is gone; until then 
 `stopping` and the background loop retries it, paging the owner once after a few minutes.
 
 The loop also keeps pod costs honest. While a pod runs, its estimate (rate × time) counts toward the
-run; once it is stopped, RunPod's billed amount replaces the estimate, once: each change moves the
-record's `counted` amount and the run's cost together, conditionally, so nothing is counted twice.
+run; once it is stopped, RunPod's billed amount (once two hourly reads of it agree) replaces the
+estimate, once: each change moves the record's `counted` amount and the run's cost together,
+conditionally, so nothing is counted twice.
 At startup, `sweep()` finishes stops left in flight and terminates every pod named for this install
 whose run is no longer live, giving a record to any pod that had none. The RunPod key never leaves this module:
 it is read from the secret store for each call and never stored, logged or returned.
@@ -40,6 +41,7 @@ _ENDED = ("stopped", "failed")
 TICK_S = 60.0  # how often estimates are refreshed and stops retried
 PAGE_AFTER_S = 300.0  # failed stops for this long page the owner
 BILL_WAIT_S = 24 * 3600.0  # how long RunPod's bill is awaited before the estimate stands
+BILL_EVERY_S = 3600.0  # the bill is first read this long after the stop, then this often
 UNCONFIRMED_S = 180.0  # a pod an unclear create may have made is "not there" only this long after it
 UNKNOWN_NODE = "unknown"  # the node of a pod found by name that had no record
 
@@ -619,21 +621,41 @@ class PodManager:
     # (c) bills
 
     async def _bill(self, rec: dict, clients: dict[str, RunPodClient]) -> None:
-        """Replace the estimate with RunPod's bill, once; after BILL_WAIT_S with none, the estimate stands."""
+        """Replace the estimate with RunPod's bill, once. RunPod writes a pod's bill over time, so it is
+        first read BILL_EVERY_S after the stop and then once every BILL_EVERY_S, and it settles only when
+        two reads agree to the cent; the estimate stands meanwhile. BILL_WAIT_S after the stop it
+        settles at the last bill read, or, with none, the estimate stands, whatever kept the bill away."""
         if rec["pod_id"] is None:  # RunPod never made it: nothing to bill
             await self.run_store.pod_charge(rec["id"], counted_was=rec["counted"], counted=rec["counted"],
                                             settle=True)
             return
-        stopped = rec["stopped_at"] if rec["stopped_at"] is not None else self.clock()
+        now = self.clock()
+        stopped = rec["stopped_at"] if rec["stopped_at"] is not None else now
         hours = max(0.0, stopped - (rec["started_at"] or stopped)) / 3600
-        # RunPod snaps the start down to its hour bucket; records are filtered to this pod.
-        billed = await self._provider_client(rec["provider"], clients).pod_billed(
-            rec["pod_id"], rec["started_at"] or stopped)
-        if billed is not None:
-            await self._charge(rec, counted=billed, delta=billed - rec["counted"], hours=hours,
-                               billed=billed, settle=True)
+        last = rec["bill_amount"]
+        tried = rec["bill_read_at"]
+        due = now - stopped >= BILL_EVERY_S and (tried is None or now - tried >= BILL_EVERY_S)
+        if due:
+            billed = None
+            try:
+                # RunPod snaps the start down to its hour bucket; records are filtered to this pod.
+                billed = await self._provider_client(rec["provider"], clients).pod_billed(
+                    rec["pod_id"], rec["started_at"] or stopped)
+            except (PodError, RunPodError) as e:
+                log.warning("pod record %s: bill: %s", rec["id"], e)
+            await self.run_store.pod_update(rec["id"], bill_read_at=now,
+                                            **({"bill_amount": billed} if billed is not None else {}))
+            if billed is not None:
+                if last is not None and round(billed, 2) == round(last, 2):
+                    await self._charge(rec, counted=billed, delta=billed - rec["counted"], hours=hours,
+                                       billed=billed, settle=True)
+                    return
+                last = billed
+        if now - stopped < BILL_WAIT_S:
             return
-        if self.clock() - stopped < BILL_WAIT_S:
+        if last is not None:
+            await self._charge(rec, counted=last, delta=last - rec["counted"], hours=hours, billed=last,
+                               settle=True)
             return
         if self.manager is not None and self.manager.node_running(rec["run_id"], rec["node_id"], rec["iteration"]):
             return  # the warning goes on the node's stored step: settle once it is stored
