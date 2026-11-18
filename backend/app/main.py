@@ -12,6 +12,7 @@ from app.api import build, codespaces, github, library, limits, login, models, n
 from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate, node_texts
+from app.engine.limits import RunLimits
 from app.engine.runner import RunManager, RunNotLive
 from app.build.routine import RoutineService
 from app.codespaces.claude_token import ClaudeTokenStore
@@ -142,6 +143,18 @@ async def lifespan(app: FastAPI):
         escalations = EscalationService(run_store, app.state.telegram, app.state.workflow_store, manager.record_event)
         app.state.escalations = escalations
         manager.escalations = escalations
+        run_limits = RunLimits(run_store, manager, escalations)
+        await run_limits.close_stale()
+        app.state.run_limits = run_limits
+        manager.on_cost = run_limits.on_cost
+
+        async def on_run_finished(live, event):
+            try:
+                await wake.on_run_finished(live, event)
+            finally:
+                await run_limits.run_finished(live)
+
+        manager.on_run_finished = on_run_finished
 
         proposal_service = ProposalService(
             run_store, gate, app.state.library, app.state.library_envs, app.state.registry, escalations, wake,
@@ -168,6 +181,10 @@ async def lifespan(app: FastAPI):
                     if await proposal_service.start_decision(ref, approved, "telegram"):
                         return True
                     log.info("proposal %s: stale tap ignored", ref)
+                elif kind == "budget":
+                    if await run_limits.answer(ref, approved, "telegram"):
+                        return True
+                    log.info("budget ping %s: stale tap ignored", ref)
                 else:
                     log.info("%s %s: decision ignored, no handler", kind, ref)
             except Exception:  # noqa: BLE001
@@ -216,9 +233,11 @@ async def lifespan(app: FastAPI):
         resend: asyncio.Task | None = None
         timer: asyncio.Task | None = None
         reaper: asyncio.Task | None = None
+        limits_timer: asyncio.Task | None = None
         try:
             resend = asyncio.create_task(wake.run_resend_loop())
             timer = asyncio.create_task(escalations.run_loop())
+            limits_timer = asyncio.create_task(run_limits.run_loop())
             await app.state.telegram.start()
             await check_live()
             process_start = app.state.codespaces.now()
@@ -237,6 +256,8 @@ async def lifespan(app: FastAPI):
             await watcher.stop()
             await app.state.transcriber.aclose()
             await _cancel(timer)
+            await _cancel(limits_timer)
+            await run_limits.close()
             await proposal_service.close()
             await escalations.close()
             await app.state.telegram.stop()

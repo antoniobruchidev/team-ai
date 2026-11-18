@@ -101,7 +101,8 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                   _schema({"step": {"type": "boolean"}}), True),
     "step_run": ("Advance a stepping run by one node.", _schema({"run_id": _STR}, ("run_id",)),
                  True),
-    "stop_run": ("Stop a run.", _schema({"run_id": _STR}, ("run_id",)), True),
+    "stop_run": ("Stop a run; reason says why, and run history shows it.",
+                 _schema({"run_id": _STR, "reason": _STR}, ("run_id",)), True),
     "apply_to_run": ("Make a live run adopt the current saved revision of the workflow.",
                      _schema({"run_id": _STR}, ("run_id",)), True),
     "get_run": ("A run's record and its events.", _schema({"run_id": _STR}, ("run_id",)), False),
@@ -511,8 +512,9 @@ class HarnessMcp:
     async def tool_step_run(self, run_id: str) -> dict:
         return await self._req("POST", f"/api/runs/{_p(run_id)}/step")
 
-    async def tool_stop_run(self, run_id: str) -> dict:
-        return await self._req("POST", f"/api/runs/{_p(run_id)}/stop")
+    async def tool_stop_run(self, run_id: str, reason: str | None = None) -> dict:
+        return await self._req("POST", f"/api/runs/{_p(run_id)}/stop",
+                               json={"reason": reason} if reason else None)
 
     async def tool_apply_to_run(self, run_id: str) -> dict:
         return await self._req("POST", f"/api/runs/{_p(run_id)}/apply")

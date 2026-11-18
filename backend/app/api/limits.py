@@ -51,5 +51,5 @@ async def put_limits(
     out["budget_usd"], out["ceiling_usd"] = body.budget_usd, body.ceiling_usd
     run_limits = getattr(request.app.state, "run_limits", None)
     if run_limits is not None:
-        run_limits.limits_changed(slug)
+        await run_limits.limits_changed(slug)
     return out

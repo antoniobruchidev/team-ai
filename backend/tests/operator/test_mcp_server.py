@@ -690,3 +690,20 @@ async def test_mcp_propose_node_passes_services():
     desc, schema, _ = TOOLS["propose_node"]
     assert {"services", "new_services"} <= set(schema["properties"])
     assert "new_services" in desc and "spend(" in desc
+
+
+async def test_stop_run_passes_the_reason(api, owner):
+    await _save(owner, [{"id": "ask", "type": "human_input", "config": {"prompt": "?"}}],
+                [{"id": "e1", "source": "ask", "source_port": "value", "target": "goal",
+                  "target_port": "result"}])
+    run_id = (await owner.post("/api/workflows/flow/runs", json={})).json()["id"]
+    async with asyncio.timeout(5):
+        while (await owner.get(f"/api/runs/{run_id}")).json()["run"]["status"] != "waiting":
+            await asyncio.sleep(0.02)
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        stopped = await s.call("stop_run", run_id=run_id, reason="looping")
+        assert not stopped.get("isError"), stopped
+    async with asyncio.timeout(5):
+        while (run := (await owner.get(f"/api/runs/{run_id}")).json()["run"])["status"] != "stopped":
+            await asyncio.sleep(0.02)
+    assert run["stop_reason"] == "stopped by the Operator: looping"

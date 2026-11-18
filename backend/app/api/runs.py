@@ -1,7 +1,7 @@
 import json
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from app.api.identity import (
@@ -39,6 +39,14 @@ class RelayRequest(BaseModel):
 class DecisionRequest(BaseModel):
     approve: bool
     reason: str | None = None
+
+
+class StopRequest(BaseModel):
+    reason: str | None = None
+
+
+class BudgetAnswer(BaseModel):
+    keep: bool
 
 
 class EmitRequest(BaseModel):
@@ -101,7 +109,9 @@ async def get_run(run_id: str, request: Request) -> dict:
     except KeyError:
         raise HTTPException(404, "run not found")
     events = await request.app.state.run_store.events(run_id)
-    return {"run": record.model_dump(), "events": [e.model_dump() for e in events]}
+    run_limits = getattr(request.app.state, "run_limits", None)
+    return {"run": record.model_dump(), "events": [e.model_dump() for e in events],
+            "budget_ping": run_limits.open_ping(run_id) if run_limits is not None else None}
 
 
 async def _control(request: Request, action: str, run_id: str, *args, **kwargs) -> None:
@@ -112,9 +122,27 @@ async def _control(request: Request, action: str, run_id: str, *args, **kwargs) 
 
 
 @router.post("/runs/{run_id}/stop", status_code=202, dependencies=[Depends(require_write_for_run())])
-async def stop_run(run_id: str, request: Request) -> dict:
-    await _control(request, "stop", run_id)
+async def stop_run(
+    run_id: str, request: Request, body: StopRequest | None = Body(None), p: Principal = Depends(principal)
+) -> dict:
+    """Stopped by the owner or by the Operator's stop_run tool; the reason says which."""
+    if p.kind == "operator":
+        given = body.reason.strip() if body is not None and body.reason else ""
+        reason = f"stopped by the Operator: {given}" if given else "stopped by the Operator"
+    else:
+        reason = "stopped by you"
+    await _control(request, "stop", run_id, reason)
     return {}
+
+
+@router.post("/runs/{run_id}/budget/{ping_id}", dependencies=[Depends(require_owner)])
+async def answer_budget(run_id: str, ping_id: int, body: BudgetAnswer, request: Request) -> dict:
+    """Keep running or Stop run, answered on the dashboard."""
+    row = await request.app.state.run_store.budget_ping_get(ping_id)
+    if row is None or row["run_id"] != run_id or not await request.app.state.run_limits.answer(
+            ping_id, body.keep, "canvas"):
+        raise HTTPException(409, "this ping is no longer open")
+    return {"status": "kept" if body.keep else "stopped"}
 
 
 @router.post("/runs/{run_id}/step", status_code=202, dependencies=[Depends(require_write_for_run())])

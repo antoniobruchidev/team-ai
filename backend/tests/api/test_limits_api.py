@@ -58,7 +58,7 @@ def test_put_calls_limits_changed_when_present(client, flow):
     seen = []
 
     class Fake:
-        def limits_changed(self, slug):
+        async def limits_changed(self, slug):
             seen.append(slug)
 
     client.app.state.run_limits = Fake()

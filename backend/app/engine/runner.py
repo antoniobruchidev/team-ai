@@ -764,6 +764,10 @@ class RunManager:
             and any(n.type == type_name for n in live.workflow.nodes)
         )
 
+    def live_runs(self, slug: str) -> list[_LiveRun]:
+        """The live runs of one workflow."""
+        return [live for live in self._live.values() if live.slug == slug]
+
     def live_by_slug(self) -> dict[str, str]:
         """The scheduler status (running, waiting, paused) of each workflow's live run."""
         return {

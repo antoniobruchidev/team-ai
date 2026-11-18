@@ -102,6 +102,11 @@ CREATE TABLE IF NOT EXISTS proposals (
     body TEXT NOT NULL, code TEXT, status TEXT NOT NULL DEFAULT 'pending', reason TEXT, error TEXT,
     created REAL NOT NULL, decided_at REAL, via TEXT, result TEXT
 );
+CREATE TABLE IF NOT EXISTS budget_pings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, workflow_slug TEXT NOT NULL,
+    budget_usd REAL NOT NULL, status TEXT NOT NULL DEFAULT 'open', via TEXT,
+    created REAL NOT NULL, answered REAL
+);
 """
 
 
@@ -946,6 +951,41 @@ class RunStore:
         cur = await self.db.execute(
             "UPDATE escalations SET acked_at = ?, acked_via = ? WHERE id = ? AND acked_at IS NULL",
             (at, via, id),
+        )
+        await self.db.commit()
+        return cur.rowcount == 1
+
+    @_serialized
+    async def budget_ping_add(self, run_id: str, slug: str, budget_usd: float, now: float) -> int:
+        cur = await self.db.execute(
+            "INSERT INTO budget_pings (run_id, workflow_slug, budget_usd, created) VALUES (?, ?, ?, ?)",
+            (run_id, slug, budget_usd, now),
+        )
+        await self.db.commit()
+        return cur.lastrowid
+
+    @_serialized
+    async def budget_ping_get(self, id: int) -> dict | None:
+        async with self.db.execute("SELECT * FROM budget_pings WHERE id = ?", (id,)) as cur:
+            row = await cur.fetchone()
+        return dict(row) if row is not None else None
+
+    @_serialized
+    async def budget_pings_for_run(self, run_id: str) -> list[dict]:
+        async with self.db.execute("SELECT * FROM budget_pings WHERE run_id = ? ORDER BY id", (run_id,)) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def budget_pings_open(self) -> list[dict]:
+        async with self.db.execute("SELECT * FROM budget_pings WHERE status = 'open' ORDER BY id") as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def budget_ping_settle(self, id: int, status: str, via: str, at: float) -> bool:
+        """Move an open ping to its outcome; False when it is no longer open (only one caller wins)."""
+        cur = await self.db.execute(
+            "UPDATE budget_pings SET status = ?, via = ?, answered = ? WHERE id = ? AND status = 'open'",
+            (status, via, at, id),
         )
         await self.db.commit()
         return cur.rowcount == 1
