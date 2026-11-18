@@ -27,10 +27,10 @@ afterEach(() => {
 const selected = () => screen.getAllByRole('tab').filter((t) => t.getAttribute('aria-selected') === 'true').map((t) => t.textContent)
 
 describe('SettingsWindow', () => {
-  it('opens on Models and lists five tabs in order', () => {
+  it('opens on Models and lists the tabs in order', () => {
     render(<SettingsWindow onClose={() => {}} />)
     expect(screen.getByRole('dialog', { name: 'Settings' }).getAttribute('aria-modal')).toBe('true')
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Models', 'Telegram', 'GitHub', 'Routine', 'Codespaces'])
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Models', 'Services', 'Telegram', 'GitHub', 'Routine', 'Codespaces'])
     expect(selected()).toEqual(['Models'])
   })
 

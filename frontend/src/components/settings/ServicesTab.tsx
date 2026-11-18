@@ -1,0 +1,267 @@
+import { useEffect, useId, useState } from 'react'
+import { api } from '../../api/client'
+import { useServices } from '../../store/services'
+import type { ModelSource, ServiceEntry } from '../../types'
+import { PriceInput } from './PriceInput'
+
+const KEY_CHIP: Record<ServiceEntry['key_state'], { text: string; cls: string }> = {
+  set: { text: 'key set', cls: 'settings-chip-ok' },
+  none: { text: 'no key', cls: 'settings-chip-err' },
+  not_needed: { text: 'no key needed', cls: '' },
+}
+const PRICE_ERR = 'Enter a number of dollars, 0 or more; leave it empty for none.'
+const money = (v: number | null) => (v === null ? '—' : v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 }))
+const chargeText = (s: ServiceEntry) => (s.charge === 'hour' ? 'per hour' : `per ${s.per} ${s.unit ?? 'unit'}`)
+const isDrift = (m: string) => m.includes('changed on disk')
+
+/** Add a service, or edit one. A pasted key lives only in this component's state until Save key. */
+function ServiceEditor({ service, onClose }: { service?: ServiceEntry; onClose: () => void }) {
+  const apply = useServices((s) => s.apply)
+  const id = useId()
+  const [sid, setSid] = useState(service?.id ?? '')
+  const [title, setTitle] = useState(service?.title ?? '')
+  const [charge, setCharge] = useState<'hour' | 'unit'>(service?.charge ?? 'hour')
+  const [unit, setUnit] = useState(service?.unit ?? '')
+  const [per, setPer] = useState(String(service?.per ?? 1))
+  const [price, setPrice] = useState<number | null>(service?.price ?? null)
+  const [priceBad, setPriceBad] = useState(false)
+  const [keyName, setKeyName] = useState(service?.key ?? '')
+  const [local, setLocal] = useState(service ? service.source === 'local' : true)
+  const [key, setKey] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const perN = Number(per)
+  const perOk = charge === 'hour' || (Number.isInteger(perN) && perN >= 1)
+  const canSave = !busy && !priceBad && perOk && sid.trim() !== '' && (charge === 'hour' || unit.trim() !== '')
+
+  const save = async () => {
+    setBusy(true)
+    try {
+      const file: ModelSource = local ? 'local' : 'shared'
+      let ok = await apply(
+        api.putService(sid.trim(), {
+          title: title.trim(),
+          charge,
+          unit: charge === 'unit' ? unit.trim() : null,
+          per: charge === 'unit' ? perN : 1,
+          price,
+          key: keyName.trim() || null,
+          file: service ? service.source : file,
+          create: !service,
+        }),
+      )
+      if (ok && service && file !== service.source) ok = await apply(api.moveService(service.id, file))
+      if (ok) onClose()
+    } finally {
+      setBusy(false)
+    }
+  }
+  const saveKey = async () => {
+    if (!service) return
+    const pasted = key
+    setKey('') // gone from state whether or not the save succeeds
+    if (pasted !== '') await apply(api.putServiceKey(service.id, pasted))
+  }
+
+  return (
+    <div className="settings-edit">
+      <label htmlFor={`${id}-id`}>Id</label>
+      <input id={`${id}-id`} value={sid} readOnly={!!service} placeholder="e.g. speech" onChange={(e) => setSid(e.target.value)} />
+      <label htmlFor={`${id}-title`}>Title</label>
+      <input id={`${id}-title`} value={title} onChange={(e) => setTitle(e.target.value)} />
+      <label htmlFor={`${id}-charge`}>Charge</label>
+      <select id={`${id}-charge`} value={charge} onChange={(e) => setCharge(e.target.value as 'hour' | 'unit')}>
+        <option value="hour">per hour</option>
+        <option value="unit">per unit</option>
+      </select>
+      {charge === 'unit' && (
+        <>
+          <label htmlFor={`${id}-unit`}>Unit</label>
+          <input id={`${id}-unit`} value={unit} placeholder="e.g. characters" onChange={(e) => setUnit(e.target.value)} />
+          <label htmlFor={`${id}-per`}>Per</label>
+          <input id={`${id}-per`} type="number" min={1} step={1} value={per} aria-invalid={!perOk || undefined} onChange={(e) => setPer(e.target.value)} />
+        </>
+      )}
+      <span className="settings-edit-label">Price</span>
+      <PriceInput label="Price" value={price} errText={PRICE_ERR} onCommit={setPrice} onValidity={setPriceBad} />
+      <label htmlFor={`${id}-keyname`}>Key name</label>
+      <input id={`${id}-keyname`} value={keyName} placeholder="e.g. SPEECH_API_KEY" onChange={(e) => setKeyName(e.target.value)} />
+      <span className="settings-edit-label">File</span>
+      <label className="settings-switch">
+        <input type="checkbox" aria-label="Service file: this machine only" checked={local} onChange={(e) => setLocal(e.target.checked)} /> this machine only
+      </label>
+      {!local && <div className="settings-hint settings-warn">This file is committed to a public repo.</div>}
+      {service?.key && (
+        <>
+          <label htmlFor={`${id}-key`}>Key value</label>
+          <input id={`${id}-key`} type="password" autoComplete="off" value={key} placeholder={service.key_state === 'set' ? 'key set · paste to replace' : 'paste the key'} onChange={(e) => setKey(e.target.value)} />
+          <div className="settings-hint">Write-only: it is stored owner-only on this machine, never in the repo, and never shown again.</div>
+          <span />
+          <div className="settings-edit-actions">
+            <button type="button" disabled={key === ''} onClick={() => void saveKey()}>
+              Save key
+            </button>
+            <button type="button" disabled={service.key_state !== 'set'} onClick={() => void apply(api.deleteServiceKey(service.id))}>
+              Forget
+            </button>
+          </div>
+        </>
+      )}
+      <span />
+      <div className="settings-edit-actions">
+        <button type="button" className="settings-pri" disabled={!canSave} onClick={() => void save()}>
+          Save service
+        </button>
+        <button type="button" onClick={onClose}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function DeleteAsk({ service, onDone }: { service: ServiceEntry; onDone: () => void }) {
+  const apply = useServices((s) => s.apply)
+  const [forget, setForget] = useState(false)
+  return (
+    <div className="settings-err" role="group" aria-label={`Delete ${service.id}?`}>
+      <span>Delete {service.title || service.id}?</span>
+      {service.key && (
+        <label className="settings-switch">
+          <input type="checkbox" checked={forget} onChange={(e) => setForget(e.target.checked)} aria-label="forget its key too" /> forget its key too
+        </label>
+      )}
+      <button
+        type="button"
+        className="settings-danger"
+        onClick={async () => {
+          await apply(api.deleteService(service.id, forget))
+          onDone()
+        }}
+      >
+        Confirm delete
+      </button>
+      <button type="button" onClick={onDone}>
+        Cancel
+      </button>
+    </div>
+  )
+}
+
+function ServiceRow({ s }: { s: ServiceEntry }) {
+  const [editing, setEditing] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const chip = KEY_CHIP[s.key_state]
+  return (
+    <>
+      <tr data-testid={`service-${s.id}`}>
+        <td>{s.title}</td>
+        <td className="settings-mid">{s.id}</td>
+        <td>{chargeText(s)}</td>
+        <td>{money(s.price)}</td>
+        <td>
+          <span className={`settings-chip ${s.source === 'local' ? 'settings-badge' : ''}`}>{s.source === 'local' ? 'this machine' : 'shared'}</span>
+        </td>
+        <td>
+          <span className={`settings-chip ${chip.cls}`}>{chip.text}</span>
+        </td>
+        <td className="settings-rowact">
+          <button type="button" className="settings-ghost" aria-label={`Edit ${s.id}`} onClick={() => setEditing(!editing)}>
+            Edit
+          </button>
+          <button type="button" className="settings-ghost settings-danger" aria-label={`Delete ${s.id}`} onClick={() => setDeleting(true)}>
+            ✕
+          </button>
+        </td>
+      </tr>
+      {(editing || deleting) && (
+        <tr>
+          <td colSpan={7}>
+            {editing && <ServiceEditor service={s} onClose={() => setEditing(false)} />}
+            {deleting && <DeleteAsk service={s} onDone={() => setDeleting(false)} />}
+          </td>
+        </tr>
+      )}
+    </>
+  )
+}
+
+export function ServicesTab() {
+  const data = useServices((s) => s.data)
+  const error = useServices((s) => s.error)
+  const apply = useServices((s) => s.apply)
+  const load = useServices((s) => s.load)
+  const [adding, setAdding] = useState(false)
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const reload = () => void apply(api.reloadServices())
+  return (
+    <div className="settings-panel">
+      <div className="settings-toolbar">
+        <button type="button" onClick={() => setAdding(true)} disabled={adding}>
+          + Service
+        </button>
+      </div>
+      {error && (
+        <div className="settings-err" role="alert">
+          {error}
+          {isDrift(error) ? (
+            <button type="button" onClick={reload}>
+              Reload
+            </button>
+          ) : (
+            !data && (
+              <button type="button" onClick={() => void load()}>
+                Retry
+              </button>
+            )
+          )}
+        </div>
+      )}
+      {data?.errors.map((e) => (
+        <div className="settings-err" key={e}>
+          {e}{' '}
+          <button type="button" onClick={reload}>
+            Reload
+          </button>
+        </div>
+      ))}
+      {adding && (
+        <section className="settings-prov">
+          <div className="settings-prov-h">
+            <span className="settings-prov-name">New service</span>
+          </div>
+          <div className="settings-prov-b">
+            <ServiceEditor onClose={() => setAdding(false)} />
+          </div>
+        </section>
+      )}
+      {data && (
+        <div className="settings-scroll">
+          <table className="settings-table">
+            <thead>
+              <tr>
+                <th>Title</th>
+                <th>Id</th>
+                <th>Charge</th>
+                <th>Price (USD)</th>
+                <th>File</th>
+                <th>Key</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {data.services.map((s) => (
+                <ServiceRow key={s.id} s={s} />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <div className="settings-hint">USD per hour, or per the unit shown.</div>
+    </div>
+  )
+}

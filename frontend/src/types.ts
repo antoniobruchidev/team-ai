@@ -488,3 +488,33 @@ export interface LeftoverStorage {
   node_id: string
   size: number
 }
+
+export type ServiceKeyState = 'set' | 'none' | 'not_needed'
+
+export interface ServiceEntry {
+  id: string
+  title: string
+  charge: 'hour' | 'unit'
+  unit: string | null
+  per: number
+  price: number | null
+  key: string | null
+  source: ModelSource
+  key_state: ServiceKeyState
+}
+
+export interface ServicesResponse {
+  services: ServiceEntry[]
+  errors: string[]
+}
+
+export interface ServiceBody {
+  title: string
+  charge: 'hour' | 'unit'
+  unit: string | null
+  per: number
+  price: number | null
+  key: string | null
+  file: ModelSource
+  create?: boolean
+}
