@@ -15,7 +15,7 @@ A price is 0 or more. A service with no price is allowed, and counts as $0 (see 
 
 `Settings` has a `Services` tab, next to `Models`. It lists every service with its charge, price, key state and `this machine only` switch, and lets you add, edit and delete them. Changes apply at once.
 
-A key is write-only, like the other keys in TeamAI. After Save the tab only shows that it is set, never the value. `Remove key` deletes it; deleting a service can forget its key too, unless another service uses the same key name. The key is stored with your other secrets (see [Secrets](secrets.md)), under the name the service gives. Without a `key` name the service needs no key.
+A key is write-only, like the other keys in TeamAI. After Save the tab only shows that it is set, never the value. `Forget` deletes it; deleting a service can forget its key too, unless another service uses the same key name. The key is stored with your other secrets (see [Secrets](secrets.md)), under the name the service gives. Without a `key` name the service needs no key.
 
 ### The two files
 
@@ -37,7 +37,7 @@ A service without a price still runs. Its use counts as $0 and the node's log sa
 
 ## Media models
 
-Image and video nodes are not library nodes. `Image edit` and `Video render` take their price from the model's entry in `Settings → Models`, per image, per input image or per second. A model with no such price is refused, and the error says to add one in Settings → Models. These models are for the media nodes only and are not offered in chat model pickers. When a call may have been billed but the outcome is unknown, the run counts the quoted or estimated price, so a run's cost is never under-counted.
+Image and video nodes are not library nodes. `Image edit` and `Video render` take their price from the model's entry in `Settings → Models`, per image, per input image or per second. A model with no price is refused before anything is sent. `Video render` says to add one in Settings → Models. `Image edit` says `no known price; set price_per_image in the config`: its `price_per_image` setting overrides the model's price and is then the whole cost of a call. These models are for the media nodes only and are not offered in chat model pickers. When a call may have been billed but the outcome is unknown, the run counts the quoted or estimated price, so a run's cost is never under-counted.
 
 ## New services from the Operator
 
