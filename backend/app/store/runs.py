@@ -190,7 +190,8 @@ class RunStore:
             have = {row["name"] for row in await cur.fetchall()}
         for column, ddl in (("operator_agent", "TEXT NOT NULL DEFAULT 'claude_code'"),
                             ("operator_model", "TEXT NOT NULL DEFAULT ''"),
-                            ("operator_cap_usd", "REAL DEFAULT 5.0")):
+                            ("operator_cap_usd", "REAL DEFAULT 5.0"),
+                            ("budget_usd", "REAL"), ("ceiling_usd", "REAL")):
             if column not in have:
                 await self._db.execute(f"ALTER TABLE workflow_settings ADD COLUMN {column} {ddl}")
         async with self._db.execute("PRAGMA table_info(escalations)") as cur:
@@ -228,17 +229,31 @@ class RunStore:
     @_serialized
     async def get_workflow_settings(self, slug: str) -> dict:
         async with self.db.execute(
-            "SELECT operator_mode, wake_on_run_end, operator_agent, operator_model, operator_cap_usd"
-            " FROM workflow_settings WHERE workflow_slug = ?",
+            "SELECT operator_mode, wake_on_run_end, operator_agent, operator_model, operator_cap_usd,"
+            " budget_usd, ceiling_usd FROM workflow_settings WHERE workflow_slug = ?",
             (slug,),
         ) as cur:
             row = await cur.fetchone()
         if row is None:
             return {"operator_mode": "edit", "wake_on_run_end": True,
-                    "operator_agent": "claude_code", "operator_model": "", "operator_cap_usd": 5.0}
+                    "operator_agent": "claude_code", "operator_model": "", "operator_cap_usd": 5.0,
+                    "budget_usd": None, "ceiling_usd": None}
         return {"operator_mode": row["operator_mode"], "wake_on_run_end": bool(row["wake_on_run_end"]),
                 "operator_agent": row["operator_agent"], "operator_model": row["operator_model"],
-                "operator_cap_usd": row["operator_cap_usd"]}
+                "operator_cap_usd": row["operator_cap_usd"],
+                "budget_usd": row["budget_usd"], "ceiling_usd": row["ceiling_usd"]}
+
+    @_serialized
+    async def set_limits(self, slug: str, budget_usd: float | None, ceiling_usd: float | None,
+                         by: str) -> None:
+        await self.db.execute(
+            "INSERT INTO workflow_settings (workflow_slug, budget_usd, ceiling_usd, updated_at, updated_by)"
+            " VALUES (?, ?, ?, ?, ?) ON CONFLICT(workflow_slug) DO UPDATE SET"
+            " budget_usd = excluded.budget_usd, ceiling_usd = excluded.ceiling_usd,"
+            " updated_at = excluded.updated_at, updated_by = excluded.updated_by",
+            (slug, budget_usd, ceiling_usd, time.time(), by),
+        )
+        await self.db.commit()
 
     @_serialized
     async def set_operator_agent(self, slug: str, agent: str, model: str, by: str,
