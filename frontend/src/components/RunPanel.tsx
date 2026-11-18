@@ -1,14 +1,13 @@
-import { useState } from 'react'
 import { isLive, useRun } from '../store/run'
+import { PANEL_TABS as TABS, useRunPanel } from '../store/runpanel'
 import { useWorkflow } from '../store/workflow'
+import BudgetPing from './BudgetPing'
 import CostTab from './runpanel/CostTab'
 import { fmtCost, isBlob, pretty, shortId } from './runpanel/format'
+import HistoryTab from './runpanel/HistoryTab'
 import LogTab from './runpanel/LogTab'
 import OutputsTab from './runpanel/OutputsTab'
 import TimelineTab from './runpanel/TimelineTab'
-
-const TABS = ['Timeline', 'Log', 'Outputs', 'Cost'] as const
-type Tab = (typeof TABS)[number]
 
 /** One-line preview of a goal result; a blob reference shows its stored preview. */
 function resultText(v: unknown): string {
@@ -17,8 +16,10 @@ function resultText(v: unknown): string {
 }
 
 export default function RunPanel() {
-  const [tab, setTab] = useState<Tab>('Timeline')
-  const [collapsed, setCollapsed] = useState(false)
+  const tab = useRunPanel((s) => s.tab)
+  const setTab = useRunPanel((s) => s.setTab)
+  const collapsed = useRunPanel((s) => s.collapsed)
+  const setCollapsed = useRunPanel((s) => s.setCollapsed)
   const runId = useRun((s) => s.run?.id)
   const status = useRun((s) => s.status)
   const cost = useRun((s) => s.cost)
@@ -37,7 +38,7 @@ export default function RunPanel() {
       className="rp-chevron"
       aria-label={collapsed ? 'Expand run panel' : 'Collapse run panel'}
       aria-expanded={!collapsed}
-      onClick={() => setCollapsed((c) => !c)}
+      onClick={() => setCollapsed(!collapsed)}
     >
       {collapsed ? '▴' : '▾'}
     </button>
@@ -52,6 +53,7 @@ export default function RunPanel() {
           </span>
         )}
         <span className="rp-summary">{summary}</span>
+        <BudgetPing />
         {chevron}
       </div>
     )
@@ -84,11 +86,13 @@ export default function RunPanel() {
         <span className="rp-summary">{summary}</span>
         {chevron}
       </div>
+      <BudgetPing />
       <div className="rp-body">
         {tab === 'Timeline' && <TimelineTab />}
         {tab === 'Log' && <LogTab />}
         {tab === 'Outputs' && <OutputsTab />}
         {tab === 'Cost' && <CostTab />}
+        {tab === 'History' && <HistoryTab />}
       </div>
     </div>
   )

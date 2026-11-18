@@ -1185,3 +1185,26 @@ img.dw-clip { object-fit: contain; }
 /* the cost tab's service lines and warnings, under their node */
 .rp-table .rp-service td { padding-left: 18px; color: var(--mut); }
 .rp-table .rp-warn td { padding-left: 18px; color: var(--run); }
+
+/* --- run budget: banner, ping bar, history --- */
+.limit-banner {
+  position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 5;
+  display: flex; align-items: center; gap: 10px; padding: 6px 12px;
+  background: var(--panel2); border: 1px solid var(--run); border-radius: 6px;
+  color: var(--txt); font-size: 12px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+.budget-ping {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 12px;
+  background: var(--panel2); border-bottom: 1px solid var(--run); color: var(--txt); font-size: 12px;
+}
+.budget-ping-error, .limits-error { color: var(--err); font-size: 12px; }
+.history-tab { display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+.limits-editor { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.limits-editor label { display: flex; align-items: center; gap: 4px; color: var(--mut); }
+.limits-editor input { width: 90px; }
+.history-table { width: 100%; border-collapse: collapse; }
+.history-table th { text-align: left; color: var(--mut); font-weight: normal; padding: 2px 8px; }
+.history-table td { padding: 3px 8px; border-top: 1px solid var(--line); }
+.history-table tbody tr { cursor: pointer; }
+.history-table tbody tr:hover { background: var(--panel2); }
+.history-estimate { color: var(--mut); font-style: italic; }

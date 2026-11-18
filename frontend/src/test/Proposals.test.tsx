@@ -389,7 +389,7 @@ describe('Proposal providers and limits', () => {
   })
 
   it('limits proposal card', async () => {
-    vi.mocked(api.workflowLimits).mockResolvedValue({ budget_usd: null, ceiling_usd: 2 })
+    vi.mocked(api.workflowLimits).mockResolvedValue({ budget_usd: null, ceiling_usd: 2, paid_nodes: [] })
     vi.mocked(api.approveProposal).mockResolvedValue({ ...limits(), status: 'approved' })
     await open(limits(), /change the spending limits/)
     expect(await screen.findByText('none → $5.00')).toBeInTheDocument()
@@ -401,7 +401,7 @@ describe('Proposal providers and limits', () => {
   })
 
   it('a limits proposal can be rejected with a reason', async () => {
-    vi.mocked(api.workflowLimits).mockResolvedValue({ budget_usd: null, ceiling_usd: null })
+    vi.mocked(api.workflowLimits).mockResolvedValue({ budget_usd: null, ceiling_usd: null, paid_nodes: [] })
     vi.mocked(api.rejectProposal).mockResolvedValue({ ...limits(), status: 'rejected' })
     await open(limits(), /change the spending limits/)
     await userEvent.type(await screen.findByLabelText('Reason'), 'too much')

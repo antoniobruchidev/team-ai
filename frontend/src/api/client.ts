@@ -18,6 +18,7 @@ import type {
   OperatorMode,
   OperatorStatus,
   PortInfo,
+  Limits,
   Proposal,
   ProposalStatus,
   RunDetail,
@@ -138,8 +139,19 @@ export const api = {
     request<ServicesResponse>('PUT', `${SS}/providers/${enc(id)}/key`, { value }),
   deleteServiceProviderKey: (id: string) => request<ServicesResponse>('DELETE', `${SS}/providers/${enc(id)}/key`),
   /** A workflow's budget and ceiling now. */
-  workflowLimits: (slug: string) =>
-    request<{ budget_usd: number | null; ceiling_usd: number | null }>('GET', `/api/workflows/${enc(slug)}/limits`),
+  workflowLimits: (slug: string) => request<Limits>('GET', `/api/workflows/${enc(slug)}/limits`),
+  /** Sets the budget and ceiling (null clears one); a 422 carries the reason as a plain string. */
+  setWorkflowLimits: (slug: string, budget_usd: number | null, ceiling_usd: number | null) =>
+    request<Limits>('PUT', `/api/workflows/${enc(slug)}/limits`, { budget_usd, ceiling_usd }),
+  /** A page of runs, newest first; `before` is the oldest started_at already shown. */
+  runsPage: (slug: string, before?: number, limit = 50) =>
+    request<RunSummary[]>(
+      'GET',
+      `/api/runs?workflow=${enc(slug)}&limit=${limit}${before === undefined ? '' : `&before=${before}`}`,
+    ),
+  /** Answers a run's budget ping: keep running or stop; 409 when it is no longer open. */
+  answerBudget: (runId: string, pingId: number, keep: boolean) =>
+    request<Record<string, never>>('POST', `/api/runs/${enc(runId)}/budget/${pingId}`, { keep }),
   workflows: () => request<WorkflowListItem[]>('GET', '/api/workflows'),
   workflow: (slug: string) => request<WorkflowResult>('GET', `/api/workflows/${enc(slug)}`),
   /** The nodes whose code waits for the owner's approval. */

@@ -103,6 +103,10 @@ export interface RunRecord {
   tokens_in: number
   tokens_out: number
   workflow_snapshot: Workflow
+  /** Why a stopped run was stopped ("stopped by you", "ceiling of $20.00 reached"). */
+  stop_reason?: string | null
+  /** The list only: RunPod has not billed this run yet, so its cost is an estimate. */
+  cost_pending?: boolean
 }
 
 /** A run as the list returns it: no workflow snapshot (GET the run for that). */
@@ -221,6 +225,21 @@ export interface WorkflowResult {
 export interface RunDetail {
   run: RunRecord
   events: RunEvent[]
+  /** The budget question this run is waiting on, else null. */
+  budget_ping?: BudgetPing | null
+}
+
+export interface BudgetPing {
+  id: number
+  budget_usd: number
+  spent: number
+}
+
+export interface Limits {
+  budget_usd: number | null
+  ceiling_usd: number | null
+  /** Ids of the nodes that can cost money. */
+  paid_nodes: string[]
 }
 
 export interface StartRunOptions {

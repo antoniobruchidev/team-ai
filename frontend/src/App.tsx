@@ -4,6 +4,7 @@ import { ApiError, api } from './api/client'
 import { openFileGate } from './api/fileQueue'
 import Canvas from './components/Canvas'
 import DisplayWindows from './components/DisplayWindow'
+import LimitBanner from './components/LimitBanner'
 import HumanInputDialog from './components/HumanInputDialog'
 import WriteApprovalDialog from './components/WriteApprovalDialog'
 import { LeftoverStorageHost } from './components/storage/LeftoverStorage'
@@ -97,6 +98,7 @@ export default function App() {
       <div className="workspace">
         <Library />
         <div className="canvas-wrap">
+          <LimitBanner />
           <ReactFlowProvider>
             {needsLogin ? (
             <LoginNeeded />
