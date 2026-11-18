@@ -82,7 +82,7 @@ class RunPodClient:
         start = datetime.fromtimestamp(since, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         params = {"podId": pod_id, "bucketSize": "hour", "startTime": start}
         body = self._json(await self._call("GET", "/billing/pods", params=params))  # type: ignore[arg-type]
-        records = [r for r in body.get("records") or [] if r.get("podId") in (None, pod_id)]
+        records = [r for r in body.get("records") or [] if isinstance(r, dict) and r.get("podId") == pod_id]
         if not records:
             return None
         return float(sum(r.get("totalAmount") or 0 for r in records))

@@ -135,3 +135,18 @@ async def test_429_raises_with_status():
         await c.list_pods({})
     assert ei.value.status == 429
     assert "slow down" in str(ei.value) and KEY not in str(ei.value)
+
+
+async def test_pod_billed_counts_only_records_of_that_pod():
+    c = client(lambda req: httpx.Response(200, json={"records": [
+        {"podId": "pod-test-1", "totalAmount": 0.5},
+        {"totalAmount": 9.0},  # no podId: not known to be this pod's
+        {"podId": None, "totalAmount": 9.0},
+        {"podId": "pod-test-2", "totalAmount": 9.0},
+    ]}))
+    assert await c.pod_billed("pod-test-1", 0.0) == pytest.approx(0.5)
+
+
+async def test_pod_billed_none_when_no_record_is_that_pods():
+    c = client(lambda req: httpx.Response(200, json={"records": [{"totalAmount": 9.0}]}))
+    assert await c.pod_billed("pod-test-1", 0.0) is None
