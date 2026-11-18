@@ -12,6 +12,10 @@ from app.sandbox import Limits
 from app.services.catalog import ServiceCatalog
 from app.store.secrets import SecretStore
 
+SERVICE_ID_SHOWN = 64  # characters of an undeclared service id a refusal names
+REFUSED_MAX = 20  # distinct undeclared-service refusals warned about per node run
+REFUSED_MORE = "spend refused: more reports refused"
+
 
 class LibraryNodeType(NodeType):
     family = "library"
@@ -70,9 +74,17 @@ class LibraryNodeType(NodeType):
             if key not in values:
                 raise NodeError(f"add a key for {service} in Settings → Services")
 
+        refused: set[str] = set()  # distinct undeclared ids warned about in this node run
+
         def on_spend(service: str, quantity: Any) -> None:
             if service not in spec.services:
-                ctx.warn(f"spend refused: {service} is not declared by this node")
+                # The id is the child's: clip it, and stop naming new ones after REFUSED_MAX.
+                message = f"spend refused: {str(service)[:SERVICE_ID_SHOWN]} is not declared by this node"
+                if message not in refused and len(refused) >= REFUSED_MAX:
+                    ctx.warn(REFUSED_MORE)  # kept and logged once
+                    return
+                refused.add(message)
+                ctx.warn(message)
                 return
             ctx.spend(service, quantity)  # it refuses a quantity that is not a number 0 or more
 

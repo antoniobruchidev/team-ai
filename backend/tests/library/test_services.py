@@ -24,6 +24,7 @@ from test_spec import make
 SERVICES = """services:
   render-farm: {charge: unit, unit: frame, per: 100, price: 2.0, key: RENDER_KEY}
   free-api: {charge: unit, unit: call, price: 0.5}
+  pricey: {charge: unit, unit: call, price: 4.0}
 """
 QTY = "spend refused: quantity must be a finite number ≥ 0"
 
@@ -105,10 +106,30 @@ async def test_spend_undeclared_refused_node_succeeds(tmp_path):
     assert ("log", {"level": "warn", "message": msg}) in events
 
 
+async def test_spend_undeclared_warning_clips_the_id(tmp_path):
+    t, _ = lib(tmp_path, "spend('a' * 500, 1)\nout = 1", services=[])
+    ctx, live, _, events = real_ctx(tmp_path)
+    assert await _run(t, ctx, live) == {"out": 1}
+    msg = f"spend refused: {'a' * 64} is not declared by this node"
+    assert live.usage[("n", 0)]["warnings"] == [msg]
+    assert [p for ty, p in events if ty == "log"] == [{"level": "warn", "message": msg}]
+
+
+async def test_spend_undeclared_warnings_capped_per_node_run(tmp_path):
+    t, _ = lib(tmp_path, "for i in range(500):\n    spend(f'x{i}', 1)\nout = 1", services=[])
+    ctx, live, recorded, events = real_ctx(tmp_path)
+    assert await _run(t, ctx, live) == {"out": 1}
+    more = "spend refused: more reports refused"
+    expected = [f"spend refused: x{i} is not declared by this node" for i in range(20)] + [more]
+    acc = live.usage[("n", 0)]
+    assert acc["warnings"] == expected and recorded == []
+    assert [p["message"] for ty, p in events if ty == "log"] == expected
+
+
 async def test_spend_rejects_bool_string_nan(tmp_path):
     code = ("for q in (True, '5', float('nan'), float('inf'), -1, None, 10 ** 400, [1]):\n"
-            "    spend('free-api', q)\nout = 1")
-    t, _ = lib(tmp_path, code, services=["free-api"])
+            "    spend('free-api', q)\nspend('pricey', 1e308)\nout = 1")
+    t, _ = lib(tmp_path, code, services=["free-api", "pricey"])
     ctx, live, recorded, events = real_ctx(tmp_path)
     assert await _run(t, ctx, live) == {"out": 1}
     acc = live.usage[("n", 0)]
@@ -116,6 +137,19 @@ async def test_spend_rejects_bool_string_nan(tmp_path):
     assert acc["cost"] == 0.0 and "services" not in acc
     assert recorded == []
     assert [p for ty, p in events if ty == "log"] == [{"level": "warn", "message": QTY}]
+
+
+async def test_spend_refuses_reports_that_overflow(tmp_path):
+    # Each report is finite; the running quantity (free-api) or the running cost (pricey) would not be.
+    for service, q, cost in (("free-api", 1.5e308, 0.75e308), ("pricey", 4e307, 1.6e308)):
+        t, _ = lib(tmp_path, f"spend('{service}', {q!r})\nspend('{service}', {q!r})\nout = 1", services=[service])
+        ctx, live, recorded, events = real_ctx(tmp_path)
+        assert await _run(t, ctx, live) == {"out": 1}
+        acc = live.usage[("n", 0)]
+        assert acc["warnings"] == [QTY]
+        assert acc["services"] == {service: {"quantity": q, "cost": pytest.approx(cost)}}
+        assert acc["cost"] == pytest.approx(cost)
+        assert recorded == [(0, 0, pytest.approx(cost))]
 
 
 async def test_service_key_handed_and_masked(tmp_path):

@@ -288,6 +288,30 @@ describe('Proposal services', () => {
     expect(item('gone').getByText('gone')).toBeInTheDocument()
   })
 
+  it('Secrets lists every key the node gets, a conflict showing the existing key', async () => {
+    const p = node(1, {
+      services: [
+        { id: 'runpod-gpu', title: 'GPU', charge: 'hour', unit: null, per: 1, price: 0.69, key: 'RUNPOD_API_KEY', state: 'existing' },
+        {
+          id: 'clash', title: 'Clash', charge: 'hour', unit: null, per: 1, price: 9, key: 'NEW_KEY', state: 'conflict',
+          existing: { title: 'Clash', charge: 'hour', unit: null, per: 1, price: 2, key: 'OLD_KEY' },
+        },
+        { id: 'pdf', title: 'PDF', charge: 'unit', unit: 'page', per: 1, price: 1, key: 'SOME_EXISTING_SECRET', state: 'new' },
+        { id: 'free', title: 'Free', charge: 'hour', unit: null, per: 1, price: null, key: null, state: 'existing' },
+        { id: 'gone', state: 'existing' },
+      ],
+    })
+    serve([p])
+    vi.mocked(api.proposal).mockResolvedValue(p)
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add node Shout/ }))
+    const dd = (await screen.findByText('Secrets', { selector: 'dt' })).nextElementSibling
+    expect(dd?.textContent).toBe(
+      'TOK, RUNPOD_API_KEY (service runpod-gpu), OLD_KEY (service clash), SOME_EXISTING_SECRET (service pdf)',
+    )
+  })
+
   it('a node without services shows no Services list', async () => {
     serve([node(1)])
     vi.mocked(api.proposal).mockResolvedValue(node(1))

@@ -83,6 +83,14 @@ function Code({ proposal, old }: { proposal: Proposal; old: Replaced }) {
 
 const list = (items: string[]) => items.join(', ') || 'none'
 
+/** `KEY (service id)` per declared service with a key; for a conflict the existing key, the one the node gets. */
+function serviceKeys(services: ProposalService[] = []): string[] {
+  return services.flatMap((s) => {
+    const key = s.state === 'conflict' ? s.existing?.key : s.key
+    return key ? [`${key} (service ${s.id})`] : []
+  })
+}
+
 /** "was: …" next to a fact that differs from the replaced version. */
 function Was({ now, before }: { now: string; before: string | undefined }) {
   return before !== undefined && before !== now ? <span className="pp-was"> was: {before}</span> : null
@@ -164,7 +172,8 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
   const { case: why, spec } = proposal.body
   const was = old && old !== 'failed' ? old : undefined
   const effect = why.effect === 'write' ? 'write' : 'read'
-  const secrets = list(spec?.secrets ?? [])
+  const declared = list(spec?.secrets ?? [])
+  const secrets = list([...(spec?.secrets ?? []), ...serviceKeys(proposal.services)]) // every key the node gets
   const packages = list(spec?.packages ?? [])
   const settled = proposal.status !== 'pending' && proposal.status !== 'failed'
   const decide = async (approve: boolean) => {
@@ -205,7 +214,7 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
         <dt>Secrets</dt>
         <dd>
           {secrets}
-          <Was now={secrets} before={was && list(was.secrets)} />
+          <Was now={declared} before={was && list(was.secrets)} />
         </dd>
         <dt>Packages</dt>
         <dd>

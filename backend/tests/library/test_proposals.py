@@ -222,3 +222,26 @@ def test_phone_page_counts_services_it_cannot_fit(svc_client, operator):
     assert 0 < shown < 12 and len(seg) <= SERVICES_MAX
     assert marker == f"+{12 - shown} more (see the proposal in the dashboard)"
     assert all(e == f"{titles[ids[n]]}, $1.00 per hour" for n, e in enumerate(entries))
+
+
+def test_phone_page_secrets_list_every_key_the_node_gets(svc_client, operator):
+    store = svc_client.app.state.service_store
+    store.add_if_missing("gpu", {"title": "RunPod GPU", "charge": "hour", "price": 0.69, "key": "RUNPOD_API_KEY"})
+    store.add_if_missing("clash", {"title": "Clash", "charge": "hour", "price": 2.0, "key": "OLD_KEY"})
+    store.add_if_missing("free", {"title": "Free tier", "charge": "hour"})
+    spec = {**_SPEC, "secrets": ["X"], "services": ["gpu", "clash", "pdf-parse", "free"]}
+    r = _node(operator, spec=spec, new_services={
+        "clash": {"title": "Clash", "charge": "hour", "price": 9.0, "key": "NEW_KEY"},
+        "pdf-parse": {**_DEF, "key": "SOME_EXISTING_SECRET"}})
+    assert r.status_code == 201, r.text
+    text = _page(svc_client)
+    assert ("Secrets: X, RUNPOD_API_KEY (service gpu), OLD_KEY (service clash), "
+            "SOME_EXISTING_SECRET (service pdf-parse). ") in text
+    assert "NEW_KEY" not in text  # a conflict keeps the existing key: that is what the node gets
+
+
+def test_phone_page_secrets_from_a_service_alone(svc_client, operator):
+    store = svc_client.app.state.service_store
+    store.add_if_missing("pdf-parse", {"title": "PDF", "charge": "hour", "price": 1.0, "key": "RUNPOD_API_KEY"})
+    assert _node(operator).status_code == 201
+    assert "Secrets: RUNPOD_API_KEY (service pdf-parse). " in _page(svc_client)

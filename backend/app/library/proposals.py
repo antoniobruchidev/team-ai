@@ -159,7 +159,9 @@ class ProposalService:
                 except KeyError:
                     raise ProposalError(f"{spec.name} has no version {proposal.replaces}")
                 what = f"change library node {spec.name} (a new version, replacing v{proposal.replaces})"
-            texts, secrets, packages, folders = None, spec.secrets, spec.packages, ""
+            texts, packages, folders = None, spec.packages, ""
+            # Every key the node will be handed: its declared secrets and each service's key.
+            secrets = [*spec.secrets, *self._service_key_names(proposal)]
             services = self._services_text(proposal) if spec.services else ""
             net = network_text(spec.network, spec.lan)
             if spec.host_ports:
@@ -212,6 +214,16 @@ class ProposalService:
                          "existing": have.model_dump(), "note": CONFLICT_NOTE}
             found.append(entry)
         return found
+
+    def _service_key_names(self, proposal: NodeProposal) -> list[str]:
+        """`KEY (service id)` per declared service with a key: for a conflict the existing service's
+        key, the one the node will get."""
+        names = []
+        for e in self._service_entries(proposal, True):
+            key = (e.get("existing") or {}).get("key") if e["state"] == "conflict" else e.get("key")
+            if key:
+                names.append(f"{key} (service {e['id']})")
+        return names
 
     def _with_services(self, row: dict) -> dict:
         """The row, plus the services its node proposal declares and what each is."""

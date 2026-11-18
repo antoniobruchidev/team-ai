@@ -158,8 +158,14 @@ class NodeContext:
             return
         cost = self._m.services.cost(service, quantity)
         acc = self._usage_acc()
+        entry = acc.get("services", {}).get(service, {"quantity": 0, "cost": 0.0})
+        # A huge finite quantity can still price, or add up, to infinity: refuse it, record nothing.
+        if not all(math.isfinite(v) for v in (cost, acc["cost"] + cost, entry["quantity"] + quantity,
+                                              entry["cost"] + cost)):
+            self.warn(SPEND_BAD_QUANTITY)
+            return
         acc["cost"] += cost
-        entry = acc.setdefault("services", {}).setdefault(service, {"quantity": 0, "cost": 0.0})
+        entry = acc.setdefault("services", {}).setdefault(service, entry)
         entry["quantity"] += quantity
         entry["cost"] += cost
         info = self._m.services.find(service)
