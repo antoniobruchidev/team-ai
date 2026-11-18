@@ -63,7 +63,7 @@ def real_ctx(tmp_path):
     async def emit(live, type_, payload, node_id, iteration):
         events.append((type_, payload))
 
-    mgr = SimpleNamespace(catalog=None, services=catalog(tmp_path), run_store=Store(), _emit=emit)
+    mgr = SimpleNamespace(catalog=None, services=catalog(tmp_path), run_store=Store(), _emit=emit, add_cost=lambda live, cost: None)
     live = SimpleNamespace(run_id="r", goal=None, usage={}, pending=set(), stopped=False)
     return NodeContext(mgr, live, "n", 0), live, recorded, events
 

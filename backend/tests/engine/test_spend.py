@@ -29,7 +29,7 @@ def _ctx(tmp_path):
         events.append((type_, payload))
 
     mgr = SimpleNamespace(catalog=Catalog(m), services=ServiceCatalog(s, tmp_path / "none.yaml"),
-                          run_store=Store(), _emit=emit)
+                          run_store=Store(), _emit=emit, add_cost=lambda live, cost: None)
     live = SimpleNamespace(run_id="r", goal="g", usage={}, pending=set())
     return NodeContext(mgr, live, "n", 0), live, recorded, events
 

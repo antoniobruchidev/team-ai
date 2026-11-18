@@ -24,7 +24,7 @@ def _ctx(catalog):
     async def emit(live, type_, payload, node_id, iteration):
         events.append((type_, payload))
 
-    m = SimpleNamespace(catalog=catalog, run_store=Store(), _emit=emit)
+    m = SimpleNamespace(catalog=catalog, run_store=Store(), _emit=emit, add_cost=lambda live, cost: None)
     live = SimpleNamespace(run_id="r", goal="g", usage={}, pending=set())
     return NodeContext(m, live, "n", 0), live, recorded, events
 

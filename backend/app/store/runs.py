@@ -117,6 +117,7 @@ class RunRecord(BaseModel):
     tokens_in: int = 0
     tokens_out: int = 0
     workflow_snapshot: dict
+    stop_reason: str | None = None  # why a stopped run was stopped
 
 
 def deref(value: Any) -> bool:
@@ -141,6 +142,7 @@ def _record(row: aiosqlite.Row) -> RunRecord:
         tokens_in=row["tokens_in"],
         tokens_out=row["tokens_out"],
         workflow_snapshot=json.loads(row["workflow_snapshot"]),
+        stop_reason=row["stop_reason"],
     )
 
 
@@ -179,6 +181,10 @@ class RunStore:
 
     async def _migrate(self) -> None:
         """Columns added after the first release, for databases created before them."""
+        async with self._db.execute("PRAGMA table_info(runs)") as cur:
+            have = {row["name"] for row in await cur.fetchall()}
+        if "stop_reason" not in have:
+            await self._db.execute("ALTER TABLE runs ADD COLUMN stop_reason TEXT")
         async with self._db.execute("PRAGMA table_info(operator_sessions)") as cur:
             have = {row["name"] for row in await cur.fetchall()}
         for column, ddl in (("resumable", "INTEGER NOT NULL DEFAULT 0"), ("os_user", "TEXT"),
@@ -438,11 +444,23 @@ class RunStore:
         return _record(row)
 
     @_serialized
-    async def list_runs(self, workflow_slug: str | None = None) -> list[RunRecord]:
-        sql, args = "SELECT * FROM runs", ()
+    async def list_runs(
+        self, workflow_slug: str | None = None, *, before: float | None = None, limit: int | None = None,
+    ) -> list[RunRecord]:
+        """Newest first; `before` keeps runs started earlier than it, `limit` caps the page."""
+        where, args = [], []
         if workflow_slug is not None:
-            sql, args = sql + " WHERE workflow_slug = ?", (workflow_slug,)
-        async with self.db.execute(sql + " ORDER BY started_at DESC, rowid DESC", args) as cur:
+            where.append("workflow_slug = ?")
+            args.append(workflow_slug)
+        if before is not None:
+            where.append("started_at < ?")
+            args.append(before)
+        sql = "SELECT * FROM runs" + (" WHERE " + " AND ".join(where) if where else "")
+        sql += " ORDER BY started_at DESC, rowid DESC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            args.append(limit)
+        async with self.db.execute(sql, args) as cur:
             return [_record(r) for r in await cur.fetchall()]
 
     @_serialized
@@ -475,8 +493,13 @@ class RunStore:
         ]
 
     @_serialized
-    async def set_status(self, run_id: str, status: RunStatus, goal_result: Any = None) -> None:
+    async def set_status(
+        self, run_id: str, status: RunStatus, goal_result: Any = None, stop_reason: str | None = None,
+    ) -> None:
         sets, args = ["status = ?"], [status]
+        if stop_reason is not None:
+            sets.append("stop_reason = ?")
+            args.append(stop_reason)
         if status in _TERMINAL:
             sets.append("finished_at = ?")
             args.append(time.time())
@@ -493,6 +516,31 @@ class RunStore:
             " WHERE id = ?",
             (tokens_in, tokens_out, cost, run_id),
         )
+        await self.db.commit()
+
+    @_serialized
+    async def adjust_cost(
+        self, run_id: str, node_id: str, iteration: int, service: str, delta: float, quantity: float | None,
+    ) -> None:
+        """Correct a finished run's cost by delta: the run total, and the node's service line and
+        total. A quantity, when given, replaces the line's quantity; a missing line is created."""
+        await self.db.execute("UPDATE runs SET cost = cost + ? WHERE id = ?", (delta, run_id))
+        async with self.db.execute(
+            "SELECT usage_json FROM node_io WHERE run_id = ? AND node_id = ? AND iteration = ?",
+            (run_id, node_id, iteration),
+        ) as cur:
+            row = await cur.fetchone()
+        if row is not None:
+            usage = _loads(row["usage_json"]) or {"tokens_in": 0, "tokens_out": 0, "cost": 0.0}
+            line = usage.setdefault("services", {}).setdefault(service, {"quantity": 0, "cost": 0.0})
+            line["cost"] += delta
+            if quantity is not None:
+                line["quantity"] = quantity
+            usage["cost"] = usage.get("cost", 0.0) + delta
+            await self.db.execute(
+                "UPDATE node_io SET usage_json = ? WHERE run_id = ? AND node_id = ? AND iteration = ?",
+                (json.dumps(usage), run_id, node_id, iteration),
+            )
         await self.db.commit()
 
     @_serialized
