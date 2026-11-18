@@ -132,9 +132,18 @@ class RunLimits:
 
     def _ping_text(self, live, budget: float, ceiling: float | None, spent: float) -> str:
         text = f"run #{short(live.run_id)} reached its budget of ${budget:.2f} (spent ${spent:.2f})."
+        for pod in self.pods.running_for_run(live.run_id) if self.pods is not None else []:
+            text += " " + self._pod_line(pod)
         if ceiling is not None:
             text += f" Ceiling: ${ceiling:.2f}."
         return text
+
+    def _pod_line(self, pod: dict) -> str:
+        minutes = int(max(0.0, self.clock() - (pod["started_at"] or self.clock())) // 60)
+        line = f"Running: RunPod pod {pod['service']}, {minutes // 60}h {minutes % 60:02d}m"
+        if pod.get("rate") is not None:  # the rate is known once RunPod has created the pod
+            line += f", ${pod['rate']:.2f}/h"
+        return line + "."
 
     async def _open_ping(self, live, st: _RunState, budget: float, ceiling: float | None, spent: float) -> None:
         st.ping_id = await self.run_store.budget_ping_add(live.run_id, live.slug, budget, self.clock())

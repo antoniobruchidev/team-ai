@@ -28,6 +28,7 @@ from app.sandbox.paths import managed_dir, refused_reason
 from app.store.runs import RunRecord, RunStore, deref
 
 if TYPE_CHECKING:
+    from app.pods.manager import PodManager
     from app.config import Settings
     from app.providers.keys import KeySource
 
@@ -401,6 +402,7 @@ class RunManager:
         self.code_gate: CodeGate | None = None
         self.settings: Settings | None = None  # set by the app; Storage needs it to mount folders
         self.escalations: Any = None  # EscalationService: pages the owner for write approvals
+        self.pods: PodManager | None = None  # starts and stops RunPod pods for nodes; set by the app
         self._live: dict[str, _LiveRun] = {}
         self._subs: dict[str, set[asyncio.Queue]] = {}
         self._drivers: set[asyncio.Task] = set()

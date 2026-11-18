@@ -341,3 +341,23 @@ async def test_close_stale_closes_pings_left_open(h):
     await fresh.close_stale()
     assert (await h.ping_row())["status"] == "closed"
     assert await h.store.esc_open(kind="budget") == []
+
+
+class FakePods:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def running_for_run(self, run_id):
+        return self.rows
+
+
+async def test_ping_lists_running_pod(h):
+    await h.store.set_limits("flow", 20, 40, "owner")
+    h.limits.pods = FakePods([{"service": "runpod-gpu", "started_at": h.clock.t - (3 * 3600 + 2 * 60 + 30),
+                               "rate": 0.69, "node_id": "n", "pod_id": "pod-test-1"}])
+    await h.start()
+    await h.spend(20.14)
+    ping = [s for s in h.tg.sent if s["buttons"]][0]
+    assert ping["text"].startswith(
+        f"[flow] run #{h.short} reached its budget of $20.00 (spent $20.14). Running: RunPod pod runpod-gpu,"
+        " 3h 02m, $0.69/h. Ceiling: $40.00.\n")

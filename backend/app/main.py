@@ -39,6 +39,7 @@ from app.operator.routing import Router
 from app.operator.replies import ReplyService
 from app.operator.telegram import NotPaired, TelegramError, TelegramService
 from app.operator.wake import WakeService
+from app.pods.manager import PodManager
 from app.providers.catalog_store import CatalogStore
 from app.services.catalog import ServiceCatalog
 from app.services.store import ServiceStore
@@ -146,6 +147,9 @@ async def lifespan(app: FastAPI):
         run_limits = RunLimits(run_store, manager, escalations)
         await run_limits.close_stale()
         app.state.run_limits = run_limits
+        app.state.pods = PodManager(run_store, app.state.service_catalog, app.state.secrets, settings.data_dir)
+        manager.pods = app.state.pods
+        run_limits.pods = app.state.pods
         manager.on_cost = run_limits.on_cost
 
         async def on_run_finished(live, event):

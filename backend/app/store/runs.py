@@ -22,7 +22,7 @@ _TERMINAL = ("completed", "failed", "stopped", "interrupted")
 _LIVE = ("running", "waiting", "paused")
 # Every table with a workflow_slug column: what a rename moves.
 _SLUG_TABLES = ("runs", "memory", "workflow_settings", "operator_sessions", "wake_queue",
-                "telegram_messages", "escalations", "write_approvals", "proposals")
+                "telegram_messages", "escalations", "write_approvals", "proposals", "pods")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -107,6 +107,14 @@ CREATE TABLE IF NOT EXISTS budget_pings (
     budget_usd REAL NOT NULL, status TEXT NOT NULL DEFAULT 'open', via TEXT,
     created REAL NOT NULL, answered REAL
 );
+CREATE TABLE IF NOT EXISTS pods (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, workflow_slug TEXT NOT NULL,
+    node_id TEXT NOT NULL, iteration INTEGER, service TEXT NOT NULL, provider TEXT NOT NULL,
+    pod_id TEXT, status TEXT NOT NULL, rate REAL, started_at REAL, stopped_at REAL,
+    counted REAL NOT NULL DEFAULT 0, billed REAL, settled INTEGER NOT NULL DEFAULT 0,
+    stop_failing_since REAL, paged INTEGER NOT NULL DEFAULT 0, last_error TEXT
+);
+CREATE INDEX IF NOT EXISTS pods_run ON pods (run_id);
 """
 
 
@@ -989,6 +997,59 @@ class RunStore:
         )
         await self.db.commit()
         return cur.rowcount == 1
+
+    _POD_FIELDS = frozenset({"pod_id", "status", "rate", "started_at", "stopped_at", "counted", "billed",
+                             "settled", "stop_failing_since", "paged", "last_error"})
+
+    @_serialized
+    async def pod_add(self, run_id: str, slug: str, node_id: str, iteration: int | None, service: str,
+                      provider: str, status: str, started_at: float) -> int:
+        cur = await self.db.execute(
+            "INSERT INTO pods (run_id, workflow_slug, node_id, iteration, service, provider, status, started_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (run_id, slug, node_id, iteration, service, provider, status, started_at),
+        )
+        await self.db.commit()
+        return cur.lastrowid
+
+    @_serialized
+    async def pod_get(self, id: int) -> dict | None:
+        async with self.db.execute("SELECT * FROM pods WHERE id = ?", (id,)) as cur:
+            row = await cur.fetchone()
+        return dict(row) if row is not None else None
+
+    @_serialized
+    async def pod_by_pod_id(self, pod_id: str) -> dict | None:
+        async with self.db.execute("SELECT * FROM pods WHERE pod_id = ? ORDER BY id DESC", (pod_id,)) as cur:
+            row = await cur.fetchone()
+        return dict(row) if row is not None else None
+
+    @_serialized
+    async def pod_update(self, id: int, **fields: Any) -> None:
+        unknown = set(fields) - self._POD_FIELDS
+        if unknown:
+            raise ValueError(f"unknown pod fields: {sorted(unknown)}")
+        if not fields:
+            return
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        await self.db.execute(f"UPDATE pods SET {sets} WHERE id = ?", (*fields.values(), id))
+        await self.db.commit()
+
+    @_serialized
+    async def pods_where(self, status: str | tuple[str, ...] | None = None, run_id: str | None = None,
+                         settled: bool | None = None) -> list[dict]:
+        """Pod records matching every filter given; status may be one status or several."""
+        sql, args = "SELECT * FROM pods WHERE 1 = 1", []
+        if status is not None:
+            statuses = (status,) if isinstance(status, str) else tuple(status)
+            sql += f" AND status IN ({', '.join('?' * len(statuses))})"
+            args += statuses
+        if run_id is not None:
+            sql, args = sql + " AND run_id = ?", [*args, run_id]
+        if settled is not None:
+            sql, args = sql + " AND settled = ?", [*args, int(settled)]
+        async with self.db.execute(sql + " ORDER BY id", args) as cur:
+            return [dict(r) for r in await cur.fetchall()]
 
     @_serialized
     async def write_approval_add(self, run_id: str, slug: str, node_id: str, iteration: int | None,
