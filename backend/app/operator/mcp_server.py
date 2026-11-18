@@ -106,7 +106,22 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
     "apply_to_run": ("Make a live run adopt the current saved revision of the workflow.",
                      _schema({"run_id": _STR}, ("run_id",)), True),
     "get_run": ("A run's record and its events.", _schema({"run_id": _STR}, ("run_id",)), False),
-    "list_runs": ("The runs of this workflow.", _schema(), False),
+    "list_runs": ("The runs of this workflow, newest first, with what each cost; limit defaults to 50 "
+                  "(at most 200); pass before (the oldest started_at you have) for the next page.",
+                  _schema({"before": {"type": "number"}, "limit": {"type": "integer", "minimum": 1, "maximum": 200}}),
+                  False),
+    "get_limits": ("This workflow's budget and ceiling in dollars (null: unset) and its paid nodes.",
+                   _schema(), False),
+    "propose_limits": (
+        "Ask the owner to set this workflow's budget and ceiling (dollars; null leaves one unset; the "
+        "ceiling must be higher than the budget). Nothing changes until the owner approves on the phone; "
+        "the answer arrives as a proposal wake. You cannot set limits or answer a budget ping yourself. "
+        "reason: cite the run history (run ids and what they cost).",
+        _schema({"budget_usd": {"type": ["number", "null"], "minimum": 0},
+                 "ceiling_usd": {"type": ["number", "null"], "minimum": 0}, "reason": _STR},
+                ("budget_usd", "ceiling_usd", "reason")),
+        True,
+    ),
     "node_history": ("A node's recorded outputs across runs.",
                      _schema({"node_id": _STR}, ("node_id",)), False),
     "answer": ("Answer a waiting Human input node as the operator.",
@@ -531,8 +546,21 @@ class HarnessMcp:
     async def tool_get_run(self, run_id: str) -> dict:
         return await self._req("GET", f"/api/runs/{_p(run_id)}")
 
-    async def tool_list_runs(self) -> Any:
-        return await self._req("GET", "/api/runs", params={"workflow": self.slug})
+    async def tool_list_runs(self, before: float | None = None, limit: int | None = None) -> Any:
+        params: dict = {"workflow": self.slug}
+        if before is not None:
+            params["before"] = before
+        if limit is not None:
+            params["limit"] = limit
+        return await self._req("GET", "/api/runs", params=params)
+
+    async def tool_get_limits(self) -> Any:
+        return await self._req("GET", f"{self._wf_path}/limits")
+
+    async def tool_propose_limits(self, budget_usd: float | None, ceiling_usd: float | None,
+                                  reason: str) -> dict:
+        return await self._req("POST", f"{self._wf_path}/proposals", json={
+            "kind": "limits", "budget_usd": budget_usd, "ceiling_usd": ceiling_usd, "reason": reason})
 
     async def tool_node_history(self, node_id: str) -> Any:
         return await self._req("GET", f"{self._wf_path}/nodes/{_p(node_id)}/history")

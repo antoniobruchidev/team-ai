@@ -10,6 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.api.limits import LimitsRequest, ceiling_problem
 from app.engine.wiring import storage_wiring, texts_for_node
 from app.library.envs import EnvError
 from app.library.node import publish_version
@@ -105,6 +106,15 @@ class NodeProposal(BaseModel):
     new_providers: dict[str, ProviderFields] = {}  # providers the new services name that the catalog lacks
 
 
+REASON_MAX = 300
+
+
+class LimitsProposal(LimitsRequest):
+    """New budget and ceiling for the workflow, validated like the limits route; None leaves a
+    limit unset."""
+    reason: str = Field(min_length=1, max_length=2000)
+
+
 class ProposalError(ValueError):
     """The proposal cannot be made (422)."""
 
@@ -130,6 +140,7 @@ class ProposalService:
         self.workflow_store = workflow_store
         self.secrets = secrets
         self.services = services  # the ServiceCatalog a published node finds its services' keys in
+        self.run_limits = None  # RunLimits: told when an approved proposal changes a workflow's limits
         self.service_store = service_store  # where an approved proposal's new services are written
         self.library_lock = library_lock or asyncio.Lock()  # one version published at a time
         self._deciding: set[int] = set()  # a double tap decides once
@@ -174,6 +185,8 @@ class ProposalService:
             timeout = (f"Time limit: {spec.timeout_minutes} min"
                        if spec.timeout_minutes != DEFAULT_TIMEOUT_MINUTES else "")
             stored = proposal.model_dump(mode="json")
+        elif kind == "limits":
+            return await self._submit_limits(slug, LimitsProposal.model_validate(body))
         else:
             raise ProposalError(f"unknown proposal kind {kind!r}")
         case = proposal.case
@@ -197,6 +210,26 @@ class ProposalService:
             f"Why: {_flat(case.why, WHY_MAX)}",
             kind="proposal", ref=id,
         )
+        return {"id": id, "status": "pending"}
+
+    async def _submit_limits(self, slug: str, proposal: LimitsProposal) -> dict:
+        problem = ceiling_problem(proposal.budget_usd, proposal.ceiling_usd)
+        if problem:
+            raise ProposalError(problem)
+        reason = _flat(proposal.reason)
+        if not reason:
+            raise ProposalError("say why: cite the run history in reason")
+        now = await self.run_store.get_workflow_settings(slug)
+
+        def show(value) -> str:
+            return "none" if value is None else _money(value)
+
+        head = (f"{slug}: budget {show(now['budget_usd'])} → {show(proposal.budget_usd)}, "
+                f"ceiling {show(now['ceiling_usd'])} → {show(proposal.ceiling_usd)}. Reason: ")
+        # the figures come first: a reason too long for the phone page is cut, never a figure
+        text = head + clip(reason, max(0, MAX_TEXT - PAGE_RESERVE - len(slug) - 3 - len(head)))
+        id = await self.run_store.proposal_add(slug, "limits", proposal.model_dump(mode="json"), None)
+        await self.escalations.open(slug, text, kind="proposal", ref=id)
         return {"id": id, "status": "pending"}
 
     def _check_services(self, proposal: NodeProposal) -> None:
@@ -440,6 +473,16 @@ class ProposalService:
         return await self.get(id)
 
     async def _apply(self, row: dict) -> dict | None:
+        if row["kind"] == "limits":
+            proposal = LimitsProposal.model_validate(row["body"])
+            problem = ceiling_problem(proposal.budget_usd, proposal.ceiling_usd)
+            if problem:
+                raise ProposalError(problem)
+            slug = row["workflow_slug"]
+            await self.run_store.set_limits(slug, proposal.budget_usd, proposal.ceiling_usd, by="owner")
+            if self.run_limits is not None:
+                await self.run_limits.limits_changed(slug)
+            return None
         if row["kind"] == "code":
             await self.code_gate.approve(row["code"], via=f"proposal:{row['id']}")
             return None

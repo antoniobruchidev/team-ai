@@ -172,6 +172,7 @@ async def lifespan(app: FastAPI):
             library_lock=app.state.library_lock, services=app.state.service_catalog,
             service_store=app.state.service_store,
         )
+        proposal_service.run_limits = run_limits
         app.state.proposals = proposal_service
 
         async def on_decision(kind: str, ref: int, approved: bool) -> bool:

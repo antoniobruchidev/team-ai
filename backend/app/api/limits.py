@@ -21,6 +21,13 @@ class LimitsRequest(BaseModel):
         return v
 
 
+def ceiling_problem(budget_usd: float | None, ceiling_usd: float | None) -> str | None:
+    """Why this pair is refused, else None; the PUT route and a limits proposal share it."""
+    if budget_usd is not None and ceiling_usd is not None and ceiling_usd <= budget_usd:
+        return "the ceiling must be higher than the budget"
+    return None
+
+
 async def _limits(slug: str, request: Request) -> dict:
     state = request.app.state
     try:
@@ -44,8 +51,9 @@ async def get_limits(slug: str, request: Request) -> dict:
 async def put_limits(
     slug: str, body: LimitsRequest, request: Request, p: Principal = Depends(require_owner)
 ) -> dict:
-    if body.budget_usd is not None and body.ceiling_usd is not None and body.ceiling_usd <= body.budget_usd:
-        raise HTTPException(422, "the ceiling must be higher than the budget")
+    problem = ceiling_problem(body.budget_usd, body.ceiling_usd)
+    if problem:
+        raise HTTPException(422, problem)
     out = await _limits(slug, request)  # 404 before anything is stored
     await request.app.state.run_store.set_limits(slug, body.budget_usd, body.ceiling_usd, p.kind)
     out["budget_usd"], out["ceiling_usd"] = body.budget_usd, body.ceiling_usd
