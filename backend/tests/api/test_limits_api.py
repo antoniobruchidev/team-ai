@@ -26,7 +26,7 @@ def test_put_limits_roundtrip(client, flow):
 def test_ceiling_must_exceed_budget(client, flow):
     r = client.put("/api/workflows/flow/limits", json={"budget_usd": 20, "ceiling_usd": 20})
     assert r.status_code == 422
-    assert "the ceiling must be higher than the budget" in str(r.json()["detail"])
+    assert r.json()["detail"] == "the ceiling must be higher than the budget"
     assert client.get("/api/workflows/flow/limits").json()["budget_usd"] is None
 
 

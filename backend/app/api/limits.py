@@ -1,8 +1,7 @@
 import math
-from typing import Self
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import BaseModel, field_validator
 
 from app.api.identity import Principal, require_owner, require_same_slug
 from app.engine.paid import paid_nodes
@@ -20,12 +19,6 @@ class LimitsRequest(BaseModel):
         if v is not None and (not math.isfinite(v) or v < 0):
             raise ValueError("a limit must be a finite number, 0 or more")
         return v
-
-    @model_validator(mode="after")
-    def _order(self) -> Self:
-        if self.budget_usd is not None and self.ceiling_usd is not None and self.ceiling_usd <= self.budget_usd:
-            raise ValueError("the ceiling must be higher than the budget")
-        return self
 
 
 async def _limits(slug: str, request: Request) -> dict:
@@ -51,6 +44,8 @@ async def get_limits(slug: str, request: Request) -> dict:
 async def put_limits(
     slug: str, body: LimitsRequest, request: Request, p: Principal = Depends(require_owner)
 ) -> dict:
+    if body.budget_usd is not None and body.ceiling_usd is not None and body.ceiling_usd <= body.budget_usd:
+        raise HTTPException(422, "the ceiling must be higher than the budget")
     out = await _limits(slug, request)  # 404 before anything is stored
     await request.app.state.run_store.set_limits(slug, body.budget_usd, body.ceiling_usd, p.kind)
     out["budget_usd"], out["ceiling_usd"] = body.budget_usd, body.ceiling_usd
