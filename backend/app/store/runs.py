@@ -534,9 +534,19 @@ class RunStore:
     @_serialized
     async def adjust_cost(
         self, run_id: str, node_id: str, iteration: int, service: str, delta: float, quantity: float | None,
+        *, add_quantity: float | None = None,
     ) -> None:
         """Correct a finished run's cost by delta: the run total, and the node's service line and
-        total. A quantity, when given, replaces the line's quantity; a missing line is created."""
+        total. A quantity, when given, replaces the line's quantity (add_quantity adds to it instead);
+        a missing line is created."""
+        await self._adjust_cost(run_id, node_id, iteration, service, delta, quantity, add_quantity=add_quantity)
+        await self.db.commit()
+
+    async def _adjust_cost(
+        self, run_id: str, node_id: str, iteration: int, service: str, delta: float, quantity: float | None,
+        *, add_quantity: float | None = None, warning: str | None = None,
+    ) -> None:
+        """adjust_cost's writes, uncommitted, so a caller can join them to its own in one transaction."""
         await self.db.execute("UPDATE runs SET cost = cost + ? WHERE id = ?", (delta, run_id))
         async with self.db.execute(
             "SELECT usage_json FROM node_io WHERE run_id = ? AND node_id = ? AND iteration = ?",
@@ -549,12 +559,15 @@ class RunStore:
             line["cost"] += delta
             if quantity is not None:
                 line["quantity"] = quantity
+            if add_quantity is not None:
+                line["quantity"] += add_quantity
             usage["cost"] = usage.get("cost", 0.0) + delta
+            if warning is not None and warning not in usage.setdefault("warnings", []):
+                usage["warnings"].append(warning)
             await self.db.execute(
                 "UPDATE node_io SET usage_json = ? WHERE run_id = ? AND node_id = ? AND iteration = ?",
                 (json.dumps(usage), run_id, node_id, iteration),
             )
-        await self.db.commit()
 
     @_serialized
     async def put_blob(self, run_id: str, node_id: str, iteration: int, port: str, value: Any) -> dict:
@@ -1039,6 +1052,45 @@ class RunStore:
         cur = await self.db.execute(sql, args)
         await self.db.commit()
         return cur.rowcount == 1
+
+    @_serialized
+    async def pod_charge(
+        self, id: int, *, counted_was: float, counted: float, billed: float | None = None, settle: bool = False,
+        cost: tuple[str, str, int, str, float, float] | None = None, warning: str | None = None,
+    ) -> bool:
+        """Move a pod's counted amount from `counted_was` to `counted` (optionally recording its bill and
+        settling it) and, with `cost` = (run, node, iteration, service, delta, hours added), correct the
+        run's cost and the node's line, all in one transaction. Nothing changes, and False is returned, when the
+        pod is already settled or its counted amount has moved: so no amount is ever counted twice."""
+        sets, args = ["counted = ?"], [counted]
+        if billed is not None:
+            sets, args = [*sets, "billed = ?"], [*args, billed]
+        if settle:
+            sets.append("settled = 1")
+        cur = await self.db.execute(
+            f"UPDATE pods SET {', '.join(sets)} WHERE id = ? AND settled = 0 AND counted = ?",
+            (*args, id, counted_was),
+        )
+        if cur.rowcount != 1:
+            await self.db.rollback()
+            return False
+        if cost is not None:
+            run_id, node_id, iteration, service, delta, hours = cost
+            await self._adjust_cost(run_id, node_id, iteration, service, delta, None, add_quantity=hours,
+                                    warning=warning)
+        await self.db.commit()
+        return True
+
+    @_serialized
+    async def runs_cost_pending(self, run_ids: list[str]) -> set[str]:
+        """Those of the runs with a pod whose cost is not settled yet (still an estimate)."""
+        if not run_ids:
+            return set()
+        marks = ", ".join("?" * len(run_ids))
+        async with self.db.execute(
+            f"SELECT DISTINCT run_id FROM pods WHERE settled = 0 AND run_id IN ({marks})", run_ids
+        ) as cur:
+            return {r["run_id"] for r in await cur.fetchall()}
 
     @_serialized
     async def pods_where(self, status: str | tuple[str, ...] | None = None, run_id: str | None = None,

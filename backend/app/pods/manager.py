@@ -3,7 +3,13 @@
 A pod is recorded (status `starting`) before RunPod is asked to create it, and named
 `teamai-<install id>-<run id>`, so a pod whose id was never written can still be found and tied
 to its run. A stop counts only once RunPod confirms the pod is gone; until then the record stays
-`stopping` and the background loop (Task 10) retries it. The RunPod key never leaves this module:
+`stopping` and the background loop retries it, paging the owner once after a few minutes.
+
+The loop also keeps pod costs honest. While a pod runs, its estimate (rate × time) counts toward the
+run; once it is stopped, RunPod's billed amount replaces the estimate, once: each change moves the
+record's `counted` amount and the run's cost together, conditionally, so nothing is counted twice.
+At startup, `sweep()` finishes stops left in flight and terminates every pod named for this install
+whose run is no longer live, giving a record to any pod that had none. The RunPod key never leaves this module:
 it is read from the secret store for each call and never stored, logged or returned.
 """
 
@@ -14,6 +20,7 @@ import re
 import secrets as _random
 import time
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -29,6 +36,11 @@ _GONE = ("TERMINATED",)
 _DEAD = ("ERROR", "EXITED", "TERMINATED")
 _INSTALL_ID = re.compile(r"^[0-9a-f]{16}$")
 _SPEC_KEYS = ("image", "ports", "disk_gb", "env")
+_ENDED = ("stopped", "failed")
+TICK_S = 60.0  # how often estimates are refreshed and stops retried
+PAGE_AFTER_S = 300.0  # failed stops for this long page the owner
+BILL_WAIT_S = 24 * 3600.0  # how long RunPod's bill is awaited before the estimate stands
+UNKNOWN_NODE = "unknown"  # the node of a pod found by name that had no record
 
 
 class PodError(Exception):
@@ -96,6 +108,20 @@ def _check_spec(spec: dict) -> dict:
     return body
 
 
+def _created_at(pod: dict, fallback: float) -> float:
+    """When RunPod created the pod (its `createdAt`), as a timestamp; `fallback` when unreadable."""
+    text = pod.get("createdAt")
+    if isinstance(text, str):
+        for fmt in (None, "%Y-%m-%d %H:%M:%S.%f %z", "%Y-%m-%d %H:%M:%S %z"):
+            try:
+                when = (datetime.fromisoformat(text) if fmt is None
+                        else datetime.strptime(text.removesuffix(" UTC"), fmt))
+            except ValueError:
+                continue
+            return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp()
+    return fallback
+
+
 def _proxy_url(pod_id: str, ports: list[str]) -> str | None:
     """RunPod's proxy address for the first HTTP port the node asked for."""
     for p in ports:
@@ -123,6 +149,12 @@ class PodManager:
         self._sleep = sleep
         self._active: dict[int, dict] = {}  # live records (starting/running/stopping), for sync readers
         self._admit = asyncio.Lock()  # the one-pod-per-provider check and its insert, together
+        self._creating: set[int] = set()  # records whose create call is in flight: their pod has no id yet
+        self._scanning = asyncio.Lock()  # one name search at a time, so no pod is given two records
+        # Set by main after construction.
+        self.manager = None  # RunManager: live runs, and the cost of a pod's node
+        self.escalations = None  # EscalationService: the "could not stop" page
+        self.limits = None  # RunLimits: ticked after each pod tick
 
     # --- helpers ------------------------------------------------------------
 
@@ -199,21 +231,25 @@ class PodManager:
 
     async def _bring_up(self, rec_id: int, client: RunPodClient, info: ServiceInfo, body: dict) -> dict:
         service = info.id
+        self._creating.add(rec_id)  # until the record has the pod's id, a pod by its name is this one
         try:
-            pod = await client.create_pod(body)
-        except RunPodError as e:
-            if e.status is not None and 400 <= e.status < 500 and e.status != 408:  # refused: nothing made
-                await self._set(rec_id, status="failed", stopped_at=self.clock(), last_error=str(e))
-            else:
-                # Unreachable, 408 or 5xx: RunPod may have made the pod anyway. The record stays live,
-                # blocking a second pod, until the background loop finds it by name.
-                await self._set(rec_id, status="stopping", stop_failing_since=self.clock(), last_error=str(e))
-            raise PodError(f"{service}: RunPod could not create the pod ({e})") from None
-        pod_id = pod.get("id")
-        if not isinstance(pod_id, str) or not pod_id:
-            await self._set(rec_id, status="failed", stopped_at=self.clock(), last_error="no pod id")
-            raise PodError(f"{service}: RunPod returned no pod id")
-        await self._set(rec_id, pod_id=pod_id)
+            try:
+                pod = await client.create_pod(body)
+            except RunPodError as e:
+                if e.status is not None and 400 <= e.status < 500 and e.status != 408:  # refused: nothing made
+                    await self._set(rec_id, status="failed", stopped_at=self.clock(), last_error=str(e))
+                else:
+                    # Unreachable, 408 or 5xx: RunPod may have made the pod anyway. The record stays live,
+                    # blocking a second pod, until the background loop finds it by name.
+                    await self._set(rec_id, status="stopping", stop_failing_since=self.clock(), last_error=str(e))
+                raise PodError(f"{service}: RunPod could not create the pod ({e})") from None
+            pod_id = pod.get("id")
+            if not isinstance(pod_id, str) or not pod_id:
+                await self._set(rec_id, status="failed", stopped_at=self.clock(), last_error="no pod id")
+                raise PodError(f"{service}: RunPod returned no pod id")
+            await self._set(rec_id, pod_id=pod_id)
+        finally:
+            self._creating.discard(rec_id)
         deadline = self.clock() + self.start_timeout_s
         rate_checked = False
         while True:
@@ -323,8 +359,24 @@ class PodManager:
         await self._stop_all([r["id"] for r in recs if r["node_id"] == node_id and r["iteration"] == iteration])
 
     async def stop_run(self, run_id: str) -> None:
-        """The run ended: every pod of it is stopped."""
-        await self._stop_all([r["id"] for r in await self.run_store.pods_where(status=LIVE, run_id=run_id)])
+        """The run ended: every pod of it is stopped, including one RunPod made whose id never reached
+        its record (found by the run's pod name)."""
+        recs = await self.run_store.pods_where(run_id=run_id)
+        await self._stop_all([r["id"] for r in recs if r["status"] in LIVE])
+        if not any(r["pod_id"] is None and r["id"] not in self._creating for r in recs):
+            return
+        clients: dict[str, RunPodClient] = {}
+        try:
+            for provider_id in sorted({r["provider"] for r in recs}):
+                await self._guarded(f"run {run_id}: pod search", self._scan(provider_id, clients, run_id=run_id))
+        finally:
+            await self._close(clients)
+        stopping = await self.run_store.pods_where(status="stopping", run_id=run_id)
+        await self._stop_all([r["id"] for r in stopping if r["pod_id"] is not None])
+
+    async def on_run_finished(self, live, event) -> None:
+        """RunManager's run_finished hook (wired in main): the run's pods go with it."""
+        await self.stop_run(live.run_id)
 
     async def _stop_all(self, ids: list[int]) -> None:
         results = await asyncio.gather(*(self.stop(i) for i in ids), return_exceptions=True)
@@ -340,3 +392,234 @@ class PodManager:
             {k: rec.get(k) for k in ("service", "started_at", "rate", "node_id", "pod_id")}
             for rec in self._active.values() if rec["run_id"] == run_id and rec["status"] in LIVE
         ]
+
+    # --- the lifecycle loop -------------------------------------------------
+
+    def _run_live(self, run_id: str) -> bool:
+        return self.manager is not None and self.manager.is_live(run_id)
+
+    def _provider_client(self, provider_id: str, clients: dict[str, RunPodClient]) -> RunPodClient:
+        """One client per provider for one pass; PodError when the provider is gone or has no key."""
+        if provider_id not in clients:
+            provider = self.services.providers.get(provider_id)
+            if provider is None:
+                raise PodError(f"provider {provider_id} is no longer in Settings → Services")
+            clients[provider_id] = self._client(self._key(provider))
+        return clients[provider_id]
+
+    @staticmethod
+    async def _close(clients: dict[str, RunPodClient]) -> None:
+        await asyncio.gather(*(c.aclose() for c in clients.values()), return_exceptions=True)
+
+    @staticmethod
+    async def _guarded(what: str, step: Awaitable) -> None:
+        """One pod's step: a RunPod error (a 429 included) is logged and that pod skipped, this pass."""
+        try:
+            await step
+        except (PodError, RunPodError) as e:
+            log.warning("%s: %s", what, e)
+        except Exception:  # noqa: BLE001 - one bad record must not starve the others
+            log.exception("%s failed", what)
+
+    async def tick(self) -> None:
+        """One pass: (a) estimates, (b) stop retries and the page, (c) bills."""
+        clients: dict[str, RunPodClient] = {}
+        try:
+            for rec in await self.run_store.pods_where(status=("running", "stopping", *_ENDED), settled=False):
+                await self._guarded(f"pod record {rec['id']}: estimate", self._count(rec))
+            await self._stop_pass(clients)
+            for rec in await self.run_store.pods_where(status=_ENDED, settled=False):
+                await self._guarded(f"pod record {rec['id']}: bill", self._bill(rec, clients))
+        finally:
+            await self._close(clients)
+
+    async def run_loop(self, every_s: float = TICK_S) -> None:
+        while True:
+            await asyncio.sleep(every_s)
+            try:
+                await self.tick()
+            except Exception:  # noqa: BLE001 - the timer must outlive any one failure
+                log.exception("pod tick failed")
+            if self.limits is not None:
+                try:
+                    await self.limits.tick()
+                except Exception:  # noqa: BLE001
+                    log.exception("limits tick failed")
+
+    async def sweep(self) -> None:
+        """At startup: finish what a crash left. Every record still live whose run isn't becomes
+        `stopping`; every pod named for this install is tied to a record (or given one) and stopped
+        unless its run is live; then one tick runs."""
+        for rec in await self.run_store.pods_where(status=LIVE):
+            self._active.setdefault(rec["id"], rec)
+            if rec["status"] != "stopping" and not self._run_live(rec["run_id"]):
+                await self._set(rec["id"], status="stopping")
+        clients: dict[str, RunPodClient] = {}
+        try:
+            for provider_id, provider in self.services.providers.items():
+                if provider.kind != "runpod":
+                    continue
+                try:
+                    self._provider_client(provider_id, clients)
+                except PodError:  # no key: nothing of ours can be listed (its records page in time)
+                    continue
+                await self._guarded(f"provider {provider_id}: pod sweep", self._scan(provider_id, clients))
+        finally:
+            await self._close(clients)
+        await self.tick()
+
+    # (a) estimates
+
+    async def _count(self, rec: dict) -> None:
+        """Bring the record's counted amount up to its estimate: rate × time running so far (up to
+        the stop, once stopped)."""
+        rate, started = rec["rate"], rec["started_at"]
+        if rate is None or started is None:
+            return
+        end = rec["stopped_at"] if rec["status"] in _ENDED and rec["stopped_at"] is not None else self.clock()
+        hours = max(0.0, end - started) / 3600
+        delta = rate * hours - rec["counted"]
+        if delta > 0:
+            await self._charge(rec, counted=rate * hours, delta=delta, hours=hours)
+
+    async def _charge(self, rec: dict, *, counted: float, delta: float, hours: float,
+                      billed: float | None = None, settle: bool = False, warning: str | None = None) -> bool:
+        """Move the record's counted amount to `counted` and the run's cost by `delta`, once.
+
+        The node's service line gets the cost and the pod's `hours` (what it had is the old counted
+        amount over the rate). A node still running gets it through add_node_cost, as its own spends
+        do; otherwise the store is corrected in the same transaction as the record."""
+        run_id, node_id, iteration, service = rec["run_id"], rec["node_id"], rec["iteration"], rec["service"]
+        had = rec["counted"] / rec["rate"] if rec["rate"] else 0.0
+        if self.manager is not None and self.manager.node_running(run_id, node_id, iteration):
+            if not await self.run_store.pod_charge(rec["id"], counted_was=rec["counted"], counted=counted,
+                                                   billed=billed, settle=settle):
+                return False
+            if not await self.manager.add_node_cost(run_id, node_id, iteration, service, hours - had, delta):
+                # The run ended meanwhile, its node's step stored: correct that instead.
+                await self.run_store.adjust_cost(run_id, node_id, iteration, service, delta, None,
+                                                 add_quantity=hours - had)
+            return True
+        if not await self.run_store.pod_charge(rec["id"], counted_was=rec["counted"], counted=counted,
+                                               billed=billed, settle=settle, warning=warning,
+                                               cost=(run_id, node_id, iteration, service, delta, hours - had)):
+            return False
+        if self.manager is not None:
+            self.manager.add_live_cost(run_id, delta)  # a live run whose node has finished
+        return True
+
+    # (b) stops
+
+    async def _stop_pass(self, clients: dict[str, RunPodClient]) -> None:
+        stopping = await self.run_store.pods_where(status="stopping")
+        for provider_id in sorted({r["provider"] for r in stopping
+                                   if r["pod_id"] is None and r["id"] not in self._creating}):
+            await self._guarded(f"provider {provider_id}: pod search", self._scan(provider_id, clients))
+        for rec in await self.run_store.pods_where(status="stopping"):
+            if rec["pod_id"] is not None:
+                try:
+                    client = self._provider_client(rec["provider"], clients)
+                except PodError:
+                    client = None  # the stop itself records why it cannot be done
+                await self._guarded(f"pod record {rec['id']}: stop", self._stop_record(rec["id"], client))
+            rec = await self.run_store.pod_get(rec["id"])
+            since = rec["stop_failing_since"] if rec["status"] == "stopping" else None
+            if since is not None and not rec["paged"] and self.clock() - since >= PAGE_AFTER_S:
+                await self._guarded(f"pod record {rec['id']}: page", self._page(rec))
+
+    async def _page(self, rec: dict) -> None:
+        if self.escalations is None:
+            return
+        pod = rec["pod_id"] or pod_name(self.install_id, rec["run_id"])
+        slug = rec["workflow_slug"]
+        await self.escalations.open(
+            slug, f"TeamAI could not stop RunPod pod {pod} for {slug} run #{rec['run_id'][:4]}: "
+                  "stop it in the RunPod console.", rec["run_id"], kind="page")
+        await self._set(rec["id"], paged=1)
+
+    async def _scan(self, provider_id: str, clients: dict[str, RunPodClient], *, run_id: str | None = None) -> None:
+        """List the provider's pods and tie each one named for this install (of `run_id`, when given)
+        to a record: a `stopping` record whose create never returned the pod's id gets it, a pod with
+        no record gets one (as `stopping`, so it is stopped). A record waiting for its id whose pod
+        RunPod does not list was never made: it is stopped with nothing to bill. A pod whose record
+        says it is gone is terminated. Pods named for anyone else are never touched."""
+        async with self._scanning:
+            await self._scan_locked(provider_id, clients, run_id)
+
+    async def _scan_locked(self, provider_id: str, clients: dict[str, RunPodClient], run_id: str | None) -> None:
+        client = self._provider_client(provider_id, clients)
+        listed = await client.list_pods({})
+        ours: dict[str, list[dict]] = {}
+        for pod in listed:
+            rid = parse_pod_name(self.install_id, pod.get("name"))
+            if rid is not None and (run_id is None or rid == run_id) and isinstance(pod.get("id"), str):
+                ours.setdefault(rid, []).append(pod)
+        waiting_runs = {r["run_id"] for r in await self.run_store.pods_where(status="stopping", run_id=run_id)
+                        if r["pod_id"] is None and r["provider"] == provider_id}
+        for rid in sorted(set(ours) | waiting_runs):
+            recs = await self.run_store.pods_where(run_id=rid)
+            if any(r["id"] in self._creating for r in recs):
+                continue  # a create in flight: its answer gives the pod's id
+            known = {r["pod_id"]: r for r in recs if r["pod_id"] is not None}
+            up = [p for p in ours.get(rid, []) if p.get("status") not in _GONE]
+            fresh = [p for p in up if p["id"] not in known]
+            for rec in recs:
+                if rec["status"] != "stopping" or rec["pod_id"] is not None or rec["provider"] != provider_id:
+                    continue
+                if fresh:
+                    pod = fresh.pop(0)
+                    fields: dict = {"pod_id": pod["id"]}
+                    if rec["rate"] is None and isinstance(pod.get("cost"), (int, float)):
+                        fields["rate"] = float(pod["cost"])
+                    await self._set(rec["id"], **fields)
+                else:
+                    await self._set(rec["id"], status="stopped", stopped_at=self.clock(), settled=1,
+                                    stop_failing_since=None, last_error=None)
+            for pod in fresh:
+                await self._adopt(provider_id, rid, pod)
+            for pod in up:
+                rec = known.get(pod["id"])
+                if rec is not None and rec["status"] not in LIVE:
+                    log.warning("pod record %s: its pod is still up; terminating it", rec["id"])
+                    await client.terminate(pod["id"])
+
+    async def _adopt(self, provider_id: str, run_id: str, pod: dict) -> None:
+        """A pod named for this install with no record gets one, `stopping`, so it is stopped and billed."""
+        try:
+            slug = (await self.run_store.get_run(run_id)).workflow_slug
+        except KeyError:
+            slug = ""
+        gpu = (pod.get("gpu") or {}).get("id") if isinstance(pod.get("gpu"), dict) else None
+        service = next((sid for sid, s in self.services.services.items()
+                        if s.provider == provider_id and s.gpu is not None and s.gpu.type == gpu), provider_id)
+        rec_id = await self.run_store.pod_add(run_id, slug, UNKNOWN_NODE, 0, service, provider_id, "stopping",
+                                              _created_at(pod, self.clock()))
+        rate = pod.get("cost")
+        await self.run_store.pod_update(rec_id, pod_id=pod["id"],
+                                        rate=float(rate) if isinstance(rate, (int, float)) else None)
+        self._active[rec_id] = await self.run_store.pod_get(rec_id)
+        log.warning("pod record %s: adopted a pod of run %s that had no record", rec_id, run_id)
+
+    # (c) bills
+
+    async def _bill(self, rec: dict, clients: dict[str, RunPodClient]) -> None:
+        """Replace the estimate with RunPod's bill, once; after BILL_WAIT_S with none, the estimate stands."""
+        if rec["pod_id"] is None:  # RunPod never made it: nothing to bill
+            await self.run_store.pod_charge(rec["id"], counted_was=rec["counted"], counted=rec["counted"],
+                                            settle=True)
+            return
+        stopped = rec["stopped_at"] if rec["stopped_at"] is not None else self.clock()
+        hours = max(0.0, stopped - (rec["started_at"] or stopped)) / 3600
+        # RunPod snaps the start down to its hour bucket; records are filtered to this pod.
+        billed = await self._provider_client(rec["provider"], clients).pod_billed(
+            rec["pod_id"], rec["started_at"] or stopped)
+        if billed is not None:
+            await self._charge(rec, counted=billed, delta=billed - rec["counted"], hours=hours,
+                               billed=billed, settle=True)
+            return
+        if self.clock() - stopped < BILL_WAIT_S:
+            return
+        if self.manager is not None and self.manager.node_running(rec["run_id"], rec["node_id"], rec["iteration"]):
+            return  # the warning goes on the node's stored step: settle once it is stored
+        await self._charge(rec, counted=rec["counted"], delta=0.0, hours=hours, settle=True,
+                           warning=f"RunPod sent no bill for pod {rec['pod_id']}; the estimate stands")

@@ -618,6 +618,20 @@ class RunManager:
         await asyncio.shield(task)  # a cancelled caller leaves the write to finish
         return True
 
+    def node_running(self, run_id: str, node_id: str, iteration: int) -> bool:
+        """The node has started in the live run and not finished: its step is not stored yet."""
+        live = self._live.get(run_id)
+        return live is not None and (node_id, iteration) in live.io
+
+    def add_live_cost(self, run_id: str, cost: float) -> bool:
+        """Follow, in the live run's total, a cost the caller already stored (e.g. through adjust_cost).
+        False when the run is not live."""
+        live = self._live.get(run_id)
+        if live is None:
+            return False
+        self.add_cost(live, cost)
+        return True
+
     async def shutdown(self) -> None:
         """Stop every live run and wait for its driver to persist the final status."""
         for run_id in list(self._live):

@@ -98,7 +98,8 @@ async def list_runs(
         workflow = p.slug
     records = await request.app.state.run_store.list_runs(workflow, before=before, limit=limit)
     # the snapshot is the heavy part of a run; GET /runs/{id} carries it for the one run that needs it
-    return [{**_manager(request).overlay(r).model_dump(exclude={"workflow_snapshot"}), "cost_pending": False}
+    pending = await request.app.state.run_store.runs_cost_pending([r.id for r in records])
+    return [{**_manager(request).overlay(r).model_dump(exclude={"workflow_snapshot"}), "cost_pending": r.id in pending}
             for r in records]
 
 
