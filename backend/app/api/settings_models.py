@@ -22,6 +22,9 @@ class ModelBody(BaseModel):
     output_per_m: float | None = None
     cache_write_per_m: float | None = None
     cache_read_per_m: float | None = None
+    per_image: float | None = None
+    per_input_image: float | None = None
+    per_second: float | dict[str, float] | None = None
     file: str
     create: bool = False
 
@@ -46,6 +49,7 @@ def _payload(request: Request) -> dict:
         {
             "provider": m.provider, "id": m.id, "input_per_m": m.input_per_m, "output_per_m": m.output_per_m,
             "cache_write_per_m": m.cache_write_per_m, "cache_read_per_m": m.cache_read_per_m,
+            "per_image": m.per_image, "per_input_image": m.per_input_image, "per_second": m.per_second,
             "source": cat.source_of_model(m.provider, m.id), "shadows_shared": cat.shadowed(m.provider, m.id),
             "priced": m.priced,
         }

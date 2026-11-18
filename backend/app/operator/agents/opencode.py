@@ -117,7 +117,7 @@ class OpenCodeAgent:
     def _price(self, name: str, model_id: str) -> tuple[float, float] | None:
         """The catalog's price for the provider-side id, or None when it has none (or only zeros)."""
         m = self.catalog.find(name, model_id)
-        return (m.input_per_m, m.output_per_m) if m is not None and m.priced else None
+        return (m.input_per_m, m.output_per_m) if m is not None and m.token_priced else None
 
     async def launch(self, ctx: LaunchContext) -> Launched:
         if not ctx.model:  # the server would start with no model it can authenticate to

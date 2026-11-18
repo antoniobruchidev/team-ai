@@ -20,6 +20,7 @@ from app.providers.catalog import Catalog, Source, _load, _strip_prefix
 HEADER = "# Prices are USD per 1M tokens. Edited by Settings → Models; comments are not kept.\n"
 EMPTY = "providers: {}\nmodels: []\n"
 PRICE_KEYS = ("input_per_m", "output_per_m", "cache_write_per_m", "cache_read_per_m")
+MEDIA_KEYS = ("per_image", "per_input_image", "per_second")
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 
@@ -216,16 +217,23 @@ class CatalogStore:
         entry = dict(old)
         entry["id"] = model_id
         entry["provider"] = provider
-        for key in PRICE_KEYS:
+        for key in PRICE_KEYS + MEDIA_KEYS:
             entry.pop(key, None)
+
+        def number(key: str, value: Any) -> float:
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                raise CatalogEditError(f"{key} must be a number of 0 or more")
+            return float(value)
+
         for key, value in prices.items():
-            if key not in PRICE_KEYS:
+            if key not in PRICE_KEYS + MEDIA_KEYS:
                 raise CatalogEditError(f"unknown price {key!r}")
             if value is None:
                 continue
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
-                raise CatalogEditError(f"{key} must be a number of 0 or more")
-            entry[key] = float(value)
+            if key == "per_second" and isinstance(value, dict):
+                entry[key] = {str(r): number(f"per_second[{r}]", v) for r, v in value.items()}
+            else:
+                entry[key] = number(key, value)
         return entry
 
     @_locked

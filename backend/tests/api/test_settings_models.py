@@ -81,6 +81,24 @@ def test_put_model_round_trip(cl):
     assert any(p["name"] == "fake" for p in cl.get("/api/models").json()["providers"])
 
 
+def test_put_model_media_prices_roundtrip(cl):
+    r = cl.put(f"{BASE}/models/acme/img", json={
+        "per_image": 0.067, "per_input_image": 0.05, "per_second": {"480p": 0.115, "720p": 0.249}, "file": "local"})
+    assert r.status_code == 200, r.text
+    m = next(m for m in r.json()["models"] if m["id"] == "img")
+    assert m["priced"] is True and m["per_image"] == 0.067 and m["per_input_image"] == 0.05
+    assert m["per_second"] == {"480p": 0.115, "720p": 0.249}
+    r = cl.put(f"{BASE}/models/acme/img", json={"per_second": 0.2, "file": "local"})
+    m = next(m for m in r.json()["models"] if m["id"] == "img")
+    assert m["per_second"] == 0.2 and m["per_image"] is None
+
+
+def test_put_model_bad_per_second_map_422(cl):
+    for bad in ({"720p": -1}, {"720p": "x"}, {"720p": None}):
+        r = cl.put(f"{BASE}/models/acme/img", json={"per_second": bad, "file": "local"})
+        assert r.status_code == 422, bad
+
+
 def test_model_id_with_slash_and_delete(cl):
     body = {"input_per_m": 1, "output_per_m": 1, "cache_write_per_m": None, "cache_read_per_m": None, "file": "shared"}
     assert cl.put(f"{BASE}/models/acme/meta/llama-3", json=body).status_code == 200

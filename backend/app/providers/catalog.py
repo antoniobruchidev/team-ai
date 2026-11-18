@@ -30,10 +30,22 @@ class ModelInfo(BaseModel):
     cache_write_per_m: float | None = None
     cache_read_per_m: float | None = None
     context: int | None = None
+    per_image: float | None = None
+    per_input_image: float | None = None
+    per_second: float | dict[str, float] | None = None
+
+    @property
+    def token_priced(self) -> bool:
+        return bool(self.input_per_m or self.output_per_m)
 
     @property
     def priced(self) -> bool:
-        return bool(self.input_per_m or self.output_per_m)
+        return self.token_priced or bool(self.per_image or self.per_input_image or self.per_second)
+
+    def per_second_for(self, resolution: str | None) -> float:
+        if isinstance(self.per_second, dict):
+            return self.per_second.get(resolution, 0) if resolution is not None else 0
+        return self.per_second or 0
 
 
 def _strip_prefix(provider: str, model_id: str) -> str:
@@ -97,6 +109,9 @@ class Catalog:
         return next((m for m in self.models if m.provider == provider and m.id == model_id), None)
 
     def cost(self, provider: str, model_id: str, usage: Any) -> float:
+        reported = getattr(usage, "reported_cost", None)
+        if reported is not None:
+            return reported
         m = self.find(provider, model_id)
         if m is None:
             return 0.0
@@ -106,7 +121,13 @@ class Catalog:
         cr = getattr(usage, "cache_read_tokens", 0) or 0
         w_price = m.input_per_m if m.cache_write_per_m is None else m.cache_write_per_m
         r_price = m.input_per_m if m.cache_read_per_m is None else m.cache_read_per_m
-        return (tin * m.input_per_m + tout * m.output_per_m + cw * w_price + cr * r_price) / 1e6
+        tokens = (tin * m.input_per_m + tout * m.output_per_m + cw * w_price + cr * r_price) / 1e6
+        media = (
+            (getattr(usage, "images", 0) or 0) * (m.per_image or 0)
+            + (getattr(usage, "input_images", 0) or 0) * (m.per_input_image or 0)
+            + (getattr(usage, "seconds", 0) or 0) * m.per_second_for(getattr(usage, "resolution", None))
+        )
+        return tokens + media
 
     def replace_with(self, other: Catalog) -> None:
         self.providers = other.providers
