@@ -17,7 +17,6 @@ log = logging.getLogger(__name__)
 
 HEADSUP_SHARE = 0.8
 PING_INTERVAL_S = 3600
-TICK_S = 60
 _LIVE = ("running", "waiting", "paused")
 
 
@@ -212,14 +211,6 @@ class RunLimits:
                     live, st.ping_budget, settings["ceiling_usd"], self._spent(live)))
             except Exception:  # noqa: BLE001 - one bad run must not starve the others
                 log.exception("run %s: ping refresh failed", run_id)
-
-    async def run_loop(self, tick_s: float = TICK_S) -> None:
-        while True:
-            await asyncio.sleep(tick_s)
-            try:
-                await self.tick()
-            except Exception:  # noqa: BLE001 - the timer must outlive any one failure
-                log.exception("limits tick failed")
 
     def open_ping(self, run_id: str) -> dict | None:
         st = self._state.get(run_id)

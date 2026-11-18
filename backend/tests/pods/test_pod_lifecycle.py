@@ -127,6 +127,41 @@ class Blocker(NodeType):
         await asyncio.Event().wait()
 
 
+class Relay(NodeType):
+    """Takes a value and then waits until the run is stopped: keeps the run live after its input node ends."""
+    name = "relay"
+    family = "test"
+    title = "Relay"
+    inputs = [Port("value", "any")]
+    outputs = [Port("result", "text")]
+    Config = _Cfg
+
+    async def run(self, ctx, inputs, config):
+        await asyncio.Event().wait()
+
+
+class Finisher(NodeType):
+    """Holds a pod until `release` is set, then finishes."""
+    name = "finisher"
+    family = "test"
+    title = "Finisher"
+    outputs = [Port("result", "text")]
+    Config = _Cfg
+    release: asyncio.Event | None = None
+
+    async def run(self, ctx, inputs, config):
+        await Finisher.release.wait()
+        return {"result": "done"}
+
+
+WF2 = Workflow(
+    name="Flow", slug="flow",
+    nodes=[Node(id="goal", type="goal", config={"objective": "o"}), Node(id="n", type="finisher"),
+           Node(id="r", type="relay")],
+    edges=[Edge(id="e1", source="n", source_port="result", target="r", target_port="value"),
+           Edge(id="e2", source="r", source_port="result", target="goal", target_port="result")],
+)
+
 WF = Workflow(
     name="Flow", slug="flow",
     nodes=[Node(id="goal", type="goal", config={"objective": "o"}), Node(id="n", type="blocker")],
@@ -156,8 +191,8 @@ class H:
         self.limits.pods = pods
         return pods
 
-    async def live_run(self):
-        record = await self.manager.start(WF)
+    async def live_run(self, wf=WF):
+        record = await self.manager.start(wf)
 
         async def started():
             return any(e.type == "node_started" and e.node_id == "n" for e in await self.store.events(record.id))
@@ -195,6 +230,8 @@ async def h(tmp_path):
     registry = Registry()
     register_builtin(registry)
     registry.register(Blocker())
+    registry.register(Relay())
+    registry.register(Finisher())
     manager = RunManager(registry, store, Catalog(tmp_path / "m.yaml"), _keys(), services)
     clock = Clock()
     tg = FakeTg()
@@ -237,6 +274,31 @@ async def test_estimate_counts_toward_live_run(h):
     await h.finished(run_id)
     [step] = await h.store.node_history("flow", "n")
     assert _line(step["usage"]) == {"quantity": pytest.approx(2.0), "cost": pytest.approx(1.00)}
+
+
+async def test_node_finishing_during_the_charge_gets_the_cost_on_its_step(h):
+    Finisher.release = asyncio.Event()
+    run_id = await h.live_run(WF2)
+    await h.pod(run_id)
+    real = h.store.pod_charge
+
+    async def charge(*a, **kw):
+        Finisher.release.set()  # the node ends while the charge is written
+
+        async def stored():
+            return bool(await h.store.node_history("flow", "n"))
+        await _until(stored)
+        return await real(*a, **kw)
+
+    h.store.pod_charge = charge
+    h.clock.t += HOUR
+    await h.pods.tick()
+    h.store.pod_charge = real
+    assert h.manager.is_live(run_id)
+    assert h.manager._live[run_id].cost == pytest.approx(0.50)
+    assert (await h.store.get_run(run_id)).cost == pytest.approx(0.50)
+    [step] = await h.store.node_history("flow", "n")
+    assert _line(step["usage"]) == {"quantity": pytest.approx(1.0), "cost": pytest.approx(0.50)}
 
 
 async def test_estimate_reaches_ceiling(h):
@@ -403,9 +465,57 @@ async def test_ambiguous_create_with_no_pod_settles_unbilled(h):
         await h.pod(run_id)
     h.fake.pods.clear()  # RunPod never made it after all
     await h.later(60)
+    await h.later(60)  # two scans without it, but only 120 s after the failed create
+    [rec] = await h.store.pods_where(run_id=run_id)
+    assert rec["status"] == "stopping" and rec["settled"] == 0
+    await h.later(60)  # 180 s: absence confirmed
     [rec] = await h.store.pods_where(run_id=run_id)
     assert rec["status"] == "stopped" and rec["settled"] == 1 and rec["billed"] is None
     assert not [r for r in h.fake.requests if r[1].startswith("/v2/billing")]
+
+
+async def test_two_early_empty_scans_do_not_settle(h):
+    run_id = await h.ended_run()
+    h.fake.lose_create = True
+    with pytest.raises(PodError):
+        await h.pod(run_id)
+    h.fake.pods.clear()
+    await h.pods.tick()
+    await h.pods.tick()
+    [rec] = await h.store.pods_where(run_id=run_id)
+    assert rec["status"] == "stopping" and rec["settled"] == 0
+    assert len(h.pods.running_for_run(run_id)) == 1  # still holds the run's pod slot
+    with pytest.raises(PodError, match="already has a RunPod pod running"):
+        await h.pod(run_id)
+    h.clock.t += 600
+    await h.pods.tick()  # a third scan without it, past 180 s: absence confirmed
+    assert (await h.store.pod_get(rec["id"]))["status"] == "stopped"
+
+
+async def test_late_listed_pod_is_adopted_and_billed_while_run_live(h):
+    run_id = await h.live_run()
+    h.fake.lose_create = True
+    with pytest.raises(PodError):
+        await h.pod(run_id)
+    h.fake.lose_create = False
+    hidden = dict(h.fake.pods)
+    h.fake.pods.clear()  # RunPod's list does not show it yet
+    await h.later(60)
+    [rec] = await h.store.pods_where(run_id=run_id)
+    assert rec["status"] == "stopping" and rec["pod_id"] is None
+    h.fake.pods.update(hidden)  # now it does
+    [pod_id] = hidden
+    await h.later(60)
+    rec = await h.store.pod_get(rec["id"])
+    assert rec["pod_id"] == pod_id and rec["status"] == "stopped"
+    assert pod_id not in h.fake.pods
+    live = h.manager._live[run_id]
+    await h.later(60)  # no bill yet: estimated from its start to the stop
+    assert live.cost == pytest.approx(0.50 * 120 / HOUR)
+    h.fake.bills[pod_id] = 0.02
+    await h.later(60)
+    assert live.cost == pytest.approx(0.02)
+    assert (await h.store.pod_get(rec["id"]))["settled"] == 1
 
 
 async def test_sweep_ignores_foreign_pods(h):

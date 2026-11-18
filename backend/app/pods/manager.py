@@ -40,6 +40,7 @@ _ENDED = ("stopped", "failed")
 TICK_S = 60.0  # how often estimates are refreshed and stops retried
 PAGE_AFTER_S = 300.0  # failed stops for this long page the owner
 BILL_WAIT_S = 24 * 3600.0  # how long RunPod's bill is awaited before the estimate stands
+UNCONFIRMED_S = 180.0  # a pod an unclear create may have made is "not there" only this long after it
 UNKNOWN_NODE = "unknown"  # the node of a pod found by name that had no record
 
 
@@ -150,6 +151,7 @@ class PodManager:
         self._active: dict[int, dict] = {}  # live records (starting/running/stopping), for sync readers
         self._admit = asyncio.Lock()  # the one-pod-per-provider check and its insert, together
         self._creating: set[int] = set()  # records whose create call is in flight: their pod has no id yet
+        self._misses: dict[int, int] = {}  # record -> scans in a row whose list lacked its pod
         self._scanning = asyncio.Lock()  # one name search at a time, so no pod is given two records
         # Set by main after construction.
         self.manager = None  # RunManager: live runs, and the cost of a pod's node
@@ -495,10 +497,15 @@ class PodManager:
             if not await self.run_store.pod_charge(rec["id"], counted_was=rec["counted"], counted=counted,
                                                    billed=billed, settle=settle):
                 return False
-            if not await self.manager.add_node_cost(run_id, node_id, iteration, service, hours - had, delta):
-                # The run ended meanwhile, its node's step stored: correct that instead.
-                await self.run_store.adjust_cost(run_id, node_id, iteration, service, delta, None,
-                                                 add_quantity=hours - had)
+            # Checked again: the node may have finished while the charge was written. add_node_cost
+            # changes the node's usage before its first await, so nothing can store the step in between.
+            if self.manager.node_running(run_id, node_id, iteration) and await self.manager.add_node_cost(
+                    run_id, node_id, iteration, service, hours - had, delta):
+                return True
+            # The node's step is stored (its store write was queued before this one): correct it there.
+            await self.run_store.adjust_cost(run_id, node_id, iteration, service, delta, None,
+                                             add_quantity=hours - had)
+            self.manager.add_live_cost(run_id, delta)  # the run may still be live
             return True
         if not await self.run_store.pod_charge(rec["id"], counted_was=rec["counted"], counted=counted,
                                                billed=billed, settle=settle, warning=warning,
@@ -567,12 +574,21 @@ class PodManager:
                 if rec["status"] != "stopping" or rec["pod_id"] is not None or rec["provider"] != provider_id:
                     continue
                 if fresh:
+                    self._misses.pop(rec["id"], None)
                     pod = fresh.pop(0)
                     fields: dict = {"pod_id": pod["id"]}
                     if rec["rate"] is None and isinstance(pod.get("cost"), (int, float)):
                         fields["rate"] = float(pod["cost"])
                     await self._set(rec["id"], **fields)
-                else:
+                    continue
+                # RunPod's list can lag behind a create: the pod is "not there" only after two lists in
+                # a row lack it, the last one UNCONFIRMED_S after the create failed. Until then the
+                # record stays stopping, holding the run's pod slot, and every tick looks again.
+                misses = self._misses.get(rec["id"], 0) + 1
+                self._misses[rec["id"]] = misses
+                since = rec["stop_failing_since"] or rec["started_at"] or 0.0
+                if misses >= 2 and self.clock() - since >= UNCONFIRMED_S:
+                    self._misses.pop(rec["id"], None)
                     await self._set(rec["id"], status="stopped", stopped_at=self.clock(), settled=1,
                                     stop_failing_since=None, last_error=None)
             for pod in fresh:
