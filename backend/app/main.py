@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import build, codespaces, github, library, login, models, nodes, operator, proposals, runs, secrets, settings_models, storage, telegram, tickets, voice, workflows, ws
+from app.api import build, codespaces, github, library, login, models, nodes, operator, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tickets, voice, workflows, ws
 from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate, node_texts
@@ -39,6 +39,8 @@ from app.operator.replies import ReplyService
 from app.operator.telegram import NotPaired, TelegramError, TelegramService
 from app.operator.wake import WakeService
 from app.providers.catalog_store import CatalogStore
+from app.services.catalog import ServiceCatalog
+from app.services.store import ServiceStore
 from app import sandbox as sandbox_mod
 from app.store.bus import Bus
 from app.store.runs import RunStore
@@ -261,6 +263,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.workflow_bus = Bus()
     app.state.catalog_store = CatalogStore(settings.models_yaml, settings.local_models_yaml)
     app.state.catalog = app.state.catalog_store.catalog
+    app.state.service_catalog = ServiceCatalog(settings.services_yaml, settings.local_services_yaml)
+    app.state.service_store = ServiceStore(settings.services_yaml, settings.local_services_yaml, app.state.service_catalog)
     app.state.tokens = TokenStore(app.state.settings.tokens_dir)
     app.state.secrets = SecretStore(app.state.settings.tokens_dir / "secrets.json")
     app.state.library = LibraryStore(settings.data_dir / "library")
@@ -269,7 +273,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.voice_busy = set()
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)
     app.state.preview_tasks = {}
-    for module in (workflows, nodes, models, runs, operator, telegram, github, secrets, library, proposals, tickets, voice, build, codespaces, storage, settings_models):
+    for module in (workflows, nodes, models, runs, operator, telegram, github, secrets, library, proposals, tickets, voice, build, codespaces, storage, settings_models, settings_services):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(ws.router)
     app.include_router(operator.ws_router)
