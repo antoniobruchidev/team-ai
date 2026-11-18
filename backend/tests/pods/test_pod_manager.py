@@ -453,3 +453,17 @@ async def test_create_429_is_definitive(env):
         await start(pods)
     [rec] = await store.pods_where(run_id="run1")
     assert rec["status"] == "failed"
+
+
+async def test_stop_pod_only_the_nodes_own(env):
+    pods, store, fake, _, _ = env
+    out = await start(pods)  # run1, node gpu, iteration 0
+    for who in (("run2", "gpu", 0), ("run1", "other", 0), ("run1", "gpu", 1)):
+        with pytest.raises(PodError, match="^not a pod this node started$"):
+            await pods.stop_pod(*who, out["pod_id"])
+    with pytest.raises(PodError, match="^not a pod this node started$"):
+        await pods.stop_pod("run1", "gpu", 0, "pod-test-9")
+    assert not fake.calls("DELETE")
+    assert await pods.stop_pod("run1", "gpu", 0, out["pod_id"]) is True
+    [rec] = await store.pods_where(run_id="run1")
+    assert rec["status"] == "stopped"

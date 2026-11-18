@@ -5,7 +5,7 @@ import json
 import os
 import sys
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +14,7 @@ from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox, mb_text
 from app.store.secrets import mask
 
 BOOTSTRAP = r'''
-import json, sys, traceback
+import io, json, sys, threading, traceback
 
 class _LogWriter:
     def __init__(self, real):
@@ -38,7 +38,9 @@ class _LogWriter:
             self._real.flush()
             self._buf = ""
 
-payload = json.loads(sys.stdin.read())
+payload = json.loads(sys.stdin.readline())  # the first line; replies to POD requests follow it
+replies = sys.stdin
+sys.stdin = io.StringIO("")  # the node's code never reads TeamAI's replies
 outputs = payload["outputs"]
 ns = {"inputs": payload["inputs"], "goal": payload.get("goal"), "__name__": "__harness__"}
 ns.update(payload.get("extra") or {})
@@ -54,6 +56,41 @@ def spend(service, quantity):
 
 if payload.get("spend"):
     ns["spend"] = spend
+
+_pod_lock = threading.Lock()
+_pod_seq = [0]
+
+def _pod_call(request):
+    with _pod_lock:
+        _pod_seq[0] += 1
+        n = _pod_seq[0]
+        real.write("POD " + json.dumps({**request, "n": n}, default=str) + "\n")
+        real.flush()
+        while True:
+            line = replies.readline()
+            if not line:
+                raise RuntimeError("TeamAI closed the pod channel")
+            if not line.startswith("REPLY "):
+                continue
+            reply = json.loads(line[6:])
+            if reply.get("n") == n:
+                break
+    if not reply.get("ok"):
+        raise RuntimeError(reply.get("error") or "pod request failed")
+    return reply.get("value")
+
+def start_pod(service, spec):
+    """Start the service's RunPod pod and wait until it runs: {"pod_id", "ports", "proxy_url"}.
+    TeamAI stops it when this node ends, whatever way it ends."""
+    return _pod_call({"op": "start", "service": service, "spec": spec})
+
+def stop_pod(pod_id):
+    """Stop a pod this node started; True once RunPod confirms it is gone."""
+    return _pod_call({"op": "stop", "pod_id": pod_id})
+
+if payload.get("pods"):
+    ns["start_pod"] = start_pod
+    ns["stop_pod"] = stop_pod
 sys.stdout = writer
 try:
     exec(payload["code"], ns)
@@ -139,12 +176,17 @@ async def run_python(
     storage: Sequence[StorageMount] = (),
     on_spend: Callable[[str, Any], None] | None = None,
     on_warn: Callable[[str], None] | None = None,
+    on_pod: Callable[[dict], Awaitable[Any]] | None = None,
 ) -> dict:
     """storage: wired Storage folders; each port's input becomes the path the code sees, and
     while the code runs a writable one that outgrows its cap kills it.
     on_spend: the code gets spend(service, quantity); each call reaches on_spend as it is made,
     with the service masked and the quantity unchecked. Without it the code has no spend.
-    on_warn: where a malformed SPEND line is reported; on_log when not given."""
+    on_warn: where a malformed SPEND or POD line is reported; on_log when not given.
+    on_pod: the code gets start_pod(service, spec) and stop_pod(pod_id); each call reaches on_pod
+    as {"op": "start", "service", "spec"} or {"op": "stop", "pod_id"}, one at a time in the order
+    made. What it returns is the call's value; an exception it raises fails the call in the child
+    with its message. Without it the code has no start_pod / stop_pod."""
     hidden = list((secrets or {}).values())
 
     def scrub(value):
@@ -181,6 +223,8 @@ async def run_python(
     proc = spawned.proc
     limit_hit: str | None = None
     result: dict | None = None
+    pod_requests: asyncio.Queue[dict] = asyncio.Queue()  # answered one at a time, in order
+    warn = on_warn or on_log
 
     async def read_stdout() -> None:
         assert proc.stdout is not None
@@ -214,18 +258,45 @@ async def run_python(
                 (on_warn or on_log)("spend refused: malformed SPEND line")
                 return
             on_spend(mask(report["service"], hidden), report.get("quantity"))  # never a cost
+        elif line.startswith("POD "):
+            if on_pod is None:
+                warn("pod refused: this node starts no pods")
+                return
+            try:
+                request = json.loads(line[4:])
+            except ValueError:
+                request = None
+            if (not isinstance(request, dict) or isinstance(request.get("n"), bool)
+                    or not isinstance(request.get("n"), int)):
+                warn("pod refused: malformed POD line")
+                return
+            pod_requests.put_nowait(request)
+
+    async def answer(request: dict) -> dict:
+        assert on_pod is not None
+        try:
+            value = await on_pod(request)
+        except Exception as exc:  # noqa: BLE001 - the child gets the message, and raises it
+            return {"n": request["n"], "ok": False, "error": mask(str(exc), hidden)}
+        return {"n": request["n"], "ok": True, "value": value}
 
     async def feed_stdin() -> None:
+        """The payload as the first line, then one REPLY line per POD request, in request order.
+        Only this task writes to stdin; it is cancelled once the child is done."""
         assert proc.stdin is not None
         try:
             payload = json.dumps(
-                {"code": code, "inputs": inputs, "outputs": outputs, "goal": goal,
-                 "extra": extra, "secrets": secrets, "spend": on_spend is not None}, default=str
+                {"code": code, "inputs": inputs, "outputs": outputs, "goal": goal, "extra": extra,
+                 "secrets": secrets, "spend": on_spend is not None, "pods": on_pod is not None}, default=str
             )
-            proc.stdin.write(payload.encode())
+            proc.stdin.write(payload.encode() + b"\n")
             await proc.stdin.drain()
+            while True:
+                reply = await answer(await pod_requests.get())
+                proc.stdin.write(("REPLY " + json.dumps(reply, default=str) + "\n").encode())
+                await proc.stdin.drain()
         except (BrokenPipeError, ConnectionResetError):
-            pass
+            pass  # the child has exited: nobody waits for the reply
         finally:
             proc.stdin.close()
 
@@ -253,7 +324,8 @@ async def run_python(
     storage_task = asyncio.create_task(watch_storage()) if watched else None
     if storage_task is not None:
         watchers.add(storage_task)
-    work = asyncio.gather(stdout_task, stdin_task, proc.wait())
+    # The child is done when its stdout ends and it exits; stdin stays open for replies until then.
+    work = asyncio.gather(stdout_task, proc.wait())
     failure: str | None = None
     storage_full: str | None = None
     reader_error: BaseException | None = None

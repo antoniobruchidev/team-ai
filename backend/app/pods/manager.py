@@ -310,6 +310,13 @@ class PodManager:
         """Terminate the record's pod; True once RunPod confirms it is gone."""
         return await self._stop_record(record_id, None)
 
+    async def stop_pod(self, run_id: str, node_id: str, iteration: int | None, pod_id: str) -> bool:
+        """The node ends one of its own pods early; True once RunPod confirms it is gone."""
+        rec = await self.run_store.pod_by_pod_id(pod_id) if isinstance(pod_id, str) else None
+        if rec is None or (rec["run_id"], rec["node_id"], rec["iteration"]) != (run_id, node_id, iteration):
+            raise PodError("not a pod this node started")
+        return await self.stop(rec["id"])
+
     async def stop_node(self, run_id: str, node_id: str, iteration: int | None) -> None:
         """The node finished, failed or was killed: every pod it started is stopped."""
         recs = await self.run_store.pods_where(status=LIVE, run_id=run_id)

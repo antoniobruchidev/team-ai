@@ -213,6 +213,15 @@ class NodeContext:
     def cancelled(self) -> bool:
         return self._live.stopped
 
+    @property
+    def slug(self) -> str:
+        return self._live.slug
+
+    @property
+    def pods(self) -> PodManager | None:
+        """Starts and stops RunPod pods for nodes; None when TeamAI has no PodManager."""
+        return self._m.pods
+
     async def memory_get(self, key: str) -> Any:
         return await self._m.run_store.memory_get(self._live.slug, key)
 
