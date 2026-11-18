@@ -12,7 +12,9 @@ vi.mock('../components/monacoSetup', () => ({})) // keep real Monaco out of jsdo
 
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
-  const model = (id: string, provider: string) => ({ id, provider, input_per_m: 0, output_per_m: 0, context: null })
+  const model = (id: string, provider: string, media = false) => ({
+    id, provider, input_per_m: 0, output_per_m: 0, cache_write_per_m: null, cache_read_per_m: null, context: null, media,
+  })
   return {
     ...actual,
     api: {
@@ -20,8 +22,14 @@ vi.mock('../api/client', async (importOriginal) => {
         providers: [
           { name: 'anthropic', kind: 'anthropic', base_url: null, api_key_env: null },
           { name: 'fake', kind: 'fake', base_url: null, api_key_env: null },
+          { name: 'together', kind: 'openai_compat', base_url: null, api_key_env: null },
+          { name: 'deepinfra', kind: 'openai_compat', base_url: null, api_key_env: null },
         ],
-        models: [model('claude-opus-5-5', 'anthropic'), model('claude-haiku-4-5', 'anthropic'), model('fake-echo', 'fake')],
+        models: [
+          model('claude-opus-5-5', 'anthropic'), model('claude-haiku-4-5', 'anthropic'), model('fake-echo', 'fake'),
+          model('black-forest-labs/FLUX.1-kontext-pro', 'together', true), model('meta-llama/Llama-4', 'together'),
+          model('google/nano-banana-2', 'deepinfra', true),
+        ],
       })),
     },
   }
@@ -102,6 +110,30 @@ describe('SchemaForm', () => {
     await userEvent.selectOptions(screen.getByLabelText('Provider'), 'anthropic')
     expect(onChange).toHaveBeenLastCalledWith({ provider: 'anthropic', model: 'claude-opus-5-5' })
   })
+  const llm = {
+    properties: {
+      provider: { title: 'Provider', type: 'string', default: 'anthropic' },
+      model: { title: 'Model', type: 'string', default: 'claude-opus-5-5' },
+    },
+  }
+
+  it('provider switch never auto-selects a media model', async () => {
+    const onChange = vi.fn()
+    render(<SchemaForm schema={llm} value={{ provider: 'anthropic', model: 'claude-opus-5-5' }} widgets={{ model: 'model' }} onChange={onChange} />)
+    await screen.findByRole('option', { name: 'together' })
+    await userEvent.selectOptions(screen.getByLabelText('Provider'), 'together')
+    expect(onChange).toHaveBeenLastCalledWith({ provider: 'together', model: 'meta-llama/Llama-4' })
+    await userEvent.selectOptions(screen.getByLabelText('Provider'), 'deepinfra')
+    expect(onChange).toHaveBeenLastCalledWith({ provider: 'deepinfra', model: '' })
+  })
+
+  it('model field hides media models', async () => {
+    render(<SchemaForm schema={llm} value={{ provider: 'together', model: 'meta-llama/Llama-4' }} widgets={{ model: 'model' }} onChange={vi.fn()} />)
+    await screen.findByRole('option', { name: 'together' })
+    const options = Array.from((screen.getByLabelText('Model') as HTMLSelectElement).options).map((o) => o.value)
+    expect(options).toEqual(['meta-llama/Llama-4'])
+  })
+
   it('LLM model field shows the model details', async () => {
     useModels.setState({
       data: {

@@ -357,3 +357,33 @@ async def test_failed_sizing_keeps_the_paid_raw_result(ctx, dirs, di, monkeypatc
         with pytest.raises(NodeError, match="raw result is saved"):
             await n.run(ctx, {"spec": di_spec()}, c)
     assert list((dirs["frames"] / "stills").glob("end.raw.*.png"))
+
+
+@pytest.mark.parametrize("reply", [
+    httpx.ReadTimeout("slow"),
+    httpx.Response(500, text="oops"),
+    httpx.Response(200, text="not json"),
+])
+async def test_image_edit_maybe_billed_counts_the_quoted_price(ctx, dirs, reply):
+    n, c = ImageEdit(), cfg()
+    await n.quote(ctx, {"spec": spec()}, c)
+    with respx.mock(assert_all_mocked=True) as m:
+        m.get(url__startswith=BASE).mock(return_value=httpx.Response(206))
+        route = m.post(IMAGES_API)
+        route.mock(side_effect=reply) if isinstance(reply, Exception) else route.mock(return_value=reply)
+        with pytest.raises(NodeError, match="may have been billed"):
+            await n.run(ctx, {"spec": spec()}, c)
+    assert ctx.usages == [(Usage(images=1, input_images=1, reported_cost=0.04),
+                           "black-forest-labs/FLUX.1-kontext-pro", "together")]
+    assert ctx.cost == pytest.approx(0.04)
+
+
+async def test_image_edit_refused_counts_nothing(ctx, dirs):
+    n, c = ImageEdit(), cfg()
+    await n.quote(ctx, {"spec": spec()}, c)
+    with respx.mock(assert_all_mocked=True) as m:
+        m.get(url__startswith=BASE).mock(return_value=httpx.Response(206))
+        m.post(IMAGES_API).mock(return_value=httpx.Response(400, text="bad"))
+        with pytest.raises(NodeError, match="not billed"):
+            await n.run(ctx, {"spec": spec()}, c)
+    assert ctx.usages == []

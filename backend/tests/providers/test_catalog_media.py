@@ -44,3 +44,11 @@ def test_priced_true_with_media_only():
     assert ModelInfo(id="m", provider="p", per_second={"720p": 0.2}).priced
     assert not ModelInfo(id="m", provider="p").priced
     assert not ModelInfo(id="m", provider="p", per_image=0.05).token_priced
+
+
+def test_media_flag():
+    assert ModelInfo(id="m", provider="p", per_image=0.05).media
+    assert ModelInfo(id="m", provider="p", per_input_image=0.05).media
+    assert ModelInfo(id="m", provider="p", per_second={"720p": 0.2}).media
+    assert not ModelInfo(id="m", provider="p", input_per_m=1).media
+    assert not ModelInfo(id="m", provider="p").media

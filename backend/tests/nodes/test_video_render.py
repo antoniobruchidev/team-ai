@@ -1038,3 +1038,17 @@ async def test_called_as_a_tool_asks_the_same_card_and_rejection_sends_nothing(
     assert "not now" in tool_msg.content and tool_msg.is_error
     assert respx_mock.calls.call_count == 0
     assert list(dirs["runs"].iterdir()) == [] and list(dirs["hosted"].iterdir()) == []
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_video_failed_job_records_estimate(respx_mock, mounts, dirs):
+    served(respx_mock)
+    respx_mock.post(SEEDANCE_API).mock(return_value=httpx.Response(200, json={"id": JOB, "status": "queued"}))
+    respx_mock.get(JOB_URL).mock(return_value=httpx.Response(
+        200, json={"id": JOB, "status": "failed", "error": "moderation"}))
+    ctx = Ctx(mounts)
+    with pytest.raises(NodeError, match="failed"):
+        await _quote_and_run_in(ctx, sd_spec(), cfg())
+    assert result(dirs)["billed"] == "unknown"
+    assert ctx.usages == [(Usage(seconds=4, resolution="720p", reported_cost=0.996),
+                           "ByteDance/Seedance-2.5", "together")]

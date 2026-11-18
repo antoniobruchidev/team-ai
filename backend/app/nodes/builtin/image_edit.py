@@ -114,9 +114,10 @@ class ImageEditConfig(BaseModel):
             return None
         return round(info.per_image + INPUT_IMAGES * (info.per_input_image or 0), 6)
 
-    def usage(self) -> Usage:
-        """What one successful call bills; an overriding `price_per_image` is the call's whole cost."""
-        return Usage(images=1, input_images=INPUT_IMAGES, reported_cost=self.price_per_image)
+    def usage(self, reported_cost: float | None = None) -> Usage:
+        """What one call bills; an overriding `price_per_image` is the call's whole cost."""
+        cost = reported_cost if reported_cost is not None else self.price_per_image
+        return Usage(images=1, input_images=INPUT_IMAGES, reported_cost=cost)
 
 
 @dataclass
@@ -337,9 +338,11 @@ class ImageEdit(NodeType):
             except Rejected as e:
                 raise NodeError(f"{who} refused the request: {e.detail}; not billed") from None
             except (Ambiguous, SpecError) as e:
+                ctx.usage(config.usage(prep.price), config.resolved_model, config.provider)  # may be billed
                 detail = e.detail if isinstance(e, Ambiguous) else str(e)
                 raise NodeError(f"the request may have been billed ({detail}); it is not resubmitted") from None
             except Exception as e:  # noqa: BLE001 - after sending, anything unexpected may be billed
+                ctx.usage(config.usage(prep.price), config.resolved_model, config.provider)
                 raise NodeError(f"the request may have been billed (unexpected {type(e).__name__}); "
                                 "it is not resubmitted") from None
             ctx.usage(config.usage(), config.resolved_model, config.provider)  # answered: billed

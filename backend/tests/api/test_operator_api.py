@@ -926,3 +926,12 @@ def test_status_reports_has_menus_for_the_chosen_agent(client):
     assert _status(client)["has_menus"] is True
     client.put("/api/workflows/flow/operator/agent", json={"agent": "opencode", "model": ""})
     assert _status(client)["has_menus"] is False
+
+
+def test_operator_models_skip_media_models(client):
+    for provider in ("together", "deepinfra"):
+        client.app.state.keys.set_key(provider, "k")
+    models = client.get("/api/operator/models").json()
+    media = {"together/black-forest-labs/FLUX.1-kontext-pro", "together/ByteDance/Seedance-2.5",
+             "deepinfra/google/nano-banana-2", "deepinfra/Wan-AI/Wan2.7-I2V"}
+    assert not media & set(models)

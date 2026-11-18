@@ -12,7 +12,7 @@ import type { ModelsResponse, SettingsModels } from '../types'
 const payload: SettingsModels = { providers: [], models: [], errors: { shared: null, local: null } }
 const catalog = (id: string): ModelsResponse => ({
   providers: [{ name: 'p', kind: 'fake', base_url: null, api_key_env: null }],
-  models: [{ id, provider: 'p', input_per_m: 1, output_per_m: 2, cache_write_per_m: null, cache_read_per_m: null, context: null }],
+  models: [{ id, provider: 'p', input_per_m: 1, output_per_m: 2, cache_write_per_m: null, cache_read_per_m: null, context: null, media: false }],
 })
 
 beforeEach(() => {

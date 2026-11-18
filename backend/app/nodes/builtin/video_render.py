@@ -483,6 +483,7 @@ class VideoRender(NodeType):
                     self._count(ctx, prep, out.cost_reported)  # the job is done: billed now
                     break
                 if out.status in ("failed", "cancelled", "canceled", "error"):
+                    self._count(ctx, prep, prep.estimate)  # billed unknown: never under-count the run
                     ledger.update_result(runs, prep.run_id, {
                         "status": "failed", "billed": "unknown", "error": out.error or f"job {out.status}"})
                     raise NodeError(f"job {job} {out.status}: {out.error or 'no reason given'}; not resubmitted")

@@ -39,6 +39,11 @@ class ModelInfo(BaseModel):
         return bool(self.input_per_m or self.output_per_m)
 
     @property
+    def media(self) -> bool:
+        """An image or video model: priced per image or per second, never offered as a chat model."""
+        return self.per_image is not None or self.per_input_image is not None or self.per_second is not None
+
+    @property
     def priced(self) -> bool:
         return self.token_priced or bool(self.per_image or self.per_input_image or self.per_second)
 

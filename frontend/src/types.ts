@@ -154,6 +154,8 @@ export interface ModelInfo {
   cache_write_per_m: number | null
   cache_read_per_m: number | null
   context: number | null
+  /** An image or video model (priced per image or per second): kept out of the chat model pickers. */
+  media: boolean
 }
 
 export type KeyState = 'saved' | 'env' | 'none' | 'not_needed'
