@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -104,6 +104,38 @@ describe('HistoryTab', () => {
     expect(api.runsPage).toHaveBeenCalledTimes(2)
     release([row('older1', { started_at: 5 })])
     await screen.findByTestId('hist-older1')
+  })
+
+  it('switching workflow while a page loads shows only the new workflow', async () => {
+    let release!: (v: RunSummary[]) => void
+    vi.mocked(api.runsPage).mockImplementation((slug: string) =>
+      slug === 'wf'
+        ? new Promise<RunSummary[]>((r) => { release = r })
+        : Promise.resolve([row('other1', { workflow_slug: 'other' })]),
+    )
+    render(<HistoryTab />)
+    await waitFor(() => expect(api.runsPage).toHaveBeenCalledWith('wf', undefined, undefined))
+    act(() => useWorkflow.setState({ workflow: { slug: 'other', revision: 1 } as unknown as Workflow }))
+    await screen.findByTestId('hist-other1')
+    await act(async () => release([row('wfrun1')]))
+    expect(screen.queryByTestId('hist-wfrun1')).toBeNull()
+    expect(screen.getByTestId('hist-other1')).toBeTruthy()
+  })
+
+  it('switching workflow drops the old rows and Load older', async () => {
+    const first = Array.from({ length: 50 }, (_, i) => row(`run${String(i).padStart(4, '0')}`, { started_at: 2000 - i }))
+    let release!: (v: RunSummary[]) => void
+    vi.mocked(api.runsPage)
+      .mockResolvedValueOnce(first)
+      .mockImplementationOnce(() => new Promise((r) => { release = r }))
+    render(<HistoryTab />)
+    await screen.findByRole('button', { name: 'Load older' })
+    act(() => useWorkflow.setState({ workflow: { slug: 'other', revision: 1 } as unknown as Workflow }))
+    expect(screen.queryByTestId('hist-run0000')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Load older' })).toBeNull()
+    await waitFor(() => expect(api.runsPage).toHaveBeenLastCalledWith('other', undefined, undefined))
+    await act(async () => release([]))
+    expect(await screen.findByText('No runs yet')).toBeTruthy()
   })
 
   it('limits save shows ceiling error', async () => {

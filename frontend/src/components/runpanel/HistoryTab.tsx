@@ -80,12 +80,26 @@ function resultOf(r: RunSummary): string {
   return r.status
 }
 
+/** Keyed by the workflow: switching starts a fresh history, and a page still loading for the
+ * workflow left behind lands nowhere. */
 export default function HistoryTab() {
   const slug = useWorkflow((s) => s.workflow?.slug)
+  if (!slug) return null
+  return <RunHistory key={slug} slug={slug} />
+}
+
+function RunHistory({ slug }: { slug: string }) {
   const [rows, setRows] = useState<RunSummary[]>([])
   const [more, setMore] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const loading = useRef(false)
+  const alive = useRef(true)
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
 
   const page = useCallback(
     async (s: string, before?: number, beforeId?: string) => {
@@ -93,11 +107,12 @@ export default function HistoryTab() {
       loading.current = true
       try {
         const got = await api.runsPage(s, before, beforeId)
+        if (!alive.current) return
         setRows((prev) => (before === undefined ? got : [...prev, ...got]))
         setMore(got.length >= PAGE)
         setError(null)
       } catch (e) {
-        setError(`Failed to load runs: ${message(e)}`)
+        if (alive.current) setError(`Failed to load runs: ${message(e)}`)
       } finally {
         loading.current = false
       }
@@ -106,10 +121,9 @@ export default function HistoryTab() {
   )
 
   useEffect(() => {
-    if (slug) void page(slug)
+    void page(slug)
   }, [slug, page])
 
-  if (!slug) return null
   const oldest = rows.length ? rows[rows.length - 1] : undefined
 
   return (
