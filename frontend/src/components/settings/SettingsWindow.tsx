@@ -59,7 +59,12 @@ export function SettingsWindow({ onClose, initialTab }: { onClose: () => void; i
           if (e.key === 'Escape') onClose()
         }}
       >
-        <div className="hid-head">Settings</div>
+        <div className="hid-head settings-head">
+          Settings
+          <button type="button" className="settings-close" aria-label="Close Settings" title="Close" onClick={onClose}>
+            ×
+          </button>
+        </div>
         <div className="settings-tabs" role="tablist">
           {TABS.map((t) => (
             <button

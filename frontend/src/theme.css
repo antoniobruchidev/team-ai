@@ -1082,6 +1082,9 @@ img.dw-clip { object-fit: contain; }
   outline: none;
 }
 .settings-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
+.settings-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.settings-close { background: none; border: none; color: var(--mut); font-size: 20px; line-height: 1; padding: 2px 6px; cursor: pointer; }
+.settings-close:hover { color: var(--txt); }
 .settings-tab {
   background: transparent;
   color: var(--mut);

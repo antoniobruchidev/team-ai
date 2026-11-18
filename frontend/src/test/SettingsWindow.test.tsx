@@ -62,4 +62,12 @@ describe('SettingsWindow', () => {
     await userEvent.keyboard('{Escape}')
     expect(onClose).toHaveBeenCalled()
   })
+
+  it.each(['Models', 'Services', 'Telegram'])('the header close button closes on %s', async (name) => {
+    const onClose = vi.fn()
+    render(<SettingsWindow onClose={onClose} />)
+    await userEvent.click(screen.getByRole('tab', { name }))
+    await userEvent.click(screen.getByRole('button', { name: 'Close Settings' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
 })
