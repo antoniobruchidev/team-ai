@@ -147,6 +147,7 @@ async def lifespan(app: FastAPI):
             run_store, gate, app.state.library, app.state.library_envs, app.state.registry, escalations, wake,
             app.state.workflow_store, app.state.secrets,
             library_lock=app.state.library_lock, services=app.state.service_catalog,
+            service_store=app.state.service_store,
         )
         app.state.proposals = proposal_service
 

@@ -171,7 +171,12 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
         "Ask the owner to approve a new library node (or a new version with replaces=<version>). "
         "Nothing runs until approved; the answer arrives as a proposal wake. name is a slug (lower-case, "
         "digits, hyphens); secrets are UPPER_CASE names, never values; "
-        "packages pinned as name==version. why (>= 200 characters): the goal, what is missing, how "
+        "packages pinned as name==version. services: ids of the paid services the node calls; "
+        "call spend(service, quantity) in its code for what was used. A service missing from the "
+        "catalog goes in new_services as {id: {title, charge: hour|unit, unit, per, price, key}}, "
+        "with the price taken from the service's public pricing and the source named in why; if the "
+        "service charges in a way neither kind fits, file a ticket instead of proposing. "
+        "why (>= 200 characters): the goal, what is missing, how "
         "the graph changes, what you tried.",
         _schema({"name": _STR, "title": _STR, "description": _STR,
                  "inputs": {"type": "array", "items": _schema(
@@ -181,7 +186,12 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                  "config_schema": {"type": "object"}, "secrets": {"type": "array", "items": _STR},
                  "packages": {"type": "array", "items": _STR}, "replaces": _INT,
                  "network": {"type": "boolean"}, "lan": {"type": "boolean"},
-                 "host_ports": {"type": "array", "items": _INT}, "limits": {"type": "object"}},
+                 "host_ports": {"type": "array", "items": _INT}, "limits": {"type": "object"},
+                 "services": {"type": "array", "items": _STR},
+                 "new_services": {"type": "object", "additionalProperties": _schema(
+                     {"title": _STR, "charge": {"type": "string", "enum": ["hour", "unit"]},
+                      "unit": _STR, "per": _INT, "price": {"type": "number"}, "key": _STR},
+                     ("charge",))}},
                 ("name", "title", "description", "inputs", "outputs", "code", "effect", "why", "reach")),
         True,
     ),
@@ -570,18 +580,21 @@ class HarnessMcp:
         effect: str, why: str, reach: str, config_schema: dict | None = None,
         secrets: list | None = None, packages: list | None = None, replaces: int | None = None,
         network: bool | None = None, limits: dict | None = None, lan: bool | None = None,
-        host_ports: list | None = None,
+        host_ports: list | None = None, services: list | None = None,
+        new_services: dict | None = None,
     ) -> dict:
         spec = {"name": name, "title": title, "description": description, "inputs": inputs,
                 "outputs": outputs, "code": code, "effect": effect}
         for key, value in (("config_schema", config_schema), ("secrets", secrets), ("packages", packages),
                            ("network", network), ("lan", lan), ("host_ports", host_ports),
-                           ("limits", limits)):
+                           ("limits", limits), ("services", services)):
             if value is not None:
                 spec[key] = value
-        return await self._req("POST", f"{self._wf_path}/proposals", json={
-            "kind": "node", "spec": spec, "replaces": replaces,
-            "case": {"why": why, "reach": reach, "effect": effect}})
+        body = {"kind": "node", "spec": spec, "replaces": replaces,
+                "case": {"why": why, "reach": reach, "effect": effect}}
+        if new_services is not None:
+            body["new_services"] = new_services
+        return await self._req("POST", f"{self._wf_path}/proposals", json=body)
 
 
 class _RpcError(Exception):

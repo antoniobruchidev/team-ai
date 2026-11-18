@@ -15,21 +15,15 @@ Source = Literal["shared", "local"]
 SERVICE_ID = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 
-class ServiceInfo(BaseModel):
-    id: str
+class ServiceFields(BaseModel):
+    """What a service is, without its id (a proposal defines these under the id it names)."""
+
     title: str = ""
     charge: Literal["hour", "unit"]
     unit: str | None = None
     per: int = Field(default=1, ge=1)
     price: float | None = None
     key: str | None = None
-
-    @field_validator("id")
-    @classmethod
-    def _id(cls, v: str) -> str:
-        if not SERVICE_ID.match(v):
-            raise ValueError("id must be a slug: lower-case letters, digits and hyphens")
-        return v
 
     @field_validator("price")
     @classmethod
@@ -56,6 +50,17 @@ class ServiceInfo(BaseModel):
     @property
     def priced(self) -> bool:
         return self.price is not None
+
+
+class ServiceInfo(ServiceFields):
+    id: str
+
+    @field_validator("id")
+    @classmethod
+    def _id(cls, v: str) -> str:
+        if not SERVICE_ID.match(v):
+            raise ValueError("id must be a slug: lower-case letters, digits and hyphens")
+        return v
 
 
 def _load(path: Path) -> dict[str, ServiceInfo]:

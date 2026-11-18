@@ -77,3 +77,90 @@ def test_folder_lines_show_no_text_direction_controls(tmp_path):
     wf = _wired("st", folder)
     text = folder_text(wf, wf.nodes[1], _registry())
     assert "‮" not in text and text.endswith("etirw-daer (read-write)")
+
+
+# ---- services a node proposal declares and defines ----
+
+_WHY = "because the owner asked for this and it cannot be done with the nodes that exist today. " * 3
+_CASE = {"why": _WHY, "reach": "https://example.com", "effect": "read"}
+_SPEC = {
+    "name": "ocr", "title": "OCR", "description": "reads a page", "effect": "read",
+    "inputs": [], "outputs": [{"name": "out", "type": "text"}], "code": "out = 'x'",
+    "services": ["pdf-parse"],
+}
+_DEF = {"title": "PDF parsing", "charge": "unit", "unit": "page", "per": 1000, "price": 1.5, "key": "PDFPARSE_API_KEY"}
+
+
+class _NoEnvs:
+    async def ensure(self, packages):
+        import sys
+        return sys.executable
+
+    def purge(self, keep):
+        pass
+
+
+@pytest.fixture
+def svc_client(client):
+    client.app.state.library_envs = client.app.state.proposals.envs = _NoEnvs()
+    return client
+
+
+def _node(operator, spec=None, **kw):
+    return operator.post("/api/workflows/flow/proposals",
+                         json={"kind": "node", "case": _CASE, "spec": spec or _SPEC, **kw})
+
+
+def _row(client, pid):
+    return client.get(f"/api/proposals/{pid}").json()
+
+
+def test_propose_unknown_service_refused(svc_client, operator):
+    r = _node(operator)
+    assert r.status_code == 422
+    assert "unknown service pdf-parse: add it to new_services" in r.json()["detail"]
+
+
+def test_new_service_must_be_declared(svc_client, operator):
+    r = _node(operator, new_services={"pdf-parse": _DEF, "stray": _DEF})
+    assert r.status_code == 422 and "stray" in r.json()["detail"]
+    bad = _node(operator, new_services={"pdf-parse": {**_DEF, "price": -1}})
+    assert bad.status_code == 422
+
+
+def test_proposal_lists_service_states(svc_client, operator):
+    store = svc_client.app.state.service_store
+    store.add_if_missing("have", {"title": "Have", "charge": "hour", "price": 2.0})
+    store.add_if_missing("clash", {"title": "Clash", "charge": "hour", "price": 2.0})
+    spec = {**_SPEC, "services": ["have", "clash", "pdf-parse"]}
+    r = _node(operator, spec=spec, new_services={"clash": {"title": "Clash", "charge": "hour", "price": 9.0},
+                                                  "pdf-parse": _DEF})
+    assert r.status_code == 201, r.text
+    row = _row(svc_client, r.json()["id"])
+    by_id = {s["id"]: s for s in row["services"]}
+    assert by_id["have"]["state"] == "existing" and by_id["have"]["price"] == 2.0
+    assert by_id["pdf-parse"]["state"] == "new" and by_id["pdf-parse"]["price"] == 1.5
+    assert by_id["pdf-parse"]["per"] == 1000 and by_id["pdf-parse"]["key"] == "PDFPARSE_API_KEY"
+    c = by_id["clash"]
+    assert c["state"] == "conflict" and c["price"] == 9.0 and c["existing"]["price"] == 2.0
+    assert c["note"] == "exists already; the node will use the existing price"
+    assert any(s["id"] == "have" for r_ in svc_client.get("/api/proposals").json() for s in r_["services"])
+
+
+def test_approve_writes_new_service_to_local(svc_client, operator):
+    pid = _node(operator, new_services={"pdf-parse": _DEF}).json()["id"]
+    assert svc_client.app.state.service_catalog.find("pdf-parse") is None
+    assert svc_client.post(f"/api/proposals/{pid}/approve").status_code == 200
+    found = svc_client.app.state.service_catalog.find("pdf-parse")
+    assert found is not None and found.price == 1.5 and found.unit == "page"
+    assert svc_client.app.state.service_catalog.source("pdf-parse") == "local"
+    assert _row(svc_client, pid)["status"] == "approved"
+    assert svc_client.get("/api/library").json()[0]["services"] == ["pdf-parse"]
+
+
+def test_approve_conflict_keeps_existing(svc_client, operator):
+    svc_client.app.state.service_store.add_if_missing("pdf-parse", {"title": "Mine", "charge": "hour", "price": 3.0})
+    pid = _node(operator, new_services={"pdf-parse": _DEF}).json()["id"]
+    assert svc_client.post(f"/api/proposals/{pid}/approve").status_code == 200
+    found = svc_client.app.state.service_catalog.find("pdf-parse")
+    assert found.price == 3.0 and found.charge == "hour"

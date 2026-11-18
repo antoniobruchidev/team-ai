@@ -675,3 +675,18 @@ async def test_plain_tools_list_works(api, owner):
 def test_main_picks_plain_mode_for_opencode():
     assert _harness_kwargs({"HARNESS_AGENT": "opencode"}) == {"claude": False, "channel": False}
     assert _harness_kwargs({}) == {"claude": True, "channel": True}
+
+
+async def test_mcp_propose_node_passes_services():
+    rec = _Recorder()
+    mcp = HarnessMcp(rec, "flow", None)
+    new = {"pdf-parse": {"title": "PDF", "charge": "unit", "unit": "page", "price": 1.5}}
+    await mcp.tool_propose_node(**NODE_ARGS, services=["pdf-parse"], new_services=new)
+    [(_, _, body)] = rec.calls
+    assert body["spec"]["services"] == ["pdf-parse"] and body["new_services"] == new
+    await mcp.tool_propose_node(**NODE_ARGS)
+    assert "services" not in rec.calls[1][2]["spec"] and "new_services" not in rec.calls[1][2]
+    from app.operator.mcp_server import TOOLS
+    desc, schema, _ = TOOLS["propose_node"]
+    assert {"services", "new_services"} <= set(schema["properties"])
+    assert "new_services" in desc and "spend(" in desc

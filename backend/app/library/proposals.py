@@ -17,6 +17,7 @@ from app.nodes.base import network_text
 from app.nodes.builtin.operator import PROPOSAL
 from app.operator.escalation import MAX_TEXT, clip, visible
 from app.sandbox import Limits
+from app.services.catalog import SERVICE_ID, ServiceFields
 
 log = logging.getLogger(__name__)
 
@@ -87,6 +88,7 @@ class NodeProposal(BaseModel):
     case: Case
     spec: LibrarySpec
     replaces: int | None = None
+    new_services: dict[str, ServiceFields] = {}  # definitions of services the catalog lacks
 
 
 class ProposalError(ValueError):
@@ -103,7 +105,7 @@ class ProposalDecided(Exception):
 
 class ProposalService:
     def __init__(self, run_store, code_gate, library_store, envs, registry, escalations, wake, workflow_store,
-                 secrets, library_lock: asyncio.Lock | None = None, services=None) -> None:
+                 secrets, library_lock: asyncio.Lock | None = None, services=None, service_store=None) -> None:
         self.run_store = run_store
         self.code_gate = code_gate
         self.library = library_store
@@ -114,6 +116,7 @@ class ProposalService:
         self.workflow_store = workflow_store
         self.secrets = secrets
         self.services = services  # the ServiceCatalog a published node finds its services' keys in
+        self.service_store = service_store  # where an approved proposal's new services are written
         self.library_lock = library_lock or asyncio.Lock()  # one version published at a time
         self._deciding: set[int] = set()  # a double tap decides once
         self._background: set[asyncio.Task] = set()
@@ -133,6 +136,7 @@ class ProposalService:
             title = spec.title
             if proposal.case.effect != spec.effect:
                 raise ProposalError("case.effect must equal the spec's effect")
+            self._check_services(proposal)
             latest = self.library.latest(spec.name)
             if proposal.replaces is None:
                 if latest is not None:
@@ -170,6 +174,37 @@ class ProposalService:
         )
         return {"id": id, "status": "pending"}
 
+    def _check_services(self, proposal: NodeProposal) -> None:
+        for sid in proposal.new_services:
+            if not SERVICE_ID.match(sid):
+                raise ProposalError(f"service ids are lower-case letters, digits and hyphens: {sid!r}")
+            if sid not in proposal.spec.services:
+                raise ProposalError(f"new service {sid} is not listed in spec.services")
+        for sid in proposal.spec.services:
+            if sid not in proposal.new_services and (self.services is None or self.services.find(sid) is None):
+                raise ProposalError(f"unknown service {sid}: add it to new_services")
+
+    def _with_services(self, row: dict) -> dict:
+        """The row, plus the services its node proposal declares and what each is."""
+        if row["kind"] != "node":
+            return row
+        proposal = NodeProposal.model_validate(row["body"])
+        open_ = row["status"] in ("pending", "failed")
+        found: list[dict] = []
+        for sid in proposal.spec.services:
+            have = self.services.find(sid) if self.services is not None else None
+            defined = proposal.new_services.get(sid)
+            if defined is None or (have is not None and not open_):
+                # Decided: the catalog is what the node uses, whoever put the entry there.
+                entry = {"id": sid, **(have.model_dump(exclude={"id"}) if have else {}), "state": "existing"}
+            elif have is None:
+                entry = {"id": sid, **defined.model_dump(), "state": "new"}
+            else:
+                entry = {"id": sid, **defined.model_dump(), "state": "conflict",
+                         "existing": have.model_dump(), "note": "exists already; the node will use the existing price"}
+            found.append(entry)
+        return {**row, "services": found}
+
     def _code_config(self, slug: str, proposal: CodeProposal):
         wf = self.workflow_store.load(slug)
         node = next(n for n in wf.nodes if n.id == proposal.node_id)
@@ -201,10 +236,10 @@ class ProposalService:
         row = await self.run_store.proposal_get(id)
         if row is None:
             raise ProposalNotFound(id)
-        return row
+        return self._with_services(row)
 
     async def list(self, slug: str | None = None, status: str | None = None) -> list[dict]:
-        return await self.run_store.proposal_list(slug, status)
+        return [self._with_services(r) for r in await self.run_store.proposal_list(slug, status)]
 
     async def start_decision(self, id: int, approved: bool, via: str) -> bool:
         """Begin a decision in the background (an install can take minutes) and return at once;
@@ -293,6 +328,9 @@ class ProposalService:
                     self.library.get(spec.name, proposal.replaces)
                 except KeyError:
                     raise ProposalError(f"{spec.name} v{proposal.replaces} no longer exists")
+            if self.service_store is not None:
+                for sid, fields in proposal.new_services.items():  # an existing entry is kept
+                    self.service_store.add_if_missing(sid, fields.model_dump(exclude_none=True))
             version = publish_version(
                 self.library, self.envs, self.registry, self.secrets, spec, services=self.services,
                 proposal={"id": row["id"], "case": proposal.case.model_dump(), "replaces": proposal.replaces},

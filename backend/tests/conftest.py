@@ -70,7 +70,8 @@ def _passthrough_sandbox(request, monkeypatch):
 def settings(tmp_path):
     return Settings(
         workflows_dir=tmp_path / "wf", data_dir=tmp_path / "data", env_file=tmp_path / ".env",
-        tokens_dir=tmp_path / "tokens", local_models_yaml=tmp_path / "local-models.yaml", tickets_dir=tmp_path / "tickets",
+        tokens_dir=tmp_path / "tokens", local_models_yaml=tmp_path / "local-models.yaml",
+        local_services_yaml=tmp_path / "local-services.yaml", tickets_dir=tmp_path / "tickets",
         operator_hosts=["127.0.0.1", "::1", "testclient"],
     )
 
