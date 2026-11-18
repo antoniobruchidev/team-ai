@@ -1,0 +1,58 @@
+# RunPod pods
+
+A node can rent a GPU pod from RunPod, use it and give it back. TeamAI does the renting: the node asks, TeamAI creates the pod, watches its price, counts its cost toward the run and terminates it. The RunPod key stays in TeamAI. A node never receives it.
+
+## Setting it up
+
+Both steps are in `Settings → Services` (see [Paid services](services.md) for the rest of that tab).
+
+1. **Add a provider.** Press `+ Provider`. Give it an id (for example `runpod`), choose the kind `RunPod`, and a key name (for example `RUNPOD_API_KEY`). Then paste your RunPod API key under `Key value` and press `Save key`. Like every key in TeamAI it is write-only.
+2. **Add a GPU service.** Press `+ Service here` on the provider (or `+ Service`, then pick the provider). Give it the RunPod `GPU type` (for example `NVIDIA GeForce RTX 4090`), a GPU count, and a `Price`. A RunPod service is charged per hour and has no key of its own: it uses the provider's.
+
+**The price is a ceiling on the rate.** It is the most per hour a pod of this service may cost. When RunPod creates the pod, TeamAI reads its real rate, and if that is above the price the pod is terminated and the node fails with `<service>: RunPod charges $X/h, above the $Y/h set in Settings → Services`. A service with no price cannot start pods.
+
+## Using it in a node
+
+A library node lists the RunPod services it may use in its spec `services`. Its code then has two functions:
+
+- `start_pod(service, spec)` creates the pod, waits until it runs (up to 15 minutes) and returns `pod_id`, `ports` and `proxy_url`. `spec` can hold `image` (required), `ports` (a list such as `["8888/http"]`), `disk_gb` (1 to 2000) and `env` (names to strings). Anything about the GPU comes from the service, not from the node. `proxy_url` is RunPod's address for the first HTTP port.
+- `stop_pod(pod_id)` terminates a pod this node started and returns `True` once RunPod confirms it is gone.
+
+```python
+pod = start_pod("runpod-4090", {"image": "myorg/transcribe:1", "ports": ["8000/http"]})
+try:
+    # call pod["proxy_url"] with the node's own HTTP code, then copy the results off
+    ...
+finally:
+    stop_pod(pod["pod_id"])
+```
+
+Calling `start_pod` for a service that is not a RunPod service the node declares is refused. A run can have **one** pod at a time per provider: a second `start_pod` fails with `this run already has a RunPod pod running: <service>, started by <node>`.
+
+A node that calls `spend` for a RunPod service is not double counted: the log says `<service>: pod time is counted by TeamAI` and nothing is added.
+
+### Pods are terminated, not stopped
+
+`stop_pod` and every other stop **terminate** the pod: the disk goes with it. Copy anything you need off the pod, into the node's output or a Storage folder, before it ends. However a node ends (it finishes, fails, is stopped or times out), its pods are terminated, and so are the pods of a run that ends.
+
+### How long a node may run
+
+A pod lives at most as long as the node that started it. A node's `timeout_minutes` (default 5, at most 1440) is how long one run of the node may take, and a node that rents a pod for long work needs a bigger one. When it passes, the node fails with `timed out after <n> s` and its pods are terminated.
+
+## What it costs
+
+While a pod runs, TeamAI counts an **estimate**: the rate times the time, refreshed every minute, so the run's cost, the budget and the ceiling (see [Run limits](limits.md)) see pod time as it passes. The estimate is not the bill. After the pod is gone, TeamAI asks RunPod for the billed amount, and when it arrives it replaces the estimate in the run's cost, once. RunPod can take a while: TeamAI waits up to 24 hours. If no bill arrives, the estimate stands and the node's log says `RunPod sent no bill for pod <id>; the estimate stands`.
+
+## When TeamAI restarts
+
+Each TeamAI install has its own id, and names its pods `teamai-<install id>-<run id>`. The name is written down before RunPod is asked to create the pod, so a pod whose id was never recorded can still be found. At startup TeamAI finishes any stop that was in flight and terminates every pod named for this install whose run is no longer live, giving a record to a pod that had none so it is billed too. Pods that are not named for this install are never touched.
+
+If a create fails in a way that does not say whether the pod exists (a timeout, say), the pod is treated as possibly alive. TeamAI looks again, and counts it as never made only after RunPod's list has lacked it twice, the second time at least three minutes after the failure.
+
+## When a pod cannot be stopped
+
+TeamAI retries a failed stop every minute. If it still fails after five minutes you get a page on the bot:
+
+`TeamAI could not stop RunPod pod <id> for <workflow> run #<short id>: stop it in the RunPod console.`
+
+Open the RunPod console and terminate the pod yourself. Until then the pod is still billing and still counts toward the run. Acknowledge the page when it is done.

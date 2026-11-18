@@ -33,4 +33,4 @@ Stage 2a plan to a local session. (That plan is a historical record; the Operato
 
 ## Current work
 
-Prices for paid services (PR pending); next: piece 3, one budget per workflow.
+Run budget, ceiling and RunPod pods (PR pending); next: let a cloud session reach the owner.

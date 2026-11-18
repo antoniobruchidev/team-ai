@@ -24,6 +24,12 @@ A key is write-only, like the other keys in TeamAI. After Save the tab only show
 
 TeamAI reads both and shows one list; a local entry replaces a shared one with the same id. A new service defaults to `this machine only`, so a price or name you type does not end up in a public repo by accident. **This repo is public.** Put only prices you are happy to publish in the shared file. The edit rules are the same as for models (see [Settings](settings.md)): a file changed by hand since TeamAI read it makes a save refuse until you press `Reload`, and a file that does not parse shows its error and is left alone.
 
+## Providers
+
+A provider holds one key for several services, so you paste it once. In the tab it is added with `+ Provider` and its services with `+ Service here`. A service with a provider has no key of its own. Its file choice (`this machine only` or shared) works as for a service.
+
+A provider has a kind: `plain` (default) or `RunPod`. A `plain` provider only shares its key. A `RunPod` provider means TeamAI starts and stops the pods of its services and keeps the key to itself, so a node cannot read it. A RunPod service carries a GPU type and count. Setup and use are on the [RunPod pods](runpod.md) page. Spending is limited per workflow by the budget and ceiling on [Run limits](limits.md).
+
 ## How a node reports use
 
 A node declares the services it calls in its spec, and its code calls `spend(service, quantity)` for what it used: hours for an `hour` service, units for a `unit` service. The run multiplies the quantity by the price and adds it to the node's cost, so it counts in the run total and in the node's cost on the cost tab.
