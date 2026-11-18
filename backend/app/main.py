@@ -84,7 +84,7 @@ async def lifespan(app: FastAPI):
         app.state.proxy_grants = Grants()
         app.state.proxy_server = ProxyServer(app.state.proxy_grants, app.state.keys)
         await app.state.proxy_server.start(settings.operator_proxy_port)
-        manager = RunManager(app.state.registry, run_store, app.state.catalog, app.state.keys)
+        manager = RunManager(app.state.registry, run_store, app.state.catalog, app.state.keys, app.state.service_catalog)
         manager.settings = settings
         wake = WakeService(run_store, Bus())
         manager.on_operator_woken = wake.on_operator_woken

@@ -21,6 +21,7 @@ from app.nodes.registry import Registry
 from app.operator.escalation import clip, visible
 from app.providers.base import ToolSpec, Usage
 from app.providers.catalog import Catalog
+from app.services.catalog import ServiceCatalog
 from app.providers.registry import get_provider
 from app.sandbox.paths import managed_dir, refused_reason
 from app.store.runs import RunRecord, RunStore, deref
@@ -124,6 +125,34 @@ class NodeContext:
     async def _record_usage(self, tokens_in: int, tokens_out: int, model: str, cost: float) -> None:
         await self._m.run_store.add_usage(self.run_id, tokens_in, tokens_out, cost)
         payload = {"tokens_in": tokens_in, "tokens_out": tokens_out, "model": model, "cost": cost}
+        await self._m._emit(self._live, "usage", payload, self.node_id, self.iteration)
+
+    def warn(self, message: str) -> None:
+        self.log(message, "warn")
+        acc = self._usage_acc()
+        acc.setdefault("warnings", []).append(message)
+
+    def spend(self, service: str, quantity: float) -> None:
+        cost = self._m.services.cost(service, quantity)
+        acc = self._usage_acc()
+        acc["cost"] += cost
+        entry = acc.setdefault("services", {}).setdefault(service, {"quantity": 0, "cost": 0.0})
+        entry["quantity"] += quantity
+        entry["cost"] += cost
+        info = self._m.services.find(service)
+        if info is None or not info.priced:
+            self.warn(f"{service}: no price; counted as $0")
+        self._spawn(self._record_spend(service, quantity, cost))
+
+    def _usage_acc(self) -> dict:
+        return self._live.usage.setdefault(
+            (self.node_id, self.iteration), {"tokens_in": 0, "tokens_out": 0, "cost": 0.0}
+        )
+
+    async def _record_spend(self, service: str, quantity: float, cost: float) -> None:
+        await self._m.run_store.add_usage(self.run_id, 0, 0, cost)
+        payload = {"tokens_in": 0, "tokens_out": 0, "model": None, "service": service,
+                   "quantity": quantity, "cost": cost}
         await self._m._emit(self._live, "usage", payload, self.node_id, self.iteration)
 
     async def provider(self, name: str) -> Any:
@@ -313,12 +342,14 @@ Hook = Callable[[_LiveRun, RunEvent], Awaitable[None]]
 
 class RunManager:
     def __init__(
-        self, registry: Registry, run_store: RunStore, catalog: Catalog, keys: KeySource
+        self, registry: Registry, run_store: RunStore, catalog: Catalog, keys: KeySource,
+        services: ServiceCatalog | None = None,
     ) -> None:
         self.registry = registry
         self.run_store = run_store
         self.catalog = catalog
         self.keys = keys
+        self.services = services or ServiceCatalog(Path(os.devnull) / "none", Path(os.devnull) / "none")
         self.code_gate: CodeGate | None = None
         self.settings: Settings | None = None  # set by the app; Storage needs it to mount folders
         self.escalations: Any = None  # EscalationService: pages the owner for write approvals
