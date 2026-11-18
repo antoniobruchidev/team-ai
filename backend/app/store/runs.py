@@ -1025,15 +1025,20 @@ class RunStore:
         return dict(row) if row is not None else None
 
     @_serialized
-    async def pod_update(self, id: int, **fields: Any) -> None:
+    async def pod_update(self, id: int, *, when_status: str | None = None, **fields: Any) -> bool:
+        """Set the fields; with `when_status`, only if the record still has that status. True if it changed."""
         unknown = set(fields) - self._POD_FIELDS
         if unknown:
             raise ValueError(f"unknown pod fields: {sorted(unknown)}")
         if not fields:
-            return
+            return False
         sets = ", ".join(f"{k} = ?" for k in fields)
-        await self.db.execute(f"UPDATE pods SET {sets} WHERE id = ?", (*fields.values(), id))
+        sql, args = f"UPDATE pods SET {sets} WHERE id = ?", [*fields.values(), id]
+        if when_status is not None:
+            sql, args = sql + " AND status = ?", [*args, when_status]
+        cur = await self.db.execute(sql, args)
         await self.db.commit()
+        return cur.rowcount == 1
 
     @_serialized
     async def pods_where(self, status: str | tuple[str, ...] | None = None, run_id: str | None = None,

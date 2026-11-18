@@ -137,13 +137,21 @@ class PodManager:
         return RunPodClient(key, transport=self._transport)
 
     async def _set(self, rec_id: int, **fields) -> None:
-        await self.run_store.pod_update(rec_id, **fields)
+        # Memory first, with no await before it: a concurrent start or stop reads it at once.
         rec = self._active.get(rec_id)
-        if rec is None:
-            return
-        rec.update(fields)
-        if rec["status"] not in LIVE:
-            del self._active[rec_id]
+        if rec is not None:
+            rec.update(fields)
+            if rec["status"] not in LIVE:
+                del self._active[rec_id]
+        await self.run_store.pod_update(rec_id, **fields)
+
+    async def _mark_running(self, rec_id: int) -> bool:
+        """starting -> running, only if nothing (a stop) moved the record meanwhile."""
+        rec = self._active.get(rec_id)
+        if rec is None or rec["status"] != "starting":
+            return False
+        rec["status"] = "running"
+        return await self.run_store.pod_update(rec_id, when_status="starting", status="running")
 
     def _runpod_service(self, service: str) -> tuple[ServiceInfo, ProviderInfo]:
         info = self.services.find(service)
@@ -191,7 +199,12 @@ class PodManager:
         try:
             pod = await client.create_pod(body)
         except RunPodError as e:
-            await self._set(rec_id, status="failed", stopped_at=self.clock(), last_error=str(e))
+            if e.status is not None and 400 <= e.status < 500:  # refused: RunPod made nothing
+                await self._set(rec_id, status="failed", stopped_at=self.clock(), last_error=str(e))
+            else:
+                # Unreachable or 5xx: RunPod may have made the pod anyway. The record stays live,
+                # blocking a second pod, until the background loop finds it by name.
+                await self._set(rec_id, status="stopping", stop_failing_since=self.clock(), last_error=str(e))
             raise PodError(f"{service}: RunPod could not create the pod ({e})") from None
         pod_id = pod.get("id")
         if not isinstance(pod_id, str) or not pod_id:
@@ -217,7 +230,9 @@ class PodManager:
                 if not rate_checked:  # the price guard cannot be checked: never run unchecked
                     await self._fail(rec_id, client, "no hourly rate")
                     raise PodError(f"{service}: RunPod reported no hourly rate for the pod")
-                await self._set(rec_id, status="running")
+                if not await self._mark_running(rec_id):  # a stop came in meanwhile: it wins
+                    await self._stop_record(rec_id, client)
+                    raise PodError(f"{service}: the pod was stopped before it was ready")
                 ports = (pod.get("runtime") or {}).get("ports") or []
                 return {"pod_id": pod_id, "ports": ports, "proxy_url": _proxy_url(pod_id, body.get("ports", []))}
             if status in _DEAD:

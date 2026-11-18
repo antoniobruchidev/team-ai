@@ -354,3 +354,60 @@ async def test_stop_while_starting(env):
     assert "stopped before it was ready" in str(ei.value)
     assert fake.pods == {}
     assert (await store.pod_get(rec["id"]))["status"] == "stopped"
+
+
+@pytest.mark.parametrize("failure", ["500", "timeout"])
+async def test_ambiguous_create_failure_stays_live(env, failure):
+    pods, store, fake, _, _ = env
+    real = fake.__call__
+
+    class Ambiguous:
+        """RunPod makes the pod, but the answer is lost."""
+        async def __call__(self, req):
+            resp = await real(req)
+            if req.method == "POST":
+                if failure == "timeout":
+                    raise httpx.ReadTimeout("lost answer")
+                return httpx.Response(500, json={"title": "Internal"})
+            return resp
+
+    pods._transport = httpx.MockTransport(Ambiguous())
+    with pytest.raises(PodError):
+        await start(pods, node_id="first")
+    assert len(fake.pods) == 1  # it exists on RunPod, unknown to the record
+    [rec] = await store.pods_where(run_id="run1")
+    assert rec["status"] == "stopping" and rec["pod_id"] is None
+    assert rec["stop_failing_since"] == 1000.0 and rec["last_error"]
+    with pytest.raises(PodError) as ei:
+        await start(pods, node_id="second")
+    assert str(ei.value) == "this run already has a RunPod pod running: runpod-4090, started by first"
+
+
+async def test_definitive_create_refusal_is_failed(env):
+    pods, store, fake, _, _ = env
+    pods._transport = httpx.MockTransport(lambda req: httpx.Response(400, json={"title": "Bad Request"}))
+    with pytest.raises(PodError):
+        await start(pods)
+    [rec] = await store.pods_where(run_id="run1")
+    assert rec["status"] == "failed"
+    assert pods.running_for_run("run1") == []
+
+
+async def test_stop_racing_the_running_write_wins(env):
+    pods, store, fake, _, _ = env
+    real_update = store.pod_update
+    stopped = []
+
+    async def update(rec_id, **fields):
+        if fields.get("status") == "running" and not stopped:
+            stopped.append(await pods.stop(rec_id))  # the stop lands while start writes RUNNING
+        return await real_update(rec_id, **fields)
+
+    store.pod_update = update
+    with pytest.raises(PodError) as ei:
+        await start(pods)
+    assert "stopped before it was ready" in str(ei.value)
+    assert stopped == [True] and fake.pods == {}
+    [rec] = await store.pods_where(run_id="run1")
+    assert rec["status"] == "stopped"
+    assert pods.running_for_run("run1") == []
