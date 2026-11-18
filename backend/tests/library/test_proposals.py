@@ -164,3 +164,33 @@ def test_approve_conflict_keeps_existing(svc_client, operator):
     assert svc_client.post(f"/api/proposals/{pid}/approve").status_code == 200
     found = svc_client.app.state.service_catalog.find("pdf-parse")
     assert found.price == 3.0 and found.charge == "hour"
+
+
+def _page(client):
+    [page] = client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal")
+    return page["text"]
+
+
+def test_phone_page_lists_each_service_with_its_price(svc_client, operator):
+    store = svc_client.app.state.service_store
+    store.add_if_missing("gpu", {"title": "RunPod GPU", "charge": "hour", "price": 0.69})
+    store.add_if_missing("render", {"title": "Render", "charge": "hour", "price": 2.0})
+    store.add_if_missing("free", {"title": "Free tier", "charge": "hour"})
+    spec = {**_SPEC, "services": ["pdf-parse", "gpu", "render", "free"]}
+    r = _node(operator, spec=spec, new_services={"pdf-parse": _DEF, "render": {"title": "Render", "charge": "hour", "price": 9.0}})
+    assert r.status_code == 201, r.text
+    text = _page(svc_client)
+    assert ("Services: PDF parsing (new), $1.5 per 1000 page; RunPod GPU, $0.69 per hour; "
+            "Render: exists already; the node will use the existing price; Free tier, no price. ") in text
+    assert text.index("Services: ") < text.index("Node: ")
+
+
+def test_approve_after_a_declared_service_was_deleted(svc_client, operator):
+    store = svc_client.app.state.service_store
+    store.add_if_missing("pdf-parse", {"title": "Mine", "charge": "hour", "price": 3.0})
+    pid = _node(operator).json()["id"]
+    assert _row(svc_client, pid)["services"][0]["state"] == "existing"
+    store.delete_service("pdf-parse")
+    assert svc_client.post(f"/api/proposals/{pid}/approve").status_code == 200
+    assert _row(svc_client, pid)["status"] == "approved"
+    assert svc_client.get("/api/library").json()[0]["services"] == ["pdf-parse"]

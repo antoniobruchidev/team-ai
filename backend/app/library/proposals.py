@@ -30,7 +30,10 @@ def _flat(text: str, limit: int | None = None) -> str:
 
 
 TITLE_MAX, REACH_MAX, WHY_MAX, SECRETS_MAX, PACKAGES_MAX, FOLDER_MAX = 80, 300, 300, 300, 600, 300
+SERVICES_MAX = 600
 
+
+CONFLICT_NOTE = "exists already; the node will use the existing price"
 
 # Room the page keeps for the lines escalation_text adds (a reminder count of up to six digits).
 PAGE_RESERVE = len("\nReminder 999999: I will keep messaging until you tap Approve or Reject.")
@@ -125,7 +128,7 @@ class ProposalService:
         if kind == "code":
             proposal = CodeProposal.model_validate(body)
             title, texts, folders = self._code_target(slug, proposal)
-            what, secrets, packages = "run new code", [], []
+            what, secrets, packages, services = "run new code", [], [], ""
             node_type, config = self._code_config(slug, proposal)
             net = network_text(*node_type.network(config))
             limits = _limits_text(getattr(config, "limits", None))
@@ -149,6 +152,7 @@ class ProposalService:
                     raise ProposalError(f"{spec.name} has no version {proposal.replaces}")
                 what = f"change library node {spec.name} (a new version, replacing v{proposal.replaces})"
             texts, secrets, packages, folders = None, spec.secrets, spec.packages, ""
+            services = self._services_text(proposal) if spec.services else ""
             net = network_text(spec.network, spec.lan)
             if spec.host_ports:
                 net += ". this machine's ports: " + ", ".join(str(p) for p in spec.host_ports)
@@ -162,7 +166,8 @@ class ProposalService:
         facts = (f"wants to {what}. Effect: {case.effect}. "
                  f"{folders + '. ' if folders else ''}{net + '. ' if net else ''}{limits + '. ' if limits else ''}"
                  f"Secrets: {clip(', '.join(secrets), SECRETS_MAX) or 'none'}. "
-                 f"Packages: {clip(', '.join(packages), PACKAGES_MAX) or 'none'}. ")
+                 f"Packages: {clip(', '.join(packages), PACKAGES_MAX) or 'none'}. "
+                 f"{'Services: ' + services + '. ' if services else ''}")
         if len(f"[{slug}] {facts}") + PAGE_RESERVE > MAX_TEXT:
             raise ProposalError("too many folders to show on one page: wire fewer Storage nodes into the node")
         id = await self.run_store.proposal_add(slug, kind, stored, texts)
@@ -184,12 +189,7 @@ class ProposalService:
             if sid not in proposal.new_services and (self.services is None or self.services.find(sid) is None):
                 raise ProposalError(f"unknown service {sid}: add it to new_services")
 
-    def _with_services(self, row: dict) -> dict:
-        """The row, plus the services its node proposal declares and what each is."""
-        if row["kind"] != "node":
-            return row
-        proposal = NodeProposal.model_validate(row["body"])
-        open_ = row["status"] in ("pending", "failed")
+    def _service_entries(self, proposal: NodeProposal, open_: bool) -> list[dict]:
         found: list[dict] = []
         for sid in proposal.spec.services:
             have = self.services.find(sid) if self.services is not None else None
@@ -201,9 +201,35 @@ class ProposalService:
                 entry = {"id": sid, **defined.model_dump(), "state": "new"}
             else:
                 entry = {"id": sid, **defined.model_dump(), "state": "conflict",
-                         "existing": have.model_dump(), "note": "exists already; the node will use the existing price"}
+                         "existing": have.model_dump(), "note": CONFLICT_NOTE}
             found.append(entry)
-        return {**row, "services": found}
+        return found
+
+    def _with_services(self, row: dict) -> dict:
+        """The row, plus the services its node proposal declares and what each is."""
+        if row["kind"] != "node":
+            return row
+        proposal = NodeProposal.model_validate(row["body"])
+        return {**row, "services": self._service_entries(proposal, row["status"] in ("pending", "failed"))}
+
+    def _services_text(self, proposal: NodeProposal) -> str:
+        """`Services: PDF parsing (new), $1.50 per 1000 page; ...`: what the node will be charged at,
+        built from the proposal, so the owner sees every price before approving."""
+        parts = []
+        for e in self._service_entries(proposal, True):
+            name = _flat(e.get("title") or e["id"], TITLE_MAX)
+            if e["state"] == "conflict":
+                parts.append(f"{name}: {CONFLICT_NOTE}")
+                continue
+            if e.get("price") is None:
+                price = "no price"
+            elif e["charge"] == "hour":
+                price = f"${e['price']:g} per hour"
+            else:
+                per = f"{e['per']} " if e["per"] != 1 else ""
+                price = f"${e['price']:g} per {per}{_flat(e['unit'] or '')}"
+            parts.append(f"{name} (new), {price}" if e["state"] == "new" else f"{name}, {price}")
+        return clip("; ".join(parts), SERVICES_MAX)
 
     def _code_config(self, slug: str, proposal: CodeProposal):
         wf = self.workflow_store.load(slug)
