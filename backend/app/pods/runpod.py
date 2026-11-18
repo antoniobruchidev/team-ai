@@ -58,7 +58,19 @@ class RunPodClient:
         r = await self._call("POST", "/pods", json=body)
         return self._json(r)  # type: ignore[arg-type]
 
-    async def get_pod(self, pod_id: str) -> dict | None:
+    async def list_templates(self) -> list[dict]:
+        """The templates the key can read: its own, RunPod's and the public ones."""
+        params = {"includePublicTemplates": "true", "includeRunpodTemplates": "true"}
+        r = await self._call("GET", "/templates", params=params)
+        try:
+            body = r.json()  # type: ignore[union-attr]
+        except ValueError:
+            body = None
+        if not isinstance(body, list):
+            raise RunPodError("runpod returned a malformed response", r.status_code)  # type: ignore[union-attr]
+        return [t for t in body if isinstance(t, dict)]
+
+    async def get_pod(self,pod_id: str) -> dict | None:
         r = await self._call("GET", f"/pods/{pod_id}", ok_404=True)
         return None if r is None else self._json(r)
 

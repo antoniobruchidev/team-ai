@@ -84,6 +84,11 @@ def start_pod(service, spec):
     TeamAI stops it when this node ends, whatever way it ends."""
     return _pod_call({"op": "start", "service": service, "spec": spec})
 
+def list_pod_templates(service):
+    """The RunPod templates the service's key can read, as a list of dicts (id, name, image, ports,
+    disk_gb, category, serverless, env_names); start_pod(service, {"template_id": id}) launches one."""
+    return _pod_call({"op": "templates", "service": service})
+
 def stop_pod(pod_id):
     """Stop a pod this node started; True once RunPod confirms it is gone."""
     return _pod_call({"op": "stop", "pod_id": pod_id})
@@ -91,6 +96,7 @@ def stop_pod(pod_id):
 if payload.get("pods"):
     ns["start_pod"] = start_pod
     ns["stop_pod"] = stop_pod
+    ns["list_pod_templates"] = list_pod_templates
 sys.stdout = writer
 try:
     exec(payload["code"], ns)

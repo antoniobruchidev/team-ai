@@ -36,7 +36,9 @@ LIVE = ("starting", "running", "stopping")
 _GONE = ("TERMINATED",)
 _DEAD = ("ERROR", "EXITED", "TERMINATED")
 _INSTALL_ID = re.compile(r"^[0-9a-f]{16}$")
-_SPEC_KEYS = ("image", "ports", "disk_gb", "env")
+_SPEC_KEYS = ("image", "template_id", "ports", "disk_gb", "env")
+_TEMPLATE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+TEMPLATE_TEXT_MAX = 200  # characters of a template's name or image shown to a node
 _ENDED = ("stopped", "failed")
 TICK_S = 60.0  # how often estimates are refreshed and stops retried
 PAGE_AFTER_S = 300.0  # failed stops for this long page the owner
@@ -89,10 +91,19 @@ def _check_spec(spec: dict) -> dict:
     for key in spec:
         if key not in _SPEC_KEYS:
             raise PodError(f"unknown pod setting {key}")
-    image = spec.get("image")
-    if not isinstance(image, str) or not image.strip():
-        raise PodError("image is required")
-    body: dict = {"image": image}
+    body: dict = {}
+    if "template_id" in spec:
+        if "image" in spec:
+            raise PodError("give an image or a template_id, not both")
+        tid = spec["template_id"]
+        if not isinstance(tid, str) or not _TEMPLATE_ID.match(tid):
+            raise PodError("template_id must be a template id from list_pod_templates")
+        body["templateId"] = tid
+    else:
+        image = spec.get("image")
+        if not isinstance(image, str) or not image.strip():
+            raise PodError("image is required")
+        body["image"] = image
     if "ports" in spec:
         ports = spec["ports"]
         if not isinstance(ports, list) or not all(isinstance(p, str) for p in ports):
@@ -109,6 +120,27 @@ def _check_spec(spec: dict) -> dict:
             raise PodError("env must map names to strings")
         body["env"] = env
     return body
+
+
+def _text(value, limit: int = TEMPLATE_TEXT_MAX) -> str:
+    return "".join(c for c in value if c.isprintable())[:limit] if isinstance(value, str) else ""
+
+
+def _sanitize_template(t: dict) -> dict | None:
+    """What a node may see of a template: no env values (they can hold secrets), no readme."""
+    tid = t.get("id")
+    if not isinstance(tid, str) or not _TEMPLATE_ID.match(tid):
+        return None
+    ports = t.get("ports")
+    disk = t.get("containerDiskInGb")
+    env = t.get("env")
+    return {
+        "id": tid, "name": _text(t.get("name")), "image": _text(t.get("imageName")),
+        "ports": [p for p in ports if isinstance(p, str) and len(p) <= 32] if isinstance(ports, list) else [],
+        "disk_gb": disk if isinstance(disk, int) and not isinstance(disk, bool) else None,
+        "category": _text(t.get("category"), 40), "serverless": t.get("isServerless") is True,
+        "env_names": sorted(_text(k, 100) for k in env) if isinstance(env, dict) else [],
+    }
 
 
 def _created_at(pod: dict, fallback: float) -> float:
@@ -201,6 +233,39 @@ class PodManager:
             raise PodError(f"{service}: no price, cannot start pods")
         return info, provider
 
+    # --- templates ----------------------------------------------------------
+
+    async def list_templates(self, service: str) -> list[dict]:
+        """The pod templates the service's provider key can read, sanitized and sorted by name."""
+        _, provider = self._runpod_service(service)
+        return await self._templates(provider)
+
+    async def _templates(self, provider: ProviderInfo) -> list[dict]:
+        client = self._client(self._key(provider))
+        try:
+            raw = await client.list_templates()
+        except RunPodError as e:
+            if e.status in (401, 403):
+                raise PodError(f"{provider.id}: the RunPod key cannot read templates; give it "
+                               "templates read-only in RunPod") from None
+            raise PodError(f"{provider.id}: RunPod could not list templates ({e})") from None
+        finally:
+            await client.aclose()
+        out = [t for t in map(_sanitize_template, raw) if t is not None]
+        return sorted(out, key=lambda t: (t["name"].lower(), t["id"]))
+
+    async def _check_template(self, provider: ProviderInfo, template_id: str) -> dict:
+        """The template the node picked, refused unless it exists, is a pod template and names an image.
+        Checked before any record is made, so a refusal leaves nothing to clean up or bill."""
+        found = next((t for t in await self._templates(provider) if t["id"] == template_id), None)
+        if found is None:
+            raise PodError(f"template {template_id} is not available to this RunPod key")
+        if found["serverless"]:
+            raise PodError(f"template {template_id} is a serverless template, not a pod template")
+        if not found["image"]:
+            raise PodError(f"template {template_id} names no image")
+        return found
+
     # --- start --------------------------------------------------------------
 
     async def start(self, run_id: str, slug: str, node_id: str, iteration: int | None,
@@ -208,6 +273,10 @@ class PodManager:
         """Start the service's pod for this node and wait until it is RUNNING."""
         body = _check_spec(spec)
         info, provider = self._runpod_service(service)
+        proxy_ports = body.get("ports", [])
+        if "templateId" in body:
+            template = await self._check_template(provider, body["templateId"])
+            proxy_ports = proxy_ports or template["ports"]
         async with self._admit:
             for rec in await self.run_store.pods_where(status=LIVE, run_id=run_id):
                 if rec["provider"] == provider.id:
@@ -225,7 +294,7 @@ class PodManager:
                 "gpu": {"id": info.gpu.type, "count": info.gpu.count}}
         client = self._client(key)
         try:
-            return await self._bring_up(rec_id, client, info, body)
+            return await self._bring_up(rec_id, client, info, body, proxy_ports)
         except asyncio.CancelledError:
             # The node was killed while waiting: the pod must not outlive it.
             await asyncio.shield(self._abandon(rec_id, client, "start cancelled"))
@@ -233,7 +302,8 @@ class PodManager:
         finally:
             await client.aclose()
 
-    async def _bring_up(self, rec_id: int, client: RunPodClient, info: ServiceInfo, body: dict) -> dict:
+    async def _bring_up(self, rec_id: int, client: RunPodClient, info: ServiceInfo, body: dict,
+                        proxy_ports: list[str]) -> dict:
         service = info.id
         self._creating.add(rec_id)  # until the record has the pod's id, a pod by its name is this one
         try:
@@ -279,7 +349,7 @@ class PodManager:
                     await self._stop_record(rec_id, client)
                     raise PodError(f"{service}: the pod was stopped before it was ready")
                 ports = (pod.get("runtime") or {}).get("ports") or []
-                return {"pod_id": pod_id, "ports": ports, "proxy_url": _proxy_url(pod_id, body.get("ports", []))}
+                return {"pod_id": pod_id, "ports": ports, "proxy_url": _proxy_url(pod_id, proxy_ports)}
             if status in _DEAD:
                 await self._fail(rec_id, client, f"pod status {status}")
                 raise PodError(f"{service}: the pod failed to start (RunPod status {status})")

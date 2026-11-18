@@ -46,12 +46,24 @@ class FakeRunPod:
         self.delete_fails = False
         self.on_create = None
         self.on_get = None
+        self.templates_status = 200
+        self.templates = [
+            {"id": "tpl-comfy", "name": "ComfyUI", "imageName": "runpod/comfy:1", "ports": ["8188/http"],
+             "containerDiskInGb": 50, "category": "NVIDIA", "isServerless": False, "readme": "long text",
+             "env": {"HF_TOKEN": "hf_SECRETVALUE"}},
+            {"id": "tpl-serverless", "name": "Worker", "imageName": "runpod/worker:1", "isServerless": True},
+            {"id": "tpl-noimage", "name": "Empty", "isServerless": False},
+        ]
         self._n = 0
 
     async def __call__(self, req: httpx.Request) -> httpx.Response:
         body = json.loads(req.content) if req.content else None
         self.requests.append((req.method, req.url.path, body))
         path = req.url.path.removeprefix("/v2")
+        if req.method == "GET" and path == "/templates":
+            if self.templates_status != 200:
+                return httpx.Response(self.templates_status, json={"title": "Forbidden", "detail": "no scope"})
+            return httpx.Response(200, json=self.templates)
         if req.method == "POST" and path == "/pods":
             if self.on_create is not None:
                 await self.on_create(body)
@@ -467,3 +479,78 @@ async def test_stop_pod_only_the_nodes_own(env):
     assert await pods.stop_pod("run1", "gpu", 0, out["pod_id"]) is True
     [rec] = await store.pods_where(run_id="run1")
     assert rec["status"] == "stopped"
+
+
+# --- templates ---------------------------------------------------------------
+
+
+async def test_list_templates_sanitized(env):
+    pods, _, fake, _, _ = env
+    out = await pods.list_templates("runpod-4090")
+    comfy = next(t for t in out if t["id"] == "tpl-comfy")
+    assert comfy == {"id": "tpl-comfy", "name": "ComfyUI", "image": "runpod/comfy:1", "ports": ["8188/http"],
+                     "disk_gb": 50, "category": "NVIDIA", "serverless": False, "env_names": ["HF_TOKEN"]}
+    assert "hf_SECRETVALUE" not in json.dumps(out) and KEY not in json.dumps(out)
+    assert fake.calls("POST") == []
+
+
+async def test_list_templates_missing_scope(env):
+    pods, store, fake, _, _ = env
+    fake.templates_status = 403
+    with pytest.raises(PodError, match="templates read-only"):
+        await pods.list_templates("runpod-4090")
+    with pytest.raises(PodError, match="templates read-only"):
+        await start(pods, spec={"template_id": "tpl-comfy"})
+    assert await store.pods_where(run_id="run1") == [] and fake.calls("POST") == []
+
+
+async def test_list_templates_non_runpod_service_refused(env):
+    pods, *_ = env
+    with pytest.raises(PodError, match="not a RunPod service"):
+        await pods.list_templates("plain")
+
+
+async def test_start_by_template(env):
+    pods, _, fake, _, _ = env
+    out = await start(pods, spec={"template_id": "tpl-comfy"})
+    [(_, _, body)] = fake.calls("POST")
+    assert body == {"name": pod_name(pods.install_id, "run1"), "templateId": "tpl-comfy",
+                    "gpu": {"id": "NVIDIA GeForce RTX 4090", "count": 2}}
+    assert out["proxy_url"] == "https://pod-test-1-8188.proxy.runpod.net"
+
+
+@pytest.mark.parametrize("spec,match", [
+    ({"template_id": "tpl-serverless"}, "serverless"),
+    ({"template_id": "tpl-noimage"}, "names no image"),
+    ({"template_id": "tpl-missing"}, "not available"),
+    ({"template_id": "../x"}, "template_id must be"),
+    ({"template_id": "tpl-comfy", "image": "img"}, "not both"),
+])
+async def test_incompatible_template_refused_without_record(env, spec, match):
+    pods, store, fake, _, _ = env
+    with pytest.raises(PodError, match=match):
+        await start(pods, spec=spec)
+    assert await store.pods_where(run_id="run1") == [] and fake.calls("POST") == []
+
+
+async def test_template_launch_rate_above_price_is_terminated(env):
+    pods, store, fake, _, _ = env
+    fake.cost = 5.0
+    with pytest.raises(PodError, match="above"):
+        await start(pods, spec={"template_id": "tpl-comfy"})
+    [rec] = await store.pods_where(run_id="run1")
+    assert rec["status"] == "failed" and fake.pods == {}
+
+
+async def test_template_launch_cancelled_is_terminated(env):
+    pods, store, fake, _, _ = env
+    fake.statuses = ["STARTING"] * 1000
+    task = asyncio.create_task(start(pods, spec={"template_id": "tpl-comfy"}))
+    async with asyncio.timeout(5):
+        while not [r for r in fake.calls("GET") if r[1].startswith("/v2/pods/")]:
+            await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    [rec] = await store.pods_where(run_id="run1")
+    assert rec["status"] == "failed" and rec["pod_id"] == "pod-test-1" and fake.pods == {}
