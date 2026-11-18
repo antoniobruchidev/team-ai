@@ -635,7 +635,7 @@ class RunManager:
     async def shutdown(self) -> None:
         """Stop every live run and wait for its driver to persist the final status."""
         for run_id in list(self._live):
-            await self.stop(run_id)
+            await self.stop(run_id, "TeamAI shut down")
         if self._drivers:
             await asyncio.gather(*self._drivers, return_exceptions=True)
 

@@ -130,6 +130,15 @@ async def test_stop_reason_stored(manager):
     assert run.stop_reason == "stopped by you"
 
 
+async def test_shutdown_stops_runs_with_its_reason(manager, run_store):
+    record = await manager.start(_wf("spend_then_block"))
+    await _started(manager, record.id)
+    await manager.shutdown()
+    run = await run_store.get_run(record.id)
+    assert run.status == "stopped"
+    assert run.stop_reason == "TeamAI shut down"
+
+
 async def test_a_completed_run_has_no_stop_reason(manager):
     record = await manager.start(_wf("paid"))
     run = await _finished(manager, record.id)
