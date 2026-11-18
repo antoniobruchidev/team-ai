@@ -33,4 +33,4 @@ Stage 2a plan to a local session. (That plan is a historical record; the Operato
 
 ## Current work
 
-Settings window and Models tab (PR pending); next: piece 2, prices for other paid services (config/external-resources.yaml), then piece 3, one budget per workflow.
+Prices for paid services (PR pending); next: piece 3, one budget per workflow.

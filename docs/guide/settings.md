@@ -1,10 +1,10 @@
 # Settings
 
-The `Settings` button at the right of the canvas top bar opens one window with five tabs: `Models`, `Telegram`, `GitHub`, `Routine` and `Codespaces`. The last four hold what used to be separate top-bar buttons; their fields and behaviour are unchanged (see [Telegram](telegram.md), [Tickets](tickets.md) and [Codespaces](codespaces.md)). The window remembers the last tab you used, in this browser. On a phone it fills the screen and the tabs scroll sideways.
+The `Settings` button at the right of the canvas top bar opens one window with six tabs: `Models`, `Services`, `Telegram`, `GitHub`, `Routine` and `Codespaces`. `Services` is described on the [Paid services](services.md) page. The last four hold what used to be separate top-bar buttons; their fields and behaviour are unchanged (see [Telegram](telegram.md), [Tickets](tickets.md) and [Codespaces](codespaces.md)). The window remembers the last tab you used, in this browser. On a phone it fills the screen and the tabs scroll sideways.
 
 ## The Models tab
 
-The Models tab is where you manage the providers and models TeamAI can use, and what each costs. Changes apply at once, with no restart. A filter box and `+ Provider` sit on top; below them is one group per provider, with its models and their prices in USD per 1M tokens (input, cache write, cache read and output). An empty price means there is no such price.
+The Models tab is where you manage the providers and models TeamAI can use, and what each costs. A model that makes images or video can also carry a price per image, per input image or per second; it is used by the media nodes and is not offered as a chat model (see [Paid services](services.md)). Changes apply at once, with no restart. A filter box and `+ Provider` sit on top; below them is one group per provider, with its models and their prices in USD per 1M tokens (input, cache write, cache read and output). An empty price means there is no such price.
 
 Each provider's header shows its name and address, and these chips:
 
