@@ -13,7 +13,7 @@ export function usePhoneDisplays(): void {
     for (const w of pendingInputs) {
       if (opened.current.has(w)) continue
       opened.current.add(w)
-      if (Array.isArray(w.schema.enum) && nodes?.find((n) => n.id === w.nodeId)?.type === 'display') {
+      if (Array.isArray(w.schema.enum) && ['display', 'picker'].includes(nodes?.find((n) => n.id === w.nodeId)?.type ?? '')) {
         useWindows.getState().openDisplay(w.nodeId)
       }
     }

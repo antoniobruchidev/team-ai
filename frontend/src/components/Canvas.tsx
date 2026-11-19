@@ -166,7 +166,7 @@ export default function Canvas() {
   }, [])
 
   const onNodeClick = useCallback((_e: MouseEvent, node: HarnessFlowNode) => {
-    if (node.data.node.type === 'display') useWindows.getState().openDisplay(node.id)
+    if (node.data.node.type === 'display' || node.data.node.type === 'picker') useWindows.getState().openDisplay(node.id)
   }, [])
 
   const onNodeContextMenu = useCallback((e: MouseEvent, node: { id: string }) => {

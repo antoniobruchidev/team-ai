@@ -85,6 +85,19 @@ function ClipVideo({ media }: { media: Media }) {
   return <video ref={ref} className="dw-clip" src={media.src} poster={poster} controls preload="none" />
 }
 
+interface PickerChoice { id: string; label: string; details: string }
+
+/** The choices a Picker's wait presents (`x-choices`), as text only; null when the wait is not a Picker's. */
+function pickerChoices(schema: Record<string, unknown> | undefined): PickerChoice[] | null {
+  const raw = schema?.['x-choices']
+  if (!Array.isArray(raw)) return null
+  return raw.map((c: { id?: unknown; label?: unknown; details?: unknown }) => ({
+    id: String(c.id),
+    label: String(c.label),
+    details: c.details == null ? '' : typeof c.details === 'string' ? c.details : JSON.stringify(c.details),
+  }))
+}
+
 const RETRIES = 5
 const RETRY_MS = 200
 
@@ -94,6 +107,7 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
     const node = s.workflow?.nodes.find((n) => n.id === nodeId)
     return node?.title || s.registry.find((t) => t.name === node?.type)?.title || node?.type || nodeId
   })
+  const isPicker = useWorkflow((s) => s.workflow?.nodes.find((n) => n.id === nodeId)?.type === 'picker')
   const closeDisplay = useWindows((s) => s.closeDisplay)
   const runId = useRun((s) => s.run?.id)
   const live = useRun((s) => s.nodes[nodeId])
@@ -146,7 +160,8 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
   const pending = useRun((s) => s.pendingInputs.find((w) => w.nodeId === nodeId) ?? null)
   const provideInput = useRun((s) => s.provideInput)
   const [sendError, setSendError] = useState<string | null>(null)
-  const options = Array.isArray(pending?.schema.enum) ? (pending.schema.enum as unknown[]).map(String) : []
+  const choices = pickerChoices(pending?.schema)
+  const options = choices ? [] : Array.isArray(pending?.schema.enum) ? (pending.schema.enum as unknown[]).map(String) : []
   const send = async (label: string) => {
     setSendError(null)
     try {
@@ -189,7 +204,7 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
         : m.kind === 'audio' ? <audio key={i} className="dw-audio" src={m.src} controls preload="none" />
         : <ClipVideo key={i} media={m} />,
       )}
-      {pending && options.length > 0 ? (
+      {pending && (options.length > 0 || choices) ? (
         <Markdown text={pending.prompt} />
       ) : shown === null ? null : shown.error ? (
         <p className="insp-muted">Could not load: {shown.error}</p>
@@ -197,6 +212,21 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
         <p className="insp-muted">Nothing to show yet: run the workflow.</p>
       ) : (
         <Markdown text={shown.text} />
+      )}
+      {choices && (
+        <div className="dw-choices">
+          {choices.map((c) => (
+            <button key={c.id} type="button" className="dw-choice" onClick={() => send(c.id)}>
+              <span className="dw-choice-label">{c.label}</span>
+              {c.details && <span className="dw-choice-details">{c.details}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+      {!pending && isPicker && (
+        <p className="insp-muted">
+          {live?.status === 'failed' && live.error ? `Nothing to choose: ${live.error}` : 'No choices waiting: run the workflow.'}
+        </p>
       )}
       {options.length > 0 && (
         <div className="hid-actions">

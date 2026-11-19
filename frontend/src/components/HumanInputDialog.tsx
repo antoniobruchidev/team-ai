@@ -69,7 +69,7 @@ export default function HumanInputDialog() {
   const nodes = useWorkflow((s) => s.workflow?.nodes)
   // A Display's buttons are answered in its window, never in free text; the dialog takes the oldest other wait.
   const pending = useRun((s) =>
-    s.pendingInputs.find((w) => !(Array.isArray(w.schema.enum) && nodes?.find((n) => n.id === w.nodeId)?.type === 'display')),
+    s.pendingInputs.find((w) => !(Array.isArray(w.schema.enum) && ['display', 'picker'].includes(nodes?.find((n) => n.id === w.nodeId)?.type ?? ''))),
   )
   const title = useWorkflow((s) => {
     const node = s.workflow?.nodes.find((n) => n.id === pending?.nodeId)
