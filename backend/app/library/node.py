@@ -212,30 +212,36 @@ class LibraryNodeType(NodeType):
 class DraftNodeType(LibraryNodeType):
     """A spec under test, not in the library: it runs once, in one test run, never registered.
     keys=False: no secret or service key reaches it. Its network is only its services' sites,
-    through the host proxy; never the home network or this machine's ports."""
+    through the host proxy. grants=True (the owner approved this test, having seen what it asks for):
+    a spec asking for the home network or this machine's ports gets them, on the approved-node
+    network path; the proxy does not record what it reaches then (reached stays None)."""
 
     family = "draft"
 
     def __init__(self, spec: LibrarySpec, test_id: int, envs: LibraryEnvs, secrets: SecretStore,
-                 services: ServiceCatalog | None, *, keys: bool) -> None:
+                 services: ServiceCatalog | None, *, keys: bool, grants: bool = False) -> None:
         version = LibraryVersion(spec=spec, version=0, proposed_by="operator", proposed_at=0.0,
                                  approved_by="", approved_at=0.0)
         super().__init__(version, envs, secrets, services)
         self.name = f"draft:{test_id}"
         self.keys = keys
+        self.granted = grants and spec.network and (spec.lan or bool(spec.host_ports))
         self.reached: list[dict] | None = None  # what the host proxy saw, once the node has run
 
     def library(self) -> dict | None:
         return None  # not a library node: nothing records it as having run
 
     def network(self, config):
-        return (self.version.spec.network, False)
+        spec = self.version.spec
+        return (spec.network, spec.lan if self.granted else False)
 
     def _secret_values(self) -> dict[str, str]:
         return super()._secret_values() if self.keys else {}
 
     def _sandbox_network(self) -> dict[str, Any]:
         spec = self.version.spec
+        if self.granted:
+            return {"network": True, "lan": spec.lan, "host_ports": list(spec.host_ports)}
         self.reached = []
         if not spec.network:
             return {"network": False, "lan": False, "host_ports": []}

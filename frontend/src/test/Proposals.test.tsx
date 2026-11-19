@@ -592,6 +592,20 @@ describe('Proposals with tests', () => {
     expect(within(section.getByTestId('pp-test-sites')).getByText('api.example.com')).toBeInTheDocument()
   })
 
+  it("a waiting draft names the home network and this machine's ports it asks for", async () => {
+    serve([])
+    const t = waitingTest(14)
+    t.body.target.spec = { ...t.body.target.spec!, services: [], secrets: [], network: true, lan: true, host_ports: [11434, 6379] }
+    vi.mocked(api.waitingTests).mockResolvedValue([t])
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 0' }))
+    const section = within(await screen.findByRole('region', { name: 'Tests waiting for you' }))
+    expect(section.getByText('Home network')).toBeInTheDocument()
+    expect(section.getByText("This machine's ports: 11434, 6379")).toBeInTheDocument()
+    expect(section.getByText('Unreviewed code. Its outputs and log go back to the Operator.')).toBeInTheDocument()
+    expect(within(section.getByTestId('pp-test-sites')).getByText(/not limited/)).toBeInTheDocument()
+  })
+
   it('a waiting library test without network says it has none', async () => {
     serve([])
     const t = waitingTest(13)

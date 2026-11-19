@@ -293,13 +293,17 @@ Test a node before you propose it.
   published); `library` is `{name, version}` for an approved one. `expected`
   maps output names to one rule each: `{equals}`, `{contains}`, `{matches}` (a
   full match), `{present: true}` or `{schema}` (a JSON Schema).
-- Free tests start at once. A test that needs a key or calls a paid service
-  waits for the owner (Proposals panel, badge and phone page); do not poll.
+- Free tests start at once. A test that needs a key, calls a paid service, or
+  is a draft asking for `lan` or `host_ports` waits for the owner (Proposals
+  panel, badge and phone page); do not poll.
   `run_test` can return status `error` at once when the run could not start. At
   most 3 tests of a workflow are open (running or waiting).
 - A draft reaches only the sites of the services it declares, over HTTPS,
   through the proxy `HTTPS_PROXY` names. Libraries that honour it work; raw
-  sockets do not. It has no `lan` and no host ports.
+  sockets do not. A draft that asks for `lan` or `host_ports` gets them only
+  if the owner approves that test: it then reaches the internet as an approved
+  node does, records no sites (`reached` is "not recorded: home network or this
+  machine's ports granted", `granted` says what it got) and takes no `sites`.
 - The result arrives as a `test` wake (informational). Read `get_test(id)`
   to see what a service really answered: actual outputs, each match, the
   sites reached, the log tail, cost and status. `list_tests` lists recent
@@ -347,6 +351,10 @@ scratch space, unless a Storage node is wired to it.
   machine's localhost or its local sockets, never the host network. The home
   network is closed even then; `lan: true` (only with `network`) asks for it,
   so use it only when the owner asked for something on the home network.
+- **`host_ports`** (only with `network`) lists TCP ports of this machine the
+  node may reach, at its own `127.0.0.1:<port>` (e.g. a local model server on
+  11434). It needs the owner's approval twice: for each test of the draft, and
+  in the node's proposal.
 - **Limits.** Each node has defaults (1 GB memory, 1 CPU, 64 tasks, 512 MB of
   scratch, the node's timeout) and upper bounds (8 GB, 4 CPUs, 256 tasks, 4 GB).
   A managed Storage folder is capped at 10 GB; a run stops with `storage full

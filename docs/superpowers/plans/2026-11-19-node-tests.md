@@ -17,7 +17,7 @@
 - Draft code runs in the same sandbox, limits and view as approved nodes; it never reaches the repo, the owner's files, the keys, this machine or the home network.
 - Draft code gets no secrets and no service keys unless the owner approved that test run.
 - A test where nothing is paid (no declared service with a price above 0, no RunPod service) and nothing needs a key or secret runs without asking; any paid or keyed test needs the owner's approval first, covering that one run.
-- Draft tests never get `lan` or `host_ports`. Approved versions keep what their approved spec grants.
+- Draft tests get `lan` or `host_ports` only when the owner approves that test, after seeing its code and what it asks for; drafts that do not ask stay sites-only. *(Owner's decision, 2026-11-19.)* Approved versions keep what their approved spec grants.
 - A test gets network only to the allowed sites of the services it declares; a draft with `network` but no service with sites gets none. Package installs for a draft reach PyPI only (`pypi.org`, `files.pythonhosted.org`).
 - A paid test counts against the workflow's budget and ceiling, shows in its run history as a test, and its pods are stopped however it ends.
 - A `node` proposal must carry a passing test run on exactly the proposed spec; without one it cannot be submitted.
@@ -235,7 +235,8 @@ async def test_runs_have_a_kind(tmp_path): ...      # default "run", create_run(
   class DraftNodeType(LibraryNodeType):
       def __init__(self, spec: LibrarySpec, test_id: int, envs, secrets, services, *, keys: bool) -> None
       # name = f"draft:{test_id}"; keys=False → no secret or service key reaches it;
-      # network → hosts = services.sites_of(spec.services) via run_python(hosts=...); lan/host_ports never
+      # network → hosts = services.sites_of(spec.services) via run_python(hosts=...); lan/host_ports only
+      # with grants=True (the owner approved the test): then the approved-node network path, reached None
   RunManager.start(workflow, *, ..., inputs: dict[str, dict] | None = None,
                    types: dict[str, NodeType] | None = None, kind: str = "run") -> RunRecord
       # inputs seeds those nodes and runs only them (only_node=True); types overlays the registry for this run
@@ -251,7 +252,7 @@ async def test_runs_have_a_kind(tmp_path): ...      # default "run", create_run(
   TEST_END = "test"                                                       # wake port
   ```
 
-`submit`: refuses (TestError) a workflow with 3 open tests, inputs over 256 KB, input names the node lacks, expected names that are not outputs, a library ref that does not exist. A draft spec gets `lan=False, host_ports=[]` forced (refused if set: `a test never opens the home network or this machine's ports`). `approval_needed` is non-None when the spec has secrets, or any declared service has a key, a price above 0, or a RunPod provider. Without approval needed the run starts at once; otherwise the record is `waiting` and an escalation `kind="test", ref=id` opens with: node title, keys (names only), each service with its price text and its sites, and `Budget and ceiling of <slug> apply.` Approving starts the run with `keys=True`; rejecting sets `rejected` and wakes the Operator.
+`submit`: refuses (TestError) a workflow with 3 open tests, inputs over 256 KB, input names the node lacks, expected names that are not outputs, a library ref that does not exist. A draft spec asking for `lan` or `host_ports` waits for the owner like a keyed test (the page names `Home network` and/or `This machine's ports: …`, never clipped); approved, it runs with exactly those grants on the approved-node network path, its `reached` is null and its `granted` field records them (amended by the owner's decision of 2026-11-19). `approval_needed` is non-None when the spec has secrets, or any declared service has a key, a price above 0, or a RunPod provider. Without approval needed the run starts at once; otherwise the record is `waiting` and an escalation `kind="test", ref=id` opens with: node title, keys (names only), each service with its price text and its sites, and `Budget and ceiling of <slug> apply.` Approving starts the run with `keys=True`; rejecting sets `rejected` and wakes the Operator.
 
 The run: a one-node `Workflow` with the workflow's slug and settings, node id `test`, type `draft:<id>` or the library type key, config from the request; `manager.start(..., inputs={"test": inputs}, types={...}, kind="test")`. The tester subscribes to the run, waits for it to end, then reads the node's outputs (`run_store` node io, blobs dereferenced) and log events (last 200 lines), collects what the draft reached (`DraftNodeType` passes `on_reach` to `run_python` and keeps the list for the tester), sets `passed`/`failed` from `evaluate` plus `check_reached` (a failing `(sites)` check fails the test), or `error` with the run's error or stop reason when the node did not finish; stores the run's cost; wakes the Operator with `wake.enqueue(slug, run_id, TEST_END, None, {"test_id", "status"}, mode)`. A test run has no operator node, so the run-end wake does not fire for it.
 

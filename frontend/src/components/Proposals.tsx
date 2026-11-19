@@ -506,14 +506,20 @@ function WaitingTest({ test, onDecided }: { test: TestRecord; onDecided: () => P
   const keys = list([...(node?.secrets ?? []), ...serviceKeys(services, providers)])
   const title = node?.title ?? test.body.target.library?.name ?? `test #${test.id}`
   const isDraft = !!test.body.target.spec
-  // A draft's network is only its services' sites, through the proxy; a library node's is as approved.
+  // What a draft asks of this machine: approving the test grants it, on an approved node's network.
+  const asks = isDraft && node?.network
+    ? [...(node.lan ? ['Home network'] : []), ...(node.host_ports?.length ? [`This machine's ports: ${node.host_ports.join(', ')}`] : [])]
+    : []
+  // A draft's network is otherwise only its services' sites, through the proxy; a library node's is as approved.
   const sites = !node
     ? 'unknown'
     : !node.network
       ? 'none: no network'
-      : isDraft
-        ? list([...new Set(services.flatMap((s) => s.sites ?? []))])
-        : 'not limited: the approved network'
+      : asks.length
+        ? "not limited: it asks for the home network or this machine's ports"
+        : isDraft
+          ? list([...new Set(services.flatMap((s) => s.sites ?? []))])
+          : 'not limited: the approved network'
   const network = node ? (isDraft ? networkLines(node.network) : networkLines(node.network, node.lan, node.host_ports)) : []
   const decide = async (approve: boolean) => {
     setBusy(approve ? 'approve' : 'reject')
@@ -532,6 +538,7 @@ function WaitingTest({ test, onDecided }: { test: TestRecord; onDecided: () => P
       <div>{`Test #${test.id} of ${test.workflow_slug}: run node ${title} on its own`}</div>
       {spec === 'failed' && <div className="sf-error">The node could not be loaded; its keys and services are unknown.</div>}
       <div className="pp-network">{UNREVIEWED}</div>
+      <NetworkLines lines={asks} />
       <dl className="pp-facts">
         <dt>Keys</dt>
         <dd>{keys}</dd>

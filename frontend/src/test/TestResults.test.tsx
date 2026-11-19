@@ -110,6 +110,11 @@ describe('TestResults', () => {
     expect(screen.getByTestId('tr-site-example.net')).toHaveTextContent('example.net refused 3 times')
   })
 
+  it("says why the sites were not recorded when the test was granted this machine's", () => {
+    render(<TestResults test={record({ reached: null, granted: { lan: false, host_ports: [11434] } })} />)
+    expect(screen.getByText("not recorded: home network or this machine's ports granted")).toBeInTheDocument()
+  })
+
   it('says when the reached sites were not recorded', () => {
     render(<TestResults test={record({ reached: null })} />)
     expect(screen.getByText('not recorded: approved network')).toBeInTheDocument()

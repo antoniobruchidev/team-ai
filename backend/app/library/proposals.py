@@ -533,7 +533,7 @@ class ProposalService:
         body = test["body"] or {}
         return {"id": test["id"], "status": test["status"], "inputs": body.get("inputs", {}),
                 "expected": body.get("expected", {}), "checks": test["checks"], "outputs": test["outputs"],
-                "reached": test["reached"], "log": test["log"], "cost": test["cost"]}
+                "reached": test["reached"], "granted": test.get("granted"), "log": test["log"], "cost": test["cost"]}
 
     def _registry_name(self, proposal: NodeProposal, row: dict) -> str:
         name = proposal.spec.name

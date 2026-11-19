@@ -111,7 +111,7 @@ def test_row_carries_the_test_record(c, operator):
     assert row["test"] == {
         "id": tid, "status": "passed", "inputs": {}, "expected": {"a": {"present": True}, "b": {"present": True}},
         "checks": [{"output": n, "expected": {"present": True}, "actual": "x", "ok": True, "note": ""} for n in "ab"],
-        "outputs": {"a": "x", "b": "x"}, "reached": [], "log": "", "cost": 0.0,
+        "outputs": {"a": "x", "b": "x"}, "reached": [], "granted": None, "log": "", "cost": 0.0,
     }
     assert [r["test"]["id"] for r in c.get("/api/proposals").json()] == [tid]
     # the proposal keeps its test from the prune; a test gone anyway shows as missing
@@ -185,3 +185,33 @@ def test_sites_proposal_for_an_unknown_service_is_refused(c, operator):
     r = _sites(operator, "search", long)
     assert r.status_code == 422 and r.json()["detail"] == "too many sites to show on one page"
     assert c.get("/api/proposals").json() == []
+
+
+def test_a_passing_test_with_this_machines_ports_lets_that_exact_spec_be_proposed(c, operator, monkeypatch):
+    import app.library.node as node_mod
+
+    async def fake_run_python(code, inputs, outputs, timeout_s, **kw):
+        assert kw["network"] is True and kw["host_ports"] == [11434] and "hosts" not in kw
+        return {"a": "x", "b": "y"}
+
+    monkeypatch.setattr(node_mod, "run_python", fake_run_python)
+    spec = {**_SPEC, "network": True, "host_ports": [11434]}
+    r = operator.post("/api/workflows/flow/tests",
+                      json={"target": {"spec": spec}, "inputs": {}, "expected": {"a": {"equals": "x"}}})
+    assert r.status_code == 201 and r.json()["status"] == "waiting", r.text
+    tid = r.json()["id"]
+    assert "This machine's ports: 11434. " in _page_of(c, "test")
+    assert c.post(f"/api/tests/{tid}/approve").status_code == 200
+    c.portal.call(c.app.state.tester.settle)
+    row = c.get(f"/api/tests/{tid}").json()
+    assert row["status"] == "passed" and row["granted"] == {"lan": False, "host_ports": [11434]}
+    r = operator.post("/api/workflows/flow/proposals",
+                      json={"kind": "node", "case": _CASE, "spec": spec, **_PAIR, "test_id": tid})
+    assert r.status_code == 201, r.text
+    test = c.get(f"/api/proposals/{r.json()['id']}").json()["test"]
+    assert test["granted"] == {"lan": False, "host_ports": [11434]} and test["reached"] is None
+
+
+def _page_of(client, kind):
+    [page] = client.portal.call(_store(client).esc_open, "flow", kind)
+    return page["text"]

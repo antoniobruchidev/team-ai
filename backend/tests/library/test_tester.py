@@ -1,3 +1,4 @@
+import asyncio
 import json
 import sys
 
@@ -10,7 +11,7 @@ from app.engine.runner import RunManager
 from app.library.node import DraftNodeType, LibraryNodeType
 from app.library.node_tests import SITES_CHECK, TestRequest
 from app.library.store import LibraryStore
-from app.library.tester import NO_LAN, TEST_END, UNREVIEWED, Tester, TestError
+from app.library.tester import TEST_END, UNREVIEWED, Tester, TestError
 from app.nodes.registry import Registry
 from app.providers.catalog import Catalog
 from app.services.catalog import ServiceCatalog
@@ -196,7 +197,7 @@ async def test_approval_text_clips_services_never_the_warning_or_the_keys(w):
 
 async def test_a_test_whose_keys_cannot_fit_the_page_is_refused(w):
     keys = [f"K{i:03}_" + "X" * 58 for i in range(70)]
-    with pytest.raises(TestError, match="too many keys to show on one page"):
+    with pytest.raises(TestError, match="too many keys or ports to show on one page"):
         await w.tester.submit(SLUG, request(target=draft(secrets=keys)))
     assert await w.store.test_list(SLUG) == [] and w.escalations.opened == []
 
@@ -262,11 +263,137 @@ async def test_unapproved_draft_never_sees_a_key(w, monkeypatch):
     assert (await keyed.run(Ctx(), {"x": 1}, keyed.Config()))["y"][0] == ["API_KEY"]
 
 
-async def test_draft_with_lan_is_refused(w):
-    for over in ({"network": True, "lan": True}, {"network": True, "host_ports": [5000]}):
-        with pytest.raises(TestError, match=NO_LAN):
-            await w.tester.submit(SLUG, request(target=draft(**over)))
+def _capture(monkeypatch, out=None):
+    calls = []
+
+    async def fake_run_python(code, inputs, outputs, timeout_s, **kw):
+        calls.append(kw)
+        return out or {"y": 4}
+
+    monkeypatch.setattr(node_mod, "run_python", fake_run_python)
+    return calls
+
+
+async def test_a_draft_asking_for_this_machines_ports_waits_and_names_them(w, monkeypatch):
+    calls = _capture(monkeypatch)
+    started = await w.tester.submit(SLUG, request(target=draft(network=True, host_ports=[11434, 6379])))
+    assert started["status"] == "waiting"
+    [page] = w.escalations.opened
+    assert page["kind"] == "test" and page["ref"] == started["id"]
+    assert "This machine's ports: 6379, 11434. " in page["text"] and UNREVIEWED in page["text"]
+    assert "Home network" not in page["text"]
+    await w.tester.settle()
+    assert calls == [] and await w.store.list_runs(SLUG) == []
+    assert w.tester.approval_needed(spec(network=True, lan=True), draft=True) == {
+        "keys": [], "services": [], "lan": True, "host_ports": []}
+    # A library version was approved with its grants: they need no approval again.
+    assert w.tester.approval_needed(spec(network=True, lan=True)) is None
+
+
+async def test_a_draft_asking_for_the_home_network_names_it(w):
+    await w.tester.submit(SLUG, request(target=draft(network=True, lan=True)))
+    [page] = w.escalations.opened
+    assert "Home network. " in page["text"] and "This machine's ports" not in page["text"]
+
+
+async def test_the_ports_and_home_network_lines_are_never_clipped(w):
+    from app.library.proposals import PAGE_RESERVE
+    from app.operator.escalation import MAX_TEXT
+    ports = list(range(20000, 20300))
+    asks = spec(network=True, lan=True, host_ports=ports, secrets=["TOKEN"], services=["paid-api", "keyed-api"])
+    text = w.tester._approval_text(SLUG, asks, w.tester.approval_needed(asks, draft=True))
+    assert len(f"[{SLUG}] {text}") + PAGE_RESERVE <= MAX_TEXT
+    assert "Home network. " in text and f"This machine's ports: {', '.join(map(str, ports))}. " in text
+    assert UNREVIEWED in text and "TOKEN" in text and "API_KEY" in text
+    with pytest.raises(TestError, match="too many keys or ports to show on one page"):
+        await w.tester.submit(SLUG, request(target=draft(network=True, host_ports=list(range(20000, 21000)))))
     assert await w.store.test_list(SLUG) == []
+
+
+async def test_an_approved_draft_runs_with_exactly_what_it_asked_for(w, monkeypatch):
+    from app.library.node_tests import spec_hash
+    calls = _capture(monkeypatch)
+    asks = spec(network=True, lan=True, host_ports=[11434])
+    started = await w.tester.submit(SLUG, request(target={"spec": asks.model_dump()}))
+    assert await w.tester.decide(started["id"], True, "canvas") is True
+    row = await done(w, started["id"])
+    assert row["status"] == "passed", row
+    [kw] = calls
+    assert kw["network"] is True and kw["lan"] is True and kw["host_ports"] == [11434]
+    assert "hosts" not in kw and "on_reach" not in kw  # the approved-node path, not the sites proxy
+    assert kw["secrets"] == {}  # only keys it declared: none
+    assert row["reached"] is None and row["granted"] == {"lan": True, "host_ports": [11434]}
+    assert [c["output"] for c in row["checks"]] == ["y"]  # no (sites) check
+    assert row["spec_hash"] == spec_hash(asks)  # over the spec as asked: propose_node accepts it
+
+
+async def test_a_rejected_draft_with_ports_never_runs(w, monkeypatch):
+    calls = _capture(monkeypatch)
+    started = await w.tester.submit(SLUG, request(target=draft(network=True, host_ports=[11434])))
+    assert await w.tester.decide(started["id"], False, "telegram") is True
+    assert await w.tester.decide(started["id"], True, "canvas") is False  # a stale tap does nothing
+    await w.tester.settle()
+    row = await w.tester.get(started["id"])
+    assert row["status"] == "rejected" and row["run_id"] is None and row["granted"] is None
+    assert calls == [] and await w.store.list_runs(SLUG) == []
+
+
+async def test_a_draft_with_ports_cannot_have_its_sites_checked(w):
+    with pytest.raises(TestError, match="sites"):
+        await w.tester.submit(SLUG, request(target=draft(network=True, host_ports=[11434]), sites=["example.com"]))
+    assert await w.store.test_list(SLUG) == []
+
+
+async def test_a_free_draft_that_asks_for_neither_stays_sites_only(w, monkeypatch):
+    calls = _capture(monkeypatch)
+    started = await w.tester.submit(SLUG, request(target=draft(network=True, services=["free-api"])))
+    assert started["status"] == "running" and w.escalations.opened == []
+    row = await done(w, started["id"])
+    [kw] = calls
+    assert kw["hosts"] == ["example.com"] and kw["lan"] is False and kw["host_ports"] == []
+    assert row["reached"] == [] and row["granted"] is None
+
+
+@pytest.mark.real_sandbox
+async def test_an_approved_draft_reaches_a_port_of_this_machine(w, tmp_path):
+    import secrets as secrets_mod
+    import subprocess
+
+    import app.sandbox
+    from app.sandbox import get_sandbox, set_sandbox
+    tag = secrets_mod.token_hex(4)
+    settings = Settings(data_dir=tmp_path / "data", sandbox_slice=f"teamai-sbxtest-{tag}.slice",
+                        sandbox_unit_prefix=f"teamai-sbxtest-{tag}-")
+    sb = await app.sandbox.start_sandbox(settings)
+    if not sb.available:
+        pytest.skip(f"sandbox unavailable: {sb.reason}")
+
+    async def greet(reader, writer):
+        writer.write(b"hello from the host")
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(greet, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    code = ("import socket\n"
+            f"s = socket.create_connection(('127.0.0.1', {port}), timeout=10)\n"
+            "y = s.recv(100).decode()\n")
+    previous = get_sandbox()
+    set_sandbox(sb)
+    try:
+        started = await w.tester.submit(SLUG, request(
+            target=draft(network=True, host_ports=[port], code=code), inputs={},
+            expected={"y": {"equals": "hello from the host"}}))
+        assert started["status"] == "waiting"
+        assert await w.tester.decide(started["id"], True, "canvas") is True
+        row = await done(w, started["id"])
+    finally:
+        set_sandbox(previous)
+        server.close()
+        await server.wait_closed()
+        await sb.sweep()
+        subprocess.run(["systemctl", "--user", "stop", sb.slice], capture_output=True)
+    assert row["status"] == "passed", (row["error"], row["log"], row["checks"])
 
 
 async def test_draft_network_gets_only_its_sites(w, monkeypatch):

@@ -70,8 +70,9 @@ Any node can be a tool. Wire its `as tool` handle to an LLM node's `tools` handl
 
 A node proposal from the Operator carries a test: the Operator runs the draft on its own with fixed inputs and expected outputs, and the proposal shows the result. Approving a node proposal needs a passing test of exactly the proposed code and settings; any change means a new test. Older node proposals without a test stay approvable.
 
-- A draft reaches only the sites of the services it declares (see [Paid services](services.md)), over HTTPS, through a proxy. It has no `lan` and no host ports. Reaching any other site fails the test.
-- A test that needs a key or calls a paid service waits for you. Waiting tests show in the Proposals panel and its badge, and on the phone page. Approve one to run it, or reject it. Free tests start at once.
+- A draft reaches only the sites of the services it declares (see [Paid services](services.md)), over HTTPS, through a proxy. Reaching any other site fails the test.
+- A draft that asks for the home network (`lan`) or ports of this machine (`host_ports`) waits for you, and the approval names exactly what it asks for. Approve that test to grant them for its one run: it then reaches the internet as an approved node does, its sites are not recorded ("not recorded: home network or this machine's ports granted") and it gets no site check. Rejected, it never runs. A node proposal of that spec asks you again: the proposal's approval is what grants them to the node.
+- A test that needs a key, calls a paid service, or is a draft asking for the home network or this machine's ports waits for you. Its approval shows the draft's code, and says that its outputs and log go back to the Operator. Waiting tests show in the Proposals panel and its badge, and on the phone page. Approve one to run it, or reject it. Free tests start at once.
 - At most 3 tests of a workflow are running or waiting at once. A test left running by a restart ends as an error, "TeamAI restarted before the test ended".
 - A test shows each output's rule and match, the sites the draft reached (connections and bytes), the node's log tail and its cost.
 - A test of an approved library version shows `reached` as "not recorded: approved network" and gets no site check.

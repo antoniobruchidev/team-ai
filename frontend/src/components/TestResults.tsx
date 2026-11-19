@@ -59,12 +59,18 @@ function siteText(r: TestReached): string {
 
 const bytes = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`)
 
-function Reached({ reached, unexpected }: { reached: TestReached[] | null | undefined; unexpected: Set<string> }) {
+function Reached({ reached, granted, unexpected }: {
+  reached: TestReached[] | null | undefined
+  granted: boolean
+  unexpected: Set<string>
+}) {
   return (
     <div className="tr-reached">
       <div className="tr-head">Reached</div>
       {reached == null ? (
-        <div className="insp-muted">not recorded: approved network</div>
+        <div className="insp-muted">
+          {granted ? "not recorded: home network or this machine's ports granted" : 'not recorded: approved network'}
+        </div>
       ) : reached.length === 0 ? (
         <div className="insp-muted">no sites reached</div>
       ) : (
@@ -154,7 +160,7 @@ export default function TestResults({ test }: { test: TestRecord | ProposalTest 
           </tbody>
         </table>
       )}
-      {done && <Reached reached={t.reached} unexpected={unexpected} />}
+      {done && <Reached reached={t.reached} granted={!!t.granted} unexpected={unexpected} />}
       {t.log && (
         <details className="tr-log">
           <summary>Log</summary>

@@ -414,6 +414,11 @@ export interface TestReached {
   refused?: number
 }
 
+export interface TestGranted {
+  lan: boolean
+  host_ports: number[]
+}
+
 /** A row of GET /api/tests/{id}. */
 export interface TestRecord {
   id: number
@@ -431,6 +436,9 @@ export interface TestRecord {
   outputs: Record<string, unknown> | null
   checks: TestCheck[] | null
   reached: TestReached[] | null
+  /** What the owner granted a draft that asked for the home network or this machine's ports
+   * (its sites were not recorded then); null otherwise. */
+  granted?: TestGranted | null
   /** The tail of the node's log, one line per line. */
   log: string | null
   error: string | null
@@ -450,6 +458,7 @@ export interface ProposalTest {
   checks?: TestCheck[] | null
   outputs?: Record<string, unknown> | null
   reached?: TestReached[] | null
+  granted?: TestGranted | null
   log?: string | null
   cost?: number | null
 }

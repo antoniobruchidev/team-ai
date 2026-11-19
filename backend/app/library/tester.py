@@ -32,8 +32,12 @@ KEEP_S = 30 * 24 * 3600  # a test record is kept this long, longer while a pendi
 NODE_ID = "test"
 SERVICES_MAX = 1500
 UNREVIEWED = "Unreviewed code. Its outputs and log go back to the Operator."
-NO_LAN = "a test never opens the home network or this machine's ports"
 RESTARTED = "TeamAI restarted before the test ended"
+
+
+def _asks_local(spec: LibrarySpec) -> bool:
+    """Whether the spec asks for the home network or ports of this machine."""
+    return spec.lan or bool(spec.host_ports)
 
 
 class TestError(ValueError):
@@ -88,10 +92,7 @@ class Tester:
         """The spec under test, and the registered type key of a library version (None for a draft)."""
         target = request.target
         if target.spec is not None:
-            spec = target.spec
-            if spec.lan or spec.host_ports:
-                raise TestError(NO_LAN)
-            return spec, None
+            return target.spec, None
         ref = target.library
         try:
             version = self.library.get(ref.name, ref.version)
@@ -116,13 +117,19 @@ class Tester:
         outputs = {p.name for p in spec.outputs}
         if unknown := sorted(set(request.expected) - outputs):
             raise TestError(f"{spec.title} has no output {unknown[0]}")
+        if request.target.spec is not None and _asks_local(spec) and request.sites is not None:
+            raise TestError("a draft given the home network or this machine's ports reaches the internet "
+                            "as an approved node does, not through the sites proxy: its sites cannot be "
+                            "checked, leave sites out")
 
-    def approval_needed(self, spec: LibrarySpec) -> dict | None:
+    def approval_needed(self, spec: LibrarySpec, *, draft: bool = False) -> dict | None:
         """What makes the owner decide first: keys the node would be handed, a service with a key,
-        a price above 0 or a RunPod provider. None for a free test."""
+        a price above 0 or a RunPod provider, and for a draft the home network or this machine's
+        ports (a library version was approved with its own). None for a free test."""
         cat = self.services
         keys = list(spec.secrets)
         needs = bool(spec.secrets)
+        local = draft and _asks_local(spec)
         for sid in spec.services:
             info = cat.find(sid) if cat is not None else None
             if info is None:
@@ -137,9 +144,12 @@ class Tester:
                 keys.append(key)
             if info.price is not None and info.price > 0:
                 needs = True
-        if not needs:
+        if not needs and not local:
             return None
-        return {"keys": list(dict.fromkeys(keys)), "services": list(spec.services)}
+        need: dict = {"keys": list(dict.fromkeys(keys)), "services": list(spec.services)}
+        if local:
+            need.update(lan=spec.lan, host_ports=sorted(spec.host_ports))
+        return need
 
     def _service_text(self, sid: str) -> str:
         cat = self.services
@@ -161,14 +171,18 @@ class Tester:
         return f"{_flat(info.title or sid, TITLE_MAX)}, {price}, sites: {sites}"
 
     def _approval_text(self, slug: str, spec: LibrarySpec, need: dict) -> str:
-        """The owner's page. The warning and every key name are shown whole; the services are cut
-        to whole entries (the rest counted). TestError when the keys alone overflow the page."""
-        head = f"wants to test node {_flat(spec.title, TITLE_MAX)} on its own. {UNREVIEWED} "
+        """The owner's page. The warning, what the draft asks of this machine and every key name are
+        shown whole; the services are cut to whole entries (the rest counted). TestError when those
+        alone overflow the page."""
+        asks = ("Home network. " if need.get("lan") else "") + (
+            f"This machine's ports: {', '.join(str(p) for p in need['host_ports'])}. " if need.get("host_ports") else "")
+        head = f"wants to test node {_flat(spec.title, TITLE_MAX)} on its own. {UNREVIEWED} {asks}"
         keys = f"Keys: {', '.join(need['keys']) or 'none'}. "
         tail = f"Budget and ceiling of {slug} apply."
         free = MAX_TEXT - PAGE_RESERVE - len(f"[{slug}] ") - len(head) - len(keys) - len(tail)
         if free < 0:
-            raise TestError("too many keys to show on one page: declare fewer or shorter secret names")
+            raise TestError("too many keys or ports to show on one page: declare fewer or shorter secret "
+                            "names, or fewer host_ports")
         room = min(SERVICES_MAX, free - len("Services: . "))
         parts = [self._service_text(s) for s in need["services"]]
         services = ""
@@ -187,7 +201,7 @@ class Tester:
     async def submit(self, slug: str, request: TestRequest) -> dict:
         spec, type_key = self._target(request)
         self._check(request, spec)
-        need = self.approval_needed(spec)
+        need = self.approval_needed(spec, draft=type_key is None)
         text = self._approval_text(slug, spec, need) if need else ""  # refused before anything is stored
         body = request.model_dump(mode="json", by_alias=True, exclude_unset=True)
         async with self._lock:
@@ -270,8 +284,13 @@ class Tester:
             spec, type_key = self._target(request)
             types = None
             if type_key is None:
-                draft = DraftNodeType(spec, id, self.envs, self.secrets, self.services, keys=keys)
+                # keys=True only after the owner's approval, which also granted what the draft asked of
+                # this machine (a draft asking for it always waits for that approval).
+                draft = DraftNodeType(spec, id, self.envs, self.secrets, self.services, keys=keys, grants=keys)
                 type_key, types = draft.name, {draft.name: draft}
+                if draft.granted:
+                    await self.run_store.test_update(
+                        id, granted={"lan": spec.lan, "host_ports": sorted(spec.host_ports)})
             wf = Workflow(name=f"{slug} test {id}", slug=slug, edges=[], nodes=[
                 Node(id=NODE_ID, type=type_key, title=spec.title, config=request.config)])
             record = await self.manager.start(wf, inputs={NODE_ID: request.inputs}, types=types, kind="test")
@@ -319,13 +338,14 @@ class Tester:
                 lines += [prefix + line for line in (str(e.payload.get("message", "")).splitlines() or [""])]
             elif e.type == "run_finished":
                 run_error = e.payload.get("error") or e.payload.get("reason")
-        reached = None if draft is None else (draft.reached or [])
+        # None: not recorded (a library node's approved network, or a draft granted this machine's).
+        reached = None if draft is None or draft.granted else (draft.reached or [])
         fields: dict[str, Any] = {"log": "\n".join(lines[-LOG_LINES:]), "reached": reached, "cost": record.cost}
         if outputs is None:
             fields["error"] = node_error or run_error or f"the run ended {record.status} before the node finished"
             return "error", fields
         checks = await evaluate(request.expected, outputs)
-        if draft is not None and (sites := check_reached(request.sites, reached)) is not None:
+        if reached is not None and (sites := check_reached(request.sites, reached)) is not None:
             checks.append(sites)
         dumped = [c.model_dump(mode="json", by_alias=True, exclude_unset=True) for c in checks]
         if len(json.dumps(dumped)) > MAX_STORED_BYTES:  # matched on the full values; the record keeps less
