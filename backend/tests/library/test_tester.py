@@ -10,7 +10,7 @@ from app.engine.runner import RunManager
 from app.library.node import DraftNodeType, LibraryNodeType
 from app.library.node_tests import SITES_CHECK, TestRequest
 from app.library.store import LibraryStore
-from app.library.tester import NO_LAN, TEST_END, Tester, TestError
+from app.library.tester import NO_LAN, TEST_END, UNREVIEWED, Tester, TestError
 from app.nodes.registry import Registry
 from app.providers.catalog import Catalog
 from app.services.catalog import ServiceCatalog
@@ -173,6 +173,32 @@ async def test_approval_text_fits_the_phone_page(w):
     text = w.tester._approval_text(SLUG, many, need)
     assert len(f"[{SLUG}] {text}") + PAGE_RESERVE <= MAX_TEXT
     assert text.endswith(f"Budget and ceiling of {SLUG} apply.")
+    assert UNREVIEWED in text and f"Keys: {', '.join(many.secrets)}. " in text  # never clipped
+
+
+async def test_approval_text_says_the_code_is_unreviewed_and_what_returns(w):
+    assert UNREVIEWED == "Unreviewed code. Its outputs and log go back to the Operator."
+    await w.tester.submit(SLUG, request(target=draft(secrets=["TOKEN"])))
+    [page] = w.escalations.opened
+    assert UNREVIEWED in page["text"]
+
+
+async def test_approval_text_clips_services_never_the_warning_or_the_keys(w):
+    from app.library.proposals import PAGE_RESERVE
+    from app.operator.escalation import MAX_TEXT
+    keys = [f"K{i:03}_" + "X" * 58 for i in range(50)]  # about 3200 characters of key names
+    many = spec(secrets=keys, services=["paid-api"] * 1 + ["keyed-api", "free-api"], title="T" * 500)
+    text = w.tester._approval_text(SLUG, many, w.tester.approval_needed(many))
+    assert len(f"[{SLUG}] {text}") + PAGE_RESERVE <= MAX_TEXT
+    assert UNREVIEWED in text and all(k in text for k in [*keys, "API_KEY"])
+    assert text.endswith(f"Budget and ceiling of {SLUG} apply.")
+
+
+async def test_a_test_whose_keys_cannot_fit_the_page_is_refused(w):
+    keys = [f"K{i:03}_" + "X" * 58 for i in range(70)]
+    with pytest.raises(TestError, match="too many keys to show on one page"):
+        await w.tester.submit(SLUG, request(target=draft(secrets=keys)))
+    assert await w.store.test_list(SLUG) == [] and w.escalations.opened == []
 
 
 async def test_approved_test_gets_its_keys(w):

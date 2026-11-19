@@ -30,7 +30,8 @@ MAX_STORED_BYTES = 256 * 1024  # what is kept of the actual outputs (and of the 
 LOG_LINES = 200  # the tail of the node's log a test keeps
 KEEP_S = 30 * 24 * 3600  # a test record is kept this long, longer while a pending proposal names it
 NODE_ID = "test"
-KEYS_MAX, SERVICES_MAX = 600, 1500
+SERVICES_MAX = 1500
+UNREVIEWED = "Unreviewed code. Its outputs and log go back to the Operator."
 NO_LAN = "a test never opens the home network or this machine's ports"
 RESTARTED = "TeamAI restarted before the test ended"
 
@@ -160,11 +161,15 @@ class Tester:
         return f"{_flat(info.title or sid, TITLE_MAX)}, {price}, sites: {sites}"
 
     def _approval_text(self, slug: str, spec: LibrarySpec, need: dict) -> str:
-        head = f"wants to test node {_flat(spec.title, TITLE_MAX)} on its own. "
-        keys = f"Keys: {clip(', '.join(need['keys']), KEYS_MAX) or 'none'}. "
+        """The owner's page. The warning and every key name are shown whole; the services are cut
+        to whole entries (the rest counted). TestError when the keys alone overflow the page."""
+        head = f"wants to test node {_flat(spec.title, TITLE_MAX)} on its own. {UNREVIEWED} "
+        keys = f"Keys: {', '.join(need['keys']) or 'none'}. "
         tail = f"Budget and ceiling of {slug} apply."
-        room = min(SERVICES_MAX, MAX_TEXT - PAGE_RESERVE - len(slug) - 3 - len(head) - len(keys) - len(tail)
-                   - len("Services: . "))
+        free = MAX_TEXT - PAGE_RESERVE - len(f"[{slug}] ") - len(head) - len(keys) - len(tail)
+        if free < 0:
+            raise TestError("too many keys to show on one page: declare fewer or shorter secret names")
+        room = min(SERVICES_MAX, free - len("Services: . "))
         parts = [self._service_text(s) for s in need["services"]]
         services = ""
         for kept in range(len(parts), -1, -1):  # whole entries only; the rest are counted
@@ -173,6 +178,8 @@ class Tester:
                 services += f"{'; ' if kept else ''}+{len(parts) - kept} more"
             if len(services) <= room:
                 break
+        if len(services) > room:  # not even the count fits
+            services = ""
         return head + keys + (f"Services: {services}. " if services else "") + tail
 
     # --- submit and decide -------------------------------------------------
@@ -181,13 +188,14 @@ class Tester:
         spec, type_key = self._target(request)
         self._check(request, spec)
         need = self.approval_needed(spec)
+        text = self._approval_text(slug, spec, need) if need else ""  # refused before anything is stored
         body = request.model_dump(mode="json", by_alias=True, exclude_unset=True)
         async with self._lock:
             if await self.run_store.test_open_count(slug) >= MAX_OPEN:
                 raise TestError(f"{MAX_OPEN} tests of {slug} are running or waiting already: wait for one to end")
             id = await self.run_store.test_add(slug, body, spec_hash(spec), "waiting" if need else "running")
         if need:
-            await self.escalations.open(slug, self._approval_text(slug, spec, need), kind="test", ref=id)
+            await self.escalations.open(slug, text, kind="test", ref=id)
             return {"id": id, "status": "waiting"}
         return {"id": id, "status": await self._start(id, slug, request, keys=False)}
 

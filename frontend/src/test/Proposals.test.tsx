@@ -565,6 +565,46 @@ describe('Proposals with tests', () => {
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Tests waiting for you' })).toBeNull())
   })
 
+  it('a waiting test shows its code folded, its packages, network and sites, and what goes back', async () => {
+    serve([])
+    vi.mocked(api.services).mockResolvedValue({
+      providers: [],
+      services: [{
+        id: 'tts', title: 'Speech', charge: 'unit', unit: 'char', per: 1000, price: 0.5, key: 'TTS_KEY',
+        provider: null, sites: ['api.example.com'], source: 'local', key_state: 'set',
+      }],
+      errors: [],
+    })
+    const t = waitingTest(11)
+    t.body.target.spec = { ...t.body.target.spec!, network: true, code: 'print(secrets["TOK"][::-1])' }
+    vi.mocked(api.waitingTests).mockResolvedValue([t])
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 0' }))
+    const section = within(await screen.findByRole('region', { name: 'Tests waiting for you' }))
+    expect(section.getByText('Unreviewed code. Its outputs and log go back to the Operator.')).toBeInTheDocument()
+    const code = section.getByText('Code').closest('details')!
+    expect(code).not.toHaveAttribute('open')
+    expect(within(code).getByTestId('code')).toHaveTextContent('print(secrets["TOK"][::-1])')
+    await userEvent.click(section.getByText('Code'))
+    expect(code).toHaveAttribute('open')
+    expect(section.getByText('requests==2.32.3')).toBeInTheDocument()
+    expect(section.getByText('network: on')).toBeInTheDocument()
+    expect(within(section.getByTestId('pp-test-sites')).getByText('api.example.com')).toBeInTheDocument()
+  })
+
+  it('a waiting library test without network says it has none', async () => {
+    serve([])
+    const t = waitingTest(13)
+    t.body.target = { library: { name: 'shout', version: 2 } }
+    vi.mocked(api.libraryVersion).mockResolvedValue({ spec: { ...SPEC, code: 'x = 1' }, version: 2 } as never)
+    vi.mocked(api.waitingTests).mockResolvedValue([t])
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 0' }))
+    const section = within(await screen.findByRole('region', { name: 'Tests waiting for you' }))
+    expect(await section.findByTestId('code')).toHaveTextContent('x = 1')
+    expect(within(section.getByTestId('pp-test-sites')).getByText('none: no network')).toBeInTheDocument()
+  })
+
   it('a waiting test of a workflow that is not open raises the badge and shows in the panel', async () => {
     useWorkflow.setState({ workflow: { slug: 'open-one', revision: 1 } as never })
     serve([])

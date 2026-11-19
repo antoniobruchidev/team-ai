@@ -11,6 +11,7 @@ import TestResults from './TestResults'
 import { useServices } from '../store/services'
 
 const POLL_MS = 15_000
+export const UNREVIEWED = 'Unreviewed code. Its outputs and log go back to the Operator.'
 export const CONFLICT_NOTE = 'exists already; the node will use the existing price'
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
@@ -504,6 +505,16 @@ function WaitingTest({ test, onDecided }: { test: TestRecord; onDecided: () => P
   const providers = Object.fromEntries((data?.providers ?? []).map((p) => [p.id, p]))
   const keys = list([...(node?.secrets ?? []), ...serviceKeys(services, providers)])
   const title = node?.title ?? test.body.target.library?.name ?? `test #${test.id}`
+  const isDraft = !!test.body.target.spec
+  // A draft's network is only its services' sites, through the proxy; a library node's is as approved.
+  const sites = !node
+    ? 'unknown'
+    : !node.network
+      ? 'none: no network'
+      : isDraft
+        ? list([...new Set(services.flatMap((s) => s.sites ?? []))])
+        : 'not limited: the approved network'
+  const network = node ? (isDraft ? networkLines(node.network) : networkLines(node.network, node.lan, node.host_ports)) : []
   const decide = async (approve: boolean) => {
     setBusy(approve ? 'approve' : 'reject')
     setError(null)
@@ -520,11 +531,23 @@ function WaitingTest({ test, onDecided }: { test: TestRecord; onDecided: () => P
     <div className="pp-waiting-test" data-testid={`pp-test-${test.id}`}>
       <div>{`Test #${test.id} of ${test.workflow_slug}: run node ${title} on its own`}</div>
       {spec === 'failed' && <div className="sf-error">The node could not be loaded; its keys and services are unknown.</div>}
+      <div className="pp-network">{UNREVIEWED}</div>
       <dl className="pp-facts">
         <dt>Keys</dt>
         <dd>{keys}</dd>
+        <dt>Packages</dt>
+        <dd>{node ? list(node.packages ?? []) : 'unknown'}</dd>
+        <dt>Sites</dt>
+        <dd data-testid="pp-test-sites">{sites}</dd>
       </dl>
+      <NetworkLines lines={network} />
       {services.length > 0 && <Services services={services} />}
+      {node && (
+        <details className="pp-code">
+          <summary>Code</summary>
+          <ReadOnlyCode text={node.code} />
+        </details>
+      )}
       {error && <div className="sf-error">{error}</div>}
       <div className="hid-actions">
         <button type="button" className="pp-reject" disabled={busy !== null} onClick={() => decide(false)}>
