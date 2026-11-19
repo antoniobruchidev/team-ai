@@ -79,8 +79,10 @@ class _Boxes:
     skipped: set[str] = field(default_factory=set)
 
 
-def unpack(wf: Workflow, registry: Registry) -> Unpacked:
-    nodes, edges, boxes = _unpack(wf.nodes, wf.edges, registry, set(), ())
+def unpack(wf: Workflow, registry: Registry, *, wired: set[Target] | frozenset = frozenset()) -> Unpacked:
+    """`wired` holds (box id, input) pairs that count as wired with no wire: a run that seeds a
+    box's inputs directly (a test) feeds them itself."""
+    nodes, edges, boxes = _unpack(wf.nodes, wf.edges, registry, set(wired), ())
     if nodes is not wf.nodes:
         wf = wf.model_copy(update={"nodes": nodes, "edges": edges})
     return Unpacked(workflow=wf, inputs=boxes.inputs, outputs=boxes.outputs, skipped=boxes.skipped)

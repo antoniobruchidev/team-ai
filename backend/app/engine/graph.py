@@ -227,4 +227,53 @@ def validate(wf: Workflow, registry: Registry) -> tuple[Workflow, list[Validatio
                 )
             )
 
+    issues.extend(_box_issues(wf, nodes, issues, registry))
     return wf.model_copy(update={"edges": kept}), issues
+
+
+def _box_issues(wf: Workflow, nodes: dict[str, Node], issues: list[ValidationIssue],
+                registry: Registry) -> list[ValidationIssue]:
+    """The issues of the workflow its boxes unpack into, each on its box: an inner one with the
+    inner path ahead of its message, an unpacking error as it is. A workflow with no box has
+    none."""
+    from app.engine.boxes import SEP, graph_of, unpack  # boxes imports this module
+
+    def is_box(n: Node) -> bool:
+        try:
+            return graph_of(n, registry) is not None
+        except ValueError:
+            return True  # a group whose config does not parse; already reported
+    boxes = [n for n in nodes.values() if is_box(n)]
+    if not boxes:
+        return []
+    reported = {i.node_id for i in issues if i.level == "error"}
+    try:
+        unpacked = unpack(wf, registry).workflow
+    except ValueError:
+        out = []
+        for box in boxes:  # which boxes fail: each unpacked alone, with the wires the others leave
+            alone = [n for n in wf.nodes if n.id == box.id or not is_box(n)]
+            ids = {n.id for n in alone}
+            try:
+                unpack(wf.model_copy(update={"nodes": alone, "edges": [
+                    e for e in wf.edges if e.source in ids and e.target in ids]}), registry)
+            except ValueError as exc:
+                if box.id not in reported:
+                    out.append(ValidationIssue(level="error", message=str(exc), node_id=box.id))
+        return out
+
+    def box_of(nid: str | None) -> str | None:
+        return next((b.id for b in boxes if nid is not None and nid.startswith(b.id + SEP)), None)
+
+    inner_edges = {e.id: e for e in unpacked.edges}
+    out = []
+    for issue in validate(unpacked, registry)[1]:
+        path = issue.node_id
+        if box_of(path) is None and issue.edge_id in inner_edges:
+            e = inner_edges[issue.edge_id]
+            path = e.target if box_of(e.target) is not None else e.source
+        box = box_of(path)
+        if box is None:
+            continue  # an outside node's or wire's issue, reported above
+        out.append(ValidationIssue(level=issue.level, message=f"{path}: {issue.message}", node_id=box))
+    return out

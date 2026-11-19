@@ -11,9 +11,10 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
+from app.engine.boxes import SEP, Unpacked, unpack
 from app.engine.codegate import CodeGate
 from app.engine.events import EventType, RunEvent
-from app.engine.graph import Workflow, slugify
+from app.engine.graph import Workflow, _is_back_edge, slugify
 from app.engine.scheduler import Scheduler
 from app.engine.wiring import MIN_FREE_BYTES, storage_wiring, texts_for_node, wire_mount  # noqa: F401 - MIN_FREE_BYTES: app.api.storage imports it here
 from app.nodes.base import network_text, NodeError, NodeType, Port, Quote, StorageMount, ToolRefused, cut_text, tool_error
@@ -86,6 +87,29 @@ async def _record_service(
     payload = {"tokens_in": 0, "tokens_out": 0, "model": None, "service": service,
                "quantity": quantity, "cost": cost}
     await manager._emit(live, "usage", payload, node_id, iteration)
+
+
+def _boxes(unpacked: Unpacked) -> dict[str, dict]:
+    """What a run keeps of its unpacked boxes, for RunRecord.boxes."""
+    return {box: {"inputs": {k: [list(t) for t in v] for k, v in unpacked.inputs[box].items()},
+                  "outputs": {k: list(v) for k, v in unpacked.outputs.get(box, {}).items()}}
+            for box in unpacked.inputs}
+
+
+def _inner_ids(wf: Workflow, box: str) -> set[str]:
+    """The unpacked ids of a box's inner nodes, nested boxes' included."""
+    return {n.id for n in wf.nodes if n.id.startswith(box + SEP)}
+
+
+def _entry_nodes(wf: Workflow, inner: set[str]) -> list[str]:
+    """A box's entry nodes: the inner nodes no other inner node feeds (those its inputs feed, and
+    its inner sources), less those only offered as tools."""
+    nodes = {n.id: n for n in wf.nodes}
+    fed = {e.target for e in wf.edges if e.kind == "data" and e.source in inner
+           and not _is_back_edge(e, nodes)}
+    feeds_data = {e.source for e in wf.edges if e.kind == "data"}
+    tool_only = {e.source for e in wf.edges if e.kind == "tool"} - feeds_data
+    return [n.id for n in wf.nodes if n.id in inner and n.id not in fed and n.id not in tool_only]
 
 
 class RunNotLive(Exception):
@@ -554,21 +578,43 @@ class RunManager:
         types: dict[str, NodeType] | None = None,
         kind: str = "run",
     ) -> RunRecord:
-        """Raises ValueError when from_node has no recorded inputs in parent_run_id.
-        inputs: {node id: {port: value}} for one node, which then runs on those values alone and
-        nothing after it (a node test). types: node types this run alone sees, over the registry's."""
+        """Raises ValueError when from_node has no recorded inputs in parent_run_id, or when a box
+        cannot be unpacked. inputs: {node id: {port: value}} for one node, which then runs on those
+        values alone and nothing after it (a node test). types: node types this run alone sees,
+        over the registry's. The run's graph is the workflow with its boxes unpacked: a box named
+        by from_node or inputs stands for its entry nodes, and inputs keyed by a box feed the
+        inner nodes its inputs lead to."""
+        registry = _Overlay(self.registry, types) if types else self.registry
+        if inputs is not None and (from_node is not None or len(inputs) != 1):
+            raise ValueError("inputs seed exactly one node, and not with from_node")
+        seeded = next(iter(inputs or {}), None)
+        # A box's inputs seeded here count as wired: the run feeds them itself.
+        unpacked = unpack(workflow, registry, wired={(seeded, port) for port in (inputs or {}).get(seeded, {})})
+        workflow = unpacked.workflow
         goal = self._goal(workflow)
         seed = None
+        start: str | list[str] | None = from_node
+        within = None
         only_node = from_node is not None and not continue_downstream
         if inputs is not None:
-            if from_node is not None or len(inputs) != 1:
-                raise ValueError("inputs seed exactly one node, and not with from_node")
-            from_node = next(iter(inputs))
-            seed, only_node = {from_node: dict(inputs[from_node])}, True
+            start, only_node = seeded, True
+            if seeded in unpacked.inputs:
+                seed = {}
+                for port, value in inputs[seeded].items():
+                    if port not in unpacked.inputs[seeded]:
+                        raise ValueError(f"box {seeded} has no input {port}")
+                    for nid, target_port in unpacked.inputs[seeded][port]:
+                        seed.setdefault(nid, {})[target_port] = value
+            else:
+                seed = {seeded: dict(inputs[seeded])}
         elif from_node is not None:
-            seed = await self._seed(workflow, from_node, parent_run_id, goal)
-        registry = _Overlay(self.registry, types) if types else self.registry
-        record = await self.run_store.create_run(workflow, parent_run_id, kind=kind)
+            seed = await self._seed(workflow, from_node, parent_run_id, goal, unpacked)
+        if start is not None and start in unpacked.inputs:
+            inner = _inner_ids(workflow, start)
+            if not (entry := _entry_nodes(workflow, inner)):
+                raise ValueError(f"box {start} has nothing to run")
+            start, within = entry, inner if only_node else None
+        record = await self.run_store.create_run(workflow, parent_run_id, kind=kind, boxes=_boxes(unpacked))
         snapshot = Workflow.model_validate(record.workflow_snapshot)
         live = _LiveRun(record.id, snapshot, goal, registry)
         live.scheduler = Scheduler(
@@ -587,7 +633,7 @@ class RunManager:
             live.scheduler.step()  # "Step" means: run until the next node finishes
         self._live[record.id] = live
         task = asyncio.create_task(
-            self._drive(live, seed, from_node, only_node=only_node)
+            self._drive(live, seed, start, only_node=only_node, within=within)
         )
         self._drivers.add(task)
         task.add_done_callback(self._drivers.discard)
@@ -643,10 +689,11 @@ class RunManager:
         if self._drivers:
             await asyncio.gather(*self._drivers, return_exceptions=True)
 
-    async def _drive(self, live: _LiveRun, seed, start_node, *, only_node: bool) -> None:
+    async def _drive(self, live: _LiveRun, seed, start_node, *, only_node: bool,
+                     within: set[str] | None = None) -> None:
         status = "failed"
         try:
-            status = await live.scheduler.run(seed, start_node, only_node=only_node)
+            status = await live.scheduler.run(seed, start_node, only_node=only_node, within=within)
         except Exception as exc:  # noqa: BLE001 - a broken run must still be finalized
             log.exception("run %s crashed", live.run_id)
             try:  # give WS clients and history a terminal event
@@ -699,8 +746,11 @@ class RunManager:
         return {"objective": cfg.objective, "criteria": list(cfg.criteria), "context": cfg.context}
 
     async def _seed(
-        self, workflow: Workflow, from_node: str, parent_run_id: str | None, goal: dict | None
+        self, workflow: Workflow, from_node: str, parent_run_id: str | None, goal: dict | None,
+        unpacked: Unpacked,
     ) -> dict[str, dict[str, Any]]:
+        """workflow: the unpacked one. A box as from_node needs recorded inputs for each inner
+        node its inputs lead to."""
         if parent_run_id is None:
             raise ValueError("from_node requires parent_run_id")
         seed: dict[str, dict[str, Any]] = {}
@@ -711,7 +761,9 @@ class RunManager:
                     port: await self.run_store.get_blob(parent_run_id, v["$blob"]) if deref(v) else v
                     for port, v in inputs.items()
                 }
-        if from_node not in seed:
+        needed = ({nid for targets in unpacked.inputs[from_node].values() for nid, _ in targets}
+                  if from_node in unpacked.inputs else {from_node})
+        if not needed <= set(seed):
             raise ValueError(f"node {from_node} has no recorded inputs in run {parent_run_id}")
         goal_id = next((n.id for n in workflow.nodes if n.type == "goal"), None)
         for e in workflow.edges:
@@ -876,13 +928,15 @@ class RunManager:
         """The live run adopts workflow (already validated) at its next launch cycle.
         Raises RunNotLive."""
         live = self._get(run_id)
+        unpacked = unpack(workflow, live.registry)
+        workflow = unpacked.workflow
         try:
             live.scheduler.apply(workflow)
         except RuntimeError:  # finished between the lookup and the apply
             raise RunNotLive(run_id) from None
         live.goal = self._goal(workflow)
         live.workflow = workflow
-        await self.run_store.update_snapshot(run_id, workflow)
+        await self.run_store.update_snapshot(run_id, workflow, _boxes(unpacked))
         await self._emit_flushed(
             live, "workflow_applied", {"revision": workflow.revision, "by": by}, None, None
         )
