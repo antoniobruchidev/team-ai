@@ -132,13 +132,15 @@ def _sanitize_template(t: dict) -> dict | None:
     if not isinstance(tid, str) or not _TEMPLATE_ID.match(tid):
         return None
     ports = t.get("ports")
-    disk = t.get("containerDiskInGb")
+    # v2 names: image, disk, serverless; the older names are still read.
+    disk = t.get("disk", t.get("containerDiskInGb"))
     env = t.get("env")
+    serverless = t.get("serverless", t.get("isServerless"))
     return {
-        "id": tid, "name": _text(t.get("name")), "image": _text(t.get("imageName")),
+        "id": tid, "name": _text(t.get("name")), "image": _text(t.get("image") or t.get("imageName")),
         "ports": [p for p in ports if isinstance(p, str) and len(p) <= 32] if isinstance(ports, list) else [],
         "disk_gb": disk if isinstance(disk, int) and not isinstance(disk, bool) else None,
-        "category": _text(t.get("category"), 40), "serverless": t.get("isServerless") is True,
+        "category": _text(t.get("category"), 40), "serverless": serverless is True,
         "env_names": sorted(_text(k, 100) for k in env) if isinstance(env, dict) else [],
     }
 
