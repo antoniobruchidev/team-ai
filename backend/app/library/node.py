@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, create_model
 from app.library.envs import EnvError, LibraryEnvs
 from app.library.registry_index import RegistryIndex, display_name
 from app.library.spec import LibrarySpec, LibraryVersion
-from app.nodes.base import NodeError, NodeType, Port
+from app.nodes.base import NodeError, NodeType, Port, StorageMount
 from app.nodes.subprocess_runner import run_python
 from app.pods.manager import PodError
 from app.sandbox import Limits
@@ -28,6 +28,8 @@ log = logging.getLogger(__name__)
 
 class LibraryNodeType(NodeType):
     family = "library"
+    # A test's mounts, given by the Tester (a test run has no wires): used instead of ctx.storage_mounts.
+    storage_override: list[StorageMount] | None = None
 
     def __init__(
         self, version: LibraryVersion, envs: LibraryEnvs, secrets: SecretStore,
@@ -169,7 +171,10 @@ class LibraryNodeType(NodeType):
         except EnvError as exc:
             raise NodeError(f"environment failed: {exc}")
         has_storage = any(p.type == "storage" for p in self.inputs)
-        storage = ctx.storage_mounts(self, config) if has_storage else []
+        if self.storage_override is not None:
+            storage = self.storage_override
+        else:
+            storage = ctx.storage_mounts(self, config) if has_storage else []
         pods = ctx.pods if pod_services else None
         started: set[str] = set()  # pod ids this node run started
 

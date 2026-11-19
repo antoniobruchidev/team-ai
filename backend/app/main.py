@@ -178,7 +178,8 @@ async def lifespan(app: FastAPI):
         proposal_service.run_limits = run_limits
         app.state.proposals = proposal_service
         tester = Tester(run_store, manager, app.state.registry, app.state.library, app.state.library_envs,
-                        app.state.secrets, app.state.service_catalog, escalations, wake)
+                        app.state.secrets, app.state.service_catalog, escalations, wake,
+                        workflows=app.state.workflow_store)
         app.state.tester = tester
         try:
             await tester.recover()  # after mark_interrupted, so these wakes are not closed with the runs

@@ -210,3 +210,23 @@ async def test_a_draft_listing_an_uncatalogued_service_runs_without_it(tmp_path,
     await t.run(LCtx(), {"repo": "a"}, t.Config())
     assert calls[0]["local"] == {}
     assert calls[0]["secrets"] == {}
+
+
+async def test_a_storage_override_replaces_the_runs_mounts(tmp_path):
+    from app.nodes.base import StorageMount
+
+    folder = (tmp_path / "scratch").resolve()
+    folder.mkdir()
+    spec = make(code="open(inputs['frames'] + '/a.txt', 'w').write('hi')\nout = 1", secrets=[], packages=[],
+                inputs=[{"name": "frames", "type": "storage", "description": "d"}])
+    v = LibraryStore(tmp_path / "lib").add(spec, proposal=None, proposed_by="o", proposed_at=1.0, approved_by="o")
+    t = LibraryNodeType(v, FakeEnvs(), SecretStore(tmp_path / "s.json"))
+    assert t.storage_override is None
+    t.storage_override = [StorageMount("frames", folder, "/storage/frames", True, 1024 ** 3, "managed")]
+
+    class NoWires(Ctx):
+        def storage_mounts(self, node_type, config):
+            raise AssertionError("the override is used instead")
+
+    assert await t.run(NoWires(), {}, t.Config()) == {"out": 1}
+    assert (folder / "a.txt").read_text() == "hi"

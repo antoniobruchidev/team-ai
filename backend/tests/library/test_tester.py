@@ -686,3 +686,172 @@ async def test_a_waiting_test_carries_its_local_overlaps_for_the_canvas(w, tmp_p
 async def test_a_waiting_test_that_cannot_be_read_has_no_overlaps(w):
     assert w.tester.overlaps({"target": {}}) == []
     assert w.tester.overlaps({"target": {"library": {"name": "gone", "version": 3}}}) == []
+
+
+# --- storage -------------------------------------------------------------------
+
+
+class Gate:
+    def __init__(self, texts):
+        self.texts = set(texts)
+
+    def is_approved(self, text):
+        return text in self.texts
+
+
+class Workflows:
+    def __init__(self, wfs):
+        self.wfs = wfs
+
+    def load(self, slug):
+        return self.wfs[slug]
+
+
+def _storage(w, tmp_path, nodes=()):
+    """Give the world settings, the builtin Storage type, a workflow of these nodes and a gate approving them."""
+    from app.engine.graph import Workflow
+    from app.nodes.builtin import register_builtin
+
+    (tmp_path / "tokens").mkdir(exist_ok=True)
+    settings = Settings(data_dir=tmp_path / "data", tokens_dir=tmp_path / "tokens")
+    register_builtin(w.registry)
+    w.manager.settings = settings
+    texts = [t for n in nodes for t in w.registry.get(n.type).code_texts(w.registry.parse_config(n.type, n.config))]
+    w.manager.code_gate = Gate(texts)
+    w.tester.workflows = Workflows({SLUG: Workflow(name="W", slug=SLUG, nodes=list(nodes), edges=[])})
+    return settings.data_dir / "test-scratch"
+
+
+def _photos(tmp_path):
+    from app.engine.graph import Node
+
+    media = tmp_path / "media"
+    media.mkdir()
+    (media / "a.txt").write_text("hello")
+    return Node(id="s1", type="storage", title="Photos", config={"kind": "folder", "path": str(media),
+                                                                  "access": "read-write"})
+
+
+def stored(code, ports=("frames",), **over):
+    inputs = [{"name": "x", "description": "a number"}] + [
+        {"name": p, "type": "storage", "description": "a folder"} for p in ports]
+    return spec(inputs=inputs, code=code, **over)
+
+
+WRITES = "open(inputs['frames'] + '/out.png', 'wb').write(b'png')\ny = inputs['x'] * 2"
+
+
+async def test_a_test_with_unnamed_storage_runs_at_once_and_lists_what_it_wrote(w, tmp_path):
+    scratch = _storage(w, tmp_path)
+    started = await w.tester.submit(SLUG, request(target={"spec": stored(WRITES).model_dump()}))
+    assert started["status"] == "running" and w.escalations.opened == []
+    row = await done(w, started["id"])
+    assert row["status"] == "passed", row["error"]
+    assert row["written"] == {"frames": [{"name": "out.png", "size": 3}]}
+    assert not (scratch / str(started["id"])).exists()
+    assert list(scratch.iterdir()) == []  # nor the folder submit checked with
+
+
+async def test_a_test_without_storage_records_nothing_written(w):
+    row = await done(w, (await w.tester.submit(SLUG, request()))["id"])
+    assert row["status"] == "passed" and row["written"] is None
+
+
+async def test_a_test_reading_real_storage_waits_and_the_page_names_it(w, tmp_path):
+    photos = _photos(tmp_path)
+    _storage(w, tmp_path, [photos])
+    code = "y = open(inputs['media'] + '/a.txt').read()"
+    req = request(target={"spec": stored(code, ports=("media",)).model_dump()}, expected={"y": {"equals": "hello"}},
+                  storage={"media": "s1"})
+    started = await w.tester.submit(SLUG, req)
+    assert started["status"] == "waiting"
+    [page] = w.escalations.opened
+    assert "Reads your files: media ← Photos (a folder you chose), read-only. " in page["text"]
+    assert str(tmp_path) not in page["text"]  # the path itself is never shown
+    assert await w.tester.decide(started["id"], True, "telegram") is True
+    row = await done(w, started["id"])
+    assert row["status"] == "passed", row["error"]
+    assert row["written"] == {}  # the real folder is read-only: nothing is listed from it
+
+
+async def test_the_page_says_a_managed_folder_and_the_need_lists_the_reads(w):
+    from app.library.test_storage import StorageRead
+
+    s = stored("y = 1", ports=("media",))
+    need = w.tester.approval_needed(s, draft=True, reads=[StorageRead("media", "s2", "s2", "managed")])
+    assert need["storage"] == [{"port": "media", "storage_id": "s2", "title": "s2", "kind": "managed"}]
+    assert "Reads your files: media ← s2 (managed folder), read-only. " in w.tester._approval_text(SLUG, s, need)
+    assert w.tester.approval_needed(s, draft=True, reads=[]) is None
+
+
+async def test_the_scratch_folder_goes_when_the_test_errors(w, tmp_path):
+    scratch = _storage(w, tmp_path)
+    code = "open(inputs['frames'] + '/half.png', 'wb').write(b'pn')\nraise RuntimeError('boom')"
+    started = await w.tester.submit(SLUG, request(target={"spec": stored(code).model_dump()}))
+    row = await done(w, started["id"])
+    assert row["status"] == "error" and "boom" in row["error"]
+    assert row["written"] == {"frames": [{"name": "half.png", "size": 2}]}
+    assert not (scratch / str(started["id"])).exists()
+
+
+async def test_the_scratch_folder_goes_when_the_test_is_stopped(w, tmp_path):
+    scratch = _storage(w, tmp_path)
+    code = "import time\nopen(inputs['frames'] + '/a', 'w').write('1')\ntime.sleep(30)\ny = 4"
+    started = await w.tester.submit(SLUG, request(target={"spec": stored(code).model_dump()}))
+    folder = scratch / str(started["id"]) / "frames"
+    for _ in range(200):
+        if (folder / "a").exists():
+            break
+        await asyncio.sleep(0.05)
+    row = await w.tester.get(started["id"])
+    await w.manager.stop(row["run_id"])
+    row = await done(w, started["id"])
+    assert row["status"] == "error" and row["written"] == {"frames": [{"name": "a", "size": 1}]}
+    assert not (scratch / str(started["id"])).exists()
+
+
+async def test_the_scratch_folder_goes_when_a_test_cannot_start(w, tmp_path, monkeypatch):
+    scratch = _storage(w, tmp_path)
+
+    async def broken(wf, **kw):
+        raise RuntimeError("no runs today")
+
+    monkeypatch.setattr(w.manager, "start", broken)
+    started = await w.tester.submit(SLUG, request(target={"spec": stored(WRITES).model_dump()}))
+    assert started["status"] == "error"
+    row = await w.tester.get(started["id"])
+    assert row["written"] == {"frames": []}
+    assert list(scratch.iterdir()) == []
+
+
+async def test_recover_removes_leftover_scratch(w, tmp_path):
+    scratch = _storage(w, tmp_path)
+    (scratch / "99" / "frames").mkdir(parents=True)
+    (scratch / "99" / "frames" / "left.png").write_bytes(b"x")
+    await w.tester.recover()
+    assert not scratch.exists()
+
+
+async def test_a_library_version_test_gets_its_storage(w, tmp_path):
+    scratch = _storage(w, tmp_path)
+    version = w.library.add(stored(WRITES), proposal=None, proposed_by="o", proposed_at=1.0, approved_by="o")
+    w.registry.register_library(LibraryNodeType(version, w.envs, w.secrets, w.services))
+    started = await w.tester.submit(SLUG, request(target={"library": {"name": "probe", "version": 1}}))
+    row = await done(w, started["id"])
+    assert row["status"] == "passed", row["error"]
+    assert row["written"] == {"frames": [{"name": "out.png", "size": 3}]}
+    assert not (scratch / str(started["id"])).exists()
+    assert w.registry.get("lib:probe@1").storage_override is None  # the registered type is untouched
+
+
+async def test_unknown_storage_port_is_refused_before_storing(w, tmp_path):
+    scratch = _storage(w, tmp_path, [_photos(tmp_path)])
+    target = {"spec": stored(WRITES).model_dump()}
+    with pytest.raises(TestError) as e:
+        await w.tester.submit(SLUG, request(target=target, storage={"nope": "s1"}))
+    assert str(e.value) == "Probe has no Storage port nope"
+    with pytest.raises(TestError) as e:
+        await w.tester.submit(SLUG, request(target=target, storage={"frames": "zz"}))
+    assert str(e.value) == "zz is not a Storage node of this workflow"
+    assert await w.store.test_list(SLUG) == [] and w.escalations.opened == []
+    assert not scratch.exists() or list(scratch.iterdir()) == []

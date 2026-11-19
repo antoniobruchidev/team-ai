@@ -96,3 +96,25 @@ async def test_a_node_tests_table_made_before_granted_gets_it(tmp_path):
         assert (await migrated.test_get(1))["granted"] == {"lan": True, "host_ports": [11434]}
     finally:
         await migrated.close()
+
+
+async def test_a_node_tests_table_made_before_written_gets_it(tmp_path):
+    path = tmp_path / "old.sqlite"
+    con = sqlite3.connect(path)
+    con.executescript(
+        "CREATE TABLE node_tests (id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL,"
+        " body TEXT NOT NULL, spec_hash TEXT, status TEXT NOT NULL, run_id TEXT, outputs TEXT, checks TEXT,"
+        " reached TEXT, log TEXT, error TEXT, cost REAL NOT NULL DEFAULT 0, created REAL NOT NULL,"
+        " decided_at REAL, via TEXT, finished_at REAL, granted TEXT);"
+        "INSERT INTO node_tests (workflow_slug, body, status, created) VALUES ('flow', '{}', 'passed', 1.0);"
+    )
+    con.commit()
+    con.close()
+    migrated = RunStore(path)
+    await migrated.open()
+    try:
+        assert (await migrated.test_get(1))["written"] is None
+        await migrated.test_update(1, written={"frames": [{"name": "out.png", "size": 3}]})
+        assert (await migrated.test_get(1))["written"] == {"frames": [{"name": "out.png", "size": 3}]}
+    finally:
+        await migrated.close()
