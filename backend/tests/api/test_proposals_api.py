@@ -640,3 +640,26 @@ def test_every_folder_is_on_the_page_before_the_operator_text(client, operator, 
     assert f"folder: {real.resolve()} (read-write)" in msg
     assert msg.count("folder: ") == len(ports)
     assert msg.index("folder: ") < msg.rindex("folder: ") < msg.index("Node: ") < msg.index("Reach: ")
+
+
+def test_a_code_proposal_can_name_a_node_inside_a_box(client, operator):
+    box = {"id": "b1", "type": "group", "title": "Box", "config": {
+        "nodes": [PY], "edges": [],
+        "inputs": [{"name": "input", "targets": [["py", "input"]]}],
+        "outputs": [{"name": "result", "node": "py", "port": "result"}]}}
+    wf = save(client, "Flow", [{"id": "src", "type": "text", "config": {"text": "hi"}}, box],
+              [edge(1, "src", "text", "b1", "input"), edge(2, "b1", "result", "goal", "result")])
+    for n in wf["nodes"]:
+        if n["id"] == "b1":
+            n["config"]["nodes"][0]["config"]["code"] = "result = inputs['input'] + '?'"
+    assert operator.put("/api/workflows/flow", json=wf).status_code == 200
+    run = start(client, "flow")
+    assert wait_status(client, run["id"], "completed", "failed")["run"]["status"] == "failed"
+    r = _propose_code(operator, node_id="b1.py")
+    assert r.status_code == 201, r.text
+    [page] = client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal")
+    assert "Node: Box › Shouter (b1.py). " in page["text"]
+    assert client.post(f"/api/proposals/{r.json()['id']}/approve").status_code == 200
+    ok = start(client, "flow")
+    body = wait_status(client, ok["id"], "completed", "failed")
+    assert body["run"]["status"] == "completed" and body["run"]["goal_result"] == "hi?"

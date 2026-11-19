@@ -11,6 +11,7 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
 
 from app.api.limits import LimitsRequest, ceiling_problem
+from app.engine.boxes import unpack
 from app.engine.wiring import storage_wiring, texts_for_node
 from app.library.envs import EnvError
 from app.library.node import publish_version
@@ -596,9 +597,22 @@ class ProposalService:
                 return text
         return text
 
+    def _code_node(self, wf, node_id: str):
+        """(graph, node) for a proposal's node: a canvas node, or one inside a box by its path id
+        (`b1.py`), found in the graph the box unpacks into, whose wires are the ones it runs with.
+        Approval is by text, so approving the proposal approves the inner node."""
+        node = next((n for n in wf.nodes if n.id == node_id), None)
+        if node is None:
+            try:
+                wf = unpack(wf, self.registry).workflow
+            except ValueError:  # boxes that do not unpack hold no node to find
+                return wf, None
+            node = next((n for n in wf.nodes if n.id == node_id), None)
+        return wf, node
+
     def _code_config(self, slug: str, proposal: CodeProposal):
         wf = self.workflow_store.load(slug)
-        node = next(n for n in wf.nodes if n.id == proposal.node_id)
+        _, node = self._code_node(wf, proposal.node_id)
         return self.registry.get(node.type), self.registry.parse_config(node.type, node.config)
 
     def _code_target(self, slug: str, proposal: CodeProposal) -> tuple[str, list[str], str]:
@@ -606,7 +620,8 @@ class ProposalService:
             wf = self.workflow_store.load(slug)
         except (FileNotFoundError, ValueError):
             raise ProposalError(f"no workflow {slug}")
-        node = next((n for n in wf.nodes if n.id == proposal.node_id), None)
+        inside = not any(n.id == proposal.node_id for n in wf.nodes)
+        wf, node = self._code_node(wf, proposal.node_id)
         if node is None:
             raise ProposalError(f"no node {proposal.node_id} in the saved workflow")
         try:
@@ -621,7 +636,9 @@ class ProposalService:
             raise ProposalError(f"the code of node {node.id} is already approved")
         if proposal.case.effect != node_type.effect(config):
             raise ProposalError("case.effect must equal the node's saved effect")
-        return node.title or node.id, texts, folder_text(wf, node, self.registry)
+        # An inner node's title already names its box (`Box › Shouter`); its path says which one.
+        title = f"{node.title or node.id} ({node.id})" if inside else node.title or node.id
+        return title, texts, folder_text(wf, node, self.registry)
 
     async def get(self, id: int) -> dict:
         row = await self.run_store.proposal_get(id)
