@@ -101,6 +101,19 @@ describe('palette registry families', () => {
     expect(group.querySelector('details .library-item')?.textContent).toBe('template-picker[runpod][v7]')
   })
 
+  it('orders named families alphabetically, unsorted last', () => {
+    useWorkflow.setState({
+      registry: [
+        reg('zeta-one', 1, 'zeta', 'one'),
+        reg('loose', 1, null, null),
+        reg('alpha-one', 1, 'alpha', 'one'),
+      ],
+    })
+    render(<Library />)
+    const group = screen.getByText('library').closest('.library-group') as HTMLElement
+    expect([...group.querySelectorAll('.library-subfamily')].map((e) => e.textContent)).toEqual(['alpha', 'zeta', 'unsorted'])
+  })
+
   it('search matches a registry name', async () => {
     setup()
     render(<Library />)

@@ -413,7 +413,6 @@ describe('Proposal providers and limits', () => {
     const p: Proposal = {
       ...code(8), kind: 'registry', code: null,
       body: {
-        case: undefined as never,
         assign: { 'tp-runpod': { family: 'template-picker', variant: 'runpod' } },
         families: { 'template-picker': 'Pick a pod template' },
         reason: 'group the pickers',
@@ -425,10 +424,50 @@ describe('Proposal providers and limits', () => {
     expect(screen.getByText('group the pickers')).toBeInTheDocument()
   })
 
-  it('node proposal shows its registry family and variant', async () => {
-    const p = node(9, { body: { case: CASE, spec: SPEC, replaces: null, family: 'shouters', variant: 'loud' } })
+  it('node proposal shows the registry name the version gets', async () => {
+    const p = node(9, {
+      body: { case: CASE, spec: SPEC, replaces: null, family: 'shouters', variant: 'loud' },
+      registry_name: 'shouters[loud][v1]',
+    })
     await open(p, /add node Shout/)
     const dd = (await screen.findByText('Registry', { selector: 'dt' })).nextElementSibling
-    expect(dd?.textContent).toBe('shouters[loud]')
+    expect(dd?.textContent).toBe('shouters[loud][v1]')
+  })
+
+  it('a new version without family shows the registry name it keeps', async () => {
+    const p = node(10, { body: { case: CASE, spec: SPEC, replaces: 1 }, registry_name: 'shouters[loud][v2]' })
+    vi.mocked(api.libraryVersion).mockResolvedValue({ spec: SPEC, version: 1 })
+    await open(p, /change Shout/)
+    const dd = (await screen.findByText('Registry', { selector: 'dt' })).nextElementSibling
+    expect(dd?.textContent).toBe('shouters[loud][v2]')
+  })
+
+  it('node proposal shows a new family description', async () => {
+    const p = node(11, {
+      body: { case: CASE, spec: SPEC, replaces: null, family: 'shouters', variant: 'loud', family_description: 'Shouts text' },
+      registry_name: 'shouters[loud][v1]',
+    })
+    await open(p, /add node Shout/)
+    const dd = (await screen.findByText('New family', { selector: 'dt' })).nextElementSibling
+    expect(dd?.textContent).toBe('shouters: Shouts text')
+  })
+
+  it('registry proposal shows a moved node and a changed family as changes', async () => {
+    const p: Proposal = {
+      ...code(12), kind: 'registry', code: null,
+      body: {
+        assign: { runpod: { family: 'pods', variant: 'runpod' } },
+        families: { pods: 'Starts pods', 'image-render': 'New words' },
+        was: { runpod: { family: 'image-render', variant: 'comfyui' } },
+        families_was: { 'image-render': 'Old words' },
+        reason: 'pods are their own thing',
+      },
+    }
+    await open(p, /sort library nodes into the registry/)
+    expect(await screen.findByText('runpod → pods[runpod] (was image-render[comfyui])')).toBeInTheDocument()
+    const added = screen.getByLabelText('New families')
+    expect(added.textContent).toBe('podsStarts pods')
+    const changed = screen.getByLabelText('Changed families')
+    expect(changed.textContent).toBe('image-render"New words" (was "Old words")')
   })
 })

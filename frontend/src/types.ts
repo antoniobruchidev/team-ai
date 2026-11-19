@@ -387,7 +387,8 @@ export interface Proposal {
   workflow_slug: string
   kind: 'code' | 'node' | 'limits' | 'registry'
   body: {
-    case: ProposalCase
+    /** Absent on a limits or registry proposal. */
+    case?: ProposalCase
     node_id?: string
     spec?: LibrarySpec
     replaces?: number | null
@@ -404,6 +405,9 @@ export interface Proposal {
     /** A registry proposal: each library name's new family and variant, and the new families' descriptions. */
     assign?: Record<string, { family: string; variant: string }>
     families?: Record<string, string>
+    /** A registry proposal, as the registry stood when it was made: the entries it moves, the descriptions it changes. */
+    was?: Record<string, { family: string; variant: string }>
+    families_was?: Record<string, string>
   }
   code: string[] | null
   status: ProposalStatus
@@ -414,6 +418,8 @@ export interface Proposal {
   via: string | null
   /** A node proposal's declared services; a decided one may carry only `{id, state}` for a deleted service. */
   services?: ProposalService[]
+  /** A node proposal: the registry name its version gets, e.g. `image-render[comfyui][v2]`. */
+  registry_name?: string
 }
 
 export interface ServiceFields {

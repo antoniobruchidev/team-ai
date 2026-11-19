@@ -207,8 +207,23 @@ function LimitsFacts({ proposal, now }: { proposal: Proposal; now: { budget_usd:
   )
 }
 
+function FamilyList({ label, families, was = {} }: { label: string; families: [string, string][]; was?: Record<string, string> }) {
+  if (families.length === 0) return null
+  return (
+    <dl className="pp-facts" aria-label={label}>
+      {families.map(([family, description]) => (
+        <Fragment key={family}>
+          <dt>{family}</dt>
+          <dd>{family in was ? `"${description}" (was "${was[family]}")` : description}</dd>
+        </Fragment>
+      ))}
+    </dl>
+  )
+}
+
 function RegistryFacts({ proposal }: { proposal: Proposal }) {
-  const { assign = {}, families = {}, reason } = proposal.body
+  const { assign = {}, families = {}, was = {}, families_was = {}, reason } = proposal.body
+  const listed = Object.entries(families)
   return (
     <>
       <dl className="pp-facts">
@@ -221,19 +236,13 @@ function RegistryFacts({ proposal }: { proposal: Proposal }) {
       </dl>
       <ul aria-label="Assignments">
         {Object.entries(assign).map(([name, a]) => (
-          <li key={name}>{`${name} → ${a.family}[${a.variant}]`}</li>
+          <li key={name}>
+            {`${name} → ${a.family}[${a.variant}]${name in was ? ` (was ${was[name].family}[${was[name].variant}])` : ''}`}
+          </li>
         ))}
       </ul>
-      {Object.keys(families).length > 0 && (
-        <dl className="pp-facts" aria-label="New families">
-          {Object.entries(families).map(([family, description]) => (
-            <Fragment key={family}>
-              <dt>{family}</dt>
-              <dd>{description}</dd>
-            </Fragment>
-          ))}
-        </dl>
-      )}
+      <FamilyList label="New families" families={listed.filter(([f]) => !(f in families_was))} />
+      <FamilyList label="Changed families" families={listed.filter(([f]) => f in families_was)} was={families_was} />
     </>
   )
 }
@@ -328,10 +337,16 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
             <dd>{proposal.workflow_slug}</dd>
             <dt>Wants to</dt>
             <dd>{what(proposal)}</dd>
-            {proposal.body.family && (
+            {proposal.registry_name && (
               <>
                 <dt>Registry</dt>
-                <dd>{`${proposal.body.family}[${proposal.body.variant}]`}</dd>
+                <dd>{proposal.registry_name}</dd>
+              </>
+            )}
+            {proposal.body.family && proposal.body.family_description && (
+              <>
+                <dt>New family</dt>
+                <dd>{`${proposal.body.family}: ${proposal.body.family_description}`}</dd>
               </>
             )}
             <dt>Reach</dt>
