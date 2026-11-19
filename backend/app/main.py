@@ -23,6 +23,7 @@ from app.github.watch import Watcher, live_check, startup_head
 from app.library.envs import LibraryEnvs
 from app.library.node import LibraryNodeType
 from app.library.proposals import ProposalService
+from app.library.registry_index import RegistryIndex
 from app.library.store import LibraryStore
 from app.nodes.builtin import register_builtin
 from app.nodes.builtin.codespace import CodespaceNode
@@ -310,6 +311,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.tokens = TokenStore(app.state.settings.tokens_dir)
     app.state.secrets = SecretStore(app.state.settings.tokens_dir / "secrets.json")
     app.state.library = LibraryStore(settings.data_dir / "library")
+    app.state.registry_index = RegistryIndex(settings.data_dir / "library" / "registry.json")
     app.state.library_envs = LibraryEnvs(settings.data_dir / "library-envs")
     app.state.library_lock = asyncio.Lock()
     app.state.voice_busy = set()
