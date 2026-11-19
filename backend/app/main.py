@@ -181,9 +181,10 @@ async def lifespan(app: FastAPI):
                         app.state.secrets, app.state.service_catalog, escalations, wake)
         app.state.tester = tester
         try:
+            await tester.recover()  # after mark_interrupted, so these wakes are not closed with the runs
             await tester.prune()
         except Exception:  # noqa: BLE001 - old test records left over must not stop the app
-            log.exception("pruning node tests failed")
+            log.exception("recovering or pruning node tests failed")
 
         async def on_decision(kind: str, ref: int, approved: bool) -> bool:
             """A tap on a page's Approve/Reject; True when it decided. A repeated or stale tap

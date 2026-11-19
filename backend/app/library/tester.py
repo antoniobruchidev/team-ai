@@ -32,6 +32,7 @@ KEEP_S = 30 * 24 * 3600  # a test record is kept this long, longer while a pendi
 NODE_ID = "test"
 KEYS_MAX, SERVICES_MAX = 600, 1500
 NO_LAN = "a test never opens the home network or this machine's ports"
+RESTARTED = "TeamAI restarted before the test ended"
 
 
 class TestError(ValueError):
@@ -201,8 +202,10 @@ class Tester:
                 await self.run_store.test_update(id, status="running", decided_at=now, via=via)
             else:
                 await self.run_store.test_update(id, status="rejected", decided_at=now, via=via, finished_at=now)
-        if self.escalations is not None:
+        try:
             await self.escalations.close_ref("test", id, via)
+        except Exception:  # noqa: BLE001 - the decision stands: the test must still start or end
+            log.exception("test %s: could not stop paging for it", id)
         slug = row["workflow_slug"]
         if not approved:
             await self._wake(slug, "", id, "rejected")
@@ -220,6 +223,14 @@ class Tester:
         if row is None:
             raise TestError(f"no test {id}")
         return row
+
+    async def recover(self) -> int:
+        """At startup: a test left running by a crash or kill has no run any more. It ends as an
+        error and the Operator is told, once per test. How many ended."""
+        ended = await self.run_store.test_end_running(RESTARTED)
+        for row in ended:
+            await self._wake(row["workflow_slug"], row["run_id"] or "", row["id"], "error")
+        return len(ended)
 
     async def prune(self) -> int:
         """Delete tests older than KEEP_S, except those a pending node proposal names."""

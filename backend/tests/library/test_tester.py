@@ -364,3 +364,31 @@ def test_the_app_routes_a_test_tap_to_the_tester(client):
     assert client.portal.call(esc.on_callback, f"tst:r:{started['id']}") == "Rejected"
     assert client.portal.call(tester.get, started["id"])["status"] == "rejected"
     assert client.portal.call(esc.on_callback, f"tst:a:{started['id']}") == "Already decided"
+
+
+async def test_a_test_left_running_by_a_restart_ends_as_an_error(w):
+    stuck = await w.store.test_add(SLUG, {"a": 1}, None, "running")
+    await w.store.test_update(stuck, run_id="r1")
+    waiting = await w.store.test_add(SLUG, {"a": 2}, None, "waiting")
+    assert await w.store.test_open_count(SLUG) == 2
+    assert await w.tester.recover() == 1
+    row = await w.tester.get(stuck)
+    assert row["status"] == "error" and row["error"] == "TeamAI restarted before the test ended"
+    assert row["finished_at"] is not None
+    assert (await w.tester.get(waiting))["status"] == "waiting"  # its decision still stands
+    assert await w.store.test_open_count(SLUG) == 1
+    assert w.wake.woken == [{"slug": SLUG, "run_id": "r1", "port": TEST_END, "iteration": None,
+                             "value": {"test_id": stuck, "status": "error"}, "mode": "edit"}]
+    assert await w.tester.recover() == 0 and len(w.wake.woken) == 1
+
+
+async def test_a_failing_page_close_does_not_strand_an_approved_test(w):
+    async def broken(kind, ref, via):
+        raise RuntimeError("bot down")
+
+    w.escalations.close_ref = broken
+    started = await w.tester.submit(SLUG, request(target=draft(secrets=["TOKEN"], code="y = 4")))
+    w.secrets.set("TOKEN", "tok-123456")
+    assert await w.tester.decide(started["id"], True, "telegram") is True
+    row = await done(w, started["id"])
+    assert row["status"] == "passed" and row["run_id"] is not None

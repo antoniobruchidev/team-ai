@@ -1089,6 +1089,18 @@ class RunStore:
         return cur.rowcount
 
     @_serialized
+    async def test_end_running(self, error: str) -> list[dict]:
+        """At boot: no test run survives a restart. Every running test ends as an error; returns
+        the ended ones (id, workflow_slug, run_id)."""
+        async with self.db.execute(
+            "UPDATE node_tests SET status = 'error', error = ?, finished_at = ? WHERE status = 'running'"
+            " RETURNING id, workflow_slug, run_id", (error, time.time()),
+        ) as cur:
+            ended = [dict(r) for r in await cur.fetchall()]
+        await self.db.commit()
+        return sorted(ended, key=lambda r: r["id"])
+
+    @_serialized
     async def test_open_count(self, slug: str) -> int:
         async with self.db.execute(
             "SELECT COUNT(*) FROM node_tests WHERE workflow_slug = ? AND status IN ('waiting', 'running')", (slug,)
