@@ -550,6 +550,9 @@ export interface ProposalService extends ServiceFields {
   provider_state?: 'existing' | 'new' | null
   /** The sites the service may reach, when known. */
   sites?: string[]
+  /** A local service: no price; `where` says where it is. */
+  local?: boolean
+  where?: string
 }
 
 /** A row of the tickets list; an unreadable file has only `id` (null when the name has no number), `file` and the status. */
@@ -710,9 +713,46 @@ export interface ProviderBody {
   create?: boolean
 }
 
+export type LocalSettingValue = string | number | boolean
+
+export interface LocalServiceEntry {
+  id: string
+  title: string
+  address: string
+  note: string
+  settings: Record<string, LocalSettingValue>
+  key: string | null
+  test_settings: Record<string, LocalSettingValue>
+  test_key: string | null
+  tests: 'key' | 'open'
+  host: string
+  port: number
+  /** Where it is: `this machine`, or the network it sits on. */
+  where: string
+  key_state: ServiceKeyState
+  test_key_state: ServiceKeyState
+  /** Why its tests cannot run yet; null when they can. */
+  test_problem: string | null
+  /** Why a real run cannot use it yet; null when it can. */
+  run_problem: string | null
+}
+
+export interface LocalServiceBody {
+  title: string
+  address: string
+  note: string
+  settings: Record<string, LocalSettingValue>
+  key: string | null
+  test_settings: Record<string, LocalSettingValue>
+  test_key: string | null
+  tests: 'key' | 'open'
+  create?: boolean
+}
+
 export interface ServicesResponse {
   providers: ProviderEntry[]
   services: ServiceEntry[]
+  local_services?: LocalServiceEntry[]
   errors: string[]
 }
 

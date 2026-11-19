@@ -360,6 +360,15 @@ describe('Proposal providers and limits', () => {
     expect(li.textContent).toContain('RunPod (new) 1× NVIDIA GeForce RTX 4090, $0.69/h, started and stopped by TeamAI')
   })
 
+  it('a local service shows its title and where it is', async () => {
+    const p = node(1, {
+      services: [{ id: 'redis', title: 'Redis', state: 'existing', local: true, where: 'this machine', note: 'a cache' }],
+    })
+    await open(p, /add node Shout/)
+    const li = await screen.findByTestId('pp-service-redis')
+    expect(li.textContent).toContain('Redis (local, this machine)')
+  })
+
   it('runpod key not in Secrets', async () => {
     const p = node(1, {
       body: {

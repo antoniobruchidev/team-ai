@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from 'react'
 import { api } from '../../api/client'
 import { useServices } from '../../store/services'
 import type { ModelSource, ProviderEntry, ProviderKind, ServiceEntry } from '../../types'
+import { LocalServicesSection } from './LocalServicesSection'
 import { DOLLARS_ERR, PriceInput } from './PriceInput'
 import { SERVICE_KEY_CHIP } from './prices'
 
@@ -508,6 +509,7 @@ export function ServicesTab() {
           <ProviderGroup services={data.services.filter((s) => !s.provider || !data.providers.some((p) => p.id === s.provider))} />
         </div>
       )}
+      <LocalServicesSection />
       <div className="settings-hint">USD per hour, or per the unit shown.</div>
     </div>
   )
