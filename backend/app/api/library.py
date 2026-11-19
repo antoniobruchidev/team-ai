@@ -1,3 +1,4 @@
+import logging
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -6,11 +7,12 @@ from fastapi.responses import JSONResponse
 from app.api.identity import Principal, principal, require_owner
 from app.library.envs import EnvError, pins_key
 from app.library.node import publish_version
-from app.library.registry_index import UNSORTED, display_name
+from app.library.registry_index import UNSORTED, RegistryError, display_name
 from app.library.spec import LibrarySpec
 from app.nodes.builtin.python_code import PythonCode, PythonCodeConfig
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 
 UNSORTED_DESCRIPTION = "Library nodes not sorted into a family yet"
 
@@ -132,5 +134,10 @@ async def delete_version(
         return JSONResponse({"used_by": used}, status_code=409)
     state.library.delete(name, version)
     state.registry.unregister(found.type_key)
+    if state.library.latest(name) is None:  # the last version: the name leaves the registry
+        try:
+            state.registry_index.remove(name)
+        except RegistryError as exc:  # the version is gone already; the stale entry is harmless
+            log.warning("library %s: registry entry not removed: %s", name, exc)
     state.library_envs.purge({pins_key(v.spec.packages) for v in state.library.versions()})
     return Response(status_code=204)

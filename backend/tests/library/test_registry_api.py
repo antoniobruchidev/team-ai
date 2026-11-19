@@ -120,3 +120,15 @@ def test_nodes_export_has_registry_name(reg):
     assert (lib()["family"], lib()["variant"]) == ("image-render", "comfyui")
     [row] = reg.get("/api/library").json()
     assert row["registry_name"] == "image-render[comfyui][v1]" and row["family"] == "image-render"
+
+
+def test_deleting_the_last_version_removes_the_entry(reg):
+    _publish(reg, "comfy")
+    _publish(reg, "comfy")
+    _assign(reg, "comfy", "image-render", "comfyui")
+    index = reg.app.state.registry_index
+    assert reg.delete("/api/library/comfy/2").status_code == 204
+    assert index.entry("comfy") == Entry(family="image-render", variant="comfyui")
+    assert reg.delete("/api/library/comfy/1").status_code == 204
+    assert index.entry("comfy") is None
+    assert index.families() == {"image-render": "Does things."}

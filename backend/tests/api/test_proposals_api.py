@@ -138,7 +138,8 @@ def test_a_node_proposal_adds_the_next_version_and_wakes_the_operator(client, op
     assert r.status_code == 201
     pid = r.json()["id"]
     [page] = client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal")
-    assert page["text"].startswith("wants to add library node shout. Registry: text-transform[upper][v1]. Effect: read. "
+    assert page["text"].startswith("wants to add library node shout. Registry: text-transform[upper][v1]. "
+                                   "New family text-transform: Changes text. Effect: read. "
                                    "Secrets: none. Packages: requests==2.32.3. Node: Shout. "
                                    "Reach: https://example.com. Why: ")
     assert client.get("/api/library").json() == []
@@ -226,7 +227,8 @@ def test_the_bot_buttons_decide_a_proposal(client, operator, envs, fake):
         assert time.monotonic() < deadline, "the proposal page was not sent"
         time.sleep(0.02)
     assert fake.sent[-1][1].count("tap Approve or Reject") == 1
-    assert fake.sent[-1][1].startswith("[flow] wants to add library node shout. Registry: text-transform[upper][v1]. Effect: read. ")
+    assert fake.sent[-1][1].startswith("[flow] wants to add library node shout. Registry: text-transform[upper][v1]. "
+                                       "New family text-transform: Changes text. Effect: read. ")
     fake.push_callback(chat_id=42, data=f"prop:a:{pid}", callback_id="c1")
     client.portal.call(fake.drain, svc)
     assert fake.answered[-1] == ("c1", "Approving - installing packages if any...")
@@ -388,7 +390,7 @@ def test_the_delivered_page_puts_the_risky_facts_first_and_fits_telegram(client,
     text = fake.sent[-1][1]
     assert len(text) < 4096
     assert text.startswith("[flow] wants to add library node shout. Registry: text-transform[upper][v1]. "
-                           "Effect: write. Secrets: SECRET_0, ")
+                           "New family text-transform: Changes text. Effect: write. Secrets: SECRET_0, ")
     assert f"Secrets: {', '.join(spec['secrets'])}. Packages:" in text
     assert (text.index("Effect: write") < text.index("Secrets:") < text.index("Packages:")
             < text.index(f"Node: {'T' * 79}…. Reach: {'r' * 300}. ") < text.index("Why:"))

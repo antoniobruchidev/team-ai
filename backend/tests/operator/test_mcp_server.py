@@ -811,3 +811,21 @@ async def test_mcp_use_version_refuses_builtin_node(api, owner):
     async with Session(HarnessMcp(api, "flow", None)) as s:
         res = await s.call("use_version", id="t", version=1)
         assert res["isError"] and "not a library node" in json.dumps(res)
+
+
+async def test_mcp_use_version_refuses_a_non_integer_version(app, api, owner):
+    await _library(app, owner, "comfy")
+    await _save(owner, [{"id": "c", "type": "lib:comfy@1", "config": {}}])
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        for bad in ("two", None, 1.5, True):
+            res = await s.call("use_version", id="c", version=bad)
+            assert res["isError"] and "version must be an integer" in json.dumps(res), (bad, res)
+    wf = (await owner.get("/api/workflows/flow")).json()["workflow"]
+    assert [n["type"] for n in wf["nodes"] if n["id"] == "c"] == ["lib:comfy@1"]
+
+
+def test_mcp_family_description_has_its_own_description():
+    from app.operator.mcp_server import TOOLS
+    props = TOOLS["propose_node"][1]["properties"]
+    assert props["family_description"]["description"] == "One line on what the family does; only for a new family."
+    assert "family_description" not in props["family"]["description"]

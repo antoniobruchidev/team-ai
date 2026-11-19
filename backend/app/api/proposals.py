@@ -34,8 +34,8 @@ class Rejection(BaseModel):
 
 @router.post("/workflows/{slug}/proposals", status_code=201)
 async def submit(
-    slug: str, body: Annotated[CodeBody | NodeBody | LimitsBody | RegistryBody, Field(discriminator="kind")], request: Request,
-    p: Principal = Depends(require_write()),
+    slug: str, body: Annotated[CodeBody | NodeBody | LimitsBody | RegistryBody, Field(discriminator="kind")],
+    request: Request, p: Principal = Depends(require_write()),
 ) -> dict:
     try:
         return await request.app.state.proposals.submit(slug, body.kind, body.model_dump(mode="json", exclude={"kind"}))

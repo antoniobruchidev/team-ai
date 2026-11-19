@@ -230,7 +230,152 @@ def test_registry_proposal_too_many_nodes_refused(reg_client, operator, monkeypa
     for name in ("alpha", "beta"):
         _unsorted(reg_client, operator, name)
     monkeypatch.setattr("app.library.proposals.MAX_TEXT", 300)
-    big = {"alpha": {"family": "f" * 100, "variant": "v1"}, "beta": {"family": "f" * 100, "variant": "v2"}}
-    r = _sort(operator, big, {"f" * 100: "d"})
+    big = {"alpha": {"family": "f" * 60, "variant": "v1"}, "beta": {"family": "f" * 60, "variant": "v2"}}
+    r = _sort(operator, big, {"f" * 60: "d"})
     assert r.status_code == 422
     assert "too many nodes to show on one page" in r.json()["detail"]
+
+
+# --- final review fixes ---
+
+def _sorted_name(client, name, family="image-render", variant="comfyui", description="Renders images."):
+    """A library node that has a registry entry already."""
+    pid = _node(client.operator, name=name, family=family, variant=variant,
+                family_description=description).json()["id"]
+    _approve(client, pid)
+
+
+@pytest.fixture
+def sorted_client(reg_client, operator):
+    reg_client.operator = operator
+    return reg_client
+
+
+def test_registry_proposal_moves_a_sorted_name(sorted_client, operator):
+    _sorted_name(sorted_client, "runpod")
+    r = _sort(operator, {"runpod": {"family": "pods", "variant": "runpod"}}, {"pods": "Starts pods."})
+    assert r.status_code == 201, r.text
+    text = _page(sorted_client)
+    assert "runpod → pods[runpod] (was image-render[comfyui])" in text
+    row = _row(sorted_client, r.json()["id"])
+    assert row["body"]["was"] == {"runpod": {"family": "image-render", "variant": "comfyui"}}
+    assert _approve(sorted_client, r.json()["id"])["status"] == "approved"
+    assert _index(sorted_client).entry("runpod") == Entry(family="pods", variant="runpod")
+
+
+def test_node_proposal_still_refuses_a_move(sorted_client, operator):
+    _sorted_name(sorted_client, "picker", **{k: _PAIR[k] for k in ("family", "variant")},
+                 description=_PAIR["family_description"])
+    r = _node(operator, replaces=1, family="pods", variant="runpod", family_description="Starts pods.")
+    assert r.status_code == 422
+    assert "is already template-picker[runpod]" in r.json()["detail"]
+
+
+def test_registry_proposal_family_keys_validated(reg_client, operator):
+    _unsorted(reg_client, operator, "runpod")
+    for bad in ("Not A Slug", "unsorted", "f" * 65):
+        r = _sort(operator, {"runpod": _COMFY}, {"image-render": "Renders.", bad: "d"})
+        assert r.status_code == 422, bad
+        assert r.json()["detail"][0]["loc"][:3] == ["body", "registry", "families"], r.text
+    many = {f"fam-{i}": "d" for i in range(201)}
+    r = _sort(operator, {"runpod": _COMFY}, {"image-render": "Renders.", **many})
+    assert r.status_code == 422
+    assert r.json()["detail"][0]["loc"][:3] == ["body", "registry", "families"], r.text
+
+
+def test_registry_proposal_unused_family_refused(reg_client, operator):
+    _unsorted(reg_client, operator, "runpod")
+    r = _sort(operator, {"runpod": _COMFY}, {"image-render": "Renders.", "ghost": "Nothing uses it."})
+    assert r.status_code == 422
+    assert "family ghost is not used" in r.json()["detail"]
+
+
+def test_registry_proposal_shows_new_and_changed_families(sorted_client, operator):
+    _sorted_name(sorted_client, "runpod", description="Old words.")
+    _unsorted(sorted_client, operator, "tts")
+    r = _sort(operator, {"tts": {"family": "audio", "variant": "speech"}},
+              {"audio": "Makes sound.", "image-render": "New words."})
+    assert r.status_code == 201, r.text
+    text = _page(sorted_client)
+    assert "New family audio: Makes sound." in text
+    assert 'family image-render: "New words." (was "Old words.")' in text
+    body = _row(sorted_client, r.json()["id"])["body"]
+    assert body["families_was"] == {"image-render": "Old words."}
+    assert _approve(sorted_client, r.json()["id"])["status"] == "approved"
+    assert _index(sorted_client).families()["image-render"] == "New words."
+
+
+def test_registry_proposal_refused_when_no_room_for_the_reason(reg_client, operator, monkeypatch):
+    from app.library import proposals as mod
+    _unsorted(reg_client, operator, "runpod")
+    head = "flow: wants to sort library nodes into the registry: "
+    sorted_ = "runpod → image-render[comfyui]. New family image-render: Renders images"
+    # exactly the room for the facts, with the escalation's `[flow] ` prefix: none left for the reason
+    monkeypatch.setattr(mod, "MAX_TEXT", mod.PAGE_RESERVE + len("flow") + 3 + len(head) + len(sorted_)
+                        + len(". Why: "))
+    r = _sort(operator, {"runpod": _COMFY}, {"image-render": "Renders images."})
+    assert r.status_code == 422, r.text
+    assert "too many nodes to show on one page" in r.json()["detail"]
+
+
+def test_registry_approval_without_an_index_is_refused(reg_client, operator):
+    _unsorted(reg_client, operator, "runpod")
+    pid = _sort(operator, {"runpod": _COMFY}, {"image-render": "Renders images."}).json()["id"]
+    reg_client.app.state.proposals.registry_index = None
+    row = _approve(reg_client, pid)
+    assert row["status"] == "rejected"
+    assert "registry" in row["reason"]
+
+
+def test_corrupt_index_does_not_block_a_version_without_family(reg_client, operator):
+    _approve(reg_client, _node(operator, **_PAIR).json()["id"])
+    _index(reg_client).path.write_text("{not json")
+    r = _node(operator, replaces=1)
+    assert r.status_code == 201, r.text
+    assert _approve(reg_client, r.json()["id"])["status"] == "approved"
+    assert reg_client.app.state.library.latest("picker").version == 2
+    # the idempotent branch too: approving again after a crash publishes nothing more
+    proposals = reg_client.app.state.proposals
+    row = reg_client.portal.call(proposals.get, r.json()["id"])
+    assert reg_client.portal.call(proposals._apply, row) == {"type": "lib:picker@2", "version": 2}
+
+
+def test_reapprove_after_crash_when_the_pair_was_taken(reg_client, operator):
+    pid = _node(operator, **_PAIR).json()["id"]
+    _approve(reg_client, pid)
+    index = _index(reg_client)
+    raw = json.loads(index.path.read_text())
+    raw["entries"] = {"usurper": raw["entries"].pop("picker")}
+    index.path.write_text(json.dumps(raw))
+    proposals = reg_client.app.state.proposals
+    row = reg_client.portal.call(proposals.get, pid)
+    from app.library.registry_index import RegistryError
+    held = r"v1 of picker is published; template-picker\[runpod\] is now held by usurper"
+    with pytest.raises(RegistryError, match=held):
+        reg_client.portal.call(proposals._apply, row)
+
+
+def test_node_page_text_shows_a_new_family_description(reg_client, operator):
+    _node(operator, **_PAIR)
+    assert "New family template-picker: Picks a pod template. " in _page(reg_client)
+
+
+def test_node_row_has_the_registry_name_it_would_get(reg_client, operator):
+    first = _node(operator, **_PAIR).json()["id"]
+    assert _row(reg_client, first)["registry_name"] == "template-picker[runpod][v1]"
+    _approve(reg_client, first)
+    assert _row(reg_client, first)["registry_name"] == "template-picker[runpod][v1]"
+    second = _node(operator, replaces=1).json()["id"]
+    assert _row(reg_client, second)["registry_name"] == "template-picker[runpod][v2]"
+
+
+def test_registry_proposal_one_character_of_room_is_enough(reg_client, operator, monkeypatch):
+    from app.library import proposals as mod
+    _unsorted(reg_client, operator, "runpod")
+    head = "flow: wants to sort library nodes into the registry: "
+    sorted_ = "runpod → image-render[comfyui]. New family image-render: Renders images"
+    monkeypatch.setattr(mod, "MAX_TEXT", mod.PAGE_RESERVE + len("flow") + 3 + len(head) + len(sorted_)
+                        + len(". Why: ") + 1)
+    r = _sort(operator, {"runpod": _COMFY}, {"image-render": "Renders images."})
+    assert r.status_code == 201, r.text
+    assert _page(reg_client).startswith(head + sorted_ + ". Why: ")

@@ -57,7 +57,8 @@ INSTRUCTIONS_PLAIN = (
 _INT = {"type": "integer"}
 _STR = {"type": "string"}
 _ANY: dict = {}
-_REGISTRY_STR = {"type": "string", "description": "Registry family and variant (slugs); required for a new node. family_description only for a new family."}
+_REGISTRY_STR = {"type": "string", "description": "Registry family and variant (slugs); required for a new node."}
+_FAMILY_DESCRIPTION = {"type": "string", "description": "One line on what the family does; only for a new family."}
 _PORT_TYPE = {"type": "string", "enum": ["text", "json", "list", "documents", "messages", "number",
                                          "boolean", "storage", "any"]}
 _EFFECT = {"type": "string", "enum": ["read", "write"]}
@@ -240,7 +241,7 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                  "new_providers": {"type": "object", "additionalProperties": _schema(
                      {"title": _STR, "kind": {"type": "string", "enum": ["plain", "runpod"]}, "key": _STR})},
                  "timeout_minutes": {"type": "integer", "minimum": 1, "maximum": 1440},
-                 "family": _REGISTRY_STR, "variant": _REGISTRY_STR, "family_description": _REGISTRY_STR},
+                 "family": _REGISTRY_STR, "variant": _REGISTRY_STR, "family_description": _FAMILY_DESCRIPTION},
                 ("name", "title", "description", "inputs", "outputs", "code", "effect", "why", "reach")),
         True,
     ),
@@ -533,20 +534,22 @@ class HarnessMcp:
         raise ToolError(f"no family {family}")
 
     async def tool_use_version(self, id: str, version: int) -> dict:
+        if isinstance(version, bool) or not isinstance(version, int):
+            raise ToolError(f"version must be an integer, not {version!r}")
         kind = self._node(
             (await self._req("GET", self._wf_path))["workflow"], id)["type"]
         name, sep, _ = kind[len("lib:"):].rpartition("@") if kind.startswith("lib:") else ("", "", "")
         if not sep or not name:
             raise ToolError(f"node {id!r} is not a library node")
         try:
-            await self._req("GET", f"/api/library/{_p(name)}/{int(version)}")
+            await self._req("GET", f"/api/library/{_p(name)}/{version}")
         except ApiError as exc:
             if exc.status == 404:
                 raise ToolError(f"{name} has no version {version}") from None
             raise
 
         def mutate(wf: dict) -> dict:
-            self._node(wf, id)["type"] = f"lib:{name}@{int(version)}"
+            self._node(wf, id)["type"] = f"lib:{name}@{version}"
             return {"id": id}
 
         return await self._edit_graph(mutate)
