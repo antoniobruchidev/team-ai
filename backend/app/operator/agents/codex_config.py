@@ -29,6 +29,14 @@ def _flags(pairs: dict[str, str]) -> list[str]:
     return out
 
 
+def pane_overrides() -> list[str]:
+    """The pane's only `-c`: Codex's own right-click paste reads the desktop clipboard, which the
+    Operator user cannot open, and prints "clipboard text is unavailable" in red; off leaves the
+    paste to the terminal, which delivers it anyway. Not a permission override, which a remote
+    resume refuses."""
+    return _flags({"tui.right_click_paste": json.dumps("off")})
+
+
 def _safety(mode: str, repo: Path, tokens_dir: Path, tickets_dir: Path, sandbox_ok: bool) -> dict[str, str]:
     if mode == "monitor" and not sandbox_ok:
         raise RuntimeError(MONITOR_REFUSAL)

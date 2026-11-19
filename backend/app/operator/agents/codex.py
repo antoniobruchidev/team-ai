@@ -23,7 +23,7 @@ from app.operator import files
 from app.operator.agents import server_proc
 from app.operator.agents.base import Launched, LaunchContext
 from app.operator.agents.codex_client import CodexClient, CodexError, error_kind
-from app.operator.agents.codex_config import SUPPORTED_MINOR, overrides, supported
+from app.operator.agents.codex_config import SUPPORTED_MINOR, overrides, pane_overrides, supported
 from app.operator.launcher import Launcher, PtyProcess, SpawnSpec
 
 log = logging.getLogger(__name__)
@@ -220,7 +220,7 @@ class CodexAgent:
             try:
                 pane = self.launcher.spawn(SpawnSpec(
                     slug=ctx.slug, cwd=workspace, env={**base, "TERM": "xterm-256color", PANE_TOKEN_ENV: token},
-                    argv=[*pane_cmd, "--remote", url, "--remote-auth-token-env", PANE_TOKEN_ENV,
+                    argv=[*pane_cmd, *pane_overrides(), "--remote", url, "--remote-auth-token-env", PANE_TOKEN_ENV,
                           "resume", st.thread_id],
                 ))
             except OSError as exc:
