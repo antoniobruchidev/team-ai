@@ -102,7 +102,7 @@ class LibraryNodeType(NodeType):
                 raise NodeError(f"add a key for {service} in Settings → Services")
         return values
 
-    def _sandbox_network(self) -> dict[str, Any]:
+    def _sandbox_network(self, ctx) -> dict[str, Any]:
         """run_python's network arguments: the approved version's grants."""
         spec = self.version.spec
         return {"network": spec.network, "lan": spec.lan, "host_ports": spec.host_ports}
@@ -221,7 +221,7 @@ class LibraryNodeType(NodeType):
                 spec.code, inputs, [o.name for o in spec.outputs], spec.timeout_minutes * MINUTE_S,
                 on_log=lambda m: ctx.log(m), cancelled=ctx.cancelled, goal=ctx.goal,
                 python=python, extra={"config": config.model_dump()}, secrets=values,
-                limits=Limits.parse(spec.limits), **self._sandbox_network(), storage=storage, on_spend=on_spend,
+                limits=Limits.parse(spec.limits), **self._sandbox_network(ctx), storage=storage, on_spend=on_spend,
                 on_warn=lambda m: ctx.warn(m), on_pod=on_pod if pod_services else None, local=local,
             )
         finally:
@@ -278,7 +278,14 @@ class DraftNodeType(LibraryNodeType):
         self.name = f"draft:{test_id}"
         self.keys = keys
         self.granted = grants and spec.network and (spec.lan or bool(spec.host_ports))
-        self.reached: list[dict] | None = None  # what the host proxy saw, once the node has run
+        # What the host proxy saw, by the node id that ran it (a box test may run one draft at
+        # several paths); empty until the node has run.
+        self.reached_by: dict[str, list[dict]] = {}
+
+    @property
+    def reached(self) -> list[dict] | None:
+        """What the host proxy saw over every run of this draft, one entry per host; None before any run."""
+        return merge_reached(self.reached_by.values()) if self.reached_by else None
 
     def library(self) -> dict | None:
         return None  # not a library node: nothing records it as having run
@@ -290,17 +297,19 @@ class DraftNodeType(LibraryNodeType):
     def _secret_values(self) -> dict[str, str]:
         return super()._secret_values() if self.keys else {}
 
-    def _sandbox_network(self) -> dict[str, Any]:
+    def _sandbox_network(self, ctx) -> dict[str, Any]:
         spec = self.version.spec
         if self.granted:
             return {"network": True, "lan": spec.lan, "host_ports": list(spec.host_ports)}
-        self.reached = []
+        node_id = ctx.node_id
+        self.reached_by.setdefault(node_id, [])
         if not spec.network:
             return {"network": False, "lan": False, "host_ports": []}
         cat = self.service_catalog
 
         def on_reach(reached: list[dict]) -> None:
-            self.reached = list(reached)
+            # Added to what this node id reached before: a loop runs it again, and nothing is lost.
+            self.reached_by[node_id] = merge_reached([self.reached_by.get(node_id, []), reached])
 
         # [] when its services name no sites: a hosts-only run with no network at all.
         return {"network": False, "lan": False, "host_ports": [], "on_reach": on_reach,
@@ -314,6 +323,26 @@ class DraftNodeType(LibraryNodeType):
 
     async def _python(self) -> str:
         return await self.envs.ensure(self.version.spec.packages, hosts=list(PYPI_SITES))
+
+
+def merge_reached(lists) -> list[dict]:
+    """Host proxy reports as one: an entry per host, in first-seen order, its counts added up."""
+    merged: dict[str, dict] = {}
+    for entries in lists:
+        for entry in entries:
+            host = entry.get("host")
+            if host not in merged:
+                merged[host] = dict(entry)
+                continue
+            into = merged[host]
+            for key, value in entry.items():
+                if key == "host":
+                    continue
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    into[key] = into.get(key, 0) + value
+                else:
+                    into.setdefault(key, value)
+    return list(merged.values())
 
 
 async def _stop_node_pods(pods, ctx) -> None:

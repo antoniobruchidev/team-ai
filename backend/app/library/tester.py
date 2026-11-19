@@ -22,7 +22,7 @@ from app.engine.boxes import (
     GROUP_TYPE, LIBRARY_PREFIX, SEP, InnerGraph, Target, UnpackError, tested_box_refusal, unpack,
 )
 from app.engine.graph import Node, Workflow
-from app.library.node import DraftNodeType, LibraryNodeType, MasterNodeType
+from app.library.node import DraftNodeType, LibraryNodeType, MasterNodeType, merge_reached
 from app.library.node_tests import TestRequest, check_reached, evaluate, spec_hash
 from app.library.proposals import PAGE_RESERVE, TITLE_MAX, _flat, _money
 from app.library.spec import DRAFT_PREFIX, LibrarySpec, LibraryVersion, MasterSpec
@@ -211,6 +211,8 @@ class Tester:
                 if isinstance(node_type, MasterNodeType):
                     walk(node_type.graph, path + SEP)
                     continue
+                if not isinstance(node_type, LibraryNodeType):
+                    raise TestError(f"{node.type} is not a library node or master node")
                 found.append(_Inner(path, node.type, node_type.version.spec, False,
                                     node_type.library()["registry_name"]))
 
@@ -683,7 +685,9 @@ class Tester:
             types[inner.type] = node_type
         if type_key is None:
             type_key = f"{BOX_TYPE_PREFIX}{id}"
-            # Not validated as a published version: a box under test may hold groups and drafts.
+            # Not validated as a published version: a box under test may hold groups and drafts. Built
+            # on the base registry (its ports and spend read the registered inner types), it never
+            # runs: the run unpacks it, over this test's own types, before anything is scheduled.
             version = LibraryVersion.model_construct(spec=spec, version=0, proposal=None, proposed_by="operator",
                                                      proposed_at=0.0, approved_by="", approved_at=0.0)
             box = MasterNodeType(version, self.registry, self.services)
@@ -760,7 +764,7 @@ class Tester:
             port: await self.run_store.get_blob(run_id, v["$blob"]) if deref(v) else v for port, v in raw.items()}
         # None: not recorded (a library node's approved network, or a draft granted this machine's).
         watched = [d for d in drafts if not d.granted]
-        reached = [r for d in watched for r in d.reached or []] if watched else None
+        reached = merge_reached(d.reached or [] for d in watched) if watched else None
         fields: dict[str, Any] = {"log": "\n".join(lines[-LOG_LINES:]), "reached": reached, "cost": record.cost}
         if outputs is None:
             fields["error"] = node_error or run_error or f"the run ended {record.status} before the node finished"

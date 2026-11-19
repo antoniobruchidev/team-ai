@@ -21,6 +21,7 @@ class FakeEnvs:
 
 class Ctx:
     goal = None
+    node_id = "n1"
 
     def __init__(self):
         self.logs = []

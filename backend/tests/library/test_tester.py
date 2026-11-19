@@ -248,6 +248,7 @@ async def test_unapproved_draft_never_sees_a_key(w, monkeypatch):
 
     class Ctx:
         goal = None
+        node_id = "test"
 
         def log(self, msg, level="info"):
             pass

@@ -237,3 +237,71 @@ async def test_a_nested_group_inside_a_tested_box_runs(w):
     assert row["outputs"] == {"out": 6, "note": "unused"}
     run = await w.store.get_run(row["run_id"])
     assert sorted(n["id"] for n in run.workflow_snapshot["nodes"]) == [f"{NODE_ID}.g.dbl", f"{NODE_ID}.t"]
+
+
+async def test_one_draft_at_two_paths_reports_every_site_it_reached(w, monkeypatch):
+    import app.library.node as node_mod
+
+    async def fake_run_python(code, inputs, outputs, timeout_s, **kw):
+        kw["on_reach"]([{"host": f"h{inputs['x']}.example.com", "connections": 1}])
+        return {"y": inputs["x"] * 2}
+
+    monkeypatch.setattr(node_mod, "run_python", fake_run_python)
+    fetch = tt.spec(name="fetch", title="Fetch", network=True, services=["free-api"])
+    graph = {
+        "nodes": [node("a", "draft:fetch"), node("b", "draft:fetch")],
+        "edges": [],
+        "inputs": [{"name": "n", "targets": [["a", "x"]]}, {"name": "m", "targets": [["b", "x"]]}],
+        "outputs": [{"name": "out", "node": "a", "port": "y"}, {"name": "other", "node": "b", "port": "y"}],
+    }
+    m = master(graph, drafts={"fetch": fetch.model_dump()})
+    started = await w.tester.submit(SLUG, box_request(m, inputs={"n": 1, "m": 2}, sites=["h1.example.com"],
+                                                      expected={"out": {"equals": 2}, "other": {"equals": 4}}))
+    row = await tt.done(w, started["id"])
+    assert sorted(r["host"] for r in row["reached"]) == ["h1.example.com", "h2.example.com"]
+    assert row["status"] == "failed"
+    out, other, sites = row["checks"]
+    assert out["ok"] and other["ok"]
+    assert sites["ok"] is False and sites["actual"] == ["h2.example.com"]
+
+
+async def test_a_keyed_node_in_a_published_master_inside_a_draft_box_waits_and_runs_on_its_test_side(
+        w, tmp_path, monkeypatch):
+    tt._local(w, tmp_path, "  redis: {address: '127.0.0.1:6379', key: REDIS_KEY, test_key: REDIS_TEST, "
+                           "tests: key}\n")
+    w.secrets.set("TOKEN", "tok-123456")
+    w.secrets.set("REDIS_KEY", "run-secret")
+    w.secrets.set("REDIS_TEST", "test-secret")
+    calls = tt._capture(monkeypatch, out={"y": 6})
+    keyed = publish(w, name="keyed", secrets=["TOKEN"], services=["redis"])
+    outer = MasterSpec.model_validate({"name": "outer", "title": "Outer", "description": "d",
+                                       "graph": one_node_graph(keyed, inner="k", inputs=(("x", "x"),),
+                                                               outputs=(("y", "y"),))})
+    version = w.library.add(outer, proposal=None, proposed_by="o", proposed_at=1.0, approved_by="o")
+    w.registry.register_library(MasterNodeType(version, w.registry))
+    m = master(one_node_graph(version.type_key, inner="inner", inputs=(("n", "x"),), outputs=(("out", "y"),)))
+
+    started = await w.tester.submit(SLUG, box_request(m))
+    assert started["status"] == "waiting"
+    [page] = w.escalations.opened
+    name = w.registry.get(keyed).library()["registry_name"]
+    assert f"Inside: inner.k ({name}): Keys: TOKEN. " in page["text"]
+    assert await w.tester.decide(started["id"], True, "canvas") is True
+    row = await tt.done(w, started["id"])
+    assert row["status"] == "passed", row["error"]
+    [kw] = calls
+    assert kw["local"]["redis"]["key"] == "test-secret"  # the test key, not the run key
+    assert kw["secrets"]["TOKEN"] == "tok-123456"
+
+
+async def test_a_library_type_that_is_neither_node_nor_master_is_refused(w):
+    from app.nodes.base import NodeType
+
+    class Odd(NodeType):
+        name = "lib:odd@1"
+        title = "Odd"
+        description = "d"
+
+    w.registry.register_library(Odd())
+    with pytest.raises(TestError, match="lib:odd@1 is not a library node or master node"):
+        await w.tester.submit(SLUG, box_request(master(one_node_graph("lib:odd@1"))))
