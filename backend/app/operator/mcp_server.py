@@ -57,6 +57,7 @@ INSTRUCTIONS_PLAIN = (
 _INT = {"type": "integer"}
 _STR = {"type": "string"}
 _ANY: dict = {}
+_REGISTRY_STR = {"type": "string", "description": "Registry family and variant (slugs); required for a new node. family_description only for a new family."}
 _PORT_TYPE = {"type": "string", "enum": ["text", "json", "list", "documents", "messages", "number",
                                          "boolean", "storage", "any"]}
 _EFFECT = {"type": "string", "enum": ["read", "write"]}
@@ -216,7 +217,8 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                      ("charge",))},
                  "new_providers": {"type": "object", "additionalProperties": _schema(
                      {"title": _STR, "kind": {"type": "string", "enum": ["plain", "runpod"]}, "key": _STR})},
-                 "timeout_minutes": {"type": "integer", "minimum": 1, "maximum": 1440}},
+                 "timeout_minutes": {"type": "integer", "minimum": 1, "maximum": 1440},
+                 "family": _REGISTRY_STR, "variant": _REGISTRY_STR, "family_description": _REGISTRY_STR},
                 ("name", "title", "description", "inputs", "outputs", "code", "effect", "why", "reach")),
         True,
     ),
@@ -621,7 +623,8 @@ class HarnessMcp:
         network: bool | None = None, limits: dict | None = None, lan: bool | None = None,
         host_ports: list | None = None, services: list | None = None,
         new_services: dict | None = None, new_providers: dict | None = None,
-        timeout_minutes: int | None = None,
+        timeout_minutes: int | None = None, family: str | None = None, variant: str | None = None,
+        family_description: str | None = None,
     ) -> dict:
         spec = {"name": name, "title": title, "description": description, "inputs": inputs,
                 "outputs": outputs, "code": code, "effect": effect}
@@ -636,6 +639,9 @@ class HarnessMcp:
             body["new_services"] = new_services
         if new_providers is not None:
             body["new_providers"] = new_providers
+        for key, value in (("family", family), ("variant", variant), ("family_description", family_description)):
+            if value is not None:
+                body[key] = value
         return await self._req("POST", f"{self._wf_path}/proposals", json=body)
 
 

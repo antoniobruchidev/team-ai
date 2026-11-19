@@ -521,6 +521,7 @@ NODE_ARGS = {
     "outputs": [{"name": "body", "type": "text"}], "code": "body = inputs['url']", "effect": "read",
     "why": CASE["why"], "reach": CASE["reach"],
 }
+REG = {"family": "page-fetch", "variant": "plain", "family_description": "Fetches web pages."}
 
 
 async def test_propose_tools_are_absent_in_monitor(api, owner):
@@ -546,12 +547,13 @@ class _Recorder:
 async def test_propose_node_posts_the_spec_and_case():
     rec = _Recorder()
     mcp = HarnessMcp(rec, "flow", None)
-    out = await mcp.tool_propose_node(**NODE_ARGS, secrets=["API_KEY"], packages=["httpx==0.27.0"], replaces=2)
+    out = await mcp.tool_propose_node(**NODE_ARGS, secrets=["API_KEY"], packages=["httpx==0.27.0"], replaces=2, **REG)
     assert out == {"id": 1, "status": "pending"}
     [(method, path, body)] = rec.calls
     assert (method, path) == ("POST", "/api/workflows/flow/proposals")
     assert body["kind"] == "node" and body["replaces"] == 2
     assert body["case"] == CASE
+    assert {k: body[k] for k in REG} == REG
     spec = body["spec"]
     assert spec["name"] == "fetch-page" and spec["code"] == "body = inputs['url']"
     assert spec["secrets"] == ["API_KEY"] and spec["packages"] == ["httpx==0.27.0"]
@@ -572,7 +574,7 @@ async def test_get_library_and_get_proposal_are_reads(api, owner):
 
         res = await propose(**{**NODE_ARGS, "why": "short"})
         assert res["isError"] and "422" in json.dumps(res)
-        got = await propose(**NODE_ARGS)
+        got = await propose(**NODE_ARGS, **REG)
         assert not got.get("isError"), got
         pid = _text(got)["id"]
         assert _text(await s.call("get_proposal", id=pid))["status"] == "pending"

@@ -8,12 +8,13 @@ import os
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.api.limits import LimitsRequest, ceiling_problem
 from app.engine.wiring import storage_wiring, texts_for_node
 from app.library.envs import EnvError
 from app.library.node import publish_version
+from app.library.registry_index import Entry, RegistryError, RegistryIndex, display_name
 from app.library.spec import LibrarySpec
 from app.nodes.base import network_text
 from app.nodes.builtin.operator import PROPOSAL
@@ -104,6 +105,22 @@ class NodeProposal(BaseModel):
     replaces: int | None = None
     new_services: dict[str, ServiceFields] = {}  # definitions of services the catalog lacks
     new_providers: dict[str, ProviderFields] = {}  # providers the new services name that the catalog lacks
+    # Where the node sits in the registry: required for a new node, optional for a new version.
+    family: str | None = None
+    variant: str | None = None
+    family_description: str | None = Field(default=None, max_length=300)  # only for a new family
+
+    @model_validator(mode="after")
+    def _registry_pair(self) -> "NodeProposal":
+        if (self.family is None) != (self.variant is None):
+            raise ValueError("give both family and variant, or neither")
+        self.entry()  # the slug and "unsorted" rules live in Entry
+        return self
+
+    def entry(self) -> Entry | None:
+        if self.family is None or self.variant is None:
+            return None
+        return Entry(family=self.family, variant=self.variant)
 
 
 REASON_MAX = 300
@@ -127,9 +144,22 @@ class ProposalDecided(Exception):
     """The proposal is not pending or failed any more (409)."""
 
 
+def _registry_change(index: RegistryIndex, proposal: NodeProposal) -> tuple[dict[str, Entry], dict[str, str]]:
+    """What approving the proposal writes to the registry index: its entry, and the family's
+    description when the family is new (an existing family keeps its own)."""
+    entry = proposal.entry()
+    if entry is None:
+        return {}, {}
+    families = {}
+    if entry.family not in index.families():
+        families[entry.family] = proposal.family_description or ""
+    return {proposal.spec.name: entry}, families
+
+
 class ProposalService:
     def __init__(self, run_store, code_gate, library_store, envs, registry, escalations, wake, workflow_store,
-                 secrets, library_lock: asyncio.Lock | None = None, services=None, service_store=None) -> None:
+                 secrets, library_lock: asyncio.Lock | None = None, services=None, service_store=None,
+                 registry_index: RegistryIndex | None = None) -> None:
         self.run_store = run_store
         self.code_gate = code_gate
         self.library = library_store
@@ -142,6 +172,7 @@ class ProposalService:
         self.services = services  # the ServiceCatalog a published node finds its services' keys in
         self.run_limits = None  # RunLimits: told when an approved proposal changes a workflow's limits
         self.service_store = service_store  # where an approved proposal's new services are written
+        self.registry_index = registry_index  # library names -> registry family and variant
         self.library_lock = library_lock or asyncio.Lock()  # one version published at a time
         self._deciding: set[int] = set()  # a double tap decides once
         self._background: set[asyncio.Task] = set()
@@ -151,6 +182,7 @@ class ProposalService:
             proposal = CodeProposal.model_validate(body)
             title, texts, folders = self._code_target(slug, proposal)
             what, secrets, packages, services, timeout = "run new code", [], [], "", ""
+            registry_name = ""
             node_type, config = self._code_config(slug, proposal)
             net = network_text(*node_type.network(config))
             limits = _limits_text(getattr(config, "limits", None))
@@ -174,6 +206,7 @@ class ProposalService:
                 except KeyError:
                     raise ProposalError(f"{spec.name} has no version {proposal.replaces}")
                 what = f"change library node {spec.name} (a new version, replacing v{proposal.replaces})"
+            registry_name = self._check_registry(proposal, 1 if latest is None else latest.version + 1)
             texts, packages, folders = None, spec.packages, ""
             # Every key the node will be handed: its declared secrets and each service's key.
             secrets = [*spec.secrets, *self._service_key_names(proposal)]
@@ -195,7 +228,8 @@ class ProposalService:
             raise ProposalError("too many secrets to show on one page: declare fewer or shorter secret names")
         # Generated facts first (what it may reach, read or write), then what the Operator wrote:
         # a page too long for the phone loses the end of the Operator's text, never a fact.
-        facts = (f"wants to {what}. Effect: {case.effect}. "
+        facts = (f"wants to {what}. {'Registry: ' + registry_name + '. ' if registry_name else ''}"
+                 f"Effect: {case.effect}. "
                  f"{folders + '. ' if folders else ''}{net + '. ' if net else ''}{limits + '. ' if limits else ''}"
                  f"{timeout + '. ' if timeout else ''}"
                  f"Secrets: {keys or 'none'}. "
@@ -231,6 +265,21 @@ class ProposalService:
         id = await self.run_store.proposal_add(slug, "limits", proposal.model_dump(mode="json"), None)
         await self.escalations.open(slug, text, kind="proposal", ref=id)
         return {"id": id, "status": "pending"}
+
+    def _check_registry(self, proposal: NodeProposal, version: int) -> str:
+        """Refuses a registry family and variant the index would not take; returns the name
+        the approved version would show, e.g. `image-render[comfyui][v2]`."""
+        name = proposal.spec.name
+        if proposal.replaces is None and proposal.entry() is None:
+            raise ProposalError(f"a new node needs a registry family and variant (slugs): {name} has none")
+        index = self.registry_index
+        if index is None:
+            return display_name(proposal.entry(), version, name=name)
+        try:
+            index.check(*_registry_change(index, proposal))
+        except RegistryError as exc:
+            raise ProposalError(str(exc))
+        return display_name(proposal.entry() or index.entry(name), version, name=name)
 
     def _check_services(self, proposal: NodeProposal) -> None:
         for sid in proposal.new_services:
@@ -451,7 +500,7 @@ class ProposalService:
             status = "approved"
             try:
                 result = await self._apply(row)
-            except EnvError as exc:
+            except (EnvError, RegistryError) as exc:  # retryable once the cause is fixed
                 status, error = "failed", str(exc)
             except ProposalError as exc:  # cannot be applied any more: terminal
                 status, reason = "rejected", str(exc)
@@ -494,6 +543,8 @@ class ProposalService:
             done = next((v for v in self.library.versions()
                          if v.spec.name == spec.name and (v.proposal or {}).get("id") == row["id"]), None)
             if done is not None:
+                if self.registry_index is not None:  # stopped between the publish and the index write
+                    self.registry_index.apply(*_registry_change(self.registry_index, proposal))
                 return {"type": done.type_key, "version": done.version}
             await self.envs.ensure(spec.packages)
             # Checked again after the install, with no await before the publish.
@@ -506,6 +557,8 @@ class ProposalService:
                 except KeyError:
                     raise ProposalError(f"{spec.name} v{proposal.replaces} no longer exists")
             self._check_runpod_keys(proposal)  # the catalog may have changed since the proposal
+            if self.registry_index is not None:  # another proposal may have claimed the pair since
+                self.registry_index.check(*_registry_change(self.registry_index, proposal))
             if self.service_store is not None:
                 try:  # an existing entry is kept; providers first, as the services name them
                     for pid, provider in proposal.new_providers.items():
@@ -519,4 +572,6 @@ class ProposalService:
                 proposal={"id": row["id"], "case": proposal.case.model_dump(), "replaces": proposal.replaces},
                 proposed_by=f"operator:{row['workflow_slug']}", proposed_at=row["created"], approved_by="owner",
             )
+            if self.registry_index is not None:
+                self.registry_index.apply(*_registry_change(self.registry_index, proposal))
         return {"type": version.type_key, "version": version.version}
