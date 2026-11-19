@@ -230,3 +230,28 @@ def test_a_group_never_runs_itself(registry):
     import asyncio
     with pytest.raises(RuntimeError, match="a group runs unpacked"):
         asyncio.run(registry.get(GROUP_TYPE).run(None, {}, None))
+
+
+def test_ungroup_gives_a_renamed_nodes_crossing_wires_fresh_ids(registry):
+    grouped, box_id = group(comfy_workflow(), ["load", "prep", "render"], registry)
+    grouped = grouped.model_copy(update={"nodes": [*grouped.nodes, node("render", "render", 900, 900)]})
+    # The wire into the box's prompt keeps the canvas id of its pre-group ends, as a canvas-made wire would.
+    grouped = grouped.model_copy(update={"edges": [
+        e.model_copy(update={"id": "s1:text->render:prompt"}) if e.id == "e1" else e for e in grouped.edges]})
+    after = ungroup(grouped, box_id, registry)
+    wire = next(e for e in after.edges if e.target == "render-2" and e.target_port == "prompt")
+    assert wire.id == "s1:text->render-2:prompt"
+    assert len({e.id for e in after.edges}) == len(after.edges)
+
+
+def test_group_then_ungroup_keeps_fractional_positions_exactly(registry):
+    wf = wf_of(
+        [node("s", "src", 0.3, 0.1), node("l", "load", 100.5, 33.25), node("p", "prep", 233.7, 71.9),
+         node("o", "sink", 400.1, 0.7)],
+        [edge("s", "text", "l", "path"), edge("l", "image", "p", "image"), edge("p", "image", "o", "image")],
+    )
+    grouped, box_id = group(wf, ["l", "p"], registry)
+    box = by_id(grouped, box_id)
+    assert box.position.x == int(box.position.x) and box.position.y == int(box.position.y)
+    after = ungroup(grouped, box_id, registry)
+    assert sorted(after.nodes, key=lambda n: n.id) == sorted(wf.nodes, key=lambda n: n.id)

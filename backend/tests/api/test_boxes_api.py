@@ -47,3 +47,19 @@ def test_group_route_refusal_is_a_400_with_the_copy(client):
     r = client.post("/api/workflows/flow/ungroup", json={"node": "c1"})
     assert r.status_code == 400
     assert client.post("/api/workflows/nope/group", json={"nodes": ["a", "b"]}).status_code == 404
+
+
+def test_group_route_refuses_a_workflow_that_does_not_validate(client, monkeypatch):
+    import app.api.boxes as boxes_api
+
+    before = _flow(client)
+
+    def broken(wf, ids, registry, *, title=""):
+        bad = wf.model_copy(update={"nodes": [*wf.nodes, wf.nodes[0].model_copy(update={"id": "x", "type": "nope"})]})
+        return bad, "x"
+
+    monkeypatch.setattr(boxes_api, "group", broken)
+    r = client.post("/api/workflows/flow/group", json={"nodes": ["c1", "c2"]})
+    assert r.status_code == 400
+    assert any("unknown node type" in i["message"] for i in r.json()["detail"]["issues"])
+    assert client.get("/api/workflows/flow").json()["workflow"]["revision"] == before["revision"]

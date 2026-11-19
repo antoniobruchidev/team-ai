@@ -333,7 +333,8 @@ def group(wf: Workflow, node_ids: list[str], registry: Registry, *, title: str =
 
     box_id = _new_id(GROUP_TYPE, set(nodes))
     xs, ys = [n.position.x for n in picked], [n.position.y for n in picked]
-    centre = Position(x=(min(xs) + max(xs)) / 2, y=(min(ys) + max(ys)) / 2)
+    # Whole numbers, so ungroup's box position plus offset gives each position back exactly.
+    centre = Position(x=round((min(xs) + max(xs)) / 2), y=round((min(ys) + max(ys)) / 2))
 
     # Keyed by the outside source (inputs) or the inner source (outputs): one port per source.
     inputs: dict[Target, BoxInput] = {}
@@ -398,17 +399,28 @@ def ungroup(wf: Workflow, box_id: str, registry: Registry) -> Workflow:
         taken.add(rename[n.id])
     placed = [n.model_copy(update={"id": rename[n.id], "position": Position(
         x=box.position.x + n.position.x, y=box.position.y + n.position.y)}) for n in graph.nodes]
-    inputs = {i.name: [(rename[t], port) for t, port in i.targets] for i in graph.inputs}
-    outputs = {o.name: (rename[o.node], o.port) for o in graph.outputs}
+    # Ends as the inner graph names them, before any rename.
+    inputs = {i.name: [(t, port) for t, port in i.targets] for i in graph.inputs}
+    outputs = {o.name: (o.node, o.port) for o in graph.outputs}
 
-    def follow(e: Edge, sources: list[Target], targets: list[Target]) -> list[Edge]:
-        """The wire rewired to its new ends. An id in the canvas scheme follows its ends; any other
-        id is kept while the wire stays one wire."""
-        canvas = e.id == _wire_id(e.source, e.source_port, e.target, e.target_port)
-        keep = not canvas and len(sources) * len(targets) == 1
-        return [e.model_copy(update={"id": e.id if keep else _wire_id(s, sp, t, tp), "source": s,
-                                     "source_port": sp, "target": t, "target_port": tp})
-                for s, sp in sources for t, tp in targets]
+    def follow(e: Edge, sources: list[Target], targets: list[Target], inner: set[str]) -> list[Edge]:
+        """The wire rewired to its new ends (`inner` holds the ends' ids that are inner ids, still
+        unrenamed). An id in the canvas scheme, of the wire's own ends or of its ends before the
+        rename, follows its new ends; any other id is kept while the wire stays one wire."""
+        def new(nid: str, side: str) -> str:
+            return rename[nid] if side in inner else nid
+
+        old_ids = {_wire_id(e.source, e.source_port, e.target, e.target_port)}
+        old_ids |= {_wire_id(s, sp, t, tp) for s, sp in sources for t, tp in targets}
+        keep = e.id not in old_ids and len(sources) * len(targets) == 1
+        out = []
+        for s, sp in sources:
+            for t, tp in targets:
+                s2, t2 = new(s, "source"), new(t, "target")
+                out.append(e.model_copy(update={"id": e.id if keep else _wire_id(s2, sp, t2, tp),
+                                                "source": s2, "source_port": sp,
+                                                "target": t2, "target_port": tp}))
+        return out
 
     edges: list[Edge] = []
     for e in wf.edges:
@@ -418,9 +430,10 @@ def ungroup(wf: Workflow, box_id: str, registry: Registry) -> Workflow:
         sources = [outputs[e.source_port]] if e.source == box_id and e.source_port in outputs else (
             [] if e.source == box_id else [(e.source, e.source_port)])
         targets = inputs.get(e.target_port, []) if e.target == box_id else [(e.target, e.target_port)]
-        edges.extend(follow(e, sources, targets))
+        inner = {side for side, end in (("source", e.source), ("target", e.target)) if end == box_id}
+        edges.extend(follow(e, sources, targets, inner))
     for e in graph.edges:
-        edges.extend(follow(e, [(rename[e.source], e.source_port)], [(rename[e.target], e.target_port)]))
+        edges.extend(follow(e, [(e.source, e.source_port)], [(e.target, e.target_port)], {"source", "target"}))
     return wf.model_copy(update={
         "nodes": [*(n for n in wf.nodes if n.id != box_id), *placed],
         "edges": _unique(edges),
