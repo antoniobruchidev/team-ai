@@ -270,12 +270,16 @@ def test_an_approval_that_meets_the_other_kind_is_rejected(lib, operator, monkey
     assert isinstance(state.library.latest("fresh").spec, MasterSpec)
 
 
-def test_a_master_is_not_a_single_node_to_test_or_to_replace(lib, operator):
+def test_a_master_is_tested_as_a_box_not_replaced_as_a_single_node(lib, operator):
     publish(lib, master())
     save(lib, "Flow", [], [])
     r = operator.post("/api/workflows/flow/tests", json={
         "target": {"library": {"name": "loud", "version": 1}}, "inputs": {}, "expected": {"out": {"present": True}}})
-    assert r.status_code == 400 and r.json()["detail"] == "lib:loud@1 is a master node, not a single node"
+    assert r.status_code == 400 and r.json()["detail"] == "Loud: input text is needed for output out"
+    r = operator.post("/api/workflows/flow/tests", json={
+        "target": {"library": {"name": "loud", "version": 1}}, "inputs": {"text": "hi"},
+        "expected": {"out": {"equals": "HI"}}})
+    assert r.status_code == 201 and r.json()["status"] == "running", r.text
     spec = {**SHOUT, "name": "loud"}
     case = {"why": "because the owner asked for this and nothing that exists does it. " * 4,
             "reach": "https://example.com", "effect": "read"}

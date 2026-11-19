@@ -16,7 +16,6 @@ from pathlib import Path
 from app.engine.graph import Workflow
 from app.engine.runner import CODE_WAITS
 from app.engine.wiring import StorageWire, wire_mount
-from app.library.spec import LibrarySpec
 from app.library.tester import TestError
 from app.nodes.base import NodeError, StorageMount
 
@@ -36,12 +35,12 @@ class StorageRead:
     kind: str  # "managed" or "folder"
 
 
-def resolve_storage(*, spec: LibrarySpec, named: dict[str, str], workflow: Workflow, registry, settings,
+def resolve_storage(*, ports: list[str], named: dict[str, str], workflow: Workflow, registry, settings,
                     code_gate, scratch_root: Path | None, title: str) -> tuple[list[StorageMount], list[StorageRead]]:
-    """The mounts of the spec's Storage ports, and the real folders among them. `named`: port to the
-    id of a Storage node of `workflow`. TestError when a name or a check fails. `scratch_root` None: the
-    unnamed ports are skipped and nothing is made (to read the folders only)."""
-    ports = [p.name for p in spec.inputs if p.type == "storage"]
+    """The mounts of these Storage ports (a node's, or a box's Storage inputs), and the real folders
+    among them. `named`: port to the id of a Storage node of `workflow`. TestError when a name or a
+    check fails. `scratch_root` None: the unnamed ports are skipped and nothing is made (to read the
+    folders only)."""
     by_id = {n.id: n for n in workflow.nodes}
     for port, sid in sorted(named.items()):
         if port not in ports:

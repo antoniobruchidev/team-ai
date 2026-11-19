@@ -32,6 +32,8 @@ class LibraryNodeType(NodeType):
     family = "library"
     # A test's mounts, given by the Tester (a test run has no wires): used instead of ctx.storage_mounts.
     storage_override: list[StorageMount] | None = None
+    # A box test's mounts, by the unpacked id of each inner node of this type: used instead of both.
+    storage_by_node: dict[str, list[StorageMount]] | None = None
 
     def __init__(
         self, version: LibraryVersion, envs: LibraryEnvs, secrets: SecretStore,
@@ -173,7 +175,9 @@ class LibraryNodeType(NodeType):
         except EnvError as exc:
             raise NodeError(f"environment failed: {exc}")
         has_storage = any(p.type == "storage" for p in self.inputs)
-        if self.storage_override is not None:
+        if self.storage_by_node is not None:
+            storage = self.storage_by_node.get(ctx.node_id, [])
+        elif self.storage_override is not None:
             storage = self.storage_override
         else:
             storage = ctx.storage_mounts(self, config) if has_storage else []
