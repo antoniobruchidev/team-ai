@@ -3,7 +3,8 @@ import { api } from '../../api/client'
 import { useServices } from '../../store/services'
 import type { LocalServiceEntry, LocalSettingValue, ServiceKeyState } from '../../types'
 
-/** `name=value` per line: digits become numbers, `true` and `false` booleans. A line without `=` throws. */
+/** `name=value` per line: integers and decimals (`-5`, `1.5`) become numbers, `true` and `false` booleans.
+ * A line without `=`, or a name given twice, throws. */
 export function parseSettings(text: string): Record<string, LocalSettingValue> {
   const out: Record<string, LocalSettingValue> = {}
   for (const raw of text.split('\n')) {
@@ -13,7 +14,8 @@ export function parseSettings(text: string): Record<string, LocalSettingValue> {
     if (at < 1) throw new Error(`"${line}" is not name=value`)
     const name = line.slice(0, at).trim()
     const value = line.slice(at + 1).trim()
-    out[name] = /^\d+$/.test(value) ? Number(value) : value === 'true' ? true : value === 'false' ? false : value
+    if (Object.hasOwn(out, name)) throw new Error(`${name} is given twice`)
+    out[name] = /^-?\d+(\.\d+)?$/.test(value) ? Number(value) : value === 'true' ? true : value === 'false' ? false : value
   }
   return out
 }

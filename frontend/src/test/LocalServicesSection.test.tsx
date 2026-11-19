@@ -67,6 +67,14 @@ describe('parseSettings', () => {
   it('throws on a line without =', () => {
     expect(() => parseSettings('oops')).toThrow()
   })
+  it('turns negative integers and decimals into numbers', () => {
+    expect(parseSettings('db=-5\nratio=1.5\nlow=-0.25\nver=1.2.3\nname=-x')).toEqual({
+      db: -5, ratio: 1.5, low: -0.25, ver: '1.2.3', name: '-x',
+    })
+  })
+  it('throws on a name given twice', () => {
+    expect(() => parseSettings('db=1\ndb=2')).toThrow('db is given twice')
+  })
 })
 
 describe('LocalServicesSection', () => {
@@ -120,6 +128,18 @@ describe('LocalServicesSection', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Save local service' }))
     expect(api.putLocalService).not.toHaveBeenCalled()
     expect(screen.getByRole('alert')).toHaveTextContent(/oops/)
+  })
+
+  it('shows a name given twice under its field and does not send the form', async () => {
+    seed([])
+    render(<LocalServicesSection />)
+    await userEvent.click(screen.getByRole('button', { name: '+ Local service' }))
+    await userEvent.type(screen.getByLabelText('Id'), 'redis')
+    await userEvent.type(screen.getByLabelText('Address'), '127.0.0.1:6379')
+    await userEvent.type(screen.getByLabelText('Test settings'), 'db=1{enter}db=2')
+    await userEvent.click(screen.getByRole('button', { name: 'Save local service' }))
+    expect(api.putLocalService).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent('db is given twice')
   })
 
   it('sends a typed test key value and never shows it again', async () => {
