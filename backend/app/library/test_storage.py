@@ -1,0 +1,108 @@
+"""A test's Storage: a test is a one-node run with no wires, so the Tester gives the node its mounts.
+
+A port the Operator names reads that Storage node's real folder, always read-only, after the
+checks the runner makes before mounting. Every other Storage port gets a scratch folder.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from app.engine.graph import Workflow
+from app.engine.runner import CODE_WAITS
+from app.engine.wiring import StorageWire, wire_mount
+from app.library.spec import LibrarySpec
+from app.library.tester import TestError
+from app.nodes.base import NodeError, StorageMount
+
+SCRATCH_CAP_GB = 1
+SCRATCH_LIST_MAX = 50
+
+
+@dataclass(frozen=True)
+class StorageRead:
+    """A real Storage folder a test reads: shown to the owner before the test runs."""
+
+    port: str
+    storage_id: str
+    title: str
+    kind: str  # "managed" or "folder"
+
+
+def resolve_storage(*, spec: LibrarySpec, named: dict[str, str], workflow: Workflow, registry, settings,
+                    code_gate, scratch_root: Path, title: str) -> tuple[list[StorageMount], list[StorageRead]]:
+    """The mounts of the spec's Storage ports, and the real folders among them. `named`: port to the
+    id of a Storage node of `workflow`. TestError when a name or a check fails."""
+    ports = [p.name for p in spec.inputs if p.type == "storage"]
+    by_id = {n.id: n for n in workflow.nodes}
+    for port, sid in sorted(named.items()):
+        if port not in ports:
+            raise TestError(f"{title} has no Storage port {port}")
+        if sid not in by_id or by_id[sid].type != "storage":
+            raise TestError(f"{sid} is not a Storage node of this workflow")
+    if named and settings is None:
+        raise TestError("storage is not configured")
+    mounts: list[StorageMount] = []
+    reads: list[StorageRead] = []
+    for port, sid in sorted(named.items()):
+        node = by_id[sid]
+        unapproved = f"{CODE_WAITS}: Storage node {sid} changed; propose it"
+        try:
+            cfg = registry.parse_config("storage", node.config)
+            texts = registry.get(node.type).code_texts(cfg)
+        except Exception:  # noqa: BLE001 - fails closed, as the runner does
+            raise TestError(unapproved) from None
+        if code_gate is None or not all(code_gate.is_approved(t) for t in texts):
+            raise TestError(unapproved)
+        path = os.path.realpath(cfg.path) if cfg.kind == "folder" else ""
+        # Read-only whatever the Storage node allows: a test never writes into real storage.
+        wire = replace(StorageWire(port, sid, cfg.kind, path, cfg.access, cfg.cap_gb), access="read")
+        try:
+            mounts.append(wire_mount(wire, settings, workflow.slug))
+        except NodeError as exc:
+            raise TestError(str(exc)) from None
+        reads.append(StorageRead(port=port, storage_id=sid, title=node.title or sid, kind=cfg.kind))
+    for port in ports:
+        if port in named:
+            continue
+        host = scratch_root / port
+        host.mkdir(parents=True, exist_ok=True)
+        mounts.append(StorageMount(port, Path(os.path.realpath(host)), f"/storage/{port}", True,
+                                   SCRATCH_CAP_GB * 1024 ** 3, "managed"))
+    return mounts, reads
+
+
+def _files(root: Path) -> list[dict]:
+    """Every file under root (a symlink is an entry, never followed), by relative path."""
+    out: list[dict] = []
+    stack = [root]
+    while stack:
+        folder = stack.pop()
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            continue
+        for e in entries:
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    stack.append(Path(e.path))
+                    continue
+                size = e.stat(follow_symlinks=False).st_size
+            except OSError:
+                continue
+            out.append({"name": Path(e.path).relative_to(root).as_posix(), "size": size})
+    return sorted(out, key=lambda f: f["name"])
+
+
+def scratch_listing(mounts: list[StorageMount]) -> dict[str, list[dict]]:
+    """What the node wrote: per writable mount, its files, at most SCRATCH_LIST_MAX, then the rest counted."""
+    listing: dict[str, list[dict]] = {}
+    for m in mounts:
+        if not m.writable:
+            continue
+        files = _files(m.host)
+        listing[m.port] = files[:SCRATCH_LIST_MAX] + (
+            [{"more": len(files) - SCRATCH_LIST_MAX}] if len(files) > SCRATCH_LIST_MAX else [])
+    return listing
