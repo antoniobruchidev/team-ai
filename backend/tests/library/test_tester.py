@@ -296,6 +296,18 @@ async def test_a_draft_asking_for_the_home_network_names_it(w):
     assert "Home network. " in page["text"] and "This machine's ports" not in page["text"]
 
 
+async def test_a_draft_given_ports_or_home_network_says_its_internet_is_open(w):
+    await w.tester.submit(SLUG, request(target=draft(network=True, host_ports=[8188])))
+    [page] = w.escalations.opened
+    assert "Open internet, not only its sites. " in page["text"]
+
+
+async def test_a_sites_only_draft_does_not_claim_open_internet(w):
+    await w.tester.submit(SLUG, request(target=draft(network=True, secrets=["TOKEN"])))
+    [page] = w.escalations.opened
+    assert "Open internet" not in page["text"]
+
+
 async def test_the_ports_and_home_network_lines_are_never_clipped(w):
     from app.library.proposals import PAGE_RESERVE
     from app.operator.escalation import MAX_TEXT

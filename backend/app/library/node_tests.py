@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -166,7 +167,7 @@ async def _judge_apart(items: list[dict]) -> list[tuple[bool, str]]:
     when the worker has not answered within CHECK_TIMEOUT_S (it is killed)."""
     proc = await asyncio.create_subprocess_exec(
         sys.executable, "-I", str(_WORKER), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE, env={"PATH": os.defpath},  # never the backend's keys
     )
     try:
         out, err = await asyncio.wait_for(proc.communicate(json.dumps(items).encode()), CHECK_TIMEOUT_S)

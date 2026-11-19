@@ -176,6 +176,8 @@ class Tester:
         alone overflow the page."""
         asks = ("Home network. " if need.get("lan") else "") + (
             f"This machine's ports: {', '.join(str(p) for p in need['host_ports'])}. " if need.get("host_ports") else "")
+        if asks:
+            asks += "Open internet, not only its sites. "
         head = f"wants to test node {_flat(spec.title, TITLE_MAX)} on its own. {UNREVIEWED} {asks}"
         keys = f"Keys: {', '.join(need['keys']) or 'none'}. "
         tail = f"Budget and ceiling of {slug} apply."

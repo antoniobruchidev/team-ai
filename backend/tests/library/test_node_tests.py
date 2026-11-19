@@ -177,3 +177,18 @@ async def test_a_pattern_runs_outside_the_backend_process():
     finally:
         re_mod.fullmatch = real
     assert seen == []
+
+
+async def test_the_check_worker_gets_no_backend_keys(monkeypatch):
+    import asyncio as aio
+    monkeypatch.setenv("SOMEPROVIDER_API_KEY", "not-for-the-worker")
+    seen = {}
+    real = aio.create_subprocess_exec
+
+    async def spy(*a, **k):
+        seen.update(k)
+        return await real(*a, **k)
+
+    monkeypatch.setattr(aio, "create_subprocess_exec", spy)
+    assert (await one({"matches": r"\d+"}, "123")).ok
+    assert "env" in seen and "SOMEPROVIDER_API_KEY" not in seen["env"]
