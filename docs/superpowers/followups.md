@@ -171,3 +171,14 @@ Deferred from the final review of `feat/node-registry`; none blocks use.
 - Plain-HTTP proxying: the test proxy carries HTTPS only.
 - Tests for `code` proposals: only node proposals need a test.
 - Hosts-only for workflow runs: the site allowlist applies to tests, not to runs.
+- Sites proxy: IPv6 forms that embed IPv4 (NAT64 `64:ff9b::/96`, 6to4 `2002::/16`, `::a.b.c.d`) pass the private-address bar; LAN devices with global IPv6 on connected prefixes are reachable; `site_problem` accepts `.local`/`.lan`/`.home.arpa`/`.internal` and TLD-wide wildcards like `*.com`.
+- Sites proxy edges: a connection accepted just before `close()` can escape cancellation; tabs pass the request-line control-character check; `_HOST` accepts leading or doubled dots; `MAX_NAME` is applied before stripping a trailing dot; the proxy warns once per tunnel into the run's warnings.
+- The in-sandbox forwarder dies if `Thread.start()` raises at TasksMax; a raising `on_reach` in `finally` masks the run outcome; `ensure(hosts=)` drops the proxy log; the venv step starts an unused proxy.
+- Test requests: `expected` and `config` are unbounded (DB bloat); a single large `expected` can push the stored checks past 256 KB; `sites` on a library-version test is ignored silently; `run_test` with neither spec nor library gives a raw 422.
+- The Operator cannot withdraw a waiting test, which holds an open slot.
+- If opening the escalation fails in `submit`, the record stays waiting with no page and counts toward the cap; a `recover()` failure at startup skips `prune()`.
+- Prune keeps tests of pending proposals only, so a failed (re-approvable) proposal can lose its test record.
+- `TEST_END` in `INFO_PORTS` reserves `test` as an Operator input name.
+- Schema checks: a `$ref` string inside `const`/`enum`/`default` data trips the `$ref` walk (fails safe); a deeply nested schema raises RecursionError, not a validation error.
+- UI: a sites-only failure reads "Failed: 2/2"; ports are unsorted in the panel (sorted on Telegram); MCP `run_test`/`get_test` descriptions do not mention `lan`/`host_ports` waiting (the skill does).
+- Test gaps: a timeout or budget stop ending a test; a test that starts a pod; the `list_tests` happy path; a target with both spec and library over HTTP; two panel tests that click `Proposals 0` with a waiting test mocked may be order-sensitive.
