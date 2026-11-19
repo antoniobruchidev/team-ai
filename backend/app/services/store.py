@@ -13,7 +13,7 @@ from app.providers.catalog_store import CatalogEditError, DriftError, _atomic_wr
 from app.services.catalog import ProviderInfo, ServiceCatalog, ServiceInfo, Source, _load, provider_problem
 from app.services.local import LocalServiceInfo
 
-HEADER = "# Prices of paid services, in USD. Edited by Settings; comments are not kept.\n"
+HEADER = "# Prices of paid services, in USD, and (local file only) local services. Edited by Settings; comments are not kept.\n"
 EMPTY = "services: {}\n"
 _SOURCES: tuple[Source, Source] = ("shared", "local")
 _SECTIONS = ("providers", "services", "local_services")
@@ -170,7 +170,10 @@ class ServiceStore:
     @_locked
     def add_if_missing(self, id: str, fields: dict[str, Any]) -> bool:
         entry = self._entry(ServiceInfo, id, fields)
-        if self._find(self._open(), "services", id) is not None:
+        files = self._open()
+        if id in files["local"]["local_services"]:
+            raise CatalogEditError(f"{id} is a local service already")
+        if self._find(files, "services", id) is not None:
             return False
         files = self._open("local")
         files["local"]["services"][id] = entry

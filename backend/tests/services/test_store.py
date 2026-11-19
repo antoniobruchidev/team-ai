@@ -153,3 +153,11 @@ def test_delete_local_service_returns_it(env):
     assert cat.local == {} and "redis" not in (yaml.safe_load(local.read_text()) or {}).get("local_services", {})
     with pytest.raises(CatalogEditError):
         store.delete_local_service("redis")
+
+
+def test_add_if_missing_refuses_a_local_id(env):
+    store, cat, _, _ = env
+    store.put_local_service("redis", REDIS)
+    with pytest.raises(CatalogEditError, match="redis is a local service already"):
+        store.add_if_missing("redis", GPU)
+    assert cat.find("redis") is None

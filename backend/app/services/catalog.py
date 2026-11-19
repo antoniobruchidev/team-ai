@@ -149,7 +149,7 @@ class ServiceCatalog:
                 continue
             names[source] = Path(path).name
             try:
-                providers, services, local = _load(Path(path))
+                providers, services, local_found = _load(Path(path))
             except Exception as err:  # a bad file contributes nothing
                 detail = " ".join(str(err).split())[:300] or type(err).__name__
                 self.errors.append(f"{Path(path).name}: {detail}")
@@ -160,10 +160,10 @@ class ServiceCatalog:
             for sid, info in services.items():
                 self.services[sid] = info
                 self._source[sid] = source
-            if source == "shared" and local:
+            if source == "shared" and local_found:
                 self.errors.append(f"{names[source]}: local services belong in the local file")
             elif source == "local":
-                for lid, linfo in local.items():
+                for lid, linfo in local_found.items():
                     if lid in self.services:
                         self.errors.append(f"{names[source]}: local service {lid}: {lid} is a paid service already")
                     else:
