@@ -316,7 +316,7 @@ class Tester:
         if outputs is None:
             fields["error"] = node_error or run_error or f"the run ended {record.status} before the node finished"
             return "error", fields
-        checks = evaluate(request.expected, outputs)
+        checks = await evaluate(request.expected, outputs)
         if draft is not None and (sites := check_reached(request.sites, reached)) is not None:
             checks.append(sites)
         dumped = [c.model_dump(mode="json", by_alias=True, exclude_unset=True) for c in checks]

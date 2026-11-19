@@ -1,8 +1,11 @@
+import asyncio
+import time
+
 import pytest
 from pydantic import ValidationError
 
 from app.library.node_tests import (
-    Expectation, TestRequest, TestTarget, check_reached, evaluate, spec_hash,
+    CHECK_TIMEOUT_S, TIMED_OUT, Expectation, TestRequest, TestTarget, check_reached, evaluate, spec_hash,
 )
 from app.library.spec import LibrarySpec
 
@@ -15,27 +18,27 @@ def make(**over):
     return LibrarySpec(**{**base, **over})
 
 
-def one(rule: dict, actual):
-    (check,) = evaluate({"out": Expectation(**rule)}, {"out": actual})
+async def one(rule: dict, actual):
+    (check,) = await evaluate({"out": Expectation(**rule)}, {"out": actual})
     return check
 
 
-def test_equals_contains_matches_present():
-    assert one({"equals": {"a": [1, 2]}}, {"a": [1, 2]}).ok
-    assert not one({"equals": 1}, 2).ok
-    assert one({"equals": None}, None).ok
-    assert one({"contains": "ell"}, "hello").ok
-    assert not one({"contains": "xyz"}, "hello").ok
-    assert not one({"contains": "1"}, 123).ok
-    assert one({"matches": r"\d+"}, "123").ok
-    assert not one({"matches": r"\d+"}, "123a").ok
-    assert not one({"matches": r"\d+"}, 123).ok
-    assert one({"present": True}, 0).ok
-    assert not one({"present": True}, None).ok
+async def test_equals_contains_matches_present():
+    assert (await one({"equals": {"a": [1, 2]}}, {"a": [1, 2]})).ok
+    assert not (await one({"equals": 1}, 2)).ok
+    assert (await one({"equals": None}, None)).ok
+    assert (await one({"contains": "ell"}, "hello")).ok
+    assert not (await one({"contains": "xyz"}, "hello")).ok
+    assert not (await one({"contains": "1"}, 123)).ok
+    assert (await one({"matches": r"\d+"}, "123")).ok
+    assert not (await one({"matches": r"\d+"}, "123a")).ok
+    assert not (await one({"matches": r"\d+"}, 123)).ok
+    assert (await one({"present": True}, 0)).ok
+    assert not (await one({"present": True}, None)).ok
 
 
-def test_missing_output_fails_with_a_note():
-    (check,) = evaluate({"out": Expectation(present=True)}, {})
+async def test_missing_output_fails_with_a_note():
+    (check,) = await evaluate({"out": Expectation(present=True)}, {})
     assert not check.ok and check.note == "no such output"
 
 
@@ -51,12 +54,12 @@ def test_bad_regex_is_a_validation_error():
         Expectation(matches="(")
 
 
-def test_schema_rule_checks_shape():
+async def test_schema_rule_checks_shape():
     schema = {"type": "array", "items": {"type": "object", "required": ["id", "name"]}}
-    assert one({"schema": schema}, [{"id": 1, "name": "a"}]).ok
-    bad = one({"schema": schema}, [{"id": 1, "name": "a"}, {"id": 2}])
+    assert (await one({"schema": schema}, [{"id": 1, "name": "a"}])).ok
+    bad = await one({"schema": schema}, [{"id": 1, "name": "a"}, {"id": 2}])
     assert not bad.ok and "1" in bad.note and "name" in bad.note
-    assert len(one({"schema": {"type": "string", "maxLength": 1}}, "x" * 1000).note) <= 300
+    assert len((await one({"schema": {"type": "string", "maxLength": 1}}, "x" * 1000)).note) <= 300
     dumped = Expectation(schema=schema).model_dump(by_alias=True, exclude_none=True)
     assert dumped == {"schema": schema}
 
@@ -118,8 +121,8 @@ def test_a_null_rule_is_not_a_rule():
     assert Expectation(equals=None)
 
 
-def test_a_schema_that_cannot_be_checked_fails_only_its_own_check():
-    checks = evaluate(
+async def test_a_schema_that_cannot_be_checked_fails_only_its_own_check():
+    checks = await evaluate(
         {"a": Expectation(schema={"$ref": "#/$defs/missing"}), "b": Expectation(equals=1),
          "c": Expectation(schema={"$ref": "#"})},
         {"a": 1, "b": 1, "c": 1},
@@ -128,3 +131,49 @@ def test_a_schema_that_cannot_be_checked_fails_only_its_own_check():
     assert not a.ok and a.note.startswith("schema could not be checked: ") and len(a.note) <= 300 + 40
     assert b.ok
     assert not c.ok and c.note.startswith("schema could not be checked: ")
+
+
+async def test_a_backtracking_pattern_times_out_and_the_loop_stays_free():
+    beats = 0
+
+    async def heartbeat():
+        nonlocal beats
+        while True:
+            await asyncio.sleep(0.05)
+            beats += 1
+
+    beat = asyncio.create_task(heartbeat())
+    start = time.monotonic()
+    try:
+        checks = await evaluate(
+            {"slow": Expectation(matches="(a+)+$"), "shape": Expectation(schema={"type": "string", "pattern": "^(a+)+$"}),
+             "same": Expectation(equals=1), "has": Expectation(contains="a")},
+            {"slow": "a" * 40 + "b", "shape": "a" * 40 + "b", "same": 1, "has": "abc"},
+        )
+    finally:
+        beat.cancel()
+    took = time.monotonic() - start
+    assert took < CHECK_TIMEOUT_S + 2
+    assert beats >= (CHECK_TIMEOUT_S - 1) / 0.05 * 0.5  # the event loop kept running meanwhile
+    slow, shape, same, has = checks
+    assert (slow.ok, slow.note) == (False, TIMED_OUT) and TIMED_OUT == "check timed out"
+    assert (shape.ok, shape.note) == (False, TIMED_OUT)
+    assert same.ok and has.ok  # judged in-process, never timed out
+
+
+async def test_a_pattern_runs_outside_the_backend_process():
+    import os
+    import re as re_mod
+    seen = []
+    real = re_mod.fullmatch
+
+    def spy(*a, **k):
+        seen.append(os.getpid())
+        return real(*a, **k)
+
+    re_mod.fullmatch = spy
+    try:
+        assert (await one({"matches": r"\d+"}, "123")).ok
+    finally:
+        re_mod.fullmatch = real
+    assert seen == []

@@ -2,22 +2,30 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hashlib
 import json
 import re
+import sys
+from pathlib import Path
 from typing import Any
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.library.check_worker import cut as _cut
 from app.library.spec import LibrarySpec
 from app.services.sites import MAX_SITES, host_allowed, site_problem
 
 TEST_STATUSES = ("waiting", "rejected", "running", "passed", "failed", "error")
 
 MAX_SCHEMA_BYTES = 64 * 1024
-MAX_NOTE = 300
+# `matches` and `schema` checks run in a process of their own, killed after this long in all.
+CHECK_TIMEOUT_S = 5.0
+TIMED_OUT = "check timed out"
+_WORKER = Path(__file__).with_name("check_worker.py")
 # Hosts the proxy reports for traffic it could not name: they match no pattern.
 UNNAMED_HOSTS = ("(other)", "(too many connections)")
 SITES_CHECK = "(sites)"
@@ -123,15 +131,13 @@ class OutputCheck(BaseModel):
     note: str = ""
 
 
-def _cut(text: str) -> str:
-    return text if len(text) <= MAX_NOTE else text[: MAX_NOTE - 1] + "…"
-
-
 def _json_round_trip(value: Any) -> Any:
     return json.loads(json.dumps(value))
 
 
-def _judge(rule: Expectation, actual: Any) -> tuple[bool, str]:
+def _judge_here(rule: Expectation, actual: Any) -> tuple[bool, str] | None:
+    """The verdict of a rule judged in this process; None for a `matches` or `schema` check on a
+    value it applies to, which only the check worker judges."""
     if rule.present is not None:
         return (actual is not None, "") if rule.present else (actual is None, "")
     if rule.contains is not None:
@@ -141,24 +147,13 @@ def _judge(rule: Expectation, actual: Any) -> tuple[bool, str]:
     if rule.matches is not None:
         if not isinstance(actual, str):
             return False, f"expected a string to match, got {type(actual).__name__}"
-        ok = re.fullmatch(rule.matches, actual) is not None
-        return ok, "" if ok else "does not match the pattern"
+        return None
     if rule.schema_ is not None:
         try:
-            value = _json_round_trip(actual)
+            _json_round_trip(actual)
         except (TypeError, ValueError) as e:
             return False, _cut(f"not JSON: {e}")
-        try:
-            errors = sorted(Draft202012Validator(rule.schema_).iter_errors(value),
-                            key=lambda e: list(e.absolute_path))
-        except Exception as e:  # an unresolvable or endless $ref: this check fails, the others still run
-            line = (str(e).splitlines() or [type(e).__name__])[0]
-            return False, _cut(f"schema could not be checked: {line}")
-        if not errors:
-            return True, ""
-        first = errors[0]
-        where = "/".join(str(p) for p in first.absolute_path) or "(root)"
-        return False, _cut(f"{where}: {first.message}")
+        return None
     try:
         same = _json_round_trip(actual) == _json_round_trip(rule.equals)
     except (TypeError, ValueError) as e:
@@ -166,15 +161,51 @@ def _judge(rule: Expectation, actual: Any) -> tuple[bool, str]:
     return same, "" if same else "not equal"
 
 
-def evaluate(expected: dict[str, Expectation], actual: dict[str, Any]) -> list[OutputCheck]:
-    checks = []
+async def _judge_apart(items: list[dict]) -> list[tuple[bool, str]]:
+    """Each `matches` or `schema` item judged by the check worker; every one fails with TIMED_OUT
+    when the worker has not answered within CHECK_TIMEOUT_S (it is killed)."""
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-I", str(_WORKER), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(json.dumps(items).encode()), CHECK_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        return [(False, TIMED_OUT)] * len(items)
+    finally:
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            await proc.wait()
+    try:
+        verdicts = json.loads(out)
+        if proc.returncode != 0 or not isinstance(verdicts, list) or len(verdicts) != len(items):
+            raise ValueError
+        return [(bool(ok), str(note)) for ok, note in verdicts]
+    except (ValueError, TypeError):
+        line = (err.decode(errors="replace").strip().splitlines() or [f"exit {proc.returncode}"])[-1]
+        return [(False, _cut(f"check could not run: {line}"))] * len(items)
+
+
+async def evaluate(expected: dict[str, Expectation], actual: dict[str, Any]) -> list[OutputCheck]:
+    """Each output against its rule. `equals`, `contains` and `present` are judged here; `matches`
+    and `schema` (a schema's `pattern` is a regex too) in one worker process, so a pattern that
+    backtracks fails its check with TIMED_OUT instead of freezing TeamAI."""
+    verdicts: dict[str, tuple[bool, str]] = {}
+    apart: list[str] = []
     for name, rule in expected.items():
         if name not in actual:
-            checks.append(OutputCheck(output=name, expected=rule, actual=None, ok=False, note="no such output"))
-            continue
-        ok, note = _judge(rule, actual[name])
-        checks.append(OutputCheck(output=name, expected=rule, actual=actual[name], ok=ok, note=note))
-    return checks
+            verdicts[name] = (False, "no such output")
+        elif (verdict := _judge_here(rule, actual[name])) is not None:
+            verdicts[name] = verdict
+        else:
+            apart.append(name)
+    if apart:
+        items = [{"matches": expected[n].matches, "actual": actual[n]} if expected[n].matches is not None
+                 else {"schema": expected[n].schema_, "actual": _json_round_trip(actual[n])} for n in apart]
+        verdicts.update(zip(apart, await _judge_apart(items)))
+    return [OutputCheck(output=name, expected=rule, actual=actual.get(name), ok=verdicts[name][0],
+                        note=verdicts[name][1]) for name, rule in expected.items()]
 
 
 def check_reached(sites: list[str] | None, reached: list[dict]) -> OutputCheck | None:
