@@ -182,3 +182,27 @@ Deferred from the final review of `feat/node-registry`; none blocks use.
 - Schema checks: a `$ref` string inside `const`/`enum`/`default` data trips the `$ref` walk (fails safe); a deeply nested schema raises RecursionError, not a validation error.
 - UI: a sites-only failure reads "Failed: 2/2"; ports are unsorted in the panel (sorted on Telegram); MCP `run_test`/`get_test` descriptions do not mention `lan`/`host_ports` waiting (the skill does).
 - Test gaps: a timeout or budget stop ending a test; a test that starts a pod; the `list_tests` happy path; a target with both spec and library over HTTP; two panel tests that click `Proposals 0` with a waiting test mocked may be order-sensitive.
+
+## Local services
+
+- The relay's log line names the real `host:port`, which the Operator reads in node logs.
+- A setting named `__proto__` is accepted by the Settings page and the backend.
+- An IPv6 zone id (`fe80::1%eth0`) is accepted as an address; relay behaviour with it is unchecked.
+- A HostProxy tunnel slot can be held up to 60 s after the upstream closes first (`HALF_CLOSED_S`).
+- `mask()` skips keys shorter than 4 characters (pre-existing).
+- `_overlaps` scans every local service, so a long list can trip the generic "too many keys or ports" refusal.
+- `tests: open` with a named but unset test key silently gives the node `key: None`.
+- `DELETE /local/{id}/key` deletes a shared key name without the `_key_in_use` check (same as the provider routes).
+- The shared file's header mentions local services, though they live only in the local file.
+- Test gaps: PassthroughSandbox tests bind host ports 41000+ (possible flake under parallel workers); no API test for `run_problem` when a key is named but unset; the delete-with-forget and key Forget buttons; `parseSettings` drops leading zeros.
+
+## Test storage
+
+- An approved Storage read is not recorded in the test's `granted`.
+- The approval page's overflow refusal tells the Operator to cut keys or ports, not storage reads.
+- Scratch skips the 2 GB free-disk check; the worst case is 1 GB per open test across all workflows.
+- Scratch cleanup's retry re-resolves full paths: safe because the node is dead by then (pid namespace, shutdown order, startup sweep); write the invariant down, or retry relative to a pinned parent fd.
+- Scratch cleanup unlocks folders through `O_PATH` and `/proc/self/fd`, so it works on Linux only.
+- `subprocess_runner` and `envs` still remove their own temp folders with `rmtree(ignore_errors=True)`, which leaves a folder a node locked.
+- `test_storage` imports `CODE_WAITS` from the runner.
+- Test gaps: a library version that names a read; the "storage is not configured" message; the card's fallback order for several unresolvable reads.
