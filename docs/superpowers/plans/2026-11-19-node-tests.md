@@ -217,7 +217,7 @@ async def test_runs_have_a_kind(tmp_path): ...      # default "run", create_run(
 ```
 
 - [ ] **Step 2: Run** `scripts/test.sh tests/library/test_node_tests.py tests/store/test_node_tests_store.py` → FAIL.
-- [ ] **Step 3: Implement**; add `jsonschema>=4.18` to `backend/pyproject.toml` and install it with `/media/dev/team-ai/backend/.venv/bin/pip install 'jsonschema>=4.18'` (worktrees link that virtualenv); store `reached` as a JSON column of `node_tests`; migrate `runs.kind` with `ALTER TABLE runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'run'` in the existing migration block.
+- [ ] **Step 3: Implement**; add `jsonschema>=4.18` to `backend/pyproject.toml` and install it with `backend/.venv/bin/pip install 'jsonschema>=4.18'` (worktrees link that virtualenv); store `reached` as a JSON column of `node_tests`; migrate `runs.kind` with `ALTER TABLE runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'run'` in the existing migration block.
 - [ ] **Step 4: Run** → PASS.
 - [ ] **Step 5: Commit** `feat(library): test records, expected outputs and how they match`
 
