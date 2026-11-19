@@ -261,3 +261,13 @@ A crash between GitHub creating the issue and the backend recording it can leave
 To build a whole feature (design, plan, then a cloud build that ends in a pull request), see "Building a feature with the Operator" in `docs/guide/tickets.md`. It covers the statuses, `launch unknown`, the Routine setup and the Actions fallback. The Routine's prompt is in `docs/guide/routine-prompt.md`.
 
 To run commands or a preview of a pull request in a GitHub Codespace, or to build in one, see `docs/guide/codespaces.md`.
+
+## Licence
+
+TeamAI is licensed under the GNU Affero General Public License, version 3 only (`AGPL-3.0-only`, see [LICENSE](LICENSE)), with one additional term under section 7(b): every interactive user interface of the program, modified or not, must show the attribution "Built on TeamAI by Antonio Bruchi" as a working link to https://antoniobruchi.dev (see [LICENSE-ADDITIONAL-TERMS.md](LICENSE-ADDITIONAL-TERMS.md)). The frontend shows it in a footer line, on the desktop and on the phone.
+
+Commercial licences without these terms are available on request via https://antoniobruchi.dev.
+
+Versions up to and including commit `2eb95e5` were released under the MIT licence, and anyone who already has them keeps those rights.
+
+A future mobile app will be licensed separately.
