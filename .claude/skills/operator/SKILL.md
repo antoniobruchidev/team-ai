@@ -233,6 +233,15 @@ Python node you already saved in the graph, whose code is not yet approved.
   on the proposal and an existing id keeps its existing price. If the service
   charges in a way neither kind fits, propose nothing for it and file a ticket
   describing the charge.
+- **Local services.** A service on the owner's machine or home network (a
+  cache, a database, a model server) is defined only by the owner, in Settings
+  → Services; `list_local_services` shows what they offer (the owner's note),
+  the names of their settings and whether tests can use them now. List its id
+  in `services` (never in `new_services`) and read `local["<id>"]` in the
+  code: `host`, `port`, `settings`, `key`. Never hard-code an address. Tests
+  get the test settings and the test key; a service that is not ready for
+  tests refuses the test, with the reason. When a local service's note does
+  not say what it offers or holds, ask the owner before building on it.
 - **RunPod providers.** A service whose provider is of kind `runpod` is charged
   by the hour and gives `gpu: {type, count}`; list it in `services` as any
   paid service. A RunPod provider the catalog lacks goes in `new_providers`
@@ -288,7 +297,11 @@ Python node you already saved in the graph, whose code is not yet approved.
 
 Test a node before you propose it.
 
-- `run_test(inputs, expected, spec?, library?, config?, sites?)` runs one node
+- To change an approved node, read it first with
+  `get_library_version(name, version)`: it returns the whole spec, code included.
+  Draft the new version from that, test the draft, then propose it.
+
+- `run_test(inputs, expected, spec?, library?, config?, sites?, storage?)` runs one node
   on its own. `spec` is the draft (the fields of `propose_node`, never
   published); `library` is `{name, version}` for an approved one. `expected`
   maps output names to one rule each: `{equals}`, `{contains}`, `{matches}` (a
@@ -298,6 +311,14 @@ Test a node before you propose it.
   panel, badge and phone page); do not poll.
   `run_test` can return status `error` at once when the run could not start. At
   most 3 tests of a workflow are open (running or waiting).
+  A ready local service needs no approval; one that is not ready refuses
+  the test, with the reason.
+- A node with Storage ports: name a port's Storage node in `storage`
+  (`{port: Storage node id}`) when it needs real files. That Storage node must
+  be in this workflow; the test reads it read-only and waits for the owner's
+  approval. Every other Storage port gets an empty scratch folder. What the
+  node writes goes to scratch and is listed in `written` (names and sizes, per
+  port) in `get_test`; nothing is saved.
 - A draft reaches only the sites of the services it declares, over HTTPS,
   through the proxy `HTTPS_PROXY` names. Libraries that honour it work; raw
   sockets do not. A draft that asks for `lan` or `host_ports` gets them only

@@ -7,7 +7,6 @@ import json
 import logging
 import math
 import os
-import shutil
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
@@ -16,7 +15,7 @@ from app.engine.codegate import CodeGate
 from app.engine.events import EventType, RunEvent
 from app.engine.graph import Workflow, slugify
 from app.engine.scheduler import Scheduler
-from app.engine.wiring import storage_wiring, texts_for_node
+from app.engine.wiring import MIN_FREE_BYTES, storage_wiring, texts_for_node, wire_mount  # noqa: F401 - MIN_FREE_BYTES: app.api.storage imports it here
 from app.nodes.base import network_text, NodeError, NodeType, Port, Quote, StorageMount, ToolRefused, cut_text, tool_error
 from app.nodes.registry import Registry
 from app.operator.escalation import clip, visible
@@ -24,7 +23,6 @@ from app.providers.base import ToolSpec, Usage
 from app.providers.catalog import Catalog
 from app.services.catalog import ServiceCatalog
 from app.providers.registry import get_provider
-from app.sandbox.paths import managed_dir, refused_reason
 from app.store.runs import RunRecord, RunStore, deref
 
 if TYPE_CHECKING:
@@ -35,7 +33,6 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 CODE_WAITS = "code waits for the owner's approval"
-MIN_FREE_BYTES = 2 * 1024 ** 3  # a read-write Storage folder needs this much free disk to run
 TOOL_EVENT_ERROR_MAX = 2000
 MAX_TOOL_DEPTH = 4  # tools calling tools (an LLM node wired as a tool), at most this deep
 # JSON Schema for each port type, offered to an LLM as a tool argument's type.
@@ -305,28 +302,7 @@ class NodeContext:
         for w in wires:
             if ports.count(w.port) > 1:
                 raise NodeError(f"storage {w.port}: more than one Storage node is wired into it")
-            if w.kind == "managed":
-                host = managed_dir(settings, live.slug, w.storage_id)
-                try:
-                    host.mkdir(parents=True, exist_ok=True)
-                except OSError as exc:
-                    raise NodeError(f"storage {w.port}: the managed folder cannot be made: {exc}") from None
-                host = Path(os.path.realpath(host))
-                root = Path(os.path.realpath(settings.data_dir / "storage"))
-                if root not in host.parents or not host.is_dir():
-                    raise NodeError(f"storage {w.port}: the managed folder leads outside the storage folder")
-            else:
-                host = Path(w.path)  # already the real path, and the one the owner approved
-                why = refused_reason(host, settings)
-                if why:
-                    raise NodeError(f"storage {w.port}: {why}")
-                if not host.is_dir():
-                    raise NodeError(f"storage {w.port}: the folder does not exist")
-            writable = w.access == "read-write"
-            if writable and shutil.disk_usage(host).free < MIN_FREE_BYTES:
-                raise NodeError(f"not enough free disk for storage {w.port} (under 2 GB free)")
-            mounts.append(StorageMount(w.port, host, f"/storage/{w.port}", writable,
-                                       int(w.cap_gb * 1024 ** 3), w.kind, storage_id=w.storage_id))
+            mounts.append(wire_mount(w, settings, live.slug))
         return mounts
 
     # --- tools: nodes wired into this one by tool edges ----------------------

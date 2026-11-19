@@ -3,11 +3,21 @@
 from __future__ import annotations
 
 import os
+import shutil
 from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 from app.engine.codegate import code_hash
 from app.engine.graph import Node, Workflow
+from app.nodes.base import NodeError, StorageMount
 from app.nodes.registry import Registry
+from app.sandbox.paths import managed_dir, refused_reason
+
+if TYPE_CHECKING:
+    from app.config import Settings
+
+MIN_FREE_BYTES = 2 * 1024 ** 3  # a read-write Storage folder needs this much free disk to run
 
 
 @dataclass(frozen=True)
@@ -48,6 +58,34 @@ def storage_wiring(wf: Workflow, node_id: str, registry: Registry) -> list[Stora
             wires.append(StorageWire(
                 e.target_port, src.id, "folder", os.path.realpath(cfg.path), cfg.access, cfg.cap_gb))
     return sorted(wires, key=lambda w: (w.port, w.storage_id))
+
+
+def wire_mount(w: StorageWire, settings: Settings, slug: str) -> StorageMount:
+    """The mount of one Storage wire, after the checks made right before mounting: a managed
+    folder stays under data_dir/storage, a chosen folder is not refused and exists, a writable one
+    has free disk. NodeError when one fails."""
+    if w.kind == "managed":
+        host = managed_dir(settings, slug, w.storage_id)
+        try:
+            host.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise NodeError(f"storage {w.port}: the managed folder cannot be made: {exc}") from None
+        host = Path(os.path.realpath(host))
+        root = Path(os.path.realpath(settings.data_dir / "storage"))
+        if root not in host.parents or not host.is_dir():
+            raise NodeError(f"storage {w.port}: the managed folder leads outside the storage folder")
+    else:
+        host = Path(w.path)  # already the real path, and the one the owner approved
+        why = refused_reason(host, settings)
+        if why:
+            raise NodeError(f"storage {w.port}: {why}")
+        if not host.is_dir():
+            raise NodeError(f"storage {w.port}: the folder does not exist")
+    writable = w.access == "read-write"
+    if writable and shutil.disk_usage(host).free < MIN_FREE_BYTES:
+        raise NodeError(f"not enough free disk for storage {w.port} (under 2 GB free)")
+    return StorageMount(w.port, host, f"/storage/{w.port}", writable,
+                        int(w.cap_gb * 1024 ** 3), w.kind, storage_id=w.storage_id)
 
 
 def texts_for_node(wf: Workflow, node: Node, registry: Registry,

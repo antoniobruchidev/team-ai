@@ -1,3 +1,5 @@
+from pydantic import BaseModel
+
 from app.engine.graph import Node, Workflow
 from app.engine.paid import paid_nodes
 from app.nodes.base import NodeType
@@ -7,8 +9,14 @@ from app.providers.catalog import Catalog
 from app.services.catalog import ServiceCatalog
 
 
+class _Cfg(BaseModel):
+    pass
+
+
 class _Svc(NodeType):
     family = "library"
+    title = "svc"
+    Config = _Cfg
     name = "lib_svc"
     services = ("pdf-parse",)
 
@@ -57,3 +65,43 @@ def test_paid_nodes_llm_with_unpriced_model(tmp_path):
 
 def test_paid_nodes_library_node_with_service(tmp_path):
     assert _paid(tmp_path, Node(id="p", type="lib_svc")) == ["p"]
+
+
+class _LocalOnly(NodeType):
+    family = "library"
+    title = "local"
+    Config = _Cfg
+    name = "lib_local"
+    services = ("redis",)
+
+
+class _LocalAndPaid(NodeType):
+    family = "library"
+    title = "mixed"
+    Config = _Cfg
+    name = "lib_mixed"
+    services = ("redis", "pdf-parse")
+
+
+def _local_env(tmp_path):
+    reg, cat, _ = _env(tmp_path)
+    reg.register(_LocalOnly())
+    reg.register(_LocalAndPaid())
+    (tmp_path / "l.yaml").write_text("local_services:\n  redis:\n    address: '127.0.0.1:6379'\n    tests: open\n")
+    svc = ServiceCatalog(tmp_path / "s.yaml", tmp_path / "l.yaml")
+    assert svc.errors == [] and svc.find_local("redis") is not None
+    return reg, cat, svc
+
+
+def test_a_node_using_only_local_services_is_not_paid(tmp_path):
+    reg, cat, svc = _local_env(tmp_path)
+    nodes = [Node(id="r", type="lib_local"), Node(id="m", type="lib_mixed")]
+    assert paid_nodes(_wf(*nodes), reg, cat, svc) == ["m"]
+
+
+def test_the_palette_says_a_local_only_node_spends_nothing(tmp_path):
+    reg, _, svc = _local_env(tmp_path)
+    rows = {row["name"]: row for row in reg.export(svc)}
+    assert rows["lib_local"]["spends_money"] is False
+    assert rows["lib_mixed"]["spends_money"] is True
+    assert rows["lib_svc"]["spends_money"] is True

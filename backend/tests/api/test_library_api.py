@@ -212,3 +212,26 @@ def test_services_listed_and_their_key_handed_by_the_app(client, tmp_path):
     assert done["run"]["status"] == "completed", done
     assert done["run"]["goal_result"] == "hi['RENDER_KEY', 'TOK']"
     assert done["run"]["cost"] == 2.0
+
+
+def test_the_operator_lists_local_services_without_addresses_or_values(client, operator):
+    base = "/api/settings/services/local"
+    body = {"address": "127.0.0.1:6379", "note": "a cache, holds nothing", "create": True,
+            "settings": {"db": "7"}, "test_settings": {"db": "9"}, "key": "REDIS_KEY", "test_key": "REDIS_TEST_KEY"}
+    assert client.put(f"{base}/redis", json=body).status_code == 200
+    assert client.put(f"{base}/redis/test-key", json={"value": "tk-secret"}).status_code == 200
+    r = operator.get("/api/library/local-services")
+    assert r.status_code == 200, r.text
+    assert r.json() == [{
+        "id": "redis", "title": "", "where": "this machine", "note": "a cache, holds nothing",
+        "settings": ["db"], "test_settings": ["db"], "key": True, "test_key": True, "tests": "key",
+        "ready_for_tests": True, "problem": None}]
+    for hidden in ("127.0.0.1", "6379", "tk-secret", "REDIS_KEY", "REDIS_TEST_KEY", '"7"', '"9"'):
+        assert hidden not in r.text
+    assert client.get("/api/library/local-services").status_code == 200
+    client.put(f"{base}/open", json={"address": "10.0.0.5:80", "tests": "open", "create": True})
+    client.put(f"{base}/bare", json={"address": "127.0.0.1:7000", "create": True})
+    rows = {row["id"]: row for row in operator.get("/api/library/local-services").json()}
+    assert rows["open"]["where"] == "home network" and rows["open"]["ready_for_tests"] is True
+    assert rows["bare"]["ready_for_tests"] is False
+    assert rows["bare"]["problem"] == "bare has no test key: add one in Settings → Services, or mark it open"

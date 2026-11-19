@@ -441,6 +441,13 @@ export interface TestRecord {
   granted?: TestGranted | null
   /** The tail of the node's log, one line per line. */
   log: string | null
+  /** A waiting test's lines on where it reaches a local service directly (a port, the home network
+   * or a key it names), as the approval page has them; only the waiting list carries it. */
+  overlaps?: string[]
+  /** The real Storage folders a waiting test reads (read-only); only the waiting list carries it. */
+  storage_reads?: TestStorageRead[]
+  /** What the node wrote to its scratch Storage folders, per port; a last entry `{more}` counts files not listed. */
+  written?: TestWritten
   error: string | null
   cost: number | null
   created: number
@@ -448,6 +455,17 @@ export interface TestRecord {
   via: string | null
   finished_at: number | null
 }
+
+export interface TestStorageRead {
+  port: string
+  storage_id: string
+  title: string
+  kind: 'managed' | 'folder' | string
+  /** Why the folder can no longer be given (the Storage node changed or went); then `kind` may be ''. */
+  problem?: string
+}
+
+export type TestWritten = Record<string, ({ name: string; size: number } | { more: number })[]>
 
 /** The test a node proposal carries (what the proposal row shows of it). */
 export interface ProposalTest {
@@ -459,6 +477,7 @@ export interface ProposalTest {
   outputs?: Record<string, unknown> | null
   reached?: TestReached[] | null
   granted?: TestGranted | null
+  written?: TestWritten
   log?: string | null
   cost?: number | null
 }
@@ -550,6 +569,9 @@ export interface ProposalService extends ServiceFields {
   provider_state?: 'existing' | 'new' | null
   /** The sites the service may reach, when known. */
   sites?: string[]
+  /** A local service: no price; `where` says where it is. */
+  local?: boolean
+  where?: string
 }
 
 /** A row of the tickets list; an unreadable file has only `id` (null when the name has no number), `file` and the status. */
@@ -710,9 +732,46 @@ export interface ProviderBody {
   create?: boolean
 }
 
+export type LocalSettingValue = string | number | boolean
+
+export interface LocalServiceEntry {
+  id: string
+  title: string
+  address: string
+  note: string
+  settings: Record<string, LocalSettingValue>
+  key: string | null
+  test_settings: Record<string, LocalSettingValue>
+  test_key: string | null
+  tests: 'key' | 'open'
+  host: string
+  port: number
+  /** Where it is: `this machine`, or the network it sits on. */
+  where: string
+  key_state: ServiceKeyState
+  test_key_state: ServiceKeyState
+  /** Why its tests cannot run yet; null when they can. */
+  test_problem: string | null
+  /** Why a real run cannot use it yet; null when it can. */
+  run_problem: string | null
+}
+
+export interface LocalServiceBody {
+  title: string
+  address: string
+  note: string
+  settings: Record<string, LocalSettingValue>
+  key: string | null
+  test_settings: Record<string, LocalSettingValue>
+  test_key: string | null
+  tests: 'key' | 'open'
+  create?: boolean
+}
+
 export interface ServicesResponse {
   providers: ProviderEntry[]
   services: ServiceEntry[]
+  local_services?: LocalServiceEntry[]
   errors: string[]
 }
 

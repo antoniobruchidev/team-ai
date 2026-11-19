@@ -154,6 +154,8 @@ function Services({ services }: { services: ProposalService[] }) {
                       <span>{name}</span>
                       <div>{runpodLine(s)}</div>
                     </>
+                  ) : s.local ? (
+                    <span>{`${name} (${s.where ? `local, ${s.where}` : 'local'})`}</span>
                   ) : (
                     <span>{priced ? `${name}, ${servicePrice(s)}${providerSuffix(s)}` : name}</span>
                   )}
@@ -481,6 +483,8 @@ function useTestSpec(test: TestRecord): LibrarySpec | null | 'failed' {
 /** The catalog's entry for each service the node declares, as a proposal would show it. */
 function catalogServices(ids: string[], data: ServicesResponse | null): ProposalService[] {
   return ids.map((id) => {
+    const local = data?.local_services?.find((x) => x.id === id)
+    if (local) return { id, title: local.title, state: 'existing', local: true, where: local.where }
     const s = data?.services.find((x) => x.id === id)
     if (!s) return { id, state: 'existing' }
     const provider = data?.providers.find((p) => p.id === s.provider)
@@ -539,6 +543,14 @@ function WaitingTest({ test, onDecided }: { test: TestRecord; onDecided: () => P
       {spec === 'failed' && <div className="sf-error">The node could not be loaded; its keys and services are unknown.</div>}
       <div className="pp-network">{UNREVIEWED}</div>
       <NetworkLines lines={asks} />
+      <NetworkLines lines={test.overlaps ?? []} />
+      <NetworkLines
+        lines={(test.storage_reads ?? []).map((r) =>
+          r.problem
+            ? `Reads your files: ${r.port} ← ${r.title}, read-only — can no longer be given: ${r.problem}`
+            : `Reads your files: ${r.port} ← ${r.title} (${r.kind === 'managed' ? 'managed folder' : 'a folder you chose'}), read-only`,
+        )}
+      />
       <dl className="pp-facts">
         <dt>Keys</dt>
         <dd>{keys}</dd>

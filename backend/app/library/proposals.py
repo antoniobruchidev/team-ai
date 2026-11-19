@@ -23,6 +23,7 @@ from app.operator.escalation import MAX_TEXT, clip, visible
 from app.sandbox import Limits
 from app.providers.catalog_store import CatalogEditError
 from app.services.catalog import SERVICE_ID, ProviderFields, ServiceFields, provider_problem
+from app.services.local import where
 from app.services.sites import MAX_SITES, site_problem
 
 log = logging.getLogger(__name__)
@@ -421,10 +422,13 @@ class ProposalService:
         for sid in proposal.new_services:
             if not SERVICE_ID.match(sid):
                 raise ProposalError(f"service ids are lower-case letters, digits and hyphens: {sid!r}")
+            if self.services is not None and self.services.find_local(sid) is not None:
+                raise ProposalError(f"{sid} is a local service: only the owner defines it, in Settings → Services")
             if sid not in proposal.spec.services:
                 raise ProposalError(f"new service {sid} is not listed in spec.services")
         for sid in proposal.spec.services:
-            if sid not in proposal.new_services and (self.services is None or self.services.find(sid) is None):
+            if sid not in proposal.new_services and (
+                    self.services is None or (self.services.find(sid) is None and self.services.find_local(sid) is None)):
                 raise ProposalError(f"unknown service {sid}: add it to new_services")
         for pid in proposal.new_providers:
             if not SERVICE_ID.match(pid):
@@ -479,6 +483,11 @@ class ProposalService:
     def _service_entries(self, proposal: NodeProposal, open_: bool) -> list[dict]:
         found: list[dict] = []
         for sid in proposal.spec.services:
+            local = self.services.find_local(sid) if self.services is not None else None
+            if local is not None:
+                found.append({"id": sid, "title": local.title or sid, "state": "existing", "local": True,
+                              "where": where(local.host), "note": local.note})
+                continue
             have = self.services.find(sid) if self.services is not None else None
             defined = proposal.new_services.get(sid)
             if defined is None or (have is not None and not open_):
@@ -550,6 +559,9 @@ class ProposalService:
         built from the proposal, so the owner sees every price before approving."""
         parts = []
         for e in self._service_entries(proposal, True):
+            if e.get("local"):
+                parts.append(f"{e['id']} (local, {e['where']})")
+                continue
             name = _flat(e.get("title") or e["id"], TITLE_MAX)
             if e["state"] == "conflict":
                 parts.append(f"{name}: {CONFLICT_NOTE}")

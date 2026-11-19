@@ -93,3 +93,28 @@ def test_replace_with_swaps_in_place(tmp_path):
     b = ServiceCatalog(_write(tmp_path / "s.yaml", "services:\n  gpu: {charge: hour, price: 1}\n"), tmp_path / "y.yaml")
     a.replace_with(b)
     assert a.find("gpu") is not None and a.source("gpu") == "shared"
+
+
+REDIS = "local_services:\n  redis: {address: '127.0.0.1:6379', tests: open}\n"
+
+
+def test_local_services_load_from_the_local_file(tmp_path):
+    cat = ServiceCatalog(tmp_path / "shared.yaml", _write(tmp_path / "local.yaml", REDIS))
+    assert cat.errors == []
+    assert cat.find_local("redis").port == 6379
+    assert cat.find("redis") is None
+    assert [i.id for i in cat.local_of(["nope", "redis"])] == ["redis"]
+
+
+def test_local_services_in_the_shared_file_are_an_error(tmp_path):
+    cat = ServiceCatalog(_write(tmp_path / "shared.yaml", REDIS), tmp_path / "local.yaml")
+    assert cat.local == {}
+    assert any("local services belong in the local file" in e and "shared.yaml" in e for e in cat.errors)
+
+
+def test_a_local_id_that_is_also_a_paid_service_is_an_error(tmp_path):
+    shared = _write(tmp_path / "shared.yaml", "services:\n  redis: {charge: hour, price: 1}\n")
+    cat = ServiceCatalog(shared, _write(tmp_path / "local.yaml", REDIS))
+    assert cat.local == {}
+    assert cat.find("redis") is not None
+    assert any("local.yaml" in e and "redis" in e for e in cat.errors)

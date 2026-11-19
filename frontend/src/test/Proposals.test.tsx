@@ -360,6 +360,23 @@ describe('Proposal providers and limits', () => {
     expect(li.textContent).toContain('RunPod (new) 1× NVIDIA GeForce RTX 4090, $0.69/h, started and stopped by TeamAI')
   })
 
+  it('a local service shows its title and where it is', async () => {
+    const p = node(1, {
+      services: [{ id: 'redis', title: 'Redis', state: 'existing', local: true, where: 'this machine', note: 'a cache' }],
+    })
+    await open(p, /add node Shout/)
+    const li = await screen.findByTestId('pp-service-redis')
+    expect(li.textContent).toContain('Redis (local, this machine)')
+  })
+
+  it('a local service without where shows (local) alone', async () => {
+    const p = node(1, { services: [{ id: 'redis', title: 'Redis', state: 'existing', local: true }] })
+    await open(p, /add node Shout/)
+    const li = await screen.findByTestId('pp-service-redis')
+    expect(li.textContent).toContain('Redis (local)')
+    expect(li.textContent).not.toContain('this machine')
+  })
+
   it('runpod key not in Secrets', async () => {
     const p = node(1, {
       body: {
@@ -604,6 +621,75 @@ describe('Proposals with tests', () => {
     expect(section.getByText("This machine's ports: 11434, 6379")).toBeInTheDocument()
     expect(section.getByText('Unreviewed code. Its outputs and log go back to the Operator.')).toBeInTheDocument()
     expect(within(section.getByTestId('pp-test-sites')).getByText(/not limited/)).toBeInTheDocument()
+  })
+
+  it('a waiting test names where it reaches a local service directly', async () => {
+    serve([])
+    const t = {
+      ...waitingTest(15),
+      overlaps: [
+        'port 6379 is Cache; this test reaches it directly, without its test settings.',
+        'REDIS_KEY is the key of Cache, not its test key.',
+      ],
+    }
+    t.body.target.spec = { ...t.body.target.spec!, services: [], network: true, host_ports: [6379] }
+    vi.mocked(api.waitingTests).mockResolvedValue([t])
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 0' }))
+    const section = within(await screen.findByRole('region', { name: 'Tests waiting for you' }))
+    expect(section.getByText('port 6379 is Cache; this test reaches it directly, without its test settings.')).toBeInTheDocument()
+    expect(section.getByText('REDIS_KEY is the key of Cache, not its test key.')).toBeInTheDocument()
+  })
+
+  it('a waiting test names each real folder it reads, read-only', async () => {
+    serve([])
+    const t = {
+      ...waitingTest(16),
+      storage_reads: [
+        { port: 'media', storage_id: 's1', title: 'Photos', kind: 'folder' },
+        { port: 'cache', storage_id: 's2', title: 'Scratch', kind: 'managed' },
+      ],
+    }
+    vi.mocked(api.waitingTests).mockResolvedValue([t])
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 0' }))
+    const section = within(await screen.findByRole('region', { name: 'Tests waiting for you' }))
+    expect(section.getByText('Reads your files: media ← Photos (a folder you chose), read-only')).toBeInTheDocument()
+    expect(section.getByText('Reads your files: cache ← Scratch (managed folder), read-only')).toBeInTheDocument()
+  })
+
+  it('a waiting test says a folder it reads can no longer be given', async () => {
+    serve([])
+    const t = {
+      ...waitingTest(17),
+      storage_reads: [{ port: 'media', storage_id: 's1', title: 's1', kind: '', problem: 'no Storage node s1' }],
+    }
+    vi.mocked(api.waitingTests).mockResolvedValue([t])
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 0' }))
+    const section = within(await screen.findByRole('region', { name: 'Tests waiting for you' }))
+    expect(section.getByText('Reads your files: media ← s1, read-only — can no longer be given: no Storage node s1')).toBeInTheDocument()
+  })
+
+  it('a waiting test names a local service it uses as local, with where it is', async () => {
+    serve([])
+    vi.mocked(api.services).mockResolvedValue({
+      providers: [],
+      services: [],
+      local_services: [{
+        id: 'redis', title: 'Cache', address: '127.0.0.1:6379', note: '', settings: {}, key: null,
+        test_settings: {}, test_key: null, tests: 'open', host: '127.0.0.1', port: 6379, where: 'this machine',
+        key_state: 'none', test_key_state: 'none', test_problem: null, run_problem: null,
+      }],
+      errors: [],
+    })
+    const t = waitingTest(16)
+    t.body.target.spec = { ...t.body.target.spec!, services: ['redis'] }
+    vi.mocked(api.waitingTests).mockResolvedValue([t])
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 0' }))
+    const section = within(await screen.findByRole('region', { name: 'Tests waiting for you' }))
+    expect(await section.findByText('Cache (local, this machine)')).toBeInTheDocument()
   })
 
   it('a waiting library test without network says it has none', async () => {

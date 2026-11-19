@@ -116,3 +116,53 @@ def test_operator_lists_only_its_own_waiting_tests(client, operator):
 def test_only_waiting_can_be_listed_across_workflows(client):
     assert client.get("/api/tests?status=passed").status_code == 400
     assert client.get("/api/tests").status_code == 400
+
+
+def test_each_waiting_test_says_where_it_reaches_a_local_service_directly(client, monkeypatch):
+    a = _add(client, "flow", "waiting")
+    seen = []
+
+    def overlaps(body):
+        seen.append(body)
+        return ["port 6379 is Cache; this test reaches it directly, without its test settings."]
+
+    monkeypatch.setattr(client.app.state.tester, "overlaps", overlaps)
+    [row] = client.get("/api/tests?status=waiting").json()
+    assert row["id"] == a and seen == [{"target": {}}]
+    assert row["overlaps"] == ["port 6379 is Cache; this test reaches it directly, without its test settings."]
+
+
+def test_each_waiting_test_lists_the_real_folders_it_reads(client, monkeypatch):
+    a = _add(client, "flow", "waiting")
+    seen = []
+    reads = [{"port": "docs", "storage_id": "s1", "title": "Notes", "kind": "folder"}]
+
+    def storage_reads(slug, body):
+        seen.append((slug, body))
+        return reads
+
+    monkeypatch.setattr(client.app.state.tester, "storage_reads", storage_reads)
+    [row] = client.get("/api/tests?status=waiting").json()
+    assert row["id"] == a and seen == [("flow", {"target": {}})]
+    assert row["storage_reads"] == reads
+
+
+def test_a_test_request_carries_its_storage_to_the_tester(client, operator, tester):
+    r = operator.post("/api/workflows/flow/tests", json={**BODY, "storage": {"docs": "s1"}})
+    assert r.status_code == 201
+    assert tester.submitted[-1][1].storage == {"docs": "s1"}
+
+
+def test_a_waiting_test_whose_folders_cannot_be_resolved_never_breaks_the_list(client, monkeypatch):
+    _add(client, "flow", "waiting")
+    body = {**BODY, "storage": {"docs": "s1"}}
+    b = client.portal.call(client.app.state.run_store.test_add, "flow", body, None, "waiting")
+
+    def boom(*a, **k):
+        raise OSError("disk on fire")
+
+    monkeypatch.setattr(client.app.state.tester, "_resolve_storage", boom)
+    r = client.get("/api/tests?status=waiting")
+    assert r.status_code == 200
+    row = next(t for t in r.json() if t["id"] == b)
+    assert "disk on fire" in row["storage_reads"][0]["problem"]

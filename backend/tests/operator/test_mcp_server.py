@@ -837,3 +837,18 @@ def test_mcp_family_description_has_its_own_description():
     props = TOOLS["propose_node"][1]["properties"]
     assert props["family_description"]["description"] == "One line on what the family does; only for a new family."
     assert "family_description" not in props["family"]["description"]
+
+
+async def test_list_local_services_gets_the_route():
+    api = _Recorder()
+    await HarnessMcp(api, "flow", None).tool_list_local_services()
+    assert api.calls == [("GET", "/api/library/local-services", None)]
+
+
+async def test_get_library_version_reads_one_version_with_its_code():
+    from app.operator.mcp_server import TOOLS
+    api = _Recorder()
+    await HarnessMcp(api, "flow", None).tool_get_library_version("image-render", 1)
+    assert api.calls == [("GET", "/api/library/image-render/1", None)]
+    assert TOOLS["get_library_version"][2] is False  # a read: there in monitor mode too
+    assert "code" in TOOLS["get_library_version"][0]

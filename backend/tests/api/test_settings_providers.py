@@ -47,7 +47,7 @@ def test_get_lists_providers_with_key_state(cl):
     r = cl.get(BASE)
     assert r.status_code == 200 and "sk-acme-111" not in r.text
     body = r.json()
-    assert set(body) == {"providers", "services", "errors"} and body["errors"] == []
+    assert set(body) == {"providers", "services", "local_services", "errors"} and body["errors"] == []
     acme = _prov(body, "acme")
     assert acme == {"id": "acme", "title": "Acme", "kind": "plain", "key": "ACME_KEY",
                     "source": "shared", "key_state": "set"}

@@ -557,3 +557,382 @@ async def test_a_failing_page_close_does_not_strand_an_approved_test(w):
     assert await w.tester.decide(started["id"], True, "telegram") is True
     row = await done(w, started["id"])
     assert row["status"] == "passed" and row["run_id"] is not None
+
+
+# --- local services ------------------------------------------------------------
+
+
+def _local(w, tmp_path, body):
+    """Give the world's catalog these local services (the body of a local_services section)."""
+    path = tmp_path / "local-services.yaml"
+    path.write_text("local_services:\n" + body)
+    w.services = ServiceCatalog(tmp_path / "services.yaml", path)
+    w.tester.services = w.services
+    assert w.services.errors == []
+
+
+async def test_a_test_of_a_local_service_without_a_test_key_is_refused(w, tmp_path):
+    _local(w, tmp_path, "  redis: {address: '127.0.0.1:6379'}\n")
+    with pytest.raises(TestError, match="redis has no test key: add one in Settings → Services, or mark it open"):
+        await w.tester.submit(SLUG, request(target=draft(services=["redis"])))
+    assert await w.store.test_list(SLUG) == [] and w.escalations.opened == []
+
+
+async def test_a_free_draft_using_a_ready_local_service_starts_at_once(w, tmp_path):
+    _local(w, tmp_path, "  redis: {address: '127.0.0.1:6379', tests: open}\n")
+    started = await w.tester.submit(SLUG, request(target=draft(services=["redis"])))
+    assert started["status"] == "running" and w.escalations.opened == []
+    assert (await done(w, started["id"]))["status"] == "passed"
+    assert w.tester.approval_needed(spec(services=["redis"]), draft=True) is None
+
+
+async def test_a_library_version_test_gets_the_test_side(w, tmp_path, monkeypatch):
+    _local(w, tmp_path, "  redis: {address: '127.0.0.1:6379', tests: open}\n")
+    version = w.library.add(spec(services=["redis"]), proposal=None, proposed_by="o", proposed_at=1.0,
+                            approved_by="o")
+    w.registry.register_library(LibraryNodeType(version, w.envs, w.secrets, w.services))
+    seen = []
+    real = w.manager.start
+
+    async def start(wf, **kw):
+        seen.append(kw.get("types"))
+        return await real(wf, **kw)
+
+    monkeypatch.setattr(w.manager, "start", start)
+    started = await w.tester.submit(SLUG, request(target={"library": {"name": "probe", "version": 1}}))
+    assert (await done(w, started["id"]))["status"] == "passed"
+    [types] = seen
+    assert list(types) == ["lib:probe@1"] and types["lib:probe@1"].test is True
+    assert w.registry.get("lib:probe@1").test is False  # the registered type is untouched
+
+
+async def test_a_library_test_without_local_services_uses_the_registered_type(w):
+    version = w.library.add(spec(), proposal=None, proposed_by="o", proposed_at=1.0, approved_by="o")
+    w.registry.register_library(LibraryNodeType(version, w.envs, w.secrets, w.services))
+    seen = []
+    real = w.manager.start
+
+    async def start(wf, **kw):
+        seen.append(kw.get("types"))
+        return await real(wf, **kw)
+
+    w.manager.start = start
+    await w.tester.submit(SLUG, request(target={"library": {"name": "probe", "version": 1}}))
+    await w.tester.settle()
+    assert seen == [None]
+
+
+async def test_the_approval_page_names_a_port_that_is_a_local_service(w, tmp_path):
+    _local(w, tmp_path, "  redis: {title: Cache, address: '127.0.0.1:6379', tests: open}\n")
+    await w.tester.submit(SLUG, request(target=draft(network=True, host_ports=[6379, 8188])))
+    [page] = w.escalations.opened
+    assert "port 6379 is Cache; this test reaches it directly, without its test settings. " in page["text"]
+    assert "port 8188 is" not in page["text"]
+    assert "local service" not in page["text"]  # not listed: the draft did not ask for it
+
+
+async def test_the_approval_page_names_the_home_network_services(w, tmp_path):
+    _local(w, tmp_path, "  nas: {address: '192.168.1.20:2049', tests: open}\n"
+                        "  redis: {address: '127.0.0.1:6379', tests: open}\n")
+    await w.tester.submit(SLUG, request(target=draft(network=True, lan=True)))
+    [page] = w.escalations.opened
+    assert "the home network includes nas; this test reaches it directly, without its test settings. " in page["text"]
+    assert "includes redis" not in page["text"]
+
+
+async def test_the_approval_page_names_a_local_run_key_in_secrets(w, tmp_path):
+    _local(w, tmp_path, "  redis: {title: Cache, address: '127.0.0.1:6379', key: REDIS_KEY, test_key: REDIS_TEST, "
+                        "tests: key}\n")
+    w.secrets.set("REDIS_TEST", "x")
+    await w.tester.submit(SLUG, request(target=draft(network=True, secrets=["REDIS_KEY", "OTHER"])))
+    [page] = w.escalations.opened
+    assert "REDIS_KEY is the key of Cache, not its test key. " in page["text"]
+    assert "OTHER is the key" not in page["text"]
+
+
+async def test_a_local_service_adds_nothing_to_the_approval_but_is_described(w, tmp_path):
+    _local(w, tmp_path, "  redis: {title: Cache, address: '127.0.0.1:6379', tests: open}\n")
+    assert w.tester._service_text("redis") == "Cache, local service on this machine, tests use its test settings"
+    assert w.tester._service_text("nas") .startswith("nas, not in the catalog")
+
+
+async def test_the_local_overlap_lines_are_never_clipped(w, tmp_path):
+    from app.library.proposals import PAGE_RESERVE
+    from app.operator.escalation import MAX_TEXT
+    _local(w, tmp_path, "  redis: {address: '127.0.0.1:6379', tests: open}\n")
+    asks = spec(network=True, host_ports=[6379], secrets=["TOKEN"], services=["paid-api", "keyed-api", "redis"])
+    text = w.tester._approval_text(SLUG, asks, w.tester.approval_needed(asks, draft=True))
+    assert len(f"[{SLUG}] {text}") + PAGE_RESERVE <= MAX_TEXT
+    assert "port 6379 is redis; this test reaches it directly, without its test settings. " in text
+
+
+async def test_a_waiting_test_carries_its_local_overlaps_for_the_canvas(w, tmp_path):
+    _local(w, tmp_path, "  redis: {title: Cache, address: '127.0.0.1:6379', key: REDIS_KEY, test_key: REDIS_TEST, "
+                        "tests: key}\n"
+                        "  nas: {address: '192.168.1.20:2049', tests: open}\n")
+    w.secrets.set("REDIS_TEST", "x")
+    sent = await w.tester.submit(SLUG, request(target=draft(network=True, lan=True, host_ports=[6379],
+                                                            secrets=["REDIS_KEY"])))
+    row = await w.tester.get(sent["id"])
+    assert w.tester.overlaps(row["body"]) == [
+        "port 6379 is Cache; this test reaches it directly, without its test settings.",
+        "REDIS_KEY is the key of Cache, not its test key.",
+        "the home network includes nas; this test reaches it directly, without its test settings.",
+    ]
+    [page] = w.escalations.opened
+    assert all(line in page["text"] for line in w.tester.overlaps(row["body"]))
+
+
+async def test_a_waiting_test_that_cannot_be_read_has_no_overlaps(w):
+    assert w.tester.overlaps({"target": {}}) == []
+    assert w.tester.overlaps({"target": {"library": {"name": "gone", "version": 3}}}) == []
+
+
+async def test_a_waiting_test_that_names_no_storage_reads_none(w):
+    assert w.tester.storage_reads(SLUG, {"target": {}}) == []
+
+
+# --- storage -------------------------------------------------------------------
+
+
+class Gate:
+    def __init__(self, texts):
+        self.texts = set(texts)
+
+    def is_approved(self, text):
+        return text in self.texts
+
+
+class Workflows:
+    def __init__(self, wfs):
+        self.wfs = wfs
+
+    def load(self, slug):
+        return self.wfs[slug]
+
+
+def _storage(w, tmp_path, nodes=()):
+    """Give the world settings, the builtin Storage type, a workflow of these nodes and a gate approving them."""
+    from app.engine.graph import Workflow
+    from app.nodes.builtin import register_builtin
+
+    (tmp_path / "tokens").mkdir(exist_ok=True)
+    settings = Settings(data_dir=tmp_path / "data", tokens_dir=tmp_path / "tokens")
+    register_builtin(w.registry)
+    w.manager.settings = settings
+    texts = [t for n in nodes for t in w.registry.get(n.type).code_texts(w.registry.parse_config(n.type, n.config))]
+    w.manager.code_gate = Gate(texts)
+    w.tester.workflows = Workflows({SLUG: Workflow(name="W", slug=SLUG, nodes=list(nodes), edges=[])})
+    return settings.data_dir / "test-scratch"
+
+
+def _photos(tmp_path):
+    from app.engine.graph import Node
+
+    media = tmp_path / "media"
+    media.mkdir()
+    (media / "a.txt").write_text("hello")
+    return Node(id="s1", type="storage", title="Photos", config={"kind": "folder", "path": str(media),
+                                                                  "access": "read-write"})
+
+
+def stored(code, ports=("frames",), **over):
+    inputs = [{"name": "x", "description": "a number"}] + [
+        {"name": p, "type": "storage", "description": "a folder"} for p in ports]
+    return spec(inputs=inputs, code=code, **over)
+
+
+WRITES = "open(inputs['frames'] + '/out.png', 'wb').write(b'png')\ny = inputs['x'] * 2"
+
+
+async def test_a_test_with_unnamed_storage_runs_at_once_and_lists_what_it_wrote(w, tmp_path):
+    scratch = _storage(w, tmp_path)
+    started = await w.tester.submit(SLUG, request(target={"spec": stored(WRITES).model_dump()}))
+    assert started["status"] == "running" and w.escalations.opened == []
+    row = await done(w, started["id"])
+    assert row["status"] == "passed", row["error"]
+    assert row["written"] == {"frames": [{"name": "out.png", "size": 3}]}
+    assert not (scratch / str(started["id"])).exists()
+    assert list(scratch.iterdir()) == []  # nor the folder submit checked with
+
+
+async def test_a_test_without_storage_records_nothing_written(w):
+    row = await done(w, (await w.tester.submit(SLUG, request()))["id"])
+    assert row["status"] == "passed" and row["written"] is None
+
+
+async def test_a_test_reading_real_storage_waits_and_the_page_names_it(w, tmp_path):
+    photos = _photos(tmp_path)
+    _storage(w, tmp_path, [photos])
+    code = "y = open(inputs['media'] + '/a.txt').read()"
+    req = request(target={"spec": stored(code, ports=("media",)).model_dump()}, expected={"y": {"equals": "hello"}},
+                  storage={"media": "s1"})
+    started = await w.tester.submit(SLUG, req)
+    assert started["status"] == "waiting"
+    [page] = w.escalations.opened
+    assert "Reads your files: media ← Photos (a folder you chose), read-only. " in page["text"]
+    assert str(tmp_path) not in page["text"]  # the path itself is never shown
+    assert w.tester.storage_reads(SLUG, req.model_dump(mode="json", by_alias=True, exclude_unset=True)) == [
+        {"port": "media", "storage_id": "s1", "title": "Photos", "kind": "folder"}]
+    assert await w.tester.decide(started["id"], True, "telegram") is True
+    row = await done(w, started["id"])
+    assert row["status"] == "passed", row["error"]
+    assert row["written"] == {}  # the real folder is read-only: nothing is listed from it
+
+
+async def test_a_waiting_reads_card_still_names_a_folder_that_can_no_longer_be_given(w, tmp_path):
+    from app.engine.graph import Workflow
+
+    _storage(w, tmp_path, [_photos(tmp_path)])
+    req = request(target={"spec": stored("y = 1", ports=("media",)).model_dump()}, storage={"media": "s1"})
+    body = req.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    started = await w.tester.submit(SLUG, req)
+    assert started["status"] == "waiting"
+    w.tester.workflows = Workflows({SLUG: Workflow(name="W", slug=SLUG, nodes=[], edges=[])})  # node removed
+    [read] = w.tester.storage_reads(SLUG, body)
+    assert (read["port"], read["storage_id"], read["title"], read["kind"]) == ("media", "s1", "s1", "")
+    assert read["problem"] and str(tmp_path) not in read["problem"]
+
+
+async def test_the_page_says_a_managed_folder_and_the_need_lists_the_reads(w):
+    from app.library.test_storage import StorageRead
+
+    s = stored("y = 1", ports=("media",))
+    need = w.tester.approval_needed(s, draft=True, reads=[StorageRead("media", "s2", "s2", "managed")])
+    assert need["storage"] == [{"port": "media", "storage_id": "s2", "title": "s2", "kind": "managed"}]
+    assert "Reads your files: media ← s2 (managed folder), read-only. " in w.tester._approval_text(SLUG, s, need)
+    assert w.tester.approval_needed(s, draft=True, reads=[]) is None
+
+
+async def test_the_scratch_folder_goes_when_the_test_errors(w, tmp_path):
+    scratch = _storage(w, tmp_path)
+    code = "open(inputs['frames'] + '/half.png', 'wb').write(b'pn')\nraise RuntimeError('boom')"
+    started = await w.tester.submit(SLUG, request(target={"spec": stored(code).model_dump()}))
+    row = await done(w, started["id"])
+    assert row["status"] == "error" and "boom" in row["error"]
+    assert row["written"] == {"frames": [{"name": "half.png", "size": 2}]}
+    assert not (scratch / str(started["id"])).exists()
+
+
+async def test_the_scratch_folder_goes_when_the_test_is_stopped(w, tmp_path):
+    scratch = _storage(w, tmp_path)
+    code = "import time\nopen(inputs['frames'] + '/a', 'w').write('1')\ntime.sleep(30)\ny = 4"
+    started = await w.tester.submit(SLUG, request(target={"spec": stored(code).model_dump()}))
+    folder = scratch / str(started["id"]) / "frames"
+    for _ in range(200):
+        if (folder / "a").exists():
+            break
+        await asyncio.sleep(0.05)
+    row = await w.tester.get(started["id"])
+    await w.manager.stop(row["run_id"])
+    row = await done(w, started["id"])
+    assert row["status"] == "error" and row["written"] == {"frames": [{"name": "a", "size": 1}]}
+    assert not (scratch / str(started["id"])).exists()
+
+
+async def test_the_scratch_folder_goes_when_a_test_cannot_start(w, tmp_path, monkeypatch):
+    scratch = _storage(w, tmp_path)
+
+    async def broken(wf, **kw):
+        raise RuntimeError("no runs today")
+
+    monkeypatch.setattr(w.manager, "start", broken)
+    started = await w.tester.submit(SLUG, request(target={"spec": stored(WRITES).model_dump()}))
+    assert started["status"] == "error"
+    row = await w.tester.get(started["id"])
+    assert row["written"] == {"frames": []}
+    assert list(scratch.iterdir()) == []
+
+
+async def test_recover_removes_leftover_scratch(w, tmp_path):
+    scratch = _storage(w, tmp_path)
+    (scratch / "99" / "frames").mkdir(parents=True)
+    (scratch / "99" / "frames" / "left.png").write_bytes(b"x")
+    await w.tester.recover()
+    assert not scratch.exists()
+
+
+async def test_a_library_version_test_gets_its_storage(w, tmp_path):
+    scratch = _storage(w, tmp_path)
+    version = w.library.add(stored(WRITES), proposal=None, proposed_by="o", proposed_at=1.0, approved_by="o")
+    w.registry.register_library(LibraryNodeType(version, w.envs, w.secrets, w.services))
+    started = await w.tester.submit(SLUG, request(target={"library": {"name": "probe", "version": 1}}))
+    row = await done(w, started["id"])
+    assert row["status"] == "passed", row["error"]
+    assert row["written"] == {"frames": [{"name": "out.png", "size": 3}]}
+    assert not (scratch / str(started["id"])).exists()
+    assert w.registry.get("lib:probe@1").storage_override is None  # the registered type is untouched
+
+
+async def test_unknown_storage_port_is_refused_before_storing(w, tmp_path):
+    scratch = _storage(w, tmp_path, [_photos(tmp_path)])
+    target = {"spec": stored(WRITES).model_dump()}
+    with pytest.raises(TestError) as e:
+        await w.tester.submit(SLUG, request(target=target, storage={"nope": "s1"}))
+    assert str(e.value) == "Probe has no Storage port nope"
+    with pytest.raises(TestError) as e:
+        await w.tester.submit(SLUG, request(target=target, storage={"frames": "zz"}))
+    assert str(e.value) == "zz is not a Storage node of this workflow"
+    assert await w.store.test_list(SLUG) == [] and w.escalations.opened == []
+    assert not scratch.exists() or list(scratch.iterdir()) == []
+
+
+async def test_a_workflow_that_cannot_be_read_is_not_called_missing(w, tmp_path):
+    _storage(w, tmp_path, [_photos(tmp_path)])
+    target = {"spec": stored("y = 1", ports=("media",)).model_dump()}
+
+    class Broken:
+        def load(self, slug):
+            raise ValueError("corrupt json")
+
+    w.tester.workflows = Broken()
+    with pytest.raises(TestError) as e:
+        await w.tester.submit(SLUG, request(target=target, storage={"media": "s1"}))
+    assert str(e.value) == "the workflow could not be read"
+
+    class Missing:
+        def load(self, slug):
+            raise FileNotFoundError(slug)
+
+    w.tester.workflows = Missing()
+    with pytest.raises(TestError) as e:
+        await w.tester.submit(SLUG, request(target=target, storage={"media": "s1"}))
+    assert str(e.value) == "s1 is not a Storage node of this workflow"
+    w.tester.workflows = None
+    with pytest.raises(TestError) as e:
+        await w.tester.submit(SLUG, request(target=target, storage={"media": "s1"}))
+    assert str(e.value) == "the workflow could not be read"
+
+
+async def test_a_scratch_folder_the_node_locked_goes_with_the_test(w, tmp_path):
+    scratch = _storage(w, tmp_path)
+    code = ("import os\nd = inputs['frames'] + '/locked'\nos.mkdir(d)\nopen(d + '/a', 'w').write('1')\n"
+            "os.chmod(d, 0)\ny = inputs['x'] * 2")
+    started = await w.tester.submit(SLUG, request(target={"spec": stored(code).model_dump()}))
+    row = await done(w, started["id"])
+    assert row["status"] == "passed", row["error"]
+    assert not (scratch / str(started["id"])).exists()
+
+
+async def test_a_scratch_folder_that_cannot_be_made_refuses_the_test(w, tmp_path):
+    base = _storage(w, tmp_path)
+    base.parent.mkdir(parents=True, exist_ok=True)
+    base.write_text("a file in the way")
+    with pytest.raises(TestError, match="storage frames: the scratch folder cannot be made"):
+        await w.tester.submit(SLUG, request(target={"spec": stored("y = 1").model_dump()}))
+
+
+async def test_reading_the_card_makes_no_scratch_and_survives_any_error(w, tmp_path, monkeypatch):
+    base = _storage(w, tmp_path, [_photos(tmp_path)])
+    s = stored("y = 1", ports=("media", "frames"))
+    body = request(target={"spec": s.model_dump()}, storage={"media": "s1"}).model_dump(
+        mode="json", by_alias=True, exclude_unset=True)
+    assert [r["port"] for r in w.tester.storage_reads(SLUG, body)] == ["media"]
+    assert not base.exists()  # the unnamed port got no scratch
+
+    def boom(*a, **k):
+        raise OSError("disk on fire")
+
+    monkeypatch.setattr(w.tester, "_resolve_storage", boom)
+    [read] = w.tester.storage_reads(SLUG, body)
+    assert read["port"] == "media" and "disk on fire" in read["problem"]

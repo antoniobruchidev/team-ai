@@ -7,6 +7,14 @@ from pydantic import BaseModel
 from app.nodes.base import NodeType, Port
 
 
+def spends_money(node_type: NodeType, services=None) -> bool:
+    """A type that spends money, or declares a service that is not local (a local service is never
+    paid). services: the ServiceCatalog that knows the local ones; None counts every service paid."""
+    if node_type.spends_money:
+        return True
+    return any(services is None or services.find_local(s) is None for s in node_type.services)
+
+
 class Registry:
     def __init__(self) -> None:
         self._types: dict[str, NodeType] = {}
@@ -34,7 +42,7 @@ class Registry:
     def ports_for(self, name: str, config: dict) -> tuple[list[Port], list[Port]]:
         return self.get(name).ports(self.parse_config(name, config))
 
-    def export(self) -> list[dict]:
+    def export(self, services=None) -> list[dict]:
         return [
             {
                 "name": t.name,
@@ -47,7 +55,7 @@ class Registry:
                 "ui": t.ui,
                 "library": t.library(),
                 "accepts_tools": t.accepts_tools,
-                "spends_money": t.spends_money or bool(t.services),
+                "spends_money": spends_money(t, services),
                 "services": list(t.services),
                 "secrets": t.secret_names(),
             }

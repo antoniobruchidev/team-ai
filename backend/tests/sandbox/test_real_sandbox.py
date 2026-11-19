@@ -341,3 +341,45 @@ async def test_an_env_linked_to_the_base_interpreter_runs(make_sandbox, tmp_path
     out, err = await asyncio.wait_for(spawned.proc.communicate(), 60)
     assert out.decode().strip() == "42", err.decode()
     assert env.absolute() in await sb.python_paths(py)
+
+
+async def test_a_no_network_run_reaches_its_local_service_and_nothing_else(make_sandbox):
+    from app.nodes.subprocess_runner import run_python
+    from app.sandbox import get_sandbox, set_sandbox
+
+    async def echo(reader, writer):
+        try:
+            while data := await reader.read(65536):
+                writer.write(data)
+                await writer.drain()
+        finally:
+            writer.close()
+
+    service = await asyncio.start_server(echo, "127.0.0.1", 0)
+    other = await asyncio.start_server(echo, "127.0.0.1", 0)
+    other_port = other.sockets[0].getsockname()[1]
+    sb = await make_sandbox()
+    code = (
+        "import socket\n"
+        "s = socket.create_connection((local['echo']['host'], local['echo']['port']), timeout=10)\n"
+        "s.sendall(b'ping')\n"
+        "got = s.recv(10)\n"
+        "try:\n"
+        f"    socket.create_connection(('127.0.0.1', {other_port}), timeout=3)\n"
+        "    direct = 'reached'\n"
+        "except OSError:\n"
+        "    direct = 'refused'\n"
+        "result = [got.decode(), direct]\n"
+    )
+    previous = get_sandbox()
+    set_sandbox(sb)
+    try:
+        out = await run_python(code, {}, ["result"], 30, on_log=lambda _l: None, cancelled=lambda: False,
+                               local={"echo": {"host": "127.0.0.1", "port": service.sockets[0].getsockname()[1],
+                                               "settings": {}, "key": None}})
+    finally:
+        set_sandbox(previous)
+        for server in (service, other):
+            server.close()
+            await server.wait_closed()
+    assert out == {"result": ["ping", "refused"]}

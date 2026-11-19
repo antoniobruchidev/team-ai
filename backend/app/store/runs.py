@@ -120,7 +120,7 @@ CREATE TABLE IF NOT EXISTS node_tests (
     id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL, body TEXT NOT NULL, spec_hash TEXT,
     status TEXT NOT NULL, run_id TEXT, outputs TEXT, checks TEXT, reached TEXT, log TEXT, error TEXT,
     cost REAL NOT NULL DEFAULT 0, created REAL NOT NULL, decided_at REAL, via TEXT, finished_at REAL,
-    granted TEXT
+    granted TEXT, written TEXT
 );
 CREATE INDEX IF NOT EXISTS node_tests_slug ON node_tests (workflow_slug, id);
 CREATE INDEX IF NOT EXISTS node_tests_status ON node_tests (status, id);
@@ -240,6 +240,8 @@ class RunStore:
             have = {row["name"] for row in await cur.fetchall()}
         if "granted" not in have:  # a draft run with the home network or this machine's ports
             await self._db.execute("ALTER TABLE node_tests ADD COLUMN granted TEXT")
+        if "written" not in have:  # what a test's node wrote into its scratch folders
+            await self._db.execute("ALTER TABLE node_tests ADD COLUMN written TEXT")
 
     async def close(self) -> None:
         if self._db is not None:
@@ -1039,9 +1041,9 @@ class RunStore:
         await self.db.commit()
         return cur.rowcount == 1
 
-    _TEST_JSON = ("body", "outputs", "checks", "reached", "granted")
+    _TEST_JSON = ("body", "outputs", "checks", "reached", "granted", "written")
     _TEST_FIELDS = frozenset({"spec_hash", "status", "run_id", "outputs", "checks", "reached", "log", "error",
-                              "cost", "decided_at", "via", "finished_at", "granted"})
+                              "cost", "decided_at", "via", "finished_at", "granted", "written"})
 
     @classmethod
     def _test_row(cls, row: aiosqlite.Row) -> dict:

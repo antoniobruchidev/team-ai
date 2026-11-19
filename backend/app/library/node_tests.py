@@ -107,6 +107,7 @@ class TestRequest(BaseModel):
     expected: dict[str, Expectation] = Field(min_length=1)
     config: dict = {}
     sites: list[str] | None = None  # the sites the Operator expects the node to reach
+    storage: dict[str, str] = {}  # a Storage port to the id of a Storage node of the workflow it reads
 
     @field_validator("sites")
     @classmethod

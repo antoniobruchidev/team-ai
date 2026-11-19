@@ -167,6 +167,15 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                      "dates, never contents.", _schema({"node_id": _STR}, ("node_id",)), False),
     "get_library": ("The node library: every approved version with its spec, effect, secrets, "
                     "packages and last run.", _schema(), False),
+    "get_library_version": (
+        "One approved library version whole: its spec with the code, packages, services and network. "
+        "Read it before you draft a new version of that node; `name` is the library name get_library "
+        "and get_family give.",
+        _schema({"name": _STR, "version": _INT}, ("name", "version")), False),
+    "list_local_services": (
+        "The services on the owner's machine or home network that a node can list in `services`: "
+        "what they offer (the owner's note), the names of their settings, and whether tests can use "
+        "them now.", _schema(), False),
     "get_proposal": ("A proposal's status (pending, approved, rejected, failed) and its outcome.",
                      _schema({"id": _INT}, ("id",)), False),
     "file_ticket": (
@@ -223,11 +232,15 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
         "full-match regex), {present: true} or {schema} (a JSON Schema the value must satisfy: use it "
         "to check the shape of what a service answered). sites: the sites you expect it to reach; "
         "reaching any other fails the test. Free tests start at once; a test that needs a key or calls "
-        "a paid service waits for the owner. The result arrives as a test wake; read it with get_test.",
+        "a paid service waits for the owner. The result arrives as a test wake; read it with get_test. "
+        "storage: {port: Storage node id}. Storage ports you name read that Storage node of this "
+        "workflow, read-only, after the owner approves; every other Storage port gets an empty scratch "
+        "folder, listed in `written` and then deleted.",
         _schema({"inputs": {"type": "object"}, "expected": {"type": "object"},
                  "spec": {"type": "object"},
                  "library": _schema({"name": _STR, "version": _INT}, ("name", "version")),
-                 "config": {"type": "object"}, "sites": {"type": "array", "items": _STR}},
+                 "config": {"type": "object"}, "sites": {"type": "array", "items": _STR},
+                 "storage": {"type": "object", "additionalProperties": _STR}},
                 ("inputs", "expected")),
         True,
     ),
@@ -680,6 +693,12 @@ class HarnessMcp:
     async def tool_get_library(self) -> Any:
         return await self._req("GET", "/api/library")
 
+    async def tool_get_library_version(self, name: str, version: int) -> Any:
+        return await self._req("GET", f"/api/library/{quote(name, safe='')}/{int(version)}")
+
+    async def tool_list_local_services(self) -> Any:
+        return await self._req("GET", "/api/library/local-services")
+
     async def tool_get_proposal(self, id: int) -> dict:
         return await self._req("GET", f"/api/proposals/{int(id)}")
 
@@ -714,7 +733,7 @@ class HarnessMcp:
 
     async def tool_run_test(
         self, inputs: dict, expected: dict, spec: dict | None = None, library: dict | None = None,
-        config: dict | None = None, sites: list | None = None,
+        config: dict | None = None, sites: list | None = None, storage: dict | None = None,
     ) -> dict:
         target = {k: v for k, v in (("spec", spec), ("library", library)) if v is not None}
         body: dict = {"target": target, "inputs": inputs, "expected": expected}
@@ -722,6 +741,8 @@ class HarnessMcp:
             body["config"] = config
         if sites is not None:
             body["sites"] = sites
+        if storage is not None:
+            body["storage"] = storage
         return await self._req("POST", f"{self._wf_path}/tests", json=body)
 
     async def tool_get_test(self, id: int) -> dict:

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { ProposalTest, TestCheck, TestReached, TestRecord, TestRule } from '../types'
+import type { ProposalTest, TestCheck, TestReached, TestRecord, TestRule, TestWritten } from '../types'
 import { dollars } from './settings/prices'
 
 const SITES = '(sites)'
@@ -92,6 +92,37 @@ function Reached({ reached, granted, unexpected }: {
   )
 }
 
+function Written({ written }: { written: TestWritten }) {
+  const ports = Object.entries(written)
+  if (ports.length === 0) return null
+  return (
+    <div className="tr-written" data-testid="tr-written">
+      <div className="tr-head">Wrote to scratch (deleted after the test)</div>
+      {ports.map(([port, files]) => (
+        <div key={port} data-testid={`tr-written-${port}`}>
+          <span className="tr-host">{port}</span>
+          {files.length === 0 ? (
+            <div className="insp-muted">nothing written</div>
+          ) : (
+            <ul>
+              {files.map((f, i) =>
+                'more' in f ? (
+                  <li key={`more-${i}`} className="insp-muted">{`and ${f.more} more`}</li>
+                ) : (
+                  <li key={f.name}>
+                    <span>{f.name}</span>
+                    {` ${bytes(f.size)}`}
+                  </li>
+                ),
+              )}
+            </ul>
+          )}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 /** What a node test showed: per output the rule, the actual value and whether it matched, the
  * sites it reached, its log and cost. */
 export default function TestResults({ test }: { test: TestRecord | ProposalTest }) {
@@ -161,6 +192,7 @@ export default function TestResults({ test }: { test: TestRecord | ProposalTest 
         </table>
       )}
       {done && <Reached reached={t.reached} granted={!!t.granted} unexpected={unexpected} />}
+      {t.written && <Written written={t.written} />}
       {t.log && (
         <details className="tr-log">
           <summary>Log</summary>

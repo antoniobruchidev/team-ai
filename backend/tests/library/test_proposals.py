@@ -131,6 +131,29 @@ def test_propose_unknown_service_refused(svc_client, operator):
     assert "unknown service pdf-parse: add it to new_services" in r.json()["detail"]
 
 
+def _add_local(client, sid="redis", **fields):
+    r = client.put(f"/api/settings/services/local/{sid}", json={"address": "127.0.0.1:6379", "create": True, **fields})
+    assert r.status_code == 200, r.text
+
+
+def test_a_node_proposal_may_list_a_local_service(svc_client, operator):
+    _add_local(svc_client, tests="open")
+    spec = {**_SPEC, "services": ["redis"]}
+    r = _node(operator, spec=spec)
+    assert r.status_code == 201, r.text
+    assert "Services: redis (local, this machine). " in _page(svc_client)
+    assert svc_client.post(f"/api/proposals/{r.json()['id']}/approve").status_code == 200
+    assert svc_client.get("/api/library").json()[0]["services"] == ["redis"]
+
+
+def test_new_services_cannot_define_a_local_service(svc_client, operator):
+    _add_local(svc_client, tests="open")
+    spec = {**_SPEC, "services": ["redis"]}
+    r = _node(operator, spec=spec, new_services={"redis": _DEF})
+    assert r.status_code == 422
+    assert "redis is a local service: only the owner defines it, in Settings → Services" in r.json()["detail"]
+
+
 def test_new_service_must_be_declared(svc_client, operator):
     r = _node(operator, new_services={"pdf-parse": _DEF, "stray": _DEF})
     assert r.status_code == 422 and "stray" in r.json()["detail"]

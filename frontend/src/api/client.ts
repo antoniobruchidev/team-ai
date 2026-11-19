@@ -8,6 +8,7 @@ import type {
   ProviderBody,
   ServiceBody,
   ServicesResponse,
+  LocalServiceBody,
   SettingsModels,
   NodeHistoryEntry,
   LibraryRow,
@@ -129,6 +130,15 @@ export const api = {
   putService: (id: string, body: ServiceBody) => request<ServicesResponse>('PUT', `${SS}/services/${enc(id)}`, body),
   deleteService: (id: string, forgetKey: boolean) =>
     request<ServicesResponse>('DELETE', `${SS}/services/${enc(id)}?forget_key=${forgetKey}`),
+  putLocalService: (id: string, body: LocalServiceBody) =>
+    request<ServicesResponse>('PUT', `${SS}/local/${enc(id)}`, body),
+  deleteLocalService: (id: string, forgetKey: boolean) =>
+    request<ServicesResponse>('DELETE', `${SS}/local/${enc(id)}?forget_key=${forgetKey}`),
+  putLocalKey: (id: string, value: string) => request<ServicesResponse>('PUT', `${SS}/local/${enc(id)}/key`, { value }),
+  deleteLocalKey: (id: string) => request<ServicesResponse>('DELETE', `${SS}/local/${enc(id)}/key`),
+  putLocalTestKey: (id: string, value: string) =>
+    request<ServicesResponse>('PUT', `${SS}/local/${enc(id)}/test-key`, { value }),
+  deleteLocalTestKey: (id: string) => request<ServicesResponse>('DELETE', `${SS}/local/${enc(id)}/test-key`),
   moveService: (id: string, to: ModelSource) => request<ServicesResponse>('POST', `${SS}/move`, { id, to }),
   putServiceKey: (id: string, value: string) => request<ServicesResponse>('PUT', `${SS}/services/${enc(id)}/key`, { value }),
   deleteServiceKey: (id: string) => request<ServicesResponse>('DELETE', `${SS}/services/${enc(id)}/key`),

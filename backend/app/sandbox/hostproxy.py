@@ -35,6 +35,7 @@ OVERFLOW_DRAIN_S = 1.0  # how long a refused over-cap client may take to send it
 OTHER = "(other)"
 TOO_MANY = "(too many connections)"
 CHUNK = 65536
+HALF_CLOSED_S = 60.0  # how long the other direction may still flow once one side has finished sending
 
 _NETS = [ipaddress.ip_network(n) for n in [*LAN_V4, *LAN_V6, "127.0.0.0/8", "::1/128", "0.0.0.0/8"]]
 _TOKEN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
@@ -87,6 +88,35 @@ def _parse_head(head: bytes) -> tuple[str, str]:
     if any(":" not in line for line in lines[1:]):
         raise _Refused("400 Bad Request", "a header line has no colon")
     return parts[0], parts[1]
+
+
+async def relay(reader: StreamReader, writer: StreamWriter, up_reader: StreamReader, upstream: StreamWriter,
+                stats: dict[str, int] | None = None) -> None:
+    """Pipe both ways; stats, when given, counts bytes_up and bytes_down. A side that finishes sending is
+    passed on as an end of data (a half-close), and the other direction keeps flowing until it ends too,
+    for at most HALF_CLOSED_S; an error, or an end that can't be passed on, ends both at once."""
+    async def pump(src: StreamReader, dst: StreamWriter, key: str) -> bool:
+        while data := await src.read(CHUNK):
+            dst.write(data)
+            await dst.drain()
+            if stats is not None:
+                stats[key] += len(data)
+        if not dst.can_write_eof():
+            return False
+        dst.write_eof()
+        return True
+
+    pumps = [asyncio.ensure_future(pump(reader, upstream, "bytes_up")),
+             asyncio.ensure_future(pump(up_reader, writer, "bytes_down"))]
+    try:
+        done, pending = await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
+        passed_on = all(not p.cancelled() and p.exception() is None and p.result() for p in done)
+        if pending and passed_on:
+            await asyncio.wait(pending, timeout=HALF_CLOSED_S)
+    finally:
+        for p in pumps:
+            p.cancel()
+        await asyncio.gather(*pumps, return_exceptions=True)
 
 
 class HostProxy:
@@ -220,7 +250,7 @@ class HostProxy:
             self._log(f"proxy tunnel to {host} ({address})")
             writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
             await writer.drain()
-            await self._relay(reader, writer, up_reader, upstream, stats)
+            await relay(reader, writer, up_reader, upstream, stats)
         except (ConnectionError, asyncio.IncompleteReadError):
             pass
         finally:
@@ -256,21 +286,3 @@ class HostProxy:
                      f"Connection: close\r\n\r\n".encode() + body)
         with contextlib.suppress(ConnectionError):
             await writer.drain()
-
-    @staticmethod
-    async def _relay(reader: StreamReader, writer: StreamWriter, up_reader: StreamReader, upstream: StreamWriter,
-                     stats: dict[str, int]) -> None:
-        async def pump(src: StreamReader, dst: StreamWriter, key: str) -> None:
-            while data := await src.read(CHUNK):
-                dst.write(data)
-                await dst.drain()
-                stats[key] += len(data)
-
-        pumps = [asyncio.ensure_future(pump(reader, upstream, "bytes_up")),
-                 asyncio.ensure_future(pump(up_reader, writer, "bytes_down"))]
-        try:
-            await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            for p in pumps:
-                p.cancel()
-            await asyncio.gather(*pumps, return_exceptions=True)
