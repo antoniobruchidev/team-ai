@@ -14,6 +14,7 @@ from app.nodes.subprocess_runner import run_python
 from app.pods.manager import PodError
 from app.sandbox import Limits
 from app.services.catalog import ServiceCatalog
+from app.services.local import run_problem, test_problem
 from app.services.sites import PYPI_SITES
 from app.store.secrets import SecretStore
 
@@ -31,8 +32,10 @@ class LibraryNodeType(NodeType):
     def __init__(
         self, version: LibraryVersion, envs: LibraryEnvs, secrets: SecretStore,
         services: ServiceCatalog | None = None, index: RegistryIndex | None = None,
+        test: bool = False,
     ) -> None:
         spec = version.spec
+        self.test = test  # a draft under test: its local services give their test side
         self.index = index  # read at each export, so an approval shows without a restart
         self.version = version
         self.envs = envs
@@ -101,9 +104,43 @@ class LibraryNodeType(NodeType):
     async def _python(self) -> str:
         return await self.envs.ensure(self.version.spec.packages)
 
+    def _check_services(self) -> None:
+        cat = self.service_catalog
+        if cat is None:
+            return
+        for service in self.version.spec.services:
+            if cat.find(service) is None and cat.find_local(service) is None:
+                raise NodeError(f"{service} is not a service in Settings → Services")
+
+    def _local(self) -> dict[str, dict]:
+        """run_python's `local` argument: each declared local service's real address and the side
+        it gets (a test: test_settings and test_key; a run: settings and key), key as a value."""
+        cat = self.service_catalog
+        if cat is None:
+            return {}
+        infos = cat.local_of(self.version.spec.services)
+        held = self.secrets.names()
+        keys: dict[str, str | None] = {}
+        for info in infos:
+            problem = test_problem(info, held) if self.test else run_problem(info, held)
+            if problem:
+                raise NodeError(problem)
+            keys[info.id] = info.test_key if self.test else info.key
+        values = self.secrets.get_many([k for k in keys.values() if k])
+        return {
+            info.id: {
+                "host": info.host, "port": info.port,
+                "settings": dict(info.test_settings if self.test else info.settings),
+                "key": values.get(keys[info.id]) if keys[info.id] else None,
+            }
+            for info in infos
+        }
+
     async def run(self, ctx, inputs: dict[str, Any], config) -> dict[str, Any]:
         spec = self.version.spec
+        self._check_services()
         values = self._secret_values()
+        local = self._local()
 
         refused: set[str] = set()  # distinct undeclared ids warned about in this node run
         pod_services = self._pod_services()
@@ -120,6 +157,10 @@ class LibraryNodeType(NodeType):
                     return
                 refused.add(message)
                 ctx.warn(message)
+                return
+            cat = self.service_catalog
+            if cat is not None and cat.find_local(service) is not None:
+                ctx.warn(f"{service} is a local service: nothing to spend")
                 return
             ctx.spend(service, quantity)  # it refuses a quantity that is not a number 0 or more
 
@@ -170,7 +211,7 @@ class LibraryNodeType(NodeType):
                 on_log=lambda m: ctx.log(m), cancelled=ctx.cancelled, goal=ctx.goal,
                 python=python, extra={"config": config.model_dump()}, secrets=values,
                 limits=Limits.parse(spec.limits), **self._sandbox_network(), storage=storage, on_spend=on_spend,
-                on_warn=lambda m: ctx.warn(m), on_pod=on_pod if pod_services else None,
+                on_warn=lambda m: ctx.warn(m), on_pod=on_pod if pod_services else None, local=local,
             )
         finally:
             if pods is not None:
@@ -222,7 +263,7 @@ class DraftNodeType(LibraryNodeType):
                  services: ServiceCatalog | None, *, keys: bool, grants: bool = False) -> None:
         version = LibraryVersion(spec=spec, version=0, proposed_by="operator", proposed_at=0.0,
                                  approved_by="", approved_at=0.0)
-        super().__init__(version, envs, secrets, services)
+        super().__init__(version, envs, secrets, services, test=True)
         self.name = f"draft:{test_id}"
         self.keys = keys
         self.granted = grants and spec.network and (spec.lan or bool(spec.host_ports))

@@ -174,10 +174,17 @@ async def test_missing_service_key_fails_with_message(tmp_path):
     assert envs.asked == [] and events == []  # the code never started
 
 
-async def test_unknown_or_keyless_service_adds_no_key(tmp_path):
-    t, _ = lib(tmp_path, "out = sorted(secrets)", services=["free-api", "ghost"])
+async def test_keyless_service_adds_no_key(tmp_path):
+    t, _ = lib(tmp_path, "out = sorted(secrets)", services=["free-api"])
     ctx, live, _, _ = real_ctx(tmp_path)
     assert await _run(t, ctx, live) == {"out": []}
+
+
+async def test_unknown_service_fails_the_run(tmp_path):
+    t, _ = lib(tmp_path, "out = sorted(secrets)", services=["free-api", "ghost"])
+    ctx, live, _, _ = real_ctx(tmp_path)
+    with pytest.raises(NodeError, match="ghost is not a service in Settings → Services"):
+        await _run(t, ctx, live)
 
 
 async def test_service_key_and_declared_secret_same_name(tmp_path):
