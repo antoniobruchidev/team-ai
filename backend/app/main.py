@@ -25,6 +25,7 @@ from app.library.node import LibraryNodeType
 from app.library.proposals import ProposalService
 from app.library.registry_index import RegistryIndex
 from app.library.store import LibraryStore
+from app.library.tester import Tester
 from app.nodes.builtin import register_builtin
 from app.nodes.builtin.codespace import CodespaceNode
 from app.nodes.builtin.image_edit import ImageEdit
@@ -176,6 +177,13 @@ async def lifespan(app: FastAPI):
         )
         proposal_service.run_limits = run_limits
         app.state.proposals = proposal_service
+        tester = Tester(run_store, manager, app.state.registry, app.state.library, app.state.library_envs,
+                        app.state.secrets, app.state.service_catalog, escalations, wake)
+        app.state.tester = tester
+        try:
+            await tester.prune()
+        except Exception:  # noqa: BLE001 - old test records left over must not stop the app
+            log.exception("pruning node tests failed")
 
         async def on_decision(kind: str, ref: int, approved: bool) -> bool:
             """A tap on a page's Approve/Reject; True when it decided. A repeated or stale tap
@@ -198,6 +206,10 @@ async def lifespan(app: FastAPI):
                     if await run_limits.answer(ref, approved, "telegram"):
                         return True
                     log.info("budget ping %s: stale tap ignored", ref)
+                elif kind == "test":
+                    if await tester.decide(ref, approved, "telegram"):
+                        return True
+                    log.info("test %s: stale tap ignored", ref)
                 else:
                     log.info("%s %s: decision ignored, no handler", kind, ref)
             except Exception:  # noqa: BLE001
@@ -272,6 +284,7 @@ async def lifespan(app: FastAPI):
             await app.state.operator.shutdown()
             app.state.workflow_bus.publish_all({"type": "eof"})
             await app.state.run_manager.shutdown()
+            await tester.settle()  # each stopped test records its end before the store closes
         finally:
             # The pager first (its timer and in-flight first sends use the bot), then the bot.
             await _cancel(reaper)
@@ -281,6 +294,7 @@ async def lifespan(app: FastAPI):
             await _cancel(pods_timer)
             await run_limits.close()
             await proposal_service.close()
+            await tester.close()
             await escalations.close()
             await app.state.telegram.stop()
             await _cancel(resend)

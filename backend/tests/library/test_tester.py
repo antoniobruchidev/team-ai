@@ -1,0 +1,366 @@
+import json
+import sys
+
+import pytest
+
+import app.library.node as node_mod
+from sandbox_fake import _keys
+from app.config import Settings
+from app.engine.runner import RunManager
+from app.library.node import DraftNodeType, LibraryNodeType
+from app.library.node_tests import SITES_CHECK, TestRequest
+from app.library.store import LibraryStore
+from app.library.tester import NO_LAN, TEST_END, Tester, TestError
+from app.nodes.registry import Registry
+from app.providers.catalog import Catalog
+from app.services.catalog import ServiceCatalog
+from app.services.sites import PYPI_SITES
+from app.store.runs import RunStore
+from app.store.secrets import SecretStore
+from test_spec import make
+
+SERVICES = """services:
+  free-api: {charge: unit, unit: call, sites: [example.com]}
+  paid-api: {title: Paid API, charge: unit, unit: call, price: 0.5, sites: [api.example.com]}
+  keyed-api: {charge: unit, unit: call, key: API_KEY, sites: [example.com]}
+"""
+SLUG = "wf"
+
+
+class FakeEnvs:
+    def __init__(self):
+        self.asked = []
+
+    async def ensure(self, packages, *, hosts=None):
+        self.asked.append((packages, hosts))
+        return sys.executable
+
+
+class FakeEscalations:
+    def __init__(self):
+        self.opened, self.closed = [], []
+
+    async def open(self, slug, text, run_id=None, *, kind="page", ref=None, interval_s=None):
+        self.opened.append({"slug": slug, "text": text, "kind": kind, "ref": ref})
+        return len(self.opened)
+
+    async def close_ref(self, kind, ref, via):
+        self.closed.append((kind, ref, via))
+
+
+class FakeWake:
+    def __init__(self):
+        self.woken = []
+
+    async def enqueue(self, slug, run_id, port, iteration, value, mode):
+        self.woken.append({"slug": slug, "run_id": run_id, "port": port, "iteration": iteration,
+                           "value": value, "mode": mode})
+        return len(self.woken)
+
+
+class World:
+    async def open(self, tmp_path):
+        path = tmp_path / "services.yaml"
+        path.write_text(SERVICES)
+        self.services = ServiceCatalog(path, tmp_path / "none.yaml")
+        self.store = RunStore(tmp_path / "runs.sqlite")
+        await self.store.open()
+        self.registry = Registry()
+        self.secrets = SecretStore(tmp_path / "secrets.json")
+        self.envs = FakeEnvs()
+        self.library = LibraryStore(tmp_path / "lib")
+        self.manager = RunManager(self.registry, self.store, Catalog(Settings().models_yaml), _keys(), self.services)
+        self.escalations = FakeEscalations()
+        self.manager.escalations = self.escalations
+        self.wake = FakeWake()
+        self.tester = Tester(self.store, self.manager, self.registry, self.library, self.envs, self.secrets,
+                             self.services, self.escalations, self.wake)
+        return self
+
+    async def close(self):
+        await self.manager.shutdown()
+        await self.tester.settle()
+        await self.store.close()
+
+
+@pytest.fixture
+async def w(tmp_path):
+    world = await World().open(tmp_path)
+    try:
+        yield world
+    finally:
+        await world.close()
+
+
+def spec(**over):
+    base = dict(name="probe", title="Probe", inputs=[{"name": "x", "description": "a number"}],
+                outputs=[{"name": "y"}], code="y = inputs['x'] * 2")
+    return make(**{**base, **over})
+
+
+def request(target=None, inputs=None, expected=None, **over):
+    return TestRequest.model_validate({
+        "target": target or {"spec": spec().model_dump()}, "inputs": {"x": 2} if inputs is None else inputs,
+        "expected": expected or {"y": {"equals": 4}}, **over,
+    })
+
+
+def draft(**over):
+    return {"spec": spec(**over).model_dump()}
+
+
+async def done(w, id):
+    await w.tester.settle()
+    return await w.tester.get(id)
+
+
+async def test_free_draft_runs_at_once_and_passes(w):
+    started = await w.tester.submit(SLUG, request())
+    assert started == {"id": started["id"], "status": "running"}
+    row = await done(w, started["id"])
+    assert row["status"] == "passed"
+    assert row["outputs"] == {"y": 4}
+    assert row["checks"] == [{"output": "y", "expected": {"equals": 4}, "actual": 4, "ok": True, "note": ""}]
+    assert row["reached"] == [] and row["error"] is None and row["finished_at"] is not None
+    run = await w.store.get_run(row["run_id"])
+    assert run.kind == "test" and run.status == "completed"
+    assert [n["id"] for n in run.workflow_snapshot["nodes"]] == ["test"]
+    assert run.workflow_snapshot["nodes"][0]["type"] == f"draft:{started['id']}"
+    assert w.wake.woken == [{"slug": SLUG, "run_id": row["run_id"], "port": TEST_END, "iteration": None,
+                             "value": {"test_id": started["id"], "status": "passed"}, "mode": "edit"}]
+    assert w.escalations.opened == []
+    assert w.envs.asked == [([], list(PYPI_SITES))]  # a draft's packages come only from PyPI
+
+
+async def test_free_draft_with_wrong_output_fails_with_checks(w):
+    started = await w.tester.submit(SLUG, request(expected={"y": {"equals": 5}}))
+    row = await done(w, started["id"])
+    assert row["status"] == "failed"
+    assert row["checks"] == [{"output": "y", "expected": {"equals": 5}, "actual": 4, "ok": False,
+                              "note": "not equal"}]
+    assert w.wake.woken[0]["value"] == {"test_id": started["id"], "status": "failed"}
+
+
+async def test_keyed_draft_waits_for_approval(w):
+    started = await w.tester.submit(SLUG, request(target=draft(secrets=["TOKEN"])))
+    assert started["status"] == "waiting"
+    row = await w.tester.get(started["id"])
+    assert row["status"] == "waiting" and row["run_id"] is None
+    [page] = w.escalations.opened
+    assert page["kind"] == "test" and page["ref"] == started["id"] and page["slug"] == SLUG
+    assert "Probe" in page["text"] and "Keys: TOKEN." in page["text"]
+    assert page["text"].endswith(f"Budget and ceiling of {SLUG} apply.")
+    assert await w.store.list_runs(SLUG) == [] and w.wake.woken == []
+
+
+async def test_paid_service_waits_for_approval(w):
+    started = await w.tester.submit(SLUG, request(target=draft(services=["paid-api"], network=True)))
+    assert started["status"] == "waiting"
+    assert w.tester.approval_needed(spec(services=["paid-api"])) == {"keys": [], "services": ["paid-api"]}
+    assert w.tester.approval_needed(spec(services=["free-api"])) is None
+    assert w.tester.approval_needed(spec(services=["keyed-api"])) == {"keys": ["API_KEY"], "services": ["keyed-api"]}
+    [page] = w.escalations.opened
+    assert "Paid API, $0.50 per call, sites: api.example.com" in page["text"]
+    assert "Keys: none." in page["text"]
+    assert await w.store.list_runs(SLUG) == []
+
+
+async def test_approval_text_fits_the_phone_page(w):
+    from app.library.proposals import PAGE_RESERVE
+    from app.operator.escalation import MAX_TEXT
+    many = spec(secrets=[f"K{i:03}_" + "X" * 40 for i in range(60)], title="T" * 500)
+    need = w.tester.approval_needed(many)
+    text = w.tester._approval_text(SLUG, many, need)
+    assert len(f"[{SLUG}] {text}") + PAGE_RESERVE <= MAX_TEXT
+    assert text.endswith(f"Budget and ceiling of {SLUG} apply.")
+
+
+async def test_approved_test_gets_its_keys(w):
+    w.secrets.set("TOKEN", "tok-123456")
+    code = "y = secrets['TOKEN'] == 'tok-123456'"
+    started = await w.tester.submit(SLUG, request(target=draft(secrets=["TOKEN"], code=code),
+                                                  expected={"y": {"equals": True}}))
+    assert await w.tester.decide(started["id"], True, "telegram") is True
+    row = await done(w, started["id"])
+    assert row["status"] == "passed" and row["via"] == "telegram" and row["decided_at"] is not None
+    assert w.escalations.closed == [("test", started["id"], "telegram")]
+    assert [x["value"]["status"] for x in w.wake.woken] == ["passed"]
+
+
+async def test_rejected_test_never_runs(w):
+    started = await w.tester.submit(SLUG, request(target=draft(secrets=["TOKEN"])))
+    assert await w.tester.decide(started["id"], False, "telegram") is True
+    row = await done(w, started["id"])
+    assert row["status"] == "rejected" and row["run_id"] is None and row["finished_at"] is not None
+    assert await w.store.list_runs(SLUG) == []
+    assert w.escalations.closed == [("test", started["id"], "telegram")]
+    assert w.wake.woken == [{"slug": SLUG, "run_id": "", "port": TEST_END, "iteration": None,
+                             "value": {"test_id": started["id"], "status": "rejected"}, "mode": "edit"}]
+
+
+async def test_stale_decision_is_ignored(w):
+    started = await w.tester.submit(SLUG, request(target=draft(secrets=["TOKEN"])))
+    assert await w.tester.decide(started["id"], False, "telegram") is True
+    before = await w.tester.get(started["id"])
+    assert await w.tester.decide(started["id"], True, "owner") is False
+    assert await w.tester.decide(started["id"], False, "owner") is False
+    assert await w.tester.decide(9999, True, "owner") is False
+    assert await done(w, started["id"]) == before
+    assert await w.store.list_runs(SLUG) == [] and len(w.wake.woken) == 1
+
+
+async def test_unapproved_draft_never_sees_a_key(w, monkeypatch):
+    monkeypatch.delenv("API_KEY", raising=False)
+    w.secrets.set("API_KEY", "key-abcdef")
+    code = "import os\ny = [sorted(globals().get('secrets') or {}), os.environ.get('API_KEY')]"
+    started = await w.tester.submit(SLUG, request(target=draft(code=code), expected={"y": {"equals": [[], None]}}))
+    assert (await done(w, started["id"]))["status"] == "passed"
+
+    # Built without keys, even a draft of a keyed service gets none (and does not ask for one).
+    t = DraftNodeType(spec(code=code, services=["keyed-api"]), 99, w.envs, w.secrets, w.services, keys=False)
+
+    class Ctx:
+        goal = None
+
+        def log(self, msg, level="info"):
+            pass
+
+        def warn(self, msg):
+            pass
+
+        def cancelled(self):
+            return False
+
+    assert await t.run(Ctx(), {"x": 1}, t.Config()) == {"y": [[], None]}
+    keyed = DraftNodeType(spec(code=code, services=["keyed-api"]), 98, w.envs, w.secrets, w.services, keys=True)
+    assert (await keyed.run(Ctx(), {"x": 1}, keyed.Config()))["y"][0] == ["API_KEY"]
+
+
+async def test_draft_with_lan_is_refused(w):
+    for over in ({"network": True, "lan": True}, {"network": True, "host_ports": [5000]}):
+        with pytest.raises(TestError, match=NO_LAN):
+            await w.tester.submit(SLUG, request(target=draft(**over)))
+    assert await w.store.test_list(SLUG) == []
+
+
+async def test_draft_network_gets_only_its_sites(w, monkeypatch):
+    calls = []
+
+    async def fake_run_python(code, inputs, outputs, timeout_s, **kw):
+        calls.append(kw)
+        return {"y": 4}
+
+    monkeypatch.setattr(node_mod, "run_python", fake_run_python)
+    started = await w.tester.submit(SLUG, request(target=draft(network=True, services=["free-api"])))
+    assert (await done(w, started["id"]))["status"] == "passed"
+    [kw] = calls
+    assert kw["hosts"] == ["example.com"]
+    assert kw["network"] is False and kw["lan"] is False and kw["host_ports"] == []
+    # A draft without network has none at all, and no proxy.
+    started = await w.tester.submit(SLUG, request())
+    await done(w, started["id"])
+    assert "hosts" not in calls[1] and calls[1]["network"] is False
+
+
+async def test_reached_is_recorded_and_unexpected_site_fails(w, monkeypatch):
+    reached = [{"host": "example.org", "connections": 1, "bytes_up": 10, "bytes_down": 20}]
+
+    async def fake_run_python(code, inputs, outputs, timeout_s, **kw):
+        kw["on_reach"](reached)
+        return {"y": 4}
+
+    monkeypatch.setattr(node_mod, "run_python", fake_run_python)
+    started = await w.tester.submit(SLUG, request(target=draft(network=True, services=["free-api"]),
+                                                  sites=["example.com"]))
+    row = await done(w, started["id"])
+    assert row["status"] == "failed" and row["reached"] == reached
+    y, sites = row["checks"]
+    assert y["ok"] is True
+    assert sites["output"] == SITES_CHECK and sites["ok"] is False and sites["actual"] == ["example.org"]
+
+
+async def test_node_failure_ends_the_test_as_error(w):
+    started = await w.tester.submit(SLUG, request(target=draft(code="print('working')\nraise RuntimeError('boom')")))
+    row = await done(w, started["id"])
+    assert row["status"] == "error" and "boom" in row["error"]
+    assert row["checks"] is None and row["outputs"] is None
+    assert "working" in row["log"]
+    assert [x["value"] for x in w.wake.woken] == [{"test_id": started["id"], "status": "error"}]
+    assert (await w.store.get_run(row["run_id"])).status == "failed"
+
+
+async def test_fourth_open_test_is_refused(w):
+    for _ in range(3):
+        assert (await w.tester.submit(SLUG, request(target=draft(secrets=["TOKEN"]))))["status"] == "waiting"
+    with pytest.raises(TestError, match="3 tests"):
+        await w.tester.submit(SLUG, request())
+    assert (await w.tester.submit("other", request()))["status"] == "running"  # per workflow
+
+
+async def test_bad_inputs_and_expected_are_refused(w):
+    with pytest.raises(TestError, match="no input z"):
+        await w.tester.submit(SLUG, request(inputs={"z": 1}))
+    with pytest.raises(TestError, match="no output nope"):
+        await w.tester.submit(SLUG, request(expected={"nope": {"present": True}}))
+    with pytest.raises(TestError, match="256 KB"):
+        await w.tester.submit(SLUG, request(inputs={"x": "a" * (256 * 1024)}))
+    with pytest.raises(TestError, match="no version 3"):
+        await w.tester.submit(SLUG, request(target={"library": {"name": "probe", "version": 3}}))
+    assert await w.store.test_list(SLUG) == []
+
+
+async def test_big_outputs_are_stored_clipped_after_matching(w):
+    code = "y = 'a' * (300 * 1024)"
+    started = await w.tester.submit(SLUG, request(target=draft(code=code),
+                                                  expected={"y": {"matches": "a+"}}))
+    row = await done(w, started["id"])
+    assert row["status"] == "passed"
+    assert len(json.dumps(row["outputs"])) <= 256 * 1024 and row["outputs"]["y"]["size"] > 300 * 1024
+    assert len(json.dumps(row["checks"])) <= 256 * 1024
+
+
+async def test_library_version_test_runs_the_approved_type(w):
+    version = w.library.add(spec(code="y = inputs['x'] + 100"), proposal=None, proposed_by="o",
+                            proposed_at=1.0, approved_by="o")
+    w.registry.register_library(LibraryNodeType(version, w.envs, w.secrets, w.services))
+    started = await w.tester.submit(SLUG, request(target={"library": {"name": "probe", "version": 1}},
+                                                  expected={"y": {"equals": 102}}, sites=["example.com"]))
+    row = await done(w, started["id"])
+    assert row["status"] == "passed" and row["reached"] is None
+    assert [c["output"] for c in row["checks"]] == ["y"]  # an approved network is not recorded
+    run = await w.store.get_run(row["run_id"])
+    assert run.workflow_snapshot["nodes"][0]["type"] == "lib:probe@1"
+    assert w.envs.asked == [([], None)]  # its approved environment, as in a workflow run
+
+
+async def test_test_runs_show_in_history_as_tests(w):
+    started = await w.tester.submit(SLUG, request())
+    row = await done(w, started["id"])
+    [run] = await w.store.list_runs(SLUG)
+    assert run.id == row["run_id"] and run.kind == "test"
+    assert row["cost"] == 0.0
+    with pytest.raises(KeyError):
+        w.registry.get(f"draft:{started['id']}")  # the draft was this run's alone
+
+
+async def test_prune_keeps_recent_and_proposed_tests(w, tmp_path):
+    old = await w.store.test_add(SLUG, {"a": 1}, None, "passed")
+    proposed = await w.store.test_add(SLUG, {"a": 2}, None, "passed")
+    await w.store.proposal_add(SLUG, "node", {"test_id": proposed}, None)
+    await w.store.proposal_add(SLUG, "node", {"spec": {}}, None)  # a proposal without a test
+    w.tester.clock = lambda: 10 ** 12  # long after both were made
+    assert await w.tester.prune() == 1
+    assert await w.store.test_get(old) is None and await w.store.test_get(proposed) is not None
+
+
+def test_the_app_routes_a_test_tap_to_the_tester(client):
+    tester, esc = client.app.state.tester, client.app.state.escalations
+
+    async def submit():
+        return await tester.submit(SLUG, request(target=draft(secrets=["TOKEN"])))
+
+    started = client.portal.call(submit)
+    assert started["status"] == "waiting"
+    assert client.portal.call(esc.on_callback, f"tst:r:{started['id']}") == "Rejected"
+    assert client.portal.call(tester.get, started["id"])["status"] == "rejected"
+    assert client.portal.call(esc.on_callback, f"tst:a:{started['id']}") == "Already decided"

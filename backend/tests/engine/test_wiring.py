@@ -214,7 +214,7 @@ def test_code_approved_fails_closed(manager, monkeypatch):
     from types import SimpleNamespace
 
     wf = _wf()
-    live = SimpleNamespace(workflow=wf)
+    live = SimpleNamespace(workflow=wf, registry=manager.registry)
     nt = manager.registry.get("python_code")
     cfg = manager.registry.parse_config("python_code", wf.nodes[0].config)
     for t in (t for _, ts in node_texts(wf, manager.registry) for t in ts):

@@ -8,7 +8,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
-from app.nodes.builtin.operator import GUARD, INFO_PORTS, PROPOSAL, RUN_END, TELEGRAM, TICKET, WAITING_INPUT  # noqa: F401
+from app.nodes.builtin.operator import GUARD, INFO_PORTS, PROPOSAL, RUN_END, TELEGRAM, TEST_END, TICKET, WAITING_INPUT  # noqa: F401
 from app.store.bus import Bus
 from app.store.runs import RunStore
 
@@ -63,6 +63,14 @@ def _message(row: dict, mode: str, more: int) -> dict:
         content = (
             f"{what} Workflow {slug}. Mode: {mode}. "
             f"{more} more queued. Informational: there is nothing to emit or mark done for it."
+        )
+    elif port == TEST_END:
+        value = json.loads(row["value_json"])
+        run = f", run {run_id}" if run_id else ""
+        content = (
+            f"Test {value['test_id']} {value['status']}: workflow {slug}{run}. Mode: {mode}. {more} more queued.\n"
+            f"get_test({value['test_id']}) has its outputs, checks and log. "
+            "Informational: there is nothing to emit or mark done for it."
         )
     elif port == TICKET:
         value = json.loads(row["value_json"])

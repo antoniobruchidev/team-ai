@@ -14,6 +14,7 @@ from app.nodes.subprocess_runner import run_python
 from app.pods.manager import PodError
 from app.sandbox import Limits
 from app.services.catalog import ServiceCatalog
+from app.services.sites import PYPI_SITES
 from app.store.secrets import SecretStore
 
 SERVICE_ID_SHOWN = 64  # characters of an undeclared service id a refusal names
@@ -74,7 +75,8 @@ class LibraryNodeType(NodeType):
     def code_texts(self, config):
         return []  # approved with the version
 
-    async def run(self, ctx, inputs: dict[str, Any], config) -> dict[str, Any]:
+    def _secret_values(self) -> dict[str, str]:
+        """The keys the node is handed: its declared secrets and its services' keys."""
         spec = self.version.spec
         held = self._runpod_keys()
         for name in spec.secrets:
@@ -89,6 +91,19 @@ class LibraryNodeType(NodeType):
         for service, key in keys.items():
             if key not in values:
                 raise NodeError(f"add a key for {service} in Settings → Services")
+        return values
+
+    def _sandbox_network(self) -> dict[str, Any]:
+        """run_python's network arguments: the approved version's grants."""
+        spec = self.version.spec
+        return {"network": spec.network, "lan": spec.lan, "host_ports": spec.host_ports}
+
+    async def _python(self) -> str:
+        return await self.envs.ensure(self.version.spec.packages)
+
+    async def run(self, ctx, inputs: dict[str, Any], config) -> dict[str, Any]:
+        spec = self.version.spec
+        values = self._secret_values()
 
         refused: set[str] = set()  # distinct undeclared ids warned about in this node run
         pod_services = self._pod_services()
@@ -109,7 +124,7 @@ class LibraryNodeType(NodeType):
             ctx.spend(service, quantity)  # it refuses a quantity that is not a number 0 or more
 
         try:
-            python = await self.envs.ensure(spec.packages)
+            python = await self._python()
         except EnvError as exc:
             raise NodeError(f"environment failed: {exc}")
         has_storage = any(p.type == "storage" for p in self.inputs)
@@ -154,8 +169,7 @@ class LibraryNodeType(NodeType):
                 spec.code, inputs, [o.name for o in spec.outputs], spec.timeout_minutes * MINUTE_S,
                 on_log=lambda m: ctx.log(m), cancelled=ctx.cancelled, goal=ctx.goal,
                 python=python, extra={"config": config.model_dump()}, secrets=values,
-                limits=Limits.parse(spec.limits), network=spec.network,
-                lan=spec.lan, host_ports=spec.host_ports, storage=storage, on_spend=on_spend,
+                limits=Limits.parse(spec.limits), **self._sandbox_network(), storage=storage, on_spend=on_spend,
                 on_warn=lambda m: ctx.warn(m), on_pod=on_pod if pod_services else None,
             )
         finally:
@@ -193,6 +207,52 @@ class LibraryNodeType(NodeType):
             if key:
                 keys[service] = key
         return keys
+
+
+class DraftNodeType(LibraryNodeType):
+    """A spec under test, not in the library: it runs once, in one test run, never registered.
+    keys=False: no secret or service key reaches it. Its network is only its services' sites,
+    through the host proxy; never the home network or this machine's ports."""
+
+    family = "draft"
+
+    def __init__(self, spec: LibrarySpec, test_id: int, envs: LibraryEnvs, secrets: SecretStore,
+                 services: ServiceCatalog | None, *, keys: bool) -> None:
+        version = LibraryVersion(spec=spec, version=0, proposed_by="operator", proposed_at=0.0,
+                                 approved_by="", approved_at=0.0)
+        super().__init__(version, envs, secrets, services)
+        self.name = f"draft:{test_id}"
+        self.keys = keys
+        self.reached: list[dict] | None = None  # what the host proxy saw, once the node has run
+
+    def library(self) -> dict | None:
+        return None  # not a library node: nothing records it as having run
+
+    def network(self, config):
+        return (self.version.spec.network, False)
+
+    def _secret_values(self) -> dict[str, str]:
+        return super()._secret_values() if self.keys else {}
+
+    def _sandbox_network(self) -> dict[str, Any]:
+        spec = self.version.spec
+        self.reached = []
+        if not spec.network:
+            return {"network": False, "lan": False, "host_ports": []}
+        cat = self.service_catalog
+
+        def on_reach(reached: list[dict]) -> None:
+            self.reached = list(reached)
+
+        # [] when its services name no sites: a hosts-only run with no network at all.
+        return {"network": False, "lan": False, "host_ports": [], "on_reach": on_reach,
+                "hosts": cat.sites_of(spec.services) if cat is not None else []}
+
+    def _pod_services(self) -> set[str]:
+        return super()._pod_services() if self.keys else set()  # a pod is paid: it waits for approval
+
+    async def _python(self) -> str:
+        return await self.envs.ensure(self.version.spec.packages, hosts=list(PYPI_SITES))
 
 
 async def _stop_node_pods(pods, ctx) -> None:

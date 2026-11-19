@@ -95,9 +95,25 @@ class RunNotLive(Exception):
     """The run is unknown or already finished."""
 
 
+class _Overlay(Registry):
+    """The registry with a run's own types on top: one run sees them, nothing else does."""
+
+    def __init__(self, base: Registry, types: dict[str, NodeType]) -> None:
+        super().__init__()
+        self._base = base
+        self._types = dict(types)
+
+    def get(self, name: str) -> NodeType:
+        return self._types[name] if name in self._types else self._base.get(name)
+
+    def all(self) -> list[NodeType]:
+        return [*self._base.all(), *self._types.values()]
+
+
 class _LiveRun:
-    def __init__(self, run_id: str, workflow: Workflow, goal: dict | None) -> None:
+    def __init__(self, run_id: str, workflow: Workflow, goal: dict | None, registry: Registry) -> None:
         self.run_id = run_id
+        self.registry = registry  # the app's, or an overlay of it with this run's own types
         self.slug = workflow.slug
         self.workflow = workflow  # the graph it runs, for node titles in pages
         self.goal = goal
@@ -250,21 +266,21 @@ class NodeContext:
         if node is None:
             return []  # no node, no edges: nothing is wired
         try:
-            if m.registry.get(node.type) is not node_type:
+            if live.registry.get(node.type) is not node_type:
                 raise NodeError(CODE_WAITS)  # the node changed type: what runs is not what is wired
             running = node.model_copy(update={"config": config.model_dump(mode="json")})
             wf = wf.model_copy(update={"nodes": [running if n.id == node.id else n for n in wf.nodes]})
-            inputs, _ = m.registry.ports_for(node.type, running.config)
+            inputs, _ = live.registry.ports_for(node.type, running.config)
             declared = sorted(p.name for p in inputs if p.type == "storage")
             if not declared:
                 return []
-            wires = storage_wiring(wf, node.id, m.registry)
-            texts = texts_for_node(wf, running, m.registry, wires)
+            wires = storage_wiring(wf, node.id, live.registry)
+            texts = texts_for_node(wf, running, live.registry, wires)
             # The wired Storage nodes' own texts too: an apply may raise a cap while this node
             # runs again without the Storage node running (and passing the gate) again.
             by_id = {n.id: n for n in wf.nodes}
-            own = {sid: m.registry.get(by_id[sid].type).code_texts(
-                       m.registry.parse_config(by_id[sid].type, by_id[sid].config))
+            own = {sid: live.registry.get(by_id[sid].type).code_texts(
+                       live.registry.parse_config(by_id[sid].type, by_id[sid].config))
                    for sid in sorted({w.storage_id for w in wires})}
         except NodeError:
             raise
@@ -435,11 +451,11 @@ class RunManager:
         if node is None:  # fails closed: a node outside the live workflow has no wires to check
             return False
         try:
-            if self.registry.get(node.type) is not node_type:
+            if live.registry.get(node.type) is not node_type:
                 return False  # fails closed: the node changed type, what runs is not what is wired
             running = node.model_copy(update={"config": config.model_dump(mode="json")})
             wf = wf.model_copy(update={"nodes": [running if n.id == nid else n for n in wf.nodes]})
-            texts = texts_for_node(wf, running, self.registry)
+            texts = texts_for_node(wf, running, live.registry)
         except Exception:  # noqa: BLE001 - fails closed: texts that cannot be built are not approved
             return False
         if texts and self.code_gate is None:  # fails closed: no gate approves nothing
@@ -487,8 +503,8 @@ class RunManager:
     def _network_text(self, live: _LiveRun, node_id: str) -> str:
         node = next((n for n in live.workflow.nodes if n.id == node_id), None)
         try:
-            node_type = self.registry.get(node.type)
-            return network_text(*node_type.network(self.registry.parse_config(node.type, node.config)))
+            node_type = live.registry.get(node.type)
+            return network_text(*node_type.network(live.registry.parse_config(node.type, node.config)))
         except Exception:  # noqa: BLE001 - a node that does not parse has nothing to say
             return ""
 
@@ -558,18 +574,30 @@ class RunManager:
         from_node: str | None = None,
         continue_downstream: bool = True,
         parent_run_id: str | None = None,
+        inputs: dict[str, dict] | None = None,
+        types: dict[str, NodeType] | None = None,
+        kind: str = "run",
     ) -> RunRecord:
-        """Raises ValueError when from_node has no recorded inputs in parent_run_id."""
+        """Raises ValueError when from_node has no recorded inputs in parent_run_id.
+        inputs: {node id: {port: value}} for one node, which then runs on those values alone and
+        nothing after it (a node test). types: node types this run alone sees, over the registry's."""
         goal = self._goal(workflow)
         seed = None
-        if from_node is not None:
+        only_node = from_node is not None and not continue_downstream
+        if inputs is not None:
+            if from_node is not None or len(inputs) != 1:
+                raise ValueError("inputs seed exactly one node, and not with from_node")
+            from_node = next(iter(inputs))
+            seed, only_node = {from_node: dict(inputs[from_node])}, True
+        elif from_node is not None:
             seed = await self._seed(workflow, from_node, parent_run_id, goal)
-        record = await self.run_store.create_run(workflow, parent_run_id)
+        registry = _Overlay(self.registry, types) if types else self.registry
+        record = await self.run_store.create_run(workflow, parent_run_id, kind=kind)
         snapshot = Workflow.model_validate(record.workflow_snapshot)
-        live = _LiveRun(record.id, snapshot, goal)
+        live = _LiveRun(record.id, snapshot, goal, registry)
         live.scheduler = Scheduler(
             snapshot,
-            self.registry,
+            registry,
             lambda node_id, iteration: NodeContext(self, live, node_id, iteration),
             lambda t, p, n, i: self._emit_flushed(live, t, p, n, i),
             concurrency=snapshot.settings.concurrency,
@@ -583,7 +611,7 @@ class RunManager:
             live.scheduler.step()  # "Step" means: run until the next node finishes
         self._live[record.id] = live
         task = asyncio.create_task(
-            self._drive(live, seed, from_node, only_node=from_node is not None and not continue_downstream)
+            self._drive(live, seed, from_node, only_node=only_node)
         )
         self._drivers.add(task)
         task.add_done_callback(self._drivers.discard)
