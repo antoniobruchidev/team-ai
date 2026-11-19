@@ -59,7 +59,7 @@ A local service is a program on this machine or your home network that nodes may
 
 Each has:
 
-- an **address**, `host:port` (for example `127.0.0.1:6379` or `192.168.1.20:5432`). A node reaches that host and port and nothing else through it.
+- an **address**, `host:port` (for example `127.0.0.1:6379` or `192.168.1.20:5432`). A node reaches that host and port and nothing else through it. Don't point one at TeamAI's own port (7440): this machine's home-network address on that port, like `127.0.0.1:7440`, reaches TeamAI itself.
 - a **note** saying what it offers or holds. The Operator reads it; when it says too little, the Operator asks you before building on it.
 - **settings**: named values (a database number, a table) the node reads.
 - a **key**: the name of a secret the node gets, set on the canvas like any other key. A key's value is never shown or logged.

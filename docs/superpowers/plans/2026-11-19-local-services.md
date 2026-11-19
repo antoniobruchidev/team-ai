@@ -20,7 +20,7 @@ code reads `local["<id>"] = {"host", "port", "key", "settings"}`.
 
 ## Global Constraints
 
-- Work in the worktree `/media/dev/team-ai-local`, branch `feat/local-services`. Never commit the
+- Work in a separate worktree of branch feat/local-services. Never commit the
   worktree's `backend/.venv` or `frontend/node_modules` symlinks.
 - Tests only through `scripts/test.sh <paths relative to backend/>` and `scripts/test-web.sh`.
   Never bare pytest or vitest. Types: `npx tsc -b` in `frontend/`.
