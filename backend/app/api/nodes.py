@@ -12,7 +12,8 @@ class PortsRequest(BaseModel):
 
 @router.get("/nodes")
 def list_nodes(request: Request) -> list[dict]:
-    return request.app.state.registry.export()
+    state = request.app.state
+    return state.registry.export(getattr(state, "service_catalog", None))
 
 
 @router.post("/nodes/{type_name}/ports")
