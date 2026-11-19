@@ -1260,3 +1260,17 @@ img.dw-clip { object-fit: contain; }
 .history-table tbody tr { cursor: pointer; }
 .history-table tbody tr:hover { background: var(--panel2); }
 .history-estimate { color: var(--mut); font-style: italic; }
+
+/* --- licence attribution (LICENSE-ADDITIONAL-TERMS.md): small but legible, never hidden --- */
+.attribution {
+  flex: none;
+  padding: 2px 12px;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: right;
+}
+.attribution a { color: var(--mut); text-decoration: none; }
+.attribution a:hover, .attribution a:focus-visible { color: var(--acc); text-decoration: underline; }
+.phone-view .attribution { text-align: center; padding-bottom: max(2px, env(safe-area-inset-bottom)); }
