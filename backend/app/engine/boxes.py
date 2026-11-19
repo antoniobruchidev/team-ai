@@ -7,11 +7,12 @@ that loses a wire into a port that is not required runs without it."""
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 
 from pydantic import BaseModel
 
-from app.engine.graph import Edge, Node, Position, Workflow
+from app.engine.graph import Edge, Node, Position, Workflow, _is_back_edge
 from app.nodes.base import PortType
 from app.nodes.registry import Registry
 
@@ -86,11 +87,8 @@ def unpack(wf: Workflow, registry: Registry) -> Unpacked:
 def optional_inputs(graph: InnerGraph, registry: Registry) -> set[str]:
     """The inputs whose unwiring reaches no output."""
     flat = _flatten(graph, registry, "", "", ())
-    return {
-        name for name, targets in flat.inputs.items()
-        if not any(flat.outputs[o][0] in _spread(targets, flat.nodes, flat.edges, registry)
-                   for o in flat.outputs)
-    }
+    sources = {node for node, _ in flat.outputs.values()}
+    return {name for name in flat.inputs if not sources & _spread(flat, {name}, registry)}
 
 
 def _edge(source: str, source_port: str, target: str, target_port: str, like: Edge) -> Edge:
@@ -108,18 +106,52 @@ def _required(node: Node, port: str, registry: Registry) -> bool:
     return next((p.required for p in inputs if p.name == port), True)
 
 
-def _spread(lost: list[Target], nodes: dict[str, Node], edges: list[Edge],
-            registry: Registry) -> set[str]:
-    """The node ids skipped when the wires into `lost` are left out."""
+def _spread(flat: _Flat, unwired: set[str], registry: Registry) -> set[str]:
+    """The node ids skipped when the box inputs `unwired` lose their wires. A node is skipped
+    when a required port of it loses its last wire; its outgoing wires are then lost too. Back
+    edges are never waited on, so losing one skips nothing and they count for nothing."""
+    forward = [e for e in flat.edges if e.kind == "data" and not _is_back_edge(e, flat.nodes)]
+    left: Counter[Target] = Counter((e.target, e.target_port) for e in forward)
+    left.update(t for targets in flat.inputs.values() for t in targets)
+    lost = [t for name in unwired for t in flat.inputs[name]]
     skipped: set[str] = set()
-    todo = list(lost)
-    while todo:
-        nid, port = todo.pop()
-        if nid in skipped or nid not in nodes or not _required(nodes[nid], port, registry):
+    while lost:
+        target = lost.pop()
+        left[target] -= 1
+        nid, port = target
+        if (nid in skipped or nid not in flat.nodes or left[target] > 0
+                or not _required(flat.nodes[nid], port, registry)):
             continue
         skipped.add(nid)
-        todo.extend((e.target, e.target_port) for e in edges if e.source == nid and e.kind == "data")
+        lost.extend((e.target, e.target_port) for e in forward if e.source == nid)
     return skipped
+
+
+def _culprit(flat: _Flat, unwired: list[str], source: str, registry: Registry) -> str:
+    """The unwired input to name for a skipped output source: the first whose wiring alone would
+    save it, else the first that alone reaches it."""
+    for name in unwired:
+        if source not in _spread(flat, set(unwired) - {name}, registry):
+            return name
+    for name in unwired:
+        if source in _spread(flat, {name}, registry):
+            return name
+    return unwired[0]
+
+
+def _unique(edges: list[Edge]) -> list[Edge]:
+    """Rewiring can give two edges one id: identical ones become one, the others get `#2`, `#3`…"""
+    seen: dict[str, Edge] = {}
+    for e in edges:
+        if e.id in seen:
+            if (seen[e.id].kind, seen[e.id].back) == (e.kind, e.back):
+                continue
+            k = 2
+            while f"{e.id}#{k}" in seen:
+                k += 1
+            e = e.model_copy(update={"id": f"{e.id}#{k}"})
+        seen[e.id] = e
+    return list(seen.values())
 
 
 @dataclass
@@ -192,16 +224,18 @@ def _unpack(nodes: list[Node], edges: list[Edge], registry: Registry, wired_from
                                                            y=node.position.y + n.position.y)})
             for nid, n in flat.nodes.items()
         }
+        for e in edges:
+            if e.target == node.id and e.target_port not in flat.inputs:
+                raise UnpackError(f"{title}: no port {e.target_port}")
+            if e.source == node.id and e.source_port not in flat.outputs:
+                raise UnpackError(f"{title}: no port {e.source_port}")
         # The skip rule, once per box: the inputs wired nowhere lose their wires.
-        skipped: set[str] = set()
-        for i in graph.inputs:
-            if (node.id, i.name) in wired:
-                continue
-            reach = _spread(flat.inputs[i.name], flat.nodes, flat.edges, registry)
-            for o in graph.outputs:
-                if flat.outputs[o.name][0] in reach:
-                    raise UnpackError(f"{title}: input {i.name} is needed for output {o.name}")
-            skipped |= reach
+        unwired = [i.name for i in graph.inputs if (node.id, i.name) not in wired]
+        skipped = _spread(flat, set(unwired), registry)
+        for o in graph.outputs:
+            if (source := flat.outputs[o.name][0]) in skipped:
+                culprit = _culprit(flat, unwired, source, registry)
+                raise UnpackError(f"{title}: input {culprit} is needed for output {o.name}")
         flat.nodes = {nid: n for nid, n in flat.nodes.items() if nid not in skipped}
         flat.edges = [e for e in flat.edges if e.source not in skipped and e.target not in skipped]
         flats[node.id] = flat
@@ -216,15 +250,11 @@ def _unpack(nodes: list[Node], edges: list[Edge], registry: Registry, wired_from
 
     def sources(e: Edge) -> list[Target]:
         flat = flats.get(e.source)
-        if flat is None or e.source_port not in flat.outputs:
-            return [(e.source, e.source_port)]
-        return [flat.outputs[e.source_port]]
+        return [(e.source, e.source_port)] if flat is None else [flat.outputs[e.source_port]]
 
     def targets(e: Edge) -> list[Target]:
         flat = flats.get(e.target)
-        if flat is None or e.target_port not in flat.inputs:
-            return [(e.target, e.target_port)]
-        return flat.inputs[e.target_port]
+        return [(e.target, e.target_port)] if flat is None else flat.inputs[e.target_port]
 
     new_nodes: list[Node] = []
     new_edges: list[Edge] = []
@@ -240,4 +270,4 @@ def _unpack(nodes: list[Node], edges: list[Edge], registry: Registry, wired_from
             continue
         new_edges.extend(_edge(s, sp, t, tp, e) for s, sp in sources(e) for t, tp in targets(e)
                          if t not in out.skipped)
-    return new_nodes, new_edges, out
+    return new_nodes, _unique(new_edges), out

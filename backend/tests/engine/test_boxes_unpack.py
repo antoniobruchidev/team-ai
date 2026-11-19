@@ -35,6 +35,9 @@ def registry():
         _T("render", inputs=[Port("prompt", "text"), Port("reference", "any", required=False)],
            outputs=[Port("image", "any")]),
         _T("sink", inputs=[Port("image", "any")]),
+        _T("join", inputs=[Port("items", "text", many=True)], outputs=[Port("text", "text")]),
+        _T("head", inputs=[Port("seed", "text"), Port("again", "text")], outputs=[Port("out", "text")]),
+        _T("body", inputs=[Port("text", "text"), Port("extra", "text")], outputs=[Port("text", "text")]),
     ):
         r.register(t)
     return r
@@ -154,3 +157,76 @@ def test_skipping_spreads_into_a_nested_box(registry):
 def test_optional_inputs_are_derived(registry):
     assert optional_inputs(comfy_graph(), registry) == {"reference"}
     assert optional_inputs(_nested(), registry) == {"reference"}
+
+
+def _join_box(*inputs: str, inner_wire: bool = False) -> InnerGraph:
+    nodes = [Node(id="j", type="join")] + ([Node(id="s", type="src")] if inner_wire else [])
+    return InnerGraph(
+        nodes=nodes,
+        edges=[edge("s", "text", "j", "items")] if inner_wire else [],
+        inputs=[BoxInput(name=n, targets=[("j", "items")]) for n in inputs],
+        outputs=[BoxOutput(name="text", node="j", port="text")],
+    )
+
+
+def _with_box(graph: InnerGraph, wired: list[str], title: str = "Join") -> Workflow:
+    return workflow(
+        [Node(id="s", type="src"), box("b1", title, graph), Node(id="k", type="load")],
+        [edge("s", "text", "b1", n) for n in wired] + [edge("b1", "text", "k", "path")],
+    )
+
+
+def test_a_required_port_with_a_wire_left_keeps_its_node(registry):
+    out = unpack(_with_box(_join_box("a", inner_wire=True), wired=[]), registry)
+    assert out.skipped == set()
+    assert {n.id for n in out.workflow.nodes} == {"s", "b1.j", "b1.s", "k"}
+    assert optional_inputs(_join_box("a", inner_wire=True), registry) == {"a"}
+
+
+def test_a_port_fed_by_two_inputs_is_lost_only_when_both_are_unwired(registry):
+    out = unpack(_with_box(_join_box("a", "b"), wired=["b"]), registry)
+    assert out.skipped == set()
+    assert out.workflow.edges == [edge("s", "text", "b1.j", "items"), edge("b1.j", "text", "k", "path")]
+    with pytest.raises(UnpackError) as exc:
+        unpack(_with_box(_join_box("a", "b"), wired=[]), registry)
+    assert str(exc.value) == "Join: input a is needed for output text"
+    assert optional_inputs(_join_box("a", "b"), registry) == {"a", "b"}
+
+
+def test_losing_a_back_edge_never_skips_a_node(registry):
+    graph = InnerGraph(
+        nodes=[Node(id="head", type="head"), Node(id="body", type="body")],
+        edges=[edge("head", "out", "body", "text"),
+               edge("body", "text", "head", "again").model_copy(update={"back": True})],
+        inputs=[BoxInput(name="seed", targets=[("head", "seed")]),
+                BoxInput(name="extra", targets=[("body", "extra")])],
+        outputs=[BoxOutput(name="text", node="head", port="out")],
+    )
+    out = unpack(_with_box(graph, wired=["seed"], title="Loop"), registry)
+    assert out.skipped == {"b1.body"}
+    assert {n.id for n in out.workflow.nodes} == {"s", "b1.head", "k"}
+    assert optional_inputs(graph, registry) == {"extra"}
+
+
+def test_one_source_into_two_inputs_on_one_port_is_one_wire(registry):
+    out = unpack(_with_box(_join_box("a", "b"), wired=["a", "b"]), registry)
+    assert out.workflow.edges == [edge("s", "text", "b1.j", "items"), edge("b1.j", "text", "k", "path")]
+
+
+def test_rewired_edges_with_one_id_get_a_suffix(registry):
+    wf = _with_box(_join_box("a", "b"), wired=["a"])
+    wf.edges.append(edge("s", "text", "b1", "b").model_copy(update={"back": True}))
+    ids = [e.id for e in unpack(wf, registry).workflow.edges]
+    assert ids == ["s:text->b1.j:items", "b1.j:text->k:path", "s:text->b1.j:items#2"]
+
+
+def test_a_wire_to_a_box_port_that_does_not_exist_fails(registry):
+    wf = _with_box(_join_box("a"), wired=["a", "nope"])
+    with pytest.raises(UnpackError) as exc:
+        unpack(wf, registry)
+    assert str(exc.value) == "Join: no port nope"
+    wf = _with_box(_join_box("a"), wired=["a"])
+    wf.edges.append(edge("b1", "gone", "k", "path"))
+    with pytest.raises(UnpackError) as exc:
+        unpack(wf, registry)
+    assert str(exc.value) == "Join: no port gone"
