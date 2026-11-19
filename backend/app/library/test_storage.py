@@ -6,7 +6,10 @@ checks the runner makes before mounting. Every other Storage port gets a scratch
 
 from __future__ import annotations
 
+import logging
 import os
+import shutil
+import stat
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -19,6 +22,8 @@ from app.nodes.base import NodeError, StorageMount
 
 SCRATCH_CAP_GB = 1
 SCRATCH_LIST_MAX = 50
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -106,3 +111,40 @@ def scratch_listing(mounts: list[StorageMount]) -> dict[str, list[dict]]:
         listing[m.port] = files[:SCRATCH_LIST_MAX] + (
             [{"more": len(files) - SCRATCH_LIST_MAX}] if len(files) > SCRATCH_LIST_MAX else [])
     return listing
+
+
+def _unlock(path: str) -> None:
+    """Owner read, write and search on a folder the node may have locked; a symlink is never followed."""
+    try:
+        if not os.path.islink(path) and os.path.isdir(path):
+            os.chmod(path, stat.S_IRWXU)
+    except OSError:
+        pass
+
+
+def remove_scratch(path: Path) -> None:
+    """Remove a scratch tree completely, folders the node made unwritable or unreadable included.
+    Never follows a symlink: the link goes, what it points at is untouched. Never raises: what
+    cannot go is logged."""
+    if not os.path.lexists(path):
+        return
+    if os.path.islink(path) or not os.path.isdir(path):
+        try:
+            os.unlink(path)
+        except OSError:
+            log.warning("could not remove the scratch entry %s", path)
+        return
+    _unlock(str(path))
+    for root, dirs, _ in os.walk(path):  # top-down: each folder is unlocked before it is entered
+        for d in dirs:
+            _unlock(os.path.join(root, d))
+
+    def retry(func, entry, exc) -> None:
+        _unlock(os.path.dirname(entry))
+        _unlock(entry)
+        try:
+            func(entry)
+        except OSError:
+            log.warning("could not remove the scratch entry %s: %s", entry, exc)
+
+    shutil.rmtree(path, onexc=retry)

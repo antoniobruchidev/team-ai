@@ -855,3 +855,40 @@ async def test_unknown_storage_port_is_refused_before_storing(w, tmp_path):
     assert str(e.value) == "zz is not a Storage node of this workflow"
     assert await w.store.test_list(SLUG) == [] and w.escalations.opened == []
     assert not scratch.exists() or list(scratch.iterdir()) == []
+
+
+async def test_a_workflow_that_cannot_be_read_is_not_called_missing(w, tmp_path):
+    _storage(w, tmp_path, [_photos(tmp_path)])
+    target = {"spec": stored("y = 1", ports=("media",)).model_dump()}
+
+    class Broken:
+        def load(self, slug):
+            raise ValueError("corrupt json")
+
+    w.tester.workflows = Broken()
+    with pytest.raises(TestError) as e:
+        await w.tester.submit(SLUG, request(target=target, storage={"media": "s1"}))
+    assert str(e.value) == "the workflow could not be read"
+
+    class Missing:
+        def load(self, slug):
+            raise FileNotFoundError(slug)
+
+    w.tester.workflows = Missing()
+    with pytest.raises(TestError) as e:
+        await w.tester.submit(SLUG, request(target=target, storage={"media": "s1"}))
+    assert str(e.value) == "s1 is not a Storage node of this workflow"
+    w.tester.workflows = None
+    with pytest.raises(TestError) as e:
+        await w.tester.submit(SLUG, request(target=target, storage={"media": "s1"}))
+    assert str(e.value) == "the workflow could not be read"
+
+
+async def test_a_scratch_folder_the_node_locked_goes_with_the_test(w, tmp_path):
+    scratch = _storage(w, tmp_path)
+    code = ("import os\nd = inputs['frames'] + '/locked'\nos.mkdir(d)\nopen(d + '/a', 'w').write('1')\n"
+            "os.chmod(d, 0)\ny = inputs['x'] * 2")
+    started = await w.tester.submit(SLUG, request(target={"spec": stored(code).model_dump()}))
+    row = await done(w, started["id"])
+    assert row["status"] == "passed", row["error"]
+    assert not (scratch / str(started["id"])).exists()

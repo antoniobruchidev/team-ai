@@ -10,12 +10,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import shutil
 import time
 import uuid
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 from pydantic import ValidationError
 
@@ -28,6 +27,9 @@ from app.nodes.builtin.operator import TEST_END
 from app.operator.escalation import MAX_TEXT, clip
 from app.services.local import test_problem, where
 from app.store.runs import deref
+
+if TYPE_CHECKING:
+    from app.library.test_storage import StorageRead
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +53,12 @@ def _asks_local(spec: LibrarySpec) -> bool:
 
 def _has_storage(spec: LibrarySpec) -> bool:
     return any(p.type == "storage" for p in spec.inputs)
+
+
+def _remove_scratch(path: Path) -> None:
+    from app.library.test_storage import remove_scratch  # it imports TestError from here
+
+    remove_scratch(path)
 
 
 class TestError(ValueError):
@@ -157,10 +165,15 @@ class Tester:
         workflow as it is now: it may have changed since the test was asked for)."""
         from app.library.test_storage import resolve_storage  # it imports TestError from here
 
-        try:
-            workflow = self.workflows.load(slug)
-        except Exception:  # noqa: BLE001 - no workflow: no Storage node of it can be named
-            workflow = Workflow(name=slug, slug=slug, nodes=[], edges=[])
+        workflow = Workflow(name=slug, slug=slug, nodes=[], edges=[])  # scratch only: no node is read
+        if request.storage:
+            try:
+                workflow = self.workflows.load(slug)
+            except FileNotFoundError:
+                pass  # no such workflow: none of its Storage nodes can be named
+            except Exception:  # noqa: BLE001 - a corrupt workflow, or no store: refused as unreadable
+                log.exception("test of %s: could not read the workflow", slug)
+                raise TestError("the workflow could not be read") from None
         return resolve_storage(spec=spec, named=request.storage, workflow=workflow, registry=self.registry,
                                settings=self.manager.settings, code_gate=self.manager.code_gate,
                                scratch_root=scratch_root, title=spec.title)
@@ -174,7 +187,7 @@ class Tester:
         try:
             return self._resolve_storage(slug, spec, request, root)[1]
         finally:
-            shutil.rmtree(root, ignore_errors=True)
+            _remove_scratch(root)
 
     def _overlaps(self, spec: LibrarySpec, need: dict) -> list[str]:
         """Where this test reaches a local service directly, without its test settings, or names its key."""
@@ -201,7 +214,7 @@ class Tester:
             return []
         return self._overlaps(spec, self.approval_needed(spec, draft=type_key is None) or {})
 
-    def approval_needed(self, spec: LibrarySpec, *, draft: bool = False, reads=()) -> dict | None:
+    def approval_needed(self, spec: LibrarySpec, *, draft: bool = False, reads: Sequence[StorageRead] = ()) -> dict | None:
         """What makes the owner decide first: keys the node would be handed, a service with a key,
         a price above 0 or a RunPod provider, a real Storage folder it reads (`reads`), and for a
         draft the home network or this machine's ports (a library version was approved with its
@@ -345,7 +358,7 @@ class Tester:
         error and the Operator is told, once per test. How many ended. No test runs yet: every
         scratch folder left over goes."""
         if self.manager.settings is not None:
-            shutil.rmtree(self.manager.settings.data_dir / SCRATCH_DIR, ignore_errors=True)
+            _remove_scratch(self.manager.settings.data_dir / SCRATCH_DIR)
         ended = await self.run_store.test_end_running(RESTARTED)
         for row in ended:
             await self._wake(row["workflow_slug"], row["run_id"] or "", row["id"], "error")
@@ -433,7 +446,7 @@ class Tester:
             await self._end(id, slug, run_id, status, **fields, **self._written(mounts, scratch))
         finally:  # however it ends, a cancel included
             if scratch is not None:
-                shutil.rmtree(scratch, ignore_errors=True)
+                _remove_scratch(scratch)
 
     @staticmethod
     def _written(mounts: list | None, scratch: Path | None) -> dict[str, Any]:
@@ -447,7 +460,7 @@ class Tester:
             return {"written": scratch_listing(mounts)}
         finally:
             if scratch is not None:
-                shutil.rmtree(scratch, ignore_errors=True)
+                _remove_scratch(scratch)
 
     async def _result(self, run_id: str, request: TestRequest, draft: DraftNodeType | None) -> tuple[str, dict]:
         events = await self.run_store.events(run_id)

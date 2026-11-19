@@ -190,3 +190,26 @@ def test_scratch_listing_lists_written_files_and_caps_the_list(tmp_path):
     assert len(out["b"]) == SCRATCH_LIST_MAX + 1
     assert out["b"][0] == {"name": "f000", "size": 0}
     assert out["b"][-1] == {"more": 5}
+
+
+def test_a_scratch_folder_the_node_locked_is_removed_completely(tmp_path):
+    from app.library.test_storage import remove_scratch
+
+    root = tmp_path / "scratch"
+    locked = root / "frames" / "locked"
+    locked.mkdir(parents=True)
+    (locked / "a.png").write_bytes(b"x")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("k")
+    outside.chmod(0o500)
+    (root / "frames" / "link").symlink_to(outside)  # never followed
+    locked.chmod(0o000)
+    (root / "frames").chmod(0o500)
+    try:
+        remove_scratch(root)
+        assert not root.exists()
+        assert (outside / "keep").exists() and (outside.stat().st_mode & 0o777) == 0o500
+    finally:
+        outside.chmod(0o700)
+    remove_scratch(root)  # nothing there: nothing to do
