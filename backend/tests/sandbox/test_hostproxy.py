@@ -440,3 +440,76 @@ async def test_distinct_hosts_past_the_cap_fold_into_other(tmp_path, upstream):
         assert {e["host"] for e in reached} - {"(other)"} == {f"h{i:02d}.example.org" for i in range(50)}
     finally:
         await proxy.close()
+
+
+async def test_a_flood_past_both_caps_holds_at_most_the_cap_draining(tmp_path, upstream):
+    cap = hostproxy.MAX_CONNECTIONS
+    proxy, sock = await _proxy(tmp_path, upstream)
+    held, silent, peak = [], [], [0]
+
+    async def watch():
+        while True:
+            peak[0] = max(peak[0], len(proxy._overflow))
+            await asyncio.sleep(0)
+
+    watcher = asyncio.ensure_future(watch())
+    try:
+        for _ in range(cap):
+            reader, writer, status = await _ask(sock, _connect("example.com:443"))
+            assert status.startswith(b"HTTP/1.1 200")
+            held.append(writer)
+        for _ in range(100):  # silent: they never send a head
+            silent.append(await asyncio.open_unix_connection(str(sock)))
+        for _ in range(100):  # until the proxy has seen all of them
+            if {"host": "(too many connections)", "refused": 100} in proxy.reached():
+                break
+            await asyncio.sleep(0.02)
+        assert {"host": "(too many connections)", "refused": 100} in proxy.reached()
+        assert peak[0] <= cap
+        for _, writer in silent:
+            writer.close()
+        held.pop().close()
+        for _ in range(100):
+            reader, writer, status = await _ask(sock, _connect("example.com:443"))
+            if status.startswith(b"HTTP/1.1 200"):
+                held.append(writer)
+                break
+            writer.close()
+            await asyncio.sleep(0.02)
+        else:
+            pytest.fail("the proxy no longer answers after the flood")
+        assert peak[0] <= cap
+    finally:
+        watcher.cancel()
+        for writer in held:
+            writer.close()
+        await proxy.close()
+
+
+async def test_longest_name_with_a_trailing_dot_is_accepted(tmp_path, upstream):
+    name = "a" * 63 + "." + "b" * 63 + "." + "c" * 63 + "." + "d" * 61
+    assert len(name) == 253
+    proxy, sock = await _proxy(tmp_path, upstream, sites=(name,), table={name: [PUBLIC]})
+    try:
+        reader, writer, status = await _ask(sock, _connect(name + ".:443"))
+        assert status.startswith(b"HTTP/1.1 200")
+        writer.close()
+        answer = await _refused(sock, _connect(name + "e.:443"))
+        assert answer.startswith(b"HTTP/1.1 400 Bad Request\r\n")
+    finally:
+        await proxy.close()
+
+
+async def test_blocked_that_never_returns_is_refused(tmp_path, upstream, monkeypatch):
+    monkeypatch.setattr(hostproxy, "RESOLVE_TIMEOUT_S", 0.2)
+
+    async def hang():
+        await asyncio.Event().wait()
+
+    proxy, sock = await _proxy(tmp_path, upstream, blocked=hang)
+    try:
+        answer = await asyncio.wait_for(_refused(sock, _connect("example.com:443")), 3)
+        assert answer.startswith(b"HTTP/1.1 403 Forbidden\r\n")
+        assert upstream.calls == []
+    finally:
+        await proxy.close()

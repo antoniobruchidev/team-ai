@@ -101,7 +101,7 @@ class HostProxy:
         self._log = log
         self._stats: dict[str, dict[str, int]] = {}
         self._tasks: set[asyncio.Task] = set()
-        self._overflow: set[asyncio.Task] = set()  # over-cap connections being refused; not counted in the cap
+        self._overflow: set[asyncio.Task] = set()  # over-cap connections being answered 503, at most MAX_CONNECTIONS
         self._server: asyncio.AbstractServer | None = None
         self._path: Path | None = None
 
@@ -152,9 +152,12 @@ class HostProxy:
         task = asyncio.current_task()
         upstream: StreamWriter | None = None
         if len(self._tasks) >= MAX_CONNECTIONS:
+            self._count(TOO_MANY)["refused"] += 1
+            if len(self._overflow) >= MAX_CONNECTIONS:  # a flood: no answer, no drain, the descriptor goes now
+                writer.close()
+                return
             self._overflow.add(task)
             try:
-                self._count(TOO_MANY)["refused"] += 1
                 self._log(f"proxy refused a request: over {MAX_CONNECTIONS} connections")
                 await self._answer(writer, "503 Service Unavailable", "too many connections")
                 # Closing with the client's head unread resets the socket and loses the answer: discard a bounded
@@ -186,7 +189,7 @@ class HostProxy:
                 name, colon, port = target.rpartition(":")
                 if not colon or not name:
                     raise _Refused("400 Bad Request", "the CONNECT target is not host:port")
-                if len(name) > MAX_NAME or any(ch == "%" or ch.isspace() or not ch.isprintable() for ch in target):
+                if len(name.removesuffix(".")) > MAX_NAME or any(ch == "%" or ch.isspace() or not ch.isprintable() for ch in target):
                     raise _Refused("400 Bad Request", "the CONNECT target is not host:port")
                 literal = _address(name.strip("[]"))
                 if literal is not None:
