@@ -155,7 +155,7 @@ function Services({ services }: { services: ProposalService[] }) {
                       <div>{runpodLine(s)}</div>
                     </>
                   ) : s.local ? (
-                    <span>{`${name} (local, ${s.where ?? 'this machine'})`}</span>
+                    <span>{`${name} (${s.where ? `local, ${s.where}` : 'local'})`}</span>
                   ) : (
                     <span>{priced ? `${name}, ${servicePrice(s)}${providerSuffix(s)}` : name}</span>
                   )}

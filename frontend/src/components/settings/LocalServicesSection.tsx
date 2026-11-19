@@ -25,12 +25,17 @@ const formatSettings = (s: Record<string, LocalSettingValue>) =>
 
 function KeyValue({
   label,
+  saveLabel,
   state,
+  stale,
   onSave,
   onForget,
 }: {
   label: string
+  saveLabel: string
   state: ServiceKeyState
+  /** The typed key name differs from the saved one: a value would go to the wrong name. */
+  stale: boolean
   onSave: (value: string) => Promise<unknown>
   onForget: () => Promise<unknown>
 }) {
@@ -49,15 +54,18 @@ function KeyValue({
         type="password"
         autoComplete="off"
         value={value}
+        disabled={stale}
         placeholder={state === 'set' ? 'key set · paste to replace' : 'paste the key'}
         onChange={(e) => setValue(e.target.value)}
       />
       <span />
+      {stale && <div className="settings-hint">Save to set this key's value</div>}
+      <span />
       <div className="settings-edit-actions">
-        <button type="button" disabled={value === ''} onClick={() => void save()}>
-          {label === 'Key value' ? 'Save key' : 'Save test key'}
+        <button type="button" disabled={stale || value === ''} onClick={() => void save()}>
+          {saveLabel}
         </button>
-        <button type="button" disabled={state !== 'set'} onClick={() => void onForget()}>
+        <button type="button" disabled={stale || state !== 'set'} onClick={() => void onForget()}>
           Forget
         </button>
       </div>
@@ -164,9 +172,11 @@ function LocalEditor({ entry, onClose }: { entry?: LocalServiceEntry; onClose: (
       </div>
       <label htmlFor={`${id}-keyname`}>Key name</label>
       <input id={`${id}-keyname`} value={keyName} placeholder="e.g. REDIS_PASSWORD" onChange={(e) => setKeyName(e.target.value)} />
-      {entry?.key && (
+      {entry && (entry.key || keyName.trim()) && (
         <KeyValue
           label="Key value"
+          saveLabel="Save key"
+          stale={keyName.trim() !== (entry.key ?? '')}
           state={entry.key_state}
           onSave={(v) => apply(api.putLocalKey(entry.id, v))}
           onForget={() => apply(api.deleteLocalKey(entry.id))}
@@ -179,9 +189,11 @@ function LocalEditor({ entry, onClose }: { entry?: LocalServiceEntry; onClose: (
         placeholder="e.g. REDIS_TEST_PASSWORD"
         onChange={(e) => setTestKeyName(e.target.value)}
       />
-      {entry?.test_key && (
+      {entry && (entry.test_key || testKeyName.trim()) && (
         <KeyValue
           label="Test key value"
+          saveLabel="Save test key"
+          stale={testKeyName.trim() !== (entry.test_key ?? '')}
           state={entry.test_key_state}
           onSave={(v) => apply(api.putLocalTestKey(entry.id, v))}
           onForget={() => apply(api.deleteLocalTestKey(entry.id))}

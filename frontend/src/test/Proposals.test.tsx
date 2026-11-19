@@ -369,6 +369,14 @@ describe('Proposal providers and limits', () => {
     expect(li.textContent).toContain('Redis (local, this machine)')
   })
 
+  it('a local service without where shows (local) alone', async () => {
+    const p = node(1, { services: [{ id: 'redis', title: 'Redis', state: 'existing', local: true }] })
+    await open(p, /add node Shout/)
+    const li = await screen.findByTestId('pp-service-redis')
+    expect(li.textContent).toContain('Redis (local)')
+    expect(li.textContent).not.toContain('this machine')
+  })
+
   it('runpod key not in Secrets', async () => {
     const p = node(1, {
       body: {
