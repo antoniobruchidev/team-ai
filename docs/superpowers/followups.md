@@ -150,3 +150,18 @@ Deferred from the piece 3 build (none blocks use; each was judged minor by its e
 - UI: the top-bar Runs menu lists the newest 50 runs (History has the rest); History doesn't refresh when a run starts or finishes; a pydantic 422 on the limits form shows "HTTP 422"; editing a service whose provider id is missing drops the reference on save; the limits card's "before" values are the current limits, not the ones at submit time.
 - Tests and tidiness: unused `REASON_MAX`; `ceiling_problem` lives in the API layer; no test of an unfiltered multi-page `list_pods`, of a stop before the create returns, or of `ServiceDetails` saving a real provider/gpu.
 - Install id: copying the data folder between checkouts makes two checkouts share an install id, and they would stop each other's pods (the RunPod guide warns about it).
+
+## Node registry (piece 1)
+
+Deferred from the final review of `feat/node-registry`; none blocks use.
+
+- `use_version` reads the node type before the graph edit's own read; a concurrent retype in between is overwritten.
+- `/api/nodes` re-reads `registry.json` once per library node type; read it once per export.
+- `use_version` does not check that the new version's ports and config fit the old wiring (same as the canvas `Use vN`); only the issues list warns.
+- One invalid entry in `registry.json` makes the whole registry read as empty (logged once); writes are refused, so nothing is lost.
+- A registry proposal's "was" values are captured at submit; if the registry changes before approval, the page shows the older values (approval re-checks).
+- If `registry.json` is unreadable when a node's last version is deleted, its entry stays (logged).
+- `RegistryIndex` and `LibraryStore` lock per process only.
+- `registry_name` is computed in three places (`api/library.py` twice, `library/node.py`).
+- Index families with no library versions are left out of the registry route and `list_families`.
+- Leftover `case: undefined as never` cast in `frontend/src/test/Proposals.test.tsx` (limits test).

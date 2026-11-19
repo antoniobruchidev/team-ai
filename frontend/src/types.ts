@@ -25,7 +25,7 @@ export interface NodeTypeInfo {
   /** Secrets a built-in declares (a library node declares its own under `library`). */
   secrets?: string[]
   /** Set on a library node type (`lib:<name>@<v>`); null on every other. */
-  library?: { name: string; version: number; effect: 'read' | 'write'; secrets: string[]; packages: string[]; network?: boolean; lan?: boolean; host_ports?: number[] } | null
+  library?: { name: string; version: number; family?: string | null; variant?: string | null; registry_name?: string; effect: 'read' | 'write'; secrets: string[]; packages: string[]; network?: boolean; lan?: boolean; host_ports?: number[] } | null
 }
 
 export interface WfNode {
@@ -374,6 +374,10 @@ export interface LibraryRow {
   proposal: { case: ProposalCase; replaces: number | null } | null
   proposed_by: string
   approved_at: number
+  /** The registry entry; null for an unsorted name. */
+  family?: string | null
+  variant?: string | null
+  registry_name?: string
 }
 
 export interface LibraryVersionFull {
@@ -385,9 +389,10 @@ export interface LibraryVersionFull {
 export interface Proposal {
   id: number
   workflow_slug: string
-  kind: 'code' | 'node' | 'limits'
+  kind: 'code' | 'node' | 'limits' | 'registry'
   body: {
-    case: ProposalCase
+    /** Absent on a limits or registry proposal. */
+    case?: ProposalCase
     node_id?: string
     spec?: LibrarySpec
     replaces?: number | null
@@ -397,6 +402,16 @@ export interface Proposal {
     budget_usd?: number | null
     ceiling_usd?: number | null
     reason?: string
+    /** A node proposal's place in the registry (absent for an unsorted name). */
+    family?: string
+    variant?: string
+    family_description?: string
+    /** A registry proposal: each library name's new family and variant, and the new families' descriptions. */
+    assign?: Record<string, { family: string; variant: string }>
+    families?: Record<string, string>
+    /** A registry proposal, as the registry stood when it was made: the entries it moves, the descriptions it changes. */
+    was?: Record<string, { family: string; variant: string }>
+    families_was?: Record<string, string>
   }
   code: string[] | null
   status: ProposalStatus
@@ -407,6 +422,8 @@ export interface Proposal {
   via: string | null
   /** A node proposal's declared services; a decided one may carry only `{id, state}` for a deleted service. */
   services?: ProposalService[]
+  /** A node proposal: the registry name its version gets, e.g. `image-render[comfyui][v2]`. */
+  registry_name?: string
 }
 
 export interface ServiceFields {

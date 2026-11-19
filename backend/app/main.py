@@ -23,6 +23,7 @@ from app.github.watch import Watcher, live_check, startup_head
 from app.library.envs import LibraryEnvs
 from app.library.node import LibraryNodeType
 from app.library.proposals import ProposalService
+from app.library.registry_index import RegistryIndex
 from app.library.store import LibraryStore
 from app.nodes.builtin import register_builtin
 from app.nodes.builtin.codespace import CodespaceNode
@@ -77,7 +78,8 @@ async def lifespan(app: FastAPI):
         for version in app.state.library.versions():
             try:
                 app.state.registry.register_library(
-                    LibraryNodeType(version, app.state.library_envs, app.state.secrets, app.state.service_catalog)
+                    LibraryNodeType(version, app.state.library_envs, app.state.secrets, app.state.service_catalog,
+                                    app.state.registry_index)
                 )
             except Exception:  # noqa: BLE001 - one bad version must not stop the app
                 log.exception("library version %s skipped", version.type_key)
@@ -170,7 +172,7 @@ async def lifespan(app: FastAPI):
             run_store, gate, app.state.library, app.state.library_envs, app.state.registry, escalations, wake,
             app.state.workflow_store, app.state.secrets,
             library_lock=app.state.library_lock, services=app.state.service_catalog,
-            service_store=app.state.service_store,
+            service_store=app.state.service_store, registry_index=app.state.registry_index,
         )
         proposal_service.run_limits = run_limits
         app.state.proposals = proposal_service
@@ -310,6 +312,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.tokens = TokenStore(app.state.settings.tokens_dir)
     app.state.secrets = SecretStore(app.state.settings.tokens_dir / "secrets.json")
     app.state.library = LibraryStore(settings.data_dir / "library")
+    app.state.registry_index = RegistryIndex(settings.data_dir / "library" / "registry.json")
     app.state.library_envs = LibraryEnvs(settings.data_dir / "library-envs")
     app.state.library_lock = asyncio.Lock()
     app.state.voice_busy = set()

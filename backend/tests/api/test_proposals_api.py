@@ -15,6 +15,7 @@ SPEC = {
     "outputs": [{"name": "out", "type": "text"}],
     "code": "out = inputs['text'].upper()", "packages": ["requests==2.32.3"],
 }
+REG = {"family": "text-transform", "variant": "upper", "family_description": "Changes text."}  # registry pair
 PY = {"id": "py", "type": "python_code", "title": "Shouter",
       "config": {"code": "result = inputs['input'].upper()", "effect": "read"}}
 
@@ -81,7 +82,7 @@ def _propose_code(operator, **kw):
 
 
 def _propose_node(operator, **kw):
-    return operator.post("/api/workflows/flow/proposals", json={"kind": "node", "case": CASE, "spec": SPEC, **kw})
+    return operator.post("/api/workflows/flow/proposals", json={"kind": "node", "case": CASE, "spec": SPEC, **REG, **kw})
 
 
 def test_a_short_why_is_refused(client, operator):
@@ -137,7 +138,8 @@ def test_a_node_proposal_adds_the_next_version_and_wakes_the_operator(client, op
     assert r.status_code == 201
     pid = r.json()["id"]
     [page] = client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal")
-    assert page["text"].startswith("wants to add library node shout. Effect: read. "
+    assert page["text"].startswith("wants to add library node shout. Registry: text-transform[upper][v1]. "
+                                   "New family text-transform: Changes text. Effect: read. "
                                    "Secrets: none. Packages: requests==2.32.3. Node: Shout. "
                                    "Reach: https://example.com. Why: ")
     assert client.get("/api/library").json() == []
@@ -210,7 +212,7 @@ def test_monitor_mode_refuses_proposals(client, operator):
     r = _propose_node(operator)
     assert r.status_code == 403 and r.json()["detail"]["error"] == "monitor_mode"
     assert _propose_code(operator).status_code == 403
-    assert client.post("/api/workflows/flow/proposals", json={"kind": "node", "case": CASE, "spec": SPEC}).status_code == 201
+    assert client.post("/api/workflows/flow/proposals", json={"kind": "node", "case": CASE, "spec": SPEC, **REG}).status_code == 201
 
 
 def test_the_bot_buttons_decide_a_proposal(client, operator, envs, fake):
@@ -225,7 +227,8 @@ def test_the_bot_buttons_decide_a_proposal(client, operator, envs, fake):
         assert time.monotonic() < deadline, "the proposal page was not sent"
         time.sleep(0.02)
     assert fake.sent[-1][1].count("tap Approve or Reject") == 1
-    assert fake.sent[-1][1].startswith("[flow] wants to add library node shout. Effect: read. ")
+    assert fake.sent[-1][1].startswith("[flow] wants to add library node shout. Registry: text-transform[upper][v1]. "
+                                       "New family text-transform: Changes text. Effect: read. ")
     fake.push_callback(chat_id=42, data=f"prop:a:{pid}", callback_id="c1")
     client.portal.call(fake.drain, svc)
     assert fake.answered[-1] == ("c1", "Approving - installing packages if any...")
@@ -353,7 +356,7 @@ def test_another_slug_cannot_touch_this_slugs_proposals(client, operator):
     pid = _propose_code_after_edit(client, operator)
     client.post("/api/workflows", json={"name": "Other"})
     other = type(operator)(client, "other")
-    assert other.post("/api/workflows/flow/proposals", json={"kind": "node", "case": CASE, "spec": SPEC}).status_code == 403
+    assert other.post("/api/workflows/flow/proposals", json={"kind": "node", "case": CASE, "spec": SPEC, **REG}).status_code == 403
     assert other.get(f"/api/proposals/{pid}").status_code == 403
     assert other.get("/api/proposals").json() == []
 
@@ -386,7 +389,8 @@ def test_the_delivered_page_puts_the_risky_facts_first_and_fits_telegram(client,
         time.sleep(0.02)
     text = fake.sent[-1][1]
     assert len(text) < 4096
-    assert text.startswith("[flow] wants to add library node shout. Effect: write. Secrets: SECRET_0, ")
+    assert text.startswith("[flow] wants to add library node shout. Registry: text-transform[upper][v1]. "
+                           "New family text-transform: Changes text. Effect: write. Secrets: SECRET_0, ")
     assert f"Secrets: {', '.join(spec['secrets'])}. Packages:" in text
     assert (text.index("Effect: write") < text.index("Secrets:") < text.index("Packages:")
             < text.index(f"Node: {'T' * 79}…. Reach: {'r' * 300}. ") < text.index("Why:"))
@@ -430,7 +434,7 @@ def test_the_operator_sees_only_its_own_workflow_in_the_library(client, operator
     client.post("/api/workflows", json={"name": "Other"})
     other = client.app.state.tokens.issue_operator("other")
     r = client.post("/api/workflows/other/proposals", headers={"Authorization": f"Bearer {other}"},
-                    json={"kind": "node", "case": {**CASE, "reach": "secret.other.example"}, "spec": SPEC})
+                    json={"kind": "node", "case": {**CASE, "reach": "secret.other.example"}, "spec": SPEC, **REG})
     assert r.status_code == 201, r.text
     assert client.post(f"/api/proposals/{r.json()['id']}/approve").json()["status"] == "approved"
     _add_lib_node(client, "other")

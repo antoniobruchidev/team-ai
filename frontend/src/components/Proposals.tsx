@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { ApiError, api } from '../api/client'
 import { useApprovals } from '../store/approvals'
 import { useWorkflow } from '../store/workflow'
@@ -111,6 +111,7 @@ function Was({ now, before }: { now: string; before: string | undefined }) {
 
 function what(p: Proposal): string {
   if (p.kind === 'limits') return 'change the spending limits'
+  if (p.kind === 'registry') return 'sort library nodes into the registry'
   const { spec, replaces, node_id } = p.body
   if (!spec) return `run new code in node ${node_id}`
   return replaces == null ? `add node ${spec.title}` : `change ${spec.title} (a new version, replacing v${replaces})`
@@ -206,6 +207,46 @@ function LimitsFacts({ proposal, now }: { proposal: Proposal; now: { budget_usd:
   )
 }
 
+function FamilyList({ label, families, was = {} }: { label: string; families: [string, string][]; was?: Record<string, string> }) {
+  if (families.length === 0) return null
+  return (
+    <dl className="pp-facts" aria-label={label}>
+      {families.map(([family, description]) => (
+        <Fragment key={family}>
+          <dt>{family}</dt>
+          <dd>{family in was ? `"${description}" (was "${was[family]}")` : description}</dd>
+        </Fragment>
+      ))}
+    </dl>
+  )
+}
+
+function RegistryFacts({ proposal }: { proposal: Proposal }) {
+  const { assign = {}, families = {}, was = {}, families_was = {}, reason } = proposal.body
+  const listed = Object.entries(families)
+  return (
+    <>
+      <dl className="pp-facts">
+        <dt>Workflow</dt>
+        <dd>{proposal.workflow_slug}</dd>
+        <dt>Wants to</dt>
+        <dd>{what(proposal)}</dd>
+        <dt>Reason</dt>
+        <dd>{reason}</dd>
+      </dl>
+      <ul aria-label="Assignments">
+        {Object.entries(assign).map(([name, a]) => (
+          <li key={name}>
+            {`${name} → ${a.family}[${a.variant}]${name in was ? ` (was ${was[name].family}[${was[name].variant}])` : ''}`}
+          </li>
+        ))}
+      </ul>
+      <FamilyList label="New families" families={listed.filter(([f]) => !(f in families_was))} />
+      <FamilyList label="Changed families" families={listed.filter(([f]) => f in families_was)} was={families_was} />
+    </>
+  )
+}
+
 function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
   const refresh = useApprovals((s) => s.refresh)
   const [proposal, setProposal] = useState<Proposal | null>(null)
@@ -287,6 +328,8 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
     <>
       {isLimits ? (
         <LimitsFacts proposal={proposal} now={limitsNow} />
+      ) : proposal.kind === 'registry' ? (
+        <RegistryFacts proposal={proposal} />
       ) : (
         <>
           <dl className="pp-facts">
@@ -294,6 +337,18 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
             <dd>{proposal.workflow_slug}</dd>
             <dt>Wants to</dt>
             <dd>{what(proposal)}</dd>
+            {proposal.registry_name && (
+              <>
+                <dt>Registry</dt>
+                <dd>{proposal.registry_name}</dd>
+              </>
+            )}
+            {proposal.body.family && proposal.body.family_description && (
+              <>
+                <dt>New family</dt>
+                <dd>{`${proposal.body.family}: ${proposal.body.family_description}`}</dd>
+              </>
+            )}
             <dt>Reach</dt>
             <dd>{why.reach}</dd>
             <dt>Effect</dt>

@@ -73,6 +73,7 @@ def test_type_surface(tmp_path):
     assert row["config_schema"] == make().config_schema
     assert row["library"] == {
         "name": "gh-issues", "version": 1, "effect": "write",
+        "family": None, "variant": None, "registry_name": "unsorted[gh-issues][v1]",
         "secrets": ["GH_TOKEN"], "packages": ["requests==2.32.3"], "network": False, "lan": False, "host_ports": [],
     }
     r.unregister(t.name)

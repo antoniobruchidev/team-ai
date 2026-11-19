@@ -57,6 +57,8 @@ INSTRUCTIONS_PLAIN = (
 _INT = {"type": "integer"}
 _STR = {"type": "string"}
 _ANY: dict = {}
+_REGISTRY_STR = {"type": "string", "description": "Registry family and variant (slugs); required for a new node."}
+_FAMILY_DESCRIPTION = {"type": "string", "description": "One line on what the family does; only for a new family."}
 _PORT_TYPE = {"type": "string", "enum": ["text", "json", "list", "documents", "messages", "number",
                                          "boolean", "storage", "any"]}
 _EFFECT = {"type": "string", "enum": ["read", "write"]}
@@ -86,6 +88,19 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
         _schema({"id": _STR, "config": {"type": "object"}, "title": _STR, "notes": _STR,
                  "position": _POSITION}, ("id",)),
         True,
+    ),
+    "list_families": (
+        "Start here to find a node: registry families (what a node does) with their variants.",
+        _schema(), False,
+    ),
+    "get_family": (
+        "One registry family with every variant and version of its nodes.",
+        _schema({"family": _STR}, ("family",)), False,
+    ),
+    "use_version": (
+        "Move a library node of this workflow to another version of the same node (workflows never "
+        "move by themselves).",
+        _schema({"id": _STR, "version": _INT}, ("id", "version")), True,
     ),
     "remove_node": ("Remove a node and every edge touching it.", _schema({"id": _STR}, ("id",)),
                     True),
@@ -183,6 +198,15 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                 ("node_id", "why", "reach", "effect")),
         True,
     ),
+    "propose_registry": (
+        "Sort existing library nodes into registry families and variants; the owner approves. "
+        "assign maps a library name to {family, variant}; families gives a one-line description for each new family.",
+        _schema({"assign": {"type": "object", "additionalProperties": _schema(
+                     {"family": _STR, "variant": _STR}, ("family", "variant"))},
+                 "families": {"type": "object", "additionalProperties": _STR}, "reason": _STR},
+                ("assign", "families", "reason")),
+        True,
+    ),
     "propose_node": (
         "Ask the owner to approve a new library node (or a new version with replaces=<version>). "
         "Nothing runs until approved; the answer arrives as a proposal wake. name is a slug (lower-case, "
@@ -216,7 +240,8 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                      ("charge",))},
                  "new_providers": {"type": "object", "additionalProperties": _schema(
                      {"title": _STR, "kind": {"type": "string", "enum": ["plain", "runpod"]}, "key": _STR})},
-                 "timeout_minutes": {"type": "integer", "minimum": 1, "maximum": 1440}},
+                 "timeout_minutes": {"type": "integer", "minimum": 1, "maximum": 1440},
+                 "family": _REGISTRY_STR, "variant": _REGISTRY_STR, "family_description": _FAMILY_DESCRIPTION},
                 ("name", "title", "description", "inputs", "outputs", "code", "effect", "why", "reach")),
         True,
     ),
@@ -494,6 +519,41 @@ class HarnessMcp:
 
         return await self._edit_graph(mutate)
 
+    async def tool_list_families(self) -> list[dict]:
+        registry = await self._req("GET", "/api/library/registry")
+        return [{
+            "family": f["family"], "description": f["description"],
+            "variants": [{"variant": v["variant"], "latest_version": v["versions"][0]["version"],
+                          "title": v["versions"][0]["title"]} for v in f["variants"]],
+        } for f in registry["families"]]
+
+    async def tool_get_family(self, family: str) -> dict:
+        for f in (await self._req("GET", "/api/library/registry"))["families"]:
+            if f["family"] == family:
+                return f
+        raise ToolError(f"no family {family}")
+
+    async def tool_use_version(self, id: str, version: int) -> dict:
+        if isinstance(version, bool) or not isinstance(version, int):
+            raise ToolError(f"version must be an integer, not {version!r}")
+        kind = self._node(
+            (await self._req("GET", self._wf_path))["workflow"], id)["type"]
+        name, sep, _ = kind[len("lib:"):].rpartition("@") if kind.startswith("lib:") else ("", "", "")
+        if not sep or not name:
+            raise ToolError(f"node {id!r} is not a library node")
+        try:
+            await self._req("GET", f"/api/library/{_p(name)}/{version}")
+        except ApiError as exc:
+            if exc.status == 404:
+                raise ToolError(f"{name} has no version {version}") from None
+            raise
+
+        def mutate(wf: dict) -> dict:
+            self._node(wf, id)["type"] = f"lib:{name}@{version}"
+            return {"id": id}
+
+        return await self._edit_graph(mutate)
+
     async def tool_remove_node(self, id: str) -> dict:
         def mutate(wf: dict) -> dict:
             self._node(wf, id)
@@ -614,6 +674,10 @@ class HarnessMcp:
         return await self._req("POST", f"{self._wf_path}/proposals", json={
             "kind": "code", "node_id": node_id, "case": {"why": why, "reach": reach, "effect": effect}})
 
+    async def tool_propose_registry(self, assign: dict, families: dict, reason: str) -> dict:
+        return await self._req("POST", f"{self._wf_path}/proposals", json={
+            "kind": "registry", "assign": assign, "families": families, "reason": reason})
+
     async def tool_propose_node(
         self, name: str, title: str, description: str, inputs: list, outputs: list, code: str,
         effect: str, why: str, reach: str, config_schema: dict | None = None,
@@ -621,7 +685,8 @@ class HarnessMcp:
         network: bool | None = None, limits: dict | None = None, lan: bool | None = None,
         host_ports: list | None = None, services: list | None = None,
         new_services: dict | None = None, new_providers: dict | None = None,
-        timeout_minutes: int | None = None,
+        timeout_minutes: int | None = None, family: str | None = None, variant: str | None = None,
+        family_description: str | None = None,
     ) -> dict:
         spec = {"name": name, "title": title, "description": description, "inputs": inputs,
                 "outputs": outputs, "code": code, "effect": effect}
@@ -636,6 +701,9 @@ class HarnessMcp:
             body["new_services"] = new_services
         if new_providers is not None:
             body["new_providers"] = new_providers
+        for key, value in (("family", family), ("variant", variant), ("family_description", family_description)):
+            if value is not None:
+                body[key] = value
         return await self._req("POST", f"{self._wf_path}/proposals", json=body)
 
 

@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, create_model
 
 from app.library.envs import EnvError, LibraryEnvs
+from app.library.registry_index import RegistryIndex, display_name
 from app.library.spec import LibrarySpec, LibraryVersion
 from app.nodes.base import NodeError, NodeType, Port
 from app.nodes.subprocess_runner import run_python
@@ -28,9 +29,10 @@ class LibraryNodeType(NodeType):
 
     def __init__(
         self, version: LibraryVersion, envs: LibraryEnvs, secrets: SecretStore,
-        services: ServiceCatalog | None = None,
+        services: ServiceCatalog | None = None, index: RegistryIndex | None = None,
     ) -> None:
         spec = version.spec
+        self.index = index  # read at each export, so an approval shows without a restart
         self.version = version
         self.envs = envs
         self.secrets = secrets
@@ -53,8 +55,11 @@ class LibraryNodeType(NodeType):
 
     def library(self) -> dict:
         spec = self.version.spec
+        entry = self.index.entry(spec.name) if self.index is not None else None
         return {
             "name": spec.name, "version": self.version.version, "effect": spec.effect,
+            "family": entry.family if entry else None, "variant": entry.variant if entry else None,
+            "registry_name": display_name(entry, self.version.version, name=spec.name),
             "secrets": spec.secrets, "packages": spec.packages,
             "network": spec.network, "lan": spec.lan, "host_ports": spec.host_ports,
         }
@@ -212,12 +217,12 @@ async def _stop_node_pods(pods, ctx) -> None:
 def publish_version(
     library, envs: LibraryEnvs, registry, secrets: SecretStore, spec: LibrarySpec, *,
     proposal: dict | None, proposed_by: str, proposed_at: float, approved_by: str,
-    services: ServiceCatalog | None = None,
+    services: ServiceCatalog | None = None, index: RegistryIndex | None = None,
 ) -> LibraryVersion:
     """Store the next version of spec and register its node type; the caller has already built
     the environment."""
     version = library.add(
         spec, proposal=proposal, proposed_by=proposed_by, proposed_at=proposed_at, approved_by=approved_by
     )
-    registry.register_library(LibraryNodeType(version, envs, secrets, services))
+    registry.register_library(LibraryNodeType(version, envs, secrets, services, index))
     return version

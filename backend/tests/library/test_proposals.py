@@ -106,9 +106,15 @@ def svc_client(client):
     return client
 
 
+def _registry_pair(spec) -> dict:
+    """A registry family and variant for a node proposal: one variant per name."""
+    return {"family": "test-nodes", "variant": spec["name"], "family_description": "Nodes the tests propose."}
+
+
 def _node(operator, spec=None, **kw):
+    spec = spec or _SPEC
     return operator.post("/api/workflows/flow/proposals",
-                         json={"kind": "node", "case": _CASE, "spec": spec or _SPEC, **kw})
+                         json={"kind": "node", "case": _CASE, "spec": spec, **_registry_pair(spec), **kw})
 
 
 def _row(client, pid):

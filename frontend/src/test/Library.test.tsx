@@ -74,6 +74,56 @@ describe('palette library family', () => {
   })
 })
 
+const reg = (name: string, version: number, family: string | null, variant: string | null) =>
+  t(`lib:${name}@${version}`, name, 'library', {
+    name, version, effect: 'read', secrets: [], packages: [], family, variant,
+    registry_name: `${family ?? 'unsorted'}[${variant ?? name}][v${version}]`,
+  })
+
+describe('palette registry families', () => {
+  const setup = () =>
+    useWorkflow.setState({
+      registry: [
+        reg('flux2-ref', 3, null, null),
+        reg('tp-local', 2, 'template-picker', 'local'),
+        reg('tp-runpod', 8, 'template-picker', 'runpod'),
+        reg('tp-runpod', 7, 'template-picker', 'runpod'),
+      ],
+    })
+
+  it('groups library nodes by registry family then variant', () => {
+    setup()
+    render(<Library />)
+    const group = screen.getByText('library').closest('.library-group') as HTMLElement
+    expect([...group.querySelectorAll('.library-subfamily')].map((e) => e.textContent)).toEqual(['template-picker', 'unsorted'])
+    const items = [...group.querySelectorAll('.library-item')].filter((e) => !e.closest('details')).map((e) => e.textContent)
+    expect(items).toEqual(['template-picker[local][v2]', 'template-picker[runpod][v8]', 'unsorted[flux2-ref][v3]'])
+    expect(group.querySelector('details .library-item')?.textContent).toBe('template-picker[runpod][v7]')
+  })
+
+  it('orders named families alphabetically, unsorted last', () => {
+    useWorkflow.setState({
+      registry: [
+        reg('zeta-one', 1, 'zeta', 'one'),
+        reg('loose', 1, null, null),
+        reg('alpha-one', 1, 'alpha', 'one'),
+      ],
+    })
+    render(<Library />)
+    const group = screen.getByText('library').closest('.library-group') as HTMLElement
+    expect([...group.querySelectorAll('.library-subfamily')].map((e) => e.textContent)).toEqual(['alpha', 'zeta', 'unsorted'])
+  })
+
+  it('search matches a registry name', async () => {
+    setup()
+    render(<Library />)
+    await userEvent.type(screen.getByPlaceholderText('Search nodes…'), 'runpod]')
+    const group = screen.getByText('library').closest('.library-group') as HTMLElement
+    const items = [...group.querySelectorAll('.library-item')].filter((e) => !e.closest('details')).map((e) => e.textContent)
+    expect(items).toEqual(['template-picker[runpod][v8]'])
+  })
+})
+
 describe('palette media family', () => {
   it('lists a media node in its own group, between external and control', () => {
     useWorkflow.setState({ registry: [t('video_render', 'Video render', 'media'), t('http', 'HTTP', 'external'), t('if', 'If', 'control')] })
