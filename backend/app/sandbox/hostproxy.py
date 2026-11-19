@@ -26,7 +26,14 @@ SOCKET_INSIDE = "/run/teamai-proxy/proxy.sock"
 
 HEAD_MAX = 8192
 HEAD_TIMEOUT = 10.0
-CONNECT_TIMEOUT = 10.0
+RESOLVE_TIMEOUT_S = 5.0
+CONNECT_TIMEOUT_S = 10.0
+MAX_CONNECTIONS = 32  # handled and tunnelling at once, per proxy
+MAX_HOSTS = 50  # distinct hosts counted by name; the rest are folded into OTHER
+MAX_NAME = 253
+OVERFLOW_DRAIN_S = 1.0  # how long a refused over-cap client may take to send its head
+OTHER = "(other)"
+TOO_MANY = "(too many connections)"
 CHUNK = 65536
 
 _NETS = [ipaddress.ip_network(n) for n in [*LAN_V4, *LAN_V6, "127.0.0.0/8", "::1/128", "0.0.0.0/8"]]
@@ -94,6 +101,7 @@ class HostProxy:
         self._log = log
         self._stats: dict[str, dict[str, int]] = {}
         self._tasks: set[asyncio.Task] = set()
+        self._overflow: set[asyncio.Task] = set()  # over-cap connections being refused; not counted in the cap
         self._server: asyncio.AbstractServer | None = None
         self._path: Path | None = None
 
@@ -122,7 +130,7 @@ class HostProxy:
     async def close(self) -> None:
         if self._server is not None:
             self._server.close()
-        tasks = list(self._tasks)
+        tasks = [*self._tasks, *self._overflow]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -135,12 +143,30 @@ class HostProxy:
             self._path = None
 
     def _count(self, host: str) -> dict[str, int]:
+        named = sum(1 for h in self._stats if h not in (OTHER, TOO_MANY))
+        if host not in self._stats and host not in (OTHER, TOO_MANY) and named >= MAX_HOSTS:
+            host = OTHER
         return self._stats.setdefault(host, {"connections": 0, "bytes_up": 0, "bytes_down": 0, "refused": 0})
 
     async def _serve(self, reader: StreamReader, writer: StreamWriter) -> None:
         task = asyncio.current_task()
-        self._tasks.add(task)
         upstream: StreamWriter | None = None
+        if len(self._tasks) >= MAX_CONNECTIONS:
+            self._overflow.add(task)
+            try:
+                self._count(TOO_MANY)["refused"] += 1
+                self._log(f"proxy refused a request: over {MAX_CONNECTIONS} connections")
+                await self._answer(writer, "503 Service Unavailable", "too many connections")
+                # Closing with the client's head unread resets the socket and loses the answer: discard a bounded
+                # amount first.
+                with contextlib.suppress(OSError, TimeoutError):
+                    writer.write_eof()
+                    await asyncio.wait_for(reader.read(HEAD_MAX), OVERFLOW_DRAIN_S)
+            finally:
+                writer.close()
+                self._overflow.discard(task)
+            return
+        self._tasks.add(task)
         try:
             try:
                 head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), HEAD_TIMEOUT)
@@ -160,9 +186,12 @@ class HostProxy:
                 name, colon, port = target.rpartition(":")
                 if not colon or not name:
                     raise _Refused("400 Bad Request", "the CONNECT target is not host:port")
-                if _address(name.strip("[]")) is not None:
-                    host = name
-                    raise _Refused("403 Forbidden", f"{name} is an IP address: only sites are allowed")
+                if len(name) > MAX_NAME or any(ch == "%" or ch.isspace() or not ch.isprintable() for ch in target):
+                    raise _Refused("400 Bad Request", "the CONNECT target is not host:port")
+                literal = _address(name.strip("[]"))
+                if literal is not None:
+                    host = str(literal)
+                    raise _Refused("403 Forbidden", f"{host} is an IP address: only sites are allowed")
                 if not _HOST.match(name):
                     raise _Refused("400 Bad Request", "the CONNECT host is not a DNS name")
                 host = name.lower().rstrip(".")
@@ -178,7 +207,7 @@ class HostProxy:
                 await self._answer(writer, refused.status, refused.reason)
                 return
             try:
-                up_reader, upstream = await asyncio.wait_for(self._connect(address, 443), CONNECT_TIMEOUT)
+                up_reader, upstream = await asyncio.wait_for(self._connect(address, 443), CONNECT_TIMEOUT_S)
             except (OSError, asyncio.TimeoutError):
                 self._log(f"proxy could not connect to {host} ({address})")
                 await self._answer(writer, "502 Bad Gateway", f"could not connect to {host}")
@@ -200,11 +229,13 @@ class HostProxy:
     async def _check_addresses(self, host: str) -> str:
         """The first resolved address of the host, once every one of them is out on the internet."""
         try:
-            blocked = {a for a in map(_address, await self._blocked()) if a is not None}
+            blocked = {a for a in map(_address, await asyncio.wait_for(self._blocked(), RESOLVE_TIMEOUT_S)) if a is not None}
         except Exception:
             raise _Refused("403 Forbidden", "this machine's addresses are not known") from None
         try:
-            resolved = list(await self._resolve(host))
+            resolved = list(await asyncio.wait_for(self._resolve(host), RESOLVE_TIMEOUT_S))
+        except TimeoutError:
+            raise _Refused("403 Forbidden", f"cannot resolve {host}") from None
         except Exception:
             raise _Refused("403 Forbidden", f"{host} does not resolve") from None
         if not resolved:

@@ -326,3 +326,117 @@ async def test_reached_counts_connections_bytes_and_refusals(tmp_path, upstream)
         ]
     finally:
         await proxy.close()
+
+
+async def test_ip_literal_with_a_scope_suffix_never_reaches_log_or_reached(tmp_path, upstream):
+    lines = []
+    proxy, sock = await _proxy(tmp_path, upstream, log=lines.append)
+    try:
+        suffix = "SECRET\tpayload" + "x" * 200
+        answer = await _refused(sock, _connect(f"1.2.3.4%{suffix}:443"))
+        assert answer.startswith(b"HTTP/1.1 400 Bad Request\r\n")
+        assert b"SECRET" not in answer
+        assert not any("SECRET" in line for line in lines)
+        assert "SECRET" not in repr(proxy.reached())
+        assert upstream.calls == []
+    finally:
+        await proxy.close()
+
+
+async def test_ip_literal_is_recorded_as_its_normalised_address(tmp_path, upstream):
+    lines = []
+    proxy, sock = await _proxy(tmp_path, upstream, log=lines.append)
+    try:
+        await _refused(sock, _connect("[2001:0DB8:0::1]:443"))
+        assert proxy.reached() == [{"host": "2001:db8::1", "refused": 1}]
+        assert "2001:db8::1" in lines[0] and "0DB8" not in lines[0]
+    finally:
+        await proxy.close()
+
+
+async def test_overlong_name_is_a_400(tmp_path, upstream):
+    proxy, sock = await _proxy(tmp_path, upstream)
+    try:
+        answer = await _refused(sock, _connect("a" * 254 + ":443"))
+        assert answer.startswith(b"HTTP/1.1 400 Bad Request\r\n")
+        assert proxy.reached() == []
+    finally:
+        await proxy.close()
+
+
+async def test_connection_over_the_cap_gets_503(tmp_path, upstream):
+    assert hostproxy.MAX_CONNECTIONS == 32
+    proxy, sock = await _proxy(tmp_path, upstream)
+    held = []
+    try:
+        for _ in range(32):
+            reader, writer, status = await _ask(sock, _connect("example.com:443"))
+            assert status.startswith(b"HTTP/1.1 200")
+            held.append(writer)
+        answer = await _refused(sock, _connect("example.com:443"))
+        assert answer.startswith(b"HTTP/1.1 503 Service Unavailable\r\n")
+        assert {"host": "(too many connections)", "refused": 1} in proxy.reached()
+        assert len(upstream.calls) == 32
+        held.pop().close()
+        for _ in range(100):  # a freed slot takes a new connection again
+            reader, writer, status = await _ask(sock, _connect("example.com:443"))
+            if status.startswith(b"HTTP/1.1 200"):
+                held.append(writer)
+                break
+            writer.close()
+            await asyncio.sleep(0.02)
+        else:
+            pytest.fail("the freed slot was never reused")
+    finally:
+        for writer in held:
+            writer.close()
+        await proxy.close()
+
+
+async def test_resolver_that_never_returns_is_refused(tmp_path, upstream, monkeypatch):
+    assert hostproxy.RESOLVE_TIMEOUT_S == 5
+    monkeypatch.setattr(hostproxy, "RESOLVE_TIMEOUT_S", 0.2)
+
+    async def hang(host):
+        await asyncio.Event().wait()
+
+    proxy = HostProxy(["example.com"], blocked=_no_blocked, resolve=hang, connect=upstream.connect)
+    sock = await proxy.start(tmp_path / "proxy")
+    try:
+        answer = await asyncio.wait_for(_refused(sock, _connect("example.com:443")), 3)
+        assert answer.startswith(b"HTTP/1.1 403 Forbidden\r\n")
+        assert b"cannot resolve" in answer
+        assert upstream.calls == []
+    finally:
+        await proxy.close()
+
+
+async def test_connect_that_never_returns_is_a_502(tmp_path, upstream, monkeypatch):
+    assert hostproxy.CONNECT_TIMEOUT_S == 10
+    monkeypatch.setattr(hostproxy, "CONNECT_TIMEOUT_S", 0.2)
+
+    async def hang(address, port):
+        await asyncio.Event().wait()
+
+    proxy = HostProxy(["example.com"], blocked=_no_blocked, resolve=_resolver({"example.com": [PUBLIC]}),
+                      connect=hang)
+    sock = await proxy.start(tmp_path / "proxy")
+    try:
+        answer = await asyncio.wait_for(_refused(sock, _connect("example.com:443")), 3)
+        assert answer.startswith(b"HTTP/1.1 502 Bad Gateway\r\n")
+    finally:
+        await proxy.close()
+
+
+async def test_distinct_hosts_past_the_cap_fold_into_other(tmp_path, upstream):
+    assert hostproxy.MAX_HOSTS == 50
+    proxy, sock = await _proxy(tmp_path, upstream)
+    try:
+        for i in range(60):
+            await _refused(sock, _connect(f"h{i:02d}.example.org:443"))
+        reached = proxy.reached()
+        assert len(reached) == 51
+        assert {"host": "(other)", "refused": 10} in reached
+        assert {e["host"] for e in reached} - {"(other)"} == {f"h{i:02d}.example.org" for i in range(50)}
+    finally:
+        await proxy.close()
