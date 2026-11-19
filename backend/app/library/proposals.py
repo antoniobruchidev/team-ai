@@ -8,12 +8,13 @@ import os
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, Field, model_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
 
 from app.api.limits import LimitsRequest, ceiling_problem
 from app.engine.wiring import storage_wiring, texts_for_node
 from app.library.envs import EnvError
 from app.library.node import publish_version
+from app.library.node_tests import SITES_CHECK, spec_hash
 from app.library.registry_index import Entry, RegistryError, RegistryIndex, display_name, family_name
 from app.library.spec import LibrarySpec
 from app.nodes.base import network_text
@@ -22,6 +23,7 @@ from app.operator.escalation import MAX_TEXT, clip, visible
 from app.sandbox import Limits
 from app.providers.catalog_store import CatalogEditError
 from app.services.catalog import SERVICE_ID, ProviderFields, ServiceFields, provider_problem
+from app.services.sites import MAX_SITES, site_problem
 
 log = logging.getLogger(__name__)
 
@@ -102,6 +104,7 @@ class CodeProposal(BaseModel):
 class NodeProposal(BaseModel):
     case: Case
     spec: LibrarySpec
+    test_id: int  # a test that passed on exactly this spec
     replaces: int | None = None
     new_services: dict[str, ServiceFields] = {}  # definitions of services the catalog lacks
     new_providers: dict[str, ProviderFields] = {}  # providers the new services name that the catalog lacks
@@ -123,6 +126,11 @@ class NodeProposal(BaseModel):
         return Entry(family=self.family, variant=self.variant)
 
 
+class _StoredNodeProposal(NodeProposal):
+    """A node proposal as stored: one made before proposals carried a test has no test_id."""
+    test_id: int | None = None
+
+
 REASON_MAX = 300
 
 
@@ -130,6 +138,24 @@ class LimitsProposal(LimitsRequest):
     """New budget and ceiling for the workflow, validated like the limits route; None leaves a
     limit unset."""
     reason: str = Field(min_length=1, max_length=2000)
+
+
+class SitesProposal(BaseModel):
+    """New sites for a service in the catalog: the hosts a test of a node using it may reach."""
+    service: str
+    sites: list[str] = Field(max_length=MAX_SITES)
+    reason: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("sites")
+    @classmethod
+    def _sites(cls, v: list[str]) -> list[str]:
+        for pattern in v:
+            problem = site_problem(pattern)
+            if problem is not None:
+                raise ValueError(problem)
+        if len(set(v)) != len(v):
+            raise ValueError("sites must be unique")
+        return v
 
 
 FamilyKey = Annotated[str, AfterValidator(family_name)]
@@ -200,46 +226,51 @@ class ProposalService:
             proposal = CodeProposal.model_validate(body)
             title, texts, folders = self._code_target(slug, proposal)
             what, secrets, packages, services, timeout = "run new code", [], [], "", ""
-            registry_name, new_families = "", ""
+            registry_name, new_families, tested = "", "", ""
             node_type, config = self._code_config(slug, proposal)
             net = network_text(*node_type.network(config))
             limits = _limits_text(getattr(config, "limits", None))
             stored = proposal.model_dump(mode="json")
         elif kind == "node":
             proposal = NodeProposal.model_validate(body)
-            spec = proposal.spec
-            title = spec.title
-            if proposal.case.effect != spec.effect:
-                raise ProposalError("case.effect must equal the spec's effect")
-            self._check_services(proposal)
-            self._check_runpod_keys(proposal)
-            latest = self.library.latest(spec.name)
-            if proposal.replaces is None:
-                if latest is not None:
-                    raise ProposalError(f"a node named {spec.name} exists: say which version this replaces")
-                what = f"add library node {spec.name}"
-            else:
-                try:
-                    self.library.get(spec.name, proposal.replaces)
-                except KeyError:
-                    raise ProposalError(f"{spec.name} has no version {proposal.replaces}")
-                what = f"change library node {spec.name} (a new version, replacing v{proposal.replaces})"
-            registry_name, new_families = self._check_registry(proposal, 1 if latest is None else latest.version + 1)
-            texts, packages, folders = None, spec.packages, ""
-            # Every key the node will be handed: its declared secrets and each service's key.
-            secrets = [*spec.secrets, *self._service_key_names(proposal)]
-            services = self._services_text(proposal) if spec.services else ""
-            net = network_text(spec.network, spec.lan)
-            if spec.host_ports:
-                net += ". this machine's ports: " + ", ".join(str(p) for p in spec.host_ports)
-            limits = _limits_text(spec.limits)
-            timeout = (f"Time limit: {spec.timeout_minutes} min"
-                       if spec.timeout_minutes != DEFAULT_TIMEOUT_MINUTES else "")
+            # Checked under the lock an approval publishes under: no check sees a publish half done.
+            async with self.library_lock:
+                spec = proposal.spec
+                title = spec.title
+                if proposal.case.effect != spec.effect:
+                    raise ProposalError("case.effect must equal the spec's effect")
+                self._check_services(proposal)
+                self._check_runpod_keys(proposal)
+                latest = self.library.latest(spec.name)
+                if proposal.replaces is None:
+                    if latest is not None:
+                        raise ProposalError(f"a node named {spec.name} exists: say which version this replaces")
+                    what = f"add library node {spec.name}"
+                else:
+                    try:
+                        self.library.get(spec.name, proposal.replaces)
+                    except KeyError:
+                        raise ProposalError(f"{spec.name} has no version {proposal.replaces}")
+                    what = f"change library node {spec.name} (a new version, replacing v{proposal.replaces})"
+                registry_name, new_families = self._check_registry(proposal, 1 if latest is None else latest.version + 1)
+                tested = await self._check_test(slug, proposal)
+                texts, packages, folders = None, spec.packages, ""
+                # Every key the node will be handed: its declared secrets and each service's key.
+                secrets = [*spec.secrets, *self._service_key_names(proposal)]
+                services = self._services_text(proposal) if spec.services else ""
+                net = network_text(spec.network, spec.lan)
+                if spec.host_ports:
+                    net += ". this machine's ports: " + ", ".join(str(p) for p in spec.host_ports)
+                limits = _limits_text(spec.limits)
+                timeout = (f"Time limit: {spec.timeout_minutes} min"
+                           if spec.timeout_minutes != DEFAULT_TIMEOUT_MINUTES else "")
             stored = proposal.model_dump(mode="json")
         elif kind == "limits":
             return await self._submit_limits(slug, LimitsProposal.model_validate(body))
         elif kind == "registry":
             return await self._submit_registry(slug, RegistryProposal.model_validate(body))
+        elif kind == "sites":
+            return await self._submit_sites(slug, SitesProposal.model_validate(body))
         else:
             raise ProposalError(f"unknown proposal kind {kind!r}")
         case = proposal.case
@@ -249,7 +280,7 @@ class ProposalService:
         # Generated facts first (what it may reach, read or write), then what the Operator wrote:
         # a page too long for the phone loses the end of the Operator's text, never a fact.
         facts = (f"wants to {what}. {'Registry: ' + registry_name + '. ' if registry_name else ''}"
-                 f"{new_families}Effect: {case.effect}. "
+                 f"{tested}{new_families}Effect: {case.effect}. "
                  f"{folders + '. ' if folders else ''}{net + '. ' if net else ''}{limits + '. ' if limits else ''}"
                  f"{timeout + '. ' if timeout else ''}"
                  f"Secrets: {keys or 'none'}. "
@@ -331,6 +362,40 @@ class ProposalService:
         stored_body = {**proposal.model_dump(mode="json"), "was": was, "families_was": families_was}
         id = await self.run_store.proposal_add(slug, "registry", stored_body, None)
         await self.escalations.open(slug, text, kind="proposal", ref=id)
+        return {"id": id, "status": "pending"}
+
+    async def _check_test(self, slug: str, proposal: NodeProposal) -> str:
+        """Refuses a test that is not a passing test of this workflow on exactly the proposed
+        spec; returns the page text that names it."""
+        test = await self.run_store.test_get(proposal.test_id)
+        if (test is None or test["workflow_slug"] != slug or test["status"] != "passed"
+                or test["spec_hash"] != spec_hash(proposal.spec)):
+            raise ProposalError(f"test #{proposal.test_id} is not a passing test of this code: "
+                                "run_test on exactly the spec you propose")
+        outputs = [c for c in test["checks"] or [] if c["output"] != SITES_CHECK]
+        ok = sum(1 for c in outputs if c["ok"])
+        return f"Test #{proposal.test_id} passed: {ok}/{len(outputs)} outputs as expected. "
+
+    async def _submit_sites(self, slug: str, proposal: SitesProposal) -> dict:
+        have = self.services.find(proposal.service) if self.services is not None else None
+        if have is None:
+            raise ProposalError(f"unknown service {proposal.service}")
+        reason = _flat(proposal.reason)
+        if not reason:
+            raise ProposalError("say why: give the reason for the sites")
+
+        def show(sites: list[str]) -> str:
+            return ", ".join(sites) or "none"
+
+        head = (f"{slug}: wants the sites of {proposal.service} to be: {show(proposal.sites)} "
+                f"(was: {show(have.sites)}). Why: ")
+        # the escalation puts `[slug] ` before the text; the Why is cut, never a site
+        room = MAX_TEXT - PAGE_RESERVE - len(slug) - 3 - len(head)
+        if room < 1:
+            raise ProposalError("too many sites to show on one page")
+        stored = {**proposal.model_dump(mode="json"), "was": have.sites}
+        id = await self.run_store.proposal_add(slug, "sites", stored, None)
+        await self.escalations.open(slug, head + clip(reason, room), kind="proposal", ref=id)
         return {"id": id, "status": "pending"}
 
     def _check_registry(self, proposal: NodeProposal, version: int) -> tuple[str, str]:
@@ -447,14 +512,27 @@ class ProposalService:
                 names.append(name)
         return names
 
-    def _with_services(self, row: dict) -> dict:
-        """The row, plus the services its node proposal declares and what each is, and the
-        registry name the version gets (or got)."""
+    async def _with_services(self, row: dict) -> dict:
+        """The row, plus the services its node proposal declares and what each is, the
+        registry name the version gets (or got), and the test it names."""
         if row["kind"] != "node":
             return row
-        proposal = NodeProposal.model_validate(row["body"])
+        proposal = _StoredNodeProposal.model_validate(row["body"])
         return {**row, "services": self._service_entries(proposal, row["status"] in ("pending", "failed")),
-                "registry_name": self._registry_name(proposal, row)}
+                "registry_name": self._registry_name(proposal, row), "test": await self._test_record(proposal.test_id)}
+
+    async def _test_record(self, test_id: int | None) -> dict | None:
+        """What the test showed: its inputs and expectations, each check, the outputs, the sites
+        it reached, its log and cost; `missing` once pruned."""
+        if test_id is None:
+            return None
+        test = await self.run_store.test_get(test_id)
+        if test is None:
+            return {"id": test_id, "status": "missing"}
+        body = test["body"] or {}
+        return {"id": test["id"], "status": test["status"], "inputs": body.get("inputs", {}),
+                "expected": body.get("expected", {}), "checks": test["checks"], "outputs": test["outputs"],
+                "reached": test["reached"], "log": test["log"], "cost": test["cost"]}
 
     def _registry_name(self, proposal: NodeProposal, row: dict) -> str:
         name = proposal.spec.name
@@ -534,10 +612,10 @@ class ProposalService:
         row = await self.run_store.proposal_get(id)
         if row is None:
             raise ProposalNotFound(id)
-        return self._with_services(row)
+        return await self._with_services(row)
 
     async def list(self, slug: str | None = None, status: str | None = None) -> list[dict]:
-        return [self._with_services(r) for r in await self.run_store.proposal_list(slug, status)]
+        return [await self._with_services(r) for r in await self.run_store.proposal_list(slug, status)]
 
     async def start_decision(self, id: int, approved: bool, via: str) -> bool:
         """Begin a decision in the background (an install can take minutes) and return at once;
@@ -627,7 +705,10 @@ class ProposalService:
         if row["kind"] == "code":
             await self.code_gate.approve(row["code"], via=f"proposal:{row['id']}")
             return None
-        proposal = NodeProposal.model_validate(row["body"])
+        if row["kind"] == "sites":
+            await self._apply_sites(SitesProposal.model_validate(row["body"]))
+            return None
+        proposal = _StoredNodeProposal.model_validate(row["body"])
         spec = proposal.spec
         async with self.library_lock:
             # Published already, and the backend stopped before the decision was stored: the
@@ -669,6 +750,20 @@ class ProposalService:
             if change[0]:
                 self.registry_index.apply(*change)
         return {"type": version.type_key, "version": version.version}
+
+    async def _apply_sites(self, proposal: SitesProposal) -> None:
+        """The service as it is now, with the new sites, written in the file it lives in."""
+        if self.service_store is None:
+            raise ProposalError("there is no service catalog to write")
+        async with self.library_lock:  # serialised with a node proposal's service writes
+            have = self.services.find(proposal.service)
+            if have is None:
+                raise ProposalError(f"service {proposal.service} no longer exists")
+            fields = {**have.model_dump(exclude={"id"}, exclude_none=True), "sites": proposal.sites}
+            try:
+                self.service_store.put_service(proposal.service, fields, self.services.source(proposal.service))
+            except CatalogEditError as exc:
+                raise ProposalError(str(exc))
 
     def _apply_published(self, proposal: NodeProposal, version: int) -> None:
         """Writes the entry of a version published before a crash; the error says the version

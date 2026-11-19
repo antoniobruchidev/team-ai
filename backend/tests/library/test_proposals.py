@@ -2,6 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.library.proposals import Case, CodeProposal, NodeProposal
+from tests.library.passed_test import passed_test_id
 
 
 def test_case_needs_a_long_why_a_reach_and_an_effect():
@@ -15,7 +16,9 @@ def test_case_needs_a_long_why_a_reach_and_an_effect():
 def test_a_node_proposal_replaces_nothing_by_default():
     spec = {"name": "a", "title": "A", "description": "d", "inputs": [], "outputs": [], "effect": "read", "code": ""}
     case = {"why": "x" * 200, "reach": "api", "effect": "read"}
-    assert NodeProposal(case=case, spec=spec).replaces is None
+    assert NodeProposal(case=case, spec=spec, test_id=1).replaces is None
+    with pytest.raises(ValidationError):
+        NodeProposal(case=case, spec=spec)  # a node proposal names its test
     assert CodeProposal(case=case, node_id="n").node_id == "n"
 
 
@@ -113,6 +116,7 @@ def _registry_pair(spec) -> dict:
 
 def _node(operator, spec=None, **kw):
     spec = spec or _SPEC
+    kw.setdefault("test_id", passed_test_id(operator, "flow", spec))
     return operator.post("/api/workflows/flow/proposals",
                          json={"kind": "node", "case": _CASE, "spec": spec, **_registry_pair(spec), **kw})
 

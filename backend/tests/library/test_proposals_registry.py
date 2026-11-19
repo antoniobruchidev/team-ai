@@ -5,6 +5,7 @@ import json
 import pytest
 
 from app.library.registry_index import Entry
+from tests.library.passed_test import passed_test_id
 
 _WHY = "because the owner asked for this and it cannot be done with the nodes that exist today. " * 3
 _CASE = {"why": _WHY, "reach": "https://example.com", "effect": "read"}
@@ -31,8 +32,10 @@ def reg_client(client):
 
 
 def _node(operator, name="picker", **kw):
+    spec = {**_SPEC, "name": name}
+    kw.setdefault("test_id", passed_test_id(operator, "flow", spec))
     return operator.post("/api/workflows/flow/proposals",
-                         json={"kind": "node", "case": _CASE, "spec": {**_SPEC, "name": name}, **kw})
+                         json={"kind": "node", "case": _CASE, "spec": spec, **kw})
 
 
 def _row(client, pid):

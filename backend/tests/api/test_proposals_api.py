@@ -6,6 +6,7 @@ from runs_helpers import edge, save, start, wait_status
 
 from app.library.envs import EnvError
 from fake_telegram import FakeTelegram
+from tests.library.passed_test import passed_test_id
 
 WHY = "because the owner asked for this and it cannot be done with the nodes that exist today. " * 3
 CASE = {"why": WHY, "reach": "https://example.com", "effect": "read"}
@@ -82,6 +83,7 @@ def _propose_code(operator, **kw):
 
 
 def _propose_node(operator, **kw):
+    kw.setdefault("test_id", passed_test_id(operator, "flow", kw.get("spec", SPEC)))
     return operator.post("/api/workflows/flow/proposals", json={"kind": "node", "case": CASE, "spec": SPEC, **REG, **kw})
 
 
@@ -139,6 +141,7 @@ def test_a_node_proposal_adds_the_next_version_and_wakes_the_operator(client, op
     pid = r.json()["id"]
     [page] = client.portal.call(client.app.state.run_store.esc_open, "flow", "proposal")
     assert page["text"].startswith("wants to add library node shout. Registry: text-transform[upper][v1]. "
+                                   "Test #1 passed: 1/1 outputs as expected. "
                                    "New family text-transform: Changes text. Effect: read. "
                                    "Secrets: none. Packages: requests==2.32.3. Node: Shout. "
                                    "Reach: https://example.com. Why: ")
@@ -212,7 +215,9 @@ def test_monitor_mode_refuses_proposals(client, operator):
     r = _propose_node(operator)
     assert r.status_code == 403 and r.json()["detail"]["error"] == "monitor_mode"
     assert _propose_code(operator).status_code == 403
-    assert client.post("/api/workflows/flow/proposals", json={"kind": "node", "case": CASE, "spec": SPEC, **REG}).status_code == 201
+    tested = passed_test_id(client, "flow", SPEC)
+    assert client.post("/api/workflows/flow/proposals",
+                       json={"kind": "node", "case": CASE, "spec": SPEC, **REG, "test_id": tested}).status_code == 201
 
 
 def test_the_bot_buttons_decide_a_proposal(client, operator, envs, fake):
@@ -228,6 +233,7 @@ def test_the_bot_buttons_decide_a_proposal(client, operator, envs, fake):
         time.sleep(0.02)
     assert fake.sent[-1][1].count("tap Approve or Reject") == 1
     assert fake.sent[-1][1].startswith("[flow] wants to add library node shout. Registry: text-transform[upper][v1]. "
+                                       "Test #1 passed: 1/1 outputs as expected. "
                                        "New family text-transform: Changes text. Effect: read. ")
     fake.push_callback(chat_id=42, data=f"prop:a:{pid}", callback_id="c1")
     client.portal.call(fake.drain, svc)
@@ -356,7 +362,9 @@ def test_another_slug_cannot_touch_this_slugs_proposals(client, operator):
     pid = _propose_code_after_edit(client, operator)
     client.post("/api/workflows", json={"name": "Other"})
     other = type(operator)(client, "other")
-    assert other.post("/api/workflows/flow/proposals", json={"kind": "node", "case": CASE, "spec": SPEC, **REG}).status_code == 403
+    tested = passed_test_id(client, "flow", SPEC)
+    assert other.post("/api/workflows/flow/proposals",
+                      json={"kind": "node", "case": CASE, "spec": SPEC, **REG, "test_id": tested}).status_code == 403
     assert other.get(f"/api/proposals/{pid}").status_code == 403
     assert other.get("/api/proposals").json() == []
 
@@ -390,6 +398,7 @@ def test_the_delivered_page_puts_the_risky_facts_first_and_fits_telegram(client,
     text = fake.sent[-1][1]
     assert len(text) < 4096
     assert text.startswith("[flow] wants to add library node shout. Registry: text-transform[upper][v1]. "
+                           "Test #1 passed: 1/1 outputs as expected. "
                            "New family text-transform: Changes text. Effect: write. Secrets: SECRET_0, ")
     assert f"Secrets: {', '.join(spec['secrets'])}. Packages:" in text
     assert (text.index("Effect: write") < text.index("Secrets:") < text.index("Packages:")
@@ -434,7 +443,8 @@ def test_the_operator_sees_only_its_own_workflow_in_the_library(client, operator
     client.post("/api/workflows", json={"name": "Other"})
     other = client.app.state.tokens.issue_operator("other")
     r = client.post("/api/workflows/other/proposals", headers={"Authorization": f"Bearer {other}"},
-                    json={"kind": "node", "case": {**CASE, "reach": "secret.other.example"}, "spec": SPEC, **REG})
+                    json={"kind": "node", "case": {**CASE, "reach": "secret.other.example"}, "spec": SPEC, **REG,
+                          "test_id": passed_test_id(client, "other", SPEC)})
     assert r.status_code == 201, r.text
     assert client.post(f"/api/proposals/{r.json()['id']}/approve").json()["status"] == "approved"
     _add_lib_node(client, "other")
