@@ -149,3 +149,57 @@ async def test_a_connect_that_never_returns_is_closed(tmp_path, monkeypatch):
     finally:
         await relay.close()
     assert lines == ["local: 127.0.0.1:6379 refused the connection"]
+
+
+async def _reply_after_eof_server(reply_after: bool = True):
+    """Reads to EOF, then (if reply_after) answers with what it got; otherwise it stays open, silent."""
+    async def serve(reader, writer):
+        try:
+            data = await reader.read()
+            if reply_after:
+                writer.write(b"got " + data)
+                await writer.drain()
+            else:
+                await asyncio.sleep(3)  # longer than the half-closed bound the test sets
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    return server, server.sockets[0].getsockname()[1]
+
+
+async def test_a_client_that_half_closes_still_gets_the_reply(tmp_path):
+    # The in-sandbox forwarder sends, shuts down its write side, then reads the answer.
+    server, port = await _reply_after_eof_server()
+    relay = LocalRelay([("127.0.0.1", port)], log=lambda m: None)
+    try:
+        socks = await relay.start(tmp_path / "local")
+        reader, writer = await asyncio.open_unix_connection(str(socks[0]))
+        writer.write(b"ping")
+        await writer.drain()
+        writer.write_eof()
+        assert await asyncio.wait_for(reader.read(), 5) == b"got ping"
+        writer.close()
+    finally:
+        await relay.close()
+        server.close()
+        await server.wait_closed()
+
+
+async def test_a_half_closed_connection_ends_when_the_peer_stays_silent(tmp_path, monkeypatch):
+    from app.sandbox import hostproxy
+    monkeypatch.setattr(hostproxy, "HALF_CLOSED_S", 0.2)
+    server, port = await _reply_after_eof_server(reply_after=False)
+    relay = LocalRelay([("127.0.0.1", port)], log=lambda m: None)
+    try:
+        socks = await relay.start(tmp_path / "local")
+        reader, writer = await asyncio.open_unix_connection(str(socks[0]))
+        writer.write(b"ping")
+        await writer.drain()
+        writer.write_eof()
+        assert await _closed_by_relay(reader)
+        writer.close()
+    finally:
+        await relay.close()
+        server.close()
+        await server.wait_closed()
