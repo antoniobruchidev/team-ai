@@ -66,8 +66,22 @@ def graph_of(node: Node, registry: Registry) -> InnerGraph | None:
         node_type = registry.get(node.type)
     except KeyError:
         return None
-    # Master node types carry their published graph (Task 4 adds `MasterNodeType.graph`).
+    # A master node type (`MasterNodeType`, in the library) carries its published graph.
     return getattr(node_type, "graph", None)
+
+
+def contains_itself(name: str, graph: InnerGraph, registry: Registry) -> bool:
+    """Whether the box type `name` holding `graph` would hold itself, at any depth."""
+    def walk(g: InnerGraph, stack: tuple[str, ...]) -> bool:
+        for node in g.nodes:
+            if node.type in stack:
+                return True
+            inner = graph_of(node, registry)
+            if inner is not None and walk(inner, stack if node.type == GROUP_TYPE else (*stack, node.type)):
+                return True
+        return False
+
+    return walk(graph, (name,))
 
 
 @dataclass

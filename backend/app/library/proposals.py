@@ -17,7 +17,7 @@ from app.library.envs import EnvError
 from app.library.node import publish_version
 from app.library.node_tests import SITES_CHECK, spec_hash
 from app.library.registry_index import Entry, RegistryError, RegistryIndex, display_name, family_name
-from app.library.spec import LibrarySpec
+from app.library.spec import LibrarySpec, MasterSpec
 from app.nodes.base import network_text
 from app.nodes.builtin.operator import PROPOSAL
 from app.operator.escalation import MAX_TEXT, clip, visible
@@ -245,6 +245,8 @@ class ProposalService:
                 self._check_services(proposal)
                 self._check_runpod_keys(proposal)
                 latest = self.library.latest(spec.name)
+                if latest is not None and isinstance(latest.spec, MasterSpec):
+                    raise ProposalError(f"{spec.name} is a master node, not a single node")
                 if proposal.replaces is None:
                     if latest is not None:
                         raise ProposalError(f"a node named {spec.name} exists: say which version this replaces")

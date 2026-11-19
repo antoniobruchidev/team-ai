@@ -8,8 +8,10 @@ from pydantic import BaseModel, ConfigDict, create_model
 
 from app.library.envs import EnvError, LibraryEnvs
 from app.library.registry_index import RegistryIndex, display_name
-from app.library.spec import LibrarySpec, LibraryVersion
+from app.library.spec import LibrarySpec, LibraryVersion, MasterSpec
 from app.nodes.base import NodeError, NodeType, Port, StorageMount
+from app.nodes.group import box_ports
+from app.nodes.registry import spends_money
 from app.nodes.subprocess_runner import run_python
 from app.pods.manager import PodError
 from app.sandbox import Limits
@@ -329,15 +331,102 @@ async def _stop_node_pods(pods, ctx) -> None:
         raise asyncio.CancelledError
 
 
+class _NoConfig(BaseModel):
+    pass
+
+
+class MasterNodeType(NodeType):
+    """A published master node: a box whose graph pins its inner versions. It never runs itself:
+    before a run, `unpack` replaces it with its inner nodes."""
+
+    family = "library"
+    Config = _NoConfig
+
+    def __init__(self, version: LibraryVersion, registry, services: ServiceCatalog | None = None,
+                 index: RegistryIndex | None = None) -> None:
+        spec = version.spec
+        if not isinstance(spec, MasterSpec):
+            raise TypeError(f"{version.type_key} is not a master node")
+        self.version = version
+        self.graph = spec.graph
+        self.name = version.type_key
+        self.title = spec.title
+        self.description = spec.description
+        self._registry = registry  # the inner types decide the ports and what the box spends
+        self._services = services
+        self.index = index
+
+    # Read from the inner types at each use: at startup they may register after the master.
+    @property
+    def inputs(self) -> list[Port]:
+        return box_ports(self.graph, self._registry)[0]
+
+    @property
+    def outputs(self) -> list[Port]:
+        return box_ports(self.graph, self._registry)[1]
+
+    def ports(self, config):
+        return box_ports(self.graph, self._registry)
+
+    def _inner_types(self) -> list[NodeType]:
+        found = []
+        for node in self.graph.nodes:
+            try:
+                found.append(self._registry.get(node.type))
+            except KeyError:
+                continue
+        return found
+
+    @property
+    def services(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(s for t in self._inner_types() for s in t.services))
+
+    @property
+    def spends_money(self) -> bool:
+        return any(spends_money(t, self._services) for t in self._inner_types())
+
+    def config_schema(self) -> dict:
+        return {"type": "object", "properties": {}}
+
+    def library(self) -> dict:
+        spec = self.version.spec
+        entry = self.index.entry(spec.name) if self.index is not None else None
+        return {
+            "name": spec.name, "version": self.version.version,
+            "family": entry.family if entry else None, "variant": entry.variant if entry else None,
+            "registry_name": display_name(entry, self.version.version, name=spec.name),
+            "master": True, "inside": len(self.graph.nodes),
+            # What a single node shows, empty: the inner nodes carry their own.
+            "secrets": [], "packages": [], "network": False, "lan": False, "host_ports": [],
+        }
+
+    async def run(self, ctx, inputs, config):
+        raise RuntimeError("a master node runs unpacked")
+
+
+def library_node_type(
+    version: LibraryVersion, envs: LibraryEnvs, registry, secrets: SecretStore,
+    services: ServiceCatalog | None = None, index: RegistryIndex | None = None,
+) -> NodeType:
+    """The node type a stored version registers as: a single node or a master node."""
+    if isinstance(version.spec, MasterSpec):
+        return MasterNodeType(version, registry, services, index)
+    return LibraryNodeType(version, envs, secrets, services, index)
+
+
 def publish_version(
-    library, envs: LibraryEnvs, registry, secrets: SecretStore, spec: LibrarySpec, *,
+    library, envs: LibraryEnvs, registry, secrets: SecretStore, spec: LibrarySpec | MasterSpec, *,
     proposal: dict | None, proposed_by: str, proposed_at: float, approved_by: str,
     services: ServiceCatalog | None = None, index: RegistryIndex | None = None,
 ) -> LibraryVersion:
     """Store the next version of spec and register its node type; the caller has already built
-    the environment."""
+    the environment. A version its registry refuses (a master that contains itself) is not kept."""
     version = library.add(
         spec, proposal=proposal, proposed_by=proposed_by, proposed_at=proposed_at, approved_by=approved_by
     )
-    registry.register_library(LibraryNodeType(version, envs, secrets, services, index))
+    try:
+        registry.register_library(library_node_type(version, envs, registry, secrets, services, index))
+    except Exception:
+        library.delete(spec.name, version.version)
+        raise
     return version

@@ -226,4 +226,6 @@ def check_reached(sites: list[str] | None, reached: list[dict]) -> OutputCheck |
 
 
 def spec_hash(spec: LibrarySpec) -> str:
-    return hashlib.sha256(json.dumps(spec.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()
+    # Without `kind`: a spec hashes as it did before master nodes, so its passed tests still count.
+    dumped = spec.model_dump(mode="json", exclude={"kind"})
+    return hashlib.sha256(json.dumps(dumped, sort_keys=True).encode()).hexdigest()

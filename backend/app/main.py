@@ -21,7 +21,7 @@ from app.codespaces.service import CodespaceService
 from app.github.service import GitHubService, _run_git
 from app.github.watch import Watcher, live_check, startup_head
 from app.library.envs import LibraryEnvs
-from app.library.node import LibraryNodeType
+from app.library.node import library_node_type
 from app.library.proposals import ProposalService
 from app.library.registry_index import RegistryIndex
 from app.library.store import LibraryStore
@@ -78,10 +78,10 @@ async def lifespan(app: FastAPI):
         register_builtin(app.state.registry)
         for version in app.state.library.versions():
             try:
-                app.state.registry.register_library(
-                    LibraryNodeType(version, app.state.library_envs, app.state.secrets, app.state.service_catalog,
-                                    app.state.registry_index)
-                )
+                app.state.registry.register_library(library_node_type(
+                    version, app.state.library_envs, app.state.registry, app.state.secrets,
+                    app.state.service_catalog, app.state.registry_index,
+                ))
             except Exception:  # noqa: BLE001 - one bad version must not stop the app
                 log.exception("library version %s skipped", version.type_key)
         app.state.keys = KeySource(app.state.catalog, settings.tokens_dir / "provider-keys", settings.env_file)

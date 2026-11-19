@@ -22,7 +22,7 @@ from app.engine.graph import Node, Workflow
 from app.library.node import DraftNodeType, LibraryNodeType
 from app.library.node_tests import TestRequest, check_reached, evaluate, spec_hash
 from app.library.proposals import PAGE_RESERVE, TITLE_MAX, _flat, _money
-from app.library.spec import LibrarySpec
+from app.library.spec import LibrarySpec, MasterSpec
 from app.nodes.builtin.operator import TEST_END
 from app.operator.escalation import MAX_TEXT, clip
 from app.services.local import test_problem, where
@@ -120,6 +120,8 @@ class Tester:
             version = self.library.get(ref.name, ref.version)
         except (KeyError, ValueError):
             raise TestError(f"library node {ref.name} has no version {ref.version}") from None
+        if isinstance(version.spec, MasterSpec):
+            raise TestError(f"{version.type_key} is a master node, not a single node")
         try:
             self.registry.get(version.type_key)
         except KeyError:

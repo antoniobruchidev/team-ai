@@ -8,7 +8,7 @@ from app.api.identity import Principal, principal, require_owner
 from app.library.envs import EnvError, pins_key
 from app.library.node import publish_version
 from app.library.registry_index import UNSORTED, RegistryError, display_name
-from app.library.spec import LibrarySpec
+from app.library.spec import LibrarySpec, MasterSpec
 from app.nodes.builtin.python_code import PythonCode, PythonCodeConfig
 from app.services.local import test_problem, where
 
@@ -51,16 +51,21 @@ async def list_library(request: Request, p: Principal = Depends(principal)) -> l
         used_by = state.workflow_store.using_type(v.type_key)
         if p.kind == "operator":  # its token is bound to one workflow: no other workflow's names
             used_by = [s for s in used_by if s == p.slug]
-        rows.append({
-            "name": spec.name, "version": v.version, "type": v.type_key, "title": spec.title,
-            "description": spec.description, "effect": spec.effect,
-            "secrets": [{"name": n, "set": n in set_names} for n in spec.secrets],
-            "services": spec.services, "packages": spec.packages, "used_by": used_by,
+        row = {
+            "kind": spec.kind, "name": spec.name, "version": v.version, "type": v.type_key,
+            "title": spec.title, "description": spec.description, "used_by": used_by,
             "family": entry.family if entry else None, "variant": entry.variant if entry else None,
             "registry_name": display_name(entry, v.version, name=spec.name),
             "last_ran": ran.get(v.type_key), "proposal": _proposal_for(p, v),
             "proposed_by": v.proposed_by, "approved_at": v.approved_at,
-        })
+        }
+        if isinstance(spec, MasterSpec):  # the inner nodes carry effects, secrets and packages
+            row |= {"effect": None, "secrets": [], "services": [], "packages": [],
+                    "inside": len(spec.graph.nodes)}
+        else:
+            row |= {"effect": spec.effect, "secrets": [{"name": n, "set": n in set_names} for n in spec.secrets],
+                    "services": spec.services, "packages": spec.packages}
+        rows.append(row)
     return rows
 
 
@@ -96,7 +101,7 @@ async def library_registry(request: Request, p: Principal = Depends(principal)) 
         _, versions = grouped.setdefault(family, {}).setdefault(variant, (name, []))
         proposal = _proposal_for(p, v)
         versions.append({
-            "version": v.version, "type": v.type_key, "title": v.spec.title,
+            "version": v.version, "type": v.type_key, "kind": v.spec.kind, "title": v.spec.title,
             "description": v.spec.description, "registry_name": display_name(entry, v.version, name=name),
             "approved_at": v.approved_at, "why": proposal.get("case", {}).get("why") if proposal else None,
         })
@@ -151,6 +156,12 @@ async def delete_version(
             *(f"run {r}" for r in state.run_manager.live_using_type(found.type_key))]
     if used:
         return JSONResponse({"used_by": used}, status_code=409)
+    entries = state.registry_index.entries()
+    pinned = [display_name(entries.get(v.spec.name), v.version, name=v.spec.name)
+              for v in state.library.versions()
+              if isinstance(v.spec, MasterSpec) and any(n.type == found.type_key for n in v.spec.graph.nodes)]
+    if pinned:
+        return JSONResponse({"pinned_by": pinned}, status_code=409)
     state.library.delete(name, version)
     state.registry.unregister(found.type_key)
     if state.library.latest(name) is None:  # the last version: the name leaves the registry
@@ -158,5 +169,6 @@ async def delete_version(
             state.registry_index.remove(name)
         except RegistryError as exc:  # the version is gone already; the stale entry is harmless
             log.warning("library %s: registry entry not removed: %s", name, exc)
-    state.library_envs.purge({pins_key(v.spec.packages) for v in state.library.versions()})
+    state.library_envs.purge({pins_key(v.spec.packages) for v in state.library.versions()
+                              if isinstance(v.spec, LibrarySpec)})
     return Response(status_code=204)
