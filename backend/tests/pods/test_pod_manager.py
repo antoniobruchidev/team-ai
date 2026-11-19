@@ -55,6 +55,13 @@ class FakeRunPod:
             {"id": "tpl-noimage", "name": "Empty", "serverless": False},
         ]
         self.templates_page = 2  # items per page
+        self.catalog_status = 200
+        self.catalog = [  # RunPod's official catalog: no cursor, at most 100 items
+            {"id": "cw3nka7d08", "name": "ComfyUI - CUDA 12.8", "image": "runpod/comfyui:1.3.3",
+             "ports": ["8188/http", "22/tcp"], "disk": 150, "category": "NVIDIA", "serverless": False,
+             "public": True, "env": {}},
+            {"id": "tpl-comfy", "name": "Catalog copy", "image": "runpod/other:1", "serverless": False},
+        ]
         self._n = 0
 
     async def __call__(self, req: httpx.Request) -> httpx.Response:
@@ -72,6 +79,11 @@ class FakeRunPod:
                 "templates": self.templates[start:end],
                 "pagination": {"hasNextPage": more, "nextCursor": str(end) if more else None},
             })
+        if req.method == "GET" and path == "/catalog/templates":
+            if self.catalog_status != 200:
+                return httpx.Response(self.catalog_status, json={"title": "Forbidden", "detail": "no scope"})
+            return httpx.Response(200, json={"templates": self.catalog,
+                                             "pagination": {"hasNextPage": False, "nextCursor": None}})
         if req.method == "POST" and path == "/pods":
             if self.on_create is not None:
                 await self.on_create(body)
@@ -505,8 +517,48 @@ async def test_list_templates_sanitized(env):
 async def test_list_templates_follows_pagination(env):
     pods, _, fake, _, _ = env
     out = await pods.list_templates("runpod-4090")
-    assert sorted(t["id"] for t in out) == ["tpl-comfy", "tpl-noimage", "tpl-serverless"]
-    assert len([r for r in fake.calls("GET") if r[1].endswith("/templates")]) == 2
+    assert {"tpl-comfy", "tpl-noimage", "tpl-serverless"} <= {t["id"] for t in out}
+    assert len([r for r in fake.calls("GET") if r[1] == "/v2/templates"]) == 2
+
+
+async def test_list_templates_includes_official_catalog(env):
+    pods, _, fake, _, _ = env
+    out = await pods.list_templates("runpod-4090")
+    comfy = next(t for t in out if t["id"] == "cw3nka7d08")
+    assert comfy["name"] == "ComfyUI - CUDA 12.8" and comfy["ports"] == ["8188/http", "22/tcp"]
+    # Our own template wins over a catalog entry with the same id, and each id is listed once.
+    assert [t["name"] for t in out if t["id"] == "tpl-comfy"] == ["ComfyUI"]
+    catalog = [r for r in fake.requests if r[1] == "/v2/catalog/templates"]
+    assert len(catalog) == 1
+
+
+async def test_list_templates_sends_no_undocumented_params(env):
+    pods, _, fake, _, _ = env
+    seen: list[httpx.URL] = []
+    inner = fake.__call__
+
+    async def spy(req):
+        seen.append(req.url)
+        return await inner(req)
+
+    pods._transport = httpx.MockTransport(spy)
+    await pods.list_templates("runpod-4090")
+    own = [u for u in seen if u.path == "/v2/templates"]
+    assert own and all("includePublicTemplates" not in u.params for u in own)
+    assert [u.params.get("source") for u in seen if u.path == "/v2/catalog/templates"] == ["official"]
+
+
+async def test_start_by_catalog_template(env):
+    pods, _, fake, _, _ = env
+    await start(pods, spec={"template_id": "cw3nka7d08"})
+    assert fake.calls("POST")[0][2]["templateId"] == "cw3nka7d08"
+
+
+async def test_list_templates_missing_catalog_scope(env):
+    pods, store, fake, _, _ = env
+    fake.catalog_status = 403
+    with pytest.raises(PodError, match="catalog read-only"):
+        await pods.list_templates("runpod-4090")
 
 
 async def test_start_by_template_found_on_second_page(env):

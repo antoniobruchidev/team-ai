@@ -248,8 +248,9 @@ class PodManager:
             raw = await client.list_templates()
         except RunPodError as e:
             if e.status in (401, 403):
+                need = "catalog read-only" if str(e).startswith("catalog:") else "templates read-only"
                 raise PodError(f"{provider.id}: the RunPod key cannot read templates; give it "
-                               "templates read-only in RunPod") from None
+                               f"{need} in RunPod") from None
             raise PodError(f"{provider.id}: RunPod could not list templates ({e})") from None
         finally:
             await client.aclose()

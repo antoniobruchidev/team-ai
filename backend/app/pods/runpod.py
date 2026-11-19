@@ -61,31 +61,43 @@ class RunPodClient:
         r = await self._call("POST", "/pods", json=body)
         return self._json(r)  # type: ignore[arg-type]
 
+    @staticmethod
+    def _template_items(r: httpx.Response) -> tuple[list[dict], dict]:
+        """The items and pagination of a template list: {"templates": [...], "pagination": {...}}."""
+        try:
+            body = r.json()
+        except ValueError:
+            body = None
+        if isinstance(body, dict) and isinstance(body.get("templates"), list):
+            items, page = body["templates"], body.get("pagination")
+        elif isinstance(body, list):
+            items, page = body, None
+        else:
+            # Only the status: the body can hold template env values.
+            raise RunPodError("runpod returned a malformed response", r.status_code)
+        return [t for t in items if isinstance(t, dict)], page if isinstance(page, dict) else {}
+
     async def list_templates(self) -> list[dict]:
-        """The templates the key can read: its own, RunPod's and the public ones."""
-        params = {"includePublicTemplates": "true", "includeRunpodTemplates": "true"}
-        templates: list[dict] = []
+        """The key's own templates, then RunPod's official catalog (where ComfyUI and the other
+        RunPod templates live). An own template wins over a catalog entry with the same id."""
+        own: list[dict] = []
+        params: dict[str, str] = {}
         for _ in range(_MAX_PAGES):
-            r = await self._call("GET", "/templates", params=params)
-            try:
-                body = r.json()  # type: ignore[union-attr]
-            except ValueError:
-                body = None
-            # v2 wraps the items: {"templates": [...], "pagination": {...}}. A bare array is still read.
-            if isinstance(body, dict) and isinstance(body.get("templates"), list):
-                items, page = body["templates"], body.get("pagination")
-            elif isinstance(body, list):
-                items, page = body, None
-            else:
-                # Only the status: the body can hold template env values.
-                raise RunPodError("runpod returned a malformed response", r.status_code)  # type: ignore[union-attr]
-            templates.extend(t for t in items if isinstance(t, dict))
-            page = page if isinstance(page, dict) else {}
+            items, page = self._template_items(await self._call("GET", "/templates", params=params))  # type: ignore[arg-type]
+            own.extend(items)
             cursor = page.get("nextCursor")
             if not page.get("hasNextPage") or not isinstance(cursor, str) or not cursor:
-                return templates
+                break
             params["cursor"] = cursor
-        raise RunPodError("runpod template list has too many pages")
+        else:
+            raise RunPodError("runpod template list has too many pages")
+        try:
+            r = await self._call("GET", "/catalog/templates", params={"source": "official"})
+        except RunPodError as e:
+            raise RunPodError(f"catalog: {e}", e.status) from None
+        catalog, _ = self._template_items(r)  # type: ignore[arg-type]  # no cursor: at most 100 items
+        seen = {t.get("id") for t in own}
+        return own + [t for t in catalog if t.get("id") not in seen]
 
     async def get_pod(self,pod_id: str) -> dict | None:
         r = await self._call("GET", f"/pods/{pod_id}", ok_404=True)

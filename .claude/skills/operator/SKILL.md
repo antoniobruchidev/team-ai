@@ -208,12 +208,24 @@ Python node you already saved in the graph, whose code is not yet approved.
   proposal. TeamAI holds the RunPod key: the node never receives it, and a
   proposal that lists it as a secret is refused.
 - **Pods in node code.** Library node code calls `start_pod(service, spec)`
-  and `stop_pod(pod_id)`. `spec` is a mapping with `image` (required),
-  `ports` (a list of strings such as `"8888/http"`), `disk_gb` (a whole number
-  from 1 to 2000) and `env` (names to strings); the GPU comes from the
-  service, and any other key is refused (`unknown pod setting <key>`).
+  and `stop_pod(pod_id)`. `spec` is a mapping with either `image` or
+  `template_id` (one of the two, not both), plus `ports` (a list of strings
+  such as `"8888/http"`), `disk_gb` (a whole number from 1 to 2000) and `env`
+  (names to strings); the GPU comes from the service, and any other key is
+  refused (`unknown pod setting <key>`). `list_pod_templates(service)` lists
+  the templates the key can read: the owner's own plus RunPod's official
+  catalog (ComfyUI is there, its UI on `8188/http`), each with `id`, `name`,
+  `image`, `ports`, `disk_gb`, `category`, `serverless` and `env_names`; it
+  costs nothing. A serverless template cannot start a pod.
   `start_pod` waits until the pod runs and returns
-  `{"pod_id", "ports", "proxy_url"}`; `stop_pod` returns True once RunPod
+  `{"pod_id", "ports", "proxy_url"}`. `proxy_url` is RunPod's address for the
+  first HTTP port; use it, not the `ip` in `ports` (that address is inside
+  RunPod). The proxy sits behind Cloudflare, which answers 403 to Python's
+  default `urllib` user agent: send a `User-Agent` header of your own on
+  every request. While the service in the pod is still starting the proxy
+  answers 502, 503 or 504; treat only those (and connection errors) as "not
+  ready yet", fail at once on any other status, and put the last status in
+  the error so the owner can see it. `stop_pod` returns True once RunPod
   confirms the pod is gone. TeamAI starts, bills and stops pods: a pod is
   stopped when the node ends, however it ends, and when the run ends. At most
   one pod per provider is live in a run (a second `start_pod` fails with
