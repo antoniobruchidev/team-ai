@@ -3,7 +3,11 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import TestResults from '../components/TestResults'
-import type { TestRecord } from '../types'
+import type { TestReached, TestRecord } from '../types'
+// What HostProxy.reached() returns, checked against a real proxy by backend/tests/sandbox/test_hostproxy.py.
+import proxyReached from './fixtures/proxy-reached.json'
+
+const REACHED: TestReached[] = proxyReached
 
 afterEach(cleanup)
 
@@ -83,22 +87,27 @@ describe('TestResults', () => {
       checks: [
         { output: 'out', expected: { equals: 3 }, actual: 3, ok: true },
         { output: 'label', expected: { contains: 'ok' }, actual: 'ok', ok: true },
-        { output: '(sites)', expected: { equals: [] }, actual: ['evil.example.org'], ok: false },
+        { output: '(sites)', expected: { equals: [] }, actual: ['a.example.com', 'example.org'], ok: false },
       ],
-      reached: [
-        { host: 'api.example.com', connections: 2, bytes_up: 100, bytes_down: 2048 },
-        { host: 'evil.example.org', connections: 1, bytes_up: 0, bytes_down: 0, refused: true },
-      ],
+      reached: REACHED,
     })
     render(<TestResults test={t} />)
     expect(screen.getByText('Reached')).toBeInTheDocument()
-    const good = within(screen.getByTestId('tr-site-api.example.com'))
-    expect(good.getByText(/2 connections/)).toBeInTheDocument()
-    expect(good.queryByLabelText('unexpected')).toBeNull()
-    const bad = within(screen.getByTestId('tr-site-evil.example.org'))
-    expect(bad.getByText('refused')).toBeInTheDocument()
-    expect(bad.getByLabelText('unexpected')).toBeInTheDocument()
+    const good = screen.getByTestId('tr-site-example.com')
+    expect(good).toHaveTextContent('example.com 2 connections, up 9 B, down 9 B (refused 1 time)')
+    expect(within(good).queryByLabelText('unexpected')).toBeNull()
+    for (const host of ['a.example.com', 'example.org']) {
+      const bad = screen.getByTestId(`tr-site-${host}`)
+      expect(bad).toHaveTextContent(`${host} refused 1 time`)
+      expect(bad).not.toHaveTextContent(/connections|undefined|NaN/)
+      expect(within(bad).getByLabelText('unexpected')).toBeInTheDocument()
+    }
     expect(screen.getByText('Failed: 2/2')).toBeInTheDocument() // the sites check is not an output
+  })
+
+  it('counts refusals in the plural', () => {
+    render(<TestResults test={record({ reached: [{ host: 'example.net', refused: 3 }] })} />)
+    expect(screen.getByTestId('tr-site-example.net')).toHaveTextContent('example.net refused 3 times')
   })
 
   it('says when the reached sites were not recorded', () => {

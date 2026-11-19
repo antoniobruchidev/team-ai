@@ -47,6 +47,16 @@ function view(test: TestRecord | ProposalTest) {
   return test
 }
 
+const times = (n: number) => `refused ${n} ${n === 1 ? 'time' : 'times'}`
+
+/** `2 connections, up 9 B, down 9 B (refused 1 time)`, or `refused 3 times` for a host only refused. */
+function siteText(r: TestReached): string {
+  const refused = r.refused ?? 0
+  if (!r.connections) return refused ? times(refused) : 'no connections'
+  const used = `${r.connections} connections, up ${bytes(r.bytes_up ?? 0)}, down ${bytes(r.bytes_down ?? 0)}`
+  return refused ? `${used} (${times(refused)})` : used
+}
+
 const bytes = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`)
 
 function Reached({ reached, unexpected }: { reached: TestReached[] | null | undefined; unexpected: Set<string> }) {
@@ -62,8 +72,7 @@ function Reached({ reached, unexpected }: { reached: TestReached[] | null | unde
           {reached.map((r) => (
             <li key={r.host} data-testid={`tr-site-${r.host}`}>
               <span className="tr-host">{r.host}</span>
-              {` ${r.connections} connections, up ${bytes(r.bytes_up)}, down ${bytes(r.bytes_down)}`}
-              {r.refused && <span className="pill pill-failed tr-refused">refused</span>}
+              {` ${siteText(r)}`}
               {unexpected.has(r.host) && (
                 <span className="tr-bad" role="img" aria-label="unexpected" title="not one of the sites expected">
                   ✗

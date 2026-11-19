@@ -404,13 +404,14 @@ export interface TestCheck {
   note?: string
 }
 
-/** `reached` is null when not recorded (approved network). */
+/** `reached` is null when not recorded (approved network). A host only refused has no
+ * connections or bytes; `refused` is how many times it was refused (absent when never). */
 export interface TestReached {
   host: string
-  connections: number
-  bytes_up: number
-  bytes_down: number
-  refused?: boolean
+  connections?: number
+  bytes_up?: number
+  bytes_down?: number
+  refused?: number
 }
 
 /** A row of GET /api/tests/{id}. */

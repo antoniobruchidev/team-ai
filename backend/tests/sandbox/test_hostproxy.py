@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import stat
+from pathlib import Path
 
 import pytest
 
@@ -9,6 +11,8 @@ from app.sandbox import hostproxy
 from app.sandbox.hostproxy import PROXY_PORT, SOCKET_INSIDE, HostProxy
 
 PUBLIC = "203.0.113.7"
+# What the frontend's TestResults test renders: kept equal to a real reached() here.
+REACHED_FIXTURE = Path(__file__).parents[3] / "frontend/src/test/fixtures/proxy-reached.json"
 
 
 class Upstream:
@@ -324,6 +328,7 @@ async def test_reached_counts_connections_bytes_and_refusals(tmp_path, upstream)
             {"host": "example.com", "connections": 2, "bytes_up": 9, "bytes_down": 9, "refused": 1},
             {"host": "example.org", "refused": 1},
         ]
+        assert proxy.reached() == json.loads(REACHED_FIXTURE.read_text())
     finally:
         await proxy.close()
 

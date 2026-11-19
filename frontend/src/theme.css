@@ -1275,7 +1275,6 @@ img.dw-clip { object-fit: contain; }
 .tr-bad { color: var(--err); margin-left: 6px; }
 .tr-head { color: var(--mut); }
 .tr-reached ul { margin: 4px 0; padding-left: 18px; }
-.tr-refused { margin-left: 6px; }
 .tr-host { font-weight: 600; }
 .tr-inputs summary, .tr-log summary { cursor: pointer; color: var(--mut); }
 .pp-waiting-tests { display: flex; flex-direction: column; gap: 10px; }
