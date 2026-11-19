@@ -461,6 +461,8 @@ export interface TestStorageRead {
   storage_id: string
   title: string
   kind: 'managed' | 'folder' | string
+  /** Why the folder can no longer be given (the Storage node changed or went); then `kind` may be ''. */
+  problem?: string
 }
 
 export type TestWritten = Record<string, ({ name: string; size: number } | { more: number })[]>

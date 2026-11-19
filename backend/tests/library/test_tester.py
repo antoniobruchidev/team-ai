@@ -780,6 +780,20 @@ async def test_a_test_reading_real_storage_waits_and_the_page_names_it(w, tmp_pa
     assert row["written"] == {}  # the real folder is read-only: nothing is listed from it
 
 
+async def test_a_waiting_reads_card_still_names_a_folder_that_can_no_longer_be_given(w, tmp_path):
+    from app.engine.graph import Workflow
+
+    _storage(w, tmp_path, [_photos(tmp_path)])
+    req = request(target={"spec": stored("y = 1", ports=("media",)).model_dump()}, storage={"media": "s1"})
+    body = req.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    started = await w.tester.submit(SLUG, req)
+    assert started["status"] == "waiting"
+    w.tester.workflows = Workflows({SLUG: Workflow(name="W", slug=SLUG, nodes=[], edges=[])})  # node removed
+    [read] = w.tester.storage_reads(SLUG, body)
+    assert (read["port"], read["storage_id"], read["title"], read["kind"]) == ("media", "s1", "s1", "")
+    assert read["problem"] and str(tmp_path) not in read["problem"]
+
+
 async def test_the_page_says_a_managed_folder_and_the_need_lists_the_reads(w):
     from app.library.test_storage import StorageRead
 

@@ -658,6 +658,19 @@ describe('Proposals with tests', () => {
     expect(section.getByText('Reads your files: cache ← Scratch (managed folder), read-only')).toBeInTheDocument()
   })
 
+  it('a waiting test says a folder it reads can no longer be given', async () => {
+    serve([])
+    const t = {
+      ...waitingTest(17),
+      storage_reads: [{ port: 'media', storage_id: 's1', title: 's1', kind: '', problem: 'no Storage node s1' }],
+    }
+    vi.mocked(api.waitingTests).mockResolvedValue([t])
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 0' }))
+    const section = within(await screen.findByRole('region', { name: 'Tests waiting for you' }))
+    expect(section.getByText('Reads your files: media ← s1, read-only — can no longer be given: no Storage node s1')).toBeInTheDocument()
+  })
+
   it('a waiting test names a local service it uses as local, with where it is', async () => {
     serve([])
     vi.mocked(api.services).mockResolvedValue({

@@ -215,16 +215,31 @@ class Tester:
         return self._overlaps(spec, self.approval_needed(spec, draft=type_key is None) or {})
 
     def storage_reads(self, slug: str, body: dict) -> list[dict]:
-        """The real folders a stored test reads, for the canvas card; [] when the test names none or
-        can no longer be given them."""
+        """The real folders a stored test reads, for the canvas card. When they can no longer be given
+        (the Storage node is gone or changed), one entry per named port still says so in `problem`."""
         try:
             request = TestRequest.model_validate(body)
-            if not request.storage:
-                return []
+        except ValidationError:
+            return []
+        if not request.storage:
+            return []
+        try:
             spec, _ = self._target(request)
             return [asdict(r) for r in self._check_storage(slug, spec, request)]
-        except (TestError, ValidationError):
-            return []
+        except TestError as exc:
+            problem = str(exc)
+        nodes = {}
+        try:
+            nodes = {n.id: n for n in self.workflows.load(slug).nodes}
+        except Exception:  # noqa: BLE001 - no workflow to name them from: the ids stand in
+            pass
+        out = []
+        for port, sid in request.storage.items():
+            node = nodes.get(sid)
+            kind = node.config.get("kind", "") if node is not None and isinstance(node.config, dict) else ""
+            out.append({"port": port, "storage_id": sid, "title": (node.title if node else None) or sid,
+                        "kind": kind if kind in ("managed", "folder") else "", "problem": problem})
+        return out
 
     def approval_needed(self, spec: LibrarySpec, *, draft: bool = False, reads: Sequence[StorageRead] = ()) -> dict | None:
         """What makes the owner decide first: keys the node would be handed, a service with a key,

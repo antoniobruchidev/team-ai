@@ -68,6 +68,11 @@ describe('TestResults', () => {
     expect(within(screen.getByTestId('tr-written-empty')).getByText('nothing written')).toBeInTheDocument()
   })
 
+  it('lists written files of a test that ended in error', () => {
+    render(<TestResults test={record({ status: 'error', error: 'boom', written: { d: [{ name: 'a', size: 1 }] } })} />)
+    expect(within(screen.getByTestId('tr-written-d')).getByText('a')).toBeInTheDocument()
+  })
+
   it('shows no written list when the test wrote nothing or recorded none', () => {
     render(<TestResults test={record({ written: {} })} />)
     expect(screen.queryByTestId('tr-written')).toBeNull()

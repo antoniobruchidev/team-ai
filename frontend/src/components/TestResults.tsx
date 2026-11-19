@@ -192,7 +192,7 @@ export default function TestResults({ test }: { test: TestRecord | ProposalTest 
         </table>
       )}
       {done && <Reached reached={t.reached} granted={!!t.granted} unexpected={unexpected} />}
-      {done && t.written && <Written written={t.written} />}
+      {t.written && <Written written={t.written} />}
       {t.log && (
         <details className="tr-log">
           <summary>Log</summary>

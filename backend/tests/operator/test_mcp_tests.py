@@ -62,5 +62,5 @@ def test_the_tools_are_listed():
     desc, schema, write = TOOLS["run_test"]
     assert write and set(schema["required"]) == {"inputs", "expected"}
     assert desc.startswith("Run one node on its own before proposing it:")
-    assert desc.endswith("read it with get_test.")
+    assert "read it with get_test." in desc and desc.endswith("listed in `written` and then deleted.")
     assert TOOLS["get_test"][2] is False and TOOLS["list_tests"][2] is False

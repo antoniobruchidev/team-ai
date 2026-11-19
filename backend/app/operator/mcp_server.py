@@ -231,10 +231,11 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
         "values; expected maps output names to one rule each: {equals}, {contains}, {matches} (a "
         "full-match regex), {present: true} or {schema} (a JSON Schema the value must satisfy: use it "
         "to check the shape of what a service answered). sites: the sites you expect it to reach; "
-        "reaching any other fails the test. storage: {port: Storage node id}. Storage ports you name read "
-        "that Storage node of this workflow, read-only, after the owner approves; every other Storage "
-        "port gets an empty scratch folder, listed in `written` and then deleted. Free tests start at once; a test that needs a key or calls "
-        "a paid service waits for the owner. The result arrives as a test wake; read it with get_test.",
+        "reaching any other fails the test. Free tests start at once; a test that needs a key or calls "
+        "a paid service waits for the owner. The result arrives as a test wake; read it with get_test. "
+        "storage: {port: Storage node id}. Storage ports you name read that Storage node of this "
+        "workflow, read-only, after the owner approves; every other Storage port gets an empty scratch "
+        "folder, listed in `written` and then deleted.",
         _schema({"inputs": {"type": "object"}, "expected": {"type": "object"},
                  "spec": {"type": "object"},
                  "library": _schema({"name": _STR, "version": _INT}, ("name", "version")),

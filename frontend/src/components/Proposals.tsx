@@ -545,8 +545,10 @@ function WaitingTest({ test, onDecided }: { test: TestRecord; onDecided: () => P
       <NetworkLines lines={asks} />
       <NetworkLines lines={test.overlaps ?? []} />
       <NetworkLines
-        lines={(test.storage_reads ?? []).map(
-          (r) => `Reads your files: ${r.port} ← ${r.title} (${r.kind === 'managed' ? 'managed folder' : 'a folder you chose'}), read-only`,
+        lines={(test.storage_reads ?? []).map((r) =>
+          r.problem
+            ? `Reads your files: ${r.port} ← ${r.title}, read-only — can no longer be given: ${r.problem}`
+            : `Reads your files: ${r.port} ← ${r.title} (${r.kind === 'managed' ? 'managed folder' : 'a folder you chose'}), read-only`,
         )}
       />
       <dl className="pp-facts">
