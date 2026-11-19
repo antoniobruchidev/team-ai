@@ -109,3 +109,22 @@ def test_target_needs_spec_or_library():
     with pytest.raises(ValidationError):
         TestTarget(spec=make().model_dump(), library={"name": "x", "version": 1})
     assert TestTarget(library={"name": "x", "version": 1}).library.version == 1
+
+
+def test_a_null_rule_is_not_a_rule():
+    for key in ("contains", "matches", "present", "schema"):
+        with pytest.raises(ValidationError):
+            Expectation(**{key: None})
+    assert Expectation(equals=None)
+
+
+def test_a_schema_that_cannot_be_checked_fails_only_its_own_check():
+    checks = evaluate(
+        {"a": Expectation(schema={"$ref": "#/$defs/missing"}), "b": Expectation(equals=1),
+         "c": Expectation(schema={"$ref": "#"})},
+        {"a": 1, "b": 1, "c": 1},
+    )
+    a, b, c = checks
+    assert not a.ok and a.note.startswith("schema could not be checked: ") and len(a.note) <= 300 + 40
+    assert b.ok
+    assert not c.ok and c.note.startswith("schema could not be checked: ")

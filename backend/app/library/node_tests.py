@@ -50,7 +50,8 @@ class Expectation(BaseModel):
     @model_validator(mode="after")
     def _one_rule(self) -> Expectation:
         # `equals` may be None on purpose, so "set" is whether it was given, not its value.
-        given = [r for r in _RULES if r in self.model_fields_set]
+        given = [r for r in _RULES if r in self.model_fields_set
+                 and (r == "equals" or getattr(self, r) is not None)]
         if len(given) != 1:
             raise ValueError("an expectation sets exactly one of equals, contains, matches, present, schema")
         if self.matches is not None:
@@ -144,10 +145,15 @@ def _judge(rule: Expectation, actual: Any) -> tuple[bool, str]:
         return ok, "" if ok else "does not match the pattern"
     if rule.schema_ is not None:
         try:
-            errors = sorted(Draft202012Validator(rule.schema_).iter_errors(_json_round_trip(actual)),
-                            key=lambda e: list(e.absolute_path))
+            value = _json_round_trip(actual)
         except (TypeError, ValueError) as e:
             return False, _cut(f"not JSON: {e}")
+        try:
+            errors = sorted(Draft202012Validator(rule.schema_).iter_errors(value),
+                            key=lambda e: list(e.absolute_path))
+        except Exception as e:  # an unresolvable or endless $ref: this check fails, the others still run
+            line = (str(e).splitlines() or [type(e).__name__])[0]
+            return False, _cut(f"schema could not be checked: {line}")
         if not errors:
             return True, ""
         first = errors[0]
