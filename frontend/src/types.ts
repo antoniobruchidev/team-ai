@@ -374,6 +374,10 @@ export interface LibraryRow {
   proposal: { case: ProposalCase; replaces: number | null } | null
   proposed_by: string
   approved_at: number
+  /** The registry entry; null for an unsorted name. */
+  family?: string | null
+  variant?: string | null
+  registry_name?: string
 }
 
 export interface LibraryVersionFull {

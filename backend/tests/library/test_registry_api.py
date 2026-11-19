@@ -131,4 +131,17 @@ def test_deleting_the_last_version_removes_the_entry(reg):
     assert index.entry("comfy") == Entry(family="image-render", variant="comfyui")
     assert reg.delete("/api/library/comfy/1").status_code == 204
     assert index.entry("comfy") is None
-    assert index.families() == {"image-render": "Does things."}
+    assert index.families() == {}  # its last variant is gone, so the family goes too
+
+
+def test_a_family_stays_while_another_variant_uses_it(reg):
+    _publish(reg, "comfy")
+    _publish(reg, "flux")
+    _assign(reg, "comfy", "image-render", "comfyui")
+    _assign(reg, "flux", "image-render", "flux")
+    index = reg.app.state.registry_index
+    assert reg.delete("/api/library/comfy/1").status_code == 204
+    assert index.entry("comfy") is None
+    assert "image-render" in index.families()
+    assert reg.delete("/api/library/flux/1").status_code == 204
+    assert index.families() == {}

@@ -148,12 +148,15 @@ class RegistryIndex:
             self._write(merged_families, {**stored, **fresh})
 
     def remove(self, name: str) -> None:
-        """Drops a name's entry (its last version was deleted); its family stays."""
+        """Drops a name's entry (its last version was deleted), and its family once no other
+        name uses it."""
         with self._lock:
             stored_families, stored = self._load()
             if name not in stored:
                 return
-            del stored[name]
+            family = stored.pop(name).family
+            if not any(e.family == family for e in stored.values()):
+                stored_families.pop(family, None)
             self._write(stored_families, stored)
 
     def _write(self, families: dict[str, str], entries: dict[str, Entry]) -> None:

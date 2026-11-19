@@ -869,7 +869,35 @@ img.dw-clip { object-fit: contain; }
 }
 .lv-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .lv-title { font-weight: 600; overflow-wrap: anywhere; }
-.lv-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.settings-window.lv-window { width: min(860px, calc(100vw - 32px)); height: min(720px, calc(100dvh - 32px)); }
+.lv-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.lv-family { display: flex; flex-direction: column; gap: 4px; }
+.lv-family-head {
+  background: none;
+  border: none;
+  color: var(--txt);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  padding: 4px 2px;
+  cursor: pointer;
+}
+.lv-variant { display: flex; flex-direction: column; gap: 4px; margin-left: 14px; }
+.lv-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  padding: 0;
+  cursor: pointer;
+}
+.lv-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-left: auto; }
 .lv-actions button {
   background: var(--panel2);
   color: var(--txt);
@@ -1127,7 +1155,7 @@ img.dw-clip { object-fit: contain; }
 .settings-panel fieldset legend { padding: 0; margin-bottom: 4px; }
 .settings-panel fieldset label { display: inline-flex; align-items: center; gap: 4px; margin-right: 14px; }
 @media (max-width: 640px) {
-  .settings-window { width: 100vw; height: 100dvh; max-width: none; border-radius: 0; border: none; }
+  .settings-window, .settings-window.lv-window { width: 100vw; height: 100dvh; max-width: none; border-radius: 0; border: none; }
   .settings-tabs { overflow-x: auto; flex-shrink: 0; }
 }
 

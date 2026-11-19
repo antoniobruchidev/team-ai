@@ -167,11 +167,11 @@ def test_without_move_a_different_entry_is_still_refused(tmp_path):
         index.check({"runpod": Entry(family="pods", variant="runpod")}, {"pods": "Pods"})
 
 
-def test_remove_drops_an_entry_and_keeps_families(tmp_path):
+def test_remove_drops_an_entry_and_its_family_when_unused(tmp_path):
     index = _filled(tmp_path / "registry.json")
     index.remove("runpod")
     assert index.entry("runpod") is None
-    assert index.families() == {"image-render": "Renders images"}
+    assert index.families() == {}  # no other name used image-render
     index.remove("missing")  # nothing to remove: no error
 
 
