@@ -89,6 +89,26 @@ def _parse_head(head: bytes) -> tuple[str, str]:
     return parts[0], parts[1]
 
 
+async def relay(reader: StreamReader, writer: StreamWriter, up_reader: StreamReader, upstream: StreamWriter,
+                stats: dict[str, int] | None = None) -> None:
+    """Pipe both ways until either side ends; stats, when given, counts bytes_up and bytes_down."""
+    async def pump(src: StreamReader, dst: StreamWriter, key: str) -> None:
+        while data := await src.read(CHUNK):
+            dst.write(data)
+            await dst.drain()
+            if stats is not None:
+                stats[key] += len(data)
+
+    pumps = [asyncio.ensure_future(pump(reader, upstream, "bytes_up")),
+             asyncio.ensure_future(pump(up_reader, writer, "bytes_down"))]
+    try:
+        await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for p in pumps:
+            p.cancel()
+        await asyncio.gather(*pumps, return_exceptions=True)
+
+
 class HostProxy:
     def __init__(self, sites: list[str], *, blocked: Callable[[], Awaitable[list[str]]],
                  resolve: Callable[[str], Awaitable[list[str]]] = default_resolve,
@@ -220,7 +240,7 @@ class HostProxy:
             self._log(f"proxy tunnel to {host} ({address})")
             writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
             await writer.drain()
-            await self._relay(reader, writer, up_reader, upstream, stats)
+            await relay(reader, writer, up_reader, upstream, stats)
         except (ConnectionError, asyncio.IncompleteReadError):
             pass
         finally:
@@ -256,21 +276,3 @@ class HostProxy:
                      f"Connection: close\r\n\r\n".encode() + body)
         with contextlib.suppress(ConnectionError):
             await writer.drain()
-
-    @staticmethod
-    async def _relay(reader: StreamReader, writer: StreamWriter, up_reader: StreamReader, upstream: StreamWriter,
-                     stats: dict[str, int]) -> None:
-        async def pump(src: StreamReader, dst: StreamWriter, key: str) -> None:
-            while data := await src.read(CHUNK):
-                dst.write(data)
-                await dst.drain()
-                stats[key] += len(data)
-
-        pumps = [asyncio.ensure_future(pump(reader, upstream, "bytes_up")),
-                 asyncio.ensure_future(pump(up_reader, writer, "bytes_down"))]
-        try:
-            await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            for p in pumps:
-                p.cancel()
-            await asyncio.gather(*pumps, return_exceptions=True)

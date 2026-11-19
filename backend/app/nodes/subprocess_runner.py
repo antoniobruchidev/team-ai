@@ -15,6 +15,8 @@ from typing import Any
 from app.nodes.base import NodeError, StorageMount
 from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox, mb_text
 from app.sandbox.hostproxy import PROXY_PORT, SOCKET_INSIDE, HostProxy
+from app.sandbox.localrelay import LocalRelay
+from app.services.local import LOCAL_PORT_BASE
 from app.store.secrets import mask
 
 # The first part of BOOTSTRAP: a hosts-only run has no network but loopback, and reaches the host proxy's unix
@@ -79,6 +81,9 @@ def _teamai_forward(path, port):
 BOOTSTRAP = FORWARDER + r'''
 if _os.environ.get("TEAMAI_PROXY_SOCKET"):
     _teamai_forward(_os.environ["TEAMAI_PROXY_SOCKET"], ''' + str(PROXY_PORT) + r''')
+for _teamai_entry in filter(None, _os.environ.get("TEAMAI_LOCAL", "").split(",")):
+    _teamai_port, _, _teamai_path = _teamai_entry.partition("=")
+    _teamai_forward(_teamai_path, int(_teamai_port))
 
 import io, json, sys, threading, traceback
 
@@ -292,6 +297,42 @@ async def hosts_proxy(hosts: list[str] | None, sandbox: Any, *, log: Callable[[s
                     shutil.rmtree(folder, ignore_errors=True)
 
 
+LOCAL_DIR = "/run/teamai-local"  # the local relay's folder is mounted here, read-only
+LOCAL_HOST = "127.0.0.1"  # where the code reaches each local service, on LOCAL_PORT_BASE + its index
+
+
+@contextlib.asynccontextmanager
+async def local_relay(local: dict[str, dict] | None, log: Callable[[str], None]):
+    """The extra (mounts, env) of a run. With local services, a LocalRelay to each one's host:port (in sorted id
+    order) listens in a fresh folder mounted read-only at LOCAL_DIR, and TEAMAI_LOCAL tells the code's forwarder
+    which inside port leads to which socket; with {} or None there is none."""
+    relay: LocalRelay | None = None
+    folder: Path | None = None
+    try:
+        if local:
+            ids = sorted(local)
+            folder = Path(tempfile.mkdtemp(prefix="teamai-local-"))
+            relay = LocalRelay([(local[i]["host"], int(local[i]["port"])) for i in ids], log=log)
+            socks = await relay.start(folder)
+            env = ",".join(f"{LOCAL_PORT_BASE + n}={LOCAL_DIR}/{sock.name}" for n, sock in enumerate(socks))
+            yield [Mount(folder, LOCAL_DIR, writable=False)], {"TEAMAI_LOCAL": env}
+        else:
+            yield [], {}
+    finally:
+        try:
+            if relay is not None:
+                await _finish(relay.close())
+        finally:
+            if folder is not None:
+                shutil.rmtree(folder, ignore_errors=True)
+
+
+def local_namespace(local: dict[str, dict] | None) -> dict[str, dict]:
+    """What the code sees as local: each service at its inside address, with its settings and key."""
+    return {i: {"host": LOCAL_HOST, "port": LOCAL_PORT_BASE + n, "settings": local[i].get("settings") or {},
+                "key": local[i].get("key")} for n, i in enumerate(sorted(local or {}))}
+
+
 async def run_python(
     code: str,
     inputs: dict,
@@ -316,22 +357,31 @@ async def run_python(
     hosts: list[str] | None = None,
     blocked: Callable[[], Awaitable[list[str]]] | None = None,
     on_reach: Callable[[list[dict]], None] | None = None,
+    local: dict[str, dict] | None = None,
 ) -> dict:
     """hosts: a hosts-only run (even []). It has no network of its own (network, lan and host_ports must be
     off), only loopback; its code reaches those sites' port 443 through a HostProxy, at 127.0.0.1:PROXY_PORT and
     in HTTPS_PROXY. [] means no proxy either: no network at all. None is an ordinary run.
     blocked: the addresses the proxy never tunnels to; the sandbox's host_addresses when not given.
     on_reach: called once with the proxy's reached() ([] without one), before it closes, also when the run fails.
+    local: id -> {"host", "port", "settings", "key"} (key the value, or None). The code gets local, each one at
+    127.0.0.1:LOCAL_PORT_BASE + its index in sorted id order, reached through a LocalRelay to exactly that
+    host:port; every key is masked in what the run reports. It goes with network, hosts or neither.
     The rest is as _run_python says."""
     check_hosts_only(hosts, network, lan, host_ports)
     sandbox = get_sandbox()
+    if local:
+        extra = {**(extra or {}), "local": local_namespace(local)}
+    masked = [s["key"] for s in (local or {}).values() if s.get("key") is not None]
     async with hosts_proxy(hosts, sandbox, log=on_warn or on_log, blocked=blocked,
-                           on_reach=on_reach) as (proxy_mounts, proxy_env):
+                           on_reach=on_reach) as (proxy_mounts, proxy_env), \
+            local_relay(local, on_warn or on_log) as (local_mounts, local_env):
         return await _run_python(
             code, inputs, outputs, timeout_s, on_log, cancelled, goal=goal, python=python, extra=extra,
             secrets=secrets, limits=limits, network=network if hosts is None else False, lan=lan,
-            host_ports=host_ports, mounts=[*mounts, *proxy_mounts], storage=storage, on_spend=on_spend,
-            on_warn=on_warn, on_pod=on_pod, env=proxy_env, sandbox=sandbox)
+            host_ports=host_ports, mounts=[*mounts, *proxy_mounts, *local_mounts], storage=storage,
+            on_spend=on_spend, on_warn=on_warn, on_pod=on_pod, env={**proxy_env, **local_env}, sandbox=sandbox,
+            masked=masked)
 
 
 async def _run_python(
@@ -357,6 +407,7 @@ async def _run_python(
     on_pod: Callable[[dict], Awaitable[Any]] | None = None,
     env: dict[str, str] | None = None,
     sandbox: Any = None,
+    masked: Sequence[str] = (),
 ) -> dict:
     """storage: wired Storage folders; each port's input becomes the path the code sees, and
     while the code runs a writable one that outgrows its cap kills it.
@@ -366,8 +417,9 @@ async def _run_python(
     on_pod: the code gets start_pod(service, spec) and stop_pod(pod_id); each call reaches on_pod
     as {"op": "start", "service", "spec"} or {"op": "stop", "pod_id"}, one at a time in the order
     made. What it returns is the call's value; an exception it raises fails the call in the child
-    with its message. Without it the code has no start_pod / stop_pod."""
-    hidden = list((secrets or {}).values())
+    with its message. Without it the code has no start_pod / stop_pod.
+    masked: more values hidden like the secrets' in everything the run reports."""
+    hidden = [*(secrets or {}).values(), *masked]
 
     def scrub(value):
         if isinstance(value, str):
