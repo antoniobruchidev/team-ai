@@ -296,7 +296,7 @@ async def test_pairing_pages_the_undelivered_escalations_at_once(esc, tg, clock)
 
 async def test_a_proposal_page_has_approve_and_reject_buttons(esc, tg):
     id = await esc.open("flow", "Approve node X?", kind="proposal", ref=7)
-    assert tg.sent[0]["buttons"] == [("Approve", "prop:a:7"), ("Reject", "prop:r:7")]
+    assert tg.sent[0]["buttons"] == [("Approve", f"prop:a:7:{id}"), ("Reject", f"prop:r:7:{id}")]
     assert "Approve node X?" in tg.sent[0]["text"]
     row = await esc.run_store.esc_get(id)
     assert (row["kind"], row["ref"]) == ("proposal", 7)
@@ -304,6 +304,23 @@ async def test_a_proposal_page_has_approve_and_reject_buttons(esc, tg):
     assert tg.sent[1]["buttons"] == [("Approve", "wr:a:9"), ("Reject", "wr:r:9")]
     await esc.open("flow", "plain")
     assert tg.sent[2]["buttons"] == [("Acknowledge", "ack:3")]
+
+
+async def test_a_tap_on_a_closed_proposal_page_decides_nothing(esc, tg):
+    calls = []
+
+    async def decide(kind, ref, approved):
+        calls.append((kind, ref, approved))
+        return True
+
+    esc.on_decision = decide
+    old = await esc.open("flow", "Approve v2?", kind="proposal", ref=7)
+    await esc.close_ref("proposal", 7, "superseded")
+    new = await esc.open("flow", "Approve v3?", kind="proposal", ref=7)
+    assert await esc.on_callback(f"prop:a:7:{old}") == "Already decided"
+    assert calls == []
+    assert await esc.on_callback(f"prop:a:7:{new}") == "Approving - installing packages if any..."
+    assert calls == [("proposal", 7, True)]
 
 
 async def test_an_approve_button_calls_on_decision_and_stops_paging(esc, tg, clock, events):

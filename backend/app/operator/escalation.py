@@ -64,7 +64,9 @@ def _buttons(row: dict) -> list[tuple[str, str]]:
         return [("Acknowledge", f"ack:{row['id']}")]
     if row.get("kind") == "budget":
         return [("Keep running", f"{prefix}:a:{row['ref']}"), ("Stop run", f"{prefix}:r:{row['ref']}")]
-    return [("Approve", f"{prefix}:a:{row['ref']}"), ("Reject", f"{prefix}:r:{row['ref']}")]
+    # A proposal's buttons name their page too: a page replaced by a newer one decides nothing.
+    page = f":{row['id']}" if row.get("kind") == "proposal" else ""
+    return [("Approve", f"{prefix}:a:{row['ref']}{page}"), ("Reject", f"{prefix}:r:{row['ref']}{page}")]
 
 
 class EscalationService:
@@ -224,6 +226,11 @@ class EscalationService:
                 await self.ack(int(arg), "telegram")
         elif kind in _KIND_BY_PREFIX and self.on_decision is not None:
             verdict, _, ref = arg.partition(":")
+            ref, _, page = ref.partition(":")
+            if page.isdigit():  # the page the buttons were on: once closed, its taps are stale
+                row = await self.run_store.esc_get(int(page))
+                if row is None or row["acked_at"] is not None:
+                    return "Already decided"
             if verdict in ("a", "r") and ref.isdigit():
                 if not await self.on_decision(_KIND_BY_PREFIX[kind], int(ref), verdict == "a"):
                     return "Already decided"

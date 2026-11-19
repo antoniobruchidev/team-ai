@@ -667,7 +667,7 @@ class ProposalService:
         if draft:
             text += f"Packages: {', '.join(spec.packages) or 'none'}. "
         if spec.services:
-            text += f"Services: {self._services_text(node)}. "
+            text += f"Services: {self._services_text(node, whole=True)}. "
         return text
 
     async def _master_page(self, slug: str, proposal: MasterProposal) -> tuple[str, dict, dict]:
@@ -741,13 +741,20 @@ class ProposalService:
             done = next((v for v in self.library.versions()
                          if v.spec.name == spec.name and (v.proposal or {}).get("id") == row["id"]), None)
             if done is not None:  # published before a restart cut the approval short
-                moved = self._repair_master(slug, proposal, done)
+                try:
+                    moved = self._repair_master(slug, proposal, done)
+                except Exception as exc:  # noqa: BLE001 - the master stays published; a retry repairs again
+                    if not isinstance(exc, (ValueError, RegistryError, OSError)):
+                        log.exception("proposal %s: repairing the master node failed", row["id"])
+                    raise _NotApplied(str(exc) or type(exc).__name__) from exc
                 master = done
             else:
                 page, versions, plan = await self._master_page(slug, proposal)
                 if versions != row["body"].get("versions"):
                     await self.run_store.proposal_set_body(row["id"], {**row["body"], "versions": versions})
-                    await self.escalations.retext("proposal", row["id"], page)
+                    # A new message: a tap on the old one, with the old numbers, decides nothing.
+                    await self.escalations.close_ref("proposal", row["id"], "superseded")
+                    await self.escalations.open(slug, page, kind="proposal", ref=row["id"])
                     raise _NotApplied("the version numbers it publishes changed since the page was sent; "
                                       "the page shows the new ones")
                 for draft in spec.drafts.values():
@@ -1024,7 +1031,8 @@ class ProposalService:
         registry name the version gets (or got), and the test it names."""
         if row["kind"] == "master":
             proposal = MasterProposal.model_validate(row["body"])
-            return {**row, "registry_name": self._registry_name(proposal, row),
+            return {**row, "services": self._master_services(proposal, row["status"] in ("pending", "failed")),
+                    "registry_name": self._registry_name(proposal, row),
                     "test": await self._test_record(proposal.test_id)}
         if row["kind"] != "node":
             return row
@@ -1045,6 +1053,21 @@ class ProposalService:
                 "expected": body.get("expected", {}), "checks": test["checks"], "outputs": test["outputs"],
                 "reached": test["reached"], "granted": test.get("granted"), "log": test["log"], "cost": test["cost"]}
 
+    def _master_services(self, proposal: MasterProposal, open_: bool) -> list[dict]:
+        """The services of every node inside the master node, once each, as a node proposal's row
+        lists its own; [] when the nodes inside can no longer be read."""
+        try:
+            inside = self.tester.inside(proposal.spec) if self.tester is not None else []
+        except ValueError:  # TestError: a type inside is gone
+            return []
+        found: dict[str, dict] = {}
+        for inner in inside:
+            node = NodeProposal(case=proposal.case.model_copy(update={"effect": inner.spec.effect}),
+                                spec=inner.spec, test_id=proposal.test_id)
+            for entry in self._service_entries(node, open_):
+                found.setdefault(entry["id"], entry)
+        return list(found.values())
+
     def _registry_name(self, proposal: NodeProposal | MasterProposal, row: dict) -> str:
         name = proposal.spec.name
         version = (row.get("result") or {}).get("version")
@@ -1055,9 +1078,10 @@ class ProposalService:
         return display_name(proposal.entry() or (index.entry(name) if index is not None else None),
                             version, name=name)
 
-    def _services_text(self, proposal: NodeProposal) -> str:
+    def _services_text(self, proposal: NodeProposal, *, whole: bool = False) -> str:
         """`Services: PDF parsing (new), $1.50 per 1000 page; ...`: what the node will be charged at,
-        built from the proposal, so the owner sees every price before approving."""
+        built from the proposal, so the owner sees every price before approving. Cut to whole
+        entries at SERVICES_MAX, unless `whole` (the caller bounds the page itself)."""
         parts = []
         for e in self._service_entries(proposal, True):
             if e.get("local"):
@@ -1088,6 +1112,8 @@ class ProposalService:
                 per = f"{e['per']} " if e["per"] != 1 else ""
                 price = f"{_money(e['price'])} per {per}{_flat(e['unit'] or '')}"
             parts.append(f"{name}{new}, {price}{', provider ' + provider if provider else ''}{sites}")
+        if whole:
+            return "; ".join(parts)
         # Whole entries only: one that does not fit is counted, never cut in half.
         for kept in range(len(parts), -1, -1):
             text = "; ".join(parts[:kept])
@@ -1193,7 +1219,7 @@ class ProposalService:
             try:
                 result = await self._apply(row)
             except _NotApplied as exc:  # undone: the proposal stays as it was
-                text = (f"proposal {id} was not applied and nothing changed: {_flat(str(exc))[:300]}. "
+                text = (f"proposal {id} was not applied: {_flat(str(exc))[:300]}. "
                         "It is still pending: tap Approve to retry or Reject.")
                 await self.escalations.say(row["workflow_slug"], text)
                 return {**await self.get(id), "not_applied": str(exc)}

@@ -260,7 +260,7 @@ def test_a_failure_midway_undoes_what_was_published(lib, operator, monkeypatch):
     monkeypatch.setattr(state.workflow_store, "save", lambda wf: (_ for _ in ()).throw(OSError("disk full")))
     row = _approve(lib, pid)
     assert row["status"] == "pending" and row["not_applied"] == "disk full"
-    assert "was not applied and nothing changed: disk full" in lib.said[-1]
+    assert "was not applied: disk full" in lib.said[-1]
     assert state.library.latest("shout").version == 1
     assert state.library.latest("loud-core") is None and state.library.latest("loud") is None
     for key in ("lib:shout@2", "lib:loud-core@1", "lib:loud@1"):
@@ -342,12 +342,18 @@ def test_a_retry_after_a_failure_reopens_the_page_with_the_new_numbers(lib, oper
     assert _approve(lib, pid)["not_applied"] == "disk full"
     monkeypatch.setattr(state.workflow_store, "save", save_)
 
-    # The undone numbers are never given again: the page says what a retry would publish.
+    [old] = lib.portal.call(state.run_store.esc_open, "flow", "proposal")
+
+    # The undone numbers are never given again: a new page says what a retry would publish.
     row = _approve(lib, pid)
     assert row["status"] == "pending" and "version numbers" in row["not_applied"]
-    text = _page(lib)
-    assert "Draft louder: publishes unsorted[shout] v3. Group c: publishes test-boxes[core] v2. " in text
-    assert "nodes a, c go into one box, test-boxes[loud] v2. " in text
+    [new] = lib.portal.call(state.run_store.esc_open, "flow", "proposal")
+    assert new["id"] != old["id"] and new["ref"] == pid
+    assert "Draft louder: publishes unsorted[shout] v3. Group c: publishes test-boxes[core] v2. " in new["text"]
+    assert "nodes a, c go into one box, test-boxes[loud] v2. " in new["text"]
+    # Approve on the old message, which showed the old numbers, decides nothing.
+    assert lib.portal.call(state.escalations.on_callback, f"prop:a:{pid}:{old['id']}") == "Already decided"
+    assert lib.get(f"/api/proposals/{pid}").json()["status"] == "pending"
     assert state.library.latest("loud") is None
 
     assert _approve(lib, pid)["status"] == "approved"
@@ -370,9 +376,33 @@ def test_a_retry_after_a_crash_writes_the_registry_and_moves_the_box(lib, operat
         m.setattr(service, "_move_box", lambda *a: (_ for _ in ()).throw(OSError("killed")))
         assert _approve(lib, pid)["status"] == "pending"
     state.registry_index.remove("loud")
+    # The repair's own move fails too: the master stays published, the proposal pending.
+    with monkeypatch.context() as m:
+        m.setattr(service, "_move_box", lambda *a: (_ for _ in ()).throw(OSError("killed again")))
+        row = _approve(lib, pid)
+    assert row["status"] == "pending" and row["not_applied"] == "killed again"
+    assert state.library.latest("loud").version == 1
 
     row = _approve(lib, pid)
     assert row["status"] == "approved" and row["result"] == {"type": "lib:loud@1", "version": 1}
     assert state.library.latest("loud").version == 1
     assert state.registry_index.entry("loud") == Entry(family="test-boxes", variant="loud")
     assert _node(lib, "flow", "b")["type"] == "lib:loud@1"
+
+
+def test_a_master_page_and_row_name_every_service_inside(lib, operator):
+    store = lib.app.state.service_store
+    ids = [f"svc-{i}" for i in range(12)]
+    for sid in ids:
+        store.add_if_missing(sid, {"title": f"A rather long service title number {sid}", "charge": "hour",
+                                   "price": 1.0})
+    flow_with_box(lib, n("b", "group", title="Loud", config=one("lib:shout@1")))
+    spec = master(one("draft:louder"), drafts={"louder": {**LOUDER, "services": ids}})
+    r = propose(operator, lib, spec, box="b", draft_names={"louder": {"name": "shout"}})
+    assert r.status_code == 201, r.text
+    text = _page(lib)
+    for sid in ids:
+        assert f"A rather long service title number {sid}, $1.00 per hour" in text
+    assert "more (see the proposal" not in text
+    row = lib.get(f"/api/proposals/{r.json()['id']}").json()
+    assert [s["id"] for s in row["services"]] == ids
