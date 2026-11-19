@@ -745,3 +745,69 @@ async def test_mcp_propose_registry_posts_kind_registry():
     desc, schema, write = TOOLS["propose_registry"]
     assert write and set(schema["required"]) == {"assign", "families", "reason"}
     assert desc.startswith("Sort existing library nodes into registry families and variants; the owner approves.")
+
+
+def _lib_spec(name):
+    return {"name": name, "title": name.title(), "description": f"{name} node", "effect": "read",
+            "inputs": [], "outputs": [{"name": "out", "type": "text"}], "code": "out = 'x'"}
+
+
+class _NoEnvs:
+    async def ensure(self, packages):
+        import sys
+        return sys.executable
+
+    def purge(self, keep):
+        pass
+
+
+async def _library(app, owner, name, versions=1):
+    from app.library.registry_index import Entry
+    app.state.library_envs = _NoEnvs()
+    for _ in range(versions):
+        assert (await owner.post("/api/library", json=_lib_spec(name))).status_code == 201
+    app.state.registry_index.apply({name: Entry(family="image-render", variant="comfyui")},
+                                   {"image-render": "Renders images."})
+
+
+async def test_mcp_list_families(app, api, owner):
+    await _library(app, owner, "comfy", versions=2)
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        fams = _text(await s.call("list_families"))
+        assert fams == [{"family": "image-render", "description": "Renders images.",
+                         "variants": [{"variant": "comfyui", "latest_version": 2, "title": "Comfy"}]}]
+        full = _text(await s.call("get_family", family="image-render"))
+        assert full["variants"][0]["versions"][0]["registry_name"] == "image-render[comfyui][v2]"
+
+
+async def test_mcp_get_family_unknown(api):
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        res = await s.call("get_family", family="nope")
+        assert res["isError"] and "no family nope" in json.dumps(res)
+
+
+async def test_mcp_use_version_retypes_node(app, api, owner):
+    await _library(app, owner, "comfy", versions=2)
+    await _save(owner, [{"id": "c", "type": "lib:comfy@1", "config": {}}])
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        res = await s.call("use_version", id="c", version=2)
+        assert not res.get("isError"), res
+    wf = (await owner.get("/api/workflows/flow")).json()["workflow"]
+    assert [n["type"] for n in wf["nodes"] if n["id"] == "c"] == ["lib:comfy@2"]
+
+
+async def test_mcp_use_version_refuses_missing_version(app, api, owner):
+    await _library(app, owner, "comfy")
+    await _save(owner, [{"id": "c", "type": "lib:comfy@1", "config": {}}])
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        res = await s.call("use_version", id="c", version=9)
+        assert res["isError"] and "no version 9" in json.dumps(res)
+    wf = (await owner.get("/api/workflows/flow")).json()["workflow"]
+    assert [n["type"] for n in wf["nodes"] if n["id"] == "c"] == ["lib:comfy@1"]
+
+
+async def test_mcp_use_version_refuses_builtin_node(api, owner):
+    await _save(owner, [{"id": "t", "type": "text", "config": {"text": "x"}}])
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        res = await s.call("use_version", id="t", version=1)
+        assert res["isError"] and "not a library node" in json.dumps(res)

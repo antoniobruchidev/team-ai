@@ -88,6 +88,19 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                  "position": _POSITION}, ("id",)),
         True,
     ),
+    "list_families": (
+        "Start here to find a node: registry families (what a node does) with their variants.",
+        _schema(), False,
+    ),
+    "get_family": (
+        "One registry family with every variant and version of its nodes.",
+        _schema({"family": _STR}, ("family",)), False,
+    ),
+    "use_version": (
+        "Move a library node of this workflow to another version of the same node (workflows never "
+        "move by themselves).",
+        _schema({"id": _STR, "version": _INT}, ("id", "version")), True,
+    ),
     "remove_node": ("Remove a node and every edge touching it.", _schema({"id": _STR}, ("id",)),
                     True),
     "connect": (
@@ -501,6 +514,39 @@ class HarnessMcp:
         def mutate(wf: dict) -> dict:
             node = self._node(wf, id)
             node.update({k: v for k, v in fields.items() if v is not None})
+            return {"id": id}
+
+        return await self._edit_graph(mutate)
+
+    async def tool_list_families(self) -> list[dict]:
+        registry = await self._req("GET", "/api/library/registry")
+        return [{
+            "family": f["family"], "description": f["description"],
+            "variants": [{"variant": v["variant"], "latest_version": v["versions"][0]["version"],
+                          "title": v["versions"][0]["title"]} for v in f["variants"]],
+        } for f in registry["families"]]
+
+    async def tool_get_family(self, family: str) -> dict:
+        for f in (await self._req("GET", "/api/library/registry"))["families"]:
+            if f["family"] == family:
+                return f
+        raise ToolError(f"no family {family}")
+
+    async def tool_use_version(self, id: str, version: int) -> dict:
+        kind = self._node(
+            (await self._req("GET", self._wf_path))["workflow"], id)["type"]
+        name, sep, _ = kind[len("lib:"):].rpartition("@") if kind.startswith("lib:") else ("", "", "")
+        if not sep or not name:
+            raise ToolError(f"node {id!r} is not a library node")
+        try:
+            await self._req("GET", f"/api/library/{_p(name)}/{int(version)}")
+        except ApiError as exc:
+            if exc.status == 404:
+                raise ToolError(f"{name} has no version {version}") from None
+            raise
+
+        def mutate(wf: dict) -> dict:
+            self._node(wf, id)["type"] = f"lib:{name}@{int(version)}"
             return {"id": id}
 
         return await self._edit_graph(mutate)

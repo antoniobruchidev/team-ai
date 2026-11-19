@@ -614,6 +614,7 @@ class ProposalService:
                 self.library, self.envs, self.registry, self.secrets, spec, services=self.services,
                 proposal={"id": row["id"], "case": proposal.case.model_dump(), "replaces": proposal.replaces},
                 proposed_by=f"operator:{row['workflow_slug']}", proposed_at=row["created"], approved_by="owner",
+                index=self.registry_index,
             )
             if self.registry_index is not None:
                 self.registry_index.apply(*_registry_change(self.registry_index, proposal))
