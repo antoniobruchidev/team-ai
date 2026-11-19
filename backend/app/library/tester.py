@@ -14,12 +14,13 @@ import time
 from typing import Any, Callable
 
 from app.engine.graph import Node, Workflow
-from app.library.node import DraftNodeType
+from app.library.node import DraftNodeType, LibraryNodeType
 from app.library.node_tests import TestRequest, check_reached, evaluate, spec_hash
 from app.library.proposals import PAGE_RESERVE, TITLE_MAX, _flat, _money
 from app.library.spec import LibrarySpec
 from app.nodes.builtin.operator import TEST_END
 from app.operator.escalation import MAX_TEXT, clip
+from app.services.local import test_problem, where
 from app.store.runs import deref
 
 log = logging.getLogger(__name__)
@@ -122,6 +123,32 @@ class Tester:
                             "as an approved node does, not through the sites proxy: its sites cannot be "
                             "checked, leave sites out")
 
+    def _local_problem(self, spec: LibrarySpec) -> str | None:
+        """Why the first local service of the spec cannot be tested with yet, or None."""
+        if self.services is None:
+            return None
+        names = self.secrets.names()
+        for info in self.services.local_of(spec.services):
+            if (problem := test_problem(info, names)) is not None:
+                return problem
+        return None
+
+    def _overlaps(self, spec: LibrarySpec, need: dict) -> str:
+        """Where this test reaches a local service directly, without its test settings, or names its key."""
+        if self.services is None:
+            return ""
+        out = ""
+        for info in self.services.local.values():
+            name = info.title or info.id
+            is_local = where(info.host) == "this machine"
+            if is_local and info.port in need.get("host_ports", ()):
+                out += f"port {info.port} is {name}; this test reaches it directly, without its test settings. "
+            if need.get("lan") and not is_local:
+                out += f"the home network includes {name}; this test reaches it directly, without its test settings. "
+            if info.key is not None and info.key in spec.secrets:
+                out += f"{info.key} is the key of {name}, not its test key. "
+        return out
+
     def approval_needed(self, spec: LibrarySpec, *, draft: bool = False) -> dict | None:
         """What makes the owner decide first: keys the node would be handed, a service with a key,
         a price above 0 or a RunPod provider, and for a draft the home network or this machine's
@@ -153,6 +180,10 @@ class Tester:
 
     def _service_text(self, sid: str) -> str:
         cat = self.services
+        local = cat.find_local(sid) if cat is not None else None
+        if local is not None:
+            return (f"{_flat(local.title or sid, TITLE_MAX)}, local service on {where(local.host)}, "
+                    "tests use its test settings")
         info = cat.find(sid) if cat is not None else None
         if info is None:
             return f"{_flat(sid, TITLE_MAX)}, not in the catalog, no price, no sites"
@@ -178,6 +209,7 @@ class Tester:
             f"This machine's ports: {', '.join(str(p) for p in need['host_ports'])}. " if need.get("host_ports") else "")
         if asks:
             asks += "Open internet, not only its sites. "
+        asks += self._overlaps(spec, need)
         head = f"wants to test node {_flat(spec.title, TITLE_MAX)} on its own. {UNREVIEWED} {asks}"
         keys = f"Keys: {', '.join(need['keys']) or 'none'}. "
         tail = f"Budget and ceiling of {slug} apply."
@@ -203,6 +235,8 @@ class Tester:
     async def submit(self, slug: str, request: TestRequest) -> dict:
         spec, type_key = self._target(request)
         self._check(request, spec)
+        if (problem := self._local_problem(spec)) is not None:
+            raise TestError(problem)
         need = self.approval_needed(spec, draft=type_key is None)
         text = self._approval_text(slug, spec, need) if need else ""  # refused before anything is stored
         body = request.model_dump(mode="json", by_alias=True, exclude_unset=True)
@@ -285,6 +319,10 @@ class Tester:
         try:
             spec, type_key = self._target(request)
             types = None
+            if type_key is not None and self.services is not None and self.services.local_of(spec.services):
+                ref = request.target.library
+                types = {type_key: LibraryNodeType(self.library.get(ref.name, ref.version), self.envs,
+                                                   self.secrets, self.services, test=True)}
             if type_key is None:
                 # keys=True only after the owner's approval, which also granted what the draft asked of
                 # this machine (a draft asking for it always waits for that approval).

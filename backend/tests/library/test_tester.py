@@ -557,3 +557,110 @@ async def test_a_failing_page_close_does_not_strand_an_approved_test(w):
     assert await w.tester.decide(started["id"], True, "telegram") is True
     row = await done(w, started["id"])
     assert row["status"] == "passed" and row["run_id"] is not None
+
+
+# --- local services ------------------------------------------------------------
+
+
+def _local(w, tmp_path, body):
+    """Give the world's catalog these local services (the body of a local_services section)."""
+    path = tmp_path / "local-services.yaml"
+    path.write_text("local_services:\n" + body)
+    w.services = ServiceCatalog(tmp_path / "services.yaml", path)
+    w.tester.services = w.services
+    assert w.services.errors == []
+
+
+async def test_a_test_of_a_local_service_without_a_test_key_is_refused(w, tmp_path):
+    _local(w, tmp_path, "  redis: {address: '127.0.0.1:6379'}\n")
+    with pytest.raises(TestError, match="redis has no test key: add one in Settings → Services, or mark it open"):
+        await w.tester.submit(SLUG, request(target=draft(services=["redis"])))
+    assert await w.store.test_list(SLUG) == [] and w.escalations.opened == []
+
+
+async def test_a_free_draft_using_a_ready_local_service_starts_at_once(w, tmp_path):
+    _local(w, tmp_path, "  redis: {address: '127.0.0.1:6379', tests: open}\n")
+    started = await w.tester.submit(SLUG, request(target=draft(services=["redis"])))
+    assert started["status"] == "running" and w.escalations.opened == []
+    assert (await done(w, started["id"]))["status"] == "passed"
+    assert w.tester.approval_needed(spec(services=["redis"]), draft=True) is None
+
+
+async def test_a_library_version_test_gets_the_test_side(w, tmp_path, monkeypatch):
+    _local(w, tmp_path, "  redis: {address: '127.0.0.1:6379', tests: open}\n")
+    version = w.library.add(spec(services=["redis"]), proposal=None, proposed_by="o", proposed_at=1.0,
+                            approved_by="o")
+    w.registry.register_library(LibraryNodeType(version, w.envs, w.secrets, w.services))
+    seen = []
+    real = w.manager.start
+
+    async def start(wf, **kw):
+        seen.append(kw.get("types"))
+        return await real(wf, **kw)
+
+    monkeypatch.setattr(w.manager, "start", start)
+    started = await w.tester.submit(SLUG, request(target={"library": {"name": "probe", "version": 1}}))
+    assert (await done(w, started["id"]))["status"] == "passed"
+    [types] = seen
+    assert list(types) == ["lib:probe@1"] and types["lib:probe@1"].test is True
+    assert w.registry.get("lib:probe@1").test is False  # the registered type is untouched
+
+
+async def test_a_library_test_without_local_services_uses_the_registered_type(w):
+    version = w.library.add(spec(), proposal=None, proposed_by="o", proposed_at=1.0, approved_by="o")
+    w.registry.register_library(LibraryNodeType(version, w.envs, w.secrets, w.services))
+    seen = []
+    real = w.manager.start
+
+    async def start(wf, **kw):
+        seen.append(kw.get("types"))
+        return await real(wf, **kw)
+
+    w.manager.start = start
+    await w.tester.submit(SLUG, request(target={"library": {"name": "probe", "version": 1}}))
+    await w.tester.settle()
+    assert seen == [None]
+
+
+async def test_the_approval_page_names_a_port_that_is_a_local_service(w, tmp_path):
+    _local(w, tmp_path, "  redis: {title: Cache, address: '127.0.0.1:6379', tests: open}\n")
+    await w.tester.submit(SLUG, request(target=draft(network=True, host_ports=[6379, 8188])))
+    [page] = w.escalations.opened
+    assert "port 6379 is Cache; this test reaches it directly, without its test settings. " in page["text"]
+    assert "port 8188 is" not in page["text"]
+    assert "local service" not in page["text"]  # not listed: the draft did not ask for it
+
+
+async def test_the_approval_page_names_the_home_network_services(w, tmp_path):
+    _local(w, tmp_path, "  nas: {address: '192.168.1.20:2049', tests: open}\n"
+                        "  redis: {address: '127.0.0.1:6379', tests: open}\n")
+    await w.tester.submit(SLUG, request(target=draft(network=True, lan=True)))
+    [page] = w.escalations.opened
+    assert "the home network includes nas; this test reaches it directly, without its test settings. " in page["text"]
+    assert "includes redis" not in page["text"]
+
+
+async def test_the_approval_page_names_a_local_run_key_in_secrets(w, tmp_path):
+    _local(w, tmp_path, "  redis: {title: Cache, address: '127.0.0.1:6379', key: REDIS_KEY, test_key: REDIS_TEST, "
+                        "tests: key}\n")
+    w.secrets.set("REDIS_TEST", "x")
+    await w.tester.submit(SLUG, request(target=draft(network=True, secrets=["REDIS_KEY", "OTHER"])))
+    [page] = w.escalations.opened
+    assert "REDIS_KEY is the key of Cache, not its test key. " in page["text"]
+    assert "OTHER is the key" not in page["text"]
+
+
+async def test_a_local_service_adds_nothing_to_the_approval_but_is_described(w, tmp_path):
+    _local(w, tmp_path, "  redis: {title: Cache, address: '127.0.0.1:6379', tests: open}\n")
+    assert w.tester._service_text("redis") == "Cache, local service on this machine, tests use its test settings"
+    assert w.tester._service_text("nas") .startswith("nas, not in the catalog")
+
+
+async def test_the_local_overlap_lines_are_never_clipped(w, tmp_path):
+    from app.library.proposals import PAGE_RESERVE
+    from app.operator.escalation import MAX_TEXT
+    _local(w, tmp_path, "  redis: {address: '127.0.0.1:6379', tests: open}\n")
+    asks = spec(network=True, host_ports=[6379], secrets=["TOKEN"], services=["paid-api", "keyed-api", "redis"])
+    text = w.tester._approval_text(SLUG, asks, w.tester.approval_needed(asks, draft=True))
+    assert len(f"[{SLUG}] {text}") + PAGE_RESERVE <= MAX_TEXT
+    assert "port 6379 is redis; this test reaches it directly, without its test settings. " in text
