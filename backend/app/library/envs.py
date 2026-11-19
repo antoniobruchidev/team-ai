@@ -8,7 +8,7 @@ import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from app.nodes.subprocess_runner import read_tail
+from app.nodes.subprocess_runner import hosts_proxy, read_tail
 from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox
 from app.sandbox.core import env_interpreter_problem
 
@@ -45,15 +45,23 @@ class LibraryEnvs:
             return self.base_python
         return str(self._dir(packages) / "bin" / "python")
 
-    async def _sandboxed(self, cmd: list[str], env_dir: Path) -> tuple[int, str]:
-        """Run an installer step in the sandbox: internet-only network, the env folder writable at its own path
-        (a venv records absolute paths)."""
+    async def _sandboxed(self, cmd: list[str], env_dir: Path, hosts: list[str] | None = None) -> tuple[int, str]:
+        """Run an installer step in the sandbox, the env folder writable at its own path (a venv records absolute
+        paths). Without hosts it has internet-only network; with hosts (even []) none, and reaches only those
+        sites, through the host proxy (pip honours HTTPS_PROXY)."""
         env_dir.mkdir(parents=True, exist_ok=True)
+        sandbox = get_sandbox()
+        async with hosts_proxy(hosts, sandbox, log=lambda _m: None) as (proxy_mounts, proxy_env):
+            return await self._spawn(sandbox, cmd, env_dir, hosts, proxy_mounts, proxy_env)
+
+    async def _spawn(self, sandbox, cmd: list[str], env_dir: Path, hosts: list[str] | None,
+                     proxy_mounts: list[Mount], proxy_env: dict[str, str]) -> tuple[int, str]:
         try:
-            spawned = await get_sandbox().spawn(
+            spawned = await sandbox.spawn(
                 cmd, python=self.base_python,
-                limits=Limits(memory_mb=2048, tasks=128, scratch_mb=2048), network=True,
-                mounts=[Mount(env_dir, str(env_dir), writable=True)], timeout_s=self.timeout)
+                limits=Limits(memory_mb=2048, tasks=128, scratch_mb=2048), network=hosts is None,
+                mounts=[Mount(env_dir, str(env_dir), writable=True), *proxy_mounts], timeout_s=self.timeout,
+                **({"env": proxy_env} if proxy_env else {}))
         except SandboxUnavailable as e:
             raise EnvError(f"sandbox unavailable: {e}") from None
         proc = spawned.proc
@@ -77,14 +85,16 @@ class LibraryEnvs:
             raise EnvError(limit)
         return proc.returncode or 0, out
 
-    async def _step(self, cmd: list[str], env_dir: Path) -> tuple[int, str]:
+    async def _step(self, cmd: list[str], env_dir: Path, hosts: list[str] | None) -> tuple[int, str]:
         try:
-            run = self._run(cmd) if self._run is not None else self._sandboxed(cmd, env_dir)
+            run = self._run(cmd) if self._run is not None else self._sandboxed(cmd, env_dir, hosts)
             return await asyncio.wait_for(run, self.timeout)
         except asyncio.TimeoutError:
             raise EnvError("timed out")
 
-    async def ensure(self, packages: list[str]) -> str:
+    async def ensure(self, packages: list[str], *, hosts: list[str] | None = None) -> str:
+        """The interpreter for the packages, building their env when it is not ready. hosts: the installer has no
+        network of its own and reaches only those sites (PYPI_SITES for pip), through the host proxy."""
         if not packages:
             return self.base_python
         key = pins_key(packages)
@@ -96,10 +106,10 @@ class LibraryEnvs:
             shutil.rmtree(env, ignore_errors=True)  # a dir without .ready was never finished
             self.root.mkdir(parents=True, exist_ok=True)
             try:
-                code, out = await self._step([self.base_python, "-m", "venv", str(env)], env)
+                code, out = await self._step([self.base_python, "-m", "venv", str(env)], env, hosts)
                 if code == 0:
                     code, out = await self._step(
-                        [self.python_for(packages), "-m", "pip", "install", "--no-input", *sorted(packages)], env
+                        [self.python_for(packages), "-m", "pip", "install", "--no-input", *sorted(packages)], env, hosts
                     )
                 if code == 0 and (why := env_interpreter_problem(env, self.base_python)):
                     code, out = 1, why  # setup code replaced an interpreter: never run it
