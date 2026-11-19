@@ -151,3 +151,18 @@ def test_a_test_request_carries_its_storage_to_the_tester(client, operator, test
     r = operator.post("/api/workflows/flow/tests", json={**BODY, "storage": {"docs": "s1"}})
     assert r.status_code == 201
     assert tester.submitted[-1][1].storage == {"docs": "s1"}
+
+
+def test_a_waiting_test_whose_folders_cannot_be_resolved_never_breaks_the_list(client, monkeypatch):
+    _add(client, "flow", "waiting")
+    body = {**BODY, "storage": {"docs": "s1"}}
+    b = client.portal.call(client.app.state.run_store.test_add, "flow", body, None, "waiting")
+
+    def boom(*a, **k):
+        raise OSError("disk on fire")
+
+    monkeypatch.setattr(client.app.state.tester, "_resolve_storage", boom)
+    r = client.get("/api/tests?status=waiting")
+    assert r.status_code == 200
+    row = next(t for t in r.json() if t["id"] == b)
+    assert "disk on fire" in row["storage_reads"][0]["problem"]

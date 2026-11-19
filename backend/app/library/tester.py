@@ -160,7 +160,7 @@ class Tester:
             raise TestError("storage is not configured")
         return settings.data_dir / SCRATCH_DIR
 
-    def _resolve_storage(self, slug: str, spec: LibrarySpec, request: TestRequest, scratch_root: Path):
+    def _resolve_storage(self, slug: str, spec: LibrarySpec, request: TestRequest, scratch_root: Path | None):
         """The test's mounts and the real folders it reads, checked as the runner checks them (the
         workflow as it is now: it may have changed since the test was asked for)."""
         from app.library.test_storage import resolve_storage  # it imports TestError from here
@@ -225,16 +225,17 @@ class Tester:
             return []
         try:
             spec, _ = self._target(request)
-            return [asdict(r) for r in self._check_storage(slug, spec, request)]
-        except TestError as exc:
-            problem = str(exc)
+            # No scratch root: polling the waiting list never makes or removes a folder.
+            return [asdict(r) for r in self._resolve_storage(slug, spec, request, None)[1]]
+        except Exception as exc:  # noqa: BLE001 - one test must never break the owner's whole list
+            problem = str(exc) if isinstance(exc, TestError) else f"it could not be checked: {exc}"
         nodes = {}
         try:
             nodes = {n.id: n for n in self.workflows.load(slug).nodes}
         except Exception:  # noqa: BLE001 - no workflow to name them from: the ids stand in
             pass
         out = []
-        for port, sid in request.storage.items():
+        for port, sid in sorted(request.storage.items()):
             node = nodes.get(sid)
             kind = node.config.get("kind", "") if node is not None and isinstance(node.config, dict) else ""
             out.append({"port": port, "storage_id": sid, "title": (node.title if node else None) or sid,

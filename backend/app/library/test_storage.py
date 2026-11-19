@@ -37,9 +37,10 @@ class StorageRead:
 
 
 def resolve_storage(*, spec: LibrarySpec, named: dict[str, str], workflow: Workflow, registry, settings,
-                    code_gate, scratch_root: Path, title: str) -> tuple[list[StorageMount], list[StorageRead]]:
+                    code_gate, scratch_root: Path | None, title: str) -> tuple[list[StorageMount], list[StorageRead]]:
     """The mounts of the spec's Storage ports, and the real folders among them. `named`: port to the
-    id of a Storage node of `workflow`. TestError when a name or a check fails."""
+    id of a Storage node of `workflow`. TestError when a name or a check fails. `scratch_root` None: the
+    unnamed ports are skipped and nothing is made (to read the folders only)."""
     ports = [p.name for p in spec.inputs if p.type == "storage"]
     by_id = {n.id: n for n in workflow.nodes}
     for port, sid in sorted(named.items()):
@@ -70,10 +71,13 @@ def resolve_storage(*, spec: LibrarySpec, named: dict[str, str], workflow: Workf
             raise TestError(str(exc)) from None
         reads.append(StorageRead(port=port, storage_id=sid, title=node.title or sid, kind=cfg.kind))
     for port in ports:
-        if port in named:
+        if port in named or scratch_root is None:
             continue
         host = scratch_root / port
-        host.mkdir(parents=True, exist_ok=True)
+        try:
+            host.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise TestError(f"storage {port}: the scratch folder cannot be made: {exc}") from None
         mounts.append(StorageMount(port, Path(os.path.realpath(host)), f"/storage/{port}", True,
                                    SCRATCH_CAP_GB * 1024 ** 3, "managed"))
     return mounts, reads

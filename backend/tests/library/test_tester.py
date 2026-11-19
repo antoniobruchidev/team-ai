@@ -912,3 +912,27 @@ async def test_a_scratch_folder_the_node_locked_goes_with_the_test(w, tmp_path):
     row = await done(w, started["id"])
     assert row["status"] == "passed", row["error"]
     assert not (scratch / str(started["id"])).exists()
+
+
+async def test_a_scratch_folder_that_cannot_be_made_refuses_the_test(w, tmp_path):
+    base = _storage(w, tmp_path)
+    base.parent.mkdir(parents=True, exist_ok=True)
+    base.write_text("a file in the way")
+    with pytest.raises(TestError, match="storage frames: the scratch folder cannot be made"):
+        await w.tester.submit(SLUG, request(target={"spec": stored("y = 1").model_dump()}))
+
+
+async def test_reading_the_card_makes_no_scratch_and_survives_any_error(w, tmp_path, monkeypatch):
+    base = _storage(w, tmp_path, [_photos(tmp_path)])
+    s = stored("y = 1", ports=("media", "frames"))
+    body = request(target={"spec": s.model_dump()}, storage={"media": "s1"}).model_dump(
+        mode="json", by_alias=True, exclude_unset=True)
+    assert [r["port"] for r in w.tester.storage_reads(SLUG, body)] == ["media"]
+    assert not base.exists()  # the unnamed port got no scratch
+
+    def boom(*a, **k):
+        raise OSError("disk on fire")
+
+    monkeypatch.setattr(w.tester, "_resolve_storage", boom)
+    [read] = w.tester.storage_reads(SLUG, body)
+    assert read["port"] == "media" and "disk on fire" in read["problem"]
