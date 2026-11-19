@@ -5,8 +5,8 @@ from pydantic import BaseModel, Field
 
 from app.api.identity import Principal, principal, require_owner, require_write
 from app.library.proposals import (
-    CodeProposal, LimitsProposal, NodeProposal, ProposalDecided, ProposalError, ProposalNotFound,
-    RegistryProposal, SitesProposal,
+    CodeProposal, LimitsProposal, MasterProposal, NodeProposal, ProposalDecided, ProposalError,
+    ProposalNotFound, RegistryProposal, SitesProposal,
 )
 
 router = APIRouter()
@@ -18,6 +18,10 @@ class CodeBody(CodeProposal):
 
 class NodeBody(NodeProposal):
     kind: Literal["node"]
+
+
+class MasterBody(MasterProposal):
+    kind: Literal["master"]
 
 
 class LimitsBody(LimitsProposal):
@@ -38,7 +42,7 @@ class Rejection(BaseModel):
 
 @router.post("/workflows/{slug}/proposals", status_code=201)
 async def submit(
-    slug: str, body: Annotated[CodeBody | NodeBody | LimitsBody | RegistryBody | SitesBody,
+    slug: str, body: Annotated[CodeBody | NodeBody | MasterBody | LimitsBody | RegistryBody | SitesBody,
                 Field(discriminator="kind")],
     request: Request, p: Principal = Depends(require_write()),
 ) -> dict:

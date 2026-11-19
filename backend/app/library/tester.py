@@ -219,6 +219,10 @@ class Tester:
         walk(spec.graph, "")
         return found
 
+    def inside(self, spec: MasterSpec) -> list[_Inner]:
+        """Every node inside the box that runs code, at any depth (TestError as `_inside`)."""
+        return self._inside(spec)
+
     def _box_storage(self, spec: MasterSpec, inside: list[_Inner]) -> dict[str, list[Target]]:
         """Each Storage input of the box: the (unpacked id, port) of every inner Storage port it feeds."""
         wired = {(NODE_ID, i.name) for i in spec.graph.inputs}  # every input: nothing is skipped
@@ -283,17 +287,23 @@ class Tester:
     def _box_approval_text(self, slug: str, spec: MasterSpec, need: dict) -> str:
         """The owner's page for a box: one line per node inside with a need, naming it. Nothing on it
         is clipped: TestError when it does not fit."""
-        inside = {i.path: i for i in self._inside(spec)}
-        lines = ""
-        for path, inner_need in need["nodes"].items():
-            inner = inside[path]
-            lines += f"Inside: {path} ({_flat(inner.label, TITLE_MAX)}): " + self._need_text(inner.spec, inner_need)
+        lines = self.inside_text(spec, need)
         text = (f"wants to test box {_flat(spec.title, TITLE_MAX)} on its own. {UNREVIEWED} "
                 f"{self._reads_text(need['storage'])}{lines}Budget and ceiling of {slug} apply.")
         if len(f"[{slug}] {text}") + PAGE_RESERVE > MAX_TEXT:
             raise TestError(f"{TOO_MUCH}: the nodes inside ask for too much to approve at once; test fewer "
                             "of them together")
         return text
+
+    def inside_text(self, spec: MasterSpec, need: dict) -> str:
+        """One `Inside: <path> (<label>): ...` line per node inside with a need, whole: the box
+        test's page and the master proposal's page both show them."""
+        inside = {i.path: i for i in self._inside(spec)}
+        lines = ""
+        for path, inner_need in need["nodes"].items():
+            inner = inside[path]
+            lines += f"Inside: {path} ({_flat(inner.label, TITLE_MAX)}): " + self._need_text(inner.spec, inner_need)
+        return lines
 
     def _need_text(self, spec: LibrarySpec, need: dict) -> str:
         """What one node inside a box asks for, whole: its asks of this machine, keys and services."""
