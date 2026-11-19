@@ -37,6 +37,7 @@ def _flat(text: str, limit: int | None = None) -> str:
 
 TITLE_MAX, REACH_MAX, WHY_MAX, SECRETS_MAX, PACKAGES_MAX, FOLDER_MAX = 80, 300, 300, 300, 600, 300
 SERVICES_MAX = 600
+SITES_MAX = 300  # a new service's sites on the phone page; the dashboard shows them all
 
 
 CONFLICT_NOTE = "exists already; the node will use the existing price"
@@ -554,6 +555,8 @@ class ProposalService:
                 parts.append(f"{name}: {CONFLICT_NOTE}")
                 continue
             new = " (new)" if e["state"] == "new" else ""
+            # A new service's sites are written on approval: the owner sees them first.
+            sites = f", sites: {clip(', '.join(e.get('sites') or []), SITES_MAX) or 'none'}" if new else ""
             provider = ""
             if e.get("provider_kind") is not None:
                 provider = _flat(e["provider_title"], TITLE_MAX) + (" (new)" if e["provider_state"] == "new" else "")
@@ -562,7 +565,7 @@ class ProposalService:
                 rate = ("no price, cannot start pods" if e.get("price") is None
                         else f"{_money(e['price'])}/h, started and stopped by TeamAI")
                 parts.append(f"{name}{new}: {provider} {gpu.get('count', 1)}× "
-                             f"{_flat(str(gpu.get('type', '')), TITLE_MAX)}, {rate}")
+                             f"{_flat(str(gpu.get('type', '')), TITLE_MAX)}, {rate}{sites}")
                 continue
             if e.get("price") is None:
                 price = "no price"
@@ -571,7 +574,7 @@ class ProposalService:
             else:
                 per = f"{e['per']} " if e["per"] != 1 else ""
                 price = f"{_money(e['price'])} per {per}{_flat(e['unit'] or '')}"
-            parts.append(f"{name}{new}, {price}{', provider ' + provider if provider else ''}")
+            parts.append(f"{name}{new}, {price}{', provider ' + provider if provider else ''}{sites}")
         # Whole entries only: one that does not fit is counted, never cut in half.
         for kept in range(len(parts), -1, -1):
             text = "; ".join(parts[:kept])
