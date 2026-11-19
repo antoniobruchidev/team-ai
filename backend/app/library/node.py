@@ -295,6 +295,9 @@ class DraftNodeType(LibraryNodeType):
         return {"network": False, "lan": False, "host_ports": [], "on_reach": on_reach,
                 "hosts": cat.sites_of(spec.services) if cat is not None else []}
 
+    def _check_services(self) -> None:
+        pass  # a draft may list a service the proposal brings in new_services: an unknown id gives it nothing
+
     def _pod_services(self) -> set[str]:
         return super()._pod_services() if self.keys else set()  # a pod is paid: it waits for approval
 

@@ -200,3 +200,13 @@ async def test_spend_on_a_local_service_warns(tmp_path, monkeypatch):
     ctx = LCtx()
     await t.run(ctx, {"repo": "a"}, t.Config())
     assert ctx.warnings == ["redis is a local service: nothing to spend"] and ctx.spent == []
+
+
+async def test_a_draft_listing_an_uncatalogued_service_runs_without_it(tmp_path, monkeypatch):
+    # The Operator tests a node before proposing the service it uses (new_services): the draft
+    # runs, and the unknown id gives it no local service and no key.
+    cat, secrets, calls = _local_setup(tmp_path, monkeypatch)
+    t = DraftNodeType(make(code="out = 1", services=["nope"]), 1, FakeEnvs(), secrets, cat, keys=True)
+    await t.run(LCtx(), {"repo": "a"}, t.Config())
+    assert calls[0]["local"] == {}
+    assert calls[0]["secrets"] == {}
