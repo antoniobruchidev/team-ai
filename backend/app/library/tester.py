@@ -214,6 +214,18 @@ class Tester:
             return []
         return self._overlaps(spec, self.approval_needed(spec, draft=type_key is None) or {})
 
+    def storage_reads(self, slug: str, body: dict) -> list[dict]:
+        """The real folders a stored test reads, for the canvas card; [] when the test names none or
+        can no longer be given them."""
+        try:
+            request = TestRequest.model_validate(body)
+            if not request.storage:
+                return []
+            spec, _ = self._target(request)
+            return [asdict(r) for r in self._check_storage(slug, spec, request)]
+        except (TestError, ValidationError):
+            return []
+
     def approval_needed(self, spec: LibrarySpec, *, draft: bool = False, reads: Sequence[StorageRead] = ()) -> dict | None:
         """What makes the owner decide first: keys the node would be handed, a service with a key,
         a price above 0 or a RunPod provider, a real Storage folder it reads (`reads`), and for a

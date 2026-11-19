@@ -231,12 +231,15 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
         "values; expected maps output names to one rule each: {equals}, {contains}, {matches} (a "
         "full-match regex), {present: true} or {schema} (a JSON Schema the value must satisfy: use it "
         "to check the shape of what a service answered). sites: the sites you expect it to reach; "
-        "reaching any other fails the test. Free tests start at once; a test that needs a key or calls "
+        "reaching any other fails the test. storage: {port: Storage node id}. Storage ports you name read "
+        "that Storage node of this workflow, read-only, after the owner approves; every other Storage "
+        "port gets an empty scratch folder, listed in `written` and then deleted. Free tests start at once; a test that needs a key or calls "
         "a paid service waits for the owner. The result arrives as a test wake; read it with get_test.",
         _schema({"inputs": {"type": "object"}, "expected": {"type": "object"},
                  "spec": {"type": "object"},
                  "library": _schema({"name": _STR, "version": _INT}, ("name", "version")),
-                 "config": {"type": "object"}, "sites": {"type": "array", "items": _STR}},
+                 "config": {"type": "object"}, "sites": {"type": "array", "items": _STR},
+                 "storage": {"type": "object", "additionalProperties": _STR}},
                 ("inputs", "expected")),
         True,
     ),
@@ -729,7 +732,7 @@ class HarnessMcp:
 
     async def tool_run_test(
         self, inputs: dict, expected: dict, spec: dict | None = None, library: dict | None = None,
-        config: dict | None = None, sites: list | None = None,
+        config: dict | None = None, sites: list | None = None, storage: dict | None = None,
     ) -> dict:
         target = {k: v for k, v in (("spec", spec), ("library", library)) if v is not None}
         body: dict = {"target": target, "inputs": inputs, "expected": expected}
@@ -737,6 +740,8 @@ class HarnessMcp:
             body["config"] = config
         if sites is not None:
             body["sites"] = sites
+        if storage is not None:
+            body["storage"] = storage
         return await self._req("POST", f"{self._wf_path}/tests", json=body)
 
     async def tool_get_test(self, id: int) -> dict:

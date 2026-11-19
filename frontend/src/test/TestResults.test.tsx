@@ -50,6 +50,29 @@ describe('TestResults', () => {
     expect(within(screen.getByTestId('tr-out-label')).getByText('contains "ok"')).toBeInTheDocument()
   })
 
+  it('lists the files the node wrote to scratch, per port, with sizes', () => {
+    const t = record({
+      written: {
+        out_dir: [{ name: 'a.txt', size: 5 }, { name: 'b.bin', size: 2048 }, { more: 3 }],
+        empty: [],
+      },
+    })
+    render(<TestResults test={t} />)
+    const w = within(screen.getByTestId('tr-written'))
+    expect(w.getByText('Wrote to scratch (deleted after the test)')).toBeInTheDocument()
+    const port = within(screen.getByTestId('tr-written-out_dir'))
+    expect(port.getByText('a.txt')).toBeInTheDocument()
+    expect(port.getByText(/5 B/)).toBeInTheDocument()
+    expect(port.getByText(/2\.0 KB/)).toBeInTheDocument()
+    expect(port.getByText('and 3 more')).toBeInTheDocument()
+    expect(within(screen.getByTestId('tr-written-empty')).getByText('nothing written')).toBeInTheDocument()
+  })
+
+  it('shows no written list when the test wrote nothing or recorded none', () => {
+    render(<TestResults test={record({ written: {} })} />)
+    expect(screen.queryByTestId('tr-written')).toBeNull()
+  })
+
   it('marks a failed output and counts it', () => {
     const t = record({
       status: 'failed',

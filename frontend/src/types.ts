@@ -444,6 +444,10 @@ export interface TestRecord {
   /** A waiting test's lines on where it reaches a local service directly (a port, the home network
    * or a key it names), as the approval page has them; only the waiting list carries it. */
   overlaps?: string[]
+  /** The real Storage folders a waiting test reads (read-only); only the waiting list carries it. */
+  storage_reads?: TestStorageRead[]
+  /** What the node wrote to its scratch Storage folders, per port; a last entry `{more}` counts files not listed. */
+  written?: TestWritten
   error: string | null
   cost: number | null
   created: number
@@ -451,6 +455,15 @@ export interface TestRecord {
   via: string | null
   finished_at: number | null
 }
+
+export interface TestStorageRead {
+  port: string
+  storage_id: string
+  title: string
+  kind: 'managed' | 'folder' | string
+}
+
+export type TestWritten = Record<string, ({ name: string; size: number } | { more: number })[]>
 
 /** The test a node proposal carries (what the proposal row shows of it). */
 export interface ProposalTest {
@@ -462,6 +475,7 @@ export interface ProposalTest {
   outputs?: Record<string, unknown> | null
   reached?: TestReached[] | null
   granted?: TestGranted | null
+  written?: TestWritten
   log?: string | null
   cost?: number | null
 }

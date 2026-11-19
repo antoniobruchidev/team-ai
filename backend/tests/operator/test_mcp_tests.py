@@ -36,6 +36,18 @@ async def test_run_test_posts_the_body():
                                "expected": {"out": {"present": True}}, "config": {"k": 1}}
 
 
+async def test_run_test_passes_the_storage_ports_it_reads():
+    rec = _Recorder()
+    mcp = HarnessMcp(rec, "flow", None)
+    await mcp.tool_run_test({}, {"out": {"present": True}}, spec=SPEC, storage={"media": "s1"})
+    assert rec.calls[0][2]["storage"] == {"media": "s1"}
+    desc, schema, _ = TOOLS["run_test"]
+    assert schema["properties"]["storage"] == {"type": "object", "additionalProperties": {"type": "string"}}
+    assert ("Storage ports you name read that Storage node of this workflow, read-only, after the owner "
+            "approves; every other Storage port gets an empty scratch folder, listed in `written` and "
+            "then deleted.") in desc
+
+
 async def test_get_test_reads_it():
     rec = _Recorder(200, {"id": 7, "status": "passed"})
     mcp = HarnessMcp(rec, "flow", None)

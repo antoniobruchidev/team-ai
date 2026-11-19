@@ -688,6 +688,10 @@ async def test_a_waiting_test_that_cannot_be_read_has_no_overlaps(w):
     assert w.tester.overlaps({"target": {"library": {"name": "gone", "version": 3}}}) == []
 
 
+async def test_a_waiting_test_that_names_no_storage_reads_none(w):
+    assert w.tester.storage_reads(SLUG, {"target": {}}) == []
+
+
 # --- storage -------------------------------------------------------------------
 
 
@@ -768,6 +772,8 @@ async def test_a_test_reading_real_storage_waits_and_the_page_names_it(w, tmp_pa
     [page] = w.escalations.opened
     assert "Reads your files: media ← Photos (a folder you chose), read-only. " in page["text"]
     assert str(tmp_path) not in page["text"]  # the path itself is never shown
+    assert w.tester.storage_reads(SLUG, req.model_dump(mode="json", by_alias=True, exclude_unset=True)) == [
+        {"port": "media", "storage_id": "s1", "title": "Photos", "kind": "folder"}]
     assert await w.tester.decide(started["id"], True, "telegram") is True
     row = await done(w, started["id"])
     assert row["status"] == "passed", row["error"]

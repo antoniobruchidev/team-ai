@@ -641,6 +641,23 @@ describe('Proposals with tests', () => {
     expect(section.getByText('REDIS_KEY is the key of Cache, not its test key.')).toBeInTheDocument()
   })
 
+  it('a waiting test names each real folder it reads, read-only', async () => {
+    serve([])
+    const t = {
+      ...waitingTest(16),
+      storage_reads: [
+        { port: 'media', storage_id: 's1', title: 'Photos', kind: 'folder' },
+        { port: 'cache', storage_id: 's2', title: 'Scratch', kind: 'managed' },
+      ],
+    }
+    vi.mocked(api.waitingTests).mockResolvedValue([t])
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 0' }))
+    const section = within(await screen.findByRole('region', { name: 'Tests waiting for you' }))
+    expect(section.getByText('Reads your files: media ← Photos (a folder you chose), read-only')).toBeInTheDocument()
+    expect(section.getByText('Reads your files: cache ← Scratch (managed folder), read-only')).toBeInTheDocument()
+  })
+
   it('a waiting test names a local service it uses as local, with where it is', async () => {
     serve([])
     vi.mocked(api.services).mockResolvedValue({

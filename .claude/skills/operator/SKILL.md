@@ -301,7 +301,7 @@ Test a node before you propose it.
   `get_library_version(name, version)`: it returns the whole spec, code included.
   Draft the new version from that, test the draft, then propose it.
 
-- `run_test(inputs, expected, spec?, library?, config?, sites?)` runs one node
+- `run_test(inputs, expected, spec?, library?, config?, sites?, storage?)` runs one node
   on its own. `spec` is the draft (the fields of `propose_node`, never
   published); `library` is `{name, version}` for an approved one. `expected`
   maps output names to one rule each: `{equals}`, `{contains}`, `{matches}` (a
@@ -313,6 +313,12 @@ Test a node before you propose it.
   most 3 tests of a workflow are open (running or waiting).
   A ready local service needs no approval; one that is not ready refuses
   the test, with the reason.
+- A node with Storage ports: name a port's Storage node in `storage`
+  (`{port: Storage node id}`) when it needs real files. That Storage node must
+  be in this workflow; the test reads it read-only and waits for the owner's
+  approval. Every other Storage port gets an empty scratch folder. What the
+  node writes goes to scratch and is listed in `written` (names and sizes, per
+  port) in `get_test`; nothing is saved.
 - A draft reaches only the sites of the services it declares, over HTTPS,
   through the proxy `HTTPS_PROXY` names. Libraries that honour it work; raw
   sockets do not. A draft that asks for `lan` or `host_ports` gets them only
