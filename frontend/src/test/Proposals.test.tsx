@@ -16,7 +16,7 @@ vi.mock('../api/client', async (importOriginal) => {
       workflowWaiting: vi.fn(),
       workflowLimits: vi.fn(),
       services: vi.fn(),
-      tests: vi.fn(),
+      waitingTests: vi.fn(),
       approveTest: vi.fn(),
       rejectTest: vi.fn(),
     },
@@ -56,9 +56,9 @@ function serve(pending: Proposal[], failed: Proposal[] = []) {
 
 beforeEach(() => {
   for (const f of Object.values(api)) vi.mocked(f).mockReset()
-  useApprovals.setState({ proposals: [], error: null })
+  useApprovals.setState({ proposals: [], waitingTests: [], error: null })
   useServices.setState({ data: null, error: null })
-  vi.mocked(api.tests).mockResolvedValue([])
+  vi.mocked(api.waitingTests).mockResolvedValue([])
   vi.mocked(api.services).mockResolvedValue({
     providers: [{ id: 'speechco', title: 'SpeechCo', kind: 'plain', key: 'SPEECH_KEY', source: 'local', key_state: 'set' }],
     services: [],
@@ -538,7 +538,6 @@ describe('Proposals with tests', () => {
   })
 
   it('a waiting test can be approved from the panel', async () => {
-    useWorkflow.setState({ workflow: { slug: 'wf', revision: 1 } as never })
     serve([])
     vi.mocked(api.services).mockResolvedValue({
       providers: [{ id: 'speechco', title: 'SpeechCo', kind: 'plain', key: 'SPEECH_KEY', source: 'local', key_state: 'set' }],
@@ -548,9 +547,9 @@ describe('Proposals with tests', () => {
       }],
       errors: [],
     })
-    vi.mocked(api.tests).mockResolvedValue([waitingTest(11)])
+    vi.mocked(api.waitingTests).mockResolvedValue([waitingTest(11)])
     vi.mocked(api.approveTest).mockImplementation(async () => {
-      vi.mocked(api.tests).mockResolvedValue([])
+      vi.mocked(api.waitingTests).mockResolvedValue([])
       return { ...waitingTest(11), status: 'running' }
     })
     render(<Proposals />)
@@ -566,12 +565,22 @@ describe('Proposals with tests', () => {
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Tests waiting for you' })).toBeNull())
   })
 
-  it('a waiting test can be rejected, and a 409 refreshes the list', async () => {
-    useWorkflow.setState({ workflow: { slug: 'wf', revision: 1 } as never })
+  it('a waiting test of a workflow that is not open raises the badge and shows in the panel', async () => {
+    useWorkflow.setState({ workflow: { slug: 'open-one', revision: 1 } as never })
     serve([])
-    vi.mocked(api.tests).mockResolvedValue([waitingTest(11)])
+    vi.mocked(api.waitingTests).mockResolvedValue([{ ...waitingTest(12), workflow_slug: 'elsewhere' }])
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    const section = within(await screen.findByRole('region', { name: 'Tests waiting for you' }))
+    expect(section.getByText(/Test #12 of elsewhere/)).toBeInTheDocument()
+    expect(screen.queryByText('Nothing is waiting for you.')).toBeNull()
+  })
+
+  it('a waiting test can be rejected, and a 409 refreshes the list', async () => {
+    serve([])
+    vi.mocked(api.waitingTests).mockResolvedValue([waitingTest(11)])
     vi.mocked(api.rejectTest).mockImplementation(async () => {
-      vi.mocked(api.tests).mockResolvedValue([])
+      vi.mocked(api.waitingTests).mockResolvedValue([])
       throw new ApiError(409, 'the test is not waiting for you')
     })
     render(<Proposals />)

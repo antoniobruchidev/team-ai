@@ -90,3 +90,29 @@ def test_list_is_the_workflows_recent_tests(client, operator):
     r = operator.get("/api/workflows/flow/tests")
     assert r.status_code == 200 and r.json() == []
     assert operator.get("/api/workflows/other/tests").status_code == 403
+
+
+def _add(client, slug, status):
+    return client.portal.call(client.app.state.run_store.test_add, slug, {"target": {}}, None, status)
+
+
+def test_owner_lists_the_waiting_tests_of_every_workflow(client):
+    a = _add(client, "flow", "waiting")
+    b = _add(client, "other", "waiting")
+    _add(client, "flow", "running")
+    r = client.get("/api/tests?status=waiting")
+    assert r.status_code == 200
+    assert [(t["id"], t["workflow_slug"]) for t in r.json()] == [(b, "other"), (a, "flow")]
+
+
+def test_operator_lists_only_its_own_waiting_tests(client, operator):
+    a = _add(client, "flow", "waiting")
+    _add(client, "other", "waiting")
+    r = operator.get("/api/tests?status=waiting")
+    assert r.status_code == 200
+    assert [t["id"] for t in r.json()] == [a]
+
+
+def test_only_waiting_can_be_listed_across_workflows(client):
+    assert client.get("/api/tests?status=passed").status_code == 400
+    assert client.get("/api/tests").status_code == 400

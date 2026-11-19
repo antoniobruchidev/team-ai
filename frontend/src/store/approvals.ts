@@ -1,11 +1,13 @@
 import { create } from 'zustand'
 import { api } from '../api/client'
-import type { Proposal } from '../types'
+import type { Proposal, TestRecord } from '../types'
 import { useWorkflow } from './workflow'
 
 interface ApprovalsState {
   /** Proposals waiting for the owner: pending, and failed ones (an install that can be retried). */
   proposals: Proposal[]
+  /** Node tests waiting for the owner's approval, in every workflow. */
+  waitingTests: TestRecord[]
   error: string | null
   /** Write approvals whose dialog was put away; a node card brings its own back. */
   hiddenWrites: number[]
@@ -18,17 +20,27 @@ interface ApprovalsState {
 
 export const useApprovals = create<ApprovalsState>((set, get) => ({
   proposals: [],
+  waitingTests: [],
   error: null,
   hiddenWrites: [],
   focusedWrite: null,
 
   refresh: async () => {
     try {
-      const [pending, failed] = await Promise.all([api.proposals('pending'), api.proposals('failed')])
+      const [pending, failed, waiting] = await Promise.all([
+        api.proposals('pending'),
+        api.proposals('failed'),
+        (async () => (await api.waitingTests()).filter((t) => t.status === 'waiting'))().catch(() => null),
+      ])
       const open = new Set([...pending, ...failed].map((p) => p.id))
       // One left the list: decided, on the canvas or the phone. An approval adds a library type or approves code.
       const settled = get().proposals.some((p) => !open.has(p.id))
-      set({ proposals: [...pending, ...failed].sort((a, b) => b.id - a.id), error: null })
+      set({
+        proposals: [...pending, ...failed].sort((a, b) => b.id - a.id),
+        // a failed fetch keeps the last list rather than hiding tests that still wait
+        ...(waiting ? { waitingTests: waiting.sort((a, b) => b.id - a.id) } : {}),
+        error: null,
+      })
       if (settled) void useWorkflow.getState().followApprovals()
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) })

@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { ApiError, api } from '../api/client'
 import { useApprovals } from '../store/approvals'
 import { useWorkflow } from '../store/workflow'
@@ -542,20 +542,12 @@ function ProposalsPanel({ onClose }: { onClose: () => void }) {
   const proposals = useApprovals((s) => s.proposals)
   const error = useApprovals((s) => s.error)
   const [selected, setSelected] = useState<number | null>(null)
-  const [waiting, setWaiting] = useState<TestRecord[]>([])
+  const waiting = useApprovals((s) => s.waitingTests)
+  const refresh = useApprovals((s) => s.refresh)
   const loadServices = useServices((s) => s.load)
-  const slugs = [...new Set([useWorkflow.getState().workflow?.slug, ...proposals.map((p) => p.workflow_slug)])].filter(
-    (s): s is string => !!s,
-  )
-  const slugKey = slugs.join('\n')
-  const loadWaiting = useCallback(async () => {
-    const lists = await Promise.all(slugKey.split('\n').filter(Boolean).map((s) => api.tests(s).catch(() => [] as TestRecord[])))
-    setWaiting(lists.flat().filter((t) => t.status === 'waiting').sort((a, b) => b.id - a.id))
-  }, [slugKey])
   useEffect(() => {
     void loadServices()
-    void loadWaiting()
-  }, [loadServices, loadWaiting])
+  }, [loadServices])
   return (
     <div className="hid-overlay">
       <div className="hid-dialog pp-dialog" role="dialog" aria-modal="true" aria-label="Proposals">
@@ -570,7 +562,7 @@ function ProposalsPanel({ onClose }: { onClose: () => void }) {
               <section className="pp-waiting-tests" aria-label="Tests waiting for you">
                 <div className="pp-services-head">Tests waiting for you</div>
                 {waiting.map((t) => (
-                  <WaitingTest key={t.id} test={t} onDecided={loadWaiting} />
+                  <WaitingTest key={t.id} test={t} onDecided={refresh} />
                 ))}
               </section>
             )}
@@ -597,7 +589,7 @@ function ProposalsPanel({ onClose }: { onClose: () => void }) {
 
 /** Top bar button counting the proposals that wait for the owner (polled); opens the panel. */
 export default function ProposalsBadge() {
-  const count = useApprovals((s) => s.proposals.length)
+  const count = useApprovals((s) => s.proposals.length + s.waitingTests.length)
   const refresh = useApprovals((s) => s.refresh)
   const [open, setOpen] = useState(false)
 

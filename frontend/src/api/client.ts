@@ -197,6 +197,8 @@ export const api = {
   /** Asks GitHub about the sent tickets; answers the ids that changed. */
   refreshTickets: () => request<number[]>('POST', '/api/tickets/refresh'),
   tests: (slug: string) => request<TestRecord[]>('GET', `/api/workflows/${enc(slug)}/tests`),
+  /** Every test waiting for the owner, in every workflow. */
+  waitingTests: () => request<TestRecord[]>('GET', '/api/tests?status=waiting'),
   test: (id: number) => request<TestRecord>('GET', `/api/tests/${id}`),
   approveTest: (id: number) => request<TestRecord>('POST', `/api/tests/${id}/approve`),
   rejectTest: (id: number) => request<TestRecord>('POST', `/api/tests/${id}/reject`),

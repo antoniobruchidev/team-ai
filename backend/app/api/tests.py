@@ -17,6 +17,17 @@ async def submit(
         raise HTTPException(400, str(exc))
 
 
+@router.get("/tests")
+async def waiting_tests(request: Request, status: str = "", p: Principal = Depends(principal)) -> list[dict]:
+    """The tests waiting for the owner, in every workflow (an operator sees its own workflow's)."""
+    if status != "waiting":
+        raise HTTPException(400, "only status=waiting can be listed")
+    rows = await request.app.state.run_store.test_waiting()
+    if p.kind == "operator":
+        rows = [r for r in rows if r["workflow_slug"] == p.slug]
+    return rows
+
+
 @router.get("/workflows/{slug}/tests")
 async def list_tests(slug: str, request: Request, p: Principal = Depends(principal)) -> list[dict]:
     if p.kind == "operator" and p.slug != slug:

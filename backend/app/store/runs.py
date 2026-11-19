@@ -122,6 +122,7 @@ CREATE TABLE IF NOT EXISTS node_tests (
     cost REAL NOT NULL DEFAULT 0, created REAL NOT NULL, decided_at REAL, via TEXT, finished_at REAL
 );
 CREATE INDEX IF NOT EXISTS node_tests_slug ON node_tests (workflow_slug, id);
+CREATE INDEX IF NOT EXISTS node_tests_status ON node_tests (status, id);
 """
 
 
@@ -1065,6 +1066,12 @@ class RunStore:
         async with self.db.execute(
             "SELECT * FROM node_tests WHERE workflow_slug = ? ORDER BY id DESC LIMIT ?", (slug, limit)
         ) as cur:
+            return [self._test_row(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def test_waiting(self) -> list[dict]:
+        """Every test waiting for the owner, newest first, across workflows."""
+        async with self.db.execute("SELECT * FROM node_tests WHERE status = 'waiting' ORDER BY id DESC") as cur:
             return [self._test_row(r) for r in await cur.fetchall()]
 
     @_serialized
