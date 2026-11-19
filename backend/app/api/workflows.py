@@ -150,15 +150,21 @@ async def put_workflow(
     wf, issues = validate(wf, request.app.state.registry)
     if any(i.level == "error" for i in issues):
         raise HTTPException(400, {"issues": [i.model_dump() for i in issues]})
-    wf = wf.model_copy(update={"revision": stored.revision + 1})
-    store.save(wf)
-    await _approve_owner_code(request, wf, p, stored)
-    doc = wf.model_dump(mode="json")
-    request.app.state.workflow_bus.publish(
-        slug,
-        {"type": "workflow_changed", "revision": wf.revision, "by": p.kind, "workflow": doc},
-    )
+    wf = await save_edit(request, stored, wf, p)
     return _result(*_with_waiting(request, wf, issues))
+
+
+async def save_edit(request: Request, stored: Workflow, wf: Workflow, p: Principal) -> Workflow:
+    """Save an edit of `stored` one revision on and tell the canvases following it."""
+    wf = wf.model_copy(update={"revision": stored.revision + 1})
+    request.app.state.workflow_store.save(wf)
+    await _approve_owner_code(request, wf, p, stored)
+    request.app.state.workflow_bus.publish(
+        wf.slug,
+        {"type": "workflow_changed", "revision": wf.revision, "by": p.kind,
+         "workflow": wf.model_dump(mode="json")},
+    )
+    return wf
 
 
 @router.delete("/workflows/{slug}", status_code=204, dependencies=[Depends(require_owner)])

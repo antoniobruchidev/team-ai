@@ -7,6 +7,8 @@ that loses a wire into a port that is not required runs without it."""
 
 from __future__ import annotations
 
+import random
+import string
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -144,7 +146,7 @@ def _unique(edges: list[Edge]) -> list[Edge]:
     seen: dict[str, Edge] = {}
     for e in edges:
         if e.id in seen:
-            if (seen[e.id].kind, seen[e.id].back) == (e.kind, e.back):
+            if seen[e.id].model_dump(exclude={"id"}) == e.model_dump(exclude={"id"}):
                 continue
             k = 2
             while f"{e.id}#{k}" in seen:
@@ -271,3 +273,155 @@ def _unpack(nodes: list[Node], edges: list[Edge], registry: Registry, wired_from
         new_edges.extend(_edge(s, sp, t, tp, e) for s, sp in sources(e) for t, tp in targets(e)
                          if t not in out.skipped)
     return new_nodes, _unique(new_edges), out
+
+
+# --- Group and ungroup: edits to a saved workflow -------------------------------------------
+
+
+def _new_id(prefix: str, taken: set[str]) -> str:
+    """The canvas's scheme for a new node: `<type>-` and five base-36 characters."""
+    alphabet = string.ascii_lowercase + string.digits
+    while (nid := f"{prefix}-{''.join(random.choices(alphabet, k=5))}") in taken:
+        pass
+    return nid
+
+
+def _free(name: str, taken: set[str]) -> str:
+    """`name`, or on a clash `name-2`, `name-3`…"""
+    if name not in taken:
+        return name
+    k = 2
+    while f"{name}-{k}" in taken:
+        k += 1
+    return f"{name}-{k}"
+
+
+def _wire_id(source: str, source_port: str, target: str, target_port: str) -> str:
+    """The canvas's id for a wire it connects."""
+    return f"{source}:{source_port}->{target}:{target_port}"
+
+
+def _port_type(node: Node, port: str, registry: Registry, *, output: bool) -> PortType:
+    try:
+        inputs, outputs = registry.ports_for(node.type, node.config)
+    except (KeyError, ValueError):
+        return "any"
+    return next((p.type for p in (outputs if output else inputs) if p.name == port), "any")
+
+
+def group(wf: Workflow, node_ids: list[str], registry: Registry, *, title: str = "") -> tuple[Workflow, str]:
+    """Put the selected nodes into one new `group` box at the selection's centre. Data wires that
+    cross the selection's edge become the box's inputs and outputs; a Storage node stays outside,
+    still wired. Returns the new workflow and the box id."""
+    nodes = {n.id: n for n in wf.nodes}
+    if missing := [nid for nid in node_ids if nid not in nodes]:
+        raise UnpackError(f"no node {missing[0]}")
+    chosen = set(node_ids)
+    picked = [n for n in wf.nodes if n.id in chosen and n.type != "storage"]
+    if len(picked) < 2:
+        raise UnpackError("select two or more nodes")
+    for n in picked:
+        if n.type in NEVER_INSIDE:
+            raise UnpackError(f"{n.title or n.id} cannot go in a box")
+    inside = {n.id for n in picked}
+    crossing = [e for e in wf.edges if (e.source in inside) != (e.target in inside)]
+    for e in crossing:
+        if e.kind == "tool":
+            raise UnpackError(f"a tool wire crosses the selection: {e.id}")
+        if _is_back_edge(e, nodes):
+            raise UnpackError(f"a loop's back wire crosses the selection: {e.id}")
+
+    box_id = _new_id(GROUP_TYPE, set(nodes))
+    xs, ys = [n.position.x for n in picked], [n.position.y for n in picked]
+    centre = Position(x=(min(xs) + max(xs)) / 2, y=(min(ys) + max(ys)) / 2)
+
+    # Keyed by the outside source (inputs) or the inner source (outputs): one port per source.
+    inputs: dict[Target, BoxInput] = {}
+    input_wires: dict[Target, list[Edge]] = {}
+    outputs: dict[Target, BoxOutput] = {}
+    outer: list[Edge] = []
+    for e in crossing:
+        key = (e.source, e.source_port)
+        if e.target in inside:
+            if key not in inputs:
+                inputs[key] = BoxInput(
+                    name=_free(e.target_port, {i.name for i in inputs.values()}),
+                    type=_port_type(nodes[e.target], e.target_port, registry, output=False),
+                    targets=[])
+                input_wires[key] = []
+            if (e.target, e.target_port) not in inputs[key].targets:
+                inputs[key].targets.append((e.target, e.target_port))
+            input_wires[key].append(e)
+        else:
+            if key not in outputs:
+                outputs[key] = BoxOutput(
+                    name=_free(e.source_port, {o.name for o in outputs.values()}),
+                    type=_port_type(nodes[e.source], e.source_port, registry, output=True),
+                    node=e.source, port=e.source_port)
+            # One wire per outside target: it keeps its id, so ungroup gives it back.
+            outer.append(e.model_copy(update={"source": box_id, "source_port": outputs[key].name}))
+    for key, wires in input_wires.items():
+        name = inputs[key].name
+        # A wire into one inner port keeps its id; a shared source gets one new wire.
+        wid = wires[0].id if len(wires) == 1 else _wire_id(*key, box_id, name)
+        outer.append(wires[0].model_copy(update={"id": wid, "target": box_id, "target_port": name}))
+
+    graph = InnerGraph(
+        nodes=[n.model_copy(update={"position": Position(x=n.position.x - centre.x, y=n.position.y - centre.y)})
+               for n in picked],
+        edges=[e for e in wf.edges if e.source in inside and e.target in inside],
+        inputs=list(inputs.values()),
+        outputs=list(outputs.values()),
+    )
+    box = Node(id=box_id, type=GROUP_TYPE, title=title or "Group", position=centre,
+               config=graph.model_dump(mode="json"))
+    return wf.model_copy(update={
+        "nodes": [*(n for n in wf.nodes if n.id not in inside), box],
+        "edges": [*(e for e in wf.edges if e.source not in inside and e.target not in inside), *outer],
+    }), box_id
+
+
+def ungroup(wf: Workflow, box_id: str, registry: Registry) -> Workflow:
+    """Put a box's inner nodes back on the canvas, at the box's position plus their offsets, wired
+    as they were; the box goes. An inner id that clashes gets `-2`, `-3`…, and its wires follow."""
+    box = next((n for n in wf.nodes if n.id == box_id), None)
+    if box is None:
+        raise UnpackError(f"no node {box_id}")
+    graph = graph_of(box, registry)
+    if graph is None:
+        raise UnpackError(f"{box.title or box.id} is not a box")
+
+    taken = {n.id for n in wf.nodes if n.id != box_id}
+    rename: dict[str, str] = {}
+    for n in graph.nodes:
+        rename[n.id] = _free(n.id, taken)
+        taken.add(rename[n.id])
+    placed = [n.model_copy(update={"id": rename[n.id], "position": Position(
+        x=box.position.x + n.position.x, y=box.position.y + n.position.y)}) for n in graph.nodes]
+    inputs = {i.name: [(rename[t], port) for t, port in i.targets] for i in graph.inputs}
+    outputs = {o.name: (rename[o.node], o.port) for o in graph.outputs}
+
+    def follow(e: Edge, sources: list[Target], targets: list[Target]) -> list[Edge]:
+        """The wire rewired to its new ends. An id in the canvas scheme follows its ends; any other
+        id is kept while the wire stays one wire."""
+        canvas = e.id == _wire_id(e.source, e.source_port, e.target, e.target_port)
+        keep = not canvas and len(sources) * len(targets) == 1
+        return [e.model_copy(update={"id": e.id if keep else _wire_id(s, sp, t, tp), "source": s,
+                                     "source_port": sp, "target": t, "target_port": tp})
+                for s, sp in sources for t, tp in targets]
+
+    edges: list[Edge] = []
+    for e in wf.edges:
+        if box_id not in (e.source, e.target):
+            edges.append(e)
+            continue
+        sources = [outputs[e.source_port]] if e.source == box_id and e.source_port in outputs else (
+            [] if e.source == box_id else [(e.source, e.source_port)])
+        targets = inputs.get(e.target_port, []) if e.target == box_id else [(e.target, e.target_port)]
+        edges.extend(follow(e, sources, targets))
+    for e in graph.edges:
+        edges.extend(follow(e, [(rename[e.source], e.source_port)], [(rename[e.target], e.target_port)]))
+    return wf.model_copy(update={
+        "nodes": [*(n for n in wf.nodes if n.id != box_id), *placed],
+        "edges": _unique(edges),
+    })
