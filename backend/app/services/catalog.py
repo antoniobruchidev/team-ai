@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-import re
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Literal, Self
@@ -9,25 +8,10 @@ from typing import Literal, Self
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.services.names import SERVICE_ID, _secret_name, _slug  # noqa: F401
 from app.services.sites import MAX_SITES, site_problem
-from app.store.secrets import SECRET_NAME
 
 Source = Literal["shared", "local"]
-
-SERVICE_ID = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-
-
-def _secret_name(v: str | None) -> str | None:
-    if v is not None and not SECRET_NAME.match(v):
-        raise ValueError("key must be a secret name: capital letters, digits and underscores")
-    return v
-
-
-def _slug(v: str) -> str:
-    if not SERVICE_ID.match(v):
-        raise ValueError("id must be a slug: lower-case letters, digits and hyphens")
-    return v
-
 
 class GpuSpec(BaseModel):
     """The one GPU configuration a RunPod service starts: a RunPod GPU type id and how many."""
