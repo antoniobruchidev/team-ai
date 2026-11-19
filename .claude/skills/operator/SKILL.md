@@ -30,7 +30,7 @@ you in a terminal pane on the canvas and edits the same graph beside you.
 
 Read: `get_workflow`, `get_node_types`, `get_run(run_id)`, `list_runs`,
 `node_history(node_id)`, `get_mode`, `get_library`, `get_proposal(id)`,
-`list_storage(node_id)`.
+`list_storage(node_id)`, `list_families`, `get_family(family)`.
 
 Write: `add_node(type, config?, title?, position?)` returns the id;
 `update_node(id, config?, title?, notes?, position?)` replaces `config` whole,
@@ -38,12 +38,13 @@ so pass the full config; `remove_node(id)`; `connect(source, source_port,
 target, target_port, back?)`; `disconnect(edge_id)`; `start_run(step?)`;
 `step_run(run_id)`; `stop_run(run_id)`; `apply_to_run(run_id)`;
 `answer(run_id, node_id, value)` for a waiting Human input node;
-`emit(run_id, port, value)`; `done(run_id)`.
+`emit(run_id, port, value)`; `done(run_id)`; `use_version(id, version)`.
 
 Proposals (write): `propose_code(node_id, why, reach, effect)` and
 `propose_node(name, title, description, inputs, outputs, code, effect, why,
 reach, config_schema?, secrets?, packages?, replaces?, new_providers?,
-timeout_minutes?)` and `propose_limits(budget_usd, ceiling_usd, reason)`. See
+timeout_minutes?, family?, variant?, family_description?)`,
+`propose_registry(assign, families, reason)` and `propose_limits(budget_usd, ceiling_usd, reason)`. See
 "Building what the goal needs" and "Limits".
 
 Limits and history (read-only, so present in `monitor` too): `get_limits()`
@@ -171,6 +172,33 @@ waiting.
 **`waiting_input`.** Never answer a Human input on your own initiative. If the
 owner is away (`monitor`), page them with `notify(text, escalate=true, run_id)`
 and wait for their `telegram` wake, then `relay` it.
+
+## Registry
+
+Library nodes sit in a registry: a **family** says what a node does, a
+**variant** says which service or flavour it uses. A version shows as
+`family[variant][vN]`, for example `image-render[comfyui][v2]`.
+
+- **Find a node.** `list_families` first, then `get_family(family)` for every
+  variant and version. Use these before `get_library` when you look for a
+  capability.
+- **Name a new node.** `propose_node` needs `family` and `variant`, both
+  slugs (lower-case letters, digits, hyphens). The family names what the node
+  does (`image-render`), the variant the service or flavour (`comfyui`).
+  `family_description` (one line) goes only with a new family. Reuse a family
+  that fits. A pair another node holds already is refused.
+- **A new version** (`replaces`) may leave `family` and `variant` out. If you
+  give them they must match the node's own. A node still `unsorted` is sorted
+  by giving them.
+- **Sort what exists.** Nodes in the family `unsorted` are sorted with
+  `propose_registry(assign, families, reason)`: `assign` maps each library
+  name to `{family, variant}`, `families` gives a description for each new
+  family. Send many nodes in one proposal. The owner approves it.
+- **Versions.** A workflow stays on the version it uses. The canvas shows a
+  newer one with a `Use vN` button, and nothing moves by itself.
+  `use_version(id, version)` moves a node of this workflow to another version
+  of the same library node. It is a direct graph edit (edit mode), not a
+  proposal.
 
 ## Building what the goal needs
 

@@ -19,6 +19,16 @@ Library code runs in a killable subprocess like the Python node's, with `inputs`
 - **Files.** Code can no longer read or write the disk by itself. Wire a Storage node to an input and that input's value is the path where the folder is mounted, `/storage/<input name>`. Library code that read a `root` config folder needs a new version that reads from a Storage input.
 - **Errors.** A run's error names the limit: `out of memory (limit 1 GB)`, `out of memory (all sandboxes together, limit 12 GB)`, `too many processes (limit 64)`, `timed out after 300 s`, `scratch space full (limit 512 MB)`, `storage full (limit 10 GB)`, `sandbox unavailable: <reason>`, `sandbox unavailable: no network helper (install passt)`.
 
+## Registry names
+
+Every library node has a registry name, `family[variant][vN]`, for example `image-render[comfyui][v2]`. The family says what the node does. The variant says which service or flavour it uses. Both are slugs: lower-case letters, digits and hyphens. A family has a one-line description. Each family and variant pair belongs to one node.
+
+- **Where it shows.** The Library view groups nodes by family and variant and shows each registry name. `GET /api/library/registry` returns the same grouping. The Operator finds nodes with `list_families` and `get_family`.
+- **Pinning.** A workflow stays on the version it uses. When a newer version exists the node's card shows a `Use vN` button. Nothing moves by itself. The Operator can move a node with `use_version`, which is an ordinary edit, not a proposal.
+- **New nodes.** A proposal for a new node must name a family and variant, and a description when the family is new. The proposal card shows the registry name it would get, and approving it writes the name. A proposal for a new version may leave them out; if it gives them they must match the node's own. A pair that another node holds already is refused.
+- **The `unsorted` family.** Nodes saved before the registry have no name yet. They sit in the family `unsorted`, each as its own variant. It is not a real family, so nobody can propose it.
+- **Sorting.** A new version of an unsorted node can sort it, by naming a family and variant. The Operator can also sort many nodes at once with a registry proposal. It lists each node's family and variant and why. It waits for your approval, and nothing is sorted until you approve. A node that has a registry name keeps it.
+
 ## Guard node
 
 A Guard watches values and stops the run when a rule trips. Its config lists `inputs` (the names of its input ports, wired from the values to watch) and `rules`, each with an `expression` over those names (e.g. `cost > 5`, evaluated like a Condition expression), a `message`, and optionally `window_s` and `count` (both or neither): the rule trips when the expression is true `count` times within `window_s` seconds (by default once). The first trip is the only one per run: it stops the run with the reason `guard:<message>`, wakes the Operator with a `guard` wake, and pages you over Telegram until you acknowledge.
