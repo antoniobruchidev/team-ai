@@ -139,8 +139,9 @@ the home network.
   today); the owner approves it there. *(My call.)*
 - Package installs for a draft's `packages` reach PyPI only, as a built-in service.
   *(My call.)*
-- Draft tests never get `lan` or `host_ports`, whatever the node asks for: no home network,
-  no ports on this machine. Approved nodes keep what their approved spec grants. *(My call.)*
+- Draft tests get `lan` or `host_ports` only when the owner approves that test, after seeing its
+  code and what it asks for; drafts that do not ask stay sites-only. *(Owner's decision, 2026-11-19.)*
+  Approved nodes keep what their approved spec grants.
 - "Only these hosts" is for tests at first. Workflow runs keep today's network behaviour until
   decided otherwise. *(My call.)*
 

@@ -2,6 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.library.proposals import Case, CodeProposal, NodeProposal
+from tests.library.passed_test import passed_test_id
 
 
 def test_case_needs_a_long_why_a_reach_and_an_effect():
@@ -15,7 +16,9 @@ def test_case_needs_a_long_why_a_reach_and_an_effect():
 def test_a_node_proposal_replaces_nothing_by_default():
     spec = {"name": "a", "title": "A", "description": "d", "inputs": [], "outputs": [], "effect": "read", "code": ""}
     case = {"why": "x" * 200, "reach": "api", "effect": "read"}
-    assert NodeProposal(case=case, spec=spec).replaces is None
+    assert NodeProposal(case=case, spec=spec, test_id=1).replaces is None
+    with pytest.raises(ValidationError):
+        NodeProposal(case=case, spec=spec)  # a node proposal names its test
     assert CodeProposal(case=case, node_id="n").node_id == "n"
 
 
@@ -113,6 +116,7 @@ def _registry_pair(spec) -> dict:
 
 def _node(operator, spec=None, **kw):
     spec = spec or _SPEC
+    kw.setdefault("test_id", passed_test_id(operator, "flow", spec))
     return operator.post("/api/workflows/flow/proposals",
                          json={"kind": "node", "case": _CASE, "spec": spec, **_registry_pair(spec), **kw})
 
@@ -186,9 +190,39 @@ def test_phone_page_lists_each_service_with_its_price(svc_client, operator):
     r = _node(operator, spec=spec, new_services={"pdf-parse": _DEF, "render": {"title": "Render", "charge": "hour", "price": 9.0}})
     assert r.status_code == 201, r.text
     text = _page(svc_client)
-    assert ("Services: PDF parsing (new), $1.50 per 1000 page; RunPod GPU, $0.69 per hour; "
+    assert ("Services: PDF parsing (new), $1.50 per 1000 page, sites: none; RunPod GPU, $0.69 per hour; "
             "Render: exists already; the node will use the existing price; Free tier, no price. ") in text
     assert text.index("Services: ") < text.index("Node: ")
+
+
+def test_phone_page_names_the_sites_of_each_new_service(svc_client, operator):
+    from app.library.proposals import SERVICES_MAX
+    from app.operator.escalation import MAX_TEXT
+    svc_client.app.state.service_store.add_if_missing(
+        "have", {"title": "Have", "charge": "hour", "price": 2.0, "sites": ["old.example.org"]})
+    spec = {**_SPEC, "services": ["pdf-parse", "have", "bare"]}
+    r = _node(operator, spec=spec, new_services={
+        "pdf-parse": {**_DEF, "sites": ["api.example.com", "*.example.org"]},
+        "bare": {"title": "Bare", "charge": "hour", "price": 1.0}})
+    assert r.status_code == 201, r.text
+    text = _page(svc_client)
+    assert ("Services: PDF parsing (new), $1.50 per 1000 page, sites: api.example.com, *.example.org; "
+            "Have, $2.00 per hour; Bare (new), $1.00 per hour, sites: none. ") in text
+    seg = text.split("Services: ")[1].split(". Node: ")[0]
+    assert len(seg) <= SERVICES_MAX and len(text) <= MAX_TEXT
+
+
+def test_phone_page_with_many_long_new_sites_holds_the_page_limit(svc_client, operator):
+    from app.library.proposals import SERVICES_MAX
+    from app.services.sites import MAX_SITES
+    sites = [f"{'s' * 50}{n}.example.com" for n in range(MAX_SITES)]
+    new = {f"svc-{i}": {"title": f"Service {i}", "charge": "hour", "price": 1.0, "sites": sites} for i in range(3)}
+    r = _node(operator, spec={**_SPEC, "services": list(new)}, new_services=new)
+    assert r.status_code == 201, r.text
+    seg = _page(svc_client).split("Services: ")[1].split(". Node: ")[0]
+    assert len(seg) <= SERVICES_MAX
+    assert seg.startswith(f"Service 0 (new), $1.00 per hour, sites: {sites[0]}, ") and "…" in seg
+    assert seg.endswith("more (see the proposal in the dashboard)")
 
 
 def test_approve_after_a_declared_service_was_deleted(svc_client, operator):

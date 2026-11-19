@@ -16,6 +16,9 @@ vi.mock('../api/client', async (importOriginal) => {
       workflowWaiting: vi.fn(),
       workflowLimits: vi.fn(),
       services: vi.fn(),
+      waitingTests: vi.fn(),
+      approveTest: vi.fn(),
+      rejectTest: vi.fn(),
     },
   }
 })
@@ -31,7 +34,7 @@ import Proposals from '../components/Proposals'
 import { useApprovals } from '../store/approvals'
 import { useWorkflow } from '../store/workflow'
 import { useServices } from '../store/services'
-import type { Proposal } from '../types'
+import type { Proposal, TestRecord } from '../types'
 
 const CASE = { why: 'because '.repeat(30), reach: 'api.example.com', effect: 'read' as const }
 const SPEC = {
@@ -53,8 +56,9 @@ function serve(pending: Proposal[], failed: Proposal[] = []) {
 
 beforeEach(() => {
   for (const f of Object.values(api)) vi.mocked(f).mockReset()
-  useApprovals.setState({ proposals: [], error: null })
+  useApprovals.setState({ proposals: [], waitingTests: [], error: null })
   useServices.setState({ data: null, error: null })
+  vi.mocked(api.waitingTests).mockResolvedValue([])
   vi.mocked(api.services).mockResolvedValue({
     providers: [{ id: 'speechco', title: 'SpeechCo', kind: 'plain', key: 'SPEECH_KEY', source: 'local', key_state: 'set' }],
     services: [],
@@ -469,5 +473,175 @@ describe('Proposal providers and limits', () => {
     expect(added.textContent).toBe('podsStarts pods')
     const changed = screen.getByLabelText('Changed families')
     expect(changed.textContent).toBe('image-render"New words" (was "Old words")')
+  })
+})
+
+const PASSED_TEST = {
+  id: 9, status: 'passed' as const, inputs: { text: 'hi' }, expected: { out: { equals: 3 } },
+  checks: [{ output: 'out', expected: { equals: 3 }, actual: 3, ok: true, note: '' }],
+  outputs: { out: 3 }, reached: [], log: '', cost: 0,
+}
+
+const waitingTest = (id: number): TestRecord => ({
+  id, workflow_slug: 'wf', status: 'waiting', spec_hash: 'h', run_id: null, outputs: null, checks: null,
+  reached: null, log: null, error: null, cost: null, created: 1, decided_at: null, via: null, finished_at: null,
+  body: {
+    target: { spec: { ...SPEC, title: 'Speak', secrets: ['TOK'], services: ['tts'] } },
+    inputs: {}, expected: { out: { present: true } }, config: {},
+  },
+})
+
+describe('Proposals with tests', () => {
+  it('a node proposal shows its test results above Approve', async () => {
+    serve([node(2, { test: PASSED_TEST })])
+    vi.mocked(api.proposal).mockResolvedValue(node(2, { test: PASSED_TEST }))
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add node Shout/ }))
+    const status = await screen.findByText('Passed: 1/1 outputs as expected')
+    const approve = screen.getByRole('button', { name: 'Approve' })
+    expect(status.compareDocumentPosition(approve) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('says so when a node proposal has no test, or its test is gone', async () => {
+    serve([node(2, { test: null }), node(3, { test: { id: 5, status: 'missing' } })])
+    vi.mocked(api.proposal).mockImplementation(async (id) =>
+      id === 2 ? node(2, { test: null }) : node(3, { test: { id: 5, status: 'missing' } }),
+    )
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 2' }))
+    const items = await screen.findAllByRole('button', { name: /add node Shout/ })
+    await userEvent.click(items[1]) // newest first: #2
+    expect(await screen.findByText('No test: proposed before tests were required')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+    await userEvent.click((await screen.findAllByRole('button', { name: /add node Shout/ }))[0])
+    expect(await screen.findByText('Test #5 is no longer kept')).toBeInTheDocument()
+  })
+
+  it('a sites proposal shows the new and old sites', async () => {
+    const sites = {
+      ...code(4), kind: 'sites' as const, code: null,
+      body: { service: 'speechco-tts', sites: ['api.example.com', '*.example.org'], was: [], reason: 'it calls the api' },
+    }
+    serve([sites])
+    vi.mocked(api.proposal).mockResolvedValue(sites)
+    vi.mocked(api.approveProposal).mockResolvedValue({ ...sites, status: 'approved' })
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /Sites of speechco-tts/ }))
+    const now = within(await screen.findByRole('list', { name: 'New sites' }))
+    expect(now.getAllByRole('listitem').map((l) => l.textContent)).toEqual(['api.example.com', '*.example.org'])
+    expect(within(screen.getByRole('list', { name: 'Old sites' })).getByText('none')).toBeInTheDocument()
+    expect(screen.getByText('it calls the api')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect(api.approveProposal).toHaveBeenCalledWith(4)
+  })
+
+  it('a waiting test can be approved from the panel', async () => {
+    serve([])
+    vi.mocked(api.services).mockResolvedValue({
+      providers: [{ id: 'speechco', title: 'SpeechCo', kind: 'plain', key: 'SPEECH_KEY', source: 'local', key_state: 'set' }],
+      services: [{
+        id: 'tts', title: 'Speech', charge: 'unit', unit: 'char', per: 1000, price: 0.5, key: null,
+        provider: 'speechco', sites: ['api.example.com'], source: 'local', key_state: 'set',
+      }],
+      errors: [],
+    })
+    vi.mocked(api.waitingTests).mockResolvedValue([waitingTest(11)])
+    vi.mocked(api.approveTest).mockImplementation(async () => {
+      vi.mocked(api.waitingTests).mockResolvedValue([])
+      return { ...waitingTest(11), status: 'running' }
+    })
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 0' }))
+    const section = within(await screen.findByRole('region', { name: 'Tests waiting for you' }))
+    expect(section.getByText(/Speak/)).toBeInTheDocument()
+    expect(section.getByText(/TOK/)).toBeInTheDocument()
+    expect(section.getByText(/SPEECH_KEY/)).toBeInTheDocument()
+    expect(await section.findByText(/\$0\.50 per 1000 char/)).toBeInTheDocument()
+    expect(section.getByText(/api\.example\.com/)).toBeInTheDocument()
+    await userEvent.click(section.getByRole('button', { name: 'Approve' }))
+    expect(api.approveTest).toHaveBeenCalledWith(11)
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Tests waiting for you' })).toBeNull())
+  })
+
+  it('a waiting test shows its code folded, its packages, network and sites, and what goes back', async () => {
+    serve([])
+    vi.mocked(api.services).mockResolvedValue({
+      providers: [],
+      services: [{
+        id: 'tts', title: 'Speech', charge: 'unit', unit: 'char', per: 1000, price: 0.5, key: 'TTS_KEY',
+        provider: null, sites: ['api.example.com'], source: 'local', key_state: 'set',
+      }],
+      errors: [],
+    })
+    const t = waitingTest(11)
+    t.body.target.spec = { ...t.body.target.spec!, network: true, code: 'print(secrets["TOK"][::-1])' }
+    vi.mocked(api.waitingTests).mockResolvedValue([t])
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 0' }))
+    const section = within(await screen.findByRole('region', { name: 'Tests waiting for you' }))
+    expect(section.getByText('Unreviewed code. Its outputs and log go back to the Operator.')).toBeInTheDocument()
+    const code = section.getByText('Code').closest('details')!
+    expect(code).not.toHaveAttribute('open')
+    expect(within(code).getByTestId('code')).toHaveTextContent('print(secrets["TOK"][::-1])')
+    await userEvent.click(section.getByText('Code'))
+    expect(code).toHaveAttribute('open')
+    expect(section.getByText('requests==2.32.3')).toBeInTheDocument()
+    expect(section.getByText('network: on')).toBeInTheDocument()
+    expect(within(section.getByTestId('pp-test-sites')).getByText('api.example.com')).toBeInTheDocument()
+  })
+
+  it("a waiting draft names the home network and this machine's ports it asks for", async () => {
+    serve([])
+    const t = waitingTest(14)
+    t.body.target.spec = { ...t.body.target.spec!, services: [], secrets: [], network: true, lan: true, host_ports: [11434, 6379] }
+    vi.mocked(api.waitingTests).mockResolvedValue([t])
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 0' }))
+    const section = within(await screen.findByRole('region', { name: 'Tests waiting for you' }))
+    expect(section.getByText('Home network')).toBeInTheDocument()
+    expect(section.getByText("This machine's ports: 11434, 6379")).toBeInTheDocument()
+    expect(section.getByText('Unreviewed code. Its outputs and log go back to the Operator.')).toBeInTheDocument()
+    expect(within(section.getByTestId('pp-test-sites')).getByText(/not limited/)).toBeInTheDocument()
+  })
+
+  it('a waiting library test without network says it has none', async () => {
+    serve([])
+    const t = waitingTest(13)
+    t.body.target = { library: { name: 'shout', version: 2 } }
+    vi.mocked(api.libraryVersion).mockResolvedValue({ spec: { ...SPEC, code: 'x = 1' }, version: 2 } as never)
+    vi.mocked(api.waitingTests).mockResolvedValue([t])
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 0' }))
+    const section = within(await screen.findByRole('region', { name: 'Tests waiting for you' }))
+    expect(await section.findByTestId('code')).toHaveTextContent('x = 1')
+    expect(within(section.getByTestId('pp-test-sites')).getByText('none: no network')).toBeInTheDocument()
+  })
+
+  it('a waiting test of a workflow that is not open raises the badge and shows in the panel', async () => {
+    useWorkflow.setState({ workflow: { slug: 'open-one', revision: 1 } as never })
+    serve([])
+    vi.mocked(api.waitingTests).mockResolvedValue([{ ...waitingTest(12), workflow_slug: 'elsewhere' }])
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    const section = within(await screen.findByRole('region', { name: 'Tests waiting for you' }))
+    expect(section.getByText(/Test #12 of elsewhere/)).toBeInTheDocument()
+    expect(screen.queryByText('Nothing is waiting for you.')).toBeNull()
+  })
+
+  it('a waiting test can be rejected, and a 409 refreshes the list', async () => {
+    serve([])
+    vi.mocked(api.waitingTests).mockResolvedValue([waitingTest(11)])
+    vi.mocked(api.rejectTest).mockImplementation(async () => {
+      vi.mocked(api.waitingTests).mockResolvedValue([])
+      throw new ApiError(409, 'the test is not waiting for you')
+    })
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 0' }))
+    const section = within(await screen.findByRole('region', { name: 'Tests waiting for you' }))
+    await userEvent.click(section.getByRole('button', { name: 'Reject' }))
+    expect(api.rejectTest).toHaveBeenCalledWith(11)
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Tests waiting for you' })).toBeNull())
   })
 })

@@ -17,7 +17,7 @@ function ServiceCard({ s, locked, openSettings }: { s: ServiceEntry; locked: boo
   const chip = SERVICE_KEY_CHIP[s.key_state]
   const name = s.title || s.id
   const save = () =>
-    void apply(api.putService(s.id, { title: s.title, charge: s.charge, unit: s.unit, per: s.per, price, key: s.key, provider: s.provider ?? null, gpu: s.gpu ?? null, file: s.source }))
+    void apply(api.putService(s.id, { title: s.title, charge: s.charge, unit: s.unit, per: s.per, price, key: s.key, provider: s.provider ?? null, gpu: s.gpu ?? null, sites: s.sites ?? [], file: s.source }))
   return (
     <div className="model-details" data-testid={`service-card-${s.id}`}>
       <div className="model-details-head">
@@ -41,6 +41,7 @@ function ServiceCard({ s, locked, openSettings }: { s: ServiceEntry; locked: boo
       ) : (
         <div>{servicePrice(s)}</div>
       )}
+      {s.sites && s.sites.length > 0 && <div>Sites: {s.sites.join(', ')}</div>}
       <button type="button" className="settings-ghost" onClick={openSettings}>
         open in Settings
       </button>

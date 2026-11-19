@@ -36,6 +36,7 @@ function ServiceEditor({ service, provider: preset, onClose }: { service?: Servi
   const [providerId, setProviderId] = useState(service?.provider ?? preset ?? '')
   const [gpuType, setGpuType] = useState(service?.gpu?.type ?? '')
   const [gpuCount, setGpuCount] = useState(String(service?.gpu?.count ?? 1))
+  const [sites, setSites] = useState((service?.sites ?? []).join('\n'))
   const [local, setLocal] = useState(service ? service.source === 'local' : true)
   const [key, setKey] = useState('')
   const [busy, setBusy] = useState(false)
@@ -62,6 +63,7 @@ function ServiceEditor({ service, provider: preset, onClose }: { service?: Servi
           key: under ? null : keyName.trim() || null,
           provider: under ? under.id : null,
           gpu: runpod ? { type: gpuType.trim(), count: countN } : null,
+          sites: sites.split('\n').map((x) => x.trim()).filter(Boolean),
           file: service ? service.source : file,
           create: !service,
         }),
@@ -136,6 +138,8 @@ function ServiceEditor({ service, provider: preset, onClose }: { service?: Servi
       )}
       <span className="settings-edit-label">Price</span>
       <PriceInput label="Price" value={price} errText={DOLLARS_ERR} onCommit={setPrice} onValidity={setPriceBad} />
+      <label htmlFor={`${id}-sites`}>Sites</label>
+      <textarea id={`${id}-sites`} rows={3} value={sites} placeholder="one per line, e.g. huggingface.co or *.proxy.runpod.net" onChange={(e) => setSites(e.target.value)} />
       {!under && (
         <>
           <label htmlFor={`${id}-keyname`}>Key name</label>

@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from app.api.identity import Principal, principal, require_owner, require_write
 from app.library.proposals import (
     CodeProposal, LimitsProposal, NodeProposal, ProposalDecided, ProposalError, ProposalNotFound,
-    RegistryProposal,
+    RegistryProposal, SitesProposal,
 )
 
 router = APIRouter()
@@ -28,13 +28,18 @@ class RegistryBody(RegistryProposal):
     kind: Literal["registry"]
 
 
+class SitesBody(SitesProposal):
+    kind: Literal["sites"]
+
+
 class Rejection(BaseModel):
     reason: str | None = None
 
 
 @router.post("/workflows/{slug}/proposals", status_code=201)
 async def submit(
-    slug: str, body: Annotated[CodeBody | NodeBody | LimitsBody | RegistryBody, Field(discriminator="kind")],
+    slug: str, body: Annotated[CodeBody | NodeBody | LimitsBody | RegistryBody | SitesBody,
+                Field(discriminator="kind")],
     request: Request, p: Principal = Depends(require_write()),
 ) -> dict:
     try:

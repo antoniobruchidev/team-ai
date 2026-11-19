@@ -54,7 +54,7 @@ def escalation_text(slug: str, text: str, run_id: str | None, n: int, kind: str 
 
 
 # Callback prefix of the approve/reject buttons per kind.
-DECISION_PREFIX = {"proposal": "prop", "write": "wr", "budget": "bud"}
+DECISION_PREFIX = {"proposal": "prop", "write": "wr", "budget": "bud", "test": "tst"}
 _KIND_BY_PREFIX = {v: k for k, v in DECISION_PREFIX.items()}
 
 

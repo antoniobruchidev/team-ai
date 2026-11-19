@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
+import shutil
 import sys
+import tempfile
 import threading
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
@@ -11,9 +14,72 @@ from typing import Any
 
 from app.nodes.base import NodeError, StorageMount
 from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox, mb_text
+from app.sandbox.hostproxy import PROXY_PORT, SOCKET_INSIDE, HostProxy
 from app.store.secrets import mask
 
-BOOTSTRAP = r'''
+# The first part of BOOTSTRAP: a hosts-only run has no network but loopback, and reaches the host proxy's unix
+# socket through 127.0.0.1:PROXY_PORT. It never writes anything (stdout carries the runner's protocol); a connection
+# that fails is just closed. Its threads are daemons, so they never keep the run alive.
+FORWARDER = r'''
+import os as _os, socket as _socket, threading as _threading
+
+def _teamai_pipe(src, dst):
+    try:
+        while True:
+            data = src.recv(65536)
+            if not data:
+                break
+            dst.sendall(data)
+    except OSError:
+        pass
+    try:
+        dst.shutdown(_socket.SHUT_WR)
+    except OSError:
+        pass
+
+def _teamai_tunnel(client, path):
+    upstream = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+    try:
+        upstream.connect(path)
+    except OSError:
+        upstream.close()
+        client.close()
+        return
+    back = _threading.Thread(target=_teamai_pipe, args=(upstream, client), daemon=True)
+    back.start()
+    _teamai_pipe(client, upstream)
+    back.join()
+    client.close()
+    upstream.close()
+
+def _teamai_forward(path, port):
+    """Listen on 127.0.0.1:port (bound before this returns) and pipe each connection to the unix socket at path.
+    The port listened on, or None when it cannot be bound."""
+    server = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+    try:
+        server.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
+        server.bind(("127.0.0.1", port))
+        server.listen(64)
+    except OSError:
+        server.close()
+        return None
+
+    def accept():
+        while True:
+            try:
+                client, _ = server.accept()
+            except OSError:
+                return
+            _threading.Thread(target=_teamai_tunnel, args=(client, path), daemon=True).start()
+
+    _threading.Thread(target=accept, daemon=True).start()
+    return server.getsockname()[1]
+'''
+
+BOOTSTRAP = FORWARDER + r'''
+if _os.environ.get("TEAMAI_PROXY_SOCKET"):
+    _teamai_forward(_os.environ["TEAMAI_PROXY_SOCKET"], ''' + str(PROXY_PORT) + r''')
+
 import io, json, sys, threading, traceback
 
 class _LogWriter:
@@ -162,6 +228,70 @@ async def _drain(stream: asyncio.StreamReader | None) -> None:
         pass
 
 
+PROXY_DIR = os.path.dirname(SOCKET_INSIDE)  # the proxy's folder is mounted here, read-only
+PROXY_URL = f"http://127.0.0.1:{PROXY_PORT}"
+PROXY_ENV = {"TEAMAI_PROXY_SOCKET": SOCKET_INSIDE, "HTTPS_PROXY": PROXY_URL, "https_proxy": PROXY_URL,
+             "HTTP_PROXY": PROXY_URL, "http_proxy": PROXY_URL, "NO_PROXY": ""}
+
+
+def check_hosts_only(hosts: list[str] | None, network: bool, lan: bool, host_ports: list[int] | None) -> None:
+    """A run given hosts has no network of its own: asking for one too is a ValueError."""
+    if hosts is not None and (network or lan or host_ports):
+        raise ValueError("a run with hosts reaches the internet only through the proxy: "
+                         "network, lan and host_ports must be off")
+
+
+async def _no_addresses() -> list[str]:
+    return []
+
+
+async def _finish(aw: Awaitable[None]) -> None:
+    """Await to the end even when cancelled meanwhile; the cancel is raised once it is done."""
+    task = asyncio.ensure_future(aw)
+    interrupted = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            interrupted = True
+    task.result()
+    if interrupted:
+        raise asyncio.CancelledError
+
+
+@contextlib.asynccontextmanager
+async def hosts_proxy(hosts: list[str] | None, sandbox: Any, *, log: Callable[[str], None],
+                      blocked: Callable[[], Awaitable[list[str]]] | None = None,
+                      on_reach: Callable[[list[dict]], None] | None = None):
+    """The extra (mounts, env) of a run. With hosts, a HostProxy for them listens in a fresh folder that is
+    mounted read-only at PROXY_DIR, and env points the code at the forwarder; with [] or None there is none.
+    on_reach gets proxy.reached() ([] without a proxy) once, before the proxy closes, whatever way the run ends."""
+    proxy: HostProxy | None = None
+    folder: Path | None = None
+    try:
+        if hosts:
+            if blocked is None:
+                found = getattr(sandbox, "host_addresses", None)
+                blocked = found if callable(found) else _no_addresses
+            folder = Path(tempfile.mkdtemp(prefix="teamai-proxy-"))
+            proxy = HostProxy(list(hosts), blocked=blocked, log=lambda m: log("proxy: " + m))
+            await proxy.start(folder)
+            yield [Mount(folder, PROXY_DIR, writable=False)], dict(PROXY_ENV)
+        else:
+            yield [], {}
+    finally:
+        try:
+            if on_reach is not None:
+                on_reach(proxy.reached() if proxy is not None else [])
+        finally:
+            try:
+                if proxy is not None:
+                    await _finish(proxy.close())
+            finally:
+                if folder is not None:
+                    shutil.rmtree(folder, ignore_errors=True)
+
+
 async def run_python(
     code: str,
     inputs: dict,
@@ -183,6 +313,50 @@ async def run_python(
     on_spend: Callable[[str, Any], None] | None = None,
     on_warn: Callable[[str], None] | None = None,
     on_pod: Callable[[dict], Awaitable[Any]] | None = None,
+    hosts: list[str] | None = None,
+    blocked: Callable[[], Awaitable[list[str]]] | None = None,
+    on_reach: Callable[[list[dict]], None] | None = None,
+) -> dict:
+    """hosts: a hosts-only run (even []). It has no network of its own (network, lan and host_ports must be
+    off), only loopback; its code reaches those sites' port 443 through a HostProxy, at 127.0.0.1:PROXY_PORT and
+    in HTTPS_PROXY. [] means no proxy either: no network at all. None is an ordinary run.
+    blocked: the addresses the proxy never tunnels to; the sandbox's host_addresses when not given.
+    on_reach: called once with the proxy's reached() ([] without one), before it closes, also when the run fails.
+    The rest is as _run_python says."""
+    check_hosts_only(hosts, network, lan, host_ports)
+    sandbox = get_sandbox()
+    async with hosts_proxy(hosts, sandbox, log=on_warn or on_log, blocked=blocked,
+                           on_reach=on_reach) as (proxy_mounts, proxy_env):
+        return await _run_python(
+            code, inputs, outputs, timeout_s, on_log, cancelled, goal=goal, python=python, extra=extra,
+            secrets=secrets, limits=limits, network=network if hosts is None else False, lan=lan,
+            host_ports=host_ports, mounts=[*mounts, *proxy_mounts], storage=storage, on_spend=on_spend,
+            on_warn=on_warn, on_pod=on_pod, env=proxy_env, sandbox=sandbox)
+
+
+async def _run_python(
+    code: str,
+    inputs: dict,
+    outputs: list[str],
+    timeout_s: float,
+    on_log: Callable[[str], None],
+    cancelled: Callable[[], bool],
+    *,
+    goal: dict | None = None,
+    python: str = sys.executable,
+    extra: dict | None = None,
+    secrets: dict[str, str] | None = None,
+    limits: Limits = Limits(),
+    network: bool = False,
+    lan: bool = False,
+    host_ports: list[int] | None = None,
+    mounts: list[Mount] = [],
+    storage: Sequence[StorageMount] = (),
+    on_spend: Callable[[str, Any], None] | None = None,
+    on_warn: Callable[[str], None] | None = None,
+    on_pod: Callable[[dict], Awaitable[Any]] | None = None,
+    env: dict[str, str] | None = None,
+    sandbox: Any = None,
 ) -> dict:
     """storage: wired Storage folders; each port's input becomes the path the code sees, and
     while the code runs a writable one that outgrows its cap kills it.
@@ -204,7 +378,8 @@ async def run_python(
             return {scrub(k): scrub(v) for k, v in value.items()}
         return value
 
-    sandbox = get_sandbox()
+    if sandbox is None:
+        sandbox = get_sandbox()
     mounts = list(mounts)
     if storage:
         inputs = dict(inputs)
@@ -220,7 +395,8 @@ async def run_python(
                       for sm in watched]
         spawned = await sandbox.spawn(
             [python, "-I", "-c", BOOTSTRAP], python=python, limits=limits, network=network, lan=lan,
-            mounts=mounts, timeout_s=timeout_s, **({"host_ports": host_ports} if host_ports else {}))
+            mounts=mounts, timeout_s=timeout_s, **({"host_ports": host_ports} if host_ports else {}),
+            **({"env": env} if env else {}))
     except BaseException as e:
         stop_scans.set()  # cancelled mid-scan: the scan's thread stops too
         if isinstance(e, SandboxUnavailable):

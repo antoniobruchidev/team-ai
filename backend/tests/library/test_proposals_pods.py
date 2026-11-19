@@ -84,7 +84,7 @@ def test_existing_provider_kept_over_a_proposed_one(svc_client, operator):
               new_services={"acme-search": {"title": "Search", "charge": "hour", "price": 1.0, "provider": "acme"}})
     assert r.status_code == 201, r.text
     text = _page(svc_client)
-    assert "Search (new), $1.00 per hour, provider Acme. " in text
+    assert "Search (new), $1.00 per hour, provider Acme, sites: none. " in text
     assert "Other" not in text.split("Node: ")[0] and "OTHER_KEY" not in text
     assert "Secrets: ACME_KEY (provider acme). " in text
     assert svc_client.post(f"/api/proposals/{r.json()['id']}/approve").status_code == 200

@@ -1,0 +1,54 @@
+import httpx
+
+from app.operator.mcp_server import TOOLS, HarnessMcp
+
+
+class _Recorder:
+    def __init__(self, status=201, payload=None):
+        self.calls = []
+        self.status = status
+        self.payload = payload if payload is not None else {"id": 1, "status": "running"}
+
+    async def request(self, method, path, **kw):
+        self.calls.append((method, path, kw.get("json")))
+        return httpx.Response(self.status, json=self.payload)
+
+
+SPEC = {"name": "shout", "title": "Shout", "description": "d", "effect": "read",
+        "inputs": [], "outputs": [{"name": "out", "type": "json"}], "code": "out = {}"}
+
+
+async def test_run_test_posts_the_body():
+    rec = _Recorder()
+    mcp = HarnessMcp(rec, "flow", None)
+    expected = {"out": {"schema": {"type": "object", "required": ["ok"]}}}
+    out = await mcp.tool_run_test({"text": "hi"}, expected, spec=SPEC, sites=["api.example.com"])
+    assert out == {"id": 1, "status": "running"}
+    [(method, path, body)] = rec.calls
+    assert (method, path) == ("POST", "/api/workflows/flow/tests")
+    assert body == {"target": {"spec": SPEC}, "inputs": {"text": "hi"}, "expected": expected,
+                    "sites": ["api.example.com"]}
+
+    rec.calls.clear()
+    await mcp.tool_run_test({}, {"out": {"present": True}}, library={"name": "shout", "version": 2},
+                            config={"k": 1})
+    assert rec.calls[0][2] == {"target": {"library": {"name": "shout", "version": 2}}, "inputs": {},
+                               "expected": {"out": {"present": True}}, "config": {"k": 1}}
+
+
+async def test_get_test_reads_it():
+    rec = _Recorder(200, {"id": 7, "status": "passed"})
+    mcp = HarnessMcp(rec, "flow", None)
+    assert await mcp.tool_get_test(7) == {"id": 7, "status": "passed"}
+    assert rec.calls == [("GET", "/api/tests/7", None)]
+    rec.payload = []
+    assert await mcp.tool_list_tests() == []
+    assert rec.calls[-1][:2] == ("GET", "/api/workflows/flow/tests")
+
+
+def test_the_tools_are_listed():
+    desc, schema, write = TOOLS["run_test"]
+    assert write and set(schema["required"]) == {"inputs", "expected"}
+    assert desc.startswith("Run one node on its own before proposing it:")
+    assert desc.endswith("read it with get_test.")
+    assert TOOLS["get_test"][2] is False and TOOLS["list_tests"][2] is False

@@ -1,0 +1,5 @@
+[
+  {"host": "a.example.com", "refused": 1},
+  {"host": "example.com", "connections": 2, "bytes_up": 9, "bytes_down": 9, "refused": 1},
+  {"host": "example.org", "refused": 1}
+]

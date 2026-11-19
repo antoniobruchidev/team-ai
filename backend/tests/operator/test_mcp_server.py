@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from app.main import create_app
+from tests.library.passed_test import passed_test
 from app.operator.mcp_server import (
     HarnessMcp, WsChannel, _harness_kwargs, channel_url, find_session_file, session_report, stdio_streams,
 )
@@ -519,7 +520,7 @@ NODE_ARGS = {
     "name": "fetch-page", "title": "Fetch page", "description": "Fetch a page.",
     "inputs": [{"name": "url", "type": "text", "description": "the page"}],
     "outputs": [{"name": "body", "type": "text"}], "code": "body = inputs['url']", "effect": "read",
-    "why": CASE["why"], "reach": CASE["reach"],
+    "why": CASE["why"], "reach": CASE["reach"], "test_id": 7,
 }
 REG = {"family": "page-fetch", "variant": "plain", "family_description": "Fetches web pages."}
 
@@ -528,10 +529,10 @@ async def test_propose_tools_are_absent_in_monitor(api, owner):
     await _save(owner, [])
     async with Session(HarnessMcp(api, "flow", None)) as s:
         names = {t["name"] for t in (await s.request("tools/list"))["result"]["tools"]}
-        assert {"propose_code", "propose_node", "get_library", "get_proposal"} <= names
+        assert {"propose_code", "propose_node", "propose_sites", "get_library", "get_proposal"} <= names
         await _monitor(owner)
         names = {t["name"] for t in (await s.request("tools/list"))["result"]["tools"]}
-        assert not {"propose_code", "propose_node"} & names
+        assert not {"propose_code", "propose_node", "propose_sites"} & names
         assert {"get_library", "get_proposal"} <= names
 
 
@@ -551,7 +552,7 @@ async def test_propose_node_posts_the_spec_and_case():
     assert out == {"id": 1, "status": "pending"}
     [(method, path, body)] = rec.calls
     assert (method, path) == ("POST", "/api/workflows/flow/proposals")
-    assert body["kind"] == "node" and body["replaces"] == 2
+    assert body["kind"] == "node" and body["replaces"] == 2 and body["test_id"] == 7
     assert body["case"] == CASE
     assert {k: body[k] for k in REG} == REG
     spec = body["spec"]
@@ -561,9 +562,12 @@ async def test_propose_node_posts_the_spec_and_case():
     assert "config_schema" not in spec  # left to the API default
     await mcp.tool_propose_code("py-1", CASE["why"], CASE["reach"], "read")
     assert rec.calls[1][2] == {"kind": "code", "node_id": "py-1", "case": CASE}
+    await mcp.tool_propose_sites("search", ["api.example.com"], "the API moved")
+    assert rec.calls[2][2] == {"kind": "sites", "service": "search", "sites": ["api.example.com"],
+                               "reason": "the API moved"}
 
 
-async def test_get_library_and_get_proposal_are_reads(api, owner):
+async def test_get_library_and_get_proposal_are_reads(api, owner, app):
     await _save(owner, [])
     async with Session(HarnessMcp(api, "flow", None)) as s:
         assert _text(await s.call("get_library")) == []
@@ -574,7 +578,11 @@ async def test_get_library_and_get_proposal_are_reads(api, owner):
 
         res = await propose(**{**NODE_ARGS, "why": "short"})
         assert res["isError"] and "422" in json.dumps(res)
-        got = await propose(**NODE_ARGS, **REG)
+        res = await propose(**NODE_ARGS, **REG)  # test 7 does not exist
+        assert res["isError"] and "is not a passing test of this code" in json.dumps(res)
+        spec = {k: NODE_ARGS[k] for k in ("name", "title", "description", "inputs", "outputs", "code", "effect")}
+        tested = await passed_test(app.state.run_store, "flow", spec)
+        got = await propose(**{**NODE_ARGS, "test_id": tested}, **REG)
         assert not got.get("isError"), got
         pid = _text(got)["id"]
         assert _text(await s.call("get_proposal", id=pid))["status"] == "pending"

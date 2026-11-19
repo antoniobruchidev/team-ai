@@ -34,6 +34,14 @@ afterEach(cleanup)
 const cells = (id: string) => within(screen.getByTestId(`hist-${id}`))
 
 describe('HistoryTab', () => {
+  it('test runs carry a test chip', async () => {
+    vi.mocked(api.runsPage).mockResolvedValue([row('tttttt1', { kind: 'test' }), row('rrrrrr2', { kind: 'run' })])
+    render(<HistoryTab />)
+    await screen.findByTestId('hist-tttttt1')
+    expect(cells('tttttt1').getByText('test')).toBeTruthy()
+    expect(cells('rrrrrr2').queryByText('test')).toBeNull()
+  })
+
   it('history lists cost duration and result', async () => {
     vi.mocked(api.runsPage).mockResolvedValue([
       row('aaaaaa1', { finished_at: 1_700_000_000 + 3 * 3600 + 2 * 60 }),

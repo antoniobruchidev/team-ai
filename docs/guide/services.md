@@ -41,6 +41,10 @@ A node declares the services it calls in its spec, and its code calls `spend(ser
 
 A service without a price still runs. Its use counts as $0 and the node's log says `<service>: no price; counted as $0`. A cost total that includes such a service is lower than the real bill, so add the price. A capped Operator Start is only refused for a model without a price; a service without one does not stop a run.
 
+## Sites
+
+A service can list its sites: the hosts a test of a node that uses it may reach (lower-case DNS names, or `*.` plus a name for every name below it). A test draft reaches only the sites of the services it declares, through a proxy over HTTPS. The Operator asks for a change with a sites proposal, which carries the whole new list and a reason; nothing changes until you approve it. See [Node library](node-library.md).
+
 ## Media models
 
 Image and video nodes are not library nodes. `Image edit` and `Video render` take their price from the model's entry in `Settings → Models`, per image, per input image or per second. A model with no price is refused before anything is sent. `Video render` says to add one in Settings → Models. `Image edit` says `no known price; set price_per_image in the config`: its `price_per_image` setting overrides the model's price and is then the whole cost of a call. These models are for the media nodes only and are not offered in chat model pickers. When a call may have been billed but the outcome is unknown, the run counts the quoted or estimated price, so a run's cost is never under-counted.

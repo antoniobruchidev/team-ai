@@ -5,6 +5,7 @@ import sys
 import pytest
 
 from app.library.registry_index import Entry
+from tests.library.passed_test import passed_test_id
 
 _WHY = "because the owner asked for this and it cannot be done with the nodes that exist today. " * 3
 _CASE = {"why": _WHY, "reach": "https://example.com", "effect": "read"}
@@ -82,8 +83,9 @@ def test_registry_route_lists_unsorted_last(reg):
 
 def test_registry_route_operator_sees_only_own_why(reg, operator):
     pair = {"family": "text-tools", "variant": "mine", "family_description": "Text."}
-    r = operator.post("/api/workflows/flow/proposals", json={"kind": "node", "case": _CASE,
-                                                             "spec": _spec("mine"), **pair})
+    r = operator.post("/api/workflows/flow/proposals", json={
+        "kind": "node", "case": _CASE, "spec": _spec("mine"), **pair,
+        "test_id": passed_test_id(operator, "flow", _spec("mine"))})
     assert r.status_code in (200, 201), r.text
     assert reg.post(f"/api/proposals/{r.json()['id']}/approve").status_code == 200
     other = OperatorFor(reg, "other")

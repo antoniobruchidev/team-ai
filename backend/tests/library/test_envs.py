@@ -286,3 +286,63 @@ async def test_a_ready_marker_link_to_a_folder_is_not_followed(tmp_path):
     await envs.ensure(["a==1"])
     assert (victim / "keep").read_text() == "keep"
     assert (envs._dir(["a==1"]) / ".ready").is_file()
+
+
+async def test_ensure_with_hosts_runs_pip_through_the_proxy(tmp_path, sandbox_swap, monkeypatch):
+    import sys
+    sys.path.insert(0, str(Path(__file__).parents[1]))
+    import app.nodes.subprocess_runner as runner
+    from app.sandbox.hostproxy import HostProxy
+    from app.services.sites import PYPI_SITES
+    from sandbox_fake import RecordingSandbox
+
+    made = []
+
+    class Tracked(HostProxy):
+        def __init__(self, sites, **kw):
+            super().__init__(sites, **kw)
+            self.sites, self.folder, self.closed = list(sites), None, False
+            made.append(self)
+
+        async def start(self, folder):
+            self.folder = folder
+            return await super().start(folder)
+
+        async def close(self):
+            self.closed = True
+            await super().close()
+
+    monkeypatch.setattr(runner, "HostProxy", Tracked)
+    sb = RecordingSandbox()
+    sandbox_swap(sb)
+    stub = tmp_path / "stub.sh"
+    stub.write_text(STUB)
+    stub.chmod(0o755)
+    envs = LibraryEnvs(tmp_path / "envs", base_python=str(stub))
+    await asyncio.wait_for(envs.ensure(["six==1.16.0"], hosts=list(PYPI_SITES)), 30)
+    env_dir = envs._dir(["six==1.16.0"])
+    assert len(sb.calls) == 2 and len(made) == 2
+    for call, proxy in zip(sb.calls, made):
+        assert call["network"] is False and not call.get("lan") and not call.get("host_ports")
+        assert proxy.sites == ["pypi.org", "files.pythonhosted.org"] and proxy.closed
+        assert [(m.host, m.inside, m.writable) for m in call["mounts"]] == [
+            (env_dir, str(env_dir), True), (proxy.folder, "/run/teamai-proxy", False)]
+        assert call["env"]["HTTPS_PROXY"] == "http://127.0.0.1:3128"
+        assert call["env"]["TEAMAI_PROXY_SOCKET"] == "/run/teamai-proxy/proxy.sock"
+        assert call["env"]["NO_PROXY"] == ""
+
+
+async def test_ensure_with_no_hosts_installs_with_no_network(tmp_path, sandbox_swap):
+    import sys
+    sys.path.insert(0, str(Path(__file__).parents[1]))
+    from sandbox_fake import RecordingSandbox
+    sb = RecordingSandbox()
+    sandbox_swap(sb)
+    stub = tmp_path / "stub.sh"
+    stub.write_text(STUB)
+    stub.chmod(0o755)
+    envs = LibraryEnvs(tmp_path / "envs", base_python=str(stub))
+    await asyncio.wait_for(envs.ensure(["six==1.16.0"], hosts=[]), 30)
+    assert len(sb.calls) == 2
+    for call in sb.calls:
+        assert call["network"] is False and len(call["mounts"]) == 1 and "HTTPS_PROXY" not in (call.get("env") or {})
