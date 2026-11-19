@@ -21,13 +21,14 @@ Library code runs in a killable subprocess like the Python node's, with `inputs`
 
 ## Registry names
 
-Every library node has a registry name, `family[variant][vN]`, for example `image-render[comfyui][v2]`. The family says what the node does. The variant says which service or flavour it uses. Both are slugs: lower-case letters, digits and hyphens. A family has a one-line description. Each family and variant pair belongs to one node.
+Every library node has a registry name, `family[variant][vN]`, for example `image-render[comfyui][v2]`. The family says what the node does. The variant says which service or flavour it uses. Both are slugs of at most 64 characters: lower-case letters, digits and hyphens. A family has a one-line description. Each family and variant pair belongs to one node.
 
-- **Where it shows.** The Library view groups nodes by family and variant and shows each registry name. `GET /api/library/registry` returns the same grouping. The Operator finds nodes with `list_families` and `get_family`.
+- **Where it shows.** The canvas node palette (the list on the left) groups library nodes by family and variant and shows each registry name. `GET /api/library/registry` returns the same grouping. The Operator finds nodes with `list_families` and `get_family`.
 - **Pinning.** A workflow stays on the version it uses. When a newer version exists the node's card shows a `Use vN` button. Nothing moves by itself. The Operator can move a node with `use_version`, which is an ordinary edit, not a proposal.
 - **New nodes.** A proposal for a new node must name a family and variant, and a description when the family is new. The proposal card shows the registry name it would get, and approving it writes the name. A proposal for a new version may leave them out; if it gives them they must match the node's own. A pair that another node holds already is refused.
 - **The `unsorted` family.** Nodes saved before the registry have no name yet. They sit in the family `unsorted`, each as its own variant. It is not a real family, so nobody can propose it.
-- **Sorting.** A new version of an unsorted node can sort it, by naming a family and variant. The Operator can also sort many nodes at once with a registry proposal. It lists each node's family and variant and why. It waits for your approval, and nothing is sorted until you approve. A node that has a registry name keeps it.
+- **Sorting.** A new version of an unsorted node can sort it, by naming a family and variant. The Operator can also sort many nodes at once with a registry proposal. It lists each node's family and variant and why, and the description of each new or changed family. It waits for your approval, and nothing is sorted until you approve. A registry proposal may also move a node that has a name already; the page shows its old name as `(was family[variant])`. A node proposal never moves a node.
+- **Deleting.** Deleting the last version of a library node removes its registry name, so its family and variant pair is free again.
 
 ## Guard node
 

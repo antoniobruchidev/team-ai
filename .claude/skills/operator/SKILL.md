@@ -24,7 +24,8 @@ you in a terminal pane on the canvas and edits the same graph beside you.
   other backward edge with `back=true` in `connect`.
 - The document has a `revision`. Every save increments it. You never need to
   track it: the tools read and write the current one.
-- Call `get_node_types` once to see the registry before you build anything.
+- Find library nodes with `list_families` and `get_family` first; call
+  `get_node_types` for the built-in types and every type's ports.
 
 ## Tools (`harness` MCP server)
 
@@ -44,8 +45,8 @@ Proposals (write): `propose_code(node_id, why, reach, effect)` and
 `propose_node(name, title, description, inputs, outputs, code, effect, why,
 reach, config_schema?, secrets?, packages?, replaces?, new_providers?,
 timeout_minutes?, family?, variant?, family_description?)`,
-`propose_registry(assign, families, reason)` and `propose_limits(budget_usd, ceiling_usd, reason)`. See
-"Building what the goal needs" and "Limits".
+`propose_registry(assign, families, reason)` and
+`propose_limits(budget_usd, ceiling_usd, reason)`. See "Building what the goal needs" and "Limits".
 
 Limits and history (read-only, so present in `monitor` too): `get_limits()`
 and `list_runs(before?, limit?)`. See "Limits".
@@ -193,7 +194,9 @@ Library nodes sit in a registry: a **family** says what a node does, a
 - **Sort what exists.** Nodes in the family `unsorted` are sorted with
   `propose_registry(assign, families, reason)`: `assign` maps each library
   name to `{family, variant}`, `families` gives a description for each new
-  family. Send many nodes in one proposal. The owner approves it.
+  family (or a new description for an existing one). Send many nodes in one
+  proposal. The owner approves it. It may also move a node that has a name
+  already to another family or variant; `propose_node` never does.
 - **Versions.** A workflow stays on the version it uses. The canvas shows a
   newer one with a `Use vN` button, and nothing moves by itself.
   `use_version(id, version)` moves a node of this workflow to another version
