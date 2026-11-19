@@ -306,6 +306,8 @@ class ProposalService:
         reason = _flat(proposal.reason)
         if not reason:
             raise ProposalError("say why: give the reason for the sorting")
+        # a description the family has already changes nothing: neither shown nor stored
+        proposal.families = {f: d for f, d in proposal.families.items() if stored_families.get(f) != d}
         # What the owner approves, as it stands now: kept with the proposal for the canvas.
         was = {n: stored[n].model_dump() for n, e in proposal.assign.items() if n in stored and stored[n] != e}
         families_was = {f: stored_families[f] for f, d in proposal.families.items()

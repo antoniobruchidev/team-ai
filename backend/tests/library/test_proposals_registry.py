@@ -379,3 +379,13 @@ def test_registry_proposal_one_character_of_room_is_enough(reg_client, operator,
     r = _sort(operator, {"runpod": _COMFY}, {"image-render": "Renders images."})
     assert r.status_code == 201, r.text
     assert _page(reg_client).startswith(head + sorted_ + ". Why: ")
+
+
+def test_registry_proposal_drops_a_family_description_that_changes_nothing(sorted_client, operator):
+    _sorted_name(sorted_client, "runpod", description="Same words.")
+    _unsorted(sorted_client, operator, "flux")
+    r = _sort(operator, {"flux": {"family": "image-render", "variant": "flux"}}, {"image-render": "Same words."})
+    assert r.status_code == 201, r.text
+    body = _row(sorted_client, r.json()["id"])["body"]
+    assert body["families"] == {} and body["families_was"] == {}
+    assert "image-render:" not in _page(sorted_client)
