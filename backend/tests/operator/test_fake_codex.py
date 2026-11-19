@@ -219,6 +219,19 @@ def test_exit_at_start_and_pane(tmp_path):
         p.wait()
 
 
+def test_pane_refuses_permission_overrides_only(tmp_path):
+    refused = subprocess.run([sys.executable, str(FAKE), "-c", 'approval_policy="never"', "--remote", "ws://h:1",
+                              "resume", "T1"], capture_output=True, text=True, timeout=10)
+    assert refused.returncode == 1 and "Permission overrides are not supported" in refused.stdout
+    p = subprocess.Popen([sys.executable, str(FAKE), "-c", 'tui.right_click_paste="off"', "--remote", "ws://h:1",
+                          "resume", "T1"], stdout=subprocess.PIPE, text=True)
+    try:
+        assert p.stdout.readline().strip() == "pane: ws://h:1 T1"
+    finally:
+        p.kill()
+        p.wait()
+
+
 async def test_server_request_is_sent_and_reply_logged(tmp_path):
     proc, url, log = start(tmp_path, FAKE_CODEX_SERVER_REQUEST="1")
     try:

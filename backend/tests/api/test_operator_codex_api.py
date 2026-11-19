@@ -243,14 +243,17 @@ def test_a_mode_switch_resumes_with_the_new_mode(client_codex, fake_log):
     _stop(client_codex, fake_log, "wf")
 
 
-def test_the_pane_takes_no_config_overrides(tmp_path, fake_log, monkeypatch):
+def test_the_pane_takes_only_its_display_override(tmp_path, fake_log, monkeypatch):
     # Codex 0.169's TUI refuses permission overrides when it resumes a remote thread, so the
     # thread's sandbox and approvals are the server's alone and the pane cannot change them.
+    # Its one override turns off Codex's own right-click paste, which reads a desktop clipboard
+    # the Operator user cannot open; the terminal's paste does the job.
     c = _app(make_settings(tmp_path, monkeypatch), mode="monitor")
     try:
         _start(c)
         argv = _wait(lambda: [e["pane_argv"] for e in _entries(fake_log) if "pane_argv" in e])[-1]
-        assert "-c" not in argv
+        values = [argv[i + 1] for i, a in enumerate(argv) if a == "-c"]
+        assert values == ['tui.right_click_paste="off"']
         _wait(lambda: b"pane: ws://127.0.0.1:" in c.app.state.operator.scrollback("wf"))
         launched = c.app.state.operator.session_for("wf").launched
         assert argv[-2:] == ["resume", launched.session_id]
