@@ -184,6 +184,15 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                 ("node_id", "why", "reach", "effect")),
         True,
     ),
+    "propose_registry": (
+        "Sort existing library nodes into registry families and variants; the owner approves. "
+        "assign maps a library name to {family, variant}; families gives a one-line description for each new family.",
+        _schema({"assign": {"type": "object", "additionalProperties": _schema(
+                     {"family": _STR, "variant": _STR}, ("family", "variant"))},
+                 "families": {"type": "object", "additionalProperties": _STR}, "reason": _STR},
+                ("assign", "families", "reason")),
+        True,
+    ),
     "propose_node": (
         "Ask the owner to approve a new library node (or a new version with replaces=<version>). "
         "Nothing runs until approved; the answer arrives as a proposal wake. name is a slug (lower-case, "
@@ -615,6 +624,10 @@ class HarnessMcp:
     async def tool_propose_code(self, node_id: str, why: str, reach: str, effect: str) -> dict:
         return await self._req("POST", f"{self._wf_path}/proposals", json={
             "kind": "code", "node_id": node_id, "case": {"why": why, "reach": reach, "effect": effect}})
+
+    async def tool_propose_registry(self, assign: dict, families: dict, reason: str) -> dict:
+        return await self._req("POST", f"{self._wf_path}/proposals", json={
+            "kind": "registry", "assign": assign, "families": families, "reason": reason})
 
     async def tool_propose_node(
         self, name: str, title: str, description: str, inputs: list, outputs: list, code: str,

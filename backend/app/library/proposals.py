@@ -6,7 +6,7 @@ import asyncio
 import logging
 import os
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -132,6 +132,13 @@ class LimitsProposal(LimitsRequest):
     reason: str = Field(min_length=1, max_length=2000)
 
 
+class RegistryProposal(BaseModel):
+    """Sorts library nodes that exist already into registry families and variants."""
+    assign: dict[str, Entry] = Field(min_length=1, max_length=200)  # library name -> entry
+    families: dict[str, Annotated[str, Field(min_length=1, max_length=300)]] = {}  # family -> description
+    reason: str = Field(min_length=1, max_length=2000)
+
+
 class ProposalError(ValueError):
     """The proposal cannot be made (422)."""
 
@@ -220,6 +227,8 @@ class ProposalService:
             stored = proposal.model_dump(mode="json")
         elif kind == "limits":
             return await self._submit_limits(slug, LimitsProposal.model_validate(body))
+        elif kind == "registry":
+            return await self._submit_registry(slug, RegistryProposal.model_validate(body))
         else:
             raise ProposalError(f"unknown proposal kind {kind!r}")
         case = proposal.case
@@ -263,6 +272,30 @@ class ProposalService:
         # the figures come first: a reason too long for the phone page is cut, never a figure
         text = head + clip(reason, max(0, MAX_TEXT - PAGE_RESERVE - len(slug) - 3 - len(head)))
         id = await self.run_store.proposal_add(slug, "limits", proposal.model_dump(mode="json"), None)
+        await self.escalations.open(slug, text, kind="proposal", ref=id)
+        return {"id": id, "status": "pending"}
+
+    async def _submit_registry(self, slug: str, proposal: RegistryProposal) -> dict:
+        for name in proposal.assign:
+            if self.library.latest(name) is None:
+                raise ProposalError(f"{name} is not a library node")
+        index = self.registry_index
+        if index is not None:
+            try:
+                index.check(proposal.assign, proposal.families)
+            except RegistryError as exc:
+                raise ProposalError(str(exc))
+        reason = _flat(proposal.reason)
+        if not reason:
+            raise ProposalError("say why: give the reason for the sorting")
+        sorted_ = ", ".join(f"{name} → {e.family}[{e.variant}]" for name, e in proposal.assign.items())
+        head = f"{slug}: wants to sort library nodes into the registry: "
+        tail = ". Why: "
+        room = MAX_TEXT - PAGE_RESERVE - len(head) - len(tail)
+        if len(sorted_) > room:
+            raise ProposalError("too many nodes to show on one page: sort fewer at once")
+        text = head + sorted_ + tail + clip(reason, max(0, room - len(sorted_)))
+        id = await self.run_store.proposal_add(slug, "registry", proposal.model_dump(mode="json"), None)
         await self.escalations.open(slug, text, kind="proposal", ref=id)
         return {"id": id, "status": "pending"}
 
@@ -531,6 +564,16 @@ class ProposalService:
             await self.run_store.set_limits(slug, proposal.budget_usd, proposal.ceiling_usd, by="owner")
             if self.run_limits is not None:
                 await self.run_limits.limits_changed(slug)
+            return None
+        if row["kind"] == "registry":
+            proposal = RegistryProposal.model_validate(row["body"])
+            async with self.library_lock:  # serialised with a node proposal's check, publish and apply
+                for name in proposal.assign:
+                    if self.library.latest(name) is None:
+                        raise ProposalError(f"{name} is not a library node")
+                if self.registry_index is not None:
+                    self.registry_index.check(proposal.assign, proposal.families)
+                    self.registry_index.apply(proposal.assign, proposal.families)
             return None
         if row["kind"] == "code":
             await self.code_gate.approve(row["code"], via=f"proposal:{row['id']}")

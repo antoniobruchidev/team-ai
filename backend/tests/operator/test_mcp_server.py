@@ -729,3 +729,19 @@ async def test_stop_run_passes_the_reason(api, owner):
         while (run := (await owner.get(f"/api/runs/{run_id}")).json()["run"])["status"] != "stopped":
             await asyncio.sleep(0.02)
     assert run["stop_reason"] == "stopped by the Operator: looping"
+
+
+async def test_mcp_propose_registry_posts_kind_registry():
+    rec = _Recorder()
+    mcp = HarnessMcp(rec, "flow", None)
+    assign = {"runpod": {"family": "image-render", "variant": "comfyui"}}
+    out = await mcp.tool_propose_registry(assign, {"image-render": "Renders images."}, "grouping")
+    assert out == {"id": 1, "status": "pending"}
+    [(method, path, body)] = rec.calls
+    assert (method, path) == ("POST", "/api/workflows/flow/proposals")
+    assert body == {"kind": "registry", "assign": assign,
+                    "families": {"image-render": "Renders images."}, "reason": "grouping"}
+    from app.operator.mcp_server import TOOLS
+    desc, schema, write = TOOLS["propose_registry"]
+    assert write and set(schema["required"]) == {"assign", "families", "reason"}
+    assert desc.startswith("Sort existing library nodes into registry families and variants; the owner approves.")

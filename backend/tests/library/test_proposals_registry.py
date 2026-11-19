@@ -157,3 +157,80 @@ def test_page_text_shows_registry_name(reg_client, operator):
     text = _page(reg_client)
     assert "Registry: template-picker[runpod][v1]." in text
     assert text.index("wants to add library node picker. Registry: ") < text.index("Effect: ")
+
+
+# --- the registry kind: sorting nodes that exist already ---
+
+def _unsorted(client, operator, name):
+    """A library node the index does not know (published before the registry)."""
+    pid = _node(operator, name=name, family=f"{name}-fam", variant="plain", family_description="d").json()["id"]
+    _approve(client, pid)
+    index = _index(client)
+    raw = json.loads(index.path.read_text())
+    del raw["entries"][name], raw["families"][f"{name}-fam"]
+    index.path.write_text(json.dumps(raw))
+
+
+def _sort(operator, assign, families=None, reason="they belong together"):
+    return operator.post("/api/workflows/flow/proposals", json={
+        "kind": "registry", "assign": assign, "families": families or {}, "reason": reason})
+
+
+_COMFY = {"family": "image-render", "variant": "comfyui"}
+
+
+def test_registry_proposal_assigns_on_approval(reg_client, operator):
+    _unsorted(reg_client, operator, "runpod")
+    r = _sort(operator, {"runpod": _COMFY}, {"image-render": "Renders images."})
+    assert r.status_code == 201, r.text
+    assert _approve(reg_client, r.json()["id"])["status"] == "approved"
+    assert _index(reg_client).entry("runpod") == Entry(**_COMFY)
+    assert _index(reg_client).families() == {"image-render": "Renders images."}
+
+
+def test_registry_proposal_unknown_name_refused(reg_client, operator):
+    r = _sort(operator, {"ghost": _COMFY}, {"image-render": "Renders images."})
+    assert r.status_code == 422
+    assert "ghost is not a library node" in r.json()["detail"]
+
+
+def test_registry_proposal_conflict_refused_at_submit(reg_client, operator):
+    _unsorted(reg_client, operator, "runpod")
+    _index(reg_client).apply({"other": Entry(**_COMFY)}, {"image-render": "Renders images."})
+    assert _sort(operator, {"runpod": _COMFY}).status_code == 422
+
+
+def test_registry_proposal_conflict_fails_at_approval(reg_client, operator):
+    _unsorted(reg_client, operator, "runpod")
+    pid = _sort(operator, {"runpod": _COMFY}, {"image-render": "Renders images."}).json()["id"]
+    _index(reg_client).apply({"other": Entry(**_COMFY)}, {"image-render": "Renders images."})
+    row = _approve(reg_client, pid)
+    assert row["status"] == "failed"
+    assert "already" in row["error"]
+    assert _index(reg_client).entry("runpod") is None
+
+
+def test_registry_proposal_already_assigned_is_a_noop(reg_client, operator):
+    _unsorted(reg_client, operator, "runpod")
+    _index(reg_client).apply({"runpod": Entry(**_COMFY)}, {"image-render": "Renders images."})
+    pid = _sort(operator, {"runpod": _COMFY}).json()["id"]
+    assert _approve(reg_client, pid)["status"] == "approved"
+    assert _index(reg_client).entry("runpod") == Entry(**_COMFY)
+
+
+def test_registry_proposal_page_text(reg_client, operator):
+    _unsorted(reg_client, operator, "runpod")
+    _sort(operator, {"runpod": _COMFY}, {"image-render": "Renders images."}, reason="grouping")
+    text = _page(reg_client)
+    assert "wants to sort library nodes into the registry: runpod → image-render[comfyui]" in text
+    assert "Why: grouping" in text
+
+
+def test_registry_proposal_too_many_nodes_refused(reg_client, operator, monkeypatch):
+    for name in ("alpha", "beta"):
+        _unsorted(reg_client, operator, name)
+    monkeypatch.setattr("app.library.proposals.MAX_TEXT", 300)
+    big = {"alpha": {"family": "f" * 100, "variant": "v1"}, "beta": {"family": "f" * 100, "variant": "v2"}}
+    r = _sort(operator, big, {"f" * 100: "d"})
+    assert r.status_code == 422
+    assert "too many nodes to show on one page" in r.json()["detail"]
