@@ -751,10 +751,7 @@ class ProposalService:
             else:
                 page, versions, plan = await self._master_page(slug, proposal)
                 if versions != row["body"].get("versions"):
-                    await self.run_store.proposal_set_body(row["id"], {**row["body"], "versions": versions})
-                    # A new message: a tap on the old one, with the old numbers, decides nothing.
-                    await self.escalations.close_ref("proposal", row["id"], "superseded")
-                    await self.escalations.open(slug, page, kind="proposal", ref=row["id"])
+                    await self._new_page(row, page, versions)
                     raise _NotApplied("the version numbers it publishes changed since the page was sent; "
                                       "the page shows the new ones")
                 for draft in spec.drafts.values():
@@ -770,11 +767,27 @@ class ProposalService:
                     self._undo(published, indexed)
                     if not isinstance(exc, (ValueError, EnvError, RegistryError, OSError)):
                         log.exception("proposal %s: approving the master node failed", row["id"])
-                    raise _NotApplied(str(exc) or type(exc).__name__) from exc
+                    reason = str(exc) or type(exc).__name__
+                    # The undone numbers are never given again: the owner sees the next ones now.
+                    try:
+                        page, versions, _ = await self._master_page(slug, proposal)
+                    except ProposalError:
+                        page = None  # the next approval re-checks it and says why
+                    if page is not None and versions != row["body"].get("versions"):
+                        await self._new_page(row, page, versions)
+                        reason += "; the page now shows the numbers a retry publishes"
+                    raise _NotApplied(reason) from exc
         if moved is not None and self.workflow_bus is not None:
             self.workflow_bus.publish(slug, {"type": "workflow_changed", "revision": moved.revision, "by": "owner",
                                              "workflow": moved.model_dump(mode="json")})
         return {"type": master.type_key, "version": master.version}
+
+    async def _new_page(self, row: dict, page: str, versions: dict) -> None:
+        """Stores the numbers a master proposal now publishes and sends a new page with them; a
+        tap on the old page, with the old numbers, decides nothing."""
+        await self.run_store.proposal_set_body(row["id"], {**row["body"], "versions": versions})
+        await self.escalations.close_ref("proposal", row["id"], "superseded")
+        await self.escalations.open(row["workflow_slug"], page, kind="proposal", ref=row["id"])
 
     def _publish_master(self, row: dict, proposal: MasterProposal, plan: dict,
                         published: list[LibraryVersion]) -> LibraryVersion:
@@ -1032,6 +1045,7 @@ class ProposalService:
         if row["kind"] == "master":
             proposal = MasterProposal.model_validate(row["body"])
             return {**row, "services": self._master_services(proposal, row["status"] in ("pending", "failed")),
+                    **self._master_versions(proposal, row),
                     "registry_name": self._registry_name(proposal, row),
                     "test": await self._test_record(proposal.test_id)}
         if row["kind"] != "node":
@@ -1053,6 +1067,35 @@ class ProposalService:
                 "expected": body.get("expected", {}), "checks": test["checks"], "outputs": test["outputs"],
                 "reached": test["reached"], "granted": test.get("granted"), "log": test["log"], "cost": test["cost"]}
 
+    def _master_versions(self, proposal: MasterProposal, row: dict) -> dict:
+        """What the page shows the approval publishes, from the stored numbers: `versions`, each
+        draft, then each group inside (innermost first), then the master node, as
+        `{registry_name, version}`; and `moves`, the line on the proposing workflow's box."""
+        stored = (row["body"] or {}).get("versions") or {}
+        index = self.registry_index
+
+        def shown(name: str, entry: Entry | None, version: int) -> dict:
+            entry = entry or (index.entry(name) if index is not None else None)
+            return {"registry_name": display_name(entry, version, name=name), "version": version}
+
+        versions = [shown(proposal.draft_names[key].name, proposal.draft_names[key].entry(), v)
+                    for key, v in (stored.get("drafts") or {}).items() if key in proposal.draft_names]
+        versions += [shown(proposal.group_names[path].name, proposal.group_names[path].entry(), v)
+                     for path, v in (stored.get("groups") or {}).items() if path in proposal.group_names]
+        master = stored.get("master")
+        moves = None
+        if master is not None:
+            versions.append(shown(proposal.spec.name, proposal.entry(), master))
+            entry = proposal.entry() or (index.entry(proposal.spec.name) if index is not None else None)
+            pair = _pair_text(entry, proposal.spec.name)
+            if proposal.box is not None:
+                moves = (f"In this workflow: box {_flat(proposal.box, TITLE_MAX)} moves to {pair} v{master}; "
+                         "other workflows keep their version.")
+            elif proposal.group_nodes is not None:
+                moves = (f"In this workflow: nodes {_flat(', '.join(proposal.group_nodes), TITLE_MAX)} "
+                         f"go into one box, {pair} v{master}.")
+        return {"versions": versions, "moves": moves}
+
     def _master_services(self, proposal: MasterProposal, open_: bool) -> list[dict]:
         """The services of every node inside the master node, once each, as a node proposal's row
         lists its own; [] when the nodes inside can no longer be read."""
@@ -1071,9 +1114,10 @@ class ProposalService:
     def _registry_name(self, proposal: NodeProposal | MasterProposal, row: dict) -> str:
         name = proposal.spec.name
         version = (row.get("result") or {}).get("version")
+        if version is None and row["kind"] == "master":
+            version = ((row["body"] or {}).get("versions") or {}).get("master")  # what the page shows
         if version is None:
-            latest = self.library.latest(name)
-            version = 1 if latest is None else latest.version + 1
+            version = self.library.next_version(name)  # past a number an undone publish used
         index = self.registry_index
         return display_name(proposal.entry() or (index.entry(name) if index is not None else None),
                             version, name=name)

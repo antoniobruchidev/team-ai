@@ -41,7 +41,7 @@ type Replaced = LibrarySpec | 'failed' | null
 
 /** The replaced version of a new-version proposal (null while loading, or when it replaces nothing). */
 function useReplaced(proposal: Proposal | null): Replaced {
-  const spec = proposal?.body.spec
+  const spec = proposal?.kind === 'master' ? undefined : proposal?.body.spec // a master shows no code diff
   const replaces = proposal?.body.replaces
   const [old, setOld] = useState<Replaced>(null)
   useEffect(() => {
@@ -116,6 +116,10 @@ function what(p: Proposal): string {
   if (p.kind === 'registry') return 'sort library nodes into the registry'
   if (p.kind === 'sites') return `Sites of ${p.body.service}`
   const { spec, replaces, node_id } = p.body
+  if (p.kind === 'master' && spec)
+    return replaces == null
+      ? `add master node ${spec.title}`
+      : `change master node ${spec.title} (a new version, replacing v${replaces})`
   if (!spec) return `run new code in node ${node_id}`
   return replaces == null ? `add node ${spec.title}` : `change ${spec.title} (a new version, replacing v${replaces})`
 }
@@ -282,6 +286,48 @@ function SitesFacts({ proposal }: { proposal: Proposal }) {
 }
 
 /** The test a node proposal passed, or why there is none to show. */
+/** A master proposal: the versions its approval publishes, what moves in the workflow, its services and test. */
+function MasterFacts({ proposal }: { proposal: Proposal }) {
+  const why = proposal.body.case
+  return (
+    <>
+      <dl className="pp-facts">
+        <dt>Workflow</dt>
+        <dd>{proposal.workflow_slug}</dd>
+        <dt>Wants to</dt>
+        <dd>{what(proposal)}</dd>
+        {proposal.registry_name && (
+          <>
+            <dt>Registry</dt>
+            <dd>{proposal.registry_name}</dd>
+          </>
+        )}
+        <dt>Publishes</dt>
+        <dd>
+          <ul className="pp-versions" aria-label="Versions it publishes">
+            {(proposal.versions ?? []).map((v) => (
+              <li key={v.registry_name}>{v.registry_name}</li>
+            ))}
+          </ul>
+        </dd>
+        {proposal.moves && (
+          <>
+            <dt>Moves</dt>
+            <dd>{proposal.moves}</dd>
+          </>
+        )}
+        <dt>Reach</dt>
+        <dd>{why?.reach}</dd>
+        <dt>Effect</dt>
+        <dd>{why?.effect === 'write' ? 'write' : 'read'}</dd>
+      </dl>
+      {!!proposal.services?.length && <Services services={proposal.services} />}
+      <div className="pp-why">{why?.why}</div>
+      <NodeTest proposal={proposal} />
+    </>
+  )
+}
+
 function NodeTest({ proposal }: { proposal: Proposal }) {
   const t = proposal.test
   if (t === undefined) return null
@@ -303,6 +349,7 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
   }, [loadServices])
   const [busy, setBusy] = useState<'approve' | 'reject' | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [notApplied, setNotApplied] = useState<string | null>(null)
 
   useEffect(() => {
     let live = true
@@ -348,8 +395,16 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
   const decide = async (approve: boolean) => {
     setBusy(approve ? 'approve' : 'reject')
     setError(null)
+    setNotApplied(null)
     try {
       const after = approve ? await api.approveProposal(id) : await api.rejectProposal(id, reason)
+      if (after.not_applied) {
+        // Nothing changed and it is still pending: show why, with the numbers it would publish now.
+        setNotApplied(after.not_applied)
+        setProposal(await api.proposal(id).catch(() => after))
+        await refresh()
+        return
+      }
       if (after.status === 'approved') void useWorkflow.getState().followApprovals() // even if the list missed it
       await refresh()
       if (after.status === 'failed')
@@ -371,6 +426,8 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
     <>
       {isLimits ? (
         <LimitsFacts proposal={proposal} now={limitsNow} />
+      ) : proposal.kind === 'master' ? (
+        <MasterFacts proposal={proposal} />
       ) : proposal.kind === 'registry' ? (
         <RegistryFacts proposal={proposal} />
       ) : proposal.kind === 'sites' ? (
@@ -424,6 +481,11 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
       {proposal.status === 'failed' && (
         <div className="sf-error" role="alert">
           Install failed: {proposal.error}
+        </div>
+      )}
+      {notApplied && (
+        <div className="sf-error" role="alert">
+          Not applied: {notApplied}
         </div>
       )}
       {error && <div className="sf-error">{error}</div>}

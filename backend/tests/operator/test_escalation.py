@@ -323,6 +323,26 @@ async def test_a_tap_on_a_closed_proposal_page_decides_nothing(esc, tg):
     assert calls == [("proposal", 7, True)]
 
 
+async def test_a_proposal_tap_without_a_valid_page_decides_nothing_for_a_master(esc, tg):
+    from app.operator.escalation import OUT_OF_DATE
+    calls = []
+
+    async def decide(kind, ref, approved):
+        calls.append((kind, ref, approved))
+        return True
+
+    esc.on_decision = decide
+    master = await esc.run_store.proposal_add("flow", "master", {}, None)
+    node = await esc.run_store.proposal_add("flow", "node", {}, None)
+    page = await esc.open("flow", "Approve?", kind="proposal", ref=master)
+    assert await esc.on_callback(f"prop:a:{master}:zz") == "Already decided"
+    assert await esc.on_callback(f"prop:a:{node}:{page}") == "Already decided"  # another proposal's page
+    assert await esc.on_callback(f"prop:a:{master}") == OUT_OF_DATE  # sent before pages carried their id
+    assert calls == []
+    assert await esc.on_callback(f"prop:a:{node}") == "Approving - installing packages if any..."
+    assert calls == [("proposal", node, True)]
+
+
 async def test_an_approve_button_calls_on_decision_and_stops_paging(esc, tg, clock, events):
     calls = []
 

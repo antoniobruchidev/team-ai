@@ -491,7 +491,7 @@ export interface LibraryVersionFull {
 export interface Proposal {
   id: number
   workflow_slug: string
-  kind: 'code' | 'node' | 'limits' | 'registry' | 'sites'
+  kind: 'code' | 'node' | 'master' | 'limits' | 'registry' | 'sites'
   body: {
     /** Absent on a limits or registry proposal. */
     case?: ProposalCase
@@ -517,6 +517,9 @@ export interface Proposal {
     sites?: string[]
     was?: Record<string, { family: string; variant: string }> | string[]
     families_was?: Record<string, string>
+    /** A master proposal: the box of the proposing workflow it moves, or the nodes it groups. */
+    box?: string | null
+    group_nodes?: string[] | null
   }
   code: string[] | null
   status: ProposalStatus
@@ -531,6 +534,17 @@ export interface Proposal {
   registry_name?: string
   /** A node proposal: the test it passed; `missing` once pruned; null when proposed before tests were required. */
   test?: ProposalTest | null
+  /** A master proposal: each version its approval publishes, in order (drafts, groups inside, the master). */
+  versions?: ProposalVersion[]
+  /** A master proposal: what happens to the proposing workflow's box; null when it moves none. */
+  moves?: string | null
+  /** An approve response that changed nothing: why. The proposal is still pending. */
+  not_applied?: string
+}
+
+export interface ProposalVersion {
+  registry_name: string
+  version: number
 }
 
 export interface ServiceFields {

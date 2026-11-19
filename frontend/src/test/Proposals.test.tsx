@@ -184,6 +184,60 @@ describe('Proposals badge', () => {
   })
 })
 
+describe('Master proposals', () => {
+  const masterRow = (patch: Partial<Proposal> = {}): Proposal => ({
+    ...code(5), kind: 'master', code: null,
+    body: { case: CASE, spec: { ...SPEC, name: 'loud', title: 'Loud' }, replaces: null, box: 'b' },
+    registry_name: 'boxes[loud][v1]',
+    versions: [
+      { registry_name: 'unsorted[shout][v2]', version: 2 },
+      { registry_name: 'boxes[core][v1]', version: 1 },
+      { registry_name: 'boxes[loud][v1]', version: 1 },
+    ],
+    moves: 'In this workflow: box b moves to boxes[loud] v1; other workflows keep their version.',
+    test: null,
+    ...patch,
+  })
+
+  it('lists the versions its approval publishes and what moves', async () => {
+    serve([masterRow()])
+    vi.mocked(api.proposal).mockResolvedValue(masterRow())
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add master node Loud/ }))
+    const versions = await screen.findByRole('list', { name: 'Versions it publishes' })
+    expect(within(versions).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'unsorted[shout][v2]', 'boxes[core][v1]', 'boxes[loud][v1]',
+    ])
+    expect(screen.getByText(/box b moves to boxes\[loud\] v1/)).toBeInTheDocument()
+  })
+
+  it('an approval that was not applied shows why and the new numbers, and stays open', async () => {
+    const renumbered = masterRow({
+      registry_name: 'boxes[loud][v2]',
+      versions: [
+        { registry_name: 'unsorted[shout][v3]', version: 3 },
+        { registry_name: 'boxes[core][v2]', version: 2 },
+        { registry_name: 'boxes[loud][v2]', version: 2 },
+      ],
+    })
+    serve([masterRow()])
+    vi.mocked(api.proposal).mockResolvedValueOnce(masterRow()).mockResolvedValue(renumbered)
+    vi.mocked(api.approveProposal).mockResolvedValue({ ...masterRow(), not_applied: 'disk full; the page now shows the numbers a retry publishes' })
+    const follow = vi.spyOn(useWorkflow.getState(), 'followApprovals')
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add master node Loud/ }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not applied: disk full')
+    const versions = screen.getByRole('list', { name: 'Versions it publishes' })
+    await waitFor(() => expect(within(versions).getAllByRole('listitem')[0]).toHaveTextContent('unsorted[shout][v3]'))
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled()
+    expect(follow).not.toHaveBeenCalled()
+    expect(api.proposal).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('lineDiff', () => {
   it('pairs equal lines and marks removed and added ones', () => {
     expect(lineDiff('a\nb\nc', 'a\nb2\nc')).toEqual([

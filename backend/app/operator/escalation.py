@@ -53,6 +53,8 @@ def escalation_text(slug: str, text: str, run_id: str | None, n: int, kind: str 
     return "\n".join(lines)
 
 
+OUT_OF_DATE = "This page is out of date — use the newest message"
+
 # Callback prefix of the approve/reject buttons per kind.
 DECISION_PREFIX = {"proposal": "prop", "write": "wr", "budget": "bud", "test": "tst"}
 _KIND_BY_PREFIX = {v: k for k, v in DECISION_PREFIX.items()}
@@ -217,6 +219,10 @@ class EscalationService:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def _is_master(self, id: int) -> bool:
+        row = await self.run_store.proposal_get(id)
+        return row is not None and row["kind"] == "master"
+
     async def on_callback(self, data: str) -> str:
         """Handle a button tap; returns the text the bot answers the tap with."""
         kind, _, arg = data.partition(":")
@@ -226,11 +232,14 @@ class EscalationService:
                 await self.ack(int(arg), "telegram")
         elif kind in _KIND_BY_PREFIX and self.on_decision is not None:
             verdict, _, ref = arg.partition(":")
-            ref, _, page = ref.partition(":")
-            if page.isdigit():  # the page the buttons were on: once closed, its taps are stale
-                row = await self.run_store.esc_get(int(page))
-                if row is None or row["acked_at"] is not None:
+            ref, has_page, page = ref.partition(":")
+            if has_page:  # the page the buttons were on: once closed, its taps are stale
+                row = await self.run_store.esc_get(int(page)) if page.isdigit() else None
+                if row is None or row["acked_at"] is not None or (ref.isdigit() and row["ref"] != int(ref)):
                     return "Already decided"
+            elif kind == "prop" and ref.isdigit() and await self._is_master(int(ref)):
+                # Sent before pages carried their id: it may show numbers a newer page replaced.
+                return OUT_OF_DATE
             if verdict in ("a", "r") and ref.isdigit():
                 if not await self.on_decision(_KIND_BY_PREFIX[kind], int(ref), verdict == "a"):
                     return "Already decided"

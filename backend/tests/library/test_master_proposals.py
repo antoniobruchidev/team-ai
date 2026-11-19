@@ -9,7 +9,7 @@ import pytest
 from app.library.node import publish_version
 from app.library.node_tests import spec_hash
 from app.library.registry_index import Entry
-from app.library.spec import MasterSpec
+from app.library.spec import LibrarySpec, MasterSpec
 from tests.api.runs_helpers import edge, save
 
 _WHY = "because the owner asked for this and it cannot be done with the nodes that exist today. " * 3
@@ -259,7 +259,7 @@ def test_a_failure_midway_undoes_what_was_published(lib, operator, monkeypatch):
     # Saving the workflow fails, the last step: everything published before it is undone.
     monkeypatch.setattr(state.workflow_store, "save", lambda wf: (_ for _ in ()).throw(OSError("disk full")))
     row = _approve(lib, pid)
-    assert row["status"] == "pending" and row["not_applied"] == "disk full"
+    assert row["status"] == "pending" and row["not_applied"].startswith("disk full")
     assert "was not applied: disk full" in lib.said[-1]
     assert state.library.latest("shout").version == 1
     assert state.library.latest("loud-core") is None and state.library.latest("loud") is None
@@ -323,9 +323,7 @@ def _grouping_flow(client):
           edge(3, "c", "out", "goal", "result")])
 
 
-def test_a_retry_after_a_failure_reopens_the_page_with_the_new_numbers(lib, operator, monkeypatch):
-    state = lib.app.state
-    _grouping_flow(lib)
+def _grouping_master(operator, client):
     graph = {
         "nodes": [n("a", "draft:louder"), n("c", "group", config=one("lib:shout@1", "in"))],
         "edges": [edge(2, "a", "out", "c", "text")],
@@ -334,23 +332,33 @@ def test_a_retry_after_a_failure_reopens_the_page_with_the_new_numbers(lib, oper
     }
     names = {"draft_names": {"louder": {"name": "shout"}},
              "group_names": {"c": {"name": "loud-core", "family": "test-boxes", "variant": "core"}}}
-    pid = propose(operator, lib, master(graph, drafts={"louder": LOUDER}), group_nodes=["a", "c"],
-                  **names).json()["id"]
-    assert "Draft louder: publishes unsorted[shout] v2. Group c: publishes test-boxes[core] v1. " in _page(lib)
-    save_ = state.workflow_store.save
-    monkeypatch.setattr(state.workflow_store, "save", lambda wf: (_ for _ in ()).throw(OSError("disk full")))
-    assert _approve(lib, pid)["not_applied"] == "disk full"
-    monkeypatch.setattr(state.workflow_store, "save", save_)
+    return propose(operator, client, master(graph, drafts={"louder": LOUDER}), group_nodes=["a", "c"],
+                   **names).json()["id"]
 
+
+def test_a_failure_sends_a_new_page_with_the_numbers_a_retry_publishes(lib, operator, monkeypatch):
+    state = lib.app.state
+    _grouping_flow(lib)
+    pid = _grouping_master(operator, lib)
     [old] = lib.portal.call(state.run_store.esc_open, "flow", "proposal")
+    assert "Draft louder: publishes unsorted[shout] v2. Group c: publishes test-boxes[core] v1. " in old["text"]
+    with monkeypatch.context() as m:
+        m.setattr(state.workflow_store, "save", lambda wf: (_ for _ in ()).throw(OSError("disk full")))
+        row = _approve(lib, pid)
+    assert row["status"] == "pending"
+    assert row["not_applied"] == "disk full; the page now shows the numbers a retry publishes"
 
-    # The undone numbers are never given again: a new page says what a retry would publish.
-    row = _approve(lib, pid)
-    assert row["status"] == "pending" and "version numbers" in row["not_applied"]
+    # The undone numbers are never given again: a new page, and the row, say what a retry publishes.
     [new] = lib.portal.call(state.run_store.esc_open, "flow", "proposal")
     assert new["id"] != old["id"] and new["ref"] == pid
     assert "Draft louder: publishes unsorted[shout] v3. Group c: publishes test-boxes[core] v2. " in new["text"]
     assert "nodes a, c go into one box, test-boxes[loud] v2. " in new["text"]
+    shown = lib.get(f"/api/proposals/{pid}").json()
+    assert shown["registry_name"] == "test-boxes[loud][v2]"
+    assert shown["versions"] == [{"registry_name": "unsorted[shout][v3]", "version": 3},
+                                 {"registry_name": "test-boxes[core][v2]", "version": 2},
+                                 {"registry_name": "test-boxes[loud][v2]", "version": 2}]
+    assert shown["moves"] == "In this workflow: nodes a, c go into one box, test-boxes[loud] v2."
     # Approve on the old message, which showed the old numbers, decides nothing.
     assert lib.portal.call(state.escalations.on_callback, f"prop:a:{pid}:{old['id']}") == "Already decided"
     assert lib.get(f"/api/proposals/{pid}").json()["status"] == "pending"
@@ -363,6 +371,23 @@ def test_a_retry_after_a_failure_reopens_the_page_with_the_new_numbers(lib, oper
     assert loud.version == 2
     assert [x.type for x in loud.spec.graph.nodes] == ["lib:shout@3", "lib:loud-core@2"]
     assert any(x["type"] == "lib:loud@2" for x in _wf(lib, "flow")["nodes"])
+
+
+def test_numbers_taken_meanwhile_send_a_new_page_instead_of_publishing(lib, operator):
+    state = lib.app.state
+    _grouping_flow(lib)
+    pid = _grouping_master(operator, lib)
+    [old] = lib.portal.call(state.run_store.esc_open, "flow", "proposal")
+    taken = publish(lib, LibrarySpec.model_validate(LOUDER))  # shout v2, then deleted: v2 is never given again
+    state.library.delete("shout", taken.version)
+    state.registry.unregister(taken.type_key)
+    row = _approve(lib, pid)
+    assert row["status"] == "pending" and "version numbers" in row["not_applied"]
+    assert state.library.latest("loud") is None
+    [new] = lib.portal.call(state.run_store.esc_open, "flow", "proposal")
+    assert new["id"] != old["id"] and "Draft louder: publishes unsorted[shout] v3. " in new["text"]
+    assert _approve(lib, pid)["status"] == "approved"
+    assert state.library.latest("shout").version == 3
 
 
 def test_a_retry_after_a_crash_writes_the_registry_and_moves_the_box(lib, operator, monkeypatch):
