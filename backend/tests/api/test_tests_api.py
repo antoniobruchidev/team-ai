@@ -116,3 +116,17 @@ def test_operator_lists_only_its_own_waiting_tests(client, operator):
 def test_only_waiting_can_be_listed_across_workflows(client):
     assert client.get("/api/tests?status=passed").status_code == 400
     assert client.get("/api/tests").status_code == 400
+
+
+def test_each_waiting_test_says_where_it_reaches_a_local_service_directly(client, monkeypatch):
+    a = _add(client, "flow", "waiting")
+    seen = []
+
+    def overlaps(body):
+        seen.append(body)
+        return ["port 6379 is Cache; this test reaches it directly, without its test settings."]
+
+    monkeypatch.setattr(client.app.state.tester, "overlaps", overlaps)
+    [row] = client.get("/api/tests?status=waiting").json()
+    assert row["id"] == a and seen == [{"target": {}}]
+    assert row["overlaps"] == ["port 6379 is Cache; this test reaches it directly, without its test settings."]

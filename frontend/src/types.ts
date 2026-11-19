@@ -441,6 +441,9 @@ export interface TestRecord {
   granted?: TestGranted | null
   /** The tail of the node's log, one line per line. */
   log: string | null
+  /** A waiting test's lines on where it reaches a local service directly (a port, the home network
+   * or a key it names), as the approval page has them; only the waiting list carries it. */
+  overlaps?: string[]
   error: string | null
   cost: number | null
   created: number

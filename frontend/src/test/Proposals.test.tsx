@@ -623,6 +623,45 @@ describe('Proposals with tests', () => {
     expect(within(section.getByTestId('pp-test-sites')).getByText(/not limited/)).toBeInTheDocument()
   })
 
+  it('a waiting test names where it reaches a local service directly', async () => {
+    serve([])
+    const t = {
+      ...waitingTest(15),
+      overlaps: [
+        'port 6379 is Cache; this test reaches it directly, without its test settings.',
+        'REDIS_KEY is the key of Cache, not its test key.',
+      ],
+    }
+    t.body.target.spec = { ...t.body.target.spec!, services: [], network: true, host_ports: [6379] }
+    vi.mocked(api.waitingTests).mockResolvedValue([t])
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 0' }))
+    const section = within(await screen.findByRole('region', { name: 'Tests waiting for you' }))
+    expect(section.getByText('port 6379 is Cache; this test reaches it directly, without its test settings.')).toBeInTheDocument()
+    expect(section.getByText('REDIS_KEY is the key of Cache, not its test key.')).toBeInTheDocument()
+  })
+
+  it('a waiting test names a local service it uses as local, with where it is', async () => {
+    serve([])
+    vi.mocked(api.services).mockResolvedValue({
+      providers: [],
+      services: [],
+      local_services: [{
+        id: 'redis', title: 'Cache', address: '127.0.0.1:6379', note: '', settings: {}, key: null,
+        test_settings: {}, test_key: null, tests: 'open', host: '127.0.0.1', port: 6379, where: 'this machine',
+        key_state: 'none', test_key_state: 'none', test_problem: null, run_problem: null,
+      }],
+      errors: [],
+    })
+    const t = waitingTest(16)
+    t.body.target.spec = { ...t.body.target.spec!, services: ['redis'] }
+    vi.mocked(api.waitingTests).mockResolvedValue([t])
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 0' }))
+    const section = within(await screen.findByRole('region', { name: 'Tests waiting for you' }))
+    expect(await section.findByText('Cache (local, this machine)')).toBeInTheDocument()
+  })
+
   it('a waiting library test without network says it has none', async () => {
     serve([])
     const t = waitingTest(13)

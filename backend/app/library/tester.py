@@ -13,6 +13,8 @@ import logging
 import time
 from typing import Any, Callable
 
+from pydantic import ValidationError
+
 from app.engine.graph import Node, Workflow
 from app.library.node import DraftNodeType, LibraryNodeType
 from app.library.node_tests import TestRequest, check_reached, evaluate, spec_hash
@@ -133,21 +135,30 @@ class Tester:
                 return problem
         return None
 
-    def _overlaps(self, spec: LibrarySpec, need: dict) -> str:
+    def _overlaps(self, spec: LibrarySpec, need: dict) -> list[str]:
         """Where this test reaches a local service directly, without its test settings, or names its key."""
         if self.services is None:
-            return ""
-        out = ""
+            return []
+        out = []
         for info in self.services.local.values():
             name = info.title or info.id
             is_local = where(info.host) == "this machine"
             if is_local and info.port in need.get("host_ports", ()):
-                out += f"port {info.port} is {name}; this test reaches it directly, without its test settings. "
+                out.append(f"port {info.port} is {name}; this test reaches it directly, without its test settings.")
             if need.get("lan") and not is_local:
-                out += f"the home network includes {name}; this test reaches it directly, without its test settings. "
+                out.append(f"the home network includes {name}; this test reaches it directly, without its test settings.")
             if info.key is not None and info.key in spec.secrets:
-                out += f"{info.key} is the key of {name}, not its test key. "
+                out.append(f"{info.key} is the key of {name}, not its test key.")
         return out
+
+    def overlaps(self, body: dict) -> list[str]:
+        """The local-service lines of a stored test's approval page, for the canvas card; [] when its
+        node can no longer be read."""
+        try:
+            spec, type_key = self._target(TestRequest.model_validate(body))
+        except (TestError, ValidationError):
+            return []
+        return self._overlaps(spec, self.approval_needed(spec, draft=type_key is None) or {})
 
     def approval_needed(self, spec: LibrarySpec, *, draft: bool = False) -> dict | None:
         """What makes the owner decide first: keys the node would be handed, a service with a key,
@@ -209,7 +220,7 @@ class Tester:
             f"This machine's ports: {', '.join(str(p) for p in need['host_ports'])}. " if need.get("host_ports") else "")
         if asks:
             asks += "Open internet, not only its sites. "
-        asks += self._overlaps(spec, need)
+        asks += "".join(line + " " for line in self._overlaps(spec, need))
         head = f"wants to test node {_flat(spec.title, TITLE_MAX)} on its own. {UNREVIEWED} {asks}"
         keys = f"Keys: {', '.join(need['keys']) or 'none'}. "
         tail = f"Budget and ceiling of {slug} apply."

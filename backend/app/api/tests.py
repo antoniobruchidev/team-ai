@@ -25,7 +25,9 @@ async def waiting_tests(request: Request, status: str = "", p: Principal = Depen
     rows = await request.app.state.run_store.test_waiting()
     if p.kind == "operator":
         rows = [r for r in rows if r["workflow_slug"] == p.slug]
-    return rows
+    tester = request.app.state.tester
+    # The approval page's local-service lines, which the canvas card does not rebuild from the spec.
+    return [{**r, "overlaps": tester.overlaps(r["body"])} for r in rows]
 
 
 @router.get("/workflows/{slug}/tests")

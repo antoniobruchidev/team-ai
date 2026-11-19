@@ -664,3 +664,25 @@ async def test_the_local_overlap_lines_are_never_clipped(w, tmp_path):
     text = w.tester._approval_text(SLUG, asks, w.tester.approval_needed(asks, draft=True))
     assert len(f"[{SLUG}] {text}") + PAGE_RESERVE <= MAX_TEXT
     assert "port 6379 is redis; this test reaches it directly, without its test settings. " in text
+
+
+async def test_a_waiting_test_carries_its_local_overlaps_for_the_canvas(w, tmp_path):
+    _local(w, tmp_path, "  redis: {title: Cache, address: '127.0.0.1:6379', key: REDIS_KEY, test_key: REDIS_TEST, "
+                        "tests: key}\n"
+                        "  nas: {address: '192.168.1.20:2049', tests: open}\n")
+    w.secrets.set("REDIS_TEST", "x")
+    sent = await w.tester.submit(SLUG, request(target=draft(network=True, lan=True, host_ports=[6379],
+                                                            secrets=["REDIS_KEY"])))
+    row = await w.tester.get(sent["id"])
+    assert w.tester.overlaps(row["body"]) == [
+        "port 6379 is Cache; this test reaches it directly, without its test settings.",
+        "REDIS_KEY is the key of Cache, not its test key.",
+        "the home network includes nas; this test reaches it directly, without its test settings.",
+    ]
+    [page] = w.escalations.opened
+    assert all(line in page["text"] for line in w.tester.overlaps(row["body"]))
+
+
+async def test_a_waiting_test_that_cannot_be_read_has_no_overlaps(w):
+    assert w.tester.overlaps({"target": {}}) == []
+    assert w.tester.overlaps({"target": {"library": {"name": "gone", "version": 3}}}) == []
