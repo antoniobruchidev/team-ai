@@ -297,6 +297,10 @@ Python node you already saved in the graph, whose code is not yet approved.
 
 Test a node before you propose it.
 
+- To change an approved node, read it first with
+  `get_library_version(name, version)`: it returns the whole spec, code included.
+  Draft the new version from that, test the draft, then propose it.
+
 - `run_test(inputs, expected, spec?, library?, config?, sites?)` runs one node
   on its own. `spec` is the draft (the fields of `propose_node`, never
   published); `library` is `{name, version}` for an approved one. `expected`
