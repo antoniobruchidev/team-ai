@@ -167,6 +167,10 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                      "dates, never contents.", _schema({"node_id": _STR}, ("node_id",)), False),
     "get_library": ("The node library: every approved version with its spec, effect, secrets, "
                     "packages and last run.", _schema(), False),
+    "list_local_services": (
+        "The services on the owner's machine or home network that a node can list in `services`: "
+        "what they offer (the owner's note), the names of their settings, and whether tests can use "
+        "them now.", _schema(), False),
     "get_proposal": ("A proposal's status (pending, approved, rejected, failed) and its outcome.",
                      _schema({"id": _INT}, ("id",)), False),
     "file_ticket": (
@@ -679,6 +683,9 @@ class HarnessMcp:
 
     async def tool_get_library(self) -> Any:
         return await self._req("GET", "/api/library")
+
+    async def tool_list_local_services(self) -> Any:
+        return await self._req("GET", "/api/library/local-services")
 
     async def tool_get_proposal(self, id: int) -> dict:
         return await self._req("GET", f"/api/proposals/{int(id)}")

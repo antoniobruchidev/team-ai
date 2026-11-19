@@ -53,6 +53,29 @@ Image and video nodes are not library nodes. `Image edit` and `Video render` tak
 
 When the Operator proposes a node for a service the catalog does not have, the proposal carries the service's definition with the price from the service's public pricing. The proposal card, and the Services line on the phone's approval page, mark each service as existing, new or conflict. A conflict means the id exists already: nothing is overwritten, and the node uses the existing price. Approving adds the new ones to your local services file (`this machine only`), where you can move them to the shared file.
 
+## Local services
+
+A local service is a program on this machine or your home network that nodes may use: a cache, a database, a model server. It costs nothing to call, so it has no price. You define it in `Settings → Services`; the Operator cannot, and a proposal that tries is refused.
+
+Each has:
+
+- an **address**, `host:port` (for example `127.0.0.1:6379` or `192.168.1.20:5432`). A node reaches that host and port and nothing else through it.
+- a **note** saying what it offers or holds. The Operator reads it; when it says too little, the Operator asks you before building on it.
+- **settings**: named values (a database number, a table) the node reads.
+- a **key**: the name of a secret the node gets, set on the canvas like any other key. A key's value is never shown or logged.
+
+### The test side
+
+A test never gets the real settings or key. Each local service has **test settings** (one per setting) and a **test key** for tests, so a test touches a scratch database rather than yours. A real run never gets the test side.
+
+### Open or key
+
+`tests` is `key` or `open`. A `key` service needs a test key with a value before tests may use it; without one a test is refused with "`<id>` has no test key: add one in Settings → Services, or mark it open". An `open` service needs none. A service that is ready for tests needs no approval for a test to use it.
+
+### What the node reads
+
+The node lists the id in `services` and reads `local["<id>"]` in its code: `host`, `port`, `settings` and `key`. In a test the same names hold the test values. The proposal's Services line shows it as `<id> (local, this machine)` or `(local, home network)`.
+
 ## A charge neither kind fits
 
 If a service charges some other way (per token, tiered, a monthly plan), the Operator does not propose a node with a made-up price. It files a ticket asking for the new kind of charge (see [Tickets](tickets.md)). Until that is built, such a service cannot be priced.

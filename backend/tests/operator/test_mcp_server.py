@@ -837,3 +837,9 @@ def test_mcp_family_description_has_its_own_description():
     props = TOOLS["propose_node"][1]["properties"]
     assert props["family_description"]["description"] == "One line on what the family does; only for a new family."
     assert "family_description" not in props["family"]["description"]
+
+
+async def test_list_local_services_gets_the_route():
+    api = _Recorder()
+    await HarnessMcp(api, "flow", None).tool_list_local_services()
+    assert api.calls == [("GET", "/api/library/local-services", None)]

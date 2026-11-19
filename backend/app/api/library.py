@@ -10,6 +10,7 @@ from app.library.node import publish_version
 from app.library.registry_index import UNSORTED, RegistryError, display_name
 from app.library.spec import LibrarySpec
 from app.nodes.builtin.python_code import PythonCode, PythonCodeConfig
+from app.services.local import test_problem, where
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -59,6 +60,24 @@ async def list_library(request: Request, p: Principal = Depends(principal)) -> l
             "registry_name": display_name(entry, v.version, name=spec.name),
             "last_ran": ran.get(v.type_key), "proposal": _proposal_for(p, v),
             "proposed_by": v.proposed_by, "approved_at": v.approved_at,
+        })
+    return rows
+
+
+@router.get("/library/local-services")
+async def list_local_services(request: Request, p: Principal = Depends(principal)) -> list[dict]:
+    """The owner's local services as the Operator may know them: what each offers, the names of its
+    settings and whether tests can use it now. Never an address, a value or a key name."""
+    state = request.app.state
+    names = state.secrets.names()
+    rows = []
+    for info in state.service_catalog.local.values():
+        problem = test_problem(info, names)
+        rows.append({
+            "id": info.id, "title": info.title, "where": where(info.host), "note": info.note,
+            "settings": sorted(info.settings), "test_settings": sorted(info.test_settings),
+            "key": info.key is not None, "test_key": info.test_key is not None, "tests": info.tests,
+            "ready_for_tests": problem is None, "problem": problem,
         })
     return rows
 
