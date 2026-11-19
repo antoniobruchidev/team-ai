@@ -78,6 +78,7 @@ describe('ServiceDetails', () => {
       key: null,
       provider: null,
       gpu: null,
+      sites: [],
       file: 'shared',
     })
   })

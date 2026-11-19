@@ -22,6 +22,7 @@ class ServiceBody(BaseModel):
     key: str | None = None
     provider: str | None = None
     gpu: GpuSpec | None = None
+    sites: list[str] = []
     file: Literal["shared", "local"] = "local"
     create: bool = False
 

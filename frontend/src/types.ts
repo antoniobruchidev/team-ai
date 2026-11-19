@@ -598,6 +598,7 @@ export interface ServiceEntry {
   key: string | null
   provider?: string | null
   gpu?: GpuSpec | null
+  sites?: string[]
   source: ModelSource
   key_state: ServiceKeyState
 }
@@ -634,6 +635,7 @@ export interface ServiceBody {
   key: string | null
   provider?: string | null
   gpu?: GpuSpec | null
+  sites?: string[]
   file: ModelSource
   create?: boolean
 }

@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Literal, Self
 
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.services.sites import MAX_SITES, site_problem
 from app.store.secrets import SECRET_NAME
 
 Source = Literal["shared", "local"]
@@ -61,6 +63,20 @@ class ServiceFields(BaseModel):
     key: str | None = None
     provider: str | None = None
     gpu: GpuSpec | None = None
+    sites: list[str] = []
+
+    @field_validator("sites")
+    @classmethod
+    def _sites(cls, v: list[str]) -> list[str]:
+        if len(v) > MAX_SITES:
+            raise ValueError(f"at most {MAX_SITES} sites")
+        if len(set(v)) != len(v):
+            raise ValueError("sites must be unique")
+        for pattern in v:
+            problem = site_problem(pattern)
+            if problem is not None:
+                raise ValueError(problem)
+        return v
 
     @field_validator("price")
     @classmethod
@@ -183,6 +199,15 @@ class ServiceCatalog:
             return None
         p = self.provider_of(service_id)
         return p.key if p is not None else s.key
+
+    def sites_of(self, service_ids: Iterable[str]) -> list[str]:
+        """The sites of these services, sorted and unique; an unknown id adds none."""
+        found: set[str] = set()
+        for sid in service_ids:
+            s = self.find(sid)
+            if s is not None:
+                found.update(s.sites)
+        return sorted(found)
 
     def cost(self, id: str, quantity: float) -> float:
         s = self.find(id)

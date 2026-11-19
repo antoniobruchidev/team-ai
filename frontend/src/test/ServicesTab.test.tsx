@@ -121,9 +121,19 @@ describe('ServicesTab', () => {
       key: 'OCR_KEY',
       provider: null,
       gpu: null,
+      sites: [],
       file: 'local',
       create: true,
     })
+  })
+
+  it("edits a service's sites and saves them one per line", async () => {
+    vi.mocked(api.putService).mockResolvedValue(payload())
+    render(<ServicesTab />)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit gpu' }))
+    await userEvent.type(screen.getByLabelText('Sites'), 'a.example.com{Enter}*.b.example.org')
+    await userEvent.click(screen.getByRole('button', { name: 'Save service' }))
+    expect(vi.mocked(api.putService).mock.calls[0][1].sites).toEqual(['a.example.com', '*.b.example.org'])
   })
 
   it('unit fields hidden for hour', async () => {
@@ -264,6 +274,7 @@ describe('ServicesTab', () => {
       price: 0.69,
       key: null,
       provider: 'runpod',
+      sites: [],
       gpu: { type: 'NVIDIA GeForce RTX 4090', count: 2 },
       file: 'shared',
       create: false,
