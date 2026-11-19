@@ -22,6 +22,7 @@ import type {
   Proposal,
   ProposalStatus,
   RunDetail,
+  TestRecord,
   SandboxStatus,
   StorageListing,
   RunRecord,
@@ -195,6 +196,10 @@ export const api = {
   stopPreview: (id: number) => request<Ticket>('POST', `/api/tickets/${id}/preview/stop`),
   /** Asks GitHub about the sent tickets; answers the ids that changed. */
   refreshTickets: () => request<number[]>('POST', '/api/tickets/refresh'),
+  tests: (slug: string) => request<TestRecord[]>('GET', `/api/workflows/${enc(slug)}/tests`),
+  test: (id: number) => request<TestRecord>('GET', `/api/tests/${id}`),
+  approveTest: (id: number) => request<TestRecord>('POST', `/api/tests/${id}/approve`),
+  rejectTest: (id: number) => request<TestRecord>('POST', `/api/tests/${id}/reject`),
   proposal: (id: number) => request<Proposal>('GET', `/api/proposals/${id}`),
   approveProposal: (id: number) => request<Proposal>('POST', `/api/proposals/${id}/approve`),
   rejectProposal: (id: number, reason: string) =>

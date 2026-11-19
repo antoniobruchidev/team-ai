@@ -1,12 +1,13 @@
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, useCallback, useEffect, useState } from 'react'
 import { ApiError, api } from '../api/client'
 import { useApprovals } from '../store/approvals'
 import { useWorkflow } from '../store/workflow'
-import type { LibrarySpec, Proposal, ProposalService, ProviderFields } from '../types'
+import type { LibrarySpec, Proposal, ProposalService, ProviderFields, ServicesResponse, TestRecord } from '../types'
 import CodeEditor from './CodeEditor'
 import { lineDiff } from './lineDiff'
 import { NetworkLines, networkLines, networkLinesOfTexts } from './NetworkLines'
 import { dollars, servicePrice } from './settings/prices'
+import TestResults from './TestResults'
 import { useServices } from '../store/services'
 
 const POLL_MS = 15_000
@@ -112,6 +113,7 @@ function Was({ now, before }: { now: string; before: string | undefined }) {
 function what(p: Proposal): string {
   if (p.kind === 'limits') return 'change the spending limits'
   if (p.kind === 'registry') return 'sort library nodes into the registry'
+  if (p.kind === 'sites') return `Sites of ${p.body.service}`
   const { spec, replaces, node_id } = p.body
   if (!spec) return `run new code in node ${node_id}`
   return replaces == null ? `add node ${spec.title}` : `change ${spec.title} (a new version, replacing v${replaces})`
@@ -155,6 +157,7 @@ function Services({ services }: { services: ProposalService[] }) {
                     <span>{priced ? `${name}, ${servicePrice(s)}${providerSuffix(s)}` : name}</span>
                   )}
                   {s.state === 'new' && <span className="pill pill-waiting">new service</span>}
+                  {s.sites !== undefined && <div>{`sites: ${list(s.sites)}`}</div>}
                 </>
               )}
             </li>
@@ -222,7 +225,8 @@ function FamilyList({ label, families, was = {} }: { label: string; families: [s
 }
 
 function RegistryFacts({ proposal }: { proposal: Proposal }) {
-  const { assign = {}, families = {}, was = {}, families_was = {}, reason } = proposal.body
+  const { assign = {}, families = {}, families_was = {}, reason } = proposal.body
+  const was = (proposal.body.was ?? {}) as Record<string, { family: string; variant: string }>
   const listed = Object.entries(families)
   return (
     <>
@@ -245,6 +249,42 @@ function RegistryFacts({ proposal }: { proposal: Proposal }) {
       <FamilyList label="Changed families" families={listed.filter(([f]) => f in families_was)} was={families_was} />
     </>
   )
+}
+
+function SitesFacts({ proposal }: { proposal: Proposal }) {
+  const { service, sites = [], reason } = proposal.body
+  const was = Array.isArray(proposal.body.was) ? proposal.body.was : []
+  const lines = (label: string, items: string[]) => (
+    <ul aria-label={label} className="pp-sites">
+      {(items.length ? items : ['none']).map((x) => (
+        <li key={x}>{x}</li>
+      ))}
+    </ul>
+  )
+  return (
+    <>
+      <div className="pp-title">{`Sites of ${service}`}</div>
+      <dl className="pp-facts">
+        <dt>Workflow</dt>
+        <dd>{proposal.workflow_slug}</dd>
+        <dt>New sites</dt>
+        <dd>{lines('New sites', sites)}</dd>
+        <dt>Old sites</dt>
+        <dd>{lines('Old sites', was)}</dd>
+        <dt>Reason</dt>
+        <dd>{reason}</dd>
+      </dl>
+    </>
+  )
+}
+
+/** The test a node proposal passed, or why there is none to show. */
+function NodeTest({ proposal }: { proposal: Proposal }) {
+  const t = proposal.test
+  if (t === undefined) return null
+  if (t === null) return <div className="insp-muted">No test: proposed before tests were required</div>
+  if (t.status === 'missing') return <div className="insp-muted">{`Test #${t.id} is no longer kept`}</div>
+  return <TestResults test={t} />
 }
 
 function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
@@ -330,6 +370,8 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
         <LimitsFacts proposal={proposal} now={limitsNow} />
       ) : proposal.kind === 'registry' ? (
         <RegistryFacts proposal={proposal} />
+      ) : proposal.kind === 'sites' ? (
+        <SitesFacts proposal={proposal} />
       ) : (
         <>
           <dl className="pp-facts">
@@ -373,6 +415,7 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
           <div className="pp-code">
             <Code proposal={proposal} old={old} />
           </div>
+          {proposal.kind === 'node' && <NodeTest proposal={proposal} />}
         </>
       )}
       {proposal.status === 'failed' && (
@@ -416,10 +459,103 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
   )
 }
 
+/** The node a waiting test is about: its spec, or the library version it names. */
+function useTestSpec(test: TestRecord): LibrarySpec | null | 'failed' {
+  const { spec, library } = test.body.target
+  const [loaded, setLoaded] = useState<LibrarySpec | 'failed' | null>(null)
+  useEffect(() => {
+    if (spec || !library) return
+    let live = true
+    api
+      .libraryVersion(library.name, library.version)
+      .then((v) => live && setLoaded(v.spec))
+      .catch(() => live && setLoaded('failed'))
+    return () => {
+      live = false
+    }
+  }, [spec, library?.name, library?.version]) // eslint-disable-line react-hooks/exhaustive-deps
+  return spec ?? loaded
+}
+
+/** The catalog's entry for each service the node declares, as a proposal would show it. */
+function catalogServices(ids: string[], data: ServicesResponse | null): ProposalService[] {
+  return ids.map((id) => {
+    const s = data?.services.find((x) => x.id === id)
+    if (!s) return { id, state: 'existing' }
+    const provider = data?.providers.find((p) => p.id === s.provider)
+    return {
+      ...s,
+      state: 'existing',
+      provider_kind: provider?.kind ?? null,
+      provider_title: provider?.title ?? null,
+      provider_state: provider ? 'existing' : null,
+      sites: s.sites ?? [],
+    }
+  })
+}
+
+function WaitingTest({ test, onDecided }: { test: TestRecord; onDecided: () => Promise<void> }) {
+  const spec = useTestSpec(test)
+  const data = useServices((s) => s.data)
+  const [busy, setBusy] = useState<'approve' | 'reject' | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const node = spec && spec !== 'failed' ? spec : null
+  const services = catalogServices(node?.services ?? [], data)
+  const providers = Object.fromEntries((data?.providers ?? []).map((p) => [p.id, p]))
+  const keys = list([...(node?.secrets ?? []), ...serviceKeys(services, providers)])
+  const title = node?.title ?? test.body.target.library?.name ?? `test #${test.id}`
+  const decide = async (approve: boolean) => {
+    setBusy(approve ? 'approve' : 'reject')
+    setError(null)
+    try {
+      await (approve ? api.approveTest(test.id) : api.rejectTest(test.id))
+    } catch (err) {
+      setError(message(err)) // a 409: decided elsewhere; the list refresh drops it
+    } finally {
+      setBusy(null)
+    }
+    await onDecided()
+  }
+  return (
+    <div className="pp-waiting-test" data-testid={`pp-test-${test.id}`}>
+      <div>{`Test #${test.id} of ${test.workflow_slug}: run node ${title} on its own`}</div>
+      {spec === 'failed' && <div className="sf-error">The node could not be loaded; its keys and services are unknown.</div>}
+      <dl className="pp-facts">
+        <dt>Keys</dt>
+        <dd>{keys}</dd>
+      </dl>
+      {services.length > 0 && <Services services={services} />}
+      {error && <div className="sf-error">{error}</div>}
+      <div className="hid-actions">
+        <button type="button" className="pp-reject" disabled={busy !== null} onClick={() => decide(false)}>
+          {busy === 'reject' ? 'Rejecting…' : 'Reject'}
+        </button>
+        <button type="button" disabled={busy !== null} onClick={() => decide(true)}>
+          {busy === 'approve' ? 'Approving…' : 'Approve'}
+        </button>
+      </div>
+    </div>
+  )
+}
+
 function ProposalsPanel({ onClose }: { onClose: () => void }) {
   const proposals = useApprovals((s) => s.proposals)
   const error = useApprovals((s) => s.error)
   const [selected, setSelected] = useState<number | null>(null)
+  const [waiting, setWaiting] = useState<TestRecord[]>([])
+  const loadServices = useServices((s) => s.load)
+  const slugs = [...new Set([useWorkflow.getState().workflow?.slug, ...proposals.map((p) => p.workflow_slug)])].filter(
+    (s): s is string => !!s,
+  )
+  const slugKey = slugs.join('\n')
+  const loadWaiting = useCallback(async () => {
+    const lists = await Promise.all(slugKey.split('\n').filter(Boolean).map((s) => api.tests(s).catch(() => [] as TestRecord[])))
+    setWaiting(lists.flat().filter((t) => t.status === 'waiting').sort((a, b) => b.id - a.id))
+  }, [slugKey])
+  useEffect(() => {
+    void loadServices()
+    void loadWaiting()
+  }, [loadServices, loadWaiting])
   return (
     <div className="hid-overlay">
       <div className="hid-dialog pp-dialog" role="dialog" aria-modal="true" aria-label="Proposals">
@@ -429,7 +565,15 @@ function ProposalsPanel({ onClose }: { onClose: () => void }) {
         ) : (
           <>
             {error && <div className="sf-error">Failed to load proposals: {error}</div>}
-            {!proposals.length && <div className="insp-muted">Nothing is waiting for you.</div>}
+            {!proposals.length && !waiting.length && <div className="insp-muted">Nothing is waiting for you.</div>}
+            {waiting.length > 0 && (
+              <section className="pp-waiting-tests" aria-label="Tests waiting for you">
+                <div className="pp-services-head">Tests waiting for you</div>
+                {waiting.map((t) => (
+                  <WaitingTest key={t.id} test={t} onDecided={loadWaiting} />
+                ))}
+              </section>
+            )}
             <div className="pp-list">
               {proposals.map((p) => (
                 <button key={p.id} type="button" className="pp-item" onClick={() => setSelected(p.id)}>

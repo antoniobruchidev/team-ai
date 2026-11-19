@@ -107,6 +107,8 @@ export interface RunRecord {
   stop_reason?: string | null
   /** The list only: RunPod has not billed this run yet, so its cost is an estimate. */
   cost_pending?: boolean
+  /** "test" for the run of a node test. */
+  kind?: 'run' | 'test'
 }
 
 /** A run as the list returns it: no workflow snapshot (GET the run for that). */
@@ -347,6 +349,8 @@ export interface LibrarySpec {
   network?: boolean
   lan?: boolean
   host_ports?: number[]
+  /** Ids of the paid services the node reports use of. */
+  services?: string[]
 }
 
 export interface SecretStatus {
@@ -380,6 +384,75 @@ export interface LibraryRow {
   registry_name?: string
 }
 
+export type TestStatus = 'waiting' | 'rejected' | 'running' | 'passed' | 'failed' | 'error'
+
+/** One rule of an expectation: exactly one key is set. */
+export interface TestRule {
+  equals?: unknown
+  contains?: string
+  matches?: string
+  present?: boolean
+  schema?: Record<string, unknown>
+}
+
+/** A check whose output is "(sites)" is the expected-sites check: its `actual` is the unexpected hosts. */
+export interface TestCheck {
+  output: string
+  expected: TestRule
+  actual?: unknown
+  ok: boolean
+  note?: string
+}
+
+/** `reached` is null when not recorded (approved network). */
+export interface TestReached {
+  host: string
+  connections: number
+  bytes_up: number
+  bytes_down: number
+  refused?: boolean
+}
+
+/** A row of GET /api/tests/{id}. */
+export interface TestRecord {
+  id: number
+  workflow_slug: string
+  body: {
+    target: { spec?: LibrarySpec; library?: { name: string; version: number } }
+    inputs: Record<string, unknown>
+    expected: Record<string, TestRule>
+    config: Record<string, unknown>
+    sites?: string[] | null
+  }
+  spec_hash: string | null
+  status: TestStatus
+  run_id: string | null
+  outputs: Record<string, unknown> | null
+  checks: TestCheck[] | null
+  reached: TestReached[] | null
+  /** The tail of the node's log, one line per line. */
+  log: string | null
+  error: string | null
+  cost: number | null
+  created: number
+  decided_at: number | null
+  via: string | null
+  finished_at: number | null
+}
+
+/** The test a node proposal carries (what the proposal row shows of it). */
+export interface ProposalTest {
+  id: number
+  status: TestStatus | 'missing'
+  inputs?: Record<string, unknown>
+  expected?: Record<string, TestRule>
+  checks?: TestCheck[] | null
+  outputs?: Record<string, unknown> | null
+  reached?: TestReached[] | null
+  log?: string | null
+  cost?: number | null
+}
+
 export interface LibraryVersionFull {
   spec: LibrarySpec
   version: number
@@ -389,7 +462,7 @@ export interface LibraryVersionFull {
 export interface Proposal {
   id: number
   workflow_slug: string
-  kind: 'code' | 'node' | 'limits' | 'registry'
+  kind: 'code' | 'node' | 'limits' | 'registry' | 'sites'
   body: {
     /** Absent on a limits or registry proposal. */
     case?: ProposalCase
@@ -410,7 +483,10 @@ export interface Proposal {
     assign?: Record<string, { family: string; variant: string }>
     families?: Record<string, string>
     /** A registry proposal, as the registry stood when it was made: the entries it moves, the descriptions it changes. */
-    was?: Record<string, { family: string; variant: string }>
+    /** A sites proposal: the service, the sites it wants, and (as stored) the sites it had. */
+    service?: string
+    sites?: string[]
+    was?: Record<string, { family: string; variant: string }> | string[]
     families_was?: Record<string, string>
   }
   code: string[] | null
@@ -424,6 +500,8 @@ export interface Proposal {
   services?: ProposalService[]
   /** A node proposal: the registry name its version gets, e.g. `image-render[comfyui][v2]`. */
   registry_name?: string
+  /** A node proposal: the test it passed; `missing` once pruned; null when proposed before tests were required. */
+  test?: ProposalTest | null
 }
 
 export interface ServiceFields {
@@ -460,6 +538,8 @@ export interface ProposalService extends ServiceFields {
   provider_kind?: ProviderKind | null
   provider_title?: string | null
   provider_state?: 'existing' | 'new' | null
+  /** The sites the service may reach, when known. */
+  sites?: string[]
 }
 
 /** A row of the tickets list; an unreadable file has only `id` (null when the name has no number), `file` and the status. */

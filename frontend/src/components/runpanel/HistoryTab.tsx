@@ -147,7 +147,10 @@ function RunHistory({ slug }: { slug: string }) {
               title={`run #${shortId(r.id)}`}
               onClick={() => void useRun.getState().attach(r.id)}
             >
-              <td>{new Date(r.started_at * 1000).toLocaleString()}</td>
+              <td>
+                {new Date(r.started_at * 1000).toLocaleString()}
+                {r.kind === 'test' && <span className="history-chip">test</span>}
+              </td>
               <td>
                 <span>{fmtMoney(r.cost)}</span>
                 {r.cost_pending && <span className="history-estimate"> estimate</span>}
