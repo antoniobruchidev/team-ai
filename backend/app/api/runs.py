@@ -161,6 +161,12 @@ async def provide_input(
 
 
 async def _answer(request: Request, run_id: str, node_id: str, value: Any, **provenance) -> None:
+    try:  # a Picker's wait lists the choices shown: only one of those may answer it
+        schema = _manager(request).waiting_schema(run_id, node_id)
+    except (RunNotLive, KeyError):
+        schema = None  # the answer below reports a missing run or wait
+    if schema and "x-choices" in schema and value not in schema.get("enum", []):
+        raise HTTPException(422, "not one of the choices shown")
     try:
         await _control(request, "provide_input", run_id, node_id, value, **provenance)
     except KeyError:

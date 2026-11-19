@@ -629,6 +629,25 @@ img.dw-clip { object-fit: contain; }
   cursor: pointer;
 }
 .hid-actions button:disabled { opacity: 0.45; cursor: default; }
+.dw-choices { display: flex; flex-direction: column; gap: 6px; }
+.dw-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  text-align: left;
+  background: var(--acc);
+  color: #0b1220;
+  border: none;
+  border-radius: 4px;
+  font: inherit;
+  cursor: pointer;
+}
+.dw-choice-label { font-weight: 600; overflow-wrap: anywhere; }
+.dw-choice-details { font-size: 0.85em; opacity: 0.8; overflow-wrap: anywhere; }
 .runs-failed { color: var(--err); }
 
 /* --- sign-in panel --- */
