@@ -23,6 +23,7 @@
 - A `node` proposal must carry a passing test run on exactly the proposed spec; without one it cannot be submitted.
 - No test is needed for `limits`, `registry` or `sites` proposals. `code` proposals (canvas code nodes) are unchanged in this piece (see Rulings).
 - Repo is public: no hosts, IPs, emails, secrets, local paths or pod ids in commits or fixtures beyond example domains (`example.com`, `example.org`).
+- One new backend dependency only: `jsonschema>=4.18` (Task 4), added to `backend/pyproject.toml` and installed into the backend's virtualenv with its own pip.
 - Commit after every task with the message the task gives, ending with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 
 ## Rulings made while planning (the owner should check these)
@@ -33,6 +34,7 @@
 - **Telegram** keeps Approve/Reject on node proposals; the message carries the test's match line (`Test #N passed: 3/3 outputs as expected`). The full record (inputs, expected, actual, match) is on the canvas/phone proposal page, where approving is the normal path.
 - **`code` proposals** (code typed into a canvas node) need no test in this piece; they do not publish to the library. Revisit with master nodes.
 - **Retention:** a test record is kept 30 days, and longer while a pending proposal refers to it; pruned at startup.
+- **What a test reached** is recorded only for drafts (they go through the proxy). An approved version's test shows `not recorded: approved network`.
 - **Caps:** at most 3 tests per workflow running or waiting for approval at once; test inputs at most 256 KB as JSON; stored actual outputs clipped to 256 KB as JSON (matching runs on the full values first); log tail of 200 lines.
 
 ## Review Focus
@@ -105,6 +107,8 @@ def test_sites_round_trip_through_the_store(tmp_path): ...  # put_service with s
                    resolve: Callable[[str], Awaitable[list[str]]] = default_resolve,
                    connect: Callable[[str, int], Awaitable[tuple[StreamReader, StreamWriter]]] = default_connect,
                    log: Callable[[str], None] = lambda m: None) -> None
+      def reached(self) -> list[dict]   # [{"host", "connections", "bytes_up", "bytes_down"}], sorted by host;
+                                        # refused attempts count too, as {"host", "refused": n}
       async def start(self, folder: Path) -> Path   # binds folder/"proxy.sock" (0600 dir), returns it
       async def close(self) -> None                  # stops listening and cuts every open tunnel
   PROXY_PORT = 3128          # the loopback port code inside the sandbox talks to
@@ -126,6 +130,7 @@ async def test_any_bad_address_refuses_the_host(tmp_path): ...    # ["93.184.215
 async def test_malformed_head_is_a_400(tmp_path): ...             # b"\x00garbage\r\n\r\n"
 async def test_close_cuts_open_tunnels(tmp_path): ...             # open tunnel, close(), reader gets EOF
 async def test_socket_folder_is_private(tmp_path): ...            # stat mode of the folder is 0o700
+async def test_reached_counts_connections_bytes_and_refusals(tmp_path): ...  # two tunnels to one host, one refused host
 ```
 
 - [ ] **Step 2: Run** `scripts/test.sh tests/sandbox/test_hostproxy.py` → FAIL, module missing.
@@ -142,7 +147,7 @@ async def test_socket_folder_is_private(tmp_path): ...            # stat mode of
 
 **Interfaces:**
 - Consumes: `HostProxy`, `PROXY_PORT`, `SOCKET_INSIDE`, `PYPI_SITES`.
-- Produces: `run_python(..., hosts: list[str] | None = None, blocked: Callable[[], Awaitable[list[str]]] | None = None)`; `LibraryEnvs.ensure(packages, *, hosts: list[str] | None = None) -> str`.
+- Produces: `run_python(..., hosts: list[str] | None = None, blocked: Callable[[], Awaitable[list[str]]] | None = None, on_reach: Callable[[list[dict]], None] | None = None)` (called once with `HostProxy.reached()` before the proxy closes, also when the run fails); `LibraryEnvs.ensure(packages, *, hosts: list[str] | None = None) -> str`.
 
 With `hosts` given (even `[]`): `network`, `lan` and `host_ports` must be false/empty (`ValueError` otherwise); the sandbox is spawned with `network=False`; a `HostProxy(hosts)` is started in a fresh `tempfile.mkdtemp()` folder and closed in `finally`; that folder is mounted read-only at `/run/teamai-proxy`; env gains `TEAMAI_PROXY_SOCKET=/run/teamai-proxy/proxy.sock`, `HTTPS_PROXY`/`https_proxy`/`HTTP_PROXY`/`http_proxy` = `http://127.0.0.1:3128`, `NO_PROXY=""`. `BOOTSTRAP`, when `TEAMAI_PROXY_SOCKET` is set, starts a daemon thread before the user code that listens on `127.0.0.1:3128` and pipes each connection to the unix socket. With `hosts=[]` the proxy is not started and nothing is mounted (no network at all). `ensure(packages, hosts=...)` runs pip the same way (pip honours `HTTPS_PROXY`).
 
@@ -153,7 +158,7 @@ async def test_hosts_spawn_without_network_and_with_the_proxy_mount(): ...
     # spawn got network=False, a Mount(inside="/run/teamai-proxy", writable=False), env has the proxy vars
 async def test_draft_without_proxy_env_has_no_network(): ...   # hosts=[] → network=False, no mount, no proxy vars
 async def test_hosts_with_lan_or_host_ports_is_a_value_error(): ...
-async def test_the_proxy_is_closed_when_the_run_ends(): ...    # also when the child fails
+async def test_the_proxy_is_closed_when_the_run_ends(): ...    # also when the child fails; on_reach got the list first
 def test_bootstrap_forwarder_pipes_loopback_to_the_socket(tmp_path): ...
 async def test_ensure_with_hosts_runs_pip_through_the_proxy(tmp_path): ...  # in test_envs.py, fake run records env
 ```
@@ -175,19 +180,24 @@ async def test_ensure_with_hosts_runs_pip_through_the_proxy(tmp_path): ...  # in
   ```python
   class Expectation(BaseModel):            # exactly one of these is set
       equals: Any = None; contains: str | None = None; matches: str | None = None; present: bool | None = None
+      schema_: dict | None = Field(None, alias="schema")   # a JSON Schema the actual value must satisfy
   class TestTarget(BaseModel):              # exactly one of spec / library
       spec: LibrarySpec | None = None
       library: LibraryRef | None = None     # {name: str, version: int}
   class TestRequest(BaseModel):
       target: TestTarget; inputs: dict[str, Any] = {}; expected: dict[str, Expectation] (min 1); config: dict = {}
+      sites: list[str] | None = None        # the sites the Operator expects it to reach (patterns as in Task 1)
+  def check_reached(sites: list[str] | None, reached: list[dict]) -> OutputCheck | None
+      # None when sites is None; else a check named "(sites)" that fails when a host reached, or refused,
+      # matches none of the patterns; its note names those hosts
   class OutputCheck(BaseModel): output: str; expected: Expectation; actual: Any; ok: bool; note: str = ""
   def evaluate(expected: dict[str, Expectation], actual: dict[str, Any]) -> list[OutputCheck]
   def spec_hash(spec: LibrarySpec) -> str    # sha256 of json.dumps(spec.model_dump(mode="json"), sort_keys=True)
   TEST_STATUSES = ("waiting", "rejected", "running", "passed", "failed", "error")
   ```
-  RunStore: `test_add(slug, body: dict, spec_hash: str | None, status: str) -> int`, `test_get(id) -> dict | None`, `test_list(slug, limit=20) -> list[dict]`, `test_update(id, **fields)`, `test_prune(before: float, keep: set[int]) -> int`, `test_open_count(slug) -> int` (waiting + running). Row keys: `id, workflow_slug, body, spec_hash, status, run_id, outputs, checks, log, error, cost, created, decided_at, via, finished_at`. `create_run(workflow, parent_run_id=None, kind="run")`; `RunRecord.kind: str = "run"`; `list_runs` returns it.
+  RunStore: `test_add(slug, body: dict, spec_hash: str | None, status: str) -> int`, `test_get(id) -> dict | None`, `test_list(slug, limit=20) -> list[dict]`, `test_update(id, **fields)`, `test_prune(before: float, keep: set[int]) -> int`, `test_open_count(slug) -> int` (waiting + running). Row keys: `id, workflow_slug, body, spec_hash, status, run_id, outputs, checks, reached, log, error, cost, created, decided_at, via, finished_at`. `create_run(workflow, parent_run_id=None, kind="run")`; `RunRecord.kind: str = "run"`; `list_runs` returns it.
 
-`equals` compares with `==` after a JSON round trip; `contains` needs a `str` actual; `matches` is `re.fullmatch` with the pattern compiled up front (a bad pattern is a validation error) and the actual a `str`; `present` only checks the output exists and is not `None`. A missing output fails with note `no such output`. Inputs must name the node's inputs (checked in Task 5); `expected` keys must be outputs.
+`equals` compares with `==` after a JSON round trip; `contains` needs a `str` actual; `matches` is `re.fullmatch` with the pattern compiled up front (a bad pattern is a validation error) and the actual a `str`; `present` only checks the output exists and is not `None`. `schema` is checked with `jsonschema.Draft202012Validator`: the schema itself is checked with `check_schema` at validation (a bad schema is a validation error), at most 64 KB as JSON, and no `$ref` to anything outside the schema (a remote `$ref` is a validation error); a failing value's note is the first error's message and path, at most 300 characters. A missing output fails with note `no such output`. Inputs must name the node's inputs (checked in Task 5); `expected` keys must be outputs.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -196,6 +206,9 @@ def test_equals_contains_matches_present(): ...    # one ok and one failing case
 def test_missing_output_fails_with_a_note(): ...
 def test_expectation_needs_exactly_one_rule(): ...  # {} and {equals:1, contains:"x"} are ValidationErrors
 def test_bad_regex_is_a_validation_error(): ...
+def test_schema_rule_checks_shape(): ...           # list of {id, name} passes; a missing name fails, note names the path
+def test_bad_or_remote_schema_is_a_validation_error(): ...  # {"type": 5}; {"$ref": "https://example.com/s.json"}
+def test_check_reached_flags_unexpected_hosts(): ...  # sites ["*.example.com"], reached example.org → fails, note names it
 def test_spec_hash_changes_with_any_field(): ...    # code, packages, network each change it; key order doesn't
 def test_target_needs_spec_or_library(): ...
 async def test_store_round_trip_and_open_count(tmp_path): ...
@@ -204,7 +217,7 @@ async def test_runs_have_a_kind(tmp_path): ...      # default "run", create_run(
 ```
 
 - [ ] **Step 2: Run** `scripts/test.sh tests/library/test_node_tests.py tests/store/test_node_tests_store.py` → FAIL.
-- [ ] **Step 3: Implement**; migrate `runs.kind` with `ALTER TABLE runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'run'` in the existing migration block.
+- [ ] **Step 3: Implement**; add `jsonschema>=4.18` to `backend/pyproject.toml` and install it with `/media/dev/team-ai/backend/.venv/bin/pip install 'jsonschema>=4.18'` (worktrees link that virtualenv); store `reached` as a JSON column of `node_tests`; migrate `runs.kind` with `ALTER TABLE runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'run'` in the existing migration block.
 - [ ] **Step 4: Run** → PASS.
 - [ ] **Step 5: Commit** `feat(library): test records, expected outputs and how they match`
 
@@ -240,7 +253,7 @@ async def test_runs_have_a_kind(tmp_path): ...      # default "run", create_run(
 
 `submit`: refuses (TestError) a workflow with 3 open tests, inputs over 256 KB, input names the node lacks, expected names that are not outputs, a library ref that does not exist. A draft spec gets `lan=False, host_ports=[]` forced (refused if set: `a test never opens the home network or this machine's ports`). `approval_needed` is non-None when the spec has secrets, or any declared service has a key, a price above 0, or a RunPod provider. Without approval needed the run starts at once; otherwise the record is `waiting` and an escalation `kind="test", ref=id` opens with: node title, keys (names only), each service with its price text and its sites, and `Budget and ceiling of <slug> apply.` Approving starts the run with `keys=True`; rejecting sets `rejected` and wakes the Operator.
 
-The run: a one-node `Workflow` with the workflow's slug and settings, node id `test`, type `draft:<id>` or the library type key, config from the request; `manager.start(..., inputs={"test": inputs}, types={...}, kind="test")`. The tester subscribes to the run, waits for it to end, then reads the node's outputs (`run_store` node io, blobs dereferenced) and log events (last 200 lines), sets `passed`/`failed` from `evaluate`, or `error` with the run's error or stop reason when the node did not finish; stores the run's cost; wakes the Operator with `wake.enqueue(slug, run_id, TEST_END, None, {"test_id", "status"}, mode)`. A test run has no operator node, so the run-end wake does not fire for it.
+The run: a one-node `Workflow` with the workflow's slug and settings, node id `test`, type `draft:<id>` or the library type key, config from the request; `manager.start(..., inputs={"test": inputs}, types={...}, kind="test")`. The tester subscribes to the run, waits for it to end, then reads the node's outputs (`run_store` node io, blobs dereferenced) and log events (last 200 lines), collects what the draft reached (`DraftNodeType` passes `on_reach` to `run_python` and keeps the list for the tester), sets `passed`/`failed` from `evaluate` plus `check_reached` (a failing `(sites)` check fails the test), or `error` with the run's error or stop reason when the node did not finish; stores the run's cost; wakes the Operator with `wake.enqueue(slug, run_id, TEST_END, None, {"test_id", "status"}, mode)`. A test run has no operator node, so the run-end wake does not fire for it.
 
 - [ ] **Step 1: Write the failing tests** (real `RunManager` and `RunStore` on `tmp_path`, a fake sandbox that runs the code with the host Python as the existing library-node tests do):
 
@@ -255,6 +268,7 @@ async def test_stale_decision_is_ignored(tmp_path): ...                # decide 
 async def test_unapproved_draft_never_sees_a_key(tmp_path): ...        # free draft; service key set in store; env lacks it
 async def test_draft_with_lan_is_refused(tmp_path): ...
 async def test_draft_network_gets_only_its_sites(tmp_path): ...        # run_python got hosts=[sites of its services]
+async def test_reached_is_recorded_and_unexpected_site_fails(tmp_path): ...  # fake on_reach reports example.org; sites ["example.com"] → failed
 async def test_node_failure_ends_the_test_as_error(tmp_path): ...      # raise in code → error, Operator woken once
 async def test_fourth_open_test_is_refused(tmp_path): ...
 async def test_library_version_test_runs_the_approved_type(tmp_path): ...
@@ -278,11 +292,11 @@ async def test_test_runs_show_in_history_as_tests(tmp_path): ...
 - Produces routes: `POST /api/workflows/{slug}/tests` (`require_write()`; an operator token only for its own slug) → 201 `{"id","status"}`, `TestError` → 400 with the message; `GET /api/workflows/{slug}/tests` → recent rows; `GET /api/tests/{id}` → the row (operator: own slug only); `POST /api/tests/{id}/approve` and `/reject` (`require_owner`) → 409 when not waiting. MCP tools: `run_test(inputs, expected, spec=None, library=None, config=None)`, `get_test(id)`, `list_tests()`.
 
 Tool descriptions (exact):
-- `run_test`: "Run one node on its own before proposing it: spec is draft code (same fields as propose_node, never published), or library {name, version} for an approved one. inputs maps input names to values; expected maps output names to one rule each: {equals}, {contains}, {matches} (a full-match regex) or {present: true}. Free tests start at once; a test that needs a key or calls a paid service waits for the owner. The result arrives as a test wake; read it with get_test."
-- `get_test`: "A test's inputs, expected and actual outputs, each output's match, the node's log tail, its cost and status."
+- `run_test`: "Run one node on its own before proposing it: spec is draft code (same fields as propose_node, never published), or library {name, version} for an approved one. inputs maps input names to values; expected maps output names to one rule each: {equals}, {contains}, {matches} (a full-match regex), {present: true} or {schema} (a JSON Schema the value must satisfy: use it to check the shape of what a service answered). sites: the sites you expect it to reach; reaching any other fails the test. Free tests start at once; a test that needs a key or calls a paid service waits for the owner. The result arrives as a test wake; read it with get_test."
+- `get_test`: "A test's inputs, expected and actual outputs, each output's match, the sites it reached (connections and bytes), the node's log tail, its cost and status."
 - `list_tests`: "This workflow's recent tests, newest first."
 
-- [ ] **Step 1: Write the failing tests**: `test_operator_runs_a_test_for_its_workflow`, `test_operator_cannot_read_another_workflows_test`, `test_operator_cannot_approve`, `test_refusal_is_a_400_with_the_reason`, `test_approve_twice_is_a_409`; MCP: `test_run_test_posts_the_body`, `test_get_test_reads_it`.
+- [ ] **Step 1: Write the failing tests**: `test_operator_runs_a_test_for_its_workflow`, `test_operator_cannot_read_another_workflows_test`, `test_operator_cannot_approve`, `test_refusal_is_a_400_with_the_reason`, `test_approve_twice_is_a_409`; MCP: `test_run_test_posts_the_body` (with `sites` and a `schema` rule), `test_get_test_reads_it`.
 - [ ] **Step 2: Run** `scripts/test.sh tests/api/test_tests_api.py tests/operator/test_mcp_tests.py` → FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** → PASS.
@@ -331,9 +345,9 @@ async def test_sites_proposal_for_an_unknown_service_is_refused(...): ...
 - Consumes: Task 6 routes, Task 7 row fields.
 - Produces: `TestRecord` type; `api.tests(slug)`, `api.test(id)`, `api.approveTest(id)`, `api.rejectTest(id)`; `<TestResults test={TestRecord} />`.
 
-`TestResults` shows a table with one row per expected output: output name, the rule (`equals 3`, `contains "ok"`, `matches ^v\d+$`, `present`), the actual value (JSON, long values folded under `Show all`), and ✓/✗; above it the inputs (JSON, foldable) and the status line (`Passed: 2/2 outputs as expected`, or `Failed: 1/2`), below it the log tail folded and the cost. The node proposal view puts `TestResults` above Approve/Reject. The Proposals panel gains a section `Tests waiting for you` listing waiting tests (node title, keys, services with price and sites) with Approve and Reject. The run history marks test runs with a `test` chip.
+`TestResults` shows a table with one row per expected output: output name, the rule (`equals 3`, `contains "ok"`, `matches ^v\d+$`, `present`, `schema` with the schema folded), the actual value (JSON, long values folded under `Show all`), and ✓/✗; above it the inputs (JSON, foldable) and the status line (`Passed: 2/2 outputs as expected`, or `Failed: 1/2`), below it **Reached**: each site with its connections and bytes, refused attempts marked `refused`, and a site outside the Operator's expected list marked ✗ (or `not recorded: approved network`); then the log tail folded and the cost. The node proposal view puts `TestResults` above Approve/Reject. The Proposals panel gains a section `Tests waiting for you` listing waiting tests (node title, keys, services with price and sites) with Approve and Reject. The run history marks test runs with a `test` chip.
 
-- [ ] **Step 1: Write the failing tests**: `TestResults`: `shows each output's rule, actual value and match`, `folds a long value`; Proposals: `a node proposal shows its test results above Approve`, `a waiting test can be approved from the panel`; HistoryTab: `test runs carry a test chip`.
+- [ ] **Step 1: Write the failing tests**: `TestResults`: `shows each output's rule, actual value and match`, `folds a long value`, `lists the sites reached and marks an unexpected one`; Proposals: `a node proposal shows its test results above Approve`, `a waiting test can be approved from the panel`; HistoryTab: `test runs carry a test chip`.
 - [ ] **Step 2: Run** `scripts/test-web.sh src/test/TestResults.test.tsx src/test/Proposals.test.tsx src/test/HistoryTab.test.tsx` → FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** `scripts/test-web.sh` and `npx tsc -b` (in `frontend/`) → PASS, clean.
@@ -344,7 +358,7 @@ async def test_sites_proposal_for_an_unknown_service_is_refused(...): ...
 **Files:**
 - Modify: `docs/guide/node-library.md` (section "Tests"), `docs/guide/services.md` (sites), `.claude/skills/operator/SKILL.md` (section "Tests"), `docs/superpowers/followups.md`
 
-The skill section says, in this order: test before proposing; `run_test` with a draft `spec` and `expected`; free tests start at once, keyed or paid ones wait for the owner; a draft reaches only the sites of the services it declares, over HTTPS, through the proxy that `HTTPS_PROXY` names (libraries that honour it work; raw sockets do not); read `get_test` to see what a service really answered; `propose_node` needs the `test_id` of a passing test of exactly that spec; `propose_sites` to change a service's sites. Followups: plain-HTTP proxying, tests for `code` proposals, hosts-only for workflow runs.
+The skill section says, in this order: test before proposing; `run_test` with a draft `spec` and `expected`; free tests start at once, keyed or paid ones wait for the owner; a draft reaches only the sites of the services it declares, over HTTPS, through the proxy that `HTTPS_PROXY` names (libraries that honour it work; raw sockets do not); read `get_test` to see what a service really answered; put the part of the answer the node relies on in an output and give it a `schema` rule; name the `sites` you expect; `propose_node` needs the `test_id` of a passing test of exactly that spec; `propose_sites` to change a service's sites. Followups: plain-HTTP proxying, tests for `code` proposals, hosts-only for workflow runs.
 
 - [ ] **Step 1: Write the docs.**
 - [ ] **Step 2: Run** `scripts/test.sh tests/operator` (the skill is copied at Start; its tests check it exists and parses) → PASS.
