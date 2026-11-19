@@ -7,6 +7,9 @@ import LibraryView from './LibraryView'
 export const LIBRARY_SEARCH_ID = 'library-search'
 export const NODE_DRAG_MIME = 'application/harness-node'
 
+const UNSORTED = 'unsorted'
+const labelOf = (t: NodeTypeInfo) => t.library!.registry_name ?? `${t.title} v${t.library!.version}`
+
 const FAMILY_ORDER = ['goal', 'context', 'inference', 'classify', 'code', 'external', 'media', 'control', 'evaluate', 'library', 'output']
 
 function familyRank(family: string): number {
@@ -49,6 +52,18 @@ function libraryEntries(matching: NodeTypeInfo[], all: NodeTypeInfo[]) {
     .sort((a, b) => a[0].title.localeCompare(b[0].title))
 }
 
+/** Entries grouped by registry family (by name, `unsorted` last), each family's by variant. */
+function registryFamilies(entries: NodeTypeInfo[][]): [string, NodeTypeInfo[][]][] {
+  const byFamily = new Map<string, NodeTypeInfo[][]>()
+  for (const e of entries) {
+    const family = e[0].library!.family ?? UNSORTED
+    byFamily.set(family, [...(byFamily.get(family) ?? []), e])
+  }
+  const variant = (e: NodeTypeInfo[]) => e[0].library!.variant ?? ''
+  for (const list of byFamily.values()) list.sort((a, b) => variant(a).localeCompare(variant(b)))
+  return [...byFamily.entries()].sort(([a], [b]) => Number(a === UNSORTED) - Number(b === UNSORTED) || a.localeCompare(b))
+}
+
 export default function Library() {
   const registry = useWorkflow((s) => s.registry)
   const [query, setQuery] = useState('')
@@ -64,7 +79,8 @@ export default function Library() {
       (t) =>
         t.name !== 'goal' &&
         t.name !== 'operator' &&
-        (!q || t.title.toLowerCase().includes(q) || t.name.toLowerCase().includes(q)),
+        (!q || t.title.toLowerCase().includes(q) || t.name.toLowerCase().includes(q) ||
+            (t.library?.registry_name ?? '').toLowerCase().includes(q)),
     )
     const byFamily = new Map<string, NodeTypeInfo[]>()
     for (const t of visible) byFamily.set(t.family, [...(byFamily.get(t.family) ?? []), t])
@@ -87,17 +103,22 @@ export default function Library() {
         <div key={family} className="library-group">
           <div className="library-family">{family}</div>
           {family === 'library'
-            ? libraryEntries(types.filter((t) => t.library), registry).map(([latest, ...older]) => (
-                <div key={latest.library!.name}>
-                  <Item t={latest} label={`${latest.title} v${latest.library!.version}`} />
-                  {older.length > 0 && (
-                    <details className="library-older">
-                      <summary>{`Older versions of ${latest.title}`}</summary>
-                      {older.map((t) => (
-                        <Item key={t.name} t={t} label={`${t.title} v${t.library!.version}`} />
-                      ))}
-                    </details>
-                  )}
+            ? registryFamilies(libraryEntries(types.filter((t) => t.library), registry)).map(([name, entries]) => (
+                <div key={name}>
+                  <div className="library-subfamily">{name}</div>
+                  {entries.map(([latest, ...older]) => (
+                    <div key={latest.library!.name}>
+                      <Item t={latest} label={labelOf(latest)} />
+                      {older.length > 0 && (
+                        <details className="library-older">
+                          <summary>{`Older versions of ${latest.title}`}</summary>
+                          {older.map((t) => (
+                            <Item key={t.name} t={t} label={labelOf(t)} />
+                          ))}
+                        </details>
+                      )}
+                    </div>
+                  ))}
                 </div>
               ))
             : types.map((t) => <Item key={t.name} t={t} label={t.title} />)}

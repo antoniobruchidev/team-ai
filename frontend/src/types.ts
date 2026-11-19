@@ -25,7 +25,7 @@ export interface NodeTypeInfo {
   /** Secrets a built-in declares (a library node declares its own under `library`). */
   secrets?: string[]
   /** Set on a library node type (`lib:<name>@<v>`); null on every other. */
-  library?: { name: string; version: number; effect: 'read' | 'write'; secrets: string[]; packages: string[]; network?: boolean; lan?: boolean; host_ports?: number[] } | null
+  library?: { name: string; version: number; family?: string | null; variant?: string | null; registry_name?: string; effect: 'read' | 'write'; secrets: string[]; packages: string[]; network?: boolean; lan?: boolean; host_ports?: number[] } | null
 }
 
 export interface WfNode {
@@ -385,7 +385,7 @@ export interface LibraryVersionFull {
 export interface Proposal {
   id: number
   workflow_slug: string
-  kind: 'code' | 'node' | 'limits'
+  kind: 'code' | 'node' | 'limits' | 'registry'
   body: {
     case: ProposalCase
     node_id?: string
@@ -397,6 +397,13 @@ export interface Proposal {
     budget_usd?: number | null
     ceiling_usd?: number | null
     reason?: string
+    /** A node proposal's place in the registry (absent for an unsorted name). */
+    family?: string
+    variant?: string
+    family_description?: string
+    /** A registry proposal: each library name's new family and variant, and the new families' descriptions. */
+    assign?: Record<string, { family: string; variant: string }>
+    families?: Record<string, string>
   }
   code: string[] | null
   status: ProposalStatus

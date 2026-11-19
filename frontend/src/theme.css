@@ -114,6 +114,11 @@ body {
   letter-spacing: 0.05em;
   margin: 8px 0 4px;
 }
+.library-subfamily {
+  color: var(--txt);
+  font-size: 12px;
+  margin: 6px 0 2px;
+}
 .library-item {
   display: flex;
   align-items: center;

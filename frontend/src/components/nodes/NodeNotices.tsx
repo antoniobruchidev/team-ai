@@ -23,7 +23,7 @@ export default function NodeNotices({ node, info }: { node: WfNode; info: NodeTy
       {waiting && <div className="hnode-notice">code waits for approval</div>}
       {library && older && (
         <div className="hnode-notice">
-          <span>{`v${library.version} (latest v${latest})`}</span>
+          <span>{`${library.registry_name ?? `v${library.version}`} (latest v${latest})`}</span>
           <button type="button" className="nodrag" onClick={() => retype(node.id, `lib:${library.name}@${latest}`)}>
             {`Use v${latest}`}
           </button>

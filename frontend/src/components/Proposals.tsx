@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { ApiError, api } from '../api/client'
 import { useApprovals } from '../store/approvals'
 import { useWorkflow } from '../store/workflow'
@@ -111,6 +111,7 @@ function Was({ now, before }: { now: string; before: string | undefined }) {
 
 function what(p: Proposal): string {
   if (p.kind === 'limits') return 'change the spending limits'
+  if (p.kind === 'registry') return 'sort library nodes into the registry'
   const { spec, replaces, node_id } = p.body
   if (!spec) return `run new code in node ${node_id}`
   return replaces == null ? `add node ${spec.title}` : `change ${spec.title} (a new version, replacing v${replaces})`
@@ -206,6 +207,37 @@ function LimitsFacts({ proposal, now }: { proposal: Proposal; now: { budget_usd:
   )
 }
 
+function RegistryFacts({ proposal }: { proposal: Proposal }) {
+  const { assign = {}, families = {}, reason } = proposal.body
+  return (
+    <>
+      <dl className="pp-facts">
+        <dt>Workflow</dt>
+        <dd>{proposal.workflow_slug}</dd>
+        <dt>Wants to</dt>
+        <dd>{what(proposal)}</dd>
+        <dt>Reason</dt>
+        <dd>{reason}</dd>
+      </dl>
+      <ul aria-label="Assignments">
+        {Object.entries(assign).map(([name, a]) => (
+          <li key={name}>{`${name} → ${a.family}[${a.variant}]`}</li>
+        ))}
+      </ul>
+      {Object.keys(families).length > 0 && (
+        <dl className="pp-facts" aria-label="New families">
+          {Object.entries(families).map(([family, description]) => (
+            <Fragment key={family}>
+              <dt>{family}</dt>
+              <dd>{description}</dd>
+            </Fragment>
+          ))}
+        </dl>
+      )}
+    </>
+  )
+}
+
 function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
   const refresh = useApprovals((s) => s.refresh)
   const [proposal, setProposal] = useState<Proposal | null>(null)
@@ -287,6 +319,8 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
     <>
       {isLimits ? (
         <LimitsFacts proposal={proposal} now={limitsNow} />
+      ) : proposal.kind === 'registry' ? (
+        <RegistryFacts proposal={proposal} />
       ) : (
         <>
           <dl className="pp-facts">
@@ -294,6 +328,12 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
             <dd>{proposal.workflow_slug}</dd>
             <dt>Wants to</dt>
             <dd>{what(proposal)}</dd>
+            {proposal.body.family && (
+              <>
+                <dt>Registry</dt>
+                <dd>{`${proposal.body.family}[${proposal.body.variant}]`}</dd>
+              </>
+            )}
             <dt>Reach</dt>
             <dd>{why.reach}</dd>
             <dt>Effect</dt>

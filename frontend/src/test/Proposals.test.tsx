@@ -408,4 +408,27 @@ describe('Proposal providers and limits', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Reject' }))
     expect(api.rejectProposal).toHaveBeenCalledWith(7, 'too much')
   })
+
+  it('registry proposal lists each node and its new family', async () => {
+    const p: Proposal = {
+      ...code(8), kind: 'registry', code: null,
+      body: {
+        case: undefined as never,
+        assign: { 'tp-runpod': { family: 'template-picker', variant: 'runpod' } },
+        families: { 'template-picker': 'Pick a pod template' },
+        reason: 'group the pickers',
+      },
+    }
+    await open(p, /sort library nodes into the registry/)
+    expect(await screen.findByText('tp-runpod → template-picker[runpod]')).toBeInTheDocument()
+    expect(screen.getByText('Pick a pod template')).toBeInTheDocument()
+    expect(screen.getByText('group the pickers')).toBeInTheDocument()
+  })
+
+  it('node proposal shows its registry family and variant', async () => {
+    const p = node(9, { body: { case: CASE, spec: SPEC, replaces: null, family: 'shouters', variant: 'loud' } })
+    await open(p, /add node Shout/)
+    const dd = (await screen.findByText('Registry', { selector: 'dt' })).nextElementSibling
+    expect(dd?.textContent).toBe('shouters[loud]')
+  })
 })

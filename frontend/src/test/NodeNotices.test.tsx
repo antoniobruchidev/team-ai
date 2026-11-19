@@ -49,6 +49,14 @@ describe('node card notices', () => {
     expect(retype).toHaveBeenCalledWith('n1', 'lib:shout@2')
   })
 
+  it('older version notice shows the registry name', () => {
+    const old = lib(1)
+    old.library!.registry_name = 'shouters[loud][v1]'
+    render(<NodeNotices node={node('lib:shout@1')} info={old} />)
+    expect(screen.getByText('shouters[loud][v1] (latest v2)')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Use v2' })).toBeInTheDocument()
+  })
+
   it('shows no version notice on the latest version', () => {
     render(<NodeNotices node={node('lib:shout@2')} info={lib(2)} />)
     expect(screen.queryByText(/latest/)).toBeNull()
