@@ -164,3 +164,64 @@ def test_runpod_provider_with_a_live_pod_keeps_its_key(cl):
     cl.portal.call(lambda: store.pod_update(rec, status="stopped"))
     assert cl.delete(f"{BASE}/providers/runpod/key").status_code == 200
     assert cl.delete(f"{BASE}/providers/runpod").status_code == 200
+
+
+# ---- local services ----
+
+NO_TEST_KEY = "redis has no test key: add one in Settings → Services, or mark it open"
+
+
+def test_owner_adds_a_local_service_and_sees_it_not_ready_for_tests(cl):
+    r = cl.put(f"{BASE}/local/redis", json={"address": "127.0.0.1:6379", "create": True})
+    assert r.status_code == 200, r.text
+    row = r.json()["local_services"][0]
+    assert row["id"] == "redis" and row["where"] == "this machine"
+    assert row["host"] == "127.0.0.1" and row["port"] == 6379
+    assert row["test_problem"] == NO_TEST_KEY and row["run_problem"] is None
+    assert row["key_state"] == "not_needed"
+
+
+def test_setting_the_test_key_makes_it_ready(cl):
+    body = {"address": "127.0.0.1:6379", "key": "REDIS_KEY", "test_key": "REDIS_TEST_KEY", "create": True}
+    r = cl.put(f"{BASE}/local/redis", json=body)
+    assert r.status_code == 200, r.text
+    row = r.json()["local_services"][0]
+    assert row["key_state"] == "none" and row["test_key_state"] == "none"
+    assert row["test_problem"] == NO_TEST_KEY
+    r = cl.put(f"{BASE}/local/redis/test-key", json={"value": "x"})
+    assert r.status_code == 200 and "\"x\"" not in r.text
+    row = r.json()["local_services"][0]
+    assert row["test_problem"] is None and row["test_key_state"] == "set"
+    r = cl.put(f"{BASE}/local/redis/key", json={"value": "y"})
+    assert r.json()["local_services"][0]["key_state"] == "set"
+
+
+def test_local_key_routes_422_without_a_name(cl):
+    cl.put(f"{BASE}/local/redis", json={"address": "127.0.0.1:6379", "create": True})
+    r = cl.put(f"{BASE}/local/redis/key", json={"value": "v"})
+    assert r.status_code == 422 and r.json()["detail"] == "local service redis has no key name"
+    r = cl.put(f"{BASE}/local/redis/test-key", json={"value": "v"})
+    assert r.status_code == 422 and r.json()["detail"] == "local service redis has no test key name"
+
+
+def test_delete_forgets_keys_unless_shared(cl):
+    cl.app.state.secrets.set("RENDER_KEY", "a")
+    body = {"address": "127.0.0.1:6379", "key": "RENDER_KEY", "test_key": "REDIS_TEST_KEY", "create": True}
+    cl.put(f"{BASE}/local/redis", json=body)
+    cl.app.state.secrets.set("REDIS_TEST_KEY", "b")
+    r = cl.delete(f"{BASE}/local/redis", params={"forget_key": "true"})
+    assert r.status_code == 200 and r.json()["local_services"] == []
+    names = cl.app.state.secrets.names()
+    assert "RENDER_KEY" in names and "REDIS_TEST_KEY" not in names
+
+
+def test_a_public_address_is_422(cl):
+    r = cl.put(f"{BASE}/local/web", json={"address": "8.8.8.8:80", "create": True})
+    assert r.status_code == 422
+
+
+def test_an_operator_cannot_touch_local_services(cl):
+    h = {"Authorization": f"Bearer {cl.app.state.tokens.issue_operator('flow')}"}
+    assert cl.get(BASE, headers=h).status_code == 403
+    r = cl.put(f"{BASE}/local/redis", headers=h, json={"address": "127.0.0.1:6379", "create": True})
+    assert r.status_code == 403

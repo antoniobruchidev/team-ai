@@ -9,6 +9,7 @@ from app.api.identity import require_owner
 from app.pods.manager import LIVE
 from app.providers.catalog_store import CatalogEditError, DriftError
 from app.services.catalog import GpuSpec, Source
+from app.services.local import LocalServiceFields, run_problem, test_problem, where
 
 router = APIRouter(prefix="/settings/services", dependencies=[Depends(require_owner)])
 
@@ -35,6 +36,10 @@ class ProviderBody(BaseModel):
     create: bool = False
 
 
+class LocalServiceBody(LocalServiceFields):
+    create: bool = False
+
+
 class MoveBody(BaseModel):
     id: str
     to: Source
@@ -57,12 +62,29 @@ def _payload(request: Request) -> dict:
         {**info.model_dump(), "source": cat.source(info.id), "key_state": _key_state(info.key, names)}
         for info in cat.services.values()
     ]
-    return {"providers": providers, "services": services, "errors": list(cat.errors)}
+    local = [
+        {
+            **info.model_dump(),
+            "host": info.host,
+            "port": info.port,
+            "where": where(info.host),
+            "key_state": _key_state(info.key, names),
+            "test_key_state": _key_state(info.test_key, names),
+            "test_problem": test_problem(info, names),
+            "run_problem": run_problem(info, names),
+        }
+        for info in cat.local.values()
+    ]
+    return {"providers": providers, "services": services, "local_services": local, "errors": list(cat.errors)}
 
 
 def _key_in_use(request: Request, name: str) -> bool:
     cat = request.app.state.service_catalog
-    return any(s.key == name for s in cat.services.values()) or any(p.key == name for p in cat.providers.values())
+    return (
+        any(s.key == name for s in cat.services.values())
+        or any(p.key == name for p in cat.providers.values())
+        or any(name in (loc.key, loc.test_key) for loc in cat.local.values())
+    )
 
 
 def _run(fn, *args):
@@ -206,4 +228,62 @@ async def delete_provider_key(id: str, request: Request) -> dict:
     name = _provider_key_name(request, id)
     await _refuse_if_pod_live(request, id)
     request.app.state.secrets.delete(name)
+    return _payload(request)
+
+
+# ---- local services ----
+
+
+def _local(request: Request, id: str):
+    info = request.app.state.service_catalog.find_local(id)
+    if info is None:
+        raise HTTPException(404, f"no local service {id!r}")
+    return info
+
+
+def _local_key_name(request: Request, id: str, test: bool) -> str:
+    info = _local(request, id)
+    name = info.test_key if test else info.key
+    if name is None:
+        raise HTTPException(422, f"local service {id} has no {'test key' if test else 'key'} name")
+    return name
+
+
+@router.put("/local/{id}")
+def put_local(id: str, body: LocalServiceBody, request: Request) -> dict:
+    fields = body.model_dump(exclude={"create"})
+    _run(request.app.state.service_store.put_local_service, id, fields, body.create)
+    return _payload(request)
+
+
+@router.delete("/local/{id}")
+def delete_local(id: str, request: Request, forget_key: bool = False) -> dict:
+    _local(request, id)
+    gone = _run(request.app.state.service_store.delete_local_service, id)
+    if forget_key:
+        for name in {gone.key, gone.test_key} - {None}:
+            if not _key_in_use(request, name):
+                request.app.state.secrets.delete(name)
+    return _payload(request)
+
+
+@router.put("/local/{id}/key")
+async def put_local_key(id: str, request: Request) -> dict:
+    return await _set_key(request, _local_key_name(request, id, False))
+
+
+@router.delete("/local/{id}/key")
+def delete_local_key(id: str, request: Request) -> dict:
+    request.app.state.secrets.delete(_local_key_name(request, id, False))
+    return _payload(request)
+
+
+@router.put("/local/{id}/test-key")
+async def put_local_test_key(id: str, request: Request) -> dict:
+    return await _set_key(request, _local_key_name(request, id, True))
+
+
+@router.delete("/local/{id}/test-key")
+def delete_local_test_key(id: str, request: Request) -> dict:
+    request.app.state.secrets.delete(_local_key_name(request, id, True))
     return _payload(request)
