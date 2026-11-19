@@ -89,6 +89,11 @@ def folder_text(wf, node, registry) -> str:
             found.append((os.path.realpath(cfg.path), cfg.access))
     else:
         found += [(w.path, w.access) for w in storage_wiring(wf, node.id, registry) if w.kind == "folder"]
+    return _folder_lines(found)
+
+
+def _folder_lines(found: list[tuple[str, str]]) -> str:
+    """`folder: <real path> (<access>)` for each (path, access), once each, joined by `. `."""
     lines: list[str] = []
     for path, access in found:
         line = f"folder: {middle_cut("".join(" " if c.isspace() else c for c in visible(path)), FOLDER_MAX)} ({access})"
@@ -247,6 +252,25 @@ def _groups_inside(graph: InnerGraph, prefix: str = "") -> list[tuple[str, str]]
             found += _groups_inside(InnerGraph.model_validate(node.config), path + SEP)
             found.append((path, node.title or node.id))
     return found
+
+
+def _drafts_used(graph: InnerGraph) -> set[str]:
+    """The keys of the drafts the graph's nodes run, at any depth."""
+    used: set[str] = set()
+    for node in graph.nodes:
+        if node.type.startswith(DRAFT_PREFIX):
+            used.add(node.type[len(DRAFT_PREFIX):])
+        elif node.type == GROUP_TYPE:
+            try:
+                used |= _drafts_used(InnerGraph.model_validate(node.config))
+            except ValueError:
+                continue  # refused as an invalid group graph
+    return used
+
+
+def _shared_description(proposal: "MasterProposal", family: str | None) -> str | None:
+    """The master's new-family description, for a name inside sorted into the same family."""
+    return proposal.family_description if family is not None and family == proposal.family else None
 
 
 def _pair_text(entry: Entry | None, name: str) -> str:
@@ -464,7 +488,7 @@ class ProposalService:
 
     def _draft_proposal(self, proposal: MasterProposal, key: str) -> NodeProposal:
         """A draft inside a master proposal as the node proposal it would be: its spec under the
-        name it publishes as, the next version of that name."""
+        name it publishes as, replacing that name's latest version if it has one."""
         names = proposal.draft_names[key]
         spec = LibrarySpec.model_validate({**proposal.spec.drafts[key].model_dump(mode="json"), "name": names.name})
         latest = self.library.latest(names.name)
@@ -473,13 +497,14 @@ class ProposalService:
         return NodeProposal(
             case=proposal.case.model_copy(update={"effect": spec.effect}), spec=spec, test_id=proposal.test_id,
             replaces=None if latest is None else latest.version, family=names.family, variant=names.variant,
-            family_description=proposal.family_description if names.family == proposal.family else None,
+            family_description=_shared_description(proposal, names.family),
         )
 
     def _master_plan(self, proposal: MasterProposal) -> dict:
         """Checks what approving would publish, as it stands now (the caller holds the library
-        lock); returns the drafts as node proposals, the registry entries and families approving
-        writes, and the page's lines. ProposalError for anything that cannot be published."""
+        lock); returns the drafts as node proposals, the version numbers each name gets, the
+        registry entries and families approving writes, and the page's lines. ProposalError for
+        anything that cannot be published."""
         spec = proposal.spec
         index = self.registry_index
         assign: dict[str, Entry] = {}
@@ -511,29 +536,30 @@ class ProposalService:
             except KeyError:
                 raise ProposalError(f"{spec.name} has no version {proposal.replaces}")
             what = f"change master node {spec.name} (a new version, replacing v{proposal.replaces})"
-        version = 1 if latest is None else latest.version + 1
+        # The number the store gives: past any number given before, a deleted one included.
+        version = self.library.next_version(spec.name)
         registry_name, new_families = claim(spec.name, proposal.replaces, proposal.entry(),
                                             proposal.family_description, version)
         pair = _pair_text(proposal.entry() or (index.entry(spec.name) if index is not None else None), spec.name)
+        versions: dict = {"master": version, "drafts": {}, "groups": {}}
 
+        used = _drafts_used(spec.graph)
         drafts: dict[str, NodeProposal] = {}
         lines = ""
         for key in spec.drafts:
+            if key not in used:
+                raise ProposalError(f"draft {key} is not used in the box")
             node = self._draft_proposal(proposal, key)
             self._check_services(node)
             self._check_runpod_keys(node)
             name = node.spec.name
-            draft_version = 1 if node.replaces is None else self.library.latest(name).version + 1
+            draft_version = self.library.next_version(name)
             _, fams = claim(name, node.replaces, node.entry(), node.family_description, draft_version)
             new_families += fams
             entry = node.entry() or (index.entry(name) if index is not None else None)
-            grants = [network_text(node.spec.network, node.spec.lan).replace(". ", ", ")]
-            if node.spec.host_ports:
-                grants.append("this machine's ports: " + ", ".join(str(p) for p in node.spec.host_ports))
-            grants = [g for g in grants if g]
-            lines += (f"Draft {_flat(key, TITLE_MAX)}: publishes {_pair_text(entry, name)} v{draft_version}"
-                      f"{' (' + '; '.join(grants) + ')' if grants else ''}. ")
+            lines += f"Draft {_flat(key, TITLE_MAX)}: publishes {_pair_text(entry, name)} v{draft_version}. "
             drafts[key] = node
+            versions["drafts"][key] = draft_version
 
         try:
             groups = _groups_inside(spec.graph)
@@ -547,17 +573,20 @@ class ProposalService:
                 raise ProposalError(f"group {path} needs its library name, family and variant in group_names")
             if self.library.latest(names.name) is not None:
                 raise ProposalError(f"group {path}: a node named {names.name} exists; a group publishes a new name")
-            description = proposal.family_description if names.family == proposal.family else None
-            _, fams = claim(names.name, None, names.entry(), description, 1)
+            group_version = self.library.next_version(names.name)
+            _, fams = claim(names.name, None, names.entry(), _shared_description(proposal, names.family),
+                            group_version)
             new_families += fams
-            lines += f"Group {_flat(path, TITLE_MAX)}: publishes {_pair_text(names.entry(), names.name)} v1. "
+            lines += (f"Group {_flat(path, TITLE_MAX)}: publishes {_pair_text(names.entry(), names.name)} "
+                      f"v{group_version}. ")
+            versions["groups"][path] = group_version
         if assign and index is not None:  # two names of this proposal may claim one pair
             try:
                 index.check(assign, families)
             except RegistryError as exc:
                 raise ProposalError(str(exc))
         return {"what": what, "registry_name": registry_name, "pair": pair, "version": version,
-                "new_families": new_families, "lines": lines, "drafts": drafts,
+                "versions": versions, "new_families": new_families, "lines": lines, "drafts": drafts,
                 "assign": assign, "families": families}
 
     def _box_moved(self, wf: Workflow, proposal: MasterProposal) -> tuple[Workflow, str | None]:
@@ -595,25 +624,84 @@ class ProposalService:
         except (FileNotFoundError, ValueError):
             raise ProposalError(f"no workflow {slug}")
 
-    async def _submit_master(self, slug: str, proposal: MasterProposal) -> dict:
+    def _inner_folders(self, spec: MasterSpec, wf: Workflow, box: str | None) -> dict[str, str]:
+        """By inner path, the `folder: ...` text of the chosen folders the box's Storage inputs
+        hand that inner node in the proposing workflow."""
+        from app.library.tester import NODE_ID  # the tester imports this module
+
+        if box is None:
+            return {}
+        fed = self.tester.box_storage(spec)
+        by_id = {x.id: x for x in wf.nodes}
+        found: dict[str, list[tuple[str, str]]] = {}
+        for e in wf.edges:
+            src = by_id.get(e.source)
+            if e.kind != "data" or e.target != box or src is None or src.type != "storage":
+                continue
+            try:
+                cfg = self.registry.parse_config("storage", src.config)
+            except Exception:  # noqa: BLE001 - a broken Storage node mounts nothing
+                continue
+            if cfg.kind != "folder":
+                continue
+            for nid, _ in fed.get(e.target_port, []):
+                path = nid.removeprefix(NODE_ID + SEP)
+                found.setdefault(path, []).append((os.path.realpath(cfg.path), cfg.access))
+        return {path: _folder_lines(f) for path, f in found.items()}
+
+    def _node_facts(self, node: NodeProposal, folders: str, *, draft: bool) -> str:
+        """What one node inside asks for, as a node proposal's page says it, whole: its effect,
+        folders, network, every key and service; for a draft also its limits, time and packages."""
+        spec = node.spec
+        net = network_text(spec.network, spec.lan)
+        if spec.host_ports:
+            net += ". this machine's ports: " + ", ".join(str(p) for p in spec.host_ports)
+        keys = ", ".join([*spec.secrets, *self._service_key_names(node)])
+        text = f"Effect: {spec.effect}. {folders + '. ' if folders else ''}{net + '. ' if net else ''}"
+        if draft:
+            limits = _limits_text(spec.limits)
+            text += limits + ". " if limits else ""
+            if spec.timeout_minutes != DEFAULT_TIMEOUT_MINUTES:
+                text += f"Time limit: {spec.timeout_minutes} min. "
+        text += f"Secrets: {keys or 'none'}. "
+        if draft:
+            text += f"Packages: {', '.join(spec.packages) or 'none'}. "
+        if spec.services:
+            text += f"Services: {self._services_text(node)}. "
+        return text
+
+    async def _master_page(self, slug: str, proposal: MasterProposal) -> tuple[str, dict, dict]:
+        """Checks the proposal as it stands now (the caller holds the library lock); returns the
+        owner's page, the version numbers it shows, and the plan. ProposalError when it cannot
+        be made or approved."""
         from app.library.tester import TestError  # the tester imports this module
 
         spec = proposal.spec
         if self.tester is None:
             raise ProposalError("master nodes cannot be proposed in this TeamAI: it has no tester")
-        async with self.library_lock:  # as a node proposal: no check sees a publish half done
-            try:
-                inside = self.tester.inside(spec)
-                need = self.tester.approval_needed_box(spec)
-                grants = self.tester.inside_text(spec, need) if need else ""
-            except TestError as exc:
-                raise ProposalError(str(exc))
-            effect = "write" if any(i.spec.effect == "write" for i in inside) else "read"
-            if proposal.case.effect != effect:
-                raise ProposalError(f"case.effect must be {effect}: the effect of the nodes inside")
-            plan = self._master_plan(proposal)
-            tested = await self._check_test(slug, proposal)
+        try:
+            inside = self.tester.inside(spec)
+        except TestError as exc:
+            raise ProposalError(str(exc))
+        effect = "write" if any(i.spec.effect == "write" for i in inside) else "read"
+        if proposal.case.effect != effect:
+            raise ProposalError(f"case.effect must be {effect}: the effect of the nodes inside")
+        plan = self._master_plan(proposal)
+        tested = await self._check_test(slug, proposal)
         wf, box = self._box_moved(self._load(slug), proposal)
+        try:
+            folders = self._inner_folders(spec, wf, box)
+        except TestError as exc:
+            raise ProposalError(str(exc))
+        inner_lines = ""
+        for inner in inside:
+            if inner.draft:
+                node = plan["drafts"][inner.type[len(DRAFT_PREFIX):]]
+            else:
+                node = NodeProposal(case=proposal.case.model_copy(update={"effect": inner.spec.effect}),
+                                    spec=inner.spec, test_id=proposal.test_id)
+            inner_lines += (f"Inside: {_flat(inner.path, TITLE_MAX)} ({_flat(inner.label, TITLE_MAX)}): "
+                            + self._node_facts(node, folders.get(inner.path, ""), draft=inner.draft))
         moves = ""
         if proposal.box is not None:
             moves = (f"In this workflow: box {_flat(box, TITLE_MAX)} moves to {plan['pair']} v{plan['version']}; "
@@ -621,26 +709,29 @@ class ProposalService:
         elif box is not None:
             moves = (f"In this workflow: nodes {_flat(', '.join(proposal.group_nodes), TITLE_MAX)} go into one box, "
                      f"{plan['pair']} v{plan['version']}. ")
-        packages = [p for node in plan["drafts"].values() for p in node.spec.packages]
         facts = (f"wants to {plan['what']}. Registry: {plan['registry_name']}. {tested}{plan['new_families']}"
-                 f"Effect: {effect}. {plan['lines']}{grants}"
-                 f"Packages: {clip(', '.join(dict.fromkeys(packages)), PACKAGES_MAX) or 'none'}. {moves}")
+                 f"Effect: {effect}. {plan['lines']}{inner_lines}{moves}")
         if len(f"[{slug}] {facts}") + PAGE_RESERVE > MAX_TEXT:
             raise ProposalError("too much to show on one page: propose fewer nodes inside at once")
-        id = await self.run_store.proposal_add(slug, "master", proposal.model_dump(mode="json"), None)
-        await self.escalations.open(
-            slug,
-            f"{facts}Node: {_flat(spec.title, TITLE_MAX)}. Reach: {_flat(proposal.case.reach, REACH_MAX)}. "
-            f"Why: {_flat(proposal.case.why, WHY_MAX)}",
-            kind="proposal", ref=id,
-        )
+        page = (f"{facts}Node: {_flat(spec.title, TITLE_MAX)}. Reach: {_flat(proposal.case.reach, REACH_MAX)}. "
+                f"Why: {_flat(proposal.case.why, WHY_MAX)}")
+        return page, plan["versions"], plan
+
+    async def _submit_master(self, slug: str, proposal: MasterProposal) -> dict:
+        async with self.library_lock:  # as a node proposal: no check sees a publish half done
+            page, versions, _ = await self._master_page(slug, proposal)
+            # The numbers the page shows: approving publishes exactly these, or re-opens the page.
+            body = {**proposal.model_dump(mode="json"), "versions": versions}
+            id = await self.run_store.proposal_add(slug, "master", body, None)
+        await self.escalations.open(slug, page, kind="proposal", ref=id)
         return {"id": id, "status": "pending"}
 
     async def _apply_master(self, row: dict) -> dict:
         """Publishes, under the library lock: each draft as its next version, each group inside
-        (innermost first) as a master node v1, then the master node, pinned to them; writes their
-        registry entries and moves the proposing workflow's box. _NotApplied, with all of it
-        undone, when a step fails."""
+        (innermost first) as a master node, then the master node, pinned to them; writes their
+        registry entries and moves the proposing workflow's box. ProposalError when it cannot be
+        approved any more; _NotApplied when the numbers changed since the page was sent (the page
+        is re-opened with the new ones), or when a step fails (what was done is undone)."""
         proposal = MasterProposal.model_validate(row["body"])
         spec = proposal.spec
         slug = row["workflow_slug"]
@@ -649,59 +740,98 @@ class ProposalService:
         async with self.library_lock:
             done = next((v for v in self.library.versions()
                          if v.spec.name == spec.name and (v.proposal or {}).get("id") == row["id"]), None)
-            if done is not None:  # published before a restart cut the decision short
-                return {"type": done.type_key, "version": done.version}
-            try:
+            if done is not None:  # published before a restart cut the approval short
+                moved = self._repair_master(slug, proposal, done)
+                master = done
+            else:
+                page, versions, plan = await self._master_page(slug, proposal)
+                if versions != row["body"].get("versions"):
+                    await self.run_store.proposal_set_body(row["id"], {**row["body"], "versions": versions})
+                    await self.escalations.retext("proposal", row["id"], page)
+                    raise _NotApplied("the version numbers it publishes changed since the page was sent; "
+                                      "the page shows the new ones")
                 for draft in spec.drafts.values():
                     await self.envs.ensure(draft.packages)
                 # No await from here to the save: nothing sees the steps half done.
-                plan = self._master_plan(proposal)
-                for node in plan["drafts"].values():
-                    self._check_runpod_keys(node)
-
-                def publish(version_spec: LibrarySpec | MasterSpec, replaces: int | None = None) -> LibraryVersion:
-                    version = publish_version(
-                        self.library, self.envs, self.registry, self.secrets, version_spec, services=self.services,
-                        proposal={"id": row["id"], "case": proposal.case.model_dump(), "replaces": replaces},
-                        proposed_by=f"operator:{slug}", proposed_at=row["created"], approved_by="owner",
-                        index=self.registry_index,
-                    )
-                    published.append(version)
-                    return version
-
-                drafts = {key: publish(node.spec, node.replaces).type_key for key, node in plan["drafts"].items()}
-
-                def pinned(graph: InnerGraph, prefix: str) -> InnerGraph:
-                    nodes = []
-                    for node in graph.nodes:
-                        path = prefix + node.id
-                        if node.type.startswith(DRAFT_PREFIX):
-                            node = node.model_copy(update={"type": drafts[node.type[len(DRAFT_PREFIX):]]})
-                        elif node.type == GROUP_TYPE:
-                            inner = pinned(InnerGraph.model_validate(node.config), path + SEP)
-                            names = proposal.group_names[path]
-                            box = publish(MasterSpec(
-                                name=names.name, title=names.title or node.title or node.id,
-                                description=f"Published inside {spec.title}.", graph=inner))
-                            node = node.model_copy(update={"type": box.type_key, "config": {}})
-                        nodes.append(node)
-                    return graph.model_copy(update={"nodes": nodes})
-
-                master = publish(MasterSpec(name=spec.name, title=spec.title, description=spec.description,
-                                            graph=pinned(spec.graph, "")), proposal.replaces)
-                if plan["assign"]:
-                    indexed = [n for n in plan["assign"] if self.registry_index.entry(n) is None]
-                    self.registry_index.apply(plan["assign"], plan["families"])
-                moved = self._move_box(slug, proposal, master.type_key)
-            except Exception as exc:  # noqa: BLE001 - any failure: what was done is undone
-                self._undo(published, indexed)
-                if not isinstance(exc, (ValueError, EnvError, RegistryError)):
-                    log.exception("proposal %s: approving the master node failed", row["id"])
-                raise _NotApplied(str(exc) or type(exc).__name__) from exc
+                try:
+                    master = self._publish_master(row, proposal, plan, published)
+                    if plan["assign"]:
+                        indexed = [n for n in plan["assign"] if self.registry_index.entry(n) is None]
+                        self.registry_index.apply(plan["assign"], plan["families"])
+                    moved = self._move_box(slug, proposal, master.type_key)
+                except Exception as exc:  # noqa: BLE001 - any failure: what was done is undone
+                    self._undo(published, indexed)
+                    if not isinstance(exc, (ValueError, EnvError, RegistryError, OSError)):
+                        log.exception("proposal %s: approving the master node failed", row["id"])
+                    raise _NotApplied(str(exc) or type(exc).__name__) from exc
         if moved is not None and self.workflow_bus is not None:
             self.workflow_bus.publish(slug, {"type": "workflow_changed", "revision": moved.revision, "by": "owner",
                                              "workflow": moved.model_dump(mode="json")})
         return {"type": master.type_key, "version": master.version}
+
+    def _publish_master(self, row: dict, proposal: MasterProposal, plan: dict,
+                        published: list[LibraryVersion]) -> LibraryVersion:
+        """Publishes the drafts, then the groups inside (innermost first) and the master node,
+        each at the number the page showed; `published` collects them as they are stored."""
+        spec = proposal.spec
+        versions = plan["versions"]
+
+        def publish(version_spec: LibrarySpec | MasterSpec, replaces: int | None, number: int) -> LibraryVersion:
+            version = publish_version(
+                self.library, self.envs, self.registry, self.secrets, version_spec, services=self.services,
+                proposal={"id": row["id"], "case": proposal.case.model_dump(), "replaces": replaces},
+                proposed_by=f"operator:{row['workflow_slug']}", proposed_at=row["created"], approved_by="owner",
+                index=self.registry_index,
+            )
+            published.append(version)
+            if version.version != number:  # the lock is held: only a bug gets here
+                raise RuntimeError(f"{version.type_key} published, the page said v{number}")
+            return version
+
+        drafts = {key: publish(node.spec, node.replaces, versions["drafts"][key]).type_key
+                  for key, node in plan["drafts"].items()}
+
+        def pinned(graph: InnerGraph, prefix: str) -> InnerGraph:
+            nodes = []
+            for node in graph.nodes:
+                path = prefix + node.id
+                if node.type.startswith(DRAFT_PREFIX):
+                    node = node.model_copy(update={"type": drafts[node.type[len(DRAFT_PREFIX):]]})
+                elif node.type == GROUP_TYPE:
+                    inner = pinned(InnerGraph.model_validate(node.config), path + SEP)
+                    names = proposal.group_names[path]
+                    box = publish(MasterSpec(name=names.name, title=names.title or node.title or node.id,
+                                             description=f"Published inside {spec.title}.", graph=inner),
+                                  None, versions["groups"][path])
+                    node = node.model_copy(update={"type": box.type_key, "config": {}})
+                nodes.append(node)
+            return graph.model_copy(update={"nodes": nodes})
+
+        return publish(MasterSpec(name=spec.name, title=spec.title, description=spec.description,
+                                  graph=pinned(spec.graph, "")), proposal.replaces, versions["master"])
+
+    def _repair_master(self, slug: str, proposal: MasterProposal, done: LibraryVersion) -> Workflow | None:
+        """After a restart between publishing the master node and saving the workflow: writes the
+        registry entries still missing and moves the box, if it has not moved."""
+        index = self.registry_index
+        if index is not None:
+            named = [(proposal.spec.name, proposal.entry(), proposal.family_description)]
+            named += [(n.name, n.entry(), _shared_description(proposal, n.family))
+                      for n in [*proposal.draft_names.values(), *proposal.group_names.values()]]
+            for name, entry, description in named:
+                if entry is not None and index.entry(name) is None:
+                    index.apply(*_registry_change(index, name, entry, description))
+        wf = self._load(slug)
+        ids = {x.id: x for x in wf.nodes}
+        if proposal.box is not None:
+            if proposal.box in ids and ids[proposal.box].type == done.type_key:
+                return None
+        elif proposal.group_nodes is not None:
+            if not all(nid in ids for nid in proposal.group_nodes):
+                return None  # grouped already
+        else:
+            return None
+        return self._move_box(slug, proposal, done.type_key)
 
     def _move_box(self, slug: str, proposal: MasterProposal, type_key: str) -> Workflow | None:
         """Saves the proposing workflow with its box (grouped first from group_nodes) retyped to

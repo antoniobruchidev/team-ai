@@ -219,6 +219,10 @@ class Tester:
         walk(spec.graph, "")
         return found
 
+    def box_storage(self, spec: MasterSpec) -> dict[str, list[Target]]:
+        """Each Storage input of the box: the (`test.<path>`, port) of every inner Storage port it feeds."""
+        return self._box_storage(spec, self._inside(spec))
+
     def inside(self, spec: MasterSpec) -> list[_Inner]:
         """Every node inside the box that runs code, at any depth (TestError as `_inside`)."""
         return self._inside(spec)

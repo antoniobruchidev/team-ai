@@ -34,8 +34,14 @@ class _NoEnvs:
 
 
 @pytest.fixture
-def lib(client):
+def lib(client, monkeypatch):
     client.app.state.library_envs = client.app.state.proposals.envs = _NoEnvs()
+    client.said = []
+
+    async def say(slug, text):  # the bot is not paired in tests: keep what it would send
+        client.said.append(text)
+
+    monkeypatch.setattr(client.app.state.proposals.escalations, "say", say)
     r = client.post("/api/library", json=SHOUT)
     assert r.status_code == 201, r.text
     return client
@@ -228,12 +234,13 @@ def test_the_page_lists_inner_grants_and_what_moves(lib, operator):
     assert "wants to add master node loud. Registry: test-boxes[loud][v1]. " in text
     assert "Draft louder: publishes unsorted[shout] v2. " in text
     assert "Group g: publishes test-boxes[core] v1. " in text
-    assert "Inside: up (Shout): Keys: SHOUT_KEY. " in text
+    assert "Inside: up (Shout): Effect: read. Secrets: SHOUT_KEY. Packages: none. " in text
+    assert "Inside: g.in (unsorted[shout][v1]): Effect: read. Secrets: none. " in text
     assert ("In this workflow: box b moves to test-boxes[loud] v1; other workflows keep their version."
             in text)
 
 
-def test_a_failure_midway_undoes_what_was_published(lib, operator):
+def test_a_failure_midway_undoes_what_was_published(lib, operator, monkeypatch):
     state = lib.app.state
     save(lib, "Flow", [n("t", "text", config={"text": "hi"}), n("a", "lib:shout@1"), n("c", "lib:shout@1")],
          [edge(1, "t", "text", "a", "text"), edge(2, "a", "out", "c", "text"),
@@ -249,14 +256,11 @@ def test_a_failure_midway_undoes_what_was_published(lib, operator):
     r = propose(operator, lib, master(graph, drafts={"louder": LOUDER}), group_nodes=["a", "c"], **names)
     assert r.status_code == 201, r.text
     pid = r.json()["id"]
-    # The workflow loses node c before the owner approves: grouping fails after the publishes.
-    wf = _wf(lib, "flow")
-    wf["nodes"] = [x for x in wf["nodes"] if x["id"] != "c"]
-    wf["edges"] = [e for e in wf["edges"] if "c" not in (e["source"], e["target"])]
-    assert lib.put("/api/workflows/flow", json=wf).status_code == 200
-
+    # Saving the workflow fails, the last step: everything published before it is undone.
+    monkeypatch.setattr(state.workflow_store, "save", lambda wf: (_ for _ in ()).throw(OSError("disk full")))
     row = _approve(lib, pid)
-    assert row["status"] == "pending" and row["not_applied"] == "no node c"
+    assert row["status"] == "pending" and row["not_applied"] == "disk full"
+    assert "was not applied and nothing changed: disk full" in lib.said[-1]
     assert state.library.latest("shout").version == 1
     assert state.library.latest("loud-core") is None and state.library.latest("loud") is None
     for key in ("lib:shout@2", "lib:loud-core@1", "lib:loud@1"):
@@ -265,3 +269,110 @@ def test_a_failure_midway_undoes_what_was_published(lib, operator):
     assert state.registry_index.entry("loud") is None and state.registry_index.entry("loud-core") is None
     assert "test-boxes" not in state.registry_index.families()
     assert {x["id"] for x in _wf(lib, "flow")["nodes"]} >= {"t", "a"}
+
+
+def test_the_page_lists_every_grant_of_every_node_inside(lib, operator):
+    state = lib.app.state
+    state.service_store.add_if_missing("free", {"title": "Free lookup", "charge": "unit", "unit": "call", "price": 0})
+    r = lib.put("/api/settings/services/local/redis", json={"address": "127.0.0.1:6379", "create": True,
+                                                             "tests": "open"})
+    assert r.status_code == 200, r.text
+    near = {**SHOUT, "name": "near", "title": "Near", "network": True, "lan": True, "host_ports": [5000],
+            "services": ["redis"]}
+    assert lib.post("/api/library", json=near).status_code == 201
+    graph = {
+        "nodes": [n("up", "draft:louder", title="Up"), n("nb", "lib:near@1")],
+        "edges": [edge(1, "up", "out", "nb", "text")],
+        "inputs": [{"name": "text", "type": "text", "targets": [["up", "text"]]}],
+        "outputs": [{"name": "out", "type": "text", "node": "nb", "port": "out"}],
+    }
+    draft = {**LOUDER, "network": True, "services": ["free"], "packages": ["six==1.16.0"], "timeout_minutes": 9}
+    flow_with_box(lib, n("b", "group", title="Loud", config=one("lib:shout@1")))
+    r = propose(operator, lib, master(graph, drafts={"louder": draft}), box="b",
+                draft_names={"louder": {"name": "shout"}})
+    assert r.status_code == 201, r.text
+    text = _page(lib)
+    assert ("Inside: up (Shout): Effect: read. network: on. Time limit: 9 min. Secrets: none. "
+            "Packages: six==1.16.0. Services: Free lookup, $0.00 per call. ") in text
+    assert ("Inside: nb (unsorted[near][v1]): Effect: read. network: on. home network: on. "
+            "this machine's ports: 5000. Secrets: none. Services: redis (local, this machine). ") in text
+
+
+def test_a_draft_the_box_does_not_use_is_refused(lib, operator):
+    flow_with_box(lib, n("b", "group", title="Loud", config=one("lib:shout@1")))
+    spec = master(one("lib:shout@1"), drafts={"louder": LOUDER})
+    r = propose(operator, lib, spec, box="b", draft_names={"louder": {"name": "shout"}})
+    assert r.status_code == 422
+    assert r.json()["detail"] == "draft louder is not used in the box"
+
+
+def test_a_name_taken_meanwhile_rejects_the_proposal(lib, operator):
+    flow_with_box(lib, n("b", "group", title="Loud", config=one("lib:shout@1")))
+    r = propose(operator, lib, master(one("lib:shout@1")), box="b")
+    assert r.status_code == 201, r.text
+    publish(lib, master(one("lib:shout@1")))  # the owner published a loud meanwhile
+    row = _approve(lib, r.json()["id"])
+    assert row["status"] == "rejected"
+    assert row["reason"] == "a master node named loud exists: say which version this replaces"
+    assert lib.app.state.library.latest("loud").version == 1
+
+
+def _grouping_flow(client):
+    save(client, "Flow", [n("t", "text", config={"text": "hi"}), n("a", "lib:shout@1"), n("c", "lib:shout@1")],
+         [edge(1, "t", "text", "a", "text"), edge(2, "a", "out", "c", "text"),
+          edge(3, "c", "out", "goal", "result")])
+
+
+def test_a_retry_after_a_failure_reopens_the_page_with_the_new_numbers(lib, operator, monkeypatch):
+    state = lib.app.state
+    _grouping_flow(lib)
+    graph = {
+        "nodes": [n("a", "draft:louder"), n("c", "group", config=one("lib:shout@1", "in"))],
+        "edges": [edge(2, "a", "out", "c", "text")],
+        "inputs": [{"name": "text", "type": "text", "targets": [["a", "text"]]}],
+        "outputs": [{"name": "out", "type": "text", "node": "c", "port": "out"}],
+    }
+    names = {"draft_names": {"louder": {"name": "shout"}},
+             "group_names": {"c": {"name": "loud-core", "family": "test-boxes", "variant": "core"}}}
+    pid = propose(operator, lib, master(graph, drafts={"louder": LOUDER}), group_nodes=["a", "c"],
+                  **names).json()["id"]
+    assert "Draft louder: publishes unsorted[shout] v2. Group c: publishes test-boxes[core] v1. " in _page(lib)
+    save_ = state.workflow_store.save
+    monkeypatch.setattr(state.workflow_store, "save", lambda wf: (_ for _ in ()).throw(OSError("disk full")))
+    assert _approve(lib, pid)["not_applied"] == "disk full"
+    monkeypatch.setattr(state.workflow_store, "save", save_)
+
+    # The undone numbers are never given again: the page says what a retry would publish.
+    row = _approve(lib, pid)
+    assert row["status"] == "pending" and "version numbers" in row["not_applied"]
+    text = _page(lib)
+    assert "Draft louder: publishes unsorted[shout] v3. Group c: publishes test-boxes[core] v2. " in text
+    assert "nodes a, c go into one box, test-boxes[loud] v2. " in text
+    assert state.library.latest("loud") is None
+
+    assert _approve(lib, pid)["status"] == "approved"
+    assert state.library.latest("shout").version == 3
+    assert state.library.latest("loud-core").version == 2
+    loud = state.library.latest("loud")
+    assert loud.version == 2
+    assert [x.type for x in loud.spec.graph.nodes] == ["lib:shout@3", "lib:loud-core@2"]
+    assert any(x["type"] == "lib:loud@2" for x in _wf(lib, "flow")["nodes"])
+
+
+def test_a_retry_after_a_crash_writes_the_registry_and_moves_the_box(lib, operator, monkeypatch):
+    state = lib.app.state
+    service = state.proposals
+    flow_with_box(lib, n("b", "group", title="Loud", config=one("lib:shout@1")))
+    pid = propose(operator, lib, master(one("lib:shout@1")), box="b").json()["id"]
+    # A crash after the master node is published: nothing is undone, the box has not moved.
+    with monkeypatch.context() as m:
+        m.setattr(service, "_undo", lambda published, indexed: None)
+        m.setattr(service, "_move_box", lambda *a: (_ for _ in ()).throw(OSError("killed")))
+        assert _approve(lib, pid)["status"] == "pending"
+    state.registry_index.remove("loud")
+
+    row = _approve(lib, pid)
+    assert row["status"] == "approved" and row["result"] == {"type": "lib:loud@1", "version": 1}
+    assert state.library.latest("loud").version == 1
+    assert state.registry_index.entry("loud") == Entry(family="test-boxes", variant="loud")
+    assert _node(lib, "flow", "b")["type"] == "lib:loud@1"

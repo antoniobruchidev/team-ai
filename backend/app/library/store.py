@@ -67,6 +67,10 @@ class LibraryStore:
         except (OSError, ValueError):
             return 0
 
+    def next_version(self, name: str) -> int:
+        """The number `add` gives the next version of `name`: past every number ever given."""
+        return max([*self._numbers(name), self._highest(name)], default=0) + 1
+
     def latest(self, name: str) -> LibraryVersion | None:
         numbers = self._numbers(name)
         return self.get(name, numbers[-1]) if numbers else None

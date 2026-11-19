@@ -1287,6 +1287,13 @@ class RunStore:
             return [self._proposal(r) for r in await cur.fetchall()]
 
     @_serialized
+    async def proposal_set_body(self, id: int, body: dict) -> None:
+        """Replace the stored body of a proposal still pending (a master proposal's re-opened page)."""
+        await self.db.execute("UPDATE proposals SET body = ? WHERE id = ? AND status = 'pending'",
+                              (json.dumps(body), id))
+        await self.db.commit()
+
+    @_serialized
     async def proposal_decide(self, id: int, status: str, *, reason: str | None, error: str | None,
                               via: str, result: dict | None) -> bool:
         """Record a decision on a pending or failed proposal; False when it was already decided."""
