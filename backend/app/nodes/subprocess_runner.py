@@ -301,6 +301,11 @@ LOCAL_DIR = "/run/teamai-local"  # the local relay's folder is mounted here, rea
 LOCAL_HOST = "127.0.0.1"  # where the code reaches each local service, on LOCAL_PORT_BASE + its index
 
 
+# Local services sit on loopback inside the sandbox, where only the forwarders listen: calls to them go direct,
+# never to the sites proxy (which would refuse them), in urllib, requests and httpx alike.
+LOOPBACK_DIRECT = {"NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
+
+
 @contextlib.asynccontextmanager
 async def local_relay(local: dict[str, dict] | None, log: Callable[[str], None]):
     """The extra (mounts, env) of a run. With local services, a LocalRelay to each one's host:port (in sorted id
@@ -315,7 +320,7 @@ async def local_relay(local: dict[str, dict] | None, log: Callable[[str], None])
             relay = LocalRelay([(local[i]["host"], int(local[i]["port"])) for i in ids], log=log)
             socks = await relay.start(folder)
             env = ",".join(f"{LOCAL_PORT_BASE + n}={LOCAL_DIR}/{sock.name}" for n, sock in enumerate(socks))
-            yield [Mount(folder, LOCAL_DIR, writable=False)], {"TEAMAI_LOCAL": env}
+            yield [Mount(folder, LOCAL_DIR, writable=False)], {"TEAMAI_LOCAL": env, **LOOPBACK_DIRECT}
         else:
             yield [], {}
     finally:

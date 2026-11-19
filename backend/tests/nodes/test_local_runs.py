@@ -12,6 +12,7 @@ from app.nodes.subprocess_runner import BOOTSTRAP, FORWARDER, LOCAL_DIR, run_pyt
 from app.sandbox import get_sandbox, set_sandbox
 from sandbox_fake import RecordingSandbox
 
+LOOPBACK_DIRECT = {"NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
 REDIS = {"host": "127.0.0.1", "port": 6379, "settings": {"db": 0}, "key": "s3cret-value"}
 
 
@@ -50,7 +51,28 @@ async def test_local_combines_with_hosts_and_network(use_sandbox):
     assert hosts_call["network"] is False and "TEAMAI_PROXY_SOCKET" in hosts_call["env"]
     assert {m.inside for m in hosts_call["mounts"]} == {LOCAL_DIR, "/run/teamai-proxy"}
     assert hosts_call["env"]["TEAMAI_LOCAL"] == "41000=/run/teamai-local/0.sock"
-    assert net_call["network"] is True and net_call["env"] == {"TEAMAI_LOCAL": "41000=/run/teamai-local/0.sock"}
+    assert net_call["network"] is True
+    assert net_call["env"] == {"TEAMAI_LOCAL": "41000=/run/teamai-local/0.sock", **LOOPBACK_DIRECT}
+
+
+async def test_a_run_with_sites_and_local_services_calls_local_ones_directly(use_sandbox):
+    """HTTPS_PROXY points at the sites proxy; the local services' inside ports are on loopback and must not
+    go through it, or urllib and requests send them to a proxy that refuses them."""
+    import urllib.request
+
+    sb = RecordingSandbox()
+    use_sandbox(sb)
+    await _go(local={"redis": REDIS}, hosts=["example.com"])
+    (call,) = sb.calls
+    env = call["env"]
+    assert env["HTTPS_PROXY"] == "http://127.0.0.1:3128"
+    assert {k: env[k] for k in LOOPBACK_DIRECT} == LOOPBACK_DIRECT
+    with pytest.MonkeyPatch.context() as mp:
+        for k in ("NO_PROXY", "no_proxy"):
+            mp.setenv(k, env[k])
+        assert urllib.request.proxy_bypass_environment("127.0.0.1:41000")
+        assert urllib.request.proxy_bypass_environment("localhost")
+        assert not urllib.request.proxy_bypass_environment("huggingface.co")
 
 
 async def test_no_local_keeps_the_spawn_as_it_was(use_sandbox):
