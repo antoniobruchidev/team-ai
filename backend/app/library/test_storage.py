@@ -113,19 +113,29 @@ def scratch_listing(mounts: list[StorageMount]) -> dict[str, list[dict]]:
     return listing
 
 
-def _unlock(path: str) -> None:
-    """Owner read, write and search on a folder the node may have locked; a symlink is never followed."""
+def _unlock(path: str, root: str) -> None:
+    """Owner read, write and search on a folder the node may have locked, only when it is `root` or
+    inside it. Pinned by a descriptor that never follows a symlink, and checked under `root` where it
+    really is, so a link or a swapped folder never leads the chmod outside."""
     try:
-        if not os.path.islink(path) and os.path.isdir(path):
-            os.chmod(path, stat.S_IRWXU)
+        fd = os.open(path, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return  # gone, not a folder, or a symlink
+    try:
+        pinned = f"/proc/self/fd/{fd}"
+        where = os.readlink(pinned)
+        if where == root or where.startswith(root + os.sep):
+            os.chmod(pinned, stat.S_IRWXU)  # the folder the descriptor holds, not a path looked up again
     except OSError:
         pass
+    finally:
+        os.close(fd)
 
 
 def remove_scratch(path: Path) -> None:
     """Remove a scratch tree completely, folders the node made unwritable or unreadable included.
-    Never follows a symlink: the link goes, what it points at is untouched. Never raises: what
-    cannot go is logged."""
+    Never follows a symlink: the link goes, what it points at is untouched. Never changes anything
+    outside the tree, the folder holding it included. Never raises: what cannot go is logged."""
     if not os.path.lexists(path):
         return
     if os.path.islink(path) or not os.path.isdir(path):
@@ -134,17 +144,20 @@ def remove_scratch(path: Path) -> None:
         except OSError:
             log.warning("could not remove the scratch entry %s", path)
         return
-    _unlock(str(path))
-    for root, dirs, _ in os.walk(path):  # top-down: each folder is unlocked before it is entered
+    root = os.path.realpath(path)
+    _unlock(root, root)
+    for folder, dirs, _ in os.walk(root):  # top-down: each folder is unlocked before it is entered
         for d in dirs:
-            _unlock(os.path.join(root, d))
+            _unlock(os.path.join(folder, d), root)
 
     def retry(func, entry, exc) -> None:
-        _unlock(os.path.dirname(entry))
-        _unlock(entry)
+        entry = os.path.normpath(os.path.join(root, entry))  # rmtree names the root as given
+        if entry != root:
+            _unlock(os.path.dirname(entry), root)
+        _unlock(entry, root)
         try:
             func(entry)
         except OSError:
             log.warning("could not remove the scratch entry %s: %s", entry, exc)
 
-    shutil.rmtree(path, onexc=retry)
+    shutil.rmtree(root, onexc=retry)

@@ -213,3 +213,27 @@ def test_a_scratch_folder_the_node_locked_is_removed_completely(tmp_path):
     finally:
         outside.chmod(0o700)
     remove_scratch(root)  # nothing there: nothing to do
+
+
+def test_removing_the_scratch_root_never_changes_the_folder_around_it(tmp_path, monkeypatch):
+    import os
+
+    from app.library.test_storage import remove_scratch
+
+    around = tmp_path / "data"
+    root = around / "test-scratch"
+    (root / "1").mkdir(parents=True)
+    around.chmod(0o750)  # shared with the Operator's user: must stay as it is
+    real = os.rmdir
+    failed = []
+
+    def rmdir(p, *a, **k):
+        if os.fspath(p) == str(root) and not failed:
+            failed.append(p)
+            raise PermissionError(13, "denied", str(p))
+        return real(p, *a, **k)
+
+    monkeypatch.setattr(os, "rmdir", rmdir)
+    remove_scratch(root)
+    assert failed and not root.exists()
+    assert (around.stat().st_mode & 0o777) == 0o750
