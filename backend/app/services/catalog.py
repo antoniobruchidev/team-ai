@@ -8,6 +8,7 @@ from typing import Literal, Self
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.services.local import LocalServiceInfo
 from app.services.names import SERVICE_ID, _secret_name, _slug  # noqa: F401
 from app.services.sites import MAX_SITES, site_problem
 
@@ -117,17 +118,20 @@ def _section(data: dict, name: str) -> dict:
     return section
 
 
-def _load(path: Path) -> tuple[dict[str, ProviderInfo], dict[str, ServiceInfo]]:
-    """One file's providers and services; provider references are checked by the catalog, over both files."""
+def _load(path: Path) -> tuple[dict[str, ProviderInfo], dict[str, ServiceInfo], dict[str, LocalServiceInfo]]:
+    """One file's providers, services and local services; provider references and which file may hold
+    local services are checked by the catalog."""
     data = yaml.safe_load(Path(path).read_text())
     if data is None:
         data = {}
     if not isinstance(data, dict):
         raise ValueError("top level must be a mapping")
     providers, services = _section(data, "providers"), _section(data, "services")
+    local = _section(data, "local_services")
     return (
         {str(pid): ProviderInfo(id=str(pid), **(cfg or {})) for pid, cfg in providers.items()},
         {str(sid): ServiceInfo(id=str(sid), **(cfg or {})) for sid, cfg in services.items()},
+        {str(lid): LocalServiceInfo(id=str(lid), **(cfg or {})) for lid, cfg in local.items()},
     )
 
 
@@ -135,6 +139,7 @@ class ServiceCatalog:
     def __init__(self, shared: Path, local: Path) -> None:
         self.services: dict[str, ServiceInfo] = {}
         self.providers: dict[str, ProviderInfo] = {}
+        self.local: dict[str, LocalServiceInfo] = {}
         self.errors: list[str] = []
         self._source: dict[str, Source] = {}
         self._provider_source: dict[str, Source] = {}
@@ -144,7 +149,7 @@ class ServiceCatalog:
                 continue
             names[source] = Path(path).name
             try:
-                providers, services = _load(Path(path))
+                providers, services, local = _load(Path(path))
             except Exception as err:  # a bad file contributes nothing
                 detail = " ".join(str(err).split())[:300] or type(err).__name__
                 self.errors.append(f"{Path(path).name}: {detail}")
@@ -155,6 +160,14 @@ class ServiceCatalog:
             for sid, info in services.items():
                 self.services[sid] = info
                 self._source[sid] = source
+            if source == "shared" and local:
+                self.errors.append(f"{names[source]}: local services belong in the local file")
+            elif source == "local":
+                for lid, linfo in local.items():
+                    if lid in self.services:
+                        self.errors.append(f"{names[source]}: local service {lid}: {lid} is a paid service already")
+                    else:
+                        self.local[lid] = linfo
         # A service may name a provider from either file, so references are checked once both are read.
         for sid, info in list(self.services.items()):
             problem = provider_problem(info, self.providers.get(info.provider or ""))
@@ -171,6 +184,13 @@ class ServiceCatalog:
 
     def find(self, id: str) -> ServiceInfo | None:
         return self.services.get(id)
+
+    def find_local(self, id: str) -> LocalServiceInfo | None:
+        return self.local.get(id)
+
+    def local_of(self, ids: Iterable[str]) -> list[LocalServiceInfo]:
+        """The local services among these ids, in the order given; other ids are left out."""
+        return [self.local[i] for i in ids if i in self.local]
 
     def provider_of(self, service_id: str) -> ProviderInfo | None:
         s = self.find(service_id)
@@ -202,6 +222,7 @@ class ServiceCatalog:
     def replace_with(self, other: ServiceCatalog) -> None:
         self.services = other.services
         self.providers = other.providers
+        self.local = other.local
         self.errors = other.errors
         self._source = other._source
         self._provider_source = other._provider_source

@@ -11,13 +11,14 @@ from pydantic import ValidationError
 
 from app.providers.catalog_store import CatalogEditError, DriftError, _atomic_write, _hash, _locked, drift_message
 from app.services.catalog import ProviderInfo, ServiceCatalog, ServiceInfo, Source, _load, provider_problem
+from app.services.local import LocalServiceInfo
 
 HEADER = "# Prices of paid services, in USD. Edited by Settings; comments are not kept.\n"
 EMPTY = "services: {}\n"
 _SOURCES: tuple[Source, Source] = ("shared", "local")
-_SECTIONS = ("providers", "services")
+_SECTIONS = ("providers", "services", "local_services")
 
-Raw = dict[str, dict[str, dict[str, Any]]]  # {"providers": {id: fields}, "services": {id: fields}}
+Raw = dict[str, dict[str, dict[str, Any]]]  # {"providers": ..., "services": ..., "local_services": {id: fields}}
 
 
 class ServiceStore:
@@ -77,8 +78,7 @@ class ServiceStore:
         if not any(raw.values()):
             text = EMPTY
         else:
-            doc = {"providers": raw["providers"]} if raw["providers"] else {}
-            doc["services"] = raw["services"]
+            doc = {name: raw[name] for name in _SECTIONS if raw[name]}
             text = HEADER + yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
         _atomic_write(self.paths[source], text)
         self._hashes[source] = _hash(text.encode())
@@ -100,7 +100,7 @@ class ServiceStore:
             raise CatalogEditError(f"file must be shared or local, not {file!r}")
 
     @staticmethod
-    def _entry(model: type[ServiceInfo] | type[ProviderInfo], id: str, fields: dict[str, Any]) -> dict[str, Any]:
+    def _entry(model: type[ServiceInfo] | type[ProviderInfo] | type[LocalServiceInfo], id: str, fields: dict[str, Any]) -> dict[str, Any]:
         if "id" in fields:
             raise CatalogEditError("id is not a field of the entry")
         try:
@@ -142,6 +142,8 @@ class ServiceStore:
         self._check_source(file)
         entry = self._entry(ServiceInfo, id, fields)
         files = self._open()
+        if id in files["local"]["local_services"]:
+            raise CatalogEditError(f"{id} is a local service already")
         src = self._find(files, "services", id)
         if create and src is not None:
             raise CatalogEditError(f"{id} exists already")
@@ -175,6 +177,28 @@ class ServiceStore:
         self._check_refs(files, [id])
         self._commit(files, "local")
         return True
+
+    # ---- local services (always the local file) ----
+
+    @_locked
+    def put_local_service(self, id: str, fields: dict[str, Any], create: bool = False) -> None:
+        entry = self._entry(LocalServiceInfo, id, fields)
+        if self._find(self._open(), "services", id) is not None:
+            raise CatalogEditError(f"{id} is a paid service already")
+        files = self._open("local")
+        if create and id in files["local"]["local_services"]:
+            raise CatalogEditError(f"{id} exists already")
+        files["local"]["local_services"][id] = entry
+        self._commit(files, "local")
+
+    @_locked
+    def delete_local_service(self, id: str) -> LocalServiceInfo:
+        files = self._open("local")
+        if id not in files["local"]["local_services"]:
+            raise CatalogEditError(f"no local service {id!r}")
+        gone = LocalServiceInfo(id=id, **files["local"]["local_services"].pop(id))
+        self._commit(files, "local")
+        return gone
 
     # ---- providers ----
 

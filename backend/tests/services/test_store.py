@@ -120,3 +120,36 @@ def test_missing_local_file_created_and_emptied(env, tmp_path):
     assert _ids(local) == {"ocr"}
     store.delete_service("ocr")
     assert local.read_text() == "services: {}\n"
+
+
+REDIS = {"address": "127.0.0.1:6379", "tests": "open"}
+
+
+def test_saving_a_paid_service_keeps_local_services(env):
+    store, cat, _, local = env
+    store.put_local_service("redis", REDIS)
+    store.put_service("gpu2", GPU, "local")
+    assert "redis" in cat.local and "gpu2" in cat.services
+    assert "redis" in yaml.safe_load(local.read_text())["local_services"]
+
+
+def test_put_local_service_refuses_an_id_used_by_a_paid_service(env):
+    store, cat, _, _ = env
+    store.put_service("gpu2", GPU, "local")
+    with pytest.raises(CatalogEditError, match="gpu2 is a paid service already"):
+        store.put_local_service("gpu2", REDIS)
+    store.put_local_service("redis", REDIS)
+    with pytest.raises(CatalogEditError, match="redis is a local service already"):
+        store.put_service("redis", GPU, "local")
+    with pytest.raises(CatalogEditError, match="exists already"):
+        store.put_local_service("redis", REDIS, create=True)
+
+
+def test_delete_local_service_returns_it(env):
+    store, cat, _, local = env
+    store.put_local_service("redis", REDIS)
+    gone = store.delete_local_service("redis")
+    assert gone.id == "redis" and gone.port == 6379
+    assert cat.local == {} and "redis" not in (yaml.safe_load(local.read_text()) or {}).get("local_services", {})
+    with pytest.raises(CatalogEditError):
+        store.delete_local_service("redis")
