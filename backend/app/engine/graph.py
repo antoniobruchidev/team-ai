@@ -249,7 +249,8 @@ def _box_issues(wf: Workflow, nodes: dict[str, Node], issues: list[ValidationIss
     reported = {i.node_id for i in issues if i.level == "error"}
     try:
         unpacked = unpack(wf, registry).workflow
-    except ValueError:
+    except ValueError as combined_error:
+        combined = combined_error
         out = []
         for box in boxes:  # which boxes fail: each unpacked alone, with the wires the others leave
             alone = [n for n in wf.nodes if n.id == box.id or not is_box(n)]
@@ -260,6 +261,9 @@ def _box_issues(wf: Workflow, nodes: dict[str, Node], issues: list[ValidationIss
             except ValueError as exc:
                 if box.id not in reported:
                     out.append(ValidationIssue(level="error", message=str(exc), node_id=box.id))
+        if not out:  # no box fails alone, so they fail together: each one says so
+            out = [ValidationIssue(level="error", message=str(combined), node_id=box.id)
+                   for box in boxes if box.id not in reported]
         return out
 
     def box_of(nid: str | None) -> str | None:

@@ -65,12 +65,20 @@ class CodeGate:
             await self._store.code_seen_add(hashes)
             self._seen.update(hashes)
 
-    def unapproved(self, wf: Workflow, registry: Registry) -> dict[str, list[str]]:
+    def unapproved_paths(self, wf: Workflow, registry: Registry) -> dict[str, list[str]]:
+        """Unapproved texts by the id that runs them: an inner node's path id (`b1.calc`)."""
         out: dict[str, list[str]] = {}
         for node, texts in node_texts(wf, registry):
             waiting = [t for t in texts if not self.is_approved(t)]
             if waiting:
                 out[node] = waiting
+        return out
+
+    def unapproved(self, wf: Workflow, registry: Registry) -> dict[str, list[str]]:
+        """Unapproved texts by canvas node: an inner node's are its top-level box's."""
+        out: dict[str, list[str]] = {}
+        for path, texts in self.unapproved_paths(wf, registry).items():
+            out.setdefault(canvas_id(wf, path), []).extend(texts)
         return out
 
     async def approve_workflow(
@@ -96,10 +104,27 @@ class CodeGate:
         await self.approve(texts, "builtin")
 
 
+def canvas_id(wf: Workflow, path: str) -> str:
+    """The canvas node that holds `path`: itself, or the top-level box it is unpacked from."""
+    from app.engine.boxes import SEP
+
+    ids = {n.id for n in wf.nodes}
+    if path in ids:
+        return path
+    return next((n.id for n in wf.nodes if path.startswith(n.id + SEP)), path)
+
+
 def node_texts(wf: Workflow, registry: Registry) -> list[tuple[str, list[str]]]:
-    """(node id, code texts) for every node that has code; nodes that do not parse are skipped."""
+    """(node id, code texts) for every node that has code, as it runs: boxes unpacked, so an inner
+    node is listed under its path id with the texts of its wires as they run. A workflow whose
+    boxes do not unpack is read as saved. Nodes that do not parse are skipped."""
+    from app.engine.boxes import unpack  # boxes imports graph, as this module does; kept lazy
     from app.engine.wiring import texts_for_node  # wiring imports this module
 
+    try:
+        wf = unpack(wf, registry).workflow
+    except ValueError:  # UnpackError or a group config that does not parse; validate() reports it
+        pass
     rows = []
     for n in wf.nodes:
         try:

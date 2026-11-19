@@ -11,10 +11,10 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
-from app.engine.boxes import SEP, Unpacked, unpack
+from app.engine.boxes import GROUP_TYPE, SEP, InnerGraph, Unpacked, unpack
 from app.engine.codegate import CodeGate
 from app.engine.events import EventType, RunEvent
-from app.engine.graph import Workflow, _is_back_edge, slugify
+from app.engine.graph import Node, Workflow, _is_back_edge, slugify
 from app.engine.scheduler import Scheduler
 from app.engine.wiring import MIN_FREE_BYTES, storage_wiring, texts_for_node, wire_mount  # noqa: F401 - MIN_FREE_BYTES: app.api.storage imports it here
 from app.nodes.base import network_text, NodeError, NodeType, Port, Quote, StorageMount, ToolRefused, cut_text, tool_error
@@ -96,6 +96,19 @@ def _boxes(unpacked: Unpacked) -> dict[str, dict]:
             for box in unpacked.inputs}
 
 
+def _types_in(nodes: list[Node]) -> set[str]:
+    """The types of these nodes and, through group configs, of the nodes inside them."""
+    out: set[str] = set()
+    for n in nodes:
+        out.add(n.type)
+        if n.type == GROUP_TYPE:
+            try:
+                out |= _types_in(InnerGraph.model_validate(n.config).nodes)
+            except ValueError:  # a config that does not parse never ran
+                pass
+    return out
+
+
 def _inner_ids(wf: Workflow, box: str) -> set[str]:
     """The unpacked ids of a box's inner nodes, nested boxes' included."""
     return {n.id for n in wf.nodes if n.id.startswith(box + SEP)}
@@ -136,7 +149,8 @@ class _LiveRun:
         self.run_id = run_id
         self.registry = registry  # the app's, or an overlay of it with this run's own types
         self.slug = workflow.slug
-        self.workflow = workflow  # the graph it runs, for node titles in pages
+        self.workflow = workflow  # the graph it runs, boxes unpacked, for node titles in pages
+        self.packed = workflow  # the graph as saved, boxes and all
         self.goal = goal
         self.scheduler: Scheduler  # set right after construction
         self.stopped = False
@@ -590,7 +604,7 @@ class RunManager:
         seeded = next(iter(inputs or {}), None)
         # A box's inputs seeded here count as wired: the run feeds them itself.
         unpacked = unpack(workflow, registry, wired={(seeded, port) for port in (inputs or {}).get(seeded, {})})
-        workflow = unpacked.workflow
+        packed, workflow = workflow, unpacked.workflow
         goal = self._goal(workflow)
         seed = None
         start: str | list[str] | None = from_node
@@ -617,6 +631,7 @@ class RunManager:
         record = await self.run_store.create_run(workflow, parent_run_id, kind=kind, boxes=_boxes(unpacked))
         snapshot = Workflow.model_validate(record.workflow_snapshot)
         live = _LiveRun(record.id, snapshot, goal, registry)
+        live.packed = packed
         live.scheduler = Scheduler(
             snapshot,
             registry,
@@ -838,11 +853,11 @@ class RunManager:
         return run_id in self._live
 
     def live_using_type(self, type_name: str) -> list[str]:
-        """Ids of live runs whose graph has a node of this type."""
+        """Ids of live runs whose graph has a node of this type: a box's type, or one inside it."""
         return sorted(
             live.run_id for live in self._live.values()
             if live.scheduler.status in ("running", "waiting", "paused")
-            and any(n.type == type_name for n in live.workflow.nodes)
+            and type_name in _types_in(live.packed.nodes) | {n.type for n in live.workflow.nodes}
         )
 
     def live_runs(self, slug: str) -> list[_LiveRun]:
@@ -929,13 +944,13 @@ class RunManager:
         Raises RunNotLive."""
         live = self._get(run_id)
         unpacked = unpack(workflow, live.registry)
-        workflow = unpacked.workflow
+        packed, workflow = workflow, unpacked.workflow
         try:
             live.scheduler.apply(workflow)
         except RuntimeError:  # finished between the lookup and the apply
             raise RunNotLive(run_id) from None
         live.goal = self._goal(workflow)
-        live.workflow = workflow
+        live.workflow, live.packed = workflow, packed
         await self.run_store.update_snapshot(run_id, workflow, _boxes(unpacked))
         await self._emit_flushed(
             live, "workflow_applied", {"revision": workflow.revision, "by": by}, None, None

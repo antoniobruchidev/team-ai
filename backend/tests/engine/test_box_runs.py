@@ -2,6 +2,7 @@
 import asyncio
 
 import pytest
+from pydantic import BaseModel
 
 import app.sandbox
 from sandbox_fake import RecordingSandbox, _keys
@@ -10,6 +11,7 @@ from app.engine.boxes import BoxInput, BoxOutput, InnerGraph, unpack
 from app.engine.codegate import CodeGate, node_texts
 from app.engine.graph import Edge, Node, Workflow, validate
 from app.engine.runner import CODE_WAITS, RunManager, RunNotLive
+from app.nodes.base import NodeType, Port
 from app.nodes.builtin import register_builtin
 from app.nodes.registry import Registry
 from app.providers.catalog import Catalog
@@ -92,7 +94,13 @@ def flow(inner: Node) -> Workflow:
     )
 
 
-async def approve(manager, wf, wired=frozenset()):
+async def approve(manager, wf):
+    """What an owner's save approves: the texts the code gate reads from the saved workflow."""
+    await manager.code_gate.approve_workflow(wf, manager.registry, "owner")
+
+
+async def approve_seeded(manager, wf, wired):
+    """A box whose inputs the run seeds (a test) unpacks only with them counted as wired."""
     unpacked = unpack(wf, manager.registry, wired=wired).workflow
     await manager.code_gate.approve([t for _, ts in node_texts(unpacked, manager.registry) for t in ts], "owner")
 
@@ -184,7 +192,7 @@ async def test_inputs_for_a_box_seed_its_inner_nodes(manager):
     wf = Workflow(name="Flow", slug="flow", nodes=[
         box("b1", "Box", graph), py("after", "result = inputs['input'] + '4'")],
         edges=[edge("b1", "out", "after", "input")])
-    await approve(manager, wf, wired={("b1", "input")})
+    await approve_seeded(manager, wf, {("b1", "input")})
     with pytest.raises(ValueError, match="exactly one"):
         await manager.start(wf, inputs={"b1": {"input": "x"}, "after": {"input": "y"}})
     record = await manager.start(wf, inputs={"b1": {"input": "x"}})
@@ -262,3 +270,60 @@ async def test_from_node_naming_a_box_reruns_its_entry_nodes(manager):
     assert run.status == "completed"
     outputs = {e.node_id: e.payload["outputs"]["result"] for e in events if e.type == "node_finished"}
     assert outputs == {"b1.a": "x1", "b1.c": "x13"}  # the box again, nothing before or after it
+
+
+class _Blocks(NodeType):
+    """A library-named type that runs until the run stops."""
+    family = "library"
+    name = "lib:x@1"
+    title = "X"
+
+    class Config(BaseModel):
+        pass
+
+    def ports(self, config):
+        return [], [Port("result", "any")]
+
+    async def run(self, ctx, inputs, config):
+        await asyncio.Event().wait()
+
+
+async def test_a_live_run_is_using_the_types_inside_its_boxes_and_the_box_type(manager):
+    manager.registry.register(_Blocks())
+    inner = Node(id="x", type="lib:x@1")
+    wf = Workflow(name="Flow", slug="flow", nodes=[
+        Node(id="goal", type="goal", config={"objective": "o"}),
+        box("b1", "Box", InnerGraph(nodes=[inner], edges=[], inputs=[],
+                                    outputs=[BoxOutput(name="result", node="x", port="result")]))],
+        edges=[edge("b1", "result", "goal", "result")])
+    record = await manager.start(wf)
+    async with asyncio.timeout(10):
+        while not any(e.type == "node_started" and e.node_id == "b1.x"
+                      for e in await manager.run_store.events(record.id)):
+            await asyncio.sleep(0.01)
+    assert manager.live_using_type("lib:x@1") == [record.id]
+    assert manager.live_using_type("group") == [record.id]
+    assert manager.live_using_type("python_code") == []
+    await manager.stop(record.id, "done")
+    await finished(manager, record.id)
+
+
+async def test_an_unpack_error_no_single_box_shows_goes_on_every_box(manager, monkeypatch):
+    import app.engine.boxes as boxes
+
+    real = boxes.unpack
+
+    def fails_together(wf, registry, **kw):
+        if sum(n.type == "group" for n in wf.nodes) > 1:
+            raise boxes.UnpackError("the boxes clash")
+        return real(wf, registry, **kw)
+
+    monkeypatch.setattr(boxes, "unpack", fails_together)
+    inner = py("render", "result = 1", inputs=())
+    graph = InnerGraph(nodes=[inner], edges=[], inputs=[],
+                       outputs=[BoxOutput(name="result", node="render", port="result")])
+    wf = Workflow(name="Flow", slug="flow",
+                  nodes=[box("b1", "One", graph), box("b2", "Two", graph)], edges=[])
+    _, issues = validate(wf, manager.registry)
+    assert [(i.node_id, i.message) for i in issues if i.node_id in ("b1", "b2")] == [
+        ("b1", "the boxes clash"), ("b2", "the boxes clash")]

@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ValidationError
 
 from app.api.identity import Principal, principal, require_owner, require_same_slug, require_write
+from app.engine.codegate import canvas_id
 from app.engine.graph import ValidationIssue, Workflow, slugify, validate
 
 log = logging.getLogger(__name__)
@@ -23,15 +24,16 @@ class RenameRequest(BaseModel):
 def _with_waiting(request: Request, wf: Workflow, issues):
     """The issues plus one warning per node whose code the owner has not approved yet."""
     state = request.app.state
-    waiting = state.code_gate.unapproved(wf, state.registry)
+    waiting = state.code_gate.unapproved_paths(wf, state.registry)
     return wf, [
         *issues,
         *(
             ValidationIssue(
-                level="warning", node_id=nid,
-                message="code waits for the owner's approval: propose it",
+                level="warning", node_id=canvas_id(wf, path),
+                message=("" if canvas_id(wf, path) == path else f"{path}: ")
+                + "code waits for the owner's approval: propose it",
             )
-            for nid in waiting
+            for path in waiting
         ),
     ]
 

@@ -257,3 +257,31 @@ def test_waiting_lists_the_nodes_whose_code_waits(client, operator):
     client.post(f"/api/proposals/{pid}/approve")
     assert client.get(f"/api/workflows/{wf['slug']}/waiting").json() == {"nodes": []}
     assert client.get("/api/workflows/nope/waiting").status_code == 404
+
+
+BOX = {"id": "b1", "type": "group", "title": "Box", "config": {
+    "nodes": [{**PY, "config": {"code": "result = 'boxed'", "inputs": []}}], "edges": [], "inputs": [],
+    "outputs": [{"name": "result", "node": "py", "port": "result"}]}}
+BOX_WAIT = {**WAIT, "node_id": "b1", "message": "b1.py: code waits for the owner's approval: propose it"}
+
+
+def test_owner_put_approves_the_code_inside_a_box(client):
+    wf = save(client, "Flow", [BOX], [edge(1, "b1", "result", "goal", "result")])
+    assert BOX_WAIT not in client.get(f"/api/workflows/{wf['slug']}").json()["issues"]
+    assert client.get(f"/api/workflows/{wf['slug']}/waiting").json() == {"nodes": []}
+    run = start(client, wf["slug"])
+    body = wait_status(client, run["id"], "completed", "failed")
+    assert body["run"]["status"] == "completed" and body["run"]["goal_result"] == "boxed"
+
+
+def test_operator_put_of_code_inside_a_box_waits_on_the_box(client, operator):
+    wf = client.post("/api/workflows", json={"name": "Flow"}).json()
+    wf["nodes"], wf["edges"] = [GOAL, OPERATOR, BOX], [edge(1, "b1", "result", "goal", "result")]
+    r = operator.put(f"/api/workflows/{wf['slug']}", json=wf)
+    assert r.status_code == 200, r.text
+    assert BOX_WAIT in r.json()["issues"]
+    assert client.get(f"/api/workflows/{wf['slug']}/waiting").json() == {"nodes": ["b1"]}
+    assert client.app.state.code_gate.is_seen("effect:read\nresult = 'boxed'")
+    run = start(client, wf["slug"])
+    body = wait_status(client, run["id"], "completed", "failed")
+    assert body["run"]["status"] == "failed"
