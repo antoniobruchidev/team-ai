@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from app.engine.boxes import GROUP_TYPE, InnerGraph
+from app.engine.boxes import GROUP_TYPE, InnerGraph, tested_box_refusal
 from app.engine.graph import slugify
 from app.nodes.base import PortType
 from app.sandbox import Limits
@@ -145,6 +145,8 @@ def _published_master(spec: MasterSpec) -> None:
             raise ValueError(f"a published master node holds no group: {node.id}")
         if node.type.startswith(DRAFT_PREFIX):
             raise ValueError(f"a published master node holds no draft: {node.id}")
+        if refusal := tested_box_refusal(node.type):
+            raise ValueError(refusal)
 
 
 class LibraryVersion(BaseModel):

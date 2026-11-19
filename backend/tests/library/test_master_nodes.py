@@ -13,6 +13,7 @@ from app.library.node_tests import spec_hash
 from app.library.spec import LibrarySpec, LibraryVersion, MasterSpec
 from app.nodes.base import Port
 from tests.api.runs_helpers import edge, save, start, wait_event, wait_status
+from tests.library.passed_test import passed_test_id
 
 SHOUT = {
     "name": "shout", "title": "Shout", "description": "upper-cases", "effect": "read",
@@ -202,3 +203,96 @@ def test_a_name_holds_one_kind(lib):
     with pytest.raises(ValueError, match="loud is a master node"):
         lib.app.state.library.add(LibrarySpec.model_validate({**SHOUT, "name": "loud"}), proposal=None,
                                   proposed_by="owner", proposed_at=0.0, approved_by="owner")
+
+
+def _paid_nodes(client, slug):
+    r = client.get(f"/api/workflows/{slug}/limits")
+    assert r.status_code == 200, r.text
+    return r.json()["paid_nodes"]
+
+
+def test_a_master_holding_a_paid_node_is_a_paid_node_at_any_depth(lib):
+    from app.engine.paid import paid_nodes
+
+    state = lib.app.state
+    assert lib.post("/api/library", json={**SHOUT, "name": "bill", "services": ["paid-api"]}).status_code == 201
+    publish(lib, master("billed", graph=loud_graph("lib:bill@1")))
+    publish(lib, master("outer", graph=loud_graph("lib:billed@1")))
+    publish(lib, master())  # holds only the free shout
+    for slug, type_key in (("one", "lib:billed@1"), ("two", "lib:outer@1"), ("free", "lib:loud@1")):
+        uses_master(lib, slug, type_key)
+    assert _paid_nodes(lib, "one") == ["m"] and _paid_nodes(lib, "two") == ["m"]
+    assert _paid_nodes(lib, "free") == []
+    wf = state.workflow_store.load("two")
+    assert paid_nodes(wf, state.registry, state.catalog, state.service_catalog) == ["m"]
+    row = next(n for n in lib.get("/api/nodes").json() if n["name"] == "lib:outer@1")
+    assert row["spends_money"] is True and row["services"] == ["paid-api"]
+
+
+@pytest.mark.parametrize("bad", ["python_code", "llm_call", "human_input", "operator", "loop"])
+def test_a_published_master_holds_only_library_nodes_text_condition_and_guard(lib, bad):
+    graph = loud_graph()
+    graph["nodes"].append({"id": "x", "type": bad, "position": {"x": 0, "y": 0}})
+    with pytest.raises(ValueError, match=f"{bad} cannot be in a tested box: only library nodes, boxes, "
+                                         "text, condition and guard"):
+        publish(lib, master(graph=graph))
+    assert lib.app.state.library.latest("loud") is None
+    ok = loud_graph()
+    ok["nodes"] += [{"id": k, "type": k, "position": {"x": 0, "y": 0}} for k in ("text", "condition", "guard")]
+    assert publish(lib, master(graph=ok)).version == 1
+
+
+def test_posting_a_node_under_a_master_name_is_409(lib):
+    publish(lib, master())
+    r = lib.post("/api/library", json={**SHOUT, "name": "loud"})
+    assert r.status_code == 409 and r.json() == {"error": "loud is a master node"}
+
+
+def test_an_approval_that_meets_the_other_kind_is_rejected(lib, operator, monkeypatch):
+    state = lib.app.state
+    save(lib, "Flow", [], [])
+    spec = {**SHOUT, "name": "fresh"}
+    case = {"why": "because the owner asked for this and nothing that exists does it. " * 4,
+            "reach": "https://example.com", "effect": "read"}
+    r = operator.post("/api/workflows/flow/proposals", json={
+        "kind": "node", "case": case, "spec": spec, "test_id": passed_test_id(operator, "flow", spec),
+        "family": "loudness", "variant": "fresh", "family_description": "Makes text loud."})
+    assert r.status_code == 201, r.text
+    add = state.library.add
+
+    def master_meanwhile(spec, **kw):  # a master of that name lands between the checks and the store
+        add(master("fresh"), proposal=None, proposed_by="owner", proposed_at=0.0, approved_by="owner")
+        return add(spec, **kw)
+
+    monkeypatch.setattr(state.library, "add", master_meanwhile)
+    done = lib.portal.call(state.proposals.decide, r.json()["id"], True, None, "canvas")
+    assert done["status"] == "rejected" and done["reason"] == "fresh is a master node"
+    assert isinstance(state.library.latest("fresh").spec, MasterSpec)
+
+
+def test_a_master_is_not_a_single_node_to_test_or_to_replace(lib, operator):
+    publish(lib, master())
+    save(lib, "Flow", [], [])
+    r = operator.post("/api/workflows/flow/tests", json={
+        "target": {"library": {"name": "loud", "version": 1}}, "inputs": {}, "expected": {"out": {"present": True}}})
+    assert r.status_code == 400 and r.json()["detail"] == "lib:loud@1 is a master node, not a single node"
+    spec = {**SHOUT, "name": "loud"}
+    case = {"why": "because the owner asked for this and nothing that exists does it. " * 4,
+            "reach": "https://example.com", "effect": "read"}
+    r = operator.post("/api/workflows/flow/proposals", json={
+        "kind": "node", "case": case, "spec": spec, "test_id": passed_test_id(operator, "flow", spec),
+        "replaces": 1})
+    assert r.status_code == 422 and "loud is a master node, not a single node" in r.text
+
+
+def test_a_failed_rollback_is_logged_and_the_refusal_stands(lib, monkeypatch, caplog):
+    state = lib.app.state
+
+    def broken_delete(name, version):
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(state.library, "delete", broken_delete)
+    with caplog.at_level("ERROR"):
+        with pytest.raises(UnpackError, match="a box cannot contain itself"):
+            publish(lib, master("loop", graph=loud_graph("lib:loop@1")))
+    assert "lib:loop@1" in caplog.text and "disk gone" in caplog.text

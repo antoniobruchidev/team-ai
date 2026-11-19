@@ -21,6 +21,15 @@ from app.nodes.registry import Registry
 SEP = "."
 GROUP_TYPE = "group"
 NEVER_INSIDE = {"operator", "goal", "storage", "loop"}
+LIBRARY_PREFIX = "lib:"  # single library nodes and master nodes
+IN_TESTED_BOX = ("text", "condition", "guard")  # the built-ins a tested or published box may hold
+
+
+def tested_box_refusal(type_name: str) -> str | None:
+    """Why a tested or published box may not hold a node of this type, else None."""
+    if type_name.startswith(LIBRARY_PREFIX) or type_name == GROUP_TYPE or type_name in IN_TESTED_BOX:
+        return None
+    return f"{type_name} cannot be in a tested box: only library nodes, boxes, text, condition and guard"
 
 Target = tuple[str, str]  # (node id, port)
 

@@ -427,6 +427,9 @@ def publish_version(
     try:
         registry.register_library(library_node_type(version, envs, registry, secrets, services, index))
     except Exception:
-        library.delete(spec.name, version.version)
+        try:
+            library.delete(spec.name, version.version)
+        except Exception as exc:  # noqa: BLE001 - the registration's refusal is what the caller hears
+            log.error("library %s: refused version not removed: %s", version.type_key, exc)
         raise
     return version

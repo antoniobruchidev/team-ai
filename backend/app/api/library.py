@@ -9,6 +9,7 @@ from app.library.envs import EnvError, pins_key
 from app.library.node import publish_version
 from app.library.registry_index import UNSORTED, RegistryError, display_name
 from app.library.spec import LibrarySpec, MasterSpec
+from app.library.store import KindError
 from app.nodes.builtin.python_code import PythonCode, PythonCodeConfig
 from app.services.local import test_problem, where
 
@@ -126,11 +127,14 @@ async def create_version(spec: LibrarySpec, request: Request, p: Principal = Dep
             await state.library_envs.ensure(spec.packages)
         except EnvError as exc:
             raise HTTPException(422, str(exc))
-        version = publish_version(
-            state.library, state.library_envs, state.registry, state.secrets, spec,
-            services=state.service_catalog, proposal=None, proposed_by="owner", proposed_at=time.time(),
-            approved_by="owner", index=state.registry_index,
-        )
+        try:
+            version = publish_version(
+                state.library, state.library_envs, state.registry, state.secrets, spec,
+                services=state.service_catalog, proposal=None, proposed_by="owner", proposed_at=time.time(),
+                approved_by="owner", index=state.registry_index,
+            )
+        except KindError as exc:  # the name is a master node's
+            return JSONResponse({"error": str(exc)}, status_code=409)
     return version.model_dump(mode="json")
 
 

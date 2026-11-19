@@ -18,6 +18,7 @@ from app.library.node import publish_version
 from app.library.node_tests import SITES_CHECK, spec_hash
 from app.library.registry_index import Entry, RegistryError, RegistryIndex, display_name, family_name
 from app.library.spec import LibrarySpec, MasterSpec
+from app.library.store import KindError
 from app.nodes.base import network_text
 from app.nodes.builtin.operator import PROPOSAL
 from app.operator.escalation import MAX_TEXT, clip, visible
@@ -775,12 +776,15 @@ class ProposalService:
                         self.service_store.add_if_missing(sid, fields.model_dump(exclude_none=True))
                 except CatalogEditError as exc:  # e.g. a provider a new service names was deleted
                     raise ProposalError(str(exc))
-            version = publish_version(
-                self.library, self.envs, self.registry, self.secrets, spec, services=self.services,
-                proposal={"id": row["id"], "case": proposal.case.model_dump(), "replaces": proposal.replaces},
-                proposed_by=f"operator:{row['workflow_slug']}", proposed_at=row["created"], approved_by="owner",
-                index=self.registry_index,
-            )
+            try:
+                version = publish_version(
+                    self.library, self.envs, self.registry, self.secrets, spec, services=self.services,
+                    proposal={"id": row["id"], "case": proposal.case.model_dump(), "replaces": proposal.replaces},
+                    proposed_by=f"operator:{row['workflow_slug']}", proposed_at=row["created"], approved_by="owner",
+                    index=self.registry_index,
+                )
+            except KindError as exc:  # a master took the name meanwhile
+                raise ProposalError(str(exc))
             if change[0]:
                 self.registry_index.apply(*change)
         return {"type": version.type_key, "version": version.version}

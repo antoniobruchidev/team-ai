@@ -15,6 +15,10 @@ _FILE = re.compile(r"^v(\d+)\.json$")
 _HIGH = "highest"  # per name: the highest number ever given, so a deleted one is never reused
 
 
+class KindError(ValueError):
+    """A version of the other kind under a name: a name holds single nodes or master nodes."""
+
+
 def _checked(name: str, version: int) -> None:
     if not name or name != slugify(name) or not isinstance(version, int) or version < 1:
         raise KeyError(f"{name}@{version}")
@@ -74,7 +78,7 @@ class LibraryStore:
         with self._lock:
             numbers = self._numbers(spec.name)
             if numbers and (kind := self.get(spec.name, numbers[-1]).spec.kind) != spec.kind:
-                raise ValueError(f"{spec.name} is a {'master node' if kind == 'master' else 'single node'}")
+                raise KindError(f"{spec.name} is a {'master node' if kind == 'master' else 'single node'}")
             record = LibraryVersion(
                 spec=spec, version=max([*numbers, self._highest(spec.name)], default=0) + 1, proposal=proposal,
                 proposed_by=proposed_by, proposed_at=proposed_at, approved_by=approved_by,
