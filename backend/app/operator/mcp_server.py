@@ -207,6 +207,25 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                 ("assign", "families", "reason")),
         True,
     ),
+    "run_test": (
+        "Run one node on its own before proposing it: spec is draft code (same fields as propose_node, "
+        "never published), or library {name, version} for an approved one. inputs maps input names to "
+        "values; expected maps output names to one rule each: {equals}, {contains}, {matches} (a "
+        "full-match regex), {present: true} or {schema} (a JSON Schema the value must satisfy: use it "
+        "to check the shape of what a service answered). sites: the sites you expect it to reach; "
+        "reaching any other fails the test. Free tests start at once; a test that needs a key or calls "
+        "a paid service waits for the owner. The result arrives as a test wake; read it with get_test.",
+        _schema({"inputs": {"type": "object"}, "expected": {"type": "object"},
+                 "spec": {"type": "object"},
+                 "library": _schema({"name": _STR, "version": _INT}, ("name", "version")),
+                 "config": {"type": "object"}, "sites": {"type": "array", "items": _STR}},
+                ("inputs", "expected")),
+        True,
+    ),
+    "get_test": ("A test's inputs, expected and actual outputs, each output's match, the sites it reached "
+                 "(connections and bytes), the node's log tail, its cost and status.",
+                 _schema({"id": _INT}, ("id",)), False),
+    "list_tests": ("This workflow's recent tests, newest first.", _schema(), False),
     "propose_node": (
         "Ask the owner to approve a new library node (or a new version with replaces=<version>). "
         "Nothing runs until approved; the answer arrives as a proposal wake. name is a slug (lower-case, "
@@ -677,6 +696,24 @@ class HarnessMcp:
     async def tool_propose_registry(self, assign: dict, families: dict, reason: str) -> dict:
         return await self._req("POST", f"{self._wf_path}/proposals", json={
             "kind": "registry", "assign": assign, "families": families, "reason": reason})
+
+    async def tool_run_test(
+        self, inputs: dict, expected: dict, spec: dict | None = None, library: dict | None = None,
+        config: dict | None = None, sites: list | None = None,
+    ) -> dict:
+        target = {k: v for k, v in (("spec", spec), ("library", library)) if v is not None}
+        body: dict = {"target": target, "inputs": inputs, "expected": expected}
+        if config is not None:
+            body["config"] = config
+        if sites is not None:
+            body["sites"] = sites
+        return await self._req("POST", f"{self._wf_path}/tests", json=body)
+
+    async def tool_get_test(self, id: int) -> dict:
+        return await self._req("GET", f"/api/tests/{int(id)}")
+
+    async def tool_list_tests(self) -> list:
+        return await self._req("GET", f"{self._wf_path}/tests")
 
     async def tool_propose_node(
         self, name: str, title: str, description: str, inputs: list, outputs: list, code: str,
