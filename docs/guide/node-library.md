@@ -66,6 +66,16 @@ Any node can be a tool. Wire its `as tool` handle to an LLM node's `tools` handl
 - Tool calls show in the run's timeline under the LLM's step, with arguments and results, live. The node sidebar's `Last run` tab shows a node's last run: start and end, inputs, outputs, timestamped log lines and tool calls. During a run it shows the previous finished run until the node finishes in this one.
 - Wiring a tool is an ordinary edit. A tool is gated like a step: unapproved code is refused, and a `write` tool waits for you.
 
+## Tests
+
+A node proposal from the Operator carries a test: the Operator runs the draft on its own with fixed inputs and expected outputs, and the proposal shows the result. Approving a node proposal needs a passing test of exactly the proposed code and settings; any change means a new test. Older node proposals without a test stay approvable.
+
+- A draft reaches only the sites of the services it declares (see [Paid services](services.md)), over HTTPS, through a proxy. It has no `lan` and no host ports. Reaching any other site fails the test.
+- A test that needs a key or calls a paid service waits for you. Waiting tests show in the Proposals panel and its badge, and on the phone page. Approve one to run it, or reject it. Free tests start at once.
+- At most 3 tests of a workflow are running or waiting at once. A test left running by a restart ends as an error, "TeamAI restarted before the test ended".
+- A test shows each output's rule and match, the sites the draft reached (connections and bytes), the node's log tail and its cost.
+- A test of an approved library version shows `reached` as "not recorded: approved network" and gets no site check.
+
 ## Adding a node type
 
 Create one file under `backend/app/nodes/builtin/`, subclass `NodeType` (set `family`, `name`, `title`, `inputs`/`outputs` as `Port`s, a pydantic `Config`, and `async run(self, ctx, inputs, config)`), then append the class to `BUILTIN_NODES` in `backend/app/nodes/builtin/__init__.py`. The inspector renders the form from the `Config` JSON schema; use `ui = {"widgets": {"field": "code:python"}}` and similar `ui.widgets` hints to pick editors. Override `ports(config)` for config-dependent ports.

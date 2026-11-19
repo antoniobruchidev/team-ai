@@ -165,3 +165,9 @@ Deferred from the final review of `feat/node-registry`; none blocks use.
 - `registry_name` is computed in three places (`api/library.py` twice, `library/node.py`).
 - Index families with no library versions are left out of the registry route and `list_families`.
 - Leftover `case: undefined as never` cast in `frontend/src/test/Proposals.test.tsx` (limits test).
+
+## Node tests
+
+- Plain-HTTP proxying: the test proxy carries HTTPS only.
+- Tests for `code` proposals: only node proposals need a test.
+- Hosts-only for workflow runs: the site allowlist applies to tests, not to runs.

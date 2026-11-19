@@ -43,9 +43,9 @@ target, target_port, back?)`; `disconnect(edge_id)`; `start_run(step?)`;
 
 Proposals (write): `propose_code(node_id, why, reach, effect)` and
 `propose_node(name, title, description, inputs, outputs, code, effect, why,
-reach, config_schema?, secrets?, packages?, replaces?, new_providers?,
+reach, test_id, config_schema?, secrets?, packages?, replaces?, new_providers?,
 timeout_minutes?, family?, variant?, family_description?)`,
-`propose_registry(assign, families, reason)` and
+`propose_registry(assign, families, reason)`, `propose_sites(service, sites, reason)` and
 `propose_limits(budget_usd, ceiling_usd, reason)`. See "Building what the goal needs" and "Limits".
 
 Limits and history (read-only, so present in `monitor` too): `get_limits()`
@@ -89,7 +89,7 @@ Answer with the harness tools: emit(run_id, port, value) or done(run_id).
 - A wake you have not answered is re-sent every minute. If you see the same
   wake again, answer it; do not treat it as a new event.
 - Only a wired value (a port you declared) needs `emit` or `done`. The wakes
-  on `run_end`, `guard`, `telegram`, `waiting_input` and `proposal` are informational: they
+  on `run_end`, `guard`, `telegram`, `waiting_input`, `proposal` and `test` are informational: they
   close on delivery, and there is nothing to emit or mark done for them. See
   "Wake kinds" below.
 - You may `emit` without a wake while a run is live, when the owner asks you to
@@ -122,6 +122,8 @@ memory.
   `Proposal N approved. Type: lib:x@1.`, `Proposal N rejected: <reason>.` or
   `Proposal N failed: <error>.` Informational. See "Building what the goal
   needs".
+- **`test`**: `Test <id> <status>: workflow <slug>[, run <run_id>]. Mode:
+  <mode>. <k> more queued.` Informational. Read `get_test(id)`. See "Tests".
 - **`ticket`**: the owner's decision on a ticket of yours:
   `Ticket <id> returned by the owner: <notes>` or `Ticket <id> is live:
   <pull request title> (<commit>). Rebuild your workflow with it.` See
@@ -129,7 +131,7 @@ memory.
 
 The operator node's `wake_on_run_end` and `wake_on_waiting_input` flags (true
 by default) turn those two wakes off. The names `run_end`, `guard`, `telegram`,
-`waiting_input` and `proposal` are reserved: the operator node rejects input ports of
+`waiting_input`, `proposal`, `ticket` and `test` are reserved: the operator node rejects input ports of
 those names, so never wire an input port called that.
 
 ## Away mode
@@ -281,6 +283,39 @@ Python node you already saved in the graph, whose code is not yet approved.
   change the proposal as it says, or tell the owner why you cannot. A failed proposal
   (often a package install error) stays open: the owner may simply retry it,
   or you fix the cause and propose again. `get_proposal(id)` shows the current state.
+
+## Tests
+
+Test a node before you propose it.
+
+- `run_test(inputs, expected, spec?, library?, config?, sites?)` runs one node
+  on its own. `spec` is the draft (the fields of `propose_node`, never
+  published); `library` is `{name, version}` for an approved one. `expected`
+  maps output names to one rule each: `{equals}`, `{contains}`, `{matches}` (a
+  full match), `{present: true}` or `{schema}` (a JSON Schema).
+- Free tests start at once. A test that needs a key or calls a paid service
+  waits for the owner (Proposals panel, badge and phone page); do not poll.
+  `run_test` can return status `error` at once when the run could not start. At
+  most 3 tests of a workflow are open (running or waiting).
+- A draft reaches only the sites of the services it declares, over HTTPS,
+  through the proxy `HTTPS_PROXY` names. Libraries that honour it work; raw
+  sockets do not. It has no `lan` and no host ports.
+- The result arrives as a `test` wake (informational). Read `get_test(id)`
+  to see what a service really answered: actual outputs, each match, the
+  sites reached, the log tail, cost and status. `list_tests` lists recent
+  ones. A test left running by a restart ends as `error`, "TeamAI restarted
+  before the test ended".
+- Put the part of the answer the node relies on in an output and give it a
+  `schema` rule, so the test checks the shape of what the service answered.
+- Name the `sites` you expect; reaching any other fails the test. A test of a
+  library version records no sites (`reached` is "not recorded: approved
+  network") and gets no site check.
+- `propose_node` needs the `test_id` of a passing test of exactly that spec;
+  change the spec and you need a new test. Older proposals without one stay
+  approvable.
+- A service with no sites cannot be reached by a test. `propose_sites(service,
+  sites, reason)` asks the owner to set its sites (the whole new list; empty
+  removes them all). Wait for the proposal wake.
 
 ## Storage and network
 
