@@ -1,0 +1,190 @@
+"""Node tests: what the Operator asks to run a node on, what it expects out, and how that is matched."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from typing import Any
+
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.library.spec import LibrarySpec
+from app.services.sites import MAX_SITES, host_allowed, site_problem
+
+TEST_STATUSES = ("waiting", "rejected", "running", "passed", "failed", "error")
+
+MAX_SCHEMA_BYTES = 64 * 1024
+MAX_NOTE = 300
+# Hosts the proxy reports for traffic it could not name: they match no pattern.
+UNNAMED_HOSTS = ("(other)", "(too many connections)")
+SITES_CHECK = "(sites)"
+
+_RULES = ("equals", "contains", "matches", "present", "schema_")
+
+
+def _local_refs_only(node: Any) -> None:
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in ("$ref", "$dynamicRef") and isinstance(value, str) and not value.startswith("#"):
+                raise ValueError(f"{key} {value!r} points outside the schema: only '#...' references are allowed")
+            _local_refs_only(value)
+    elif isinstance(node, list):
+        for item in node:
+            _local_refs_only(item)
+
+
+class Expectation(BaseModel):
+    """What one output must be; exactly one rule is set."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    equals: Any = None
+    contains: str | None = None
+    matches: str | None = None
+    present: bool | None = None
+    schema_: dict | None = Field(None, alias="schema")  # a JSON Schema the actual value must satisfy
+
+    @model_validator(mode="after")
+    def _one_rule(self) -> Expectation:
+        # `equals` may be None on purpose, so "set" is whether it was given, not its value.
+        given = [r for r in _RULES if r in self.model_fields_set]
+        if len(given) != 1:
+            raise ValueError("an expectation sets exactly one of equals, contains, matches, present, schema")
+        if self.matches is not None:
+            try:
+                re.compile(self.matches)
+            except re.error as e:
+                raise ValueError(f"matches is not a regular expression: {e}") from e
+        if self.schema_ is not None:
+            if len(json.dumps(self.schema_)) > MAX_SCHEMA_BYTES:
+                raise ValueError(f"a schema is at most {MAX_SCHEMA_BYTES // 1024} KB")
+            _local_refs_only(self.schema_)
+            try:
+                Draft202012Validator.check_schema(self.schema_)
+            except SchemaError as e:
+                raise ValueError(f"schema is not a valid JSON Schema: {e.message}") from e
+        return self
+
+
+class LibraryRef(BaseModel):
+    name: str
+    version: int
+
+
+class TestTarget(BaseModel):
+    """The node under test: a spec not yet in the library, or a library node at a version."""
+
+    __test__ = False
+
+    spec: LibrarySpec | None = None
+    library: LibraryRef | None = None
+
+    @model_validator(mode="after")
+    def _one_target(self) -> TestTarget:
+        if (self.spec is None) == (self.library is None):
+            raise ValueError("a test target is exactly one of spec or library")
+        return self
+
+
+class TestRequest(BaseModel):
+    __test__ = False
+
+    target: TestTarget
+    inputs: dict[str, Any] = {}
+    expected: dict[str, Expectation] = Field(min_length=1)
+    config: dict = {}
+    sites: list[str] | None = None  # the sites the Operator expects the node to reach
+
+    @field_validator("sites")
+    @classmethod
+    def _sites(cls, v: list[str] | None) -> list[str] | None:
+        if v is None:
+            return v
+        if len(v) > MAX_SITES:
+            raise ValueError(f"at most {MAX_SITES} sites")
+        for pattern in v:
+            problem = site_problem(pattern)
+            if problem:
+                raise ValueError(problem)
+        if len(set(v)) != len(v):
+            raise ValueError("sites must be unique")
+        return v
+
+
+class OutputCheck(BaseModel):
+    output: str
+    expected: Expectation
+    actual: Any = None
+    ok: bool
+    note: str = ""
+
+
+def _cut(text: str) -> str:
+    return text if len(text) <= MAX_NOTE else text[: MAX_NOTE - 1] + "…"
+
+
+def _json_round_trip(value: Any) -> Any:
+    return json.loads(json.dumps(value))
+
+
+def _judge(rule: Expectation, actual: Any) -> tuple[bool, str]:
+    if rule.present is not None:
+        return (actual is not None, "") if rule.present else (actual is None, "")
+    if rule.contains is not None:
+        if not isinstance(actual, str):
+            return False, f"expected a string to search, got {type(actual).__name__}"
+        return (rule.contains in actual, "" if rule.contains in actual else "does not contain it")
+    if rule.matches is not None:
+        if not isinstance(actual, str):
+            return False, f"expected a string to match, got {type(actual).__name__}"
+        ok = re.fullmatch(rule.matches, actual) is not None
+        return ok, "" if ok else "does not match the pattern"
+    if rule.schema_ is not None:
+        try:
+            errors = sorted(Draft202012Validator(rule.schema_).iter_errors(_json_round_trip(actual)),
+                            key=lambda e: list(e.absolute_path))
+        except (TypeError, ValueError) as e:
+            return False, _cut(f"not JSON: {e}")
+        if not errors:
+            return True, ""
+        first = errors[0]
+        where = "/".join(str(p) for p in first.absolute_path) or "(root)"
+        return False, _cut(f"{where}: {first.message}")
+    try:
+        same = _json_round_trip(actual) == _json_round_trip(rule.equals)
+    except (TypeError, ValueError) as e:
+        return False, _cut(f"not JSON: {e}")
+    return same, "" if same else "not equal"
+
+
+def evaluate(expected: dict[str, Expectation], actual: dict[str, Any]) -> list[OutputCheck]:
+    checks = []
+    for name, rule in expected.items():
+        if name not in actual:
+            checks.append(OutputCheck(output=name, expected=rule, actual=None, ok=False, note="no such output"))
+            continue
+        ok, note = _judge(rule, actual[name])
+        checks.append(OutputCheck(output=name, expected=rule, actual=actual[name], ok=ok, note=note))
+    return checks
+
+
+def check_reached(sites: list[str] | None, reached: list[dict]) -> OutputCheck | None:
+    """The `(sites)` check: every host reached or refused must be one of the sites the Operator named."""
+    if sites is None:
+        return None
+    unexpected: list[str] = []
+    for entry in reached:
+        host = entry["host"]
+        if (host in UNNAMED_HOSTS or not host_allowed(host, sites)) and host not in unexpected:
+            unexpected.append(host)
+    return OutputCheck(
+        output=SITES_CHECK, expected=Expectation(equals=[]), actual=unexpected, ok=not unexpected,
+        note=_cut("reached hosts outside the sites: " + ", ".join(unexpected)) if unexpected else "",
+    )
+
+
+def spec_hash(spec: LibrarySpec) -> str:
+    return hashlib.sha256(json.dumps(spec.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()

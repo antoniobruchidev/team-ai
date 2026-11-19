@@ -22,13 +22,13 @@ _TERMINAL = ("completed", "failed", "stopped", "interrupted")
 _LIVE = ("running", "waiting", "paused")
 # Every table with a workflow_slug column: what a rename moves.
 _SLUG_TABLES = ("runs", "memory", "workflow_settings", "operator_sessions", "wake_queue",
-                "telegram_messages", "escalations", "write_approvals", "proposals", "pods")
+                "telegram_messages", "escalations", "write_approvals", "proposals", "pods", "node_tests")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY, workflow_slug TEXT NOT NULL, parent_run_id TEXT,
     status TEXT NOT NULL, started_at REAL NOT NULL, finished_at REAL,
-    goal_result TEXT, cost REAL NOT NULL DEFAULT 0,
+    goal_result TEXT, cost REAL NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT 'run',
     tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0,
     workflow_snapshot TEXT NOT NULL
 );
@@ -116,6 +116,12 @@ CREATE TABLE IF NOT EXISTS pods (
     bill_amount REAL, bill_read_at REAL
 );
 CREATE INDEX IF NOT EXISTS pods_run ON pods (run_id);
+CREATE TABLE IF NOT EXISTS node_tests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL, body TEXT NOT NULL, spec_hash TEXT,
+    status TEXT NOT NULL, run_id TEXT, outputs TEXT, checks TEXT, reached TEXT, log TEXT, error TEXT,
+    cost REAL NOT NULL DEFAULT 0, created REAL NOT NULL, decided_at REAL, via TEXT, finished_at REAL
+);
+CREATE INDEX IF NOT EXISTS node_tests_slug ON node_tests (workflow_slug, id);
 """
 
 
@@ -132,6 +138,7 @@ class RunRecord(BaseModel):
     tokens_out: int = 0
     workflow_snapshot: dict
     stop_reason: str | None = None  # why a stopped run was stopped
+    kind: str = "run"  # "test" for the run of a node test
 
 
 def deref(value: Any) -> bool:
@@ -157,6 +164,7 @@ def _record(row: aiosqlite.Row) -> RunRecord:
         tokens_out=row["tokens_out"],
         workflow_snapshot=json.loads(row["workflow_snapshot"]),
         stop_reason=row["stop_reason"],
+        kind=row["kind"],
     )
 
 
@@ -199,6 +207,8 @@ class RunStore:
             have = {row["name"] for row in await cur.fetchall()}
         if "stop_reason" not in have:
             await self._db.execute("ALTER TABLE runs ADD COLUMN stop_reason TEXT")
+        if "kind" not in have:
+            await self._db.execute("ALTER TABLE runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'run'")
         async with self._db.execute("PRAGMA table_info(operator_sessions)") as cur:
             have = {row["name"] for row in await cur.fetchall()}
         for column, ddl in (("resumable", "INTEGER NOT NULL DEFAULT 0"), ("os_user", "TEXT"),
@@ -231,14 +241,15 @@ class RunStore:
             self._db = None
 
     @_serialized
-    async def create_run(self, workflow: Workflow, parent_run_id: str | None = None) -> RunRecord:
+    async def create_run(self, workflow: Workflow, parent_run_id: str | None = None,
+                         kind: str = "run") -> RunRecord:
         run_id = uuid.uuid4().hex[:12]
         snapshot = workflow.model_dump()
         started = time.time()
         await self.db.execute(
-            "INSERT INTO runs (id, workflow_slug, parent_run_id, status, started_at, workflow_snapshot)"
-            " VALUES (?, ?, ?, 'running', ?, ?)",
-            (run_id, workflow.slug, parent_run_id, started, json.dumps(snapshot)),
+            "INSERT INTO runs (id, workflow_slug, parent_run_id, status, started_at, workflow_snapshot, kind)"
+            " VALUES (?, ?, ?, 'running', ?, ?, ?)",
+            (run_id, workflow.slug, parent_run_id, started, json.dumps(snapshot), kind),
         )
         await self.db.commit()
         return await self._get_run(run_id)
@@ -1021,6 +1032,68 @@ class RunStore:
         )
         await self.db.commit()
         return cur.rowcount == 1
+
+    _TEST_JSON = ("body", "outputs", "checks", "reached")
+    _TEST_FIELDS = frozenset({"spec_hash", "status", "run_id", "outputs", "checks", "reached", "log", "error",
+                              "cost", "decided_at", "via", "finished_at"})
+
+    @classmethod
+    def _test_row(cls, row: aiosqlite.Row) -> dict:
+        out = dict(row)
+        for key in cls._TEST_JSON:
+            out[key] = _loads(out[key])
+        return out
+
+    @_serialized
+    async def test_add(self, slug: str, body: dict, spec_hash: str | None, status: str) -> int:
+        cur = await self.db.execute(
+            "INSERT INTO node_tests (workflow_slug, body, spec_hash, status, created) VALUES (?, ?, ?, ?, ?)",
+            (slug, json.dumps(body), spec_hash, status, time.time()),
+        )
+        await self.db.commit()
+        return cur.lastrowid
+
+    @_serialized
+    async def test_get(self, id: int) -> dict | None:
+        async with self.db.execute("SELECT * FROM node_tests WHERE id = ?", (id,)) as cur:
+            row = await cur.fetchone()
+        return self._test_row(row) if row is not None else None
+
+    @_serialized
+    async def test_list(self, slug: str, limit: int = 20) -> list[dict]:
+        """Newest first."""
+        async with self.db.execute(
+            "SELECT * FROM node_tests WHERE workflow_slug = ? ORDER BY id DESC LIMIT ?", (slug, limit)
+        ) as cur:
+            return [self._test_row(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def test_update(self, id: int, **fields: Any) -> None:
+        unknown = set(fields) - self._TEST_FIELDS
+        if unknown:
+            raise ValueError(f"unknown node test fields: {sorted(unknown)}")
+        if not fields:
+            return
+        values = [json.dumps(v) if k in self._TEST_JSON else v for k, v in fields.items()]
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        await self.db.execute(f"UPDATE node_tests SET {sets} WHERE id = ?", (*values, id))
+        await self.db.commit()
+
+    @_serialized
+    async def test_prune(self, before: float, keep: set[int]) -> int:
+        """Delete the tests created before `before` whose ids are not in `keep`; how many went."""
+        marks = ", ".join("?" * len(keep))
+        sql = "DELETE FROM node_tests WHERE created < ?" + (f" AND id NOT IN ({marks})" if keep else "")
+        cur = await self.db.execute(sql, (before, *keep))
+        await self.db.commit()
+        return cur.rowcount
+
+    @_serialized
+    async def test_open_count(self, slug: str) -> int:
+        async with self.db.execute(
+            "SELECT COUNT(*) FROM node_tests WHERE workflow_slug = ? AND status IN ('waiting', 'running')", (slug,)
+        ) as cur:
+            return (await cur.fetchone())[0]
 
     _POD_FIELDS = frozenset({"pod_id", "status", "rate", "started_at", "stopped_at", "counted", "billed",
                              "settled", "stop_failing_since", "paged", "last_error", "bill_amount",
