@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from app.api.identity import Principal, principal, require_write
+from app.api.identity import Principal, principal, require_same_slug, require_write
 from app.api.workflows import save_edit
 from app.engine.boxes import GROUP_TYPE, SEP, UnpackError, graph_of, group, optional_inputs, ungroup
 from app.engine.graph import Workflow, validate
@@ -59,7 +59,7 @@ async def ungroup_node(slug: str, body: UngroupRequest, request: Request,
     return {"workflow": wf.model_dump(mode="json")}
 
 
-@router.get("/workflows/{slug}/box/{node}")
+@router.get("/workflows/{slug}/box/{node}", dependencies=[Depends(require_same_slug())])
 async def get_box(slug: str, node: str, request: Request) -> dict:
     """A box's inner graph: a group's own, or the graph a master node's version pins. `node` may be
     a dotted path (`outer.inner`) to a box nested in another; each step is looked up in the graph

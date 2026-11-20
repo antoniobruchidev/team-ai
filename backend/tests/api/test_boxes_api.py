@@ -135,3 +135,14 @@ def test_get_box_follows_a_path_through_a_group_into_a_master(client):
     assert (body["type"], body["published"], body["title"]) == ("lib:loud@1", True, "Loud")
     assert body["registry_name"]
     assert body["graph"] == client.app.state.registry.get("lib:loud@1").graph.model_dump(mode="json")
+
+
+def test_get_box_refuses_an_operator_of_another_workflow(client, operator):
+    _flow(client)
+    box = client.post("/api/workflows/flow/group", json={"nodes": ["c1", "c2"], "title": "Checks"}).json()["box"]
+    assert operator.get(f"/api/workflows/flow/box/{box}").status_code == 200
+    save(client, "other", [{"id": "a", "type": "condition", "config": {"expression": "true"}},
+                           {"id": "b", "type": "condition", "config": {"expression": "true"}}],
+         [edge(1, "a", "true", "b", "value")])
+    other = client.post("/api/workflows/other/group", json={"nodes": ["a", "b"]}).json()["box"]
+    assert operator.get(f"/api/workflows/other/box/{other}").status_code == 403
