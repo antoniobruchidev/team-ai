@@ -707,8 +707,9 @@ class ProposalService:
             out[key] = [{"paths": p, "version": v, "source": src} for (v, src), p in groups.items()]
         return out
 
-    def _changes_inside(self, proposal: MasterProposal, wf: Workflow,
-                        box: str | None) -> tuple[list[str] | None, str | None, dict[str, list[dict]]]:
+    def _changes_inside(self, proposal: MasterProposal, wf: Workflow, box: str | None,
+                        draft_versions: dict[str, int] | None = None,
+                        ) -> tuple[list[str] | None, str | None, dict[str, list[dict]]]:
         """What approving changes inside the box, against its base: the box's inside as it is saved
         now (grouped first from group_nodes), else the graph of the version it replaces; None when
         there is no base (a new box). Also a fingerprint of the base, None without one: approving
@@ -728,6 +729,17 @@ class ProposalService:
                     for key, groups in against.items() for group in groups if group["source"] == "box"
                     for path in group["paths"]}
         changes = inside_changes(base, spec.graph, replaced=replaced, inside_of=self._inside_of)
+        # A draft standing for the version the box runs is still new code there: say so, since the
+        # diff above compares it as that version and the page carries no code.
+        for key, groups in against.items():
+            name = proposal.draft_names[key].name
+            number = (draft_versions or {}).get(key)
+            target = f"draft {key} ({name} v{number})" if number is not None else f"draft {key}"
+            for group in groups:
+                if group["source"] != "box":
+                    continue
+                changes += [f"{path}: new code: lib:{name}@{group['version']} (in this box) → {target}"
+                            for path in group["paths"]]
         return [_flat(c) for c in changes], _graph_fingerprint(base), against
 
     def _load(self, slug: str) -> Workflow:
@@ -821,7 +833,8 @@ class ProposalService:
         elif box is not None:
             moves = (f"In this workflow: nodes {_flat(', '.join(proposal.group_nodes), TITLE_MAX)} go into one box, "
                      f"{plan['pair']} v{plan['version']}. ")
-        changes, plan["inside_base"], plan["draft_against"] = self._changes_inside(proposal, wf, box)
+        changes, plan["inside_base"], plan["draft_against"] = self._changes_inside(
+            proposal, wf, box, plan["versions"]["drafts"])
         plan["changes"] = changes  # None: a new box, nothing to compare with
         # Never clipped: a page that cannot show every change is refused below.
         changed = "a new box" if changes is None else "; ".join(changes) or "none"

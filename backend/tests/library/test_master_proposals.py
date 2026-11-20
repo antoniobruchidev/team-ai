@@ -647,8 +647,11 @@ def test_a_draft_is_compared_with_the_version_the_box_runs_not_the_latest(lib, o
     r = propose(operator, lib, master(one("draft:louder"), drafts={"louder": LOUDER}), box="b",
                 draft_names={"louder": {"name": "shout"}})
     assert r.status_code == 201, r.text
-    assert "Changes inside: none. " in _page(lib)
-    [draft] = lib.get(f"/api/proposals/{r.json()['id']}").json()["drafts"]
+    # the box runs new code at `up`, so the change list says so even on a page with no code
+    assert "Changes inside: up: new code: lib:shout@1 (in this box) → draft louder (shout v4). " in _page(lib)
+    row = lib.get(f"/api/proposals/{r.json()['id']}").json()
+    assert row["changes"] == ["up: new code: lib:shout@1 (in this box) → draft louder (shout v4)"]
+    [draft] = row["drafts"]
     assert draft["registry_name"] == "unsorted[shout][v4]"
     assert draft["against"] == [{"paths": ["up"], "version": 1, "source": "box"}]
 
