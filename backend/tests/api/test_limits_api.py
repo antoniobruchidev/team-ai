@@ -69,3 +69,9 @@ def test_put_calls_limits_changed_when_present(client, flow):
 def test_paid_nodes_in_response(client):
     save(client, "pay", [{"id": "img", "type": "image_edit"}], [])
     assert client.get("/api/workflows/pay/limits").json()["paid_nodes"] == ["img"]
+
+
+def test_paid_node_inside_a_box_is_in_the_response(client):
+    save(client, "pay", [{"id": "img", "type": "image_edit"}, {"id": "t", "type": "text", "config": {"text": "hi"}}], [])
+    box = client.post("/api/workflows/pay/group", json={"nodes": ["img", "t"]}).json()["box"]
+    assert client.get("/api/workflows/pay/limits").json()["paid_nodes"] == [box]
