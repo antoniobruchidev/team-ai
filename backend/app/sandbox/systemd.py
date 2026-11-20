@@ -233,7 +233,7 @@ class SystemdSandbox:
 
     async def spawn(self, argv: list[str], *, python: str, limits: Limits, network: bool, mounts: list[Mount],
                     timeout_s: float | None, env: dict[str, str] | None = None, lan: bool = False,
-                    host_ports: list[int] | None = None, inbound_ports: list[int] | None = None) -> SystemdSpawned:
+                    host_ports: list[int] | None = None, inbound_ports: list[int | tuple[int, int]] | None = None) -> SystemdSpawned:
         if lan and not network:
             raise ValueError("lan needs network")
         if host_ports and not network:

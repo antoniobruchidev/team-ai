@@ -101,11 +101,12 @@ class Sandbox(Protocol):
 
     async def spawn(self, argv: list[str], *, python: str, limits: Limits, network: bool, mounts: list[Mount],
                     timeout_s: float | None, env: dict[str, str] | None = None, lan: bool = False,
-                    host_ports: list[int] | None = None, inbound_ports: list[int] | None = None) -> Spawned:
+                    host_ports: list[int] | None = None, inbound_ports: list[int | tuple[int, int]] | None = None) -> Spawned:
         """lan=True opens the home network to a network run; host_ports opens those TCP ports of this
         machine's own addresses. With network=False either is a ValueError. timeout_s=None runs without a time
         limit. inbound_ports are forwarded from the host's loopback only; with network=False the run answers
-        them and reaches nothing outbound."""
+        them and reaches nothing outbound. A plain port is the same number on both sides; a (host port,
+        port inside) pair maps one to the other."""
 
     def path_inside(self, mount: Mount) -> str: ...
 

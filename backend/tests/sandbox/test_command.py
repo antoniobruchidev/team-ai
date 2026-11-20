@@ -307,6 +307,20 @@ def test_no_timeout_leaves_out_runtime_max():
     assert "RuntimeMaxSec=90" in _cmd(runtime_max_s=90)
 
 
+def test_an_inbound_pair_maps_a_host_port_to_another_port_inside():
+    cmd = _cmd(network=False, inbound_ports=[(40123, 8501), 8502, (40123, 8501)])
+    head = cmd[cmd.index("pasta"):cmd.index("bwrap")]
+    # pasta's SPEC: <host port>:<port in the namespace>, still bound to the host's loopback only
+    assert _has_seq(head, "-t", "127.0.0.1/8502,40123:8501")
+
+
+@pytest.mark.parametrize("bad", [(0, 8501), (8501, 65536), (8501,), (8501, 8502, 8503), ("1", 2), (True, 8501),
+                                 [40000, 8501]])
+def test_inbound_pairs_are_validated(bad):
+    with pytest.raises(ValueError):
+        _cmd(network=False, inbound_ports=[8501, bad])
+
+
 @pytest.mark.parametrize("bad", [0, 65536, -1, "8501", 8501.0, True])
 def test_inbound_ports_are_validated(bad):
     with pytest.raises(ValueError):

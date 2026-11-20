@@ -441,3 +441,52 @@ async def test_inbound_port_answers_and_nothing_goes_out(make_sandbox):
     assert "reached" not in out, out
     # dropped means a timeout; a refusal (RST) would mean something answered, so it is not "blocked"
     assert "refused" not in out and out.count("blocked") >= 3 and "served" in out, out
+
+
+async def test_an_inbound_pair_reaches_another_port_inside(make_sandbox):
+    """(host port, port inside): the host's loopback port reaches the app on its own port inside. Before the app
+    listens pasta still accepts on the host and closes at once; the App node's readiness check relies on that."""
+    sb = await make_sandbox()
+    if not sb.network:
+        pytest.skip(sb.network_reason)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        host_port = s.getsockname()[1]
+    inside = 8501 if host_port != 8501 else 8502
+    code = (
+        "import socket, time\n"
+        "time.sleep(3)\n"
+        "srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
+        f"srv.bind(('0.0.0.0', {inside})); srv.listen()\n"
+        "print('listening', flush=True)\n"
+        "while True:\n"
+        "    conn, _ = srv.accept(); data = conn.recv(100); conn.sendall(data.upper()); conn.close()\n"
+    )
+    spawned = await sb.spawn([PY, "-I", "-c", code], python=PY, limits=Limits(), network=False, mounts=[],
+                             timeout_s=None, inbound_ports=[(host_port, inside)])
+
+    def dial() -> bytes | None:
+        with socket.create_connection(("127.0.0.1", host_port), 2) as c:
+            c.settimeout(5)
+            c.sendall(b"ping")
+            return c.recv(100)
+
+    early, reply, errors = [], None, []
+    try:
+        for _ in range(100):
+            try:
+                got = await asyncio.to_thread(dial)
+                if got:
+                    reply = got
+                    break
+                early.append(got)  # pasta accepted and closed: nothing listens inside yet
+            except OSError as e:
+                errors.append(repr(e))
+            await asyncio.sleep(0.3)
+    finally:
+        await spawned.kill()
+    out, err = (b.decode() for b in await spawned.proc.communicate())
+    assert reply == b"PING", out + err + str(errors[-3:])
+    # before the app listens a dial is accepted, then closed or reset (sending into the closed connection)
+    assert early or any("ConnectionReset" in e or "BrokenPipe" in e for e in errors), (early, errors)
+    assert all(g == b"" for g in early), early

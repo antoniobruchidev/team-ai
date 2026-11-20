@@ -87,15 +87,34 @@ def _top_dir(name: str) -> list[str]:
     return ["--ro-bind-try", str(p), str(p)]
 
 
+def _port(port: object) -> int:
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ValueError(f"inbound port must be an integer from 1 to 65535, got {port!r}")
+    return port
+
+
+def _inbound_forwards(inbound_ports: list[int | tuple[int, int]]) -> list[tuple[int, int]]:
+    """(host port, port inside) for each inbound port, sorted by host port; a host port forwards to one port."""
+    forwards: dict[int, int] = {}
+    for entry in inbound_ports:
+        if isinstance(entry, tuple):
+            if len(entry) != 2:
+                raise ValueError(f"an inbound pair is (host port, port inside), got {entry!r}")
+            host, inside = _port(entry[0]), _port(entry[1])
+        else:
+            host = inside = _port(entry)
+        if forwards.setdefault(host, inside) != inside:
+            raise ValueError(f"inbound host port {host} is forwarded to two ports inside")
+    return sorted(forwards.items())
+
+
 def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list[Path], limits: Limits,
                   network: bool, mounts: list[Mount], env: dict[str, str], resolv_conf: Path | None = None,
                   runtime_max_s: int | None = None, blocked: list[str] | None = None, ip: str = "ip",
                   lan: bool = False, nft: str = "nft", host_ports: list[int] | None = None,
-                  inbound_ports: list[int] | None = None) -> list[str]:
+                  inbound_ports: list[int | tuple[int, int]] | None = None) -> list[str]:
     """argv run in a transient service with the limits, seeing only the system, its Python and mounts."""
-    for port in inbound_ports or []:
-        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
-            raise ValueError(f"inbound port must be an integer from 1 to 65535, got {port!r}")
+    forwards = _inbound_forwards(inbound_ports or [])
     if lan and not network:
         raise ValueError("lan needs network")
     if host_ports and not network:
@@ -114,7 +133,8 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
     # -T forwards the node's own 127.0.0.1:<port> to the host's loopback, for exactly the host_ports.
     loopback = ",".join(str(p) for p in sorted(set(host_ports))) if host_ports else "none"
     # inbound_ports: pasta forwards them from the host's loopback only (never another host interface).
-    inbound = "127.0.0.1/" + ",".join(str(p) for p in sorted(set(inbound_ports))) if inbound_ports else "none"
+    # A pair is pasta's <host port>:<port inside>; a plain port is the same number on both sides.
+    inbound = "127.0.0.1/" + ",".join(str(h) if h == i else f"{h}:{i}" for h, i in forwards) if forwards else "none"
     if inbound_ports and network:  # replies to the forwarded connections must never meet the LAN drop
         rules = rules.replace(LAN_HEAD, LAN_HEAD + ESTABLISHED, 1)
     if inbound_ports and not network:
