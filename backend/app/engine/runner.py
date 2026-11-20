@@ -264,6 +264,9 @@ class NodeContext:
     def cancelled(self) -> bool:
         return self._live.stopped
 
+    def hold(self) -> None:
+        self._live.scheduler.hold(self.node_id)
+
     @property
     def slug(self) -> str:
         return self._live.slug
@@ -856,7 +859,7 @@ class RunManager:
         """Ids of live runs whose graph has a node of this type: a box's type, or one inside it."""
         return sorted(
             live.run_id for live in self._live.values()
-            if live.scheduler.status in ("running", "waiting", "paused")
+            if live.scheduler.status in ("running", "waiting", "paused", "serving")
             and type_name in _types_in(live.packed.nodes) | {n.type for n in live.workflow.nodes}
         )
 
@@ -865,11 +868,11 @@ class RunManager:
         return [live for live in self._live.values() if live.slug == slug]
 
     def live_by_slug(self) -> dict[str, str]:
-        """The scheduler status (running, waiting, paused) of each workflow's live run."""
+        """The scheduler status (running, waiting, paused, serving) of each workflow's live run."""
         return {
             live.slug: live.scheduler.status
             for live in self._live.values()
-            if live.scheduler.status in ("running", "waiting", "paused")
+            if live.scheduler.status in ("running", "waiting", "paused", "serving")
         }
 
     def _get(self, run_id: str) -> _LiveRun:
@@ -879,10 +882,10 @@ class RunManager:
             raise RunNotLive(run_id) from None
 
     def overlay(self, record: RunRecord) -> RunRecord:
-        """Overlay the scheduler's live status (waiting, paused) on a stored record.
+        """Overlay the scheduler's live status (waiting, paused, serving) on a stored record.
         A terminal status is only reported once persisted, together with finished_at."""
         live = self._live.get(record.id)
-        if live is not None and live.scheduler.status in ("running", "waiting", "paused"):
+        if live is not None and live.scheduler.status in ("running", "waiting", "paused", "serving"):
             record.status = live.scheduler.status
         return record
 

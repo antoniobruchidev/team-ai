@@ -24,6 +24,9 @@ EventType = Literal[
     "write_approval_decided",
     "tool_called",
     "tool_result",
+    "service_started",  # {addresses}
+    "service_event",  # {port, value}
+    "service_stopped",  # {reason}
 ]
 
 

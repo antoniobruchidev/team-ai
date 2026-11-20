@@ -14,6 +14,10 @@ which closes the wake) or operator_done (closes the wake with no output).
 apply() hands a live run a new graph; the loop rebuilds its structure at the next
 launch cycle, keeping the state of nodes still present.
 
+A node may hold the run (hold(), a started service): once nothing else runs, the run stays
+alive and reports `serving` until release(). service_event() delivers a held node's later
+outputs downstream; the rounds they start skip max_iterations_per_node.
+
 Tool edges carry no values: they offer their source node to an LLM node, which runs
 it out of band (RunManager's NodeContext.call_tool). The scheduler ignores them, and a
 node whose outputs feed only tool edges never fires on its own.
@@ -65,8 +69,11 @@ class Scheduler:
         self._registry = registry
         self._open_wakes: set[int] = set()  # iterations of wakes the operator has not answered
         self._ending = False  # loop exited; no emit or apply is accepted any more
-        self._operator_event = asyncio.Event()  # set on emit, done, stop and apply
+        self._operator_event = asyncio.Event()  # set on emit, done, stop, apply, release and service events
         self._side_emits: set[asyncio.Task] = set()  # events emitted from sync calls
+        # Nodes holding the run live (a running service); _operator_event wakes the loop on release.
+        self._holds: set[str] = set()
+        self._uncapped: set[str] = set()  # dirtied by a service event: their next launch skips the cap
         self._pending_apply: Workflow | None = None
         self._build(workflow)
 
@@ -181,7 +188,9 @@ class Scheduler:
             return self._final
         if self._waiting or self._approvals or self._open_wakes:
             return "waiting"
-        return "paused" if self._paused else "running"
+        if self._paused:
+            return "paused"
+        return "serving" if self._holds and not self._tasks else "running"
 
     def stop(self, reason: str | None = None) -> None:
         if self._stopped:
@@ -197,8 +206,39 @@ class Scheduler:
         for fut in (*self._waiting.values(), *self._approvals.values()):
             fut.cancel()
         self._open_wakes.clear()
+        self._holds.clear()
         self._operator_event.set()
         self._resume.set()
+
+    def hold(self, node_id: str) -> None:
+        """Keep the run live (serving) after node_id finishes, until release(node_id)."""
+        if self._stopped or self._final is not None or self._ending:
+            return
+        self._holds.add(node_id)
+
+    def release(self, node_id: str, *, failed: bool = False, error: str | None = None) -> None:
+        """End node_id's hold. failed: report node_failed with error and fail the run."""
+        if node_id not in self._holds:
+            return
+        self._holds.discard(node_id)
+        if failed and not self._ending:
+            self._failed = True
+            self._resume.set()
+            self._side_emit(self._emit("node_failed", {"error": error}, node_id, self._iterations.get(node_id)))
+        self._operator_event.set()
+
+    async def service_event(self, node_id: str, port: str, value: Any) -> None:
+        """A held node's service puts a value on one of its outputs, after the node finished.
+        Downstream rounds it starts skip the iteration cap: a service runs them as often as it
+        has events."""
+        if self._final is not None or self._ending:
+            raise RuntimeError("run finished")
+        iteration = self._iterations[node_id]
+        stored = await self._store(node_id, iteration, {port: value})
+        await self._emit("service_event", {"port": port, "value": stored[port]}, node_id, iteration)
+        await self._propagate(node_id, {port: value})
+        self._uncapped.update(t for t, _ in self._downstream.get((node_id, port), []) if t in self._dirty)
+        self._operator_event.set()
 
     def set_step_mode(self, on: bool) -> None:
         self._step_mode = on
@@ -314,17 +354,18 @@ class Scheduler:
         op = self._operator
         answered = self._answered(iteration)
         tag = answered if answered is not None else self._iterations[op]
-        task = asyncio.get_running_loop().create_task(
-            self._emit("operator_done", {}, op, tag)
-        )
+        self._side_emit(self._emit("operator_done", {}, op, tag))
+        self._operator_event.set()
+
+    def _side_emit(self, coro: Awaitable[None]) -> None:
+        task = asyncio.get_running_loop().create_task(coro)
         self._side_emits.add(task)
         task.add_done_callback(self._side_emit_done)
-        self._operator_event.set()
 
     def _side_emit_done(self, task: asyncio.Task) -> None:
         self._side_emits.discard(task)
         if not task.cancelled() and task.exception() is not None:
-            log.error("operator_done event failed", exc_info=task.exception())
+            log.error("side event failed", exc_info=task.exception())
 
     # --- run loop ----------------------------------------------------------
 
@@ -378,13 +419,13 @@ class Scheduler:
                     for nid in self._ready():
                         if self._halted():
                             break
-                        await self._launch(nid)
+                        await self._launch(nid, capped=nid not in self._uncapped)
                     if self._halted():
                         break
                 if not self._tasks:
                     if phases:
                         continue
-                    if self._open_wakes:
+                    if self._open_wakes or self._holds:
                         await self._operator_event.wait()
                         continue
                     break
@@ -436,9 +477,11 @@ class Scheduler:
             and all((nid, p) in self._values for p in self._required[nid])
         ]
 
-    async def _launch(self, nid: str) -> None:
+    async def _launch(self, nid: str, *, capped: bool = True) -> None:
+        """capped=False (a round a service event started) skips max_iterations_per_node."""
+        self._uncapped.discard(nid)
         iteration = self._iterations[nid] + 1
-        if iteration > self._max_iter:
+        if capped and iteration > self._max_iter:
             await self._emit(
                 "node_failed", {"error": f"max iterations ({self._max_iter}) exceeded"}, nid, iteration
             )
