@@ -235,7 +235,7 @@ Left from the master-nodes branch (2026-11-20).
 
 - **Storage mounts for the Docker node** (2026-11-20). Part 1 has none.
 - **Container outbound blocking and lan blocking** (2026-11-20). A container with ports needs
-  network on in Part 1, which includes the home network. The approval page says so.
+  network on in Part 1, which includes the home network. The approval page shows only "network: on"; saying that it includes the home network is a follow-up.
 - **Real-Podman check on the owner's machine.** After `sudo scripts/setup-operator-user.sh
   --podman`, run `scripts/test.sh tests/nodes/test_docker_service.py -q -rs`. Check that the
   startup sweep's `podman rm --filter` with no match logs nothing.
