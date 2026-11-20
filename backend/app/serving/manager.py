@@ -221,7 +221,9 @@ class ServiceManager:
         except Exception as e:  # noqa: BLE001
             log.exception("run %s: waiting on service %s failed", entry.run_id, entry.node_id)
             code = f"unknown ({type(e).__name__})"
-        await self._fail(entry, scheduler, f"the service exited with code {code}")
+        # A service that ended itself for a reason (a Storage cap) says so in `failure`.
+        why = getattr(entry.service, "failure", None)
+        await self._fail(entry, scheduler, why or f"the service exited with code {code}")
 
     async def _fail(self, entry: _Entry, scheduler, error: str) -> None:
         """The service broke on its own: stop what is left of it and fail the node. Not after a stop began."""

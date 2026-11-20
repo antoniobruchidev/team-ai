@@ -56,6 +56,14 @@ def test_code_texts_is_one_sorted_json_of_every_field():
     assert text == json.dumps(_cfg().model_dump(mode="json"), sort_keys=True)
 
 
+def test_code_texts_hold_the_real_paths(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real)
+    [text] = AppService().code_texts(_cfg(mounts=[str(tmp_path / "link")]))
+    assert json.loads(text)["mounts"] == [str(real)]
+
+
 @pytest.mark.parametrize("change", [
     {"program": "/opt/other/bin/app"}, {"args": ["--x"]}, {"env": {"A": "1"}}, {"port": 8502},
     {"expose": [{"port": 9000, "reach": "machine"}]}, {"network": True}, {"network": True, "lan": True},
@@ -70,10 +78,10 @@ def test_every_field_is_in_the_code_text():
     assert set(json.loads(AppService().code_texts(_cfg())[0])) == fields
 
 
-def test_a_good_config_has_no_problems():
+def test_a_good_config_has_no_problems(tmp_path):
     assert AppService().problems(_cfg(expose=[{"port": 9000, "reach": "machine"},
                                               {"port": 9001, "reach": "home"}],
-                                      network=True, lan=True, mounts=["/opt/app"])) == []
+                                      network=True, lan=True, mounts=[str(tmp_path)])) == []
 
 
 @pytest.mark.parametrize("change, words", [
@@ -90,6 +98,71 @@ def test_a_good_config_has_no_problems():
 def test_problems_refuse(change, words):
     problems = AppService().problems(_cfg(**change))
     assert len(problems) == 1 and words in problems[0], problems
+
+
+def _home_dir(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / "apps").mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
+def test_a_plain_folder_may_be_mounted(tmp_path, monkeypatch):
+    home = _home_dir(tmp_path, monkeypatch)
+    (tmp_path / "app").mkdir()
+    assert AppService().problems(_cfg(mounts=[str(tmp_path / "app"), str(home / "apps")])) == []
+
+
+@pytest.mark.parametrize("where, words", [
+    ("/run/user/1000", "system folder"),
+    ("/", "hide the sandbox's own"),
+    ("HOME", "home folder"),
+    ("HOME/.ssh", "hidden folder"),
+    ("LINK", "hidden folder"),
+    ("/tmp", "hide the sandbox's own /tmp"),
+    ("/tmp/.X11-unix", "hidden folder of /tmp"),
+    ("/proc/1", "system folder"),
+    ("/dev", "hide the sandbox's own /dev"),
+    ("/usr/lib", "system folder"),
+])
+def test_a_mount_that_passes_the_path_guard_only(where, words, tmp_path, monkeypatch):
+    home = _home_dir(tmp_path, monkeypatch)
+    (tmp_path / "link").symlink_to(home / ".ssh")
+    path = where.replace("HOME", str(home)).replace("LINK", str(tmp_path / "link"))
+    problems = AppService().problems(_cfg(mounts=[path]))
+    assert len(problems) == 1 and words in problems[0] and path in problems[0], problems
+
+
+def test_a_program_in_a_refused_folder_is_refused(tmp_path, monkeypatch):
+    home = _home_dir(tmp_path, monkeypatch)
+    (home / ".ssh" / "app").write_text("")
+    (tmp_path / "app").symlink_to(home / ".ssh" / "app")
+    for program in (str(home / ".ssh" / "app"), str(tmp_path / "app")):
+        problems = AppService().problems(_cfg(program=program))
+        assert len(problems) == 1 and "hidden folder" in problems[0], problems
+    # what every sandbox shows read-only anyway, and the backend's own interpreter, may run
+    assert AppService().problems(_cfg(program="/usr/bin/env")) == []
+    assert AppService().problems(_cfg(program=PY)) == []
+
+
+async def test_a_mount_swapped_for_a_link_after_approval_is_refused_at_run(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from app.nodes.base import NodeError
+    from app.nodes.builtin import app_service
+
+    home = _home_dir(tmp_path, monkeypatch)
+    folder = tmp_path / "app"
+    folder.mkdir()
+    config = _cfg(program=PY, mounts=[str(folder)])
+    assert AppService().problems(config) == []
+    folder.rmdir()
+    folder.symlink_to(home / ".ssh")
+    sb = _HostSandbox()
+    monkeypatch.setattr(app_service, "get_sandbox", lambda: sb)
+    with pytest.raises(NodeError, match="hidden folder"):
+        await AppService().run(SimpleNamespace(services=object()), {}, config)
+    assert sb.calls == []
 
 
 def test_the_config_rejects_values_no_app_could_use():
@@ -117,7 +190,7 @@ class _HostSandbox:
         return PassthroughSpawned(proc)
 
 
-async def test_a_failed_start_kills_the_app_and_the_spawn_is_a_service(monkeypatch):
+async def test_a_failed_start_kills_the_app_and_the_spawn_is_a_service(monkeypatch, tmp_path):
     from types import SimpleNamespace
     from app.nodes.builtin import app_service
 
@@ -131,7 +204,9 @@ async def test_a_failed_start_kills_the_app_and_the_spawn_is_a_service(monkeypat
 
     services = Refusing()
     ctx = SimpleNamespace(services=services, storage_mounts=lambda *a: [])
-    config = _cfg(program=PY, args=["-x"], env={"A": "1"}, mounts=["/opt/app"],
+    mount = tmp_path / "app"
+    mount.mkdir()
+    config = _cfg(program=PY, args=["-x"], env={"A": "1"}, mounts=[str(mount)],
                   expose=[{"port": 9000, "reach": "home"}])
     with pytest.raises(RuntimeError, match="the run is ending"):
         await AppService().run(ctx, {}, config)
@@ -140,7 +215,7 @@ async def test_a_failed_start_kills_the_app_and_the_spawn_is_a_service(monkeypat
     [(loopback, inside)] = call["inbound_ports"]
     assert inside == INSIDE and loopback != INSIDE
     assert call["argv"] == [PY, "-x"] and call["timeout_s"] is None and call["env"] == {"A": "1"}
-    assert [(str(m.host), m.inside, m.writable) for m in call["mounts"]] == [("/opt/app", "/opt/app", False)]
+    assert [(str(m.host), m.inside, m.writable) for m in call["mounts"]] == [(str(mount), str(mount), False)]
     [e] = services.exposed
     assert (e.port, e.reach, e.target) == (9000, "home", loopback)
 
@@ -213,6 +288,7 @@ async def setup(tmp_path):
     register_builtin(registry)
     registry.register(Sink(seen))
     m = RunManager(registry, store, Catalog(Settings().models_yaml), _keys())
+    m.settings = settings
     gate = CodeGate()
     await gate.load(store)
     m.code_gate = gate
@@ -380,3 +456,51 @@ async def test_an_event_line_starts_a_downstream_round(setup):
     await _until(got)
     await services.stop(record.id, "app", "stopped by you")
     assert (await _finished(m, record.id)).status == "completed"
+
+
+@pytest.mark.real_sandbox
+async def test_a_stop_while_the_app_starts_leaves_nothing_running(setup):
+    m, _, sb, apps, _ = setup
+    wf = await _workflow(m, {"program": PY, "args": ["-I", str(apps / "never.py")], "port": INSIDE,
+                             "mounts": [str(apps)], "start_timeout_s": 60})
+    record = await m.start(wf)
+
+    async def spawned():
+        return bool(_units(sb))
+    await _until(spawned)
+    await asyncio.sleep(0.5)  # well inside the readiness poll
+    began = time.monotonic()
+    await m.stop(record.id, "stopped by you")
+    run = await _finished(m, record.id)
+    assert run.status != "serving" and time.monotonic() - began < 20
+    assert _units(sb) == ""
+
+
+@pytest.mark.real_sandbox
+async def test_a_writable_storage_keeps_its_cap_while_the_app_serves(setup, tmp_path):
+    m, _, sb, apps, _ = setup
+    folder = tmp_path / "media"
+    folder.mkdir()
+    (apps / "grow.py").write_text(SERVER.replace(
+        "srv.serve_forever()\n",
+        "import threading\n"
+        "def grow():\n"
+        "    time.sleep(1.5)\n"
+        "    open('/storage/media/big', 'wb').write(b'x' * 200_000)\n"
+        "threading.Thread(target=grow, daemon=True).start()\n"
+        "srv.serve_forever()\n"))
+    nodes = [Node(id="media", type="storage", config={"kind": "folder", "path": str(folder),
+                                                       "access": "read-write", "cap_gb": 0.0001}),
+             Node(id="app", type="app_service",
+                  config={"program": PY, "args": ["-I", str(apps / "grow.py"), str(INSIDE)], "port": INSIDE,
+                          "mounts": [str(apps)], "storage": ["media"]})]
+    edges = [Edge(id="s", source="media", source_port="files", target="app", target_port="media")]
+    wf = Workflow(name="A", slug="a", nodes=nodes, edges=edges)
+    await m.code_gate.approve_workflow(wf, m.registry, "owner")
+    record = await m.start(wf)
+    await _serving(m, record.id)
+    run = await _finished(m, record.id)
+    assert run.status == "failed"
+    errors = await _failures(m, record.id)
+    assert errors == ["storage full (limit 0 MB)"], errors
+    assert _units(sb) == ""

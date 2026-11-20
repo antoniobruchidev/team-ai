@@ -344,3 +344,15 @@ async def test_sweep_removes_this_installs_containers_only(tmp_path, monkeypatch
     monkeypatch.setattr(manager_mod, "WRAPPER", str(tmp_path / "missing"))
     await services.sweep()
     assert len(calls) == 2
+
+
+async def test_a_service_that_ended_itself_for_a_reason_fails_the_node_with_it(setup):
+    m, services, prepared, _, _ = setup
+    svc = prepared["svc"] = FakeService()
+    record = await m.start(_wf("svc", sink=False))
+    await _serving(m, record.id)
+    svc.failure = "storage full (limit 10 MB)"
+    svc.exit.set_result(-9)
+    assert (await _finished(m, record.id)).status == "failed"
+    assert [e.payload["error"] for e in await _events(m, record.id, "node_failed", "svc")] == [
+        "storage full (limit 10 MB)"]

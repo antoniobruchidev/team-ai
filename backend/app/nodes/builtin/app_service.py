@@ -10,7 +10,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import sys
+import threading
 import time
 from collections import deque
 from collections.abc import AsyncIterator
@@ -19,9 +21,11 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.nodes.base import NodeError, NodeType, Port
+from app.nodes.base import NodeError, NodeType, Port, StorageMount
+from app.nodes.subprocess_runner import STORAGE_CHECK_S, STORAGE_FIRST_CHECK_S, cap_text, tree_size
 from app.operator.agents.server_proc import free_port
 from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox
+from app.sandbox.paths import _hidden_under, _inside, refused_reason
 from app.serving.manager import EVENT_PREFIX
 from app.serving.proxy import Exposure
 
@@ -31,6 +35,38 @@ POLL_S = 0.2
 LINE_MAX = 1024 * 1024  # a longer stdout line is skipped
 TAIL_CHARS = 2000  # of the app's output kept for error messages
 EVENT_QUEUE = 1000
+SHADOWED = ("/tmp", "/proc", "/dev")  # the sandbox's own; a mount on or above one would hide it
+# Every sandbox already shows these read-only, so a program installed there may run.
+SYSTEM_PROGRAM_DIRS = ("/usr", "/bin", "/sbin", "/lib", "/lib64")
+
+
+def _real(path: str) -> Path:
+    return Path(os.path.realpath(path))
+
+
+def mount_problem(path: str, settings) -> str | None:
+    """Why a host folder may not be mounted into an app, or None. Checks its real path."""
+    if not Path(path).is_absolute():
+        return f"mount {path}: the path must be absolute"
+    real = _real(path)
+    why = next((f"it would hide the sandbox's own {d}" for d in SHADOWED if _inside(_real(d), real)), None)
+    if why is None:
+        why = refused_reason(real, settings)
+    if why is None and _hidden_under(real, _real("/tmp")):
+        why = "this folder is a hidden folder of /tmp (desktop sockets live there)"
+    return f"mount {path}: {why}" if why else None
+
+
+def program_problem(program: str, settings) -> str | None:
+    """Why a program may not run as an app, or None: its real folder passes the path guard, unless it is
+    the backend's own interpreter or in a system folder every sandbox shows read-only."""
+    if not Path(program).is_absolute():
+        return "program must be an absolute path"
+    real = _real(program)
+    if real == _real(sys.executable) or any(_inside(real.parent, _real(d)) for d in SYSTEM_PROGRAM_DIRS):
+        return None
+    why = refused_reason(real.parent, settings)
+    return f"program {program}: {why}" if why else None
 
 
 class Expose(BaseModel):
@@ -73,9 +109,12 @@ class SandboxedApp:
     Both pipes are read from the start, so the app never blocks on a full pipe. stdout's event lines are
     queued for `lines()`; everything else, and stderr, only feeds the tail kept for error messages."""
 
-    def __init__(self, spawned, address: str):
+    def __init__(self, spawned, address: str, watched: list[tuple[StorageMount, int]] = ()):
         self.spawned = spawned
         self.addresses = {"address": address}
+        self.failure: str | None = None  # why the app was ended from here (read by the manager)
+        self._stop_scans = threading.Event()  # a scan running in its thread ends at its next folder
+        self._caps = asyncio.create_task(self._watch_caps(list(watched))) if watched else None
         self.tail: deque[str] = deque()
         self._tail_len = 0
         self._events: asyncio.Queue = asyncio.Queue(EVENT_QUEUE)
@@ -121,6 +160,18 @@ class SandboxedApp:
         else:
             self._keep(line)
 
+    async def _watch_caps(self, watched: list[tuple[StorageMount, int]]) -> None:
+        """Every writable Storage keeps its cap for as long as the app lives: past it, the app is killed and
+        `failure` says why. Ends with the app (its exit, or stop())."""
+        await asyncio.sleep(STORAGE_FIRST_CHECK_S)
+        while self.spawned.proc.returncode is None:
+            for sm, base in watched:
+                if await asyncio.to_thread(tree_size, sm.host, self._stop_scans) - base > sm.cap_bytes:
+                    self.failure = f"storage full (limit {cap_text(sm.cap_bytes)})"
+                    await self.spawned.kill()
+                    return
+            await asyncio.sleep(STORAGE_CHECK_S)
+
     async def lines(self) -> AsyncIterator[str]:
         while True:
             item = await self._events.get()
@@ -134,6 +185,10 @@ class SandboxedApp:
         return await self.spawned.proc.wait()
 
     async def stop(self) -> None:
+        self._stop_scans.set()
+        if self._caps is not None and self._caps is not asyncio.current_task():
+            self._caps.cancel()
+            await asyncio.gather(self._caps, return_exceptions=True)
         await self.spawned.kill()
         _, waiting = await asyncio.wait(self._readers, timeout=5)
         for t in waiting:
@@ -185,14 +240,17 @@ class AppService(NodeType):
         return "write"
 
     def code_texts(self, config):
-        return [json.dumps(config.model_dump(mode="json"), sort_keys=True)]
+        # The real paths: a folder swapped for a link after approval needs approving again.
+        fields = config.model_dump(mode="json")
+        fields["mounts"] = [str(_real(m)) if Path(m).is_absolute() else m for m in config.mounts]
+        return [json.dumps(fields, sort_keys=True)]
 
     def problems(self, config):
-        problems = []
-        if not Path(config.program).is_absolute():
-            problems.append("program must be an absolute path")
-        if any(not Path(m).is_absolute() for m in config.mounts):
-            problems.append("mounts must be absolute paths")
+        from app.config import get_settings
+
+        settings = get_settings()
+        problems = [p for p in [program_problem(config.program, settings),
+                                *(mount_problem(m, settings) for m in config.mounts)] if p]
         ports = [e.port for e in config.expose]
         if len(set(ports)) != len(ports):
             problems.append("an exposed port is listed twice")
@@ -214,7 +272,17 @@ class AppService(NodeType):
         if services is None:
             raise NodeError("TeamAI cannot serve apps here (no service manager)")
         storage = ctx.storage_mounts(self, config) if config.storage else []
-        mounts = [Mount(Path(m), m) for m in config.mounts] + [Mount(s.host, s.inside, s.writable) for s in storage]
+        from app.config import get_settings
+
+        real = [str(_real(m)) for m in config.mounts]  # resolved once: what is checked is what is mounted
+        if why := next(filter(None, (mount_problem(m, get_settings()) for m in real)), None):
+            raise NodeError(why)
+        mounts = [Mount(Path(m), m) for m in real] + [Mount(s.host, s.inside, s.writable) for s in storage]
+        # A folder counts only what the app adds to it; a managed one counts everything in it.
+        watched = []
+        for sm in storage:
+            if sm.writable:
+                watched.append((sm, await asyncio.to_thread(tree_size, sm.host) if sm.kind == "folder" else 0))
         loopback = free_port()
         try:
             spawned = await get_sandbox().spawn(
@@ -223,7 +291,7 @@ class AppService(NodeType):
                 inbound_ports=[(loopback, config.port)])
         except SandboxUnavailable as e:
             raise NodeError(f"sandbox unavailable: {e}") from None
-        app = SandboxedApp(spawned, f"http://127.0.0.1:{loopback}")
+        app = SandboxedApp(spawned, f"http://127.0.0.1:{loopback}", watched)
         try:
             await self._wait_listening(app, loopback, config)
             exposed = [Exposure(port=e.port, reach=e.reach, target=loopback) for e in config.expose]
@@ -237,6 +305,8 @@ class AppService(NodeType):
         deadline = time.monotonic() + config.start_timeout_s
         proc = app.spawned.proc
         while True:
+            if app.failure:
+                raise NodeError(app.failure)
             if proc.returncode is not None:
                 await asyncio.wait(app._readers, timeout=2)  # the last of its output
                 tail = app.tail_text()
