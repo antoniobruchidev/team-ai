@@ -129,7 +129,9 @@ Then the Operator skill is rewritten for how things work now.
 - **Ruling:** while a run of the workflow holds a service, starting another run is refused
   with "a run of this workflow is serving: stop it first". It does not wait.
 - Each service start is a write approval: the owner approves every start. Stop service on a
-  node works for the owner and the Operator; Stop on the run stops everything. Pending timed
+  node is the owner's. The Operator stops one service only by proposing a stop
+  (`propose_service_stop`, the owner approves it), or the whole run with `stop_run`. Stop on
+  the run stops everything. Pending timed
   stops close if the service stops first.
 - A service hands data to the canvas with stdout lines `TEAMAI-EVENT <json>`. Each becomes one
   record on the node's `events` output and starts its own downstream round. The next record

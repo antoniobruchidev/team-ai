@@ -511,7 +511,7 @@ is the owner's decision alone.
 
 ## Services
 
-A Docker or App service node keeps its run live: the run shows "serving" until its last service stops, and the harness refuses a second run of that workflow meanwhile. Each service start asks the owner, so expect a wait. You can stop one service with Stop service, or the whole run with `stop_run`. To end a service later, call `propose_service_stop(run_id, node_id, minutes, why)` (1 to 10080 minutes); the owner approves it. A service prints `TEAMAI-EVENT <json>` lines to hand records to the nodes downstream.
+A Docker or App service node keeps its run live: the run shows "serving" until its last service stops, and the harness refuses a second run of that workflow meanwhile. Each service start asks the owner, so expect a wait. You stop services in two ways only: the whole run at once with `stop_run`, or one service with `propose_service_stop(run_id, node_id, minutes, why)` (1 to 10080 minutes), which the owner approves. The node's Stop service button is the owner's. A service prints `TEAMAI-EVENT <json>` lines to hand records to the nodes downstream.
 
 ## Live runs
 

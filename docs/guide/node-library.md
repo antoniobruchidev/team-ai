@@ -64,7 +64,7 @@ Two built-in nodes (family `code`) run a program that stays up and answers reque
 - **Reach.** Each exposed port is `machine` or `home`, served through the harness proxy. The internet is never offered. Ports below 1024 and 7440/7441 are refused. Two nodes cannot share an outside port: the second start fails with "port N is already in use on this machine".
 - **`TEAMAI-EVENT` lines.** A service prints `TEAMAI-EVENT <json>` on stdout. Each line becomes one record on the node's `events` output and starts its own round downstream. The next record waits until the downstream nodes took the previous one. A bad line is skipped and logged. Rounds downstream of a service skip the per-node iteration cap; the spending limit, the ceiling and Stop still apply.
 - **Serving runs.** The run shows `serving` and stays live until its last service stops. While a run of the workflow holds a service, starting another run is refused with "a run of this workflow is serving: stop it first". Services stop when the run ends, and the harness removes leftover containers at startup.
-- **Stop service.** Each service node shows its address, request count and a `Stop service` button. You or the Operator can stop one service. `Stop` on the run stops everything.
+- **Stop service.** Each service node shows its address, request count and a `Stop service` button. You can stop one service with it; the Operator cannot press it, and instead proposes a timed stop that you approve. `Stop` on the run stops everything.
 - **Timed stops.** The Operator can propose a stop in 1 to 10080 minutes with a reason (`propose_service_stop`). You approve it. A pending one closes if the service stops first.
 
 ## Tools for LLM nodes
