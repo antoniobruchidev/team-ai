@@ -286,7 +286,8 @@ function SitesFacts({ proposal }: { proposal: Proposal }) {
 }
 
 /** The test a node proposal passed, or why there is none to show. */
-/** A master proposal: the versions its approval publishes, what moves in the workflow, its services and test. */
+/** A master proposal: the versions its approval publishes, every change it makes inside the box, what moves in
+ * the workflow, its services and test. */
 function MasterFacts({ proposal }: { proposal: Proposal }) {
   const why = proposal.body.case
   return (
@@ -310,6 +311,22 @@ function MasterFacts({ proposal }: { proposal: Proposal }) {
             ))}
           </ul>
         </dd>
+        {proposal.changes !== undefined && (
+          <>
+            <dt>Changes inside</dt>
+            {proposal.changes === null || proposal.changes.length === 0 ? (
+              <dd aria-label="Changes inside">{proposal.changes === null ? 'a new box' : 'none'}</dd>
+            ) : (
+              <dd>
+                <ul className="pp-versions" aria-label="Changes inside">
+                  {proposal.changes.map((c, i) => (
+                    <li key={i}>{c}</li>
+                  ))}
+                </ul>
+              </dd>
+            )}
+          </>
+        )}
         {proposal.moves && (
           <>
             <dt>Moves</dt>

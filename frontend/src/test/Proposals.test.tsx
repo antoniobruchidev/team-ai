@@ -212,6 +212,34 @@ describe('Master proposals', () => {
     expect(screen.getByText(/box b moves to boxes\[loud\] v1/)).toBeInTheDocument()
   })
 
+  it('lists every change inside the box under the versions, never clipped', async () => {
+    const changes = Array.from({ length: 30 }, (_, i) => `removed node n${i} (text)`)
+    changes.push('render: text "old…" → "new…"')
+    serve([masterRow({ changes })])
+    vi.mocked(api.proposal).mockResolvedValue(masterRow({ changes }))
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add master node Loud/ }))
+    const list = await screen.findByRole('list', { name: 'Changes inside' })
+    expect(within(list).getAllByRole('listitem').map((li) => li.textContent)).toEqual(changes)
+  })
+
+  it('says none when the inside is unchanged, and a new box when there is nothing to compare', async () => {
+    serve([masterRow({ changes: [] })])
+    vi.mocked(api.proposal).mockResolvedValue(masterRow({ changes: [] }))
+    const { unmount } = render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add master node Loud/ }))
+    expect(await screen.findByLabelText('Changes inside')).toHaveTextContent('none')
+    unmount()
+    serve([masterRow({ changes: null })])
+    vi.mocked(api.proposal).mockResolvedValue(masterRow({ changes: null }))
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add master node Loud/ }))
+    expect(await screen.findByLabelText('Changes inside')).toHaveTextContent('a new box')
+  })
+
   it('an approval that was not applied shows why and the new numbers, and stays open', async () => {
     const renumbered = masterRow({
       registry_name: 'boxes[loud][v2]',

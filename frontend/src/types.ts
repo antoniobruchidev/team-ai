@@ -548,6 +548,8 @@ export interface Proposal {
   versions?: ProposalVersion[]
   /** A master proposal: what happens to the proposing workflow's box; null when it moves none. */
   moves?: string | null
+  /** A master proposal: every change it makes inside the box, against what it replaces; null for a new box. */
+  changes?: string[] | null
   /** An approve response that changed nothing: why. The proposal is still pending. */
   not_applied?: string
 }

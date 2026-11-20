@@ -518,3 +518,97 @@ def test_a_master_page_and_row_name_every_service_inside(lib, operator):
     assert "more (see the proposal" not in text
     row = lib.get(f"/api/proposals/{r.json()['id']}").json()
     assert [s["id"] for s in row["services"]] == ids
+
+
+def _with_render(prompt):
+    """one(lib:shout@1) plus an unwired text node `render` holding `prompt`."""
+    graph = one("lib:shout@1")
+    graph["nodes"].append(n("render", "text", config={"text": prompt}))
+    return graph
+
+
+_OLD, _NEW = "old " + "words " * 30, "new " + "words " * 30
+
+
+def test_the_page_and_row_show_a_changed_setting_inside(lib, operator):
+    flow_with_box(lib, n("b", "group", title="Loud", config=_with_render(_OLD)))
+    r = propose(operator, lib, master(_with_render(_NEW)), box="b")
+    assert r.status_code == 201, r.text
+    text = _page(lib)
+    start = text.index("Changes inside: ")
+    line = text[start:text.index(". ", start)]
+    assert line.startswith('Changes inside: render: text "old words') and '…" → "new words' in line
+    row = lib.get(f"/api/proposals/{r.json()['id']}").json()
+    [change] = row["changes"]
+    assert change.startswith('render: text "old words') and change.endswith('…"')
+
+
+def test_the_page_lists_every_node_a_proposal_replaces(lib, operator):
+    flow_with_box(lib, n("b", "group", title="Loud", config=one("lib:shout@1")))
+    r = propose(operator, lib, master(one("lib:shout@1", "other")), box="b")
+    assert r.status_code == 201, r.text
+    text = _page(lib)
+    assert ("Changes inside: removed node up (lib:shout@1); added node other (lib:shout@1); "
+            "input text: feeds other:text (was up:text); output out: from other:out (was up:out). ") in text
+    row = lib.get(f"/api/proposals/{r.json()['id']}").json()
+    assert row["changes"][:2] == ["removed node up (lib:shout@1)", "added node other (lib:shout@1)"]
+
+
+def test_an_identical_inside_says_no_changes(lib, operator):
+    flow_with_box(lib, n("b", "group", title="Loud", config=one("lib:shout@1")))
+    r = propose(operator, lib, master(one("lib:shout@1")), box="b")
+    assert r.status_code == 201, r.text
+    assert "Changes inside: none. " in _page(lib)
+    assert lib.get(f"/api/proposals/{r.json()['id']}").json()["changes"] == []
+
+
+def test_a_master_with_no_base_says_a_new_box(lib, operator):
+    save(lib, "Flow", [], [])
+    r = propose(operator, lib, master(one("lib:shout@1")))
+    assert r.status_code == 201, r.text
+    assert "Changes inside: a new box. " in _page(lib)
+    assert lib.get(f"/api/proposals/{r.json()['id']}").json()["changes"] is None
+
+
+def test_a_new_version_is_compared_with_the_version_it_replaces(lib, operator):
+    publish(lib, master(_with_render("before")))
+    save(lib, "Flow", [], [])
+    r = propose(operator, lib, master(_with_render("after")), replaces=1)
+    assert r.status_code == 201, r.text
+    assert 'Changes inside: render: text "before" → "after". ' in _page(lib)
+
+
+def test_a_box_the_owner_edits_after_the_proposal_is_not_replaced(lib, operator):
+    state = lib.app.state
+    flow_with_box(lib, n("b", "group", title="Loud", config=_with_render("mine")))
+    pid = propose(operator, lib, master(_with_render("theirs")), box="b").json()["id"]
+    [old] = lib.portal.call(state.run_store.esc_open, "flow", "proposal")
+    assert 'Changes inside: render: text "mine" → "theirs". ' in old["text"]
+
+    wf = _wf(lib, "flow")
+    box = next(x for x in wf["nodes"] if x["id"] == "b")
+    next(x for x in box["config"]["nodes"] if x["id"] == "render")["config"]["text"] = "edited"
+    assert lib.put("/api/workflows/flow", json=wf).status_code == 200
+
+    row = _approve(lib, pid)
+    assert row["status"] == "pending"
+    assert row["not_applied"] == "the box changed since this was proposed; the page shows the new changes"
+    assert state.library.latest("loud") is None
+    assert _node(lib, "flow", "b")["type"] == "group"
+    [new] = lib.portal.call(state.run_store.esc_open, "flow", "proposal")
+    assert new["id"] != old["id"]
+    assert 'Changes inside: render: text "edited" → "theirs". ' in new["text"]
+    assert row["changes"] == ['render: text "edited" → "theirs"']
+
+    assert _approve(lib, pid)["status"] == "approved"
+    assert _node(lib, "flow", "b")["type"] == "lib:loud@1"
+
+
+def test_moving_a_node_inside_the_box_is_not_a_change(lib, operator):
+    flow_with_box(lib, n("b", "group", title="Loud", config=_with_render("mine")))
+    pid = propose(operator, lib, master(_with_render("theirs")), box="b").json()["id"]
+    wf = _wf(lib, "flow")
+    box = next(x for x in wf["nodes"] if x["id"] == "b")
+    next(x for x in box["config"]["nodes"] if x["id"] == "render")["position"] = {"x": 40, "y": 70}
+    assert lib.put("/api/workflows/flow", json=wf).status_code == 200
+    assert _approve(lib, pid)["status"] == "approved"

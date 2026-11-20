@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import os
 from decimal import Decimal
@@ -15,6 +17,7 @@ from app.engine.boxes import GROUP_TYPE, SEP, InnerGraph, UnpackError, graph_of,
 from app.engine.graph import Workflow, slugify, validate
 from app.engine.wiring import storage_wiring, texts_for_node
 from app.library.envs import EnvError
+from app.library.inside_changes import inside_changes
 from app.library.node import publish_version
 from app.library.node_tests import SITES_CHECK, spec_hash
 from app.library.registry_index import (
@@ -276,6 +279,29 @@ def _shared_description(proposal: "MasterProposal", family: str | None) -> str |
 def _pair_text(entry: Entry | None, name: str) -> str:
     """`family[variant]`: the registry name without its version."""
     return f"{entry.family}[{entry.variant}]" if entry is not None else f"{UNSORTED}[{name}]"
+
+
+def _graph_fingerprint(graph: InnerGraph) -> str:
+    """A hash of a box's inside, positions left out (at any depth): moving a node inside is not a change."""
+    def plain(g: InnerGraph) -> dict:
+        nodes = []
+        for node in g.nodes:
+            row = node.model_dump(mode="json", exclude={"position"})
+            if node.type == GROUP_TYPE:
+                try:
+                    row["config"] = plain(InnerGraph.model_validate(node.config))
+                except ValueError:
+                    pass  # compared as saved
+            nodes.append(row)
+        return {**g.model_dump(mode="json", exclude={"nodes"}), "nodes": nodes}
+
+    text = json.dumps(plain(graph), sort_keys=True)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _inside_fields(plan: dict) -> dict:
+    """What a master proposal's stored body keeps of the changes inside its page shows."""
+    return {"changes": plan["changes"], "inside_base": plan["inside_base"]}
 
 
 class _NotApplied(Exception):
@@ -618,6 +644,34 @@ class ProposalService:
                                     f"which box {box} is wired from")
         return wf, box
 
+    def _inside_of(self, node) -> InnerGraph | None:
+        """A node's inner graph when it is a box; None for any other node, or a box that does not parse."""
+        try:
+            return graph_of(node, self.registry)
+        except ValueError:
+            return None
+
+    def _changes_inside(self, proposal: MasterProposal, wf: Workflow, box: str | None) -> tuple[list[str] | None, str | None]:
+        """What approving changes inside the box, against its base: the box's inside as it is saved
+        now (grouped first from group_nodes), else the graph of the version it replaces; None when
+        there is no base (a new box). Also a fingerprint of the base, None without one: approving
+        re-checks it, so a box the owner edited since is not replaced unseen."""
+        spec = proposal.spec
+        base = None
+        if box is not None:
+            base = self._inside_of(next(x for x in wf.nodes if x.id == box))
+        elif proposal.replaces is not None:
+            base = self.library.get(spec.name, proposal.replaces).spec.graph
+        if base is None:
+            return None, None
+        replaced = {}
+        for key, names in proposal.draft_names.items():
+            latest = self.library.latest(names.name)
+            if latest is not None:
+                replaced[DRAFT_PREFIX + key] = latest.type_key
+        changes = inside_changes(base, spec.graph, replaced=replaced, inside_of=self._inside_of)
+        return [_flat(c) for c in changes], _graph_fingerprint(base)
+
     def _load(self, slug: str) -> Workflow:
         try:
             return self.workflow_store.load(slug)
@@ -709,8 +763,12 @@ class ProposalService:
         elif box is not None:
             moves = (f"In this workflow: nodes {_flat(', '.join(proposal.group_nodes), TITLE_MAX)} go into one box, "
                      f"{plan['pair']} v{plan['version']}. ")
+        changes, plan["inside_base"] = self._changes_inside(proposal, wf, box)
+        plan["changes"] = changes  # None: a new box, nothing to compare with
+        # Never clipped: a page that cannot show every change is refused below.
+        changed = "a new box" if changes is None else "; ".join(changes) or "none"
         facts = (f"wants to {plan['what']}. Registry: {plan['registry_name']}. {tested}{plan['new_families']}"
-                 f"Effect: {effect}. {plan['lines']}{inner_lines}{moves}")
+                 f"Effect: {effect}. {plan['lines']}{inner_lines}{moves}Changes inside: {changed}. ")
         if len(f"[{slug}] {facts}") + PAGE_RESERVE > MAX_TEXT:
             raise ProposalError("too much to show on one page: propose fewer nodes inside at once")
         page = (f"{facts}Node: {_flat(spec.title, TITLE_MAX)}. Reach: {_flat(proposal.case.reach, REACH_MAX)}. "
@@ -719,9 +777,9 @@ class ProposalService:
 
     async def _submit_master(self, slug: str, proposal: MasterProposal) -> dict:
         async with self.library_lock:  # as a node proposal: no check sees a publish half done
-            page, versions, _ = await self._master_page(slug, proposal)
+            page, versions, plan = await self._master_page(slug, proposal)
             # The numbers the page shows: approving publishes exactly these, or re-opens the page.
-            body = {**proposal.model_dump(mode="json"), "versions": versions}
+            body = {**proposal.model_dump(mode="json"), "versions": versions, **_inside_fields(plan)}
             id = await self.run_store.proposal_add(slug, "master", body, None)
         await self.escalations.open(slug, page, kind="proposal", ref=id)
         return {"id": id, "status": "pending"}
@@ -759,8 +817,11 @@ class ProposalService:
                 master = done
             else:
                 page, versions, plan = await self._master_page(slug, proposal)
-                if versions != row["body"].get("versions"):
-                    await self._new_page(row, page, versions)
+                box_changed = plan["inside_base"] != row["body"].get("inside_base")
+                if box_changed or versions != row["body"].get("versions"):
+                    await self._new_page(row, page, versions, plan)
+                    if box_changed:
+                        raise _NotApplied("the box changed since this was proposed; the page shows the new changes")
                     raise _NotApplied("the version numbers it publishes changed since the page was sent; "
                                       "the page shows the new ones")
                 for draft in spec.drafts.values():
@@ -779,11 +840,11 @@ class ProposalService:
                     reason = str(exc) or type(exc).__name__
                     # The undone numbers are never given again: the owner sees the next ones now.
                     try:
-                        page, versions, _ = await self._master_page(slug, proposal)
+                        page, versions, plan = await self._master_page(slug, proposal)
                     except ProposalError:
                         page = None  # the next approval re-checks it and says why
                     if page is not None and versions != row["body"].get("versions"):
-                        await self._new_page(row, page, versions)
+                        await self._new_page(row, page, versions, plan)
                         reason += "; the page now shows the numbers a retry publishes"
                     raise _NotApplied(reason) from exc
         if moved is not None and self.workflow_bus is not None:
@@ -791,10 +852,12 @@ class ProposalService:
                                              "workflow": moved.model_dump(mode="json")})
         return {"type": master.type_key, "version": master.version}
 
-    async def _new_page(self, row: dict, page: str, versions: dict) -> None:
-        """Stores the numbers a master proposal now publishes and sends a new page with them; a
-        tap on the old page, with the old numbers, decides nothing."""
-        await self.run_store.proposal_set_body(row["id"], {**row["body"], "versions": versions})
+    async def _new_page(self, row: dict, page: str, versions: dict, plan: dict | None = None) -> None:
+        """Stores the numbers a master proposal now publishes (and, given the plan, the changes
+        inside it now makes) and sends a new page with them; a tap on the old page, with the old
+        numbers, decides nothing."""
+        body = {**row["body"], "versions": versions, **(_inside_fields(plan) if plan is not None else {})}
+        await self.run_store.proposal_set_body(row["id"], body)
         await self.escalations.close_ref("proposal", row["id"], "superseded")
         await self.escalations.open(row["workflow_slug"], page, kind="proposal", ref=row["id"])
 
@@ -1055,6 +1118,7 @@ class ProposalService:
             proposal = MasterProposal.model_validate(row["body"])
             return {**row, "services": self._master_services(proposal, row["status"] in ("pending", "failed")),
                     **self._master_versions(proposal, row),
+                    "changes": (row["body"] or {}).get("changes", []),  # None: a new box
                     "registry_name": self._registry_name(proposal, row),
                     "test": await self._test_record(proposal.test_id)}
         if row["kind"] != "node":
