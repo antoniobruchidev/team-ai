@@ -63,3 +63,73 @@ async def test_a_taken_port_fails_with_its_number():
     finally:
         server.close()
         await server.wait_closed()
+
+
+async def test_half_close_still_gets_the_full_reply():
+    async def handle(reader, writer):
+        data = await reader.read()  # to EOF
+        writer.write(b"got:" + data)
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    target = server.sockets[0].getsockname()[1]
+    port = _free_port()
+    proxy = ReachProxy(Exposure(port=port, reach="machine", target=target), ["127.0.0.1"], lambda: None)
+    await proxy.start()
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(b"abc")
+        writer.write_eof()
+        assert await asyncio.wait_for(reader.read(), 5) == b"got:abc"
+        writer.close()
+    finally:
+        await proxy.stop()
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "203.0.113.7"])
+async def test_start_refuses_hosts_beyond_reach(host):
+    proxy = ReachProxy(Exposure(port=_free_port(), reach="home", target=1), ["127.0.0.1", host], lambda: None)
+    with pytest.raises(ValueError):
+        await proxy.start()
+    assert proxy._servers == []
+
+
+async def test_a_failing_on_connection_never_drops_the_client():
+    server, target = await _echo_server()
+    port = _free_port()
+
+    def boom():
+        raise RuntimeError("nope")
+
+    proxy = ReachProxy(Exposure(port=port, reach="machine", target=target), ["127.0.0.1"], boom)
+    await proxy.start()
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(b"hi")
+        assert await asyncio.wait_for(reader.read(100), 5) == b"HI"
+        writer.close()
+    finally:
+        await proxy.stop()
+        server.close()
+        await server.wait_closed()
+
+
+async def test_stop_ends_open_connections():
+    async def hold(reader, writer):
+        await reader.read()
+
+    server = await asyncio.start_server(hold, "127.0.0.1", 0)
+    target = server.sockets[0].getsockname()[1]
+    port = _free_port()
+    proxy = ReachProxy(Exposure(port=port, reach="machine", target=target), ["127.0.0.1"], lambda: None)
+    await proxy.start()
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    await asyncio.sleep(0.1)
+    await proxy.stop()
+    assert proxy._tasks == set()
+    assert await asyncio.wait_for(reader.read(), 5) == b""
+    writer.close()
+    server.close()
