@@ -74,6 +74,7 @@ class Scheduler:
         self._side_emits: set[asyncio.Task] = set()  # events emitted from sync calls
         # Nodes holding the run live (a running service); _operator_event wakes the loop on release.
         self._holds: set[str] = set()
+        self._draining: set[str] = set()  # released holds whose rounds still run uncapped until idle
         self._held_reach: set[str] | None = None  # nodes downstream of a hold (cached; None = stale)
         # (target, port) -> resolved once a launch of target consumes that port's service value
         self._consumed: dict[tuple[str, str], asyncio.Future] = {}
@@ -163,7 +164,8 @@ class Scheduler:
         self._build(workflow)
         self._held_reach = None
         ids = set(self._order)
-        self._release_consumers(keep=ids)
+        fed = {tp for targets in self._downstream.values() for tp in targets}
+        self._release_consumers(keep=fed)
         self._values = {k: v for k, v in self._values.items() if k[0] in ids}
         self._dirty = {nid: self._dirty.get(nid, set()) for nid in self._order}
         self._iterations = {nid: self._iterations.get(nid, 0) for nid in self._order}
@@ -213,6 +215,7 @@ class Scheduler:
             fut.cancel()
         self._open_wakes.clear()
         self._holds.clear()
+        self._draining.clear()
         self._held_reach = None
         self._release_consumers()
         self._operator_event.set()
@@ -230,6 +233,7 @@ class Scheduler:
         if node_id not in self._holds:
             return
         self._holds.discard(node_id)
+        self._draining.add(node_id)  # its rounds in flight stay uncapped until the loop is idle
         self._held_reach = None
         if failed and not self._ending:
             self._failed = True
@@ -240,14 +244,14 @@ class Scheduler:
     async def service_event(self, node_id: str, port: str, value: Any) -> None:
         """A held node's service puts a value on one of its outputs, after the node finished.
         Returns once every direct target has launched with this value (back-pressure: each
-        record gets its own round), or quietly once the run halts. Rounds downstream of a
-        hold skip the iteration cap. A node unknown to (or removed from) the graph is ignored."""
-        if self._final is not None or self._ending or self._stopped:
-            raise RuntimeError("run finished")
-        if node_id not in self._iterations:
+        record gets its own round). If a direct target never becomes ready (another required
+        input is missing), the call waits until the run ends. Rounds downstream of a hold skip
+        the iteration cap. Returns quietly, delivering nothing, once the run is stopped, ending
+        or finished, and for a node unknown to (or removed from) the graph."""
+        if self._gone(node_id):
             return
         async with self._service_locks.setdefault(node_id, asyncio.Lock()):
-            if self._halted() or self._ending or node_id not in self._iterations:
+            if self._gone(node_id) or self._failed:
                 return
             iteration = self._iterations[node_id]
             stored = await self._store(node_id, iteration, {port: value})
@@ -265,25 +269,32 @@ class Scheduler:
                     waits.append(fut)
             await self._propagate(node_id, {port: value})
             self._operator_event.set()
-            if waits:
-                await asyncio.gather(*waits)
+            # Shielded: a cancelled caller must not cancel a future another caller shares.
+            for fut in waits:
+                await asyncio.shield(fut)
 
-    def _release_consumers(self, keep: set[str] | None = None) -> None:
-        """Resolve pending back-pressure waits (all, or those whose target is not in keep)."""
-        for key in [k for k in self._consumed if keep is None or k[0] not in keep]:
+    def _gone(self, node_id: str) -> bool:
+        return (self._final is not None or self._ending or self._stopped
+                or node_id not in self._iterations)
+
+    def _release_consumers(self, keep: set[tuple[str, str]] | None = None) -> None:
+        """Resolve pending back-pressure waits (all, or those whose (target, port) is not in keep)."""
+        for key in [k for k in self._consumed if keep is None or k not in keep]:
             fut = self._consumed.pop(key)
             if not fut.done():
                 fut.set_result(None)
 
     def _reach(self) -> set[str]:
-        """Nodes downstream of a hold over data edges (as _propagate delivers): their rounds
-        skip the iteration cap."""
+        """Nodes downstream of a hold, or of a released one still draining, over data edges (as
+        _propagate delivers): their rounds skip the iteration cap."""
+        if not self._holds and not self._draining:
+            return set()
         if self._held_reach is None:
             succ: dict[str, set[str]] = {}
             for (src, _), targets in self._downstream.items():
                 succ.setdefault(src, set()).update(t for t, _ in targets)
             seen: set[str] = set()
-            todo = list(self._holds)
+            todo = [*self._holds, *self._draining]
             while todo:
                 for target in succ.get(todo.pop(), ()):
                     if target not in seen:
@@ -477,6 +488,9 @@ class Scheduler:
                 if not self._tasks:
                     if phases:
                         continue
+                    if self._draining:  # idle: released services' rounds have drained
+                        self._draining.clear()
+                        self._held_reach = None
                     if self._open_wakes or self._holds:
                         await self._operator_event.wait()
                         continue
@@ -532,7 +546,7 @@ class Scheduler:
 
     async def _launch(self, nid: str) -> None:
         iteration = self._iterations[nid] + 1
-        if iteration > self._max_iter and not (self._holds and nid in self._reach()):
+        if iteration > self._max_iter and nid not in self._reach():
             await self._emit(
                 "node_failed", {"error": f"max iterations ({self._max_iter}) exceeded"}, nid, iteration
             )

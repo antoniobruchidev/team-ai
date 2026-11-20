@@ -237,3 +237,76 @@ async def test_a_service_event_for_an_unknown_node_is_ignored():
     s.release("svc")
     async with asyncio.timeout(2):
         assert await task == "completed"
+
+
+async def test_a_service_event_after_stop_returns_quietly():
+    h = Harness()
+    s, task = await _held(h)
+    s.stop("stopped by you")
+    assert await s.service_event("svc", "events", 1) is None  # stopped, still ending
+    async with asyncio.timeout(2):
+        assert await task == "stopped"
+    assert await s.service_event("svc", "events", 2) is None  # finished
+    assert h.of_type("service_event") == []
+
+
+async def test_rounds_still_draining_after_release_stay_uncapped():
+    h = Harness()
+    s = h.scheduler(
+        [("svc", "serve"), ("a", "pass"), ("b", "sink")],
+        [("svc", "events", "a", "events"), ("a", "events", "b", "events")],
+        max_iterations_per_node=2,
+    )
+    task = asyncio.create_task(s.run())
+    await h.until(lambda: h.of_type("node_finished", "svc"))
+    for i in range(5):
+        await s.service_event("svc", "events", i)
+    s.release("svc")
+    async with asyncio.timeout(2):
+        assert await task == "completed"
+    assert h.of_type("node_failed") == []
+    assert h.seen_values == [0, 1, 2, 3, 4]  # b ran 5 times, past the cap of 2, some after release
+
+
+async def test_a_cancelled_caller_does_not_cancel_another_callers_wait():
+    h = Harness()
+    h.gate = asyncio.Event()
+    s = h.scheduler([("svc", "serve"), ("sink", "sink"), ("sink2", "sink")],
+                    [("svc", "events", "sink", "events"), ("svc", "events", "sink2", "events")])
+    task = asyncio.create_task(s.run())
+    await h.until(lambda: h.of_type("node_finished", "svc"))
+    await s.service_event("svc", "events", 0)
+    first = asyncio.create_task(s.service_event("svc", "events", 1))
+    for _ in range(20):
+        await asyncio.sleep(0)
+    shared = list(s._consumed.values())
+    assert shared and not first.done()
+    first.cancel()
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert not any(f.cancelled() for f in shared)
+    h.gate.set()
+    s.release("svc")
+    async with asyncio.timeout(2):
+        assert await task == "completed"
+
+
+async def test_an_apply_that_disconnects_the_target_frees_a_waiting_service_event():
+    h = Harness()
+    h.gate = asyncio.Event()
+    s = h.scheduler([("svc", "serve"), ("sink", "sink")], [("svc", "events", "sink", "events")])
+    task = asyncio.create_task(s.run())
+    await h.until(lambda: h.of_type("node_finished", "svc"))
+    await s.service_event("svc", "events", 0)
+    send = asyncio.create_task(s.service_event("svc", "events", 1))
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert not send.done()
+    s.apply(Workflow(name="T", slug="t", nodes=[Node(id="svc", type="serve"), Node(id="sink", type="sink")],
+                     edges=[]))
+    async with asyncio.timeout(2):
+        await send
+    h.gate.set()
+    s.release("svc")
+    async with asyncio.timeout(2):
+        assert await task == "completed"
