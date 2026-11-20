@@ -726,7 +726,7 @@ class ProposalService:
         await self.escalations.open(slug, page, kind="proposal", ref=id)
         return {"id": id, "status": "pending"}
 
-    async def _apply_master(self, row: dict) -> dict:
+    async def _apply_master(self, row: dict, *, versions: dict | None = None, page: int | None = None) -> dict:
         """Publishes, under the library lock: each draft as its next version, each group inside
         (innermost first) as a master node, then the master node, pinned to them; writes their
         registry entries and moves the proposing workflow's box. ProposalError when it cannot be
@@ -738,6 +738,15 @@ class ProposalService:
         published: list[LibraryVersion] = []
         indexed: list[str] = []
         async with self.library_lock:
+            # What the approver saw, checked while this decision is held: only a decision renumbers.
+            stored = await self.run_store.proposal_get(row["id"])
+            if page is not None:
+                if not await self._page_open(row["id"], page):
+                    raise _NotApplied("the numbers changed; the page shows the new ones")
+            elif versions is None:
+                raise _NotApplied("approve from the page that shows the numbers")
+            elif versions != (stored["body"] or {}).get("versions"):
+                raise _NotApplied("the numbers changed; the page shows the new ones")
             done = next((v for v in self.library.versions()
                          if v.spec.name == spec.name and (v.proposal or {}).get("id") == row["id"]), None)
             if done is not None:  # published before a restart cut the approval short
@@ -1219,24 +1228,43 @@ class ProposalService:
     async def list(self, slug: str | None = None, status: str | None = None) -> list[dict]:
         return [await self._with_services(r) for r in await self.run_store.proposal_list(slug, status)]
 
-    async def start_decision(self, id: int, approved: bool, via: str) -> bool:
+    async def start_decision(self, id: int, approved: bool, via: str, page: int | None = None) -> bool:
         """Begin a decision in the background (an install can take minutes) and return at once;
-        False when the proposal is gone, decided, or already being decided."""
-        row = await self.run_store.proposal_get(id)
-        if row is None or row["status"] not in ("pending", "failed") or id in self._deciding:
+        False when the proposal is gone, decided, already being decided, or `page` (the page the
+        tap was on) is no longer its open page. The decision is held from the check on, so no
+        renumber can supersede the page in between."""
+        if id in self._deciding:
             return False
-        task = asyncio.create_task(self._decide_logged(id, approved, via))
+        self._deciding.add(id)  # no await since the check: the second caller is refused
+        try:
+            row = await self.run_store.proposal_get(id)
+            if row is None or row["status"] not in ("pending", "failed") or (
+                    page is not None and not await self._page_open(id, page)):
+                self._deciding.discard(id)
+                return False
+            task = asyncio.create_task(self._decide_logged(id, approved, via, page))
+        except BaseException:
+            self._deciding.discard(id)
+            raise
         self._background.add(task)
         task.add_done_callback(self._background.discard)
         return True
 
-    async def _decide_logged(self, id: int, approved: bool, via: str) -> None:
-        try:
-            await self.decide(id, approved, None, via)
+    async def _decide_logged(self, id: int, approved: bool, via: str, page: int | None) -> None:
+        try:  # start_decision holds the decision for this task
+            await self._decide(id, approved, None, via, page=page)
         except (ProposalDecided, ProposalNotFound):
             log.info("proposal %s: decision ignored, already decided", id)
         except Exception:  # noqa: BLE001 - nothing may escape a background task
             log.exception("proposal %s: decision failed", id)
+        finally:
+            self._deciding.discard(id)
+
+    async def _page_open(self, id: int, page: int) -> bool:
+        """True when escalation `page` is a still open page of proposal `id`."""
+        row = await self.run_store.esc_get(page)
+        return (row is not None and row.get("kind") == "proposal" and row["ref"] == id
+                and row["acked_at"] is None)
 
     async def close(self) -> None:
         tasks = list(self._background)
@@ -1244,16 +1272,20 @@ class ProposalService:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def decide(self, id: int, approved: bool, reason: str | None, via: str) -> dict:
+    async def decide(self, id: int, approved: bool, reason: str | None, via: str, *,
+                     versions: dict | None = None, page: int | None = None) -> dict:
+        """`versions` (the numbers a dashboard row showed) or `page` (the bot page tapped) say what
+        the approver saw; a master proposal is approved only when that is what it publishes."""
         if id in self._deciding:
             raise ProposalDecided(id)
         self._deciding.add(id)  # no await since the check: the second caller is refused
         try:
-            return await self._decide(id, approved, reason, via)
+            return await self._decide(id, approved, reason, via, versions=versions, page=page)
         finally:
             self._deciding.discard(id)
 
-    async def _decide(self, id: int, approved: bool, reason: str | None, via: str) -> dict:
+    async def _decide(self, id: int, approved: bool, reason: str | None, via: str, *,
+                      versions: dict | None = None, page: int | None = None) -> dict:
         row = await self.get(id)
         if row["status"] not in ("pending", "failed"):
             raise ProposalDecided(id)
@@ -1261,7 +1293,7 @@ class ProposalService:
         if approved:
             status = "approved"
             try:
-                result = await self._apply(row)
+                result = await self._apply(row, versions=versions, page=page)
             except _NotApplied as exc:  # undone: the proposal stays as it was
                 text = (f"proposal {id} was not applied: {_flat(str(exc))[:300]}. "
                         "It is still pending: tap Approve to retry or Reject.")
@@ -1288,7 +1320,7 @@ class ProposalService:
         await self.wake.enqueue(slug, "", PROPOSAL, None, value, mode)
         return await self.get(id)
 
-    async def _apply(self, row: dict) -> dict | None:
+    async def _apply(self, row: dict, *, versions: dict | None = None, page: int | None = None) -> dict | None:
         if row["kind"] == "limits":
             proposal = LimitsProposal.model_validate(row["body"])
             problem = ceiling_problem(proposal.budget_usd, proposal.ceiling_usd)
@@ -1316,7 +1348,7 @@ class ProposalService:
             await self._apply_sites(SitesProposal.model_validate(row["body"]))
             return None
         if row["kind"] == "master":
-            return await self._apply_master(row)
+            return await self._apply_master(row, versions=versions, page=page)
         proposal = _StoredNodeProposal.model_validate(row["body"])
         spec = proposal.spec
         async with self.library_lock:

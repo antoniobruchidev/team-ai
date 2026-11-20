@@ -397,7 +397,11 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
     setError(null)
     setNotApplied(null)
     try {
-      const after = approve ? await api.approveProposal(id) : await api.rejectProposal(id, reason)
+      // A master is approved with the numbers on screen: if they changed meanwhile, nothing is published.
+      const shown = proposal.kind === 'master' ? proposal.body.versions : undefined
+      const after = approve
+        ? await (shown ? api.approveProposal(id, shown) : api.approveProposal(id))
+        : await api.rejectProposal(id, reason)
       if (after.not_applied) {
         // Nothing changed and it is still pending: show why, with the numbers it would publish now.
         setNotApplied(after.not_applied)

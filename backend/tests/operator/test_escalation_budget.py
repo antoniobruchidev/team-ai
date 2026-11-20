@@ -28,7 +28,7 @@ async def test_budget_interval_fixed(esc, tg, run_store, clock):
 async def test_budget_callback_routes(esc):
     calls = []
 
-    async def decide(kind, ref, approved):
+    async def decide(kind, ref, approved, page=None):
         calls.append((kind, ref, approved))
         return True
 
@@ -37,7 +37,7 @@ async def test_budget_callback_routes(esc):
     assert await esc.on_callback("bud:a:7") == "Keeping it running"
     assert calls == [("budget", 7, False), ("budget", 7, True)]
 
-    async def decided(kind, ref, approved):
+    async def decided(kind, ref, approved, page=None):
         return False
 
     esc.on_decision = decided

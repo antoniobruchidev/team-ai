@@ -43,6 +43,7 @@ import type {
   Workflow,
   WorkflowListItem,
   WorkflowResult,
+  MasterVersions,
 } from '../types'
 
 export class ApiError extends Error {
@@ -213,7 +214,9 @@ export const api = {
   approveTest: (id: number) => request<TestRecord>('POST', `/api/tests/${id}/approve`),
   rejectTest: (id: number) => request<TestRecord>('POST', `/api/tests/${id}/reject`),
   proposal: (id: number) => request<Proposal>('GET', `/api/proposals/${id}`),
-  approveProposal: (id: number) => request<Proposal>('POST', `/api/proposals/${id}/approve`),
+  /** `versions`: a master proposal's numbers as the approving view shows them; other numbers are not applied. */
+  approveProposal: (id: number, versions?: MasterVersions) =>
+    request<Proposal>('POST', `/api/proposals/${id}/approve`, versions ? { versions } : undefined),
   rejectProposal: (id: number, reason: string) =>
     request<Proposal>('POST', `/api/proposals/${id}/reject`, { reason }),
   libraryVersion: (name: string, version: number) =>

@@ -236,6 +236,24 @@ describe('Master proposals', () => {
     expect(follow).not.toHaveBeenCalled()
     expect(api.proposal).toHaveBeenCalledTimes(2)
   })
+
+  it('approving sends the numbers the row shows, and the new ones after a renumber', async () => {
+    const shown = { master: 1, drafts: { louder: 2 }, groups: { c: 1 } }
+    const now = { master: 2, drafts: { louder: 3 }, groups: { c: 2 } }
+    const row = (versions: typeof shown) => masterRow({ body: { ...masterRow().body, versions } })
+    serve([row(shown)])
+    vi.mocked(api.proposal).mockResolvedValueOnce(row(shown)).mockResolvedValue(row(now))
+    vi.mocked(api.approveProposal).mockResolvedValue({ ...row(now), not_applied: 'the numbers changed; the page shows the new ones' })
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add master node Loud/ }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    expect(api.approveProposal).toHaveBeenLastCalledWith(5, shown)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not applied: the numbers changed')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled())
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect(api.approveProposal).toHaveBeenLastCalledWith(5, now)
+  })
 })
 
 describe('lineDiff', () => {

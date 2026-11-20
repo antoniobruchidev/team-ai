@@ -36,6 +36,11 @@ class SitesBody(SitesProposal):
     kind: Literal["sites"]
 
 
+class Approval(BaseModel):
+    # A master proposal: the numbers the approving page showed (the row's `body.versions`).
+    versions: dict | None = None
+
+
 class Rejection(BaseModel):
     reason: str | None = None
 
@@ -71,9 +76,10 @@ async def get_proposal(id: int, request: Request, p: Principal = Depends(princip
         raise HTTPException(404, "no such proposal")
 
 
-async def _decide(request: Request, p: Principal, id: int, approved: bool, reason: str | None) -> dict:
+async def _decide(request: Request, p: Principal, id: int, approved: bool, reason: str | None,
+                  versions: dict | None = None) -> dict:
     try:
-        return await request.app.state.proposals.decide(id, approved, reason, "canvas")
+        return await request.app.state.proposals.decide(id, approved, reason, "canvas", versions=versions)
     except ProposalNotFound:
         raise HTTPException(404, "no such proposal")
     except ProposalDecided:
@@ -81,8 +87,10 @@ async def _decide(request: Request, p: Principal, id: int, approved: bool, reaso
 
 
 @router.post("/proposals/{id}/approve")
-async def approve(id: int, request: Request, p: Principal = Depends(require_owner)) -> dict:
-    return await _decide(request, p, id, True, None)
+async def approve(
+    id: int, request: Request, body: Approval | None = None, p: Principal = Depends(require_owner)
+) -> dict:
+    return await _decide(request, p, id, True, None, body.versions if body else None)
 
 
 @router.post("/proposals/{id}/reject")

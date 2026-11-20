@@ -189,7 +189,7 @@ async def lifespan(app: FastAPI):
         except Exception:  # noqa: BLE001 - old test records left over must not stop the app
             log.exception("recovering or pruning node tests failed")
 
-        async def on_decision(kind: str, ref: int, approved: bool) -> bool:
+        async def on_decision(kind: str, ref: int, approved: bool, page: int | None = None) -> bool:
             """A tap on a page's Approve/Reject; True when it decided. A repeated or stale tap
             does nothing, and nothing raises into the Telegram poller."""
             try:
@@ -203,7 +203,7 @@ async def lifespan(app: FastAPI):
                     except (RunNotLive, KeyError):
                         log.info("write approval %s: stale tap ignored", ref)
                 elif kind == "proposal":
-                    if await proposal_service.start_decision(ref, approved, "telegram"):
+                    if await proposal_service.start_decision(ref, approved, "telegram", page):
                         return True
                     log.info("proposal %s: stale tap ignored", ref)
                 elif kind == "budget":

@@ -83,7 +83,8 @@ class EscalationService:
         self._background: set[asyncio.Task] = set()
         # (kind, ref, approved) -> whether the decision took effect; set by whoever owns
         # proposals and write approvals.
-        self.on_decision: Callable[[str, int, bool], Awaitable[bool]] | None = None
+        # (kind, ref, approved, page): `page` is the escalation the tapped buttons were on, or None.
+        self.on_decision: Callable[[str, int, bool, int | None], Awaitable[bool]] | None = None
 
     def _timing(self, slug: str) -> tuple[int, int]:
         try:
@@ -241,7 +242,8 @@ class EscalationService:
                 # Sent before pages carried their id: it may show numbers a newer page replaced.
                 return OUT_OF_DATE
             if verdict in ("a", "r") and ref.isdigit():
-                if not await self.on_decision(_KIND_BY_PREFIX[kind], int(ref), verdict == "a"):
+                tapped = int(page) if has_page else None
+                if not await self.on_decision(_KIND_BY_PREFIX[kind], int(ref), verdict == "a", tapped):
                     return "Already decided"
                 if kind == "bud":
                     return "Keeping it running" if verdict == "a" else "Stopping the run"

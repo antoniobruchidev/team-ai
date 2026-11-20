@@ -520,6 +520,8 @@ export interface Proposal {
     /** A master proposal: the box of the proposing workflow it moves, or the nodes it groups. */
     box?: string | null
     group_nodes?: string[] | null
+    /** A master proposal: the numbers its page shows; approving sends them back unchanged. */
+    versions?: MasterVersions
   }
   code: string[] | null
   status: ProposalStatus
@@ -540,6 +542,13 @@ export interface Proposal {
   moves?: string | null
   /** An approve response that changed nothing: why. The proposal is still pending. */
   not_applied?: string
+}
+
+/** The numbers a master proposal publishes, as stored: the master's, each draft's, each group's (by path). */
+export interface MasterVersions {
+  master: number
+  drafts: Record<string, number>
+  groups: Record<string, number>
 }
 
 export interface ProposalVersion {

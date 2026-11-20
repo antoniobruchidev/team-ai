@@ -112,8 +112,15 @@ def _page(client):
     return page["text"]
 
 
-def _approve(client, pid):
-    r = client.post(f"/api/proposals/{pid}/approve")
+_SHOWN = object()
+
+
+def _approve(client, pid, versions=_SHOWN):
+    """Approve as the dashboard does: with the numbers the row shows, unless `versions` says otherwise."""
+    if versions is _SHOWN:
+        versions = client.get(f"/api/proposals/{pid}").json()["body"]["versions"]
+    body = {} if versions is None else {"versions": versions}
+    r = client.post(f"/api/proposals/{pid}/approve", json=body)
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -371,6 +378,86 @@ def test_a_failure_sends_a_new_page_with_the_numbers_a_retry_publishes(lib, oper
     assert loud.version == 2
     assert [x.type for x in loud.spec.graph.nodes] == ["lib:shout@3", "lib:loud-core@2"]
     assert any(x["type"] == "lib:loud@2" for x in _wf(lib, "flow")["nodes"])
+
+
+def test_an_approve_with_the_numbers_a_tab_showed_before_a_renumber_publishes_nothing(lib, operator, monkeypatch):
+    state = lib.app.state
+    _grouping_flow(lib)
+    pid = _grouping_master(operator, lib)
+    shown = lib.get(f"/api/proposals/{pid}").json()["body"]["versions"]  # a tab loaded now
+    with monkeypatch.context() as m:
+        m.setattr(state.workflow_store, "save", lambda wf: (_ for _ in ()).throw(OSError("disk full")))
+        assert _approve(lib, pid, shown)["status"] == "pending"  # undone: renumbered
+    now = lib.get(f"/api/proposals/{pid}").json()["body"]["versions"]
+    assert now != shown
+
+    # The old tab, still showing the old numbers, is clicked: nothing is published.
+    row = _approve(lib, pid, shown)
+    assert row["status"] == "pending"
+    assert row["not_applied"] == "the numbers changed; the page shows the new ones"
+    assert state.library.latest("shout").version == 1
+    assert state.library.latest("loud") is None and state.library.latest("loud-core") is None
+    assert lib.get(f"/api/proposals/{pid}").json()["body"]["versions"] == now
+
+    # Approving with the numbers shown now publishes exactly those.
+    assert _approve(lib, pid, now)["status"] == "approved"
+    assert state.library.latest("shout").version == now["drafts"]["louder"] == 3
+    assert state.library.latest("loud-core").version == now["groups"]["c"] == 2
+    assert state.library.latest("loud").version == now["master"] == 2
+
+
+def test_approving_a_master_without_the_numbers_publishes_nothing(lib, operator):
+    state = lib.app.state
+    flow_with_box(lib, n("b", "group", title="Loud", config=one("lib:shout@1")))
+    pid = propose(operator, lib, master(one("lib:shout@1")), box="b").json()["id"]
+    row = _approve(lib, pid, None)
+    assert row["status"] == "pending"
+    assert row["not_applied"] == "approve from the page that shows the numbers"
+    assert state.library.latest("loud") is None
+    r = lib.post(f"/api/proposals/{pid}/approve")  # no body at all
+    assert r.status_code == 200 and r.json()["not_applied"] == "approve from the page that shows the numbers"
+    assert state.library.latest("loud") is None
+    assert _approve(lib, pid)["status"] == "approved"
+
+
+def test_a_tap_on_a_page_superseded_after_the_tap_was_checked_publishes_nothing(lib, operator):
+    state = lib.app.state
+    service = state.proposals
+    flow_with_box(lib, n("b", "group", title="Loud", config=one("lib:shout@1")))
+    pid = propose(operator, lib, master(one("lib:shout@1")), box="b").json()["id"]
+    [old] = lib.portal.call(state.run_store.esc_open, "flow", "proposal")
+    decide = state.escalations.on_decision
+
+    async def renumber_then_decide(kind, ref, approved, page=None):
+        # The tap passed the page check; a renumber sends a new page before the decision starts.
+        row = await state.run_store.proposal_get(pid)
+        await service._new_page(row, "a newer page", row["body"]["versions"])
+        return await decide(kind, ref, approved, page)
+
+    state.escalations.on_decision = renumber_then_decide
+    try:
+        assert lib.portal.call(state.escalations.on_callback, f"prop:a:{pid}:{old['id']}") == "Already decided"
+    finally:
+        state.escalations.on_decision = decide
+
+    async def settle():
+        import asyncio
+        await asyncio.gather(*service._background)
+
+    lib.portal.call(settle)
+    assert lib.get(f"/api/proposals/{pid}").json()["status"] == "pending"
+    assert state.library.latest("loud") is None
+
+    # The inner path with the stale page id: nothing is published either.
+    row = lib.portal.call(lambda: service.decide(pid, True, None, "telegram", page=old["id"]))
+    assert row["status"] == "pending" and row["not_applied"]
+    assert state.library.latest("loud") is None
+    # The page that is open now approves.
+    [new] = lib.portal.call(state.run_store.esc_open, "flow", "proposal")
+    assert lib.portal.call(state.escalations.on_callback, f"prop:a:{pid}:{new['id']}").startswith("Approving")
+    lib.portal.call(settle)
+    assert lib.get(f"/api/proposals/{pid}").json()["status"] == "approved"
+    assert state.library.latest("loud").version == 1
 
 
 def test_numbers_taken_meanwhile_send_a_new_page_instead_of_publishing(lib, operator):

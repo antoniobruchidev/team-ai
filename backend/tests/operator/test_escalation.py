@@ -309,7 +309,7 @@ async def test_a_proposal_page_has_approve_and_reject_buttons(esc, tg):
 async def test_a_tap_on_a_closed_proposal_page_decides_nothing(esc, tg):
     calls = []
 
-    async def decide(kind, ref, approved):
+    async def decide(kind, ref, approved, page=None):
         calls.append((kind, ref, approved))
         return True
 
@@ -327,7 +327,7 @@ async def test_a_proposal_tap_without_a_valid_page_decides_nothing_for_a_master(
     from app.operator.escalation import OUT_OF_DATE
     calls = []
 
-    async def decide(kind, ref, approved):
+    async def decide(kind, ref, approved, page=None):
         calls.append((kind, ref, approved))
         return True
 
@@ -346,7 +346,7 @@ async def test_a_proposal_tap_without_a_valid_page_decides_nothing_for_a_master(
 async def test_an_approve_button_calls_on_decision_and_stops_paging(esc, tg, clock, events):
     calls = []
 
-    async def decide(kind, ref, approved):
+    async def decide(kind, ref, approved, page=None):
         calls.append((kind, ref, approved))
         await esc.close_ref(kind, ref, "telegram")
         return ref != 3
