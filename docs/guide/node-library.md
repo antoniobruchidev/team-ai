@@ -55,6 +55,18 @@ A built-in node that stands for one folder of files, with one output, `files`. W
 - **Removing keeps the files.** Removing the node or deleting the workflow leaves the folder. `Storage…` in the workflow menus lists the leftovers with their size and deletes them. A new or imported workflow cannot take the name of a deleted one that left files there. Duplicating the node or importing a workflow gives the copy a new, empty folder; export carries no files.
 - **The Operator** can add Storage nodes and read a listing of their files (`list_storage`: names and sizes, not contents).
 
+## Service nodes
+
+Two built-in nodes (family `code`) run a program that stays up and answers requests. Each service start waits for your approval, and the approval page lists the image or program, settings and ports.
+
+- **App** (`app_service`): runs an installed program in the same sandbox as code nodes, with no time limit. The app must listen on `0.0.0.0:<port>` inside the sandbox. From the machine you reach it at `http://127.0.0.1:<loopback port>`. With network off it can answer but not dial out. Mounts and the program's folder pass the same path guard Storage uses, so hidden folders under your home (such as `~/.local` or `~/.pyenv`) are refused: install apps somewhere like `/opt/<app>`. A writable Storage keeps its cap while the app serves, and a full one stops it with `storage full`.
+- **Docker** (`docker_service`): runs a container under rootless Podman as `harness-operator`, with the image pinned by digest. In Part 1 a container with ports needs network on, and network on includes the home network. Ports publish on 127.0.0.1 only. There are no Storage mounts yet. Set it up once with `sudo scripts/setup-operator-user.sh --podman`, which gives `harness-operator` a free subuid range, linger, the wrapper and its sudo rule. Until then the node reports it is not set up.
+- **Reach.** Each exposed port is `machine` or `home`, served through the harness proxy. The internet is never offered. Ports below 1024 and 7440/7441 are refused. Two nodes cannot share an outside port: the second start fails with "port N is already in use on this machine".
+- **`TEAMAI-EVENT` lines.** A service prints `TEAMAI-EVENT <json>` on stdout. Each line becomes one record on the node's `events` output and starts its own round downstream. The next record waits until the downstream nodes took the previous one. A bad line is skipped and logged. Rounds downstream of a service skip the per-node iteration cap; the spending limit, the ceiling and Stop still apply.
+- **Serving runs.** The run shows `serving` and stays live until its last service stops. While a run of the workflow holds a service, starting another run is refused with "a run of this workflow is serving: stop it first". Services stop when the run ends, and the harness removes leftover containers at startup.
+- **Stop service.** Each service node shows its address, request count and a `Stop service` button. You or the Operator can stop one service. `Stop` on the run stops everything.
+- **Timed stops.** The Operator can propose a stop in 1 to 10080 minutes with a reason (`propose_service_stop`). You approve it. A pending one closes if the service stops first.
+
 ## Tools for LLM nodes
 
 Any node can be a tool. Wire its `as tool` handle to an LLM node's `tools` handle.

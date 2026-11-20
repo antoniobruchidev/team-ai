@@ -230,3 +230,16 @@ Left from the master-nodes branch (2026-11-20).
 - **Housekeeping:** `tester.py` and `proposals.py` are large; long duplicated schema lines in
   `mcp_server.py`; a few paths have no test (Operator 403 on another workflow's group, a
   stale group result dropped without a toast, nested code-proposal paths).
+
+## Service nodes
+
+- **Storage mounts for the Docker node** (2026-11-20). Part 1 has none.
+- **Container outbound blocking and lan blocking** (2026-11-20). A container with ports needs
+  network on in Part 1, which includes the home network. The approval page says so.
+- **Real-Podman check on the owner's machine.** After `sudo scripts/setup-operator-user.sh
+  --podman`, run `scripts/test.sh tests/nodes/test_docker_service.py -q -rs`. Check that the
+  startup sweep's `podman rm --filter` with no match logs nothing.
+- **`--rm` may lose a fast crash's logs.**
+- **App and host loopback ports are reachable by any local user directly,** skipping the
+  proxy's request count.
+- **Part 2 will turn the proxy's per-connection callback into agent wakes.**

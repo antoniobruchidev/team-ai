@@ -65,10 +65,11 @@ Then the Operator skill is rewritten for how things work now.
 ### The two nodes
 
 - **Docker node.** It runs a container from an image. Settings: image (pinned by digest once
-  approved), command, environment, mounts through Storage nodes as other nodes use them, and
-  the container's ports.
-- **App node.** It runs a program the owner installed on this machine and the Operator's OS
-  user can run, with arguments and environment. Example: a packaged Streamlit app.
+  approved), command, environment, and the container's ports. *(Part 1 built: no Storage mounts
+  yet; they are a follow-up.)*
+- **App node.** It runs a program the owner installed on this machine, with arguments and
+  environment, in the code-node sandbox with no time limit. The app listens on `0.0.0.0:<port>`
+  inside the sandbox. Example: a packaged Streamlit app.
 - **Both nodes:**
   - The node starts the service and finishes its step once the service is listening. Its
     outputs are the service's addresses, one per port, so wired nodes can call it.
@@ -83,11 +84,18 @@ Then the Operator skill is rewritten for how things work now.
 
 - **Docker node.** Containers run under **rootless Podman** as the Operator's OS user
   (`harness-operator`), never through the `docker` group, since membership of that group gives
-  root-equivalent access. Containers get no host network. A port binds only as approved, and
-  mounts come only through Storage nodes. The Docker node keeps its name. Podman runs the same
+  root-equivalent access. Containers get no host network. A port binds only as approved, on
+  127.0.0.1, and the harness proxy is the only way in. In Part 1 a container with ports needs
+  network on, and network on includes the home network: outbound blocking for containers is a
+  follow-up, and the approval page says so. Part 1 has no Storage mounts for containers.
+  Setup is `sudo scripts/setup-operator-user.sh --podman`, once. The Docker node keeps its name. Podman runs the same
   images, though a few images may behave differently.
-- **App node.** It runs inside the same sandbox as code nodes, as the Operator's OS user. It
-  reaches only what was approved, and the owner's files only through Storage nodes.
+- **App node.** It runs as code nodes run: in the same sandbox, the same way. It reaches only
+  what was approved, and the owner's files only through Storage nodes. Mounts and the program's
+  folder pass the same path guard Storage uses, so a hidden folder under the home directory
+  (such as `~/.local`) is refused: install apps in a place like `/opt/<app>`. With network off
+  an app can answer requests but cannot dial out. A writable Storage keeps its cap while the
+  app serves, and a full one stops the app with "storage full".
 
 ### Ports
 
@@ -118,8 +126,17 @@ Then the Operator skill is rewritten for how things work now.
   box has an agent, the agent is woken.
 - **My call:** the spending limit and ceiling keep counting while the run is live, and its
   history grows with each step that runs.
-- **My call:** another run of the same workflow waits behind a serving run, as it does behind
-  any live run today.
+- **Ruling:** while a run of the workflow holds a service, starting another run is refused
+  with "a run of this workflow is serving: stop it first". It does not wait.
+- Each service start is a write approval: the owner approves every start. Stop service on a
+  node works for the owner and the Operator; Stop on the run stops everything. Pending timed
+  stops close if the service stops first.
+- A service hands data to the canvas with stdout lines `TEAMAI-EVENT <json>`. Each becomes one
+  record on the node's `events` output and starts its own downstream round. The next record
+  waits until the downstream nodes took the previous one. Bad lines are skipped and logged.
+- Reach is "machine" or "home", through the harness proxy. Ports below 1024 and 7440/7441 are
+  refused. The host side of an App or Docker port is a loopback port, so any local user can
+  reach it directly, skipping the proxy's count (a follow-up).
 
 ### Restarts
 
