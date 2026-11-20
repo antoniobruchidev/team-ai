@@ -201,6 +201,9 @@ export const api = {
   run: (id: string) => request<RunDetail>('GET', `/api/runs/${enc(id)}`),
   runs: (slug: string) => request<RunSummary[]>('GET', `/api/runs?workflow=${enc(slug)}`),
   stopRun: (id: string) => request<Record<string, never>>('POST', `/api/runs/${enc(id)}/stop`),
+  /** Stops one serving node of a live run; the rest of the run goes on. */
+  stopService: (runId: string, nodeId: string) =>
+    request<Record<string, never>>('POST', `/api/runs/${enc(runId)}/services/${enc(nodeId)}/stop`),
   stepRun: (id: string) => request<Record<string, never>>('POST', `/api/runs/${enc(id)}/step`),
   provideInput: (id: string, nodeId: string, value: unknown) =>
     request<Record<string, never>>('POST', `/api/runs/${enc(id)}/input`, { node_id: nodeId, value }),

@@ -35,7 +35,7 @@ function RunChip() {
   if (!run) return null
   const end = live ? now : (run.finished_at ?? now)
   const tone =
-    status === 'completed' ? 'ok' : status === 'failed' ? 'err' : live ? 'run' : 'muted'
+    status === 'completed' || status === 'serving' ? 'ok' : status === 'failed' ? 'err' : live ? 'run' : 'muted'
   return (
     <span className={`chip chip-run-${tone}`} title={status ?? ''}>
       run #{shortId(run.id)} · {status}

@@ -94,6 +94,7 @@ export type RunStatus =
   | 'running'
   | 'waiting'
   | 'paused'
+  | 'serving'
   | 'completed'
   | 'failed'
   | 'stopped'
@@ -144,6 +145,9 @@ export type EventType =
   | 'guard_tripped'
   | 'notified'
   | 'acknowledged'
+  | 'service_started'
+  | 'service_event'
+  | 'service_stopped'
 
 export interface RunEvent {
   seq: number
@@ -237,6 +241,17 @@ export interface RunDetail {
   events: RunEvent[]
   /** The budget question this run is waiting on, else null. */
   budget_ping?: BudgetPing | null
+  /** The run's serving nodes, while it is live. */
+  services?: ServingInfo[]
+}
+
+export interface ServingInfo {
+  node_id: string
+  addresses: Record<string, string>
+  requests: number
+  exposed: { port: number; reach: string }[]
+  /** ISO time the service stops by itself, else null. */
+  stop_at: string | null
 }
 
 export interface BudgetPing {

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { api } from '../../api/client'
 import { GROUP_TYPE, isBox } from '../../store/flow'
 import { useLibrary } from '../../store/library'
+import { useRun } from '../../store/run'
 import { useWorkflow } from '../../store/workflow'
 import type { InnerGraph, NodeTypeInfo, WfNode } from '../../types'
 
@@ -71,6 +72,44 @@ function usePinnedInside(node: WfNode, info: NodeTypeInfo | undefined): string[]
   return box ? pinned : []
 }
 
+/** Whole minutes left until an ISO stop time, at least 1 while it is still ahead. */
+function minutesLeft(stopAt: string): number {
+  return Math.max(1, Math.ceil((Date.parse(stopAt) - Date.now()) / 60000))
+}
+
+/** A serving node's lines: where it answers, how many requests, when it stops, and a Stop button. */
+function ServingNotice({ nodeId, readOnly }: { nodeId: string; readOnly: boolean }) {
+  const node = useRun((s) => s.nodes[nodeId])
+  const runId = useRun((s) => s.run?.id)
+  const [error, setError] = useState<string | null>(null)
+  if (node?.status !== 'serving') return null
+  const addresses = Object.values(node.addresses ?? {})
+  return (
+    <div className="hnode-notices">
+      <div className="hnode-notice">{`serving${addresses.length ? ` · ${addresses.join(' ')}` : ''}`}</div>
+      <div className="hnode-notice">{`${node.requests ?? 0} requests`}</div>
+      {node.stopAt && !Number.isNaN(Date.parse(node.stopAt)) && (
+        <div className="hnode-notice">{`stops in ${minutesLeft(node.stopAt)} min`}</div>
+      )}
+      {!readOnly && runId && (
+        <div className="hnode-notice">
+          <button
+            type="button"
+            className="nodrag"
+            onClick={() => {
+              setError(null)
+              api.stopService(runId, nodeId).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+            }}
+          >
+            Stop service
+          </button>
+        </div>
+      )}
+      {error && <div className="hnode-notice">{error}</div>}
+    </div>
+  )
+}
+
 /** Notices on a node card: unapproved code, an older library version, newer versions inside a box,
  * secrets not set. */
 export default function NodeNotices({
@@ -103,8 +142,11 @@ export default function NodeNotices({
   )
   const notices = unset ? unset.split(' ') : []
   const older = library !== undefined && library !== null && latest > library.version
-  if (!waiting && !older && !newerInside && !notices.length) return null
+  const serving = <ServingNotice nodeId={node.id} readOnly={readOnly} />
+  if (!waiting && !older && !newerInside && !notices.length) return serving
   return (
+    <>
+    {serving}
     <div className="hnode-notices">
       {waiting && <div className="hnode-notice">code waits for approval</div>}
       {library && older && (
@@ -122,5 +164,6 @@ export default function NodeNotices({
         <div key={name} className="hnode-notice">{`secret ${name} not set`}</div>
       ))}
     </div>
+    </>
   )
 }
