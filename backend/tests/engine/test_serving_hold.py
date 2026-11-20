@@ -347,3 +347,23 @@ async def test_a_stop_during_a_service_event_never_leaves_it_waiting():
     unblock.set()
     assert await asyncio.wait_for(send, timeout=1) is None
     assert s._consumed == {}
+
+
+async def test_an_only_node_run_records_service_events_but_runs_nothing_downstream():
+    h = Harness()
+    s = h.scheduler([("svc", "serve"), ("sink", "sink")], [("svc", "events", "sink", "events")])
+    task = asyncio.create_task(s.run(start_node="svc", only_node=True))
+    await h.until(lambda: h.of_type("node_finished", "svc"))
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert s.status == "serving"
+    async with asyncio.timeout(2):  # returns at once: nothing downstream will take the value
+        await s.service_event("svc", "events", 1)
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert [e[1] for e in h.of_type("service_event", "svc")] == [{"port": "events", "value": 1}]
+    assert h.of_type("node_started", "sink") == [] and h.seen_values == []
+    s.release("svc")
+    async with asyncio.timeout(2):
+        assert await task == "completed"
+    assert h.of_type("node_started", "sink") == []

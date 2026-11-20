@@ -249,7 +249,8 @@ class Scheduler:
         record gets its own round). If a direct target never becomes ready (another required
         input is missing), the call waits until the run ends. Rounds downstream of a hold skip
         the iteration cap. Returns quietly, delivering nothing, once the run is stopped, ending
-        or finished, and for a node unknown to (or removed from) the graph."""
+        or finished, and for a node unknown to (or removed from) the graph. In an only_node run
+        the value is stored and recorded but goes nowhere, and the call does not wait."""
         if self._gone(node_id):
             return
         async with self._service_locks.setdefault(node_id, asyncio.Lock()):
@@ -262,6 +263,8 @@ class Scheduler:
             # a future made now would never be resolved. Nothing below awaits until the waits.
             if self._gone(node_id) or self._failed:
                 return
+            if self._only_node is not None:
+                return  # "run only this node": the value is recorded, nothing downstream runs
             loop = asyncio.get_running_loop()
             waits = []
             for target, target_port in self._downstream.get((node_id, port), []):
