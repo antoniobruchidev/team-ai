@@ -99,3 +99,62 @@ def test_positions_are_not_changes():
     base = _graph([_n("a", "text", position={"x": 0, "y": 0})])
     new = _graph([_n("a", "text", position={"x": 50, "y": 9})])
     assert inside_changes(base, new) == []
+
+
+def test_long_values_that_differ_past_the_cut_show_where_they_differ():
+    head = "a calm sea at " + "and so on " * 12
+    old, new = head + "dusk, the waves low", head + "dawn, the waves low"
+    [line] = inside_changes(_render(old), _render(new))
+    before, after = line.removeprefix("render: prompt ").split(" → ")
+    assert before != after
+    assert "dusk" in before and "dawn" in after
+    assert before.startswith('"…') and after.startswith('"…')
+    assert len(line) < 220
+
+
+def test_an_added_node_lists_its_settings():
+    base = _graph([_n("a", "llm_call", config={"prompt": "old"})])
+    new = _graph([_n("b", "llm_call", config={"prompt": "new", "model": "m"})])
+    assert inside_changes(base, new) == [
+        "removed node a (llm_call)",
+        "added node b (llm_call)", '  prompt = "new"', '  model = "m"',
+    ]
+
+
+def test_an_added_box_lists_its_inside():
+    inner = {"nodes": [_n("x", "condition", config={"expression": "true"}), _n("y", "text", config={"text": "t"})],
+             "edges": [_e("y", "text", "x", "value")],
+             "inputs": [{"name": "in", "type": "text", "targets": [["x", "value"]]}],
+             "outputs": [{"name": "out", "type": "any", "node": "x", "port": "true"}]}
+    new = _graph([_n("g", "group", config=inner)])
+    assert inside_changes(_graph([]), new) == [
+        "added node g (group)",
+        "added node g.x (condition)", '  expression = "true"',
+        "added node g.y (text)", '  text = "t"',
+        "added wire g.y:text → g.x:value",
+        "added input g.in (text)", "added output g.out (any)",
+    ]
+
+
+def test_a_box_replaced_by_a_plain_node_is_a_removal_and_an_addition():
+    inner = {"nodes": [_n("x", "text")], "edges": [], "inputs": [], "outputs": []}
+    box = _graph([_n("a", "group", config=inner)])
+    plain = _graph([_n("a", "text", config={"text": "hi"})])
+    assert inside_changes(box, plain) == ["removed node a (group)", "added node a (text)", '  text = "hi"']
+    assert inside_changes(plain, box) == ["removed node a (text)", "added node a (group)", "added node a.x (text)"]
+
+
+def test_a_group_that_does_not_parse_is_never_diffed_as_json():
+    broken = _graph([_n("a", "group", config={"nodes": "not a list"})])
+    inner = {"nodes": [_n("x", "text")], "edges": [], "inputs": [], "outputs": []}
+    good = _graph([_n("a", "group", config=inner)])
+    assert inside_changes(broken, good) == ["removed node a (group)", "added node a (group)", "added node a.x (text)"]
+    assert inside_changes(good, broken) == ["removed node a (group)", "added node a (group)",
+                                            "  (its inside cannot be read)"]
+
+
+def test_a_wire_flipped_to_back_is_two_different_lines():
+    fwd = _e("a", "text", "b", "value")
+    base = _graph([_n("a", "text"), _n("b", "condition")], [fwd])
+    new = _graph([_n("a", "text"), _n("b", "condition")], [{**fwd, "back": True}])
+    assert inside_changes(base, new) == ["removed wire a:text → b:value", "added wire a:text → b:value (back)"]
