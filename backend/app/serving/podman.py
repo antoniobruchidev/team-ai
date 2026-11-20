@@ -31,6 +31,10 @@ def run_args(spec: ContainerSpec, *, name: str, install_id: str, run_id: str, ho
 
     host_ports maps a container port to the loopback port it is published on.
 
+    Capabilities: rootless Podman's default set, which holds only inside the operator user's user
+    namespace (common images such as nginx and postgres need CHOWN, SETUID and SETGID there); with
+    no-new-privileges nothing in the container gains more.
+
     Network: with `network=False` the container gets `--network=none` and nothing is published, so it is
     unreachable (Podman 5 cannot give a pasta network that blocks outbound traffic while still publishing a
     port). A node with ports therefore needs `network=True` (the caller's problems() check refuses the
@@ -38,7 +42,7 @@ def run_args(spec: ContainerSpec, *, name: str, install_id: str, run_id: str, ho
     published on 127.0.0.1 only, never on a public interface and never with host networking.
     """
     args = ["run", "-d", "--rm", "--name", name,
-            "--cap-drop=all", "--security-opt=no-new-privileges",
+            "--security-opt=no-new-privileges",
             f"--memory={spec.memory_mb}m", f"--cpus={spec.cpus}",
             f"--label=teamai.install={install_id}", f"--label=teamai.run={run_id}"]
     if not spec.network:
