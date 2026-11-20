@@ -31,7 +31,7 @@ you in a terminal pane on the canvas and edits the same graph beside you.
 
 Read: `get_workflow`, `get_node_types`, `get_run(run_id)`, `list_runs`,
 `node_history(node_id)`, `get_mode`, `get_library`, `get_proposal(id)`,
-`list_storage(node_id)`, `list_families`, `get_family(family)`.
+`list_storage(node_id)`, `list_families`, `get_family(family)`, `get_box(node)`.
 
 Write: `add_node(type, config?, title?, position?)` returns the id;
 `update_node(id, config?, title?, notes?, position?)` replaces `config` whole,
@@ -45,6 +45,7 @@ Proposals (write): `propose_code(node_id, why, reach, effect)` and
 `propose_node(name, title, description, inputs, outputs, code, effect, why,
 reach, test_id, config_schema?, secrets?, packages?, replaces?, new_providers?,
 timeout_minutes?, family?, variant?, family_description?)`,
+`propose_master_node(spec, why, reach, effect, test_id, box? or group_nodes?, draft_names?, group_names?, ...)` (see "Master nodes"),
 `propose_registry(assign, families, reason)`, `propose_sites(service, sites, reason)` and
 `propose_limits(budget_usd, ceiling_usd, reason)`. See "Building what the goal needs" and "Limits".
 
