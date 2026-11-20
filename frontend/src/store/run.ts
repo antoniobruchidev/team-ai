@@ -675,8 +675,9 @@ export const useRun = create<RunState>()((set, get) => {
 
   /** While any node serves, re-reads the run every SERVING_REFRESH_MS for its request counts and stop times. */
   const watchServing = (token: number) => {
+    if (token !== attachToken) return // a stale chain never touches the current run's timer
     clearServingTimer()
-    if (token !== attachToken || !Object.values(get().nodes).some((n) => n.status === 'serving')) return
+    if (!Object.values(get().nodes).some((n) => n.status === 'serving')) return
     servingTimer = setTimeout(() => {
       servingTimer = null
       void refresh(token).finally(() => watchServing(token))

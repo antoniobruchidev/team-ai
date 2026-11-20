@@ -8,12 +8,16 @@ vi.mock('../components/Tickets', () => ({ default: () => null }))
 vi.mock('../components/SandboxNotice', () => ({ default: () => null }))
 vi.mock('../components/WorkflowPicker', () => ({ default: () => null }))
 
+vi.mock('../api/ws', () => ({ connectRun: vi.fn(() => ({ close: vi.fn() })) }))
+
+import { act } from '@testing-library/react'
+import { connectRun } from '../api/ws'
 import { api } from '../api/client'
 import NodeNotices from '../components/nodes/NodeNotices'
 import TopBar from '../components/TopBar'
 import { applyEvent, initialRunData, useRun } from '../store/run'
 import { useWorkflow } from '../store/workflow'
-import type { RunEvent, RunRecord, WfNode } from '../types'
+import type { RunDetail, RunEvent, RunRecord, WfNode } from '../types'
 
 const node: WfNode = { id: 'app1', type: 'app', title: '', position: { x: 0, y: 0 }, config: {} }
 const ev = (type: RunEvent['type'], payload: Record<string, unknown> = {}, seq = 1): RunEvent => ({
@@ -86,5 +90,105 @@ describe('serving on the canvas', () => {
     const s = applyEvent(useRun.getState(), ev('run_finished', { status: 'stopped' }, 3), title)
     expect(s.status).toBe('stopped')
     expect(s.nodes.app1.status).toBe('idle')
+  })
+})
+
+const detail = (id: string, requests: number, stopAt: string | null = null, status: RunRecord['status'] = 'serving'): RunDetail => ({
+  run: { ...record, id, status },
+  events: [
+    { ...ev('node_started', {}, 1), run_id: id },
+    { ...ev('service_started', { addresses: { web: 'http://box:9000' } }, 2), run_id: id },
+  ],
+  services: [{ node_id: 'app1', addresses: {}, requests, exposed: [], stop_at: stopAt }],
+})
+const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+const emit = (e: RunEvent) => act(async () => { (vi.mocked(connectRun).mock.calls.at(-1)![2] as (e: RunEvent) => void)(e) })
+
+describe('serving refresh', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.mocked(connectRun).mockClear()
+  })
+  afterEach(() => {
+    useRun.getState().detach()
+    vi.useRealTimers()
+  })
+
+  it('attaching to a serving run shows serving with its address and overlays requests and stop_at', async () => {
+    const stopAt = new Date(Date.now() + 5 * 60000).toISOString()
+    vi.spyOn(api, 'run').mockResolvedValue(detail('r1', 7, stopAt))
+    await useRun.getState().attach('r1')
+    await tick(0)
+    const n = useRun.getState().nodes.app1
+    expect(n.status).toBe('serving')
+    expect(n.addresses).toEqual({ web: 'http://box:9000' })
+    expect(n.requests).toBe(7)
+    expect(n.stopAt).toBe(stopAt)
+  })
+
+  it('refetches while a node serves, and stops on run_finished', async () => {
+    const run = vi.spyOn(api, 'run').mockResolvedValue(detail('r1', 1))
+    await useRun.getState().attach('r1')
+    await tick(0)
+    run.mockClear()
+    run.mockResolvedValue(detail('r1', 9))
+    await tick(5000)
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(useRun.getState().nodes.app1.requests).toBe(9)
+    run.mockResolvedValue(detail('r1', 9, null, 'stopped'))
+    await emit({ ...ev('run_finished', { status: 'stopped' }, 5), run_id: 'r1' })
+    await tick(0)
+    run.mockClear()
+    await tick(20000)
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('stops refetching on detach', async () => {
+    const run = vi.spyOn(api, 'run').mockResolvedValue(detail('r1', 1))
+    await useRun.getState().attach('r1')
+    await tick(0)
+    useRun.getState().detach()
+    run.mockClear()
+    await tick(20000)
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it("a stale refresh of run A finishing after run B attached does not stop B's refetch", async () => {
+    let release!: (d: RunDetail) => void
+    const run = vi.spyOn(api, 'run').mockResolvedValue(detail('rA', 1))
+    await useRun.getState().attach('rA')
+    await tick(0)
+    run.mockImplementationOnce(() => new Promise<RunDetail>((r) => { release = r })) // A's tick refresh hangs
+    await tick(5000)
+    run.mockResolvedValue(detail('rB', 2))
+    await useRun.getState().attach('rB')
+    await tick(0)
+    release(detail('rA', 3)) // A's chain settles now
+    await tick(0)
+    run.mockClear()
+    await tick(5000)
+    expect(run).toHaveBeenCalledWith('rB')
+  })
+})
+
+describe('Stop service button state', () => {
+  it('shows the error on the node, disables while in flight, and clears the error on success', async () => {
+    serve()
+    let finish!: () => void
+    const stop = vi.spyOn(api, 'stopService').mockRejectedValueOnce(new Error('no such service'))
+    render(<NodeNotices node={node} info={undefined} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Stop service' }))
+    expect(await screen.findByText('no such service')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Stop service' })).toBeEnabled()
+
+    stop.mockImplementationOnce(() => new Promise((r) => { finish = () => r({}) }))
+    await userEvent.click(screen.getByRole('button', { name: 'Stop service' }))
+    expect(screen.getByRole('button', { name: 'stopping…' })).toBeDisabled()
+    await act(async () => finish())
+    expect(screen.queryByText('no such service')).toBeNull()
+    expect(screen.getByRole('button', { name: 'stopping…' })).toBeDisabled() // until service_stopped
+    act(() => useRun.setState((s) => ({ nodes: { app1: { ...s.nodes.app1, status: 'done' } } })))
+    act(() => useRun.setState((s) => ({ nodes: { app1: { ...s.nodes.app1, status: 'serving' } } })))
+    expect(screen.getByRole('button', { name: 'Stop service' })).toBeEnabled()
   })
 })

@@ -82,6 +82,11 @@ function ServingNotice({ nodeId, readOnly }: { nodeId: string; readOnly: boolean
   const node = useRun((s) => s.nodes[nodeId])
   const runId = useRun((s) => s.run?.id)
   const [error, setError] = useState<string | null>(null)
+  const [stopping, setStopping] = useState(false)
+  const serving = node?.status === 'serving'
+  useEffect(() => {
+    if (!serving) setStopping(false) // service_stopped arrived: a later serve starts fresh
+  }, [serving])
   if (node?.status !== 'serving') return null
   const addresses = Object.values(node.addresses ?? {})
   return (
@@ -97,11 +102,18 @@ function ServingNotice({ nodeId, readOnly }: { nodeId: string; readOnly: boolean
             type="button"
             className="nodrag"
             onClick={() => {
-              setError(null)
-              api.stopService(runId, nodeId).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+              setStopping(true)
+              api
+                .stopService(runId, nodeId)
+                .then(() => setError(null))
+                .catch((e: unknown) => {
+                  setStopping(false)
+                  setError(e instanceof Error ? e.message : String(e))
+                })
             }}
+            disabled={stopping}
           >
-            Stop service
+            {stopping ? 'stopping…' : 'Stop service'}
           </button>
         </div>
       )}
