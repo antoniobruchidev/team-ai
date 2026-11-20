@@ -49,6 +49,8 @@ def test_a_group_the_canvas_would_refuse_is_refused_with_its_reason(client, oper
     flow(client)
     r = propose(operator, ["a", "operator"])
     assert r.status_code == 422 and "cannot go in a box" in r.json()["detail"]
+    r = propose(operator, ["a", "b"], title=" \u200b ")
+    assert r.status_code == 422 and r.json()["detail"] == "name the box: give it a title"
     r = propose(operator, ["a", "nope"])
     assert r.status_code == 422 and r.json()["detail"] == "no node nope"
 

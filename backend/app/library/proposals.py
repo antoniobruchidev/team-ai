@@ -1048,16 +1048,18 @@ class ProposalService:
         ok = sum(1 for c in outputs if c["ok"])
         return f"Test #{proposal.test_id} passed: {ok}/{len(outputs)} outputs as expected. "
 
-    def _grouped(self, slug: str, proposal: GroupProposal) -> tuple[Workflow, str]:
-        """The proposing workflow as it is now with the nodes grouped, and the box id; refused with
-        the canvas's own reason (a node gone, the Operator node, a tool wire across)."""
+    def _grouped(self, wf: Workflow, proposal: GroupProposal) -> tuple[Workflow, str]:
+        """`wf` with the nodes grouped, and the box id; refused with the canvas's own reason (a
+        node gone, the Operator node, a tool wire across)."""
+        if not _flat(proposal.title):
+            raise ProposalError("name the box: give it a title")
         try:
-            return group(self._load(slug), proposal.nodes, self.registry, title=_flat(proposal.title))
+            return group(wf, proposal.nodes, self.registry, title=_flat(proposal.title))
         except UnpackError as exc:
             raise ProposalError(str(exc))
 
     async def _submit_group(self, slug: str, proposal: GroupProposal) -> dict:
-        wf, box = self._grouped(slug, proposal)
+        wf, box = self._grouped(self._load(slug), proposal)
         why = _flat(proposal.why)
         if not why:
             raise ProposalError("say why: give the reason for the box")
@@ -1077,7 +1079,7 @@ class ProposalService:
         """Groups the nodes in the workflow as it is at approval; a node gone since is a reject."""
         slug = row["workflow_slug"]
         stored = self._load(slug)
-        wf, box = self._grouped(slug, GroupProposal.model_validate(row["body"]))
+        wf, box = self._grouped(stored, GroupProposal.model_validate(row["body"]))
         wf, issues = validate(wf, self.registry)
         if errors := [i for i in issues if i.level == "error"]:
             raise ProposalError(f"the workflow would not be valid: {errors[0].message}")

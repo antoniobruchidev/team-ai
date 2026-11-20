@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useRun, type PendingInput } from '../store/run'
-import { useWorkflow } from '../store/workflow'
+import { findNode, useWorkflow } from '../store/workflow'
 import { usePhoneDisplays } from './phone/phoneDisplays'
 
 function InputForm({ pending }: { pending: PendingInput }) {
@@ -66,13 +66,14 @@ function InputForm({ pending }: { pending: PendingInput }) {
 }
 
 export default function HumanInputDialog() {
-  const nodes = useWorkflow((s) => s.workflow?.nodes)
+  const workflow = useWorkflow((s) => s.workflow)
+  const openBoxes = useWorkflow((s) => s.openBoxes)
   // A Display's buttons are answered in its window, never in free text; the dialog takes the oldest other wait.
   const pending = useRun((s) =>
-    s.pendingInputs.find((w) => !(Array.isArray(w.schema.enum) && ['display', 'picker'].includes(nodes?.find((n) => n.id === w.nodeId)?.type ?? ''))),
+    s.pendingInputs.find((w) => !(Array.isArray(w.schema.enum) && ['display', 'picker'].includes(findNode(workflow, openBoxes, w.nodeId)?.type ?? ''))),
   )
   const title = useWorkflow((s) => {
-    const node = s.workflow?.nodes.find((n) => n.id === pending?.nodeId)
+    const node = pending ? findNode(s.workflow, s.openBoxes, pending.nodeId) : undefined
     return node?.title || pending?.nodeId || ''
   })
   usePhoneDisplays() // a Display waiting for a button opens its own window
