@@ -29,8 +29,8 @@ class PassthroughSandbox:
     memory_max_mb = 12288
 
     async def spawn(self, argv: list[str], *, python: str, limits: Limits, network: bool, mounts: list[Mount],
-                    timeout_s: float, env: dict[str, str] | None = None, lan: bool = False,
-                    host_ports: list[int] | None = None) -> PassthroughSpawned:
+                    timeout_s: float | None, env: dict[str, str] | None = None, lan: bool = False,
+                    host_ports: list[int] | None = None, inbound_ports: list[int] | None = None) -> PassthroughSpawned:
         if lan and not network:
             raise ValueError("lan needs network")
         if host_ports and not network:

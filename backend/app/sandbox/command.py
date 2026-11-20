@@ -31,6 +31,19 @@ LAN_DROP = (
     f"    ip6 daddr {{ {', '.join(LAN_V6)} }} drop\n"
 )
 LAN_TAIL = "  }\n}\n"
+ESTABLISHED = "    ct state established,related accept\n"
+# A run with inbound ports and no network: it answers connections made to it and dials nothing. Loopback
+# (the app's own processes) and neighbour discovery are accepted, replies on established connections
+# too, and every new outbound connection is dropped.
+INBOUND_ONLY_RULES = (
+    "table inet teamai_lan {\n"
+    "  chain out {\n"
+    "    type filter hook output priority 0; policy accept;\n"
+    '    oifname "lo" accept\n'
+    "    icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept\n"
+    + ESTABLISHED +
+    "    drop\n" + LAN_TAIL
+)
 LAN_RULES = LAN_HEAD + LAN_DROP + LAN_TAIL
 
 
@@ -76,7 +89,8 @@ def _top_dir(name: str) -> list[str]:
 def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list[Path], limits: Limits,
                   network: bool, mounts: list[Mount], env: dict[str, str], resolv_conf: Path | None = None,
                   runtime_max_s: int | None = None, blocked: list[str] | None = None, ip: str = "ip",
-                  lan: bool = False, nft: str = "nft", host_ports: list[int] | None = None) -> list[str]:
+                  lan: bool = False, nft: str = "nft", host_ports: list[int] | None = None,
+                  inbound_ports: list[int] | None = None) -> list[str]:
     """argv run in a transient service with the limits, seeing only the system, its Python and mounts."""
     if lan and not network:
         raise ValueError("lan needs network")
@@ -95,13 +109,20 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
         rules, routes = host_port_rules(lan, routes, sorted(set(host_ports))), []
     # -T forwards the node's own 127.0.0.1:<port> to the host's loopback, for exactly the host_ports.
     loopback = ",".join(str(p) for p in sorted(set(host_ports))) if host_ports else "none"
-    if network:
+    # inbound_ports: pasta forwards them from the host's loopback only (never another host interface).
+    inbound = "127.0.0.1/" + ",".join(str(p) for p in sorted(set(inbound_ports))) if inbound_ports else "none"
+    if inbound_ports and network:  # replies to the forwarded connections must never meet the LAN drop
+        rules = rules.replace(LAN_HEAD, LAN_HEAD + ESTABLISHED, 1)
+    if inbound_ports and not network:
+        rules, routes = INBOUND_ONLY_RULES, []
+    shared_ns = network or bool(inbound_ports)  # the sandbox lives in pasta's namespace
+    if shared_ns:
         cmd += ["pasta", "--quiet", "--foreground", "--config-net", "--no-map-gw",
-                "-t", "none", "-u", "none", "-T", loopback, "-U", "none", "--dns-forward", DNS_FORWARD, "--",
+                "-t", inbound, "-u", "none", "-T", loopback, "-U", "none", "--dns-forward", DNS_FORWARD, "--",
                 "sh", "-c", BLOCK_SCRIPT, "sh", ip, nft, rules, *routes, "--"]
     cmd += ["bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--new-session",
             "--clearenv"]
-    if not network:
+    if not shared_ns:
         cmd.append("--unshare-net")
     cmd += ["--ro-bind", "/usr", "/usr"]
     for name in TOP_DIRS:
