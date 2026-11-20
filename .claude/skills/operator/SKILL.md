@@ -301,9 +301,10 @@ Test a node before you propose it.
   `get_library_version(name, version)`: it returns the whole spec, code included.
   Draft the new version from that, test the draft, then propose it.
 
-- `run_test(inputs, expected, spec?, library?, config?, sites?, storage?)` runs one node
+- `run_test(inputs, expected, spec?, library?, master?, config?, sites?, storage?)` runs one node
   on its own. `spec` is the draft (the fields of `propose_node`, never
-  published); `library` is `{name, version}` for an approved one. `expected`
+  published); `library` is `{name, version}` for an approved one; `master` is a
+  box (see Master nodes below). `expected`
   maps output names to one rule each: `{equals}`, `{contains}`, `{matches}` (a
   full match), `{present: true}` or `{schema}` (a JSON Schema).
 - Free tests start at once. A test that needs a key, calls a paid service, or
@@ -341,6 +342,22 @@ Test a node before you propose it.
 - A service with no sites cannot be reached by a test. `propose_sites(service,
   sites, reason)` asks the owner to set its sites (the whole new list; empty
   removes them all). Wait for the proposal wake.
+
+### Master nodes
+
+A master node is a box of approved nodes and their wires, used as one node.
+
+- `get_box(node)` returns a box's inner graph, whether the node is a group or a
+  master node. You never group nodes on the canvas yourself: the owner does,
+  or `propose_master_node` does when you name `group_nodes`.
+- Test a box whole with `run_test(..., master=<spec>)`. The spec is `{name,
+  title, description, graph, drafts?}`. A draft inside is a node you changed;
+  it is tested with the box.
+- Propose it with `propose_master_node(spec, why, reach, effect, test_id, ...)`.
+  The test must have passed on exactly this spec. Name `box` (a group in this
+  workflow) or `group_nodes` (nodes to group). Give `draft_names` for every
+  draft and `group_names` for every group inside that has not been published.
+- Keep boxes small. The owner refuses a big box and asks you to split it.
 
 ## Storage and network
 

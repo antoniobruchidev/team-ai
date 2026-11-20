@@ -63,3 +63,41 @@ def test_group_route_refuses_a_workflow_that_does_not_validate(client, monkeypat
     assert r.status_code == 400
     assert any("unknown node type" in i["message"] for i in r.json()["detail"]["issues"])
     assert client.get("/api/workflows/flow").json()["workflow"]["revision"] == before["revision"]
+
+
+def test_get_box_returns_a_group_inner_graph(client):
+    _flow(client)
+    box = client.post("/api/workflows/flow/group", json={"nodes": ["c1", "c2"], "title": "Checks"}).json()["box"]
+    r = client.get(f"/api/workflows/flow/box/{box}")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert (body["node"], body["type"], body["title"]) == (box, "group", "Checks")
+    assert body["published"] is False and body["registry_name"] is None
+    assert {n["id"] for n in body["graph"]["nodes"]} == {"c1", "c2"}
+    assert {"nodes", "edges", "inputs", "outputs"} <= set(body["graph"])
+
+
+def test_get_box_returns_a_master_nodes_graph(client):
+    from tests.library.test_master_nodes import SHOUT, _NoEnvs, loud_graph, master, publish
+
+    client.app.state.library_envs = client.app.state.proposals.envs = _NoEnvs()
+    assert client.post("/api/library", json=SHOUT).status_code == 201
+    publish(client, master())
+    save(client, "uses", [{"id": "t", "type": "text", "config": {"text": "hi"}},
+                          {"id": "m", "type": "lib:loud@1", "title": "Loud"},
+                          {"id": "s", "type": "lib:shout@1"}],
+         [edge(1, "t", "text", "m", "text"), edge(2, "t", "text", "s", "text"), edge(3, "m", "out", "goal", "result")])
+    body = client.get("/api/workflows/uses/box/m").json()
+    assert (body["node"], body["type"], body["published"]) == ("m", "lib:loud@1", True)
+    assert body["registry_name"]
+    assert body["graph"] == client.app.state.registry.get("lib:loud@1").graph.model_dump(mode="json")
+    assert body["graph"]["nodes"][0]["id"] == loud_graph()["nodes"][0]["id"]
+    r = client.get("/api/workflows/uses/box/s")
+    assert r.status_code == 400 and r.json() == {"detail": "s is not a box"}
+
+
+def test_get_box_refusals(client):
+    _flow(client)
+    assert client.get("/api/workflows/flow/box/c1").json() == {"detail": "c1 is not a box"}
+    assert client.get("/api/workflows/flow/box/nope").status_code == 404
+    assert client.get("/api/workflows/missing/box/c1").status_code == 404

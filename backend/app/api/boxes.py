@@ -5,7 +5,7 @@ from pydantic import BaseModel
 
 from app.api.identity import Principal, principal, require_write
 from app.api.workflows import save_edit
-from app.engine.boxes import UnpackError, group, ungroup
+from app.engine.boxes import GROUP_TYPE, UnpackError, graph_of, group, ungroup
 from app.engine.graph import Workflow, validate
 
 router = APIRouter()
@@ -57,3 +57,22 @@ async def ungroup_node(slug: str, body: UngroupRequest, request: Request,
         raise HTTPException(400, str(exc))
     wf = await _save(request, stored, wf, p)
     return {"workflow": wf.model_dump(mode="json")}
+
+
+@router.get("/workflows/{slug}/box/{node}")
+async def get_box(slug: str, node: str, request: Request) -> dict:
+    """A box's inner graph: a group's own, or the graph a master node's version pins."""
+    wf = _load(request, slug)
+    found = next((n for n in wf.nodes if n.id == node), None)
+    if found is None:
+        raise HTTPException(404, "node not found")
+    registry = request.app.state.registry
+    graph = graph_of(found, registry)
+    if graph is None:
+        raise HTTPException(400, f"{node} is not a box")
+    registry_name = None
+    if found.type != GROUP_TYPE:
+        registry_name = registry.get(found.type).library().get("registry_name")
+    return {"node": node, "type": found.type, "title": found.title,
+            "published": found.type != GROUP_TYPE, "registry_name": registry_name,
+            "graph": graph.model_dump(mode="json")}

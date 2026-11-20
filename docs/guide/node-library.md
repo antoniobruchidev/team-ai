@@ -78,6 +78,15 @@ A node proposal from the Operator carries a test: the Operator runs the draft on
 - A test shows each output's rule and match, the sites the draft reached (connections and bytes), the node's log tail and its cost.
 - A test of an approved library version shows `reached` as "not recorded: approved network" and gets no site check.
 
+## Master nodes
+
+A master node is a box of approved nodes and their wires, used as one node. Group nodes on the canvas into a box, test it, and publish it to the library.
+
+- The Operator reads a box with `get_box`, tests it whole with `run_test` and proposes it with `propose_master_node`. It never groups nodes on the canvas itself. A proposal names either a box already in the workflow or the nodes to group.
+- A proposal needs a passing test of exactly its spec. Any change means a new test.
+- Approving publishes the master node, and also each changed inner node as its own next version and each nested group as a master node of its own. The page lists every version number it will publish.
+- Keep boxes small. A big box is hard to read and to check, so refuse it and ask the Operator to split it.
+
 ## Adding a node type
 
 Create one file under `backend/app/nodes/builtin/`, subclass `NodeType` (set `family`, `name`, `title`, `inputs`/`outputs` as `Port`s, a pydantic `Config`, and `async run(self, ctx, inputs, config)`), then append the class to `BUILTIN_NODES` in `backend/app/nodes/builtin/__init__.py`. The inspector renders the form from the `Config` JSON schema; use `ui = {"widgets": {"field": "code:python"}}` and similar `ui.widgets` hints to pick editors. Override `ports(config)` for config-dependent ports.
