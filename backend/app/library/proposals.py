@@ -271,6 +271,22 @@ def _drafts_used(graph: InnerGraph) -> set[str]:
     return used
 
 
+def _draft_paths(graph: InnerGraph, prefix: str = "") -> dict[str, list[str]]:
+    """By draft key, the paths of the nodes that run it, at any depth."""
+    found: dict[str, list[str]] = {}
+    for node in graph.nodes:
+        if node.type.startswith(DRAFT_PREFIX):
+            found.setdefault(node.type[len(DRAFT_PREFIX):], []).append(prefix + node.id)
+        elif node.type == GROUP_TYPE:
+            try:
+                inner = InnerGraph.model_validate(node.config)
+            except ValueError:
+                continue
+            for key, paths in _draft_paths(inner, prefix + node.id + SEP).items():
+                found.setdefault(key, []).extend(paths)
+    return found
+
+
 def _shared_description(proposal: "MasterProposal", family: str | None) -> str | None:
     """The master's new-family description, for a name inside sorted into the same family."""
     return proposal.family_description if family is not None and family == proposal.family else None
@@ -1119,6 +1135,7 @@ class ProposalService:
             return {**row, "services": self._master_services(proposal, row["status"] in ("pending", "failed")),
                     **self._master_versions(proposal, row),
                     "changes": (row["body"] or {}).get("changes", []),  # None: a new box
+                    "drafts": self._master_drafts(proposal, row),
                     "registry_name": self._registry_name(proposal, row),
                     "test": await self._test_record(proposal.test_id)}
         if row["kind"] != "node":
@@ -1168,6 +1185,23 @@ class ProposalService:
                 moves = (f"In this workflow: nodes {_flat(', '.join(proposal.group_nodes), TITLE_MAX)} "
                          f"go into one box, {pair} v{master}.")
         return {"versions": versions, "moves": moves}
+
+    def _master_drafts(self, proposal: MasterProposal, row: dict) -> list[dict]:
+        """Each draft inside, so the owner reads its code: its key, the paths that run it, the
+        library name and registry name it publishes as, and the version it replaces (the newest
+        below the number it publishes, None for a new name)."""
+        stored = ((row["body"] or {}).get("versions") or {}).get("drafts") or {}
+        paths = _draft_paths(proposal.spec.graph)
+        index = self.registry_index
+        out = []
+        for key, names in proposal.draft_names.items():
+            number = stored.get(key) or self.library.next_version(names.name)
+            below = [n for n in self.library.numbers(names.name) if n < number]
+            entry = names.entry() or (index.entry(names.name) if index is not None else None)
+            out.append({"key": key, "paths": paths.get(key, []), "name": names.name,
+                        "registry_name": display_name(entry, number, name=names.name),
+                        "replaces": below[-1] if below else None})
+        return out
 
     def _master_services(self, proposal: MasterProposal, open_: bool) -> list[dict]:
         """The services of every node inside the master node, once each, as a node proposal's row

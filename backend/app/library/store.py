@@ -38,6 +38,10 @@ class LibraryStore:
             return []
         return sorted(int(m.group(1)) for p in folder.iterdir() if (m := _FILE.match(p.name)))
 
+    def numbers(self, name: str) -> list[int]:
+        """The version numbers of `name` that are stored, oldest first."""
+        return self._numbers(name)
+
     def versions(self) -> list[LibraryVersion]:
         found = []
         for folder in sorted(self.dir.iterdir()) if self.dir.is_dir() else ():

@@ -2,7 +2,7 @@ import { Fragment, useEffect, useState } from 'react'
 import { ApiError, api } from '../api/client'
 import { useApprovals } from '../store/approvals'
 import { useWorkflow } from '../store/workflow'
-import type { LibrarySpec, Proposal, ProposalService, ProviderFields, ServicesResponse, TestRecord } from '../types'
+import type { LibrarySpec, MasterDraft, Proposal, ProposalService, ProviderFields, ServicesResponse, TestRecord } from '../types'
 import CodeEditor from './CodeEditor'
 import { lineDiff } from './lineDiff'
 import { NetworkLines, networkLines, networkLinesOfTexts } from './NetworkLines'
@@ -41,7 +41,7 @@ type Replaced = LibrarySpec | 'failed' | null
 
 /** The replaced version of a new-version proposal (null while loading, or when it replaces nothing). */
 function useReplaced(proposal: Proposal | null): Replaced {
-  const spec = proposal?.kind === 'master' ? undefined : proposal?.body.spec // a master shows no code diff
+  const spec = proposal?.kind === 'master' ? undefined : proposal?.body.spec // a master's drafts load their own
   const replaces = proposal?.body.replaces
   const [old, setOld] = useState<Replaced>(null)
   useEffect(() => {
@@ -85,6 +85,53 @@ function Code({ proposal, old }: { proposal: Proposal; old: Replaced }) {
 }
 
 const list = (items: string[]) => items.join(', ') || 'none'
+
+/** One draft inside a master proposal: its code whole, or beside the version it replaces. */
+function DraftCode({ draft, spec }: { draft: MasterDraft; spec: LibrarySpec }) {
+  const [old, setOld] = useState<Replaced>(null)
+  const { name, replaces } = draft
+  useEffect(() => {
+    if (replaces == null) return
+    let live = true
+    api
+      .libraryVersion(name, replaces)
+      .then((v) => live && setOld(v.spec))
+      .catch(() => live && setOld('failed'))
+    return () => {
+      live = false
+    }
+  }, [name, replaces])
+  const label = `Draft ${draft.key} at ${draft.paths.join(', ') || 'nowhere'}: publishes ${draft.registry_name}`
+  let body
+  if (replaces == null) body = <ReadOnlyCode text={spec.code} />
+  else if (old === null) body = <div className="insp-muted">loading the replaced version…</div>
+  else if (old === 'failed') {
+    body = (
+      <>
+        <div className="sf-error">The replaced version could not be loaded; showing the new code only.</div>
+        <ReadOnlyCode text={spec.code} />
+      </>
+    )
+  } else body = <SideBySide before={old.code} after={spec.code} from={`v${replaces} (replaced)`} to={`draft ${draft.key}`} />
+  return (
+    <section aria-label={label}>
+      <div className="out-port-name">{label}</div>
+      {body}
+    </section>
+  )
+}
+
+/** The code of every draft inside a master proposal: approving publishes each as a node version. */
+function MasterDrafts({ proposal }: { proposal: Proposal }) {
+  const specs = proposal.body.spec?.drafts ?? {}
+  return (
+    <>
+      {(proposal.drafts ?? []).map((d) =>
+        specs[d.key] ? <DraftCode key={d.key} draft={d} spec={specs[d.key]} /> : null,
+      )}
+    </>
+  )
+}
 
 /** Every key the node's services hand it: `KEY (provider id)` once per plain provider, else
  * `KEY (service id)`; for a conflict the existing service's. A RunPod provider's key is never
@@ -339,6 +386,7 @@ function MasterFacts({ proposal }: { proposal: Proposal }) {
         <dd>{why?.effect === 'write' ? 'write' : 'read'}</dd>
       </dl>
       {!!proposal.services?.length && <Services services={proposal.services} />}
+      <MasterDrafts proposal={proposal} />
       <div className="pp-why">{why?.why}</div>
       <NodeTest proposal={proposal} />
     </>

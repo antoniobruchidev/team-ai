@@ -359,6 +359,8 @@ export interface LibrarySpec {
   host_ports?: number[]
   /** Ids of the paid services the node reports use of. */
   services?: string[]
+  /** A master spec: the drafts inside it, by key; each publishes as its own node version. */
+  drafts?: Record<string, LibrarySpec>
 }
 
 export interface SecretStatus {
@@ -550,6 +552,8 @@ export interface Proposal {
   moves?: string | null
   /** A master proposal: every change it makes inside the box, against what it replaces; null for a new box. */
   changes?: string[] | null
+  /** A master proposal: each draft inside, where it runs, what it publishes as and the version it replaces. */
+  drafts?: MasterDraft[]
   /** An approve response that changed nothing: why. The proposal is still pending. */
   not_applied?: string
 }
@@ -559,6 +563,14 @@ export interface MasterVersions {
   master: number
   drafts: Record<string, number>
   groups: Record<string, number>
+}
+
+export interface MasterDraft {
+  key: string
+  paths: string[]
+  name: string
+  registry_name: string
+  replaces: number | null
 }
 
 export interface ProposalVersion {

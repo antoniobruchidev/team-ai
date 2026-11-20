@@ -224,6 +224,31 @@ describe('Master proposals', () => {
     expect(within(list).getAllByRole('listitem').map((li) => li.textContent)).toEqual(changes)
   })
 
+  it('shows the code of every draft inside: a new one whole, a replacing one beside the version it replaces', async () => {
+    const drafts = {
+      louder: { ...SPEC, code: 'out = up()\nloud = 1' },
+      whisper: { ...SPEC, name: 'whisper', code: 'out = low()' },
+    }
+    const row = masterRow({
+      body: { case: CASE, spec: { ...SPEC, name: 'loud', title: 'Loud', drafts }, replaces: null, box: 'b' },
+      drafts: [
+        { key: 'louder', paths: ['up', 'g.up'], name: 'shout', registry_name: 'unsorted[shout][v2]', replaces: 1 },
+        { key: 'whisper', paths: ['w'], name: 'whisper', registry_name: 'boxes[whisper][v1]', replaces: null },
+      ],
+    })
+    serve([row])
+    vi.mocked(api.proposal).mockResolvedValue(row)
+    vi.mocked(api.libraryVersion).mockResolvedValue({ spec: { ...SPEC, code: 'out = up()' }, version: 1 })
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add master node Loud/ }))
+    const louder = await screen.findByRole('region', { name: 'Draft louder at up, g.up: publishes unsorted[shout][v2]' })
+    expect(await within(louder).findByRole('table', { name: 'Code changes' })).toHaveTextContent('loud = 1')
+    expect(api.libraryVersion).toHaveBeenCalledWith('shout', 1)
+    const whisper = screen.getByRole('region', { name: 'Draft whisper at w: publishes boxes[whisper][v1]' })
+    expect(within(whisper).getByTestId('code')).toHaveTextContent('out = low()')
+  })
+
   it('says none when the inside is unchanged, and a new box when there is nothing to compare', async () => {
     serve([masterRow({ changes: [] })])
     vi.mocked(api.proposal).mockResolvedValue(masterRow({ changes: [] }))

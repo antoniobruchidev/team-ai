@@ -612,3 +612,23 @@ def test_moving_a_node_inside_the_box_is_not_a_change(lib, operator):
     next(x for x in box["config"]["nodes"] if x["id"] == "render")["position"] = {"x": 40, "y": 70}
     assert lib.put("/api/workflows/flow", json=wf).status_code == 200
     assert _approve(lib, pid)["status"] == "approved"
+
+
+def test_a_master_row_names_each_draft_where_it_is_and_what_it_replaces(lib, operator):
+    graph = nested_graph()
+    graph["nodes"].append(n("fresh", "draft:new", title="New"))
+    graph["edges"].append(edge(5, "up", "out", "fresh", "text"))
+    new_draft = {**SHOUT, "name": "whisper", "code": "out = inputs['text'].lower()"}
+    flow_with_box(lib, n("b", "group", title="Loud", config=one("lib:shout@1")))
+    names = {**_NAMES, "draft_names": {"louder": {"name": "shout"}, "new": {"name": "whisper", "family": "test-boxes", "variant": "whisper"}}}
+    r = propose(operator, lib, master(graph, drafts={"louder": LOUDER, "new": new_draft}), box="b", **names)
+    assert r.status_code == 201, r.text
+    row = lib.get(f"/api/proposals/{r.json()['id']}").json()
+    assert row["drafts"] == [
+        {"key": "louder", "paths": ["up"], "name": "shout", "registry_name": "unsorted[shout][v2]", "replaces": 1},
+        {"key": "new", "paths": ["fresh"], "name": "whisper", "registry_name": "test-boxes[whisper][v1]",
+         "replaces": None},
+    ]
+    assert _approve(lib, r.json()["id"])["status"] == "approved"
+    row = lib.get(f"/api/proposals/{r.json()['id']}").json()
+    assert [d["replaces"] for d in row["drafts"]] == [1, None]
