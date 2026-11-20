@@ -412,7 +412,7 @@ async def test_inbound_port_answers_and_nothing_goes_out(make_sandbox):
         "    if host is None: continue\n"
         "    try:\n"
         "        socket.create_connection((host, p), 2); print('reached', host, flush=True)\n"
-        "    except OSError: print('blocked', host, flush=True)\n"
+        "    except OSError as e: print('blocked' if isinstance(e, TimeoutError) or host == '127.0.0.1' else 'refused', host, type(e).__name__, flush=True)\n"
         "while True:\n"
         "    conn, _ = srv.accept(); data = conn.recv(100); print('got', data, flush=True)\n"
         "    conn.sendall(data.upper()); conn.close(); print('served', flush=True)\n"
@@ -439,4 +439,5 @@ async def test_inbound_port_answers_and_nothing_goes_out(make_sandbox):
     print(out)
     assert reply == b"PING", out + err + str(errors[-3:])
     assert "reached" not in out, out
-    assert out.count("blocked") >= 3 and "served" in out, out
+    # dropped means a timeout; a refusal (RST) would mean something answered, so it is not "blocked"
+    assert "refused" not in out and out.count("blocked") >= 3 and "served" in out, out
