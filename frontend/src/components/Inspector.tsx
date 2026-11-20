@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api/client'
 import { isLive, lastNodeRow, useRun } from '../store/run'
+import { GROUP_TYPE, insideCount, isBox } from '../store/flow'
 import { BOX_SEP, boxKey, boxName, useWorkflow } from '../store/workflow'
-import type { LastRun, NodeHistoryEntry, NodeTypeInfo, WfNode } from '../types'
+import type { LastRun, NodeHistoryEntry, NodeTypeInfo, PortInfo, WfNode } from '../types'
 import OutputView from './OutputView'
 import { fmtClock, fmtCost, fmtDuration, shortId } from './runpanel/format'
 import SaveToLibrary from './SaveToLibrary'
@@ -177,6 +178,37 @@ function FootStats({ nodeId }: { nodeId: string }) {
   )
 }
 
+const portList = (ports: PortInfo[] | undefined) => (ports ?? []).map((p) => `${p.name} (${p.type})`).join(', ') || 'none'
+
+/** A box on the canvas: what it is and what it holds, never its inner graph as a form. The inside
+ * is for looking only, from Open. */
+function BoxSummary({ node, info, ports }: { node: WfNode; info: NodeTypeInfo | undefined; ports: { inputs: PortInfo[]; outputs: PortInfo[] } | undefined }) {
+  const openBox = useWorkflow((s) => s.openBox)
+  return (
+    <div className="sf" aria-label="Box summary">
+      <div className="sf-field">
+        <div className="sf-label">Box</div>
+        <div>{node.title || info?.title || node.type}</div>
+      </div>
+      <div className="sf-field">
+        <div className="sf-label">Registry</div>
+        <div>{node.type === GROUP_TYPE ? 'not published' : (info?.library?.registry_name ?? node.type)}</div>
+      </div>
+      <div className="sf-field">
+        <div>{`${insideCount(node, info)} inside`}</div>
+      </div>
+      <div className="sf-field">
+        <div>{`Inputs: ${portList(ports?.inputs)}`}</div>
+        <div>{`Outputs: ${portList(ports?.outputs)}`}</div>
+      </div>
+      <div className="insp-muted">The inside is read-only: open the box to look at it.</div>
+      <div className="insp-actions">
+        <button onClick={() => void openBox(node.id)}>Open</button>
+      </div>
+    </div>
+  )
+}
+
 /** A config value as text: strings as they are, anything else as JSON. */
 const shown = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2))
 
@@ -314,7 +346,9 @@ function CanvasInspector() {
       </div>
       <div className="insp-body">
         {tab === 'Config' &&
-          (info ? (
+          (isBox(node, info) ? (
+            <BoxSummary key={node.id} node={node} info={info} ports={livePorts ?? info} />
+          ) : info ? (
             <>
               <SchemaForm
                 key={node.id}
