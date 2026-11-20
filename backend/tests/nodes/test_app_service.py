@@ -84,9 +84,15 @@ def test_a_good_config_has_no_problems(tmp_path):
                                       network=True, lan=True, mounts=[str(tmp_path)])) == []
 
 
+def test_an_unset_program_is_missing_not_a_problem():
+    """A new App node saves; only a run asks for its program."""
+    assert AppService().problems(_cfg(program="")) == []
+    assert AppService().missing(_cfg(program="")) == ["set the program the app runs (an absolute path)"]
+    assert AppService().missing(_cfg()) == []
+
+
 @pytest.mark.parametrize("change, words", [
     ({"program": "bin/app"}, "absolute"),
-    ({"program": ""}, "absolute"),
     ({"mounts": ["opt/app"]}, "absolute"),
     ({"expose": [{"port": 9000, "reach": "machine"}, {"port": 9000, "reach": "home"}]}, "twice"),
     ({"expose": [{"port": 80, "reach": "machine"}]}, "1024"),

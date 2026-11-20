@@ -247,7 +247,7 @@ class DockerService(NodeType):
 
     def problems(self, config):
         problems = []
-        if not IMAGE_RE.fullmatch(config.image):
+        if config.image and not IMAGE_RE.fullmatch(config.image):
             problems.append("image must name its digest: <name>@sha256:<64 lowercase hex>")
         for key in config.env:
             if not key or "=" in key:
@@ -260,14 +260,19 @@ class DockerService(NodeType):
             if e.container_port not in config.ports:
                 problems.append(f"expose {e.port}: container port {e.container_port} is not one of its ports")
         problems += exposed_port_problems(e.port for e in config.expose)
-        if why := cached_podman_problem():
-            problems.append(why)
         return problems
+
+    def missing(self, config):
+        # Podman not set up yet must not stop the workflow saving: the owner sets it up, then runs.
+        need = [] if config.image else ["set the image, with its digest: <name>@sha256:<64 lowercase hex>"]
+        if why := cached_podman_problem():
+            need.append(why)
+        return need
 
     async def run(self, ctx, inputs, config):
         if _podman_status is not None:  # not checked yet, or not set up last time: check now
             await podman_status(fresh=True)
-        if problems := self.problems(config):
+        if problems := self.missing(config) + self.problems(config):
             raise NodeError("; ".join(problems))
         services = ctx.services
         if services is None:

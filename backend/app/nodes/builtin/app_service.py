@@ -174,15 +174,19 @@ class AppService(NodeType):
         from app.config import get_settings
 
         settings = get_settings()
-        problems = [p for p in [program_problem(config.program, settings),
+        program = program_problem(config.program, settings) if config.program else None
+        problems = [p for p in [program,
                                 *(mount_problem(m, settings) for m in config.mounts)] if p]
         problems += exposed_port_problems(e.port for e in config.expose)
         if config.lan and not config.network:
             problems.append("lan needs network")
         return problems
 
+    def missing(self, config):
+        return [] if config.program else ["set the program the app runs (an absolute path)"]
+
     async def run(self, ctx, inputs, config):
-        if problems := self.problems(config):
+        if problems := self.missing(config) + self.problems(config):
             raise NodeError("; ".join(problems))
         services = ctx.services
         if services is None:

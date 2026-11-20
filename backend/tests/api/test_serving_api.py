@@ -126,3 +126,14 @@ def test_a_live_run_without_services_does_not_refuse_a_second_run(client):
 
 def test_stopping_a_service_of_an_unknown_run_is_404(client):
     assert client.post("/api/runs/no-such-run/services/srv/stop").status_code == 404
+
+
+def test_a_new_app_node_saves_and_a_run_asks_for_its_program(client):
+    """Adding an App node, then filling it in, must work: the empty program is not a save error."""
+    wf = save(client, "Fresh", [{"id": "app", "type": "app_service"}], [])
+    assert any(n["id"] == "app" for n in wf["nodes"])
+    r = client.post(f"/api/workflows/{wf['slug']}/runs", json={})
+    assert r.status_code == 400
+    issues = r.json()["detail"]["issues"]
+    assert [i["level"] for i in issues if i["node_id"] == "app"] == ["error"]
+    assert "set the program" in next(i["message"] for i in issues if i["node_id"] == "app")

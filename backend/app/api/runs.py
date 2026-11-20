@@ -69,7 +69,7 @@ async def start_run(slug: str, body: StartRequest, request: Request) -> dict:
         wf = request.app.state.workflow_store.load(slug)
     except FileNotFoundError:
         raise HTTPException(404, "workflow not found")
-    wf, issues = validate(wf, request.app.state.registry)
+    wf, issues = validate(wf, request.app.state.registry, for_run=True)
     if any(i.level == "error" for i in issues):
         raise HTTPException(400, {"issues": [i.model_dump() for i in issues]})
     if body.parent_run_id is not None:
@@ -279,7 +279,7 @@ async def apply_to_run(
         wf = request.app.state.workflow_store.load(slug)
     except FileNotFoundError:
         raise HTTPException(404, "workflow not found")
-    wf, issues = validate(wf, request.app.state.registry)
+    wf, issues = validate(wf, request.app.state.registry, for_run=True)
     if any(i.level == "error" for i in issues):
         raise HTTPException(400, {"issues": [i.model_dump() for i in issues]})
     await _control(request, "apply", run_id, wf, p.kind)

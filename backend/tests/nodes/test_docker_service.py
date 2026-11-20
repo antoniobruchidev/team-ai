@@ -97,7 +97,6 @@ def test_a_good_config_has_no_problems(podman_ok):
     ({"image": "ghcr.io/example/web@sha256:" + "A" * 64}, "digest"),
     ({"image": "ghcr.io/example/web:1@sha256:" + "a" * 64 + "x"}, "digest"),
     ({"image": "-v@" + DIGEST}, "digest"),
-    ({"image": ""}, "digest"),
     ({"expose": [{"port": 9000, "reach": "machine", "container_port": 9999}]}, "not one of its ports"),
     ({"expose": [{"port": 9000, "reach": "machine", "container_port": 8080},
                  {"port": 9000, "reach": "home", "container_port": 8080}]}, "twice"),
@@ -113,11 +112,18 @@ def test_problems_refuse(change, words, podman_ok):
     assert len(problems) == 1 and words in problems[0], problems
 
 
-def test_problems_refuse_when_podman_is_not_set_up(monkeypatch):
+def test_podman_not_set_up_is_missing_so_the_workflow_still_saves(monkeypatch):
     monkeypatch.setattr(docker_service, "_podman_status", "rootless Podman is not set up; run: setup")
-    assert DockerService().problems(_cfg()) == ["rootless Podman is not set up; run: setup"]
+    assert DockerService().problems(_cfg()) == []
+    assert DockerService().missing(_cfg()) == ["rootless Podman is not set up; run: setup"]
     monkeypatch.setattr(docker_service, "_podman_status", docker_service._UNCHECKED)
-    assert DockerService().problems(_cfg()) == []  # not known yet: run() checks
+    assert DockerService().missing(_cfg()) == []  # not known yet: run() checks
+
+
+def test_an_unset_image_is_missing_not_a_problem(monkeypatch):
+    monkeypatch.setattr(docker_service, "_podman_status", None)
+    assert DockerService().problems(_cfg(image="")) == []
+    assert "set the image" in DockerService().missing(_cfg(image=""))[0]
 
 
 async def test_without_the_wrapper_the_check_never_shells_out(monkeypatch):
@@ -131,7 +137,7 @@ async def test_without_the_wrapper_the_check_never_shells_out(monkeypatch):
     monkeypatch.setattr(docker_service, "_podman_status", docker_service._UNCHECKED)
     why = await docker_service.podman_status(fresh=True)
     assert "not set up" in why and podman.SETUP_HINT in why and called == []
-    assert DockerService().problems(_cfg()) == [why]
+    assert DockerService().missing(_cfg()) == [why]
 
 
 def test_the_config_rejects_values_no_container_could_use():

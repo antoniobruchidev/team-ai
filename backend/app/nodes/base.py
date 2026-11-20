@@ -172,6 +172,11 @@ class NodeType:
         """Errors in the config that can be found without running the node."""
         return []
 
+    def missing(self, config: BaseModel) -> list[str]:
+        """What must still be set (or set up) before the node can run. Unlike problems(), these do not
+        stop the workflow saving: a node is added first and filled in after. A run refuses them."""
+        return []
+
     def network(self, config: BaseModel) -> tuple[bool, bool]:
         """(network, lan): whether the node asks for the internet, and for the home network too."""
         return (False, False)
