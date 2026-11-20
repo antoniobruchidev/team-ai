@@ -9,15 +9,17 @@ import {
   type Edge,
   type EdgeChange,
   type NodeChange,
+  type Viewport,
 } from '@xyflow/react'
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react'
 import { useRun } from '../store/run'
 import { useWindows } from '../store/windows'
-import { createFlowNodeMapper, toFlowEdges, type HarnessFlowNode, type Measured } from '../store/flow'
+import { createFlowNodeMapper, isBox, toFlowEdges, type HarnessFlowNode, type Measured } from '../store/flow'
 import { isValidToolConnection, useWorkflow, type Position } from '../store/workflow'
 import { LIBRARY_SEARCH_ID, NODE_DRAG_MIME } from './Library'
 import HarnessEdge from './edges/HarnessEdge'
 import BaseNode from './nodes/BaseNode'
+import BoxView, { isTap } from './BoxView'
 import CanvasMenu from './CanvasMenu'
 import { useDismiss } from './menuHooks'
 import { isEditable } from './isEditable'
@@ -57,7 +59,10 @@ export default function Canvas() {
   const registry = useWorkflow((s) => s.registry)
   const portsByNode = useWorkflow((s) => s.portsByNode)
   const selectedId = useWorkflow((s) => s.selectedId)
-  const { screenToFlowPosition } = useReactFlow()
+  const boxOpen = useWorkflow((s) => s.openPath.length > 0)
+  const { screenToFlowPosition, getViewport } = useReactFlow()
+  // The canvas's viewport when a box was opened from it: the canvas comes back to it on close.
+  const [outerView, setOuterView] = useState<{ slug: string; viewport: Viewport } | null>(null)
 
   // View-only state React Flow needs back on every render; not part of the workflow.
   const [measured, setMeasured] = useState<Measured>({})
@@ -198,9 +203,26 @@ export default function Canvas() {
     setCanvasMenu({ x: e.clientX, y: e.clientY, nodeId: null, selection: selectedNodes() })
   }, [selectedNodes])
 
-  const onNodeClick = useCallback((_e: MouseEvent, node: HarnessFlowNode) => {
+  // Double-click a box (a tap on a touch screen) to see its inside.
+  const openBoxNode = useCallback(
+    (node: HarnessFlowNode) => {
+      const slug = useWorkflow.getState().workflow?.slug
+      if (!slug || !isBox(node.data.node, node.data.info)) return false
+      setOuterView({ slug, viewport: getViewport() })
+      void useWorkflow.getState().openBox(node.id)
+      return true
+    },
+    [getViewport],
+  )
+
+  const onNodeClick = useCallback((e: MouseEvent, node: HarnessFlowNode) => {
+    if (isTap(e) && openBoxNode(node)) return
     if (node.data.node.type === 'display' || node.data.node.type === 'picker') useWindows.getState().openDisplay(node.id)
-  }, [])
+  }, [openBoxNode])
+
+  const onNodeDoubleClick = useCallback((_e: MouseEvent, node: HarnessFlowNode) => {
+    openBoxNode(node)
+  }, [openBoxNode])
 
   const onNodeContextMenu = useCallback((e: MouseEvent, node: { id: string }) => {
     e.preventDefault()
@@ -229,7 +251,7 @@ export default function Canvas() {
   const onDrop = useCallback(
     (e: DragEvent) => {
       const type = e.dataTransfer.getData(NODE_DRAG_MIME)
-      if (!type) return
+      if (!type || useWorkflow.getState().openPath.length) return
       e.preventDefault()
       useWorkflow.getState().addNode(type, screenToFlowPosition({ x: e.clientX, y: e.clientY }))
     },
@@ -237,14 +259,18 @@ export default function Canvas() {
   )
 
   const onDoubleClick = useCallback((e: MouseEvent) => {
+    if (useWorkflow.getState().openPath.length) return
     if ((e.target as HTMLElement).classList.contains('react-flow__pane')) {
       document.getElementById(LIBRARY_SEARCH_ID)?.focus()
     }
   }, [])
 
+  const restored = outerView && outerView.slug === workflow?.slug ? outerView.viewport : undefined
+
   return (
     <div className="canvas" onDragOver={onDragOver} onDrop={onDrop} onDoubleClick={onDoubleClick}>
-      {workflow && (
+      {workflow && boxOpen && <BoxView />}
+      {workflow && !boxOpen && (
         <ReactFlow
           key={workflow.slug}
           nodes={nodes}
@@ -258,6 +284,7 @@ export default function Canvas() {
           onPaneContextMenu={onPaneContextMenu}
           onNodeContextMenu={onNodeContextMenu}
           onNodeClick={onNodeClick}
+          onNodeDoubleClick={onNodeDoubleClick}
           onConnect={onConnect}
           isValidConnection={isValidConnection}
           deleteKeyCode={['Delete', 'Backspace']}
@@ -265,7 +292,7 @@ export default function Canvas() {
           snapGrid={[8, 8]}
           zoomOnDoubleClick={false}
           colorMode="dark"
-          fitView
+          {...(restored ? { defaultViewport: restored } : { fitView: true })}
           fitViewOptions={{ maxZoom: 1 }}
         >
           <Background variant={BackgroundVariant.Lines} gap={24} color="#20232a" bgColor="#191b21" />

@@ -19,13 +19,14 @@ function summarize(config: Record<string, unknown>): string {
 }
 
 /** `optional`: mark a port that is not required with `?` (a box's optional inputs). */
-function renderPort(port: PortInfo, side: 'in' | 'out', optional = false) {
+function renderPort(port: PortInfo, side: 'in' | 'out', optional = false, connectable = true) {
   return (
     <div key={port.name} className={`hport hport-${side}`}>
       <Handle
         type={side === 'in' ? 'target' : 'source'}
         position={side === 'in' ? Position.Left : Position.Right}
         id={port.name}
+        isConnectable={connectable}
         data-type={port.type}
         className={port.required ? 'hhandle req' : 'hhandle opt'}
         title={`${port.name}: ${port.type}`}
@@ -35,8 +36,8 @@ function renderPort(port: PortInfo, side: 'in' | 'out', optional = false) {
   )
 }
 
-function BaseNode({ data, selected }: NodeProps<HarnessFlowNode>) {
-  const { node, info, ports } = data
+function BaseNode({ data, selected, isConnectable }: NodeProps<HarnessFlowNode>) {
+  const { node, info, ports, readOnly } = data
   const color = typeof info?.ui.color === 'string' ? info.ui.color : 'var(--mut)'
   const summary = summarize(node.config).split('\n')[0]
   const run = useRun((s) => s.nodes[node.id])
@@ -71,17 +72,17 @@ function BaseNode({ data, selected }: NodeProps<HarnessFlowNode>) {
       {summary && <div className="hnode-summary">{summary}</div>}
       <div className="hnode-ports">
         <div className="hnode-col">
-          {ports.inputs.map((p) => renderPort(p, 'in', box))}
+          {ports.inputs.map((p) => renderPort(p, 'in', box, isConnectable))}
         </div>
         <div className="hnode-col hnode-col-out">
-          {ports.outputs.map((p) => renderPort(p, 'out'))}
+          {ports.outputs.map((p) => renderPort(p, 'out', false, isConnectable))}
         </div>
       </div>
       {canBeTool && (
-        <Handle type="source" position={Position.Top} id={TOOL_OUT} className="hhandle tool" title="offer this node as a tool to an LLM" />
+        <Handle type="source" position={Position.Top} id={TOOL_OUT} isConnectable={isConnectable} className="hhandle tool" title="offer this node as a tool to an LLM" />
       )}
       {info?.accepts_tools && (
-        <Handle type="target" position={Position.Bottom} id={TOOL_IN} className="hhandle tool" title="tools: attach tool nodes" />
+        <Handle type="target" position={Position.Bottom} id={TOOL_IN} isConnectable={isConnectable} className="hhandle tool" title="tools: attach tool nodes" />
       )}
       {(canBeTool || info?.accepts_tools) && (
         <div className="hnode-tools">
@@ -89,7 +90,7 @@ function BaseNode({ data, selected }: NodeProps<HarnessFlowNode>) {
           <span>{canBeTool ? 'as tool' : ''}</span>
         </div>
       )}
-      <NodeNotices node={node} info={info} />
+      <NodeNotices node={node} info={info} readOnly={readOnly} />
       {node.type === 'operator' && <OperatorBody outputs={ports.outputs} />}
       {node.type === 'storage' && <StorageBody nodeId={node.id} managed={node.config.kind !== 'folder'} />}
       {writing !== undefined && (

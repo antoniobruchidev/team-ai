@@ -101,3 +101,37 @@ def test_get_box_refusals(client):
     assert client.get("/api/workflows/flow/box/c1").json() == {"detail": "c1 is not a box"}
     assert client.get("/api/workflows/flow/box/nope").status_code == 404
     assert client.get("/api/workflows/missing/box/c1").status_code == 404
+
+
+def test_get_box_follows_a_dotted_path_into_nested_boxes(client):
+    _flow(client)
+    inner = client.post("/api/workflows/flow/group", json={"nodes": ["c1", "c2"], "title": "Checks"}).json()["box"]
+    outer = client.post("/api/workflows/flow/group", json={"nodes": ["txt", inner], "title": "Outer"}).json()["box"]
+    r = client.get(f"/api/workflows/flow/box/{outer}.{inner}")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert (body["node"], body["type"], body["title"]) == (f"{outer}.{inner}", "group", "Checks")
+    assert {n["id"] for n in body["graph"]["nodes"]} == {"c1", "c2"}
+    assert body["optional"] == []
+    assert client.get(f"/api/workflows/flow/box/{outer}").json()["optional"] == []
+    r = client.get(f"/api/workflows/flow/box/{outer}.txt")
+    assert r.status_code == 400 and r.json() == {"detail": f"{outer}.txt is not a box"}
+    assert client.get(f"/api/workflows/flow/box/{outer}.nope").status_code == 404
+    assert client.get(f"/api/workflows/flow/box/{outer}.{inner}.c1").json() == {"detail": f"{outer}.{inner}.c1 is not a box"}
+
+
+def test_get_box_follows_a_path_through_a_group_into_a_master(client):
+    from tests.library.test_master_nodes import SHOUT, _NoEnvs, master, publish
+
+    client.app.state.library_envs = client.app.state.proposals.envs = _NoEnvs()
+    assert client.post("/api/library", json=SHOUT).status_code == 201
+    publish(client, master())
+    save(client, "uses", [{"id": "t", "type": "text", "config": {"text": "hi"}},
+                          {"id": "m", "type": "lib:loud@1", "title": "Loud"},
+                          {"id": "u", "type": "text", "config": {"text": "x"}}],
+         [edge(1, "t", "text", "m", "text"), edge(3, "m", "out", "goal", "result")])
+    g = client.post("/api/workflows/uses/group", json={"nodes": ["m", "u"], "title": "G"}).json()["box"]
+    body = client.get(f"/api/workflows/uses/box/{g}.m").json()
+    assert (body["type"], body["published"], body["title"]) == ("lib:loud@1", True, "Loud")
+    assert body["registry_name"]
+    assert body["graph"] == client.app.state.registry.get("lib:loud@1").graph.model_dump(mode="json")

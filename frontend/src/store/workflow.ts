@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { ApiError, api } from '../api/client'
+import { ApiError, api, type BoxData } from '../api/client'
 import { connectWorkflow, type RunConnection } from '../api/ws'
 import type {
   NodeTypeInfo,
@@ -66,6 +66,15 @@ export interface WorkflowState {
   /** Saves pending edits, then has the backend put a box's inner nodes back on the canvas. */
   ungroup: (id: string) => Promise<void>
   applyRemote: (m: WorkflowChanged) => void
+  /** The boxes drilled into, outermost first, each id inside the box before it; empty on the canvas.
+   * While a box is open the workflow is read-only: every edit action above does nothing. */
+  openPath: string[]
+  /** What the backend read for each open box, by its path joined with `.` (`outer.inner`). */
+  openBoxes: Record<string, BoxData>
+  /** Opens box `id` of the current level (the canvas, or the open box's inside). */
+  openBox: (id: string) => Promise<void>
+  /** Goes back to `depth` boxes deep: 0 is the canvas. */
+  closeBox: (depth: number) => void
 }
 
 const SAVE_DEBOUNCE_MS = 500
@@ -112,6 +121,14 @@ function schemaDefaults(info: NodeTypeInfo | undefined): Record<string, unknown>
 }
 
 const label = (n: WfNode) => n.title || n.id
+
+/** The id path of the open box as the backend and run events spell it: `outer.inner`. */
+export const BOX_SEP = '.'
+export const boxKey = (path: string[]) => path.join(BOX_SEP)
+
+/** What a breadcrumb calls a box: its registry name when published, its title otherwise. */
+export const boxName = (id: string, box: BoxData | undefined) =>
+  box ? (box.published ? (box.registry_name ?? box.type) : box.title || id) : id
 
 /**
  * One line naming what `after` changed relative to `before`, e.g. `added LLM call "x"`. Edges of
@@ -233,6 +250,26 @@ async function resync(slug: string): Promise<void> {
 }
 
 export const useWorkflow = create<WorkflowState>()((set, get) => {
+  /** Inside an open box nothing edits the workflow. */
+  const locked = () => get().openPath.length > 0
+
+  /** Re-reads every open box after the workflow changed; closes back to the last one still a box. */
+  const reloadBoxes = async () => {
+    const slug = get().workflow?.slug
+    const path = get().openPath
+    if (!slug || !path.length) return
+    const read = await Promise.all(
+      path.map((_, i) => api.box(slug, boxKey(path.slice(0, i + 1))).catch(() => null)),
+    )
+    if (get().workflow?.slug !== slug || boxKey(get().openPath) !== boxKey(path)) return
+    const gone = read.findIndex((b) => b === null)
+    const openBoxes: Record<string, BoxData> = {}
+    read.forEach((b, i) => {
+      if (b && (gone === -1 || i < gone)) openBoxes[boxKey(path.slice(0, i + 1))] = b
+    })
+    set({ openBoxes })
+    if (gone !== -1) get().closeBox(gone)
+  }
   const portsOf = (id: string): NodePorts | undefined => {
     const known = get().portsByNode[id]
     if (known) return known
@@ -274,6 +311,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
   }
 
   const patchNode = (id: string, patch: Partial<Pick<WfNode, 'title' | 'notes'>>) => {
+    if (locked()) return
     const node = get().workflow?.nodes.find((n) => n.id === id)
     if (!node || Object.entries(patch).every(([k, v]) => node[k as keyof WfNode] === v)) return
     edit((w) => ({ ...w, nodes: w.nodes.map((n) => (n.id === id ? { ...n, ...patch } : n)) }))
@@ -399,7 +437,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
    */
   const editOnServer = async (call: (slug: string) => Promise<{ workflow: Workflow }>) => {
     const slug = get().workflow?.slug
-    if (!slug) return
+    if (!slug || locked()) return
     if (get().dirty || saveTimer !== null) {
       await get().save()
       if (get().dirty) return // not saved: the backend would edit an older document
@@ -443,6 +481,8 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     dirty: false,
     saving: false,
     portsByNode: {},
+    openPath: [],
+    openBoxes: {},
 
     loadRegistry: async () => {
       set({ registry: await api.nodes() })
@@ -481,6 +521,8 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
         dirty: false,
         saving: false,
         portsByNode: {},
+        openPath: [],
+        openBoxes: {},
       })
       liveSync?.close() // after the await, so only the latest open() keeps a socket
       liveSync = connectWorkflow(
@@ -497,6 +539,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     addNode: (type, position) => {
       const wf = get().workflow
       if (!wf) throw new Error('no workflow open')
+      if (locked()) throw new Error('a box is open: its inside is read-only')
       const id = newId(type, new Set(wf.nodes.map((n) => n.id)))
       const node: WfNode = {
         id,
@@ -513,7 +556,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     duplicateNode: (id) => {
       const wf = get().workflow
       const src = wf?.nodes.find((n) => n.id === id)
-      if (!wf || !src || src.type === 'goal' || src.type === 'operator') return null
+      if (!wf || !src || src.type === 'goal' || src.type === 'operator' || locked()) return null
       const copy: WfNode = {
         ...structuredClone(src),
         id: newId(src.type, new Set(wf.nodes.map((n) => n.id))),
@@ -527,7 +570,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
 
     removeNode: (id) => {
       const node = get().workflow?.nodes.find((n) => n.id === id)
-      if (!node || node.type === 'goal' || node.type === 'operator') return
+      if (!node || node.type === 'goal' || node.type === 'operator' || locked()) return
       edit((w) => ({
         ...w,
         nodes: w.nodes.filter((n) => n.id !== id),
@@ -540,6 +583,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     },
 
     moveNode: (id, position) => {
+      if (locked()) return
       edit((w) => ({
         ...w,
         nodes: w.nodes.map((n) => (n.id === id ? { ...n, position: { x: position.x, y: position.y } } : n)),
@@ -547,7 +591,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     },
 
     updateConfig: (id, patch) => {
-      if (!get().workflow?.nodes.some((n) => n.id === id)) return
+      if (!get().workflow?.nodes.some((n) => n.id === id) || locked()) return
       edit((w) => ({
         ...w,
         nodes: w.nodes.map((n) => (n.id === id ? { ...n, config: { ...n.config, ...patch } } : n)),
@@ -559,7 +603,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
       const wf = get().workflow
       const node = wf?.nodes.find((n) => n.id === id)
       const info = get().registry.find((t) => t.name === type)
-      if (!wf || !node || !info) return
+      if (!wf || !node || !info || locked()) return
       const { kept, pruned } = dropVanishedEdges(wf.edges, id, { inputs: info.inputs, outputs: info.outputs })
       cancelPortsRefresh(id)
       portsSeq[id] = (portsSeq[id] ?? 0) + 1 // an in-flight refresh was for the old type
@@ -583,7 +627,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
 
     connect: (req) => {
       const wf = get().workflow
-      if (!wf) return false
+      if (!wf || locked()) return false
       if (req.source_port === TOOL_OUT || req.target_port === TOOL_IN) return connectTool(req)
       const src = portsOf(req.source)?.outputs.find((p) => p.name === req.source_port)
       const tgt = portsOf(req.target)?.inputs.find((p) => p.name === req.target_port)
@@ -603,12 +647,12 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     },
 
     removeEdge: (id) => {
-      if (!get().workflow?.edges.some((e) => e.id === id)) return
+      if (!get().workflow?.edges.some((e) => e.id === id) || locked()) return
       edit((w) => ({ ...w, edges: w.edges.filter((e) => e.id !== id) }))
     },
 
     toggleBack: (id) => {
-      if (!get().workflow?.edges.some((e) => e.id === id && e.kind !== 'tool')) return
+      if (!get().workflow?.edges.some((e) => e.id === id && e.kind !== 'tool') || locked()) return
       edit((w) => ({ ...w, edges: w.edges.map((e) => (e.id === id ? { ...e, back: !e.back } : e)) }))
     },
 
@@ -646,6 +690,40 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
       void get().refreshWaiting()
       const known = new Set(get().registry.map((t) => t.name))
       if (m.workflow.nodes.some((n) => !known.has(n.type))) void get().loadRegistry().catch(() => {})
+      void reloadBoxes()
+    },
+
+    openBox: async (id) => {
+      const slug = get().workflow?.slug
+      if (!slug) return
+      const path = [...get().openPath, id]
+      const key = boxKey(path)
+      set({ openPath: path, selectedId: null })
+      let box: BoxData
+      try {
+        box = await api.box(slug, key)
+      } catch (err) {
+        // Not a box, or gone: back to where it was opened from, if nothing moved on meanwhile.
+        if (get().workflow?.slug === slug && boxKey(get().openPath) === key) {
+          set({ openPath: path.slice(0, -1) })
+          useToasts.getState().push(err instanceof Error ? err.message : String(err))
+        }
+        return
+      }
+      const now = boxKey(get().openPath)
+      if (get().workflow?.slug !== slug || (now !== key && !now.startsWith(key + BOX_SEP))) return
+      set({ openBoxes: { ...get().openBoxes, [key]: box } })
+    },
+
+    closeBox: (depth) => {
+      const path = get().openPath.slice(0, Math.max(0, depth))
+      const openBoxes: Record<string, BoxData> = {}
+      for (let i = 1; i <= path.length; i++) {
+        const k = boxKey(path.slice(0, i))
+        const b = get().openBoxes[k]
+        if (b) openBoxes[k] = b
+      }
+      set({ openPath: path, openBoxes, selectedId: null })
     },
   }
 })

@@ -7,6 +7,8 @@ export interface HarnessNodeData extends Record<string, unknown> {
   node: WfNode
   info: NodeTypeInfo | undefined
   ports: NodePorts
+  /** A node shown inside an open box: it can be looked at, not changed. */
+  readOnly?: boolean
 }
 
 /** The built-in type of an unpublished box. */

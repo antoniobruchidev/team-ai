@@ -73,7 +73,16 @@ function usePinnedInside(node: WfNode, info: NodeTypeInfo | undefined): string[]
 
 /** Notices on a node card: unapproved code, an older library version, newer versions inside a box,
  * secrets not set. */
-export default function NodeNotices({ node, info }: { node: WfNode; info: NodeTypeInfo | undefined }) {
+export default function NodeNotices({
+  node,
+  info,
+  readOnly = false,
+}: {
+  node: WfNode
+  info: NodeTypeInfo | undefined
+  /** Inside an open box: the notices show, without the button that would change the node. */
+  readOnly?: boolean
+}) {
   const waiting = useWorkflow((s) =>
     s.issues.some((i) => i.node_id === node.id && i.message.startsWith('code waits for')),
   )
@@ -101,9 +110,11 @@ export default function NodeNotices({ node, info }: { node: WfNode; info: NodeTy
       {library && older && (
         <div className="hnode-notice">
           <span>{`${library.registry_name ?? `v${library.version}`} (latest v${latest})`}</span>
-          <button type="button" className="nodrag" onClick={() => retype(node.id, `lib:${library.name}@${latest}`)}>
-            {`Use v${latest}`}
-          </button>
+          {!readOnly && (
+            <button type="button" className="nodrag" onClick={() => retype(node.id, `lib:${library.name}@${latest}`)}>
+              {`Use v${latest}`}
+            </button>
+          )}
         </div>
       )}
       {newerInside && <div className="hnode-notice">newer inside</div>}

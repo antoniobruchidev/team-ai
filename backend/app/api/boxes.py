@@ -5,7 +5,7 @@ from pydantic import BaseModel
 
 from app.api.identity import Principal, principal, require_write
 from app.api.workflows import save_edit
-from app.engine.boxes import GROUP_TYPE, UnpackError, graph_of, group, ungroup
+from app.engine.boxes import GROUP_TYPE, SEP, UnpackError, graph_of, group, optional_inputs, ungroup
 from app.engine.graph import Workflow, validate
 
 router = APIRouter()
@@ -61,18 +61,26 @@ async def ungroup_node(slug: str, body: UngroupRequest, request: Request,
 
 @router.get("/workflows/{slug}/box/{node}")
 async def get_box(slug: str, node: str, request: Request) -> dict:
-    """A box's inner graph: a group's own, or the graph a master node's version pins."""
+    """A box's inner graph: a group's own, or the graph a master node's version pins. `node` may be
+    a dotted path (`outer.inner`) to a box nested in another; each step is looked up in the graph
+    of the box before it."""
     wf = _load(request, slug)
-    found = next((n for n in wf.nodes if n.id == node), None)
-    if found is None:
-        raise HTTPException(404, "node not found")
     registry = request.app.state.registry
-    graph = graph_of(found, registry)
-    if graph is None:
-        raise HTTPException(400, f"{node} is not a box")
+    nodes = wf.nodes
+    found, graph = None, None
+    steps = node.split(SEP)
+    for depth, step in enumerate(steps):
+        found = next((n for n in nodes if n.id == step), None)
+        if found is None:
+            raise HTTPException(404, "node not found")
+        graph = graph_of(found, registry)
+        if graph is None:
+            raise HTTPException(400, f"{SEP.join(steps[:depth + 1])} is not a box")
+        nodes = graph.nodes
     registry_name = None
     if found.type != GROUP_TYPE:
         registry_name = registry.get(found.type).library().get("registry_name")
     return {"node": node, "type": found.type, "title": found.title,
             "published": found.type != GROUP_TYPE, "registry_name": registry_name,
+            "optional": sorted(optional_inputs(graph, registry)),
             "graph": graph.model_dump(mode="json")}

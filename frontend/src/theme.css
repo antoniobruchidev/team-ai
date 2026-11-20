@@ -168,6 +168,32 @@ body {
 .hnode-box-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hnode-box-tag { color: var(--box); white-space: nowrap; }
 .hnode-box-inside { white-space: nowrap; }
+/* --- an open box: its inside on the whole canvas, read-only --- */
+.box-view { flex: 1; min-width: 0; height: 100%; position: relative; }
+.box-view-loading { padding: 16px; }
+.box-port {
+  border: 1px dashed var(--box);
+  border-radius: 6px;
+  padding: 6px 12px;
+  color: var(--txt);
+  background: var(--panel);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.react-flow__edge.edge-box-port .react-flow__edge-path { stroke: var(--box); stroke-dasharray: 4 4; }
+.box-crumbs { display: flex; align-items: center; gap: 0; min-width: 0; white-space: nowrap; overflow: hidden; }
+.box-crumbs .crumb {
+  background: none; border: none; padding: 0; color: var(--acc); cursor: pointer; font: inherit;
+}
+.box-crumbs .crumb:hover { text-decoration: underline; }
+.box-crumbs .crumb-sep, .box-crumbs .crumb-ro { color: var(--mut); white-space: pre; }
+.box-crumbs .crumb-here { color: var(--box); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.insp-title-ro { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.insp-ro-value {
+  margin: 0; padding: 6px 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px;
+  white-space: pre-wrap; word-break: break-word; font-size: 12px; max-height: 240px; overflow: auto;
+}
+.insp-ro-notes { white-space: pre-wrap; }
 .hnode-head {
   display: flex;
   align-items: baseline;

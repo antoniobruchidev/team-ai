@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api/client'
 import { isLive, lastNodeRow, useRun } from '../store/run'
-import { useWorkflow } from '../store/workflow'
+import { BOX_SEP, boxKey, boxName, useWorkflow } from '../store/workflow'
 import type { LastRun, NodeHistoryEntry, NodeTypeInfo, WfNode } from '../types'
 import OutputView from './OutputView'
 import { fmtClock, fmtCost, fmtDuration, shortId } from './runpanel/format'
@@ -177,7 +177,76 @@ function FootStats({ nodeId }: { nodeId: string }) {
   )
 }
 
+/** A config value as text: strings as they are, anything else as JSON. */
+const shown = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2))
+
+/** A node inside the open box, by its path id: looked at, never changed. Its runs and history are
+ * the ones recorded under that path id. */
+function InnerInspector() {
+  const selectedId = useWorkflow((s) => s.selectedId)
+  const key = useWorkflow((s) => boxKey(s.openPath))
+  const box = useWorkflow((s) => s.openBoxes[key])
+  const boxLabel = useWorkflow((s) => boxName(s.openPath[s.openPath.length - 1] ?? '', box))
+  const prefix = key + BOX_SEP
+  const node =
+    selectedId?.startsWith(prefix) ? box?.graph.nodes.find((n) => prefix + n.id === selectedId) : undefined
+  const info = useWorkflow((s) => s.registry.find((t) => t.name === node?.type))
+  const slug = useWorkflow((s) => s.workflow?.slug ?? '')
+  const [tab, setTab] = useState<Tab>('Config')
+  if (!selectedId || !node) {
+    return (
+      <div className="inspector">
+        <div className="insp-empty">Select a node</div>
+      </div>
+    )
+  }
+  const color = typeof info?.ui.color === 'string' ? info.ui.color : 'var(--mut)'
+  const config = Object.entries(node.config)
+  return (
+    <div className="inspector">
+      <div className="insp-head">
+        <span className="insp-dot" style={{ background: color }} />
+        <span className="insp-title insp-title-ro">{node.title || info?.title || node.id}</span>
+        <span className="chip">{node.type}</span>
+      </div>
+      <div className="insp-tabs" role="tablist">
+        {TABS.map((t) => (
+          <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'insp-tab active' : 'insp-tab'} onClick={() => setTab(t)}>
+            {t}
+          </button>
+        ))}
+      </div>
+      <div className="insp-body">
+        {tab === 'Config' &&
+          (config.length ? (
+            <div className="sf">
+              {config.map(([name, value]) => (
+                <div key={name} className="sf-field">
+                  <div className="sf-label">{name}</div>
+                  <pre className="insp-ro-value">{shown(value)}</pre>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="insp-muted">No settings</div>
+          ))}
+        {tab === 'Last run' && slug && <LastRunView key={selectedId} slug={slug} nodeId={selectedId} />}
+        {tab === 'History' && slug && <History key={selectedId} slug={slug} nodeId={selectedId} />}
+        {tab === 'Notes' && <div className="insp-muted insp-ro-notes">{node.notes || 'No notes'}</div>}
+      </div>
+      <div className="insp-foot">
+        <span className="insp-muted">{`inside ${boxLabel} · read-only`}</span>
+      </div>
+    </div>
+  )
+}
+
 export default function Inspector() {
+  const boxOpen = useWorkflow((s) => s.openPath.length > 0)
+  return boxOpen ? <InnerInspector /> : <CanvasInspector />
+}
+
+function CanvasInspector() {
   const selectedId = useWorkflow((s) => s.selectedId)
   const node = useWorkflow((s) => s.workflow?.nodes.find((n) => n.id === s.selectedId))
   const info = useWorkflow((s) => s.registry.find((t) => t.name === node?.type))

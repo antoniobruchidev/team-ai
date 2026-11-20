@@ -1,5 +1,6 @@
 import type {
   GitHubStatus,
+  InnerGraph,
   LastRun,
   LeftoverStorage,
   ModelPrices,
@@ -92,6 +93,18 @@ function clipName(blob: Blob): string {
 
 const enc = encodeURIComponent
 
+/** A box's inside as `GET /api/workflows/{slug}/box/{path}` reads it. `optional`: the inputs whose
+ * unwiring reaches no output. `registry_name` is set for a published (master) box. */
+export interface BoxData {
+  node: string
+  type: string
+  title: string
+  published: boolean
+  registry_name: string | null
+  optional: string[]
+  graph: InnerGraph
+}
+
 /** One reply the operator captured; `at` is epoch seconds. Ids restart after a backend restart. */
 export interface OperatorReply {
   id: number
@@ -181,6 +194,8 @@ export const api = {
     request<{ workflow: Workflow; box: string }>('POST', `/api/workflows/${enc(slug)}/group`, { nodes, title }),
   ungroupNode: (slug: string, node: string) =>
     request<{ workflow: Workflow }>('POST', `/api/workflows/${enc(slug)}/ungroup`, { node }),
+  /** A box's inside; `path` is its id, or a dotted path to a box nested in boxes (`outer.inner`). */
+  box: (slug: string, path: string) => request<BoxData>('GET', `/api/workflows/${enc(slug)}/box/${enc(path)}`),
   startRun: (slug: string, opts: StartRunOptions = {}) =>
     request<RunRecord>('POST', `/api/workflows/${enc(slug)}/runs`, opts),
   run: (id: string) => request<RunDetail>('GET', `/api/runs/${enc(id)}`),
