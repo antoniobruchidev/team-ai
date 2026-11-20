@@ -153,7 +153,20 @@ body {
   font-size: 12px;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
 }
+.hnode.hnode-box { border: 2px solid #a070ff; }
 .hnode.selected { border-color: var(--acc); box-shadow: 0 0 0 1px var(--acc); }
+.hnode-box-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 8px;
+  font-size: 10px;
+  color: var(--mut);
+  border-bottom: 1px solid var(--line);
+}
+.hnode-box-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hnode-box-tag { color: #a070ff; white-space: nowrap; }
+.hnode-box-inside { white-space: nowrap; }
 .hnode-head {
   display: flex;
   align-items: baseline;

@@ -61,10 +61,15 @@ export interface WorkflowState {
   toggleBack: (id: string) => void
   select: (id: string | null) => void
   save: () => Promise<void>
+  /** Saves pending edits, then has the backend put these nodes in one box; a refusal goes to `issues`. */
+  group: (ids: string[]) => Promise<void>
+  /** Saves pending edits, then has the backend put a box's inner nodes back on the canvas. */
+  ungroup: (id: string) => Promise<void>
   applyRemote: (m: WorkflowChanged) => void
 }
 
 const SAVE_DEBOUNCE_MS = 500
+export const GROUP_TITLE = 'Group' // a new box's title; the owner renames it like any node
 const CONFLICT_RETRY_MS = 2000 // after two 409s in a row: back off, then save the merge again
 const PORTS_DEBOUNCE_MS = 300
 
@@ -386,6 +391,57 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     }
   }
 
+  /**
+   * A backend edit of the saved workflow (group, ungroup): pending edits are saved first, then the
+   * returned document replaces the canvas. A 400's detail shows in the issues.
+   */
+  const editOnServer = async (call: (slug: string) => Promise<{ workflow: Workflow }>) => {
+    const slug = get().workflow?.slug
+    if (!slug) return
+    if (get().dirty || saveTimer !== null) {
+      await get().save()
+      if (get().dirty) return // not saved: the backend would edit an older document
+    }
+    if (get().workflow?.slug !== slug) return
+    let next: Workflow
+    try {
+      next = (await call(slug)).workflow
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 400) {
+        const detail = err.detail as { issues?: ValidationIssue[] } | string | null
+        const found =
+          typeof detail === 'string'
+            ? [{ level: 'error' as const, message: detail, node_id: null, edge_id: null }]
+            : (detail?.issues ?? [])
+        set({ issues: [...get().issues, ...found] })
+      } else useToasts.getState().push(err instanceof Error ? err.message : String(err))
+      return
+    }
+    if (get().workflow?.slug !== slug || next.revision < get().revision) return
+    cancelPendingSave()
+    const prev = new Map((get().workflow?.nodes ?? []).map((n) => [n.id, n]))
+    const kept = new Set(next.nodes.map((n) => n.id))
+    const portsByNode: Record<string, NodePorts> = {}
+    for (const [id, ports] of Object.entries(get().portsByNode)) {
+      if (kept.has(id) && deepEqual(prev.get(id)?.config, next.nodes.find((n) => n.id === id)?.config)) portsByNode[id] = ports
+      else cancelPortsRefresh(id)
+    }
+    baseline = next
+    const selectedId = get().selectedId
+    set({
+      workflow: next,
+      revision: next.revision,
+      dirty: false,
+      portsByNode,
+      selectedId: selectedId !== null && kept.has(selectedId) ? selectedId : null,
+      issues: get().issues.filter((i) => i.node_id === null || kept.has(i.node_id)),
+    })
+    await Promise.all([
+      ...next.nodes.filter((n) => !(n.id in portsByNode)).map(refreshPorts),
+      get().refreshWaiting(),
+    ])
+  }
+
   return {
     registry: [],
     workflow: null,
@@ -571,6 +627,10 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
       saveChain = saveChain.then(putWorkflow)
       return saveChain
     },
+
+    group: (ids) => editOnServer((slug) => api.groupNodes(slug, ids, GROUP_TITLE)),
+
+    ungroup: (id) => editOnServer((slug) => api.ungroupNode(slug, id)),
 
     applyRemote: (m) => {
       const wf = get().workflow

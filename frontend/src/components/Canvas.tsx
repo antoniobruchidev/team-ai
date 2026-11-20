@@ -46,6 +46,12 @@ function EdgeMenu({ x, y, edgeId, onClose }: { x: number; y: number; edgeId: str
   )
 }
 
+/** The selected nodes still on the canvas, as the menu offers them to Group. */
+function selectedNodesOf(picked: ReadonlySet<string>): string[] {
+  const nodes = useWorkflow.getState().workflow?.nodes ?? []
+  return nodes.filter((n) => picked.has(n.id)).map((n) => n.id)
+}
+
 export default function Canvas() {
   const workflow = useWorkflow((s) => s.workflow)
   const registry = useWorkflow((s) => s.registry)
@@ -61,7 +67,22 @@ export default function Canvas() {
   const [mapNodes] = useState(createFlowNodeMapper)
   const [edgeMenu, setEdgeMenu] = useState<{ x: number; y: number; edgeId: string } | null>(null)
   const closeEdgeMenu = useCallback(() => setEdgeMenu(null), [])
-  const [canvasMenu, setCanvasMenu] = useState<{ x: number; y: number; nodeId: string | null } | null>(null)
+  const [canvasMenu, setCanvasMenu] = useState<{ x: number; y: number; nodeId: string | null; selection: string[] } | null>(null)
+  // Every selected node (shift-click, or a drag box); the store's selectedId is the one inspected.
+  const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set())
+  const pickedRef = useRef(picked)
+  const setPickedNow = useCallback((next: ReadonlySet<string>) => {
+    pickedRef.current = next
+    setPicked(next)
+  }, [])
+  // A selection made elsewhere (the store picks a copy, drops a removed node, opens a workflow).
+  useEffect(() => {
+    const was = pickedRef.current
+    if (selectedId === null ? was.size === 0 : was.has(selectedId)) return
+    setPickedNow(new Set(selectedId === null ? [] : [selectedId]))
+  }, [selectedId, setPickedNow])
+  const selection = useMemo(() => (picked.size ? picked : selectedId), [picked, selectedId])
+  const selectedNodes = useCallback(() => selectedNodesOf(pickedRef.current), [])
   const closeCanvasMenu = useCallback(() => setCanvasMenu(null), [])
 
   // B toggles the back-edge flag of every selected edge.
@@ -78,8 +99,8 @@ export default function Canvas() {
   }, [selectedEdges])
 
   const storeNodes = useMemo(
-    () => mapNodes(workflow, registry, portsByNode, selectedId, measured),
-    [mapNodes, workflow, registry, portsByNode, selectedId, measured],
+    () => mapNodes(workflow, registry, portsByNode, selection, measured),
+    [mapNodes, workflow, registry, portsByNode, selection, measured],
   )
   const nodes = useMemo(
     () =>
@@ -112,6 +133,7 @@ export default function Canvas() {
     const moving: Record<string, Position> = {}
     const dropped: string[] = []
     let selected: string | null | undefined
+    let nextPicked: Set<string> | null = null
     for (const c of changes) {
       if (c.type === 'position') {
         if (c.dragging && c.position) moving[c.id] = c.position
@@ -122,9 +144,20 @@ export default function Canvas() {
       } else if (c.type === 'dimensions' && c.dimensions) sizes[c.id] = c.dimensions
       else if (c.type === 'remove') store.removeNode(c.id)
       else if (c.type === 'select') {
-        if (c.selected) selected = c.id
-        else if (selected === undefined && c.id === store.selectedId) selected = null
+        nextPicked ??= new Set(pickedRef.current)
+        if (c.selected) {
+          selected = c.id
+          nextPicked.add(c.id)
+        } else {
+          nextPicked.delete(c.id)
+          if (selected === undefined && c.id === store.selectedId) selected = null
+        }
       }
+    }
+    if (nextPicked) {
+      // Inspect another selected node rather than none when the inspected one is deselected.
+      if (selected === null && nextPicked.size) selected = [...nextPicked].pop()!
+      setPickedNow(nextPicked)
     }
     if (selected !== undefined) store.select(selected)
     if (Object.keys(sizes).length) setMeasured((m) => ({ ...m, ...sizes }))
@@ -135,7 +168,7 @@ export default function Canvas() {
         return next
       })
     }
-  }, [])
+  }, [setPickedNow])
 
   const onEdgesChange = useCallback((changes: EdgeChange[]) => {
     const picks = changes.filter((c) => c.type === 'select')
@@ -162,8 +195,8 @@ export default function Canvas() {
   // Right-click, or a long-press on a phone (which the browser reports as a context menu).
   const onPaneContextMenu = useCallback((e: MouseEvent | globalThis.MouseEvent) => {
     e.preventDefault()
-    setCanvasMenu({ x: e.clientX, y: e.clientY, nodeId: null })
-  }, [])
+    setCanvasMenu({ x: e.clientX, y: e.clientY, nodeId: null, selection: selectedNodes() })
+  }, [selectedNodes])
 
   const onNodeClick = useCallback((_e: MouseEvent, node: HarnessFlowNode) => {
     if (node.data.node.type === 'display' || node.data.node.type === 'picker') useWindows.getState().openDisplay(node.id)
@@ -171,8 +204,8 @@ export default function Canvas() {
 
   const onNodeContextMenu = useCallback((e: MouseEvent, node: { id: string }) => {
     e.preventDefault()
-    setCanvasMenu({ x: e.clientX, y: e.clientY, nodeId: node.id })
-  }, [])
+    setCanvasMenu({ x: e.clientX, y: e.clientY, nodeId: node.id, selection: selectedNodes() })
+  }, [selectedNodes])
 
   // A tool handle only joins a tools handle (and the store vets the rest on drop).
   const isValidConnection = useCallback((c: Edge | Connection) => isValidToolConnection(c), [])

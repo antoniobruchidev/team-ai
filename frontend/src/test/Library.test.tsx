@@ -132,3 +132,13 @@ describe('palette media family', () => {
     expect(heads).toEqual(['external', 'media', 'control'])
   })
 })
+
+describe('palette and boxes', () => {
+  it('never lists the built-in group: a box is only made with Group', () => {
+    useWorkflow.setState({ registry: [t('text', 'Text', 'context'), t('group', 'Group', 'box')] })
+    render(<Library />)
+    expect(screen.getByText('Text')).toBeInTheDocument()
+    expect(screen.queryByText('Group')).toBeNull()
+    expect(screen.queryByText('box')).toBeNull()
+  })
+})

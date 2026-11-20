@@ -1,8 +1,64 @@
+import { useEffect, useState } from 'react'
+import { api } from '../../api/client'
+import { GROUP_TYPE, isBox } from '../../store/flow'
 import { useLibrary } from '../../store/library'
 import { useWorkflow } from '../../store/workflow'
-import type { NodeTypeInfo, WfNode } from '../../types'
+import type { InnerGraph, NodeTypeInfo, WfNode } from '../../types'
 
-/** Notices on a node card: unapproved code, an older library version, secrets not set. */
+const PINNED = /^lib:(.+)@(\d+)$/
+const MAX_DEPTH = 16 // boxes nest; a box never contains itself, so this only stops a broken graph
+
+/** Every library type pinned inside a graph, at any depth: through nested groups, and through the
+ * graphs nested master nodes pin (read from their library versions). */
+async function pinnedInside(graph: InnerGraph | undefined, registry: NodeTypeInfo[], depth = 0): Promise<string[]> {
+  if (!graph || !Array.isArray(graph.nodes) || depth > MAX_DEPTH) return []
+  const found: string[] = []
+  for (const n of graph.nodes) {
+    if (n.type === GROUP_TYPE) {
+      found.push(...(await pinnedInside(n.config as unknown as InnerGraph, registry, depth + 1)))
+      continue
+    }
+    if (!PINNED.test(n.type)) continue
+    found.push(n.type)
+    const lib = registry.find((t) => t.name === n.type)?.library
+    if (lib?.master) found.push(...(await pinnedInside(await masterGraph(lib.name, lib.version), registry, depth + 1)))
+  }
+  return found
+}
+
+async function masterGraph(name: string, version: number): Promise<InnerGraph | undefined> {
+  const full = await api.libraryVersion(name, version)
+  return (full.spec as unknown as { graph?: InnerGraph }).graph
+}
+
+/** The library types pinned inside a box (none for any other node). */
+function usePinnedInside(node: WfNode, info: NodeTypeInfo | undefined): string[] {
+  const registry = useWorkflow((s) => s.registry)
+  const box = isBox(node, info)
+  const lib = info?.library
+  const [pinned, setPinned] = useState<string[]>([])
+  useEffect(() => {
+    if (!box) return
+    let live = true
+    const graph =
+      node.type === GROUP_TYPE
+        ? Promise.resolve(node.config as unknown as InnerGraph)
+        : lib
+          ? masterGraph(lib.name, lib.version)
+          : Promise.resolve(undefined)
+    graph.then((g) => pinnedInside(g, registry)).then(
+      (types) => live && setPinned(types),
+      () => live && setPinned([]), // unreadable: no notice
+    )
+    return () => {
+      live = false
+    }
+  }, [box, node.type, node.config, lib?.name, lib?.version, registry])
+  return box ? pinned : []
+}
+
+/** Notices on a node card: unapproved code, an older library version, newer versions inside a box,
+ * secrets not set. */
 export default function NodeNotices({ node, info }: { node: WfNode; info: NodeTypeInfo | undefined }) {
   const waiting = useWorkflow((s) =>
     s.issues.some((i) => i.node_id === node.id && i.message.startsWith('code waits for')),
@@ -11,13 +67,20 @@ export default function NodeNotices({ node, info }: { node: WfNode; info: NodeTy
   const latest = useWorkflow((s) =>
     library ? Math.max(...s.registry.map((t) => (t.library?.name === library.name ? t.library.version : 0))) : 0,
   )
+  const pinned = usePinnedInside(node, info)
+  const newerInside = useWorkflow((s) =>
+    pinned.some((type) => {
+      const [, name, version] = PINNED.exec(type)!
+      return s.registry.some((t) => t.library?.name === name && t.library.version > Number(version))
+    }),
+  )
   const retype = useWorkflow((s) => s.retypeNode)
   const unset = useLibrary((s) =>
     s.rows.find((r) => r.type === node.type)?.secrets.filter((x) => !x.set).map((x) => x.name).join(' ') ?? '',
   )
   const notices = unset ? unset.split(' ') : []
   const older = library !== undefined && library !== null && latest > library.version
-  if (!waiting && !older && !notices.length) return null
+  if (!waiting && !older && !newerInside && !notices.length) return null
   return (
     <div className="hnode-notices">
       {waiting && <div className="hnode-notice">code waits for approval</div>}
@@ -29,6 +92,7 @@ export default function NodeNotices({ node, info }: { node: WfNode; info: NodeTy
           </button>
         </div>
       )}
+      {newerInside && <div className="hnode-notice">newer inside</div>}
       {notices.map((name) => (
         <div key={name} className="hnode-notice">{`secret ${name} not set`}</div>
       ))}

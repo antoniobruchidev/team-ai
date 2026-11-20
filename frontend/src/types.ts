@@ -25,7 +25,7 @@ export interface NodeTypeInfo {
   /** Secrets a built-in declares (a library node declares its own under `library`). */
   secrets?: string[]
   /** Set on a library node type (`lib:<name>@<v>`); null on every other. */
-  library?: { name: string; version: number; family?: string | null; variant?: string | null; registry_name?: string; effect: 'read' | 'write'; secrets: string[]; packages: string[]; network?: boolean; lan?: boolean; host_ports?: number[] } | null
+  library?: { name: string; version: number; family?: string | null; variant?: string | null; registry_name?: string; effect: 'read' | 'write'; secrets: string[]; packages: string[]; network?: boolean; lan?: boolean; host_ports?: number[]; master?: boolean; inside?: number } | null
 }
 
 export interface WfNode {
@@ -35,6 +35,14 @@ export interface WfNode {
   position: { x: number; y: number }
   config: Record<string, unknown>
   notes?: string
+}
+
+/** A box's inside: a `group` node's config, or the graph a master node's version pins. */
+export interface InnerGraph {
+  nodes: WfNode[]
+  edges: WfEdge[]
+  inputs: { name: string; type: string; targets: [string, string][] }[]
+  outputs: { name: string; type: string; node: string; port: string }[]
 }
 
 export interface WfEdge {

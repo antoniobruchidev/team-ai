@@ -177,6 +177,10 @@ export const api = {
   renameWorkflow: (slug: string, name: string) =>
     request<{ workflow: Workflow; warnings: string[] }>('POST', `/api/workflows/${enc(slug)}/rename`, { name }),
   saveWorkflow: (wf: Workflow) => request<WorkflowResult>('PUT', `/api/workflows/${enc(wf.slug)}`, wf),
+  groupNodes: (slug: string, nodes: string[], title: string) =>
+    request<{ workflow: Workflow; box: string }>('POST', `/api/workflows/${enc(slug)}/group`, { nodes, title }),
+  ungroupNode: (slug: string, node: string) =>
+    request<{ workflow: Workflow }>('POST', `/api/workflows/${enc(slug)}/ungroup`, { node }),
   startRun: (slug: string, opts: StartRunOptions = {}) =>
     request<RunRecord>('POST', `/api/workflows/${enc(slug)}/runs`, opts),
   run: (id: string) => request<RunDetail>('GET', `/api/runs/${enc(id)}`),

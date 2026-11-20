@@ -9,6 +9,19 @@ export interface HarnessNodeData extends Record<string, unknown> {
   ports: NodePorts
 }
 
+/** The built-in type of an unpublished box. */
+export const GROUP_TYPE = 'group'
+
+/** Whether a node is a box: an unpublished group or a published master node. */
+export const isBox = (node: WfNode, info: NodeTypeInfo | undefined): boolean =>
+  node.type === GROUP_TYPE || !!info?.library?.master
+
+/** How many nodes a box holds: a group's own graph, or the count its master version reports. */
+export function insideCount(node: WfNode, info: NodeTypeInfo | undefined): number {
+  if (node.type === GROUP_TYPE) return Array.isArray(node.config.nodes) ? node.config.nodes.length : 0
+  return info?.library?.inside ?? 0
+}
+
 export type HarnessFlowNode = Node<HarnessNodeData, 'harness'>
 
 export type Measured = Record<string, { width: number; height: number }>
@@ -24,6 +37,12 @@ function registryMap(registry: NodeTypeInfo[]): Map<string, NodeTypeInfo> {
   return map
 }
 
+/** The selection: one node id (or none), or every selected node's id. */
+export type Selection = string | null | ReadonlySet<string>
+
+const isSelected = (selection: Selection, id: string) =>
+  selection === null || typeof selection === 'string' ? id === selection : selection.has(id)
+
 /**
  * Maps workflow nodes to React Flow nodes. Pass the previous result as `prev`:
  * a node whose inputs are referentially unchanged is returned as the same object,
@@ -33,7 +52,7 @@ export function toFlowNodes(
   workflow: Workflow | null,
   registry: NodeTypeInfo[],
   portsByNode: Record<string, NodePorts>,
-  selectedId: string | null,
+  selection: Selection,
   measured: Measured = {},
   prev: HarnessFlowNode[] = [],
 ): HarnessFlowNode[] {
@@ -45,7 +64,7 @@ export function toFlowNodes(
     const known = portsByNode[node.id]
     const inputs = known?.inputs ?? info?.inputs ?? []
     const outputs = known?.outputs ?? info?.outputs ?? []
-    const selected = node.id === selectedId
+    const selected = isSelected(selection, node.id)
     const old = prevById.get(node.id)
     if (
       old &&
@@ -77,10 +96,10 @@ export function createFlowNodeMapper() {
     workflow: Workflow | null,
     registry: NodeTypeInfo[],
     portsByNode: Record<string, NodePorts>,
-    selectedId: string | null,
+    selection: Selection,
     measured: Measured,
   ): HarnessFlowNode[] =>
-    (prev = toFlowNodes(workflow, registry, portsByNode, selectedId, measured, prev))
+    (prev = toFlowNodes(workflow, registry, portsByNode, selection, measured, prev))
 }
 
 /**
