@@ -341,7 +341,7 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
     }
 
     case 'service_event':
-      return putNode({ requests: (node?.requests ?? 0) + 1 })
+      return state  // an event is not a request: `requests` counts proxy connections, from the server only
 
     case 'service_stopped':
       return putNode({ status: 'done' })

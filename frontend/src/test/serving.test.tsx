@@ -51,14 +51,22 @@ describe('serving on the canvas', () => {
     expect(screen.getByRole('button', { name: 'Stop service' })).toBeInTheDocument()
   })
 
-  it('service_event counts requests and stop_at shows the minutes left', () => {
+  it('a service_event leaves the request count to the server, and stop_at shows the minutes left', () => {
     serve()
     let s = useRun.getState()
     s = applyEvent(s, ev('service_event', { port: 'events', value: 1 }, 3), title)
-    useRun.setState({ nodes: { app1: { ...s.nodes.app1, stopAt: new Date(Date.now() + 3 * 60000 - 1000).toISOString() } } })
+    expect(s.nodes.app1.requests).toBe(0)  // events are not requests: the server counts proxy connections
+    useRun.setState({ nodes: { app1: { ...s.nodes.app1, requests: 1, stopAt: new Date(Date.now() + 3 * 60000 - 1000).toISOString() } } })
     render(<NodeNotices node={node} info={undefined} />)
-    expect(screen.getByText('1 requests')).toBeInTheDocument()
+    expect(screen.getByText('1 request')).toBeInTheDocument()
     expect(screen.getByText('stops in 3 min')).toBeInTheDocument()
+  })
+
+  it('a count other than one is plural', () => {
+    serve()
+    useRun.setState({ nodes: { app1: { ...useRun.getState().nodes.app1, requests: 2 } } })
+    render(<NodeNotices node={node} info={undefined} />)
+    expect(screen.getByText('2 requests')).toBeInTheDocument()
   })
 
   it('Stop service calls the API with the run and node', async () => {

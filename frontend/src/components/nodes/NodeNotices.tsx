@@ -92,7 +92,7 @@ function ServingNotice({ nodeId, readOnly }: { nodeId: string; readOnly: boolean
   return (
     <div className="hnode-notices">
       <div className="hnode-notice">{`serving${addresses.length ? ` · ${addresses.join(' ')}` : ''}`}</div>
-      <div className="hnode-notice">{`${node.requests ?? 0} requests`}</div>
+      <div className="hnode-notice">{`${node.requests ?? 0} ${(node.requests ?? 0) === 1 ? 'request' : 'requests'}`}</div>
       {node.stopAt && !Number.isNaN(Date.parse(node.stopAt)) && (
         <div className="hnode-notice">{`stops in ${minutesLeft(node.stopAt)} min`}</div>
       )}
