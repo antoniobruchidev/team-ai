@@ -206,3 +206,27 @@ Deferred from the final review of `feat/node-registry`; none blocks use.
 - `subprocess_runner` and `envs` still remove their own temp folders with `rmtree(ignore_errors=True)`, which leaves a folder a node locked.
 - `test_storage` imports `CODE_WAITS` from the runner.
 - Test gaps: a library version that names a read; the "storage is not configured" message; the card's fallback order for several unresolvable reads.
+
+## Master nodes
+
+Left from the master-nodes branch (2026-11-20).
+
+- **Box card:** a write waiting inside a box has no Approve button on the box card, and its
+  dialog title shows the path id instead of "Box › write". A box shows no unset-secret notice
+  or inner grants in the Inspector or Library view. Its Last run and History are empty; the
+  nodes inside have them.
+- **Phone:** the phone has no box view, so a Display inside a box opens there only while it
+  waits for a button; a Display that only shows output cannot be opened.
+- **Box view:** any read error closes it, not only 404/400. Opening from the Inspector skips
+  the saved outer viewport, and the saved viewport is not cleared after use. `addNode` throws
+  while a box is open (other edits do nothing). The `isTap` export adds a lint warning.
+- **Proposals:** the dashboard shows nothing for a draft key without a spec. An inner library
+  version bump shows only a type line. Older pending rows with no base say "none" instead of
+  "a new box". Approve rebuilds the page, so one that grew past the page limit is rejected
+  at approve. A process killed mid-approval can leave orphan versions and a stuck proposal.
+- **Engine:** tool wires touching skipped nodes are dropped without a test. A wire type
+  mismatch into a box can be reported twice. `box_ports` is recomputed on every access.
+  `live_using_type` misses a master nested inside a master (delete is still guarded).
+- **Housekeeping:** `tester.py` and `proposals.py` are large; long duplicated schema lines in
+  `mcp_server.py`; a few paths have no test (Operator 403 on another workflow's group, a
+  stale group result dropped without a toast, nested code-proposal paths).
