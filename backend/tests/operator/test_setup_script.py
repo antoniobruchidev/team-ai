@@ -204,3 +204,26 @@ def test_a_failed_codex_copy_leaves_no_staging_dir(tmp_path):
     assert run.returncode != 0
     assert list((tmp_path / "t").iterdir()) == []
     assert not (home / ".local" / "lib" / "codex").exists()
+
+
+def test_print_sudoers_with_podman_lists_the_wrapper():
+    out = print_sudoers("--podman")
+    assert "someone ALL=(harness-operator) NOPASSWD: /usr/local/libexec/teamai-podman" in out.splitlines()
+    assert "podman" not in print_sudoers()
+
+
+def test_rerun_without_podman_keeps_its_rule_while_the_wrapper_exists(tmp_path):
+    installed = tmp_path / "usr/local/libexec/teamai-podman"
+    installed.parent.mkdir(parents=True)
+    installed.write_text("")
+    r = subprocess.run(["bash", str(SCRIPT), "--print-sudoers", "--owner", "someone"],
+                       capture_output=True, text=True, timeout=30,
+                       env={"PATH": "/usr/bin:/bin", "SETUP_OPERATOR_TEST_ROOT": str(tmp_path)})
+    assert r.returncode == 0, r.stderr
+    assert "someone ALL=(harness-operator) NOPASSWD: /usr/local/libexec/teamai-podman" in r.stdout.splitlines()
+
+
+def test_podman_wrapper_sets_the_runtime_dir_and_execs_podman():
+    text = (REPO / "scripts" / "teamai-podman").read_text()
+    assert "XDG_RUNTIME_DIR=/run/user/$(id -u)" in text
+    assert 'exec /usr/bin/podman --cgroup-manager=cgroupfs --events-backend=file "$@"' in text

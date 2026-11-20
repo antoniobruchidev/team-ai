@@ -1,0 +1,6 @@
+#!/bin/sh
+# Installed by setup-operator-user.sh --podman to /usr/local/libexec/teamai-podman (root, 755).
+# The one command the owner may run as harness-operator for containers: rootless Podman with the
+# runtime dir that user's linger session provides, and no systemd-only features.
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+exec /usr/bin/podman --cgroup-manager=cgroupfs --events-backend=file "$@"

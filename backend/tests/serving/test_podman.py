@@ -1,0 +1,75 @@
+import asyncio
+
+from app.serving import podman
+from app.serving.podman import WRAPPER, ContainerSpec, podman_argv, podman_problem, run_args
+
+
+def make_spec(**kw) -> ContainerSpec:
+    base = dict(image="ghcr.io/x/app@sha256:" + "a" * 64, command=["serve"], env={"MODE": "live"},
+                ports=[8080], network=False, memory_mb=512, cpus=1.0)
+    return ContainerSpec(**{**base, **kw})
+
+
+def test_run_args_bind_loopback_only_and_drop_privileges():
+    spec = make_spec()
+    args = run_args(spec, name="teamai-i1-r1-web", install_id="i1", run_id="r1", host_ports={8080: 41234})
+    assert args[:2] == ["run", "-d"]
+    assert "--network=none" in args and "-p" not in args          # no network: no published port
+    spec.network = True
+    args = run_args(spec, name="teamai-i1-r1-web", install_id="i1", run_id="r1", host_ports={8080: 41234})
+    assert ["-p", "127.0.0.1:41234:8080"] == args[args.index("-p"):args.index("-p") + 2]
+    for flag in ("--cap-drop=all", "--security-opt=no-new-privileges", "--memory=512m", "--cpus=1.0",
+                 "--label=teamai.install=i1", "--label=teamai.run=r1", "--rm"):
+        assert flag in args
+    assert "--network=host" not in args and "--network=none" not in args
+    assert args[-2:] == [spec.image, "serve"]
+
+
+def test_run_args_names_the_container_and_passes_env():
+    args = run_args(make_spec(), name="teamai-i1-r1-web", install_id="i1", run_id="r1", host_ports={})
+    assert args[args.index("--name") + 1] == "teamai-i1-r1-web"
+    assert ["-e", "MODE=live"] == args[args.index("-e"):args.index("-e") + 2]
+
+
+def test_podman_argv_goes_through_the_wrapper_as_the_operator_user():
+    assert podman_argv(["ps"]) == ["sudo", "-n", "-u", "harness-operator", "--", WRAPPER, "ps"]
+
+
+class FakeProc:
+    def __init__(self, out: bytes, code: int):
+        self.out, self.returncode = out, code
+
+    async def communicate(self):
+        return self.out, b""
+
+
+def fake_exec(monkeypatch, out: bytes, code: int, seen: list):
+    async def exec_(*argv, **kw):
+        seen.append(list(argv))
+        return FakeProc(out, code)
+    monkeypatch.setattr(podman.asyncio, "create_subprocess_exec", exec_)
+
+
+def test_podman_problem_is_none_when_rootless(monkeypatch):
+    seen: list = []
+    fake_exec(monkeypatch, b"true\n", 0, seen)
+    assert asyncio.run(podman_problem()) is None
+    assert seen == [podman_argv(["info", "--format", "{{.Host.Security.Rootless}}"])]
+
+
+def test_podman_problem_names_the_setup_step_when_it_fails(monkeypatch):
+    fake_exec(monkeypatch, b"", 1, [])
+    reason = asyncio.run(podman_problem())
+    assert reason and reason.endswith("run: sudo scripts/setup-operator-user.sh --podman")
+
+
+def test_podman_problem_when_not_rootless(monkeypatch):
+    fake_exec(monkeypatch, b"false\n", 0, [])
+    assert "run: sudo scripts/setup-operator-user.sh --podman" in (asyncio.run(podman_problem()) or "")
+
+
+def test_podman_problem_when_sudo_is_missing(monkeypatch):
+    async def boom(*a, **kw):
+        raise FileNotFoundError("sudo")
+    monkeypatch.setattr(podman.asyncio, "create_subprocess_exec", boom)
+    assert asyncio.run(podman_problem()).endswith("run: sudo scripts/setup-operator-user.sh --podman")
