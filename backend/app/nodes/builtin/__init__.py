@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from app.nodes.builtin.app_service import AppService
 from app.nodes.builtin.codespace import CodespaceNode
 from app.nodes.builtin.condition import Condition
 from app.nodes.builtin.display import Display
@@ -20,7 +21,7 @@ from app.nodes.group import GroupNodeType
 from app.nodes.registry import Registry
 
 # Later tasks append their node classes here.
-BUILTIN_NODES: list[type] = [Goal, Text, Condition, Loop, HumanInput, PythonCode, LlmCall, Operator, Guard, Display, Picker, CodespaceNode, Storage, VideoRender, ImageEdit, Unhost]
+BUILTIN_NODES: list[type] = [Goal, Text, Condition, Loop, HumanInput, PythonCode, LlmCall, Operator, Guard, Display, Picker, CodespaceNode, Storage, VideoRender, ImageEdit, Unhost, AppService]
 
 
 def register_builtin(registry: Registry) -> None:

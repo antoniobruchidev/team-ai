@@ -1,0 +1,382 @@
+"""The App node: an installed program served from the sandbox, for as long as its run lives."""
+from __future__ import annotations
+
+import asyncio
+import json
+import secrets
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+
+import pytest
+from pydantic import BaseModel
+
+import app.sandbox
+from app.config import Settings
+from app.engine.codegate import CodeGate
+from app.engine.graph import Edge, Node, Workflow
+from app.engine.runner import RunManager
+from app.nodes.base import NodeType, Port
+from app.nodes.builtin import register_builtin
+from app.nodes.builtin.app_service import AppConfig, AppService
+from app.nodes.registry import Registry
+from app.providers.catalog import Catalog
+from app.serving.manager import ServiceManager
+from app.store.runs import RunStore
+from sandbox_fake import _keys
+
+PY = sys.executable
+INSIDE = 8501
+
+
+# --- config ------------------------------------------------------------------
+
+def _cfg(**kw) -> AppConfig:
+    base = dict(program="/opt/app/bin/app", port=INSIDE)
+    base.update(kw)
+    return AppConfig(**base)
+
+
+def test_the_node_is_the_app_write_node_with_an_address_and_events():
+    node = AppService()
+    assert node.name == "app_service" and node.title == "App"
+    assert node.effect(_cfg()) == "write"
+    ins, outs = node.ports(_cfg(storage=["media"]))
+    assert [(p.name, p.type) for p in ins] == [("media", "storage")]
+    assert [(p.name, p.type) for p in outs] == [("address", "text"), ("events", "any")]
+    assert node.ports(None)[1] == outs  # the palette's default config
+    assert "0.0.0.0" in node.description
+
+
+def test_code_texts_is_one_sorted_json_of_every_field():
+    [text] = AppService().code_texts(_cfg())
+    assert json.loads(text) == _cfg().model_dump(mode="json")
+    assert text == json.dumps(_cfg().model_dump(mode="json"), sort_keys=True)
+
+
+@pytest.mark.parametrize("change", [
+    {"program": "/opt/other/bin/app"}, {"args": ["--x"]}, {"env": {"A": "1"}}, {"port": 8502},
+    {"expose": [{"port": 9000, "reach": "machine"}]}, {"network": True}, {"network": True, "lan": True},
+    {"limits": {"memory_mb": 2048}}, {"start_timeout_s": 5}, {"mounts": ["/opt/app"]}, {"storage": ["media"]},
+])
+def test_code_texts_change_when_any_field_changes(change):
+    assert AppService().code_texts(_cfg(**change)) != AppService().code_texts(_cfg())
+
+
+def test_every_field_is_in_the_code_text():
+    fields = set(AppConfig.model_fields)
+    assert set(json.loads(AppService().code_texts(_cfg())[0])) == fields
+
+
+def test_a_good_config_has_no_problems():
+    assert AppService().problems(_cfg(expose=[{"port": 9000, "reach": "machine"},
+                                              {"port": 9001, "reach": "home"}],
+                                      network=True, lan=True, mounts=["/opt/app"])) == []
+
+
+@pytest.mark.parametrize("change, words", [
+    ({"program": "bin/app"}, "absolute"),
+    ({"program": ""}, "absolute"),
+    ({"mounts": ["opt/app"]}, "absolute"),
+    ({"expose": [{"port": 9000, "reach": "machine"}, {"port": 9000, "reach": "home"}]}, "twice"),
+    ({"expose": [{"port": 80, "reach": "machine"}]}, "1024"),
+    ({"expose": [{"port": 7440, "reach": "machine"}]}, "TeamAI"),
+    ({"expose": [{"port": 7441, "reach": "home"}]}, "TeamAI"),
+    ({"expose": [{"port": 70000, "reach": "home"}]}, "65535"),
+    ({"lan": True}, "network"),
+])
+def test_problems_refuse(change, words):
+    problems = AppService().problems(_cfg(**change))
+    assert len(problems) == 1 and words in problems[0], problems
+
+
+def test_the_config_rejects_values_no_app_could_use():
+    for bad in ({"port": 0}, {"port": 65536}, {"start_timeout_s": 0}, {"limits": {"memory_mb": -1}},
+                {"storage": ["not a name"]}, {"expose": [{"port": 9000, "reach": "internet"}]}):
+        with pytest.raises(ValueError):
+            _cfg(**bad)
+
+
+class _HostSandbox:
+    """Runs a server on the host loopback port the node asked to have forwarded (no sandbox, no mapping)."""
+
+    def __init__(self):
+        self.calls: list[dict] = []
+
+    async def spawn(self, argv, **kw):
+        from sandbox_fake import PassthroughSpawned
+        self.calls.append({"argv": argv, **kw})
+        [(host_port, _inside)] = kw["inbound_ports"]
+        code = SERVER.replace("'0.0.0.0'", "'127.0.0.1'")
+        proc = await asyncio.create_subprocess_exec(
+            PY, "-I", "-c", code, str(host_port), stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        self.proc = proc
+        return PassthroughSpawned(proc)
+
+
+async def test_a_failed_start_kills_the_app_and_the_spawn_is_a_service(monkeypatch):
+    from types import SimpleNamespace
+    from app.nodes.builtin import app_service
+
+    sb = _HostSandbox()
+    monkeypatch.setattr(app_service, "get_sandbox", lambda: sb)
+
+    class Refusing:
+        async def start(self, ctx, service, *, exposed):
+            self.exposed = exposed
+            raise RuntimeError("the run is ending; the service was stopped")
+
+    services = Refusing()
+    ctx = SimpleNamespace(services=services, storage_mounts=lambda *a: [])
+    config = _cfg(program=PY, args=["-x"], env={"A": "1"}, mounts=["/opt/app"],
+                  expose=[{"port": 9000, "reach": "home"}])
+    with pytest.raises(RuntimeError, match="the run is ending"):
+        await AppService().run(ctx, {}, config)
+    assert sb.proc.returncode is not None  # killed, nothing left running
+    [call] = sb.calls
+    [(loopback, inside)] = call["inbound_ports"]
+    assert inside == INSIDE and loopback != INSIDE
+    assert call["argv"] == [PY, "-x"] and call["timeout_s"] is None and call["env"] == {"A": "1"}
+    assert [(str(m.host), m.inside, m.writable) for m in call["mounts"]] == [("/opt/app", "/opt/app", False)]
+    [e] = services.exposed
+    assert (e.port, e.reach, e.target) == (9000, "home", loopback)
+
+
+async def test_a_config_with_problems_never_spawns(monkeypatch):
+    from types import SimpleNamespace
+    from app.nodes.base import NodeError
+    from app.nodes.builtin import app_service
+
+    sb = _HostSandbox()
+    monkeypatch.setattr(app_service, "get_sandbox", lambda: sb)
+    with pytest.raises(NodeError, match="absolute"):
+        await AppService().run(SimpleNamespace(services=object()), {}, _cfg(program="app"))
+    assert sb.calls == []
+
+
+# --- runs, in the real sandbox ----------------------------------------------
+
+SERVER = (
+    "import http.server, sys, time\n"
+    "class H(http.server.BaseHTTPRequestHandler):\n"
+    "    def do_GET(self):\n"
+    "        body = b'hello from the app'\n"
+    "        self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers()\n"
+    "        self.wfile.write(body)\n"
+    "    def log_message(self, *a): pass\n"
+    "srv = http.server.HTTPServer(('0.0.0.0', int(sys.argv[1])), H)\n"
+    "print('TEAMAI-EVENT {\"ready\": true}', flush=True) if '--event' in sys.argv else None\n"
+    "srv.serve_forever()\n"
+)
+NEVER = "import time\nprint('starting', flush=True)\ntime.sleep(3600)\n"
+
+
+class _Cfg(BaseModel):
+    pass
+
+
+class Sink(NodeType):
+    name = "sink"
+    title = "Sink"
+    family = "test"
+    inputs = [Port("events", "any")]
+    Config = _Cfg
+
+    def __init__(self, seen: list):
+        self.seen = seen
+
+    async def run(self, ctx, inputs, config):
+        if inputs.get("events") is not None:
+            self.seen.append(inputs["events"])
+        return {}
+
+
+@pytest.fixture
+async def setup(tmp_path):
+    tag = secrets.token_hex(4)
+    settings = Settings(data_dir=tmp_path / "data", sandbox_slice=f"teamai-sbxtest-{tag}.slice",
+                        sandbox_unit_prefix=f"teamai-sbxtest-{tag}-")
+    sb = await app.sandbox.start_sandbox(settings)
+    if not sb.available:
+        pytest.skip(f"sandbox unavailable: {sb.reason}")
+    if not sb.network:
+        pytest.skip(sb.network_reason)
+    previous = app.sandbox.get_sandbox()
+    app.sandbox.set_sandbox(sb)
+    store = RunStore(tmp_path / "runs.sqlite")
+    await store.open()
+    seen: list = []
+    registry = Registry()
+    register_builtin(registry)
+    registry.register(Sink(seen))
+    m = RunManager(registry, store, Catalog(Settings().models_yaml), _keys())
+    gate = CodeGate()
+    await gate.load(store)
+    m.code_gate = gate
+
+    async def approve_writes(*a, **kw):
+        return True, None
+    m.write_gate = approve_writes
+    services = ServiceManager(m, "0123456789abcdef")
+    m.service_manager = services
+    m.on_run_finished = services.on_run_finished
+    apps = tmp_path / "apps"
+    apps.mkdir()
+    (apps / "server.py").write_text(SERVER)
+    (apps / "never.py").write_text(NEVER)
+    yield m, services, sb, apps, seen
+    await m.shutdown()
+    await services.close()
+    await store.close()
+    app.sandbox.set_sandbox(previous)
+    await sb.sweep()
+    subprocess.run(["systemctl", "--user", "stop", sb.slice], capture_output=True)
+
+
+def _units(sb) -> str:
+    return subprocess.run(["systemctl", "--user", "list-units", "--all", "--no-legend", f"{sb.prefix}*"],
+                          capture_output=True, text=True).stdout.strip()
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+async def _workflow(m, config: dict, *, sink=False) -> Workflow:
+    nodes = [Node(id="app", type="app_service", config=config)]
+    edges = []
+    if sink:
+        nodes.append(Node(id="sink", type="sink"))
+        edges.append(Edge(id="e", source="app", source_port="events", target="sink", target_port="events"))
+    wf = Workflow(name="A", slug="a", nodes=nodes, edges=edges)
+    await m.code_gate.approve_workflow(wf, m.registry, "owner")
+    return wf
+
+
+async def _until(pred, timeout=30.0):
+    async with asyncio.timeout(timeout):
+        while not await pred():
+            await asyncio.sleep(0.05)
+
+
+async def _serving(m, run_id):
+    async def ok():
+        live = m._live.get(run_id)
+        if live is None:
+            raise AssertionError(f"the run ended: {await _failures(m, run_id)}")
+        return live.scheduler.status == "serving"
+    await _until(ok)
+
+
+async def _finished(m, run_id):
+    async def done():
+        return not m.is_live(run_id)
+    await _until(done)
+    return await m.run_store.get_run(run_id)
+
+
+async def _failures(m, run_id):
+    return [e.payload.get("error") for e in await m.run_store.events(run_id) if e.type == "node_failed"]
+
+
+def _get(url: str) -> bytes:
+    with urllib.request.urlopen(url, timeout=5) as r:
+        return r.read()
+
+
+def _connects(port: int) -> bool:
+    try:
+        socket.create_connection(("127.0.0.1", port), 1).close()
+        return True
+    except OSError:
+        return False
+
+
+@pytest.mark.real_sandbox
+async def test_an_app_serves_its_port_and_the_run_is_serving(setup):
+    m, services, sb, apps, _ = setup
+    outside = _free_port()
+    wf = await _workflow(m, {"program": PY, "args": ["-I", str(apps / "server.py"), str(INSIDE)], "port": INSIDE,
+                             "mounts": [str(apps)], "expose": [{"port": outside, "reach": "machine"}]})
+    record = await m.start(wf)
+    await _serving(m, record.id)
+    [started] = [e for e in await m.run_store.events(record.id) if e.type == "service_started"]
+    address = started.payload["addresses"]["address"]
+    assert address.startswith("http://127.0.0.1:") and address != f"http://127.0.0.1:{INSIDE}"
+    assert await asyncio.to_thread(_get, address) == b"hello from the app"
+    assert await asyncio.to_thread(_get, f"http://127.0.0.1:{outside}") == b"hello from the app"
+    assert _units(sb)
+
+    await services.stop(record.id, "app", "stopped by you")
+    run = await _finished(m, record.id)
+    assert run.status == "completed"
+    loopback = int(address.rsplit(":", 1)[1])
+    assert not await asyncio.to_thread(_connects, loopback)
+    assert not await asyncio.to_thread(_connects, outside)
+    assert _units(sb) == ""
+
+
+@pytest.mark.real_sandbox
+async def test_an_app_that_never_listens_fails_within_its_timeout_and_is_killed(setup):
+    m, _, sb, apps, _ = setup
+    wf = await _workflow(m, {"program": PY, "args": ["-I", str(apps / "never.py")], "port": INSIDE,
+                             "mounts": [str(apps)], "start_timeout_s": 2})
+    began = time.monotonic()
+    record = await m.start(wf)
+    run = await _finished(m, record.id)
+    took = time.monotonic() - began
+    assert run.status == "failed"
+    [error] = await _failures(m, record.id)
+    # pasta answers the host port from the start, so a bare connect would have passed at once
+    assert error.startswith(f"the app did not listen on port {INSIDE} within 2 s"), error
+    assert f"0.0.0.0:{INSIDE}" in error
+    assert 2 <= took < 15, took
+    assert _units(sb) == ""
+
+
+@pytest.mark.real_sandbox
+async def test_an_app_bound_to_loopback_inside_is_told_to_bind_every_address(setup):
+    m, _, sb, apps, _ = setup
+    (apps / "local.py").write_text(SERVER.replace("'0.0.0.0'", "'127.0.0.1'"))
+    wf = await _workflow(m, {"program": PY, "args": ["-I", str(apps / "local.py"), str(INSIDE)], "port": INSIDE,
+                             "mounts": [str(apps)], "start_timeout_s": 2})
+    record = await m.start(wf)
+    assert (await _finished(m, record.id)).status == "failed"
+    [error] = await _failures(m, record.id)
+    assert f"must listen on 0.0.0.0:{INSIDE} inside the sandbox" in error
+    assert _units(sb) == ""
+
+
+@pytest.mark.real_sandbox
+async def test_an_app_that_exits_before_it_listens_fails_with_its_output(setup):
+    m, _, sb, apps, _ = setup
+    (apps / "crash.py").write_text("import sys\nsys.stderr.write('no config file\\n')\nsys.exit(4)\n")
+    wf = await _workflow(m, {"program": PY, "args": ["-I", str(apps / "crash.py")], "port": INSIDE,
+                             "mounts": [str(apps)], "start_timeout_s": 30})
+    began = time.monotonic()
+    record = await m.start(wf)
+    assert (await _finished(m, record.id)).status == "failed"
+    assert time.monotonic() - began < 15
+    [error] = await _failures(m, record.id)
+    assert "exited with code 4" in error and "no config file" in error, error
+    assert _units(sb) == ""
+
+
+@pytest.mark.real_sandbox
+async def test_an_event_line_starts_a_downstream_round(setup):
+    m, services, _, apps, seen = setup
+    wf = await _workflow(m, {"program": PY, "args": ["-I", str(apps / "server.py"), str(INSIDE), "--event"],
+                             "port": INSIDE, "mounts": [str(apps)]}, sink=True)
+    record = await m.start(wf)
+    await _serving(m, record.id)
+
+    async def got():
+        return seen == [{"ready": True}]
+    await _until(got)
+    await services.stop(record.id, "app", "stopped by you")
+    assert (await _finished(m, record.id)).status == "completed"
