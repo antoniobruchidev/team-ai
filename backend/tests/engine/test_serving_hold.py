@@ -32,16 +32,36 @@ async def _serve(ctx, inputs):
     return {}
 
 
-async def _sink(ctx, inputs):
-    return {}
+async def _pass(ctx, inputs):
+    return {"events": inputs["events"]}
+
+
+async def _kick(ctx, inputs):
+    return {"events": 0}
+
+
+async def _tick(ctx, inputs):
+    return {"n": (inputs.get("n") or 0) + 1}
 
 
 class Harness:
     def __init__(self):
         self.registry = Registry()
         events = Port("events", "any")
+        self.seen_values = []
+        self.gate = None  # an asyncio.Event the sink waits on, when set
+
+        async def sink(ctx, inputs):
+            if self.gate is not None:
+                await self.gate.wait()
+            self.seen_values.append(inputs["events"])
+            return {}
+
         self.registry.register(_T("serve", [], [events], _serve))
-        self.registry.register(_T("sink", [events], [], _sink))
+        self.registry.register(_T("sink", [events], [], sink))
+        self.registry.register(_T("pass", [events], [events], _pass))
+        self.registry.register(_T("kick", [], [events], _kick))
+        self.registry.register(_T("tick", [events, Port("n", "any", required=False)], [Port("n", "any")], _tick))
         self.events = []
         self.seen = asyncio.Event()
 
@@ -139,3 +159,81 @@ async def test_stop_releases_every_hold():
     async with asyncio.timeout(2):
         assert await task == "stopped"
     assert h.of_type("run_finished")[-1][1] == {"status": "stopped", "reason": "stopped by you"}
+
+
+async def test_service_rounds_skip_the_cap_all_the_way_down():
+    h = Harness()
+    s = h.scheduler(
+        [("svc", "serve"), ("a", "pass"), ("b", "sink")],
+        [("svc", "events", "a", "events"), ("a", "events", "b", "events")],
+        max_iterations_per_node=2,
+    )
+    task = asyncio.create_task(s.run())
+    await h.until(lambda: h.of_type("node_finished", "svc"))
+    for i in range(5):
+        await s.service_event("svc", "events", i)
+        await h.until(lambda: len(h.of_type("node_finished", "b")) == i + 1)
+    assert h.of_type("node_failed") == []
+    assert h.seen_values == [0, 1, 2, 3, 4]
+    s.release("svc")
+    async with asyncio.timeout(2):
+        assert await task == "completed"
+
+
+async def test_a_loop_not_downstream_of_a_hold_still_hits_the_cap():
+    h = Harness()
+    s = h.scheduler(
+        [("svc", "serve"), ("k", "kick"), ("t", "tick")],
+        [("k", "events", "t", "events"), ("t", "n", "t", "n")],
+        max_iterations_per_node=2,
+    )
+    async with asyncio.timeout(2):
+        assert await s.run() == "failed"
+    assert [e[1] for e in h.of_type("node_failed", "t")] == [{"error": "max iterations (2) exceeded"}]
+
+
+async def test_each_record_gets_its_own_round_while_downstream_is_busy():
+    h = Harness()
+    h.gate = asyncio.Event()
+    s = h.scheduler([("svc", "serve"), ("sink", "sink")], [("svc", "events", "sink", "events")])
+    task = asyncio.create_task(s.run())
+    await h.until(lambda: h.of_type("node_finished", "svc"))
+    await s.service_event("svc", "events", 0)  # returns once sink has launched with 0
+    sends = [asyncio.create_task(s.service_event("svc", "events", i)) for i in (1, 2, 3)]
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert not any(t.done() for t in sends)  # sink still busy with 0: back-pressure
+    h.gate.set()
+    async with asyncio.timeout(2):
+        await asyncio.gather(*sends)
+    await h.until(lambda: len(h.seen_values) == 4)
+    assert h.seen_values == [0, 1, 2, 3]
+    s.release("svc")
+    async with asyncio.timeout(2):
+        assert await task == "completed"
+
+
+async def test_a_waiting_service_event_returns_when_the_run_stops():
+    h = Harness()
+    h.gate = asyncio.Event()
+    s = h.scheduler([("svc", "serve"), ("sink", "sink")], [("svc", "events", "sink", "events")])
+    task = asyncio.create_task(s.run())
+    await h.until(lambda: h.of_type("node_finished", "svc"))
+    await s.service_event("svc", "events", 0)
+    send = asyncio.create_task(s.service_event("svc", "events", 1))
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert not send.done()
+    s.stop("stopped by you")
+    async with asyncio.timeout(2):
+        await send
+        assert await task == "stopped"
+
+
+async def test_a_service_event_for_an_unknown_node_is_ignored():
+    h = Harness()
+    s, task = await _held(h)
+    await s.service_event("gone", "events", 1)
+    s.release("svc")
+    async with asyncio.timeout(2):
+        assert await task == "completed"
