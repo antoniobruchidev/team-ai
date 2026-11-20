@@ -719,6 +719,26 @@ describe('Proposals with tests', () => {
     expect(api.approveProposal).toHaveBeenCalledWith(4)
   })
 
+  it('a group proposal names the nodes, says nothing inside changes, and is approved plainly', async () => {
+    const grouping = {
+      ...code(6), kind: 'group' as const, code: null,
+      body: { nodes: ['grab', 'review'], title: 'Stills', why: 'the canvas is crowded' },
+    }
+    serve([grouping])
+    vi.mocked(api.proposal).mockResolvedValue(grouping)
+    vi.mocked(api.approveProposal).mockResolvedValue({ ...grouping, status: 'approved' })
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /group 2 nodes into Stills/ }))
+    const nodes = within(await screen.findByRole('list', { name: 'Nodes' }))
+    expect(nodes.getAllByRole('listitem').map((l) => l.textContent)).toEqual(['grab', 'review'])
+    expect(screen.getByText('Nothing inside changes: every node runs as before.')).toBeInTheDocument()
+    expect(screen.getByText('the canvas is crowded')).toBeInTheDocument()
+    expect(screen.queryByText('Secrets')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect(api.approveProposal).toHaveBeenCalledWith(6)
+  })
+
   it('a waiting test can be approved from the panel', async () => {
     serve([])
     vi.mocked(api.services).mockResolvedValue({

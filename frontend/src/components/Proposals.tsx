@@ -197,6 +197,7 @@ function what(p: Proposal): string {
   if (p.kind === 'limits') return 'change the spending limits'
   if (p.kind === 'registry') return 'sort library nodes into the registry'
   if (p.kind === 'sites') return `Sites of ${p.body.service}`
+  if (p.kind === 'group') return `group ${p.body.nodes?.length ?? 0} nodes into ${p.body.title}`
   const { spec, replaces, node_id } = p.body
   if (p.kind === 'master' && spec)
     return replaces == null
@@ -362,6 +363,32 @@ function SitesFacts({ proposal }: { proposal: Proposal }) {
         <dd>{lines('Old sites', was)}</dd>
         <dt>Reason</dt>
         <dd>{reason}</dd>
+      </dl>
+    </>
+  )
+}
+
+/** A group proposal: the nodes that go into one plain box. Nothing inside changes, so there is no code or test. */
+function GroupFacts({ proposal }: { proposal: Proposal }) {
+  const { nodes = [], title, why } = proposal.body
+  return (
+    <>
+      <div className="pp-title">{`Group into ${title}`}</div>
+      <dl className="pp-facts">
+        <dt>Workflow</dt>
+        <dd>{proposal.workflow_slug}</dd>
+        <dt>Nodes</dt>
+        <dd>
+          <ul aria-label="Nodes" className="pp-sites">
+            {nodes.map((x) => (
+              <li key={x}>{x}</li>
+            ))}
+          </ul>
+        </dd>
+        <dt>Inside</dt>
+        <dd>Nothing inside changes: every node runs as before.</dd>
+        <dt>Why</dt>
+        <dd>{why}</dd>
       </dl>
     </>
   )
@@ -536,6 +563,8 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
         <RegistryFacts proposal={proposal} />
       ) : proposal.kind === 'sites' ? (
         <SitesFacts proposal={proposal} />
+      ) : proposal.kind === 'group' ? (
+        <GroupFacts proposal={proposal} />
       ) : (
         <>
           <dl className="pp-facts">

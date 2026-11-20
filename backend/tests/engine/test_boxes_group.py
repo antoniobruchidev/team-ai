@@ -2,7 +2,7 @@ import pytest
 from pydantic import BaseModel
 
 from app.engine.boxes import (
-    GROUP_TYPE, BoxInput, BoxOutput, InnerGraph, UnpackError, group, ungroup,
+    GROUP_TYPE, BoxInput, BoxOutput, InnerGraph, UnpackError, group, ungroup, unpack,
 )
 from app.engine.graph import Edge, Node, Position, Workflow
 from app.nodes.base import NodeType, Port
@@ -192,6 +192,27 @@ def test_group_refuses_tool_wires_back_wires_and_never_inside_types(registry):
     ]:
         wf = wf_of([*base, node(nid, ntype, title=title)], plain)
         assert refusal(wf, ["l1", nid]) == copy
+
+
+def test_group_lets_a_back_wire_to_the_operator_cross_and_keeps_its_mark(registry):
+    # A tool and its review: the review's answer goes back to the Operator on a back wire.
+    before = wf_of(
+        [node("op", "operator"), node("l1", "llm"), node("l2", "llm")],
+        [edge("op", "x", "l1", "input"), edge("l1", "text", "l2", "input"),
+         edge("l2", "text", "op", "review", id="b1", back=True)])
+    grouped, box_id = group(before, ["l1", "l2"], registry)
+    g = InnerGraph.model_validate(by_id(grouped, box_id).config)
+    assert g.outputs == [BoxOutput(name="text", type="text", node="l2", port="text")]
+    out = next(e for e in grouped.edges if e.id == "b1")
+    assert (out.source, out.source_port, out.target, out.target_port, out.back) == (box_id, "text", "op", "review", True)
+
+    after = ungroup(grouped, box_id, registry)
+    assert sorted(after.edges, key=lambda e: e.id) == sorted(before.edges, key=lambda e: e.id)
+
+    # A run opens the box: the review's wire reaches the Operator as a back wire again.
+    flat = unpack(grouped, registry).workflow
+    assert {(e.source, e.target, e.target_port, e.back) for e in flat.edges if e.target == "op"} == {
+        (f"{box_id}.l2", "op", "review", True)}
 
 
 def test_ungroup_puts_the_nodes_back_wired_as_they_were(registry):

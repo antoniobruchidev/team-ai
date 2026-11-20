@@ -225,6 +225,17 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                 ("service", "sites", "reason")),
         True,
     ),
+    "propose_group": (
+        "Ask the owner to put nodes of this workflow into one plain box, as the canvas's Group does: "
+        "every node runs as before, nothing is tested or published. nodes: two or more node ids; wires "
+        "that cross the box's edge become its ports, and a back wire to you stays a back wire. The "
+        "Operator node, the goal, loops and Storage stay outside, and no tool wire may cross. Keep a box "
+        "to one step of the work, such as a tool and its review: the owner refuses a box that is too big. "
+        "title: the box's name. why: what it tidies. The answer arrives as a proposal wake.",
+        _schema({"nodes": {"type": "array", "items": _STR}, "title": _STR, "why": _STR},
+                ("nodes", "title", "why")),
+        True,
+    ),
     "run_test": (
         "Run one node on its own before proposing it: spec is draft code (same fields as propose_node, "
         "never published), library {name, version} for an approved one, or master (a master node spec: "
@@ -249,7 +260,7 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
     "get_box": (
         "A box's inner graph (nodes, wires, inputs and outputs): the node is a group or a master node of "
         "this workflow. Also says whether it is published and its registry name. Read it before you test "
-        "or propose a box; you never group nodes on the canvas yourself.",
+        "or propose a box. You never group nodes on the canvas yourself: propose_group asks the owner.",
         _schema({"node": _STR}, ("node",)), False),
     "get_test": ("A test's inputs, expected and actual outputs, each output's match, the sites it reached "
                  "(connections and bytes), the node's log tail, its cost and status.",
@@ -750,6 +761,10 @@ class HarnessMcp:
     async def tool_propose_sites(self, service: str, sites: list, reason: str) -> dict:
         return await self._req("POST", f"{self._wf_path}/proposals", json={
             "kind": "sites", "service": service, "sites": sites, "reason": reason})
+
+    async def tool_propose_group(self, nodes: list, title: str, why: str) -> dict:
+        return await self._req("POST", f"{self._wf_path}/proposals", json={
+            "kind": "group", "nodes": nodes, "title": title, "why": why})
 
     async def tool_run_test(
         self, inputs: dict, expected: dict, spec: dict | None = None, library: dict | None = None,

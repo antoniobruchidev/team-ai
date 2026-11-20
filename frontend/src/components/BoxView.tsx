@@ -14,6 +14,7 @@ import {
 import { memo, useCallback, useEffect, useMemo, useState, type MouseEvent } from 'react'
 import { api } from '../api/client'
 import { GROUP_TYPE, isBox, toFlowEdges, type HarnessFlowNode } from '../store/flow'
+import { useWindows } from '../store/windows'
 import { BOX_SEP, boxKey, useWorkflow, type NodePorts } from '../store/workflow'
 import type { InnerGraph, NodeTypeInfo, WfNode, Workflow } from '../types'
 import HarnessEdge from './edges/HarnessEdge'
@@ -164,13 +165,18 @@ function Inside() {
 
   const openInner = useCallback(
     (node: ViewNode) => {
-      if (node.type !== 'harness' || !isBox(node.data.node, node.data.info)) return
+      if (node.type !== 'harness' || !isBox(node.data.node, node.data.info)) return false
       void useWorkflow.getState().openBox(node.id.slice(prefix.length))
+      return true
     },
     [prefix],
   )
   const onNodeDoubleClick = useCallback((_e: MouseEvent, node: ViewNode) => openInner(node), [openInner])
-  const onNodeClick = useCallback((e: MouseEvent, node: ViewNode) => isTap(e) && openInner(node), [openInner])
+  const onNodeClick = useCallback((e: MouseEvent, node: ViewNode) => {
+    if (isTap(e) && openInner(node)) return
+    // A Display or Picker inside opens its window, as on the canvas: its run id is the path id.
+    if (node.type === 'harness' && ['display', 'picker'].includes(node.data.node.type)) useWindows.getState().openDisplay(node.id)
+  }, [openInner])
   const onContextMenu = useCallback((e: MouseEvent | globalThis.MouseEvent) => {
     e.preventDefault()
     setMenu({ x: e.clientX, y: e.clientY })

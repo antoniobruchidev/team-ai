@@ -82,7 +82,8 @@ A node proposal from the Operator carries a test: the Operator runs the draft on
 
 A master node is a box of approved nodes and their wires, used as one node. Group nodes on the canvas into a box, test it, and publish it to the library.
 
-- The Operator reads a box with `get_box`, tests it whole with `run_test` and proposes it with `propose_master_node`. It never groups nodes on the canvas itself. A proposal names either a box already in the workflow or the nodes to group.
+- Group refuses a selection that a tool wire crosses, and keeps the Operator, the goal, loops and Storage outside. A back wire from a node inside to the Operator, such as a review Display's answer, crosses: it leaves the box on an output and still wakes the Operator.
+- The Operator never groups nodes on the canvas itself. It asks with `propose_group` for a plain box (nothing tested or published; Approve groups the nodes as they are then), or reads a box with `get_box`, tests it whole with `run_test` and proposes it with `propose_master_node`. A master proposal names either a box already in the workflow or the nodes to group.
 - A proposal needs a passing test of exactly its spec. Any change means a new test.
 - Approving publishes the master node, and also each changed inner node as its own next version and each nested group as a master node of its own. The page lists every version number it will publish.
 - Keep boxes small. A big box is hard to read and to check, so refuse it and ask the Operator to split it.

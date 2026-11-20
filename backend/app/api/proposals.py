@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 from app.api.identity import Principal, principal, require_owner, require_write
 from app.library.proposals import (
-    CodeProposal, LimitsProposal, MasterProposal, NodeProposal, ProposalDecided, ProposalError,
+    CodeProposal, GroupProposal, LimitsProposal, MasterProposal, NodeProposal, ProposalDecided, ProposalError,
     ProposalNotFound, RegistryProposal, SitesProposal,
 )
 
@@ -36,6 +36,10 @@ class SitesBody(SitesProposal):
     kind: Literal["sites"]
 
 
+class GroupBody(GroupProposal):
+    kind: Literal["group"]
+
+
 class Approval(BaseModel):
     # A master proposal: the numbers the approving page showed (the row's `body.versions`).
     versions: dict | None = None
@@ -47,7 +51,7 @@ class Rejection(BaseModel):
 
 @router.post("/workflows/{slug}/proposals", status_code=201)
 async def submit(
-    slug: str, body: Annotated[CodeBody | NodeBody | MasterBody | LimitsBody | RegistryBody | SitesBody,
+    slug: str, body: Annotated[CodeBody | NodeBody | MasterBody | LimitsBody | RegistryBody | SitesBody | GroupBody,
                 Field(discriminator="kind")],
     request: Request, p: Principal = Depends(require_write()),
 ) -> dict:

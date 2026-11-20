@@ -155,6 +155,14 @@ class LimitsProposal(LimitsRequest):
     reason: str = Field(min_length=1, max_length=2000)
 
 
+class GroupProposal(BaseModel):
+    """Nodes of the proposing workflow put into one plain box, as the owner's Group does: no node
+    changes, so no test. The owner refuses a box that is too big."""
+    nodes: list[str] = Field(min_length=2, max_length=200)
+    title: str = Field(min_length=1, max_length=TITLE_MAX)
+    why: str = Field(min_length=1, max_length=2000)
+
+
 class SitesProposal(BaseModel):
     """New sites for a service in the catalog: the hosts a test of a node using it may reach."""
     service: str
@@ -441,6 +449,8 @@ class ProposalService:
             return await self._submit_sites(slug, SitesProposal.model_validate(body))
         elif kind == "master":
             return await self._submit_master(slug, MasterProposal.model_validate(body))
+        elif kind == "group":
+            return await self._submit_group(slug, GroupProposal.model_validate(body))
         else:
             raise ProposalError(f"unknown proposal kind {kind!r}")
         case = proposal.case
@@ -1038,6 +1048,46 @@ class ProposalService:
         ok = sum(1 for c in outputs if c["ok"])
         return f"Test #{proposal.test_id} passed: {ok}/{len(outputs)} outputs as expected. "
 
+    def _grouped(self, slug: str, proposal: GroupProposal) -> tuple[Workflow, str]:
+        """The proposing workflow as it is now with the nodes grouped, and the box id; refused with
+        the canvas's own reason (a node gone, the Operator node, a tool wire across)."""
+        try:
+            return group(self._load(slug), proposal.nodes, self.registry, title=_flat(proposal.title))
+        except UnpackError as exc:
+            raise ProposalError(str(exc))
+
+    async def _submit_group(self, slug: str, proposal: GroupProposal) -> dict:
+        wf, box = self._grouped(slug, proposal)
+        why = _flat(proposal.why)
+        if not why:
+            raise ProposalError("say why: give the reason for the box")
+        inside = InnerGraph.model_validate(next(x for x in wf.nodes if x.id == box).config).nodes
+        names = ", ".join(f"{_flat(x.title, TITLE_MAX)} ({x.id})" if x.title else x.id for x in inside)
+        head = (f"wants to group nodes {names} into one box, {_flat(proposal.title, TITLE_MAX)}. "
+                "Nothing inside changes: every node runs as before. Why: ")
+        # the escalation puts `[slug] ` before the text; the Why is cut, never a node
+        room = MAX_TEXT - PAGE_RESERVE - len(slug) - 3 - len(head)
+        if room < 1:
+            raise ProposalError("too many nodes to show on one page: propose a smaller box")
+        id = await self.run_store.proposal_add(slug, "group", proposal.model_dump(mode="json"), None)
+        await self.escalations.open(slug, head + clip(why, room), kind="proposal", ref=id)
+        return {"id": id, "status": "pending"}
+
+    def _apply_group(self, row: dict) -> dict:
+        """Groups the nodes in the workflow as it is at approval; a node gone since is a reject."""
+        slug = row["workflow_slug"]
+        stored = self._load(slug)
+        wf, box = self._grouped(slug, GroupProposal.model_validate(row["body"]))
+        wf, issues = validate(wf, self.registry)
+        if errors := [i for i in issues if i.level == "error"]:
+            raise ProposalError(f"the workflow would not be valid: {errors[0].message}")
+        wf = wf.model_copy(update={"revision": stored.revision + 1})
+        self.workflow_store.save(wf)
+        if self.workflow_bus is not None:
+            self.workflow_bus.publish(slug, {"type": "workflow_changed", "revision": wf.revision, "by": "owner",
+                                             "workflow": wf.model_dump(mode="json")})
+        return {"box": box}
+
     async def _submit_sites(self, slug: str, proposal: SitesProposal) -> dict:
         have = self.services.find(proposal.service) if self.services is not None else None
         if have is None:
@@ -1518,6 +1568,8 @@ class ProposalService:
             return None
         if row["kind"] == "master":
             return await self._apply_master(row, versions=versions, page=page)
+        if row["kind"] == "group":
+            return self._apply_group(row)
         proposal = _StoredNodeProposal.model_validate(row["body"])
         spec = proposal.spec
         async with self.library_lock:

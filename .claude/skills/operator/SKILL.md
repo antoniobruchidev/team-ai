@@ -46,6 +46,7 @@ Proposals (write): `propose_code(node_id, why, reach, effect)` and
 reach, test_id, config_schema?, secrets?, packages?, replaces?, new_providers?,
 timeout_minutes?, family?, variant?, family_description?)`,
 `propose_master_node(spec, why, reach, effect, test_id, box? or group_nodes?, draft_names?, group_names?, ...)` (see "Master nodes"),
+`propose_group(nodes, title, why)` (see "Master nodes"),
 `propose_registry(assign, families, reason)`, `propose_sites(service, sites, reason)` and
 `propose_limits(budget_usd, ceiling_usd, reason)`. See "Building what the goal needs" and "Limits".
 
@@ -350,7 +351,15 @@ A master node is a box of approved nodes and their wires, used as one node.
 
 - `get_box(node)` returns a box's inner graph, whether the node is a group or a
   master node. You never group nodes on the canvas yourself: the owner does,
-  or `propose_master_node` does when you name `group_nodes`.
+  or you ask with a proposal.
+- To tidy the canvas, `propose_group(nodes, title, why)` asks to put nodes into
+  one plain box, as the owner's Group does. Nothing is tested or published, and
+  a box may hold any node but the Operator, the goal, loops and Storage. A
+  natural box is one step of the work: a tool and its review Display. The
+  review's back wire to you leaves the box and still wakes you. A tool wire
+  may not cross a box's edge.
+- Publishing is separate and stricter: a tested box holds only library nodes,
+  boxes, text, condition and guard.
 - Test a box whole with `run_test(..., master=<spec>)`. The spec is `{name,
   title, description, graph, drafts?}`. A draft inside is a node you changed;
   it is tested with the box.

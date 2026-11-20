@@ -501,7 +501,7 @@ export interface LibraryVersionFull {
 export interface Proposal {
   id: number
   workflow_slug: string
-  kind: 'code' | 'node' | 'master' | 'limits' | 'registry' | 'sites'
+  kind: 'code' | 'node' | 'master' | 'limits' | 'registry' | 'sites' | 'group'
   body: {
     /** Absent on a limits or registry proposal. */
     case?: ProposalCase
@@ -522,6 +522,10 @@ export interface Proposal {
     assign?: Record<string, { family: string; variant: string }>
     families?: Record<string, string>
     /** A registry proposal, as the registry stood when it was made: the entries it moves, the descriptions it changes. */
+    /** A group proposal: the nodes it puts into one plain box, the box's title and why. */
+    nodes?: string[]
+    title?: string
+    why?: string
     /** A sites proposal: the service, the sites it wants, and (as stored) the sites it had. */
     service?: string
     sites?: string[]

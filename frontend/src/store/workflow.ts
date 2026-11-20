@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { ApiError, api, type BoxData } from '../api/client'
 import { connectWorkflow, type RunConnection } from '../api/ws'
 import type {
+  InnerGraph,
   NodeTypeInfo,
   PortInfo,
   ValidationIssue,
@@ -125,6 +126,19 @@ const label = (n: WfNode) => n.title || n.id
 /** The id path of the open box as the backend and run events spell it: `outer.inner`. */
 export const BOX_SEP = '.'
 export const boxKey = (path: string[]) => path.join(BOX_SEP)
+
+/** A node by its run id: a canvas id, or a path `<box>.<inner>` read through each group's inside
+ * and, for a published box, the inside the canvas read when it was opened. Undefined when unknown. */
+export function findNode(wf: Workflow | null | undefined, openBoxes: Record<string, BoxData>, id: string): WfNode | undefined {
+  const parts = id.split(BOX_SEP)
+  let nodes = wf?.nodes
+  for (let i = 0; ; i++) {
+    const node = nodes?.find((n) => n.id === parts[i])
+    if (!node || i === parts.length - 1) return node
+    const inside = node.type === 'group' ? (node.config as unknown as InnerGraph) : openBoxes[boxKey(parts.slice(0, i + 1))]?.graph
+    nodes = inside?.nodes
+  }
+}
 
 /** What a breadcrumb calls a box: its registry name when published, its title otherwise. */
 export const boxName = (id: string, box: BoxData | undefined) =>

@@ -29,6 +29,7 @@ import Inspector from '../components/Inspector'
 import TopBar from '../components/TopBar'
 import { clearMasterGraphs } from '../components/nodes/NodeNotices'
 import { initialRunData, useRun } from '../store/run'
+import { useWindows } from '../store/windows'
 import { useWorkflow } from '../store/workflow'
 import type { NodeTypeInfo, PortInfo, WfNode, Workflow } from '../types'
 
@@ -185,6 +186,18 @@ describe('opening a box', () => {
     await screen.findByText('send reference')
     expect(flowNode('b1.render').querySelector('.hnode')!.className).toContain('node-running')
     expect(flowNode('b1.send').querySelector('.hnode')!.className).not.toContain('node-running')
+  })
+
+  it('a click on a Display inside opens its window under its path id', async () => {
+    const review = node('rev', 'display', 'Review')
+    const graph = { ...OUTER.graph, nodes: [...OUTER.graph.nodes, review] }
+    vi.mocked(api.box).mockResolvedValueOnce({ ...OUTER, graph })
+    useWindows.setState({ displays: [] })
+    await act(() => useWorkflow.getState().openBox('b1'))
+    canvas()
+    await screen.findByText('Review')
+    fireEvent.click(flowNode('b1.rev'))
+    expect(useWindows.getState().displays).toEqual(['b1.rev'])
   })
 
   it('a nested box opens by double-click inside', async () => {

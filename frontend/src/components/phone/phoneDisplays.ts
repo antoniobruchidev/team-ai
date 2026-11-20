@@ -1,19 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
 import { useRun, type PendingInput } from '../../store/run'
 import { useWindows } from '../../store/windows'
-import { useWorkflow } from '../../store/workflow'
+import { findNode, useWorkflow } from '../../store/workflow'
 
 /** The phone has no cards to click, so a Display node waiting for one of its buttons opens its own window.
  *  Once per wait: a window the owner closed stays closed until the node waits again. */
+const wf = () => useWorkflow.getState().workflow
+const boxes = () => useWorkflow.getState().openBoxes
+
 export function usePhoneDisplays(): void {
   const pendingInputs = useRun((s) => s.pendingInputs)
-  const nodes = useWorkflow((s) => s.workflow?.nodes)
   const opened = useRef(new Set<PendingInput>())
   useEffect(() => {
     for (const w of pendingInputs) {
       if (opened.current.has(w)) continue
       opened.current.add(w)
-      if (Array.isArray(w.schema.enum) && ['display', 'picker'].includes(nodes?.find((n) => n.id === w.nodeId)?.type ?? '')) {
+      if (Array.isArray(w.schema.enum) && ['display', 'picker'].includes(findNode(wf(), boxes(), w.nodeId)?.type ?? '')) {
         useWindows.getState().openDisplay(w.nodeId)
       }
     }

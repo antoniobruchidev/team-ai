@@ -88,7 +88,7 @@ The canvas menu gains two commands, and one existing command changes meaning.
 
 | Command | What it does |
 |---|---|
-| **Group** | On a selection of two or more nodes. The selected nodes become one box at once, in this workflow only. Data wires that crossed the selection's edge become the box's inputs and outputs. No test and no approval: the nodes inside keep their own approvals and gates. *(My call.)* Group refuses a selection that a tool edge or a loop's back edge crosses, and one that includes the Operator node, and says which wire or node is in the way. A Storage node in the selection stays outside (see Storage). |
+| **Group** | On a selection of two or more nodes. The selected nodes become one box at once, in this workflow only. Data wires that crossed the selection's edge become the box's inputs and outputs. No test and no approval: the nodes inside keep their own approvals and gates. *(My call.)* Group refuses a selection that a tool edge or a loop's back edge crosses, and one that includes the Operator node, and says which wire or node is in the way. A back wire from a node inside to the Operator crosses: it leaves the box on an output that keeps its back mark *(owner, 2026-11-20: the Operator must be able to back-wire a box to itself; tool wires stay refused)*. The Operator asks for a plain group with `propose_group`, approved like any proposal. A Storage node in the selection stays outside (see Storage). |
 | **Ungroup** | On a box. Its inner nodes come back onto the canvas, wired as they were, and the box goes. |
 | **Remove** | Takes the box, and everything in it, off this canvas. It never deletes anything from the library. |
 

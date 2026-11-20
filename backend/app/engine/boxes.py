@@ -337,7 +337,9 @@ def _port_type(node: Node, port: str, registry: Registry, *, output: bool) -> Po
 def group(wf: Workflow, node_ids: list[str], registry: Registry, *, title: str = "") -> tuple[Workflow, str]:
     """Put the selected nodes into one new `group` box at the selection's centre. Data wires that
     cross the selection's edge become the box's inputs and outputs; a Storage node stays outside,
-    still wired. Returns the new workflow and the box id."""
+    still wired. A back wire from a selected node to the Operator crosses too, as an output whose
+    wire keeps its back mark; tool wires and other back wires are refused. Returns the new
+    workflow and the box id."""
     nodes = {n.id: n for n in wf.nodes}
     if missing := [nid for nid in node_ids if nid not in nodes]:
         raise UnpackError(f"no node {missing[0]}")
@@ -353,7 +355,9 @@ def group(wf: Workflow, node_ids: list[str], registry: Registry, *, title: str =
     for e in crossing:
         if e.kind == "tool":
             raise UnpackError(f"a tool wire crosses the selection: {e.id}")
-        if _is_back_edge(e, nodes):
+        # A back wire from inside to the Operator is how a step inside reports back: it leaves
+        # the box on an output that keeps its back mark. Any other back wire stays a loop's.
+        if _is_back_edge(e, nodes) and not (e.source in inside and nodes[e.target].type == "operator"):
             raise UnpackError(f"a loop's back wire crosses the selection: {e.id}")
 
     box_id = _new_id(GROUP_TYPE, set(nodes))
