@@ -1133,6 +1133,19 @@ class ProposalService:
         self._serving_node(row["workflow_slug"], proposal)
         self.runs.service_manager.stop_at(proposal.run_id, proposal.node_id, proposal.minutes * MINUTE_S)
 
+    async def service_stopped(self, run_id: str, node_id: str) -> None:
+        """A service stopped (any reason, the run's end too): its pending stop proposals are
+        rejected, so the owner is not reminded of a stop that no longer applies."""
+        for row in await self.run_store.proposal_list(None, "pending"):
+            body = row["body"] or {}
+            if (row["kind"] != "service_stop" or body.get("run_id") != run_id
+                    or body.get("node_id") != node_id or row["id"] in self._deciding):
+                continue
+            try:
+                await self.decide(row["id"], False, "the service already stopped", "system")
+            except ProposalDecided:
+                pass  # decided meanwhile
+
     async def _submit_sites(self, slug: str, proposal: SitesProposal) -> dict:
         have = self.services.find(proposal.service) if self.services is not None else None
         if have is None:

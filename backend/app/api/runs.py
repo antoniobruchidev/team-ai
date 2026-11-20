@@ -79,7 +79,8 @@ async def start_run(slug: str, body: StartRequest, request: Request) -> dict:
             raise HTTPException(404, "parent run not found")
         if parent.workflow_slug != slug:
             raise HTTPException(404, "parent run not found")  # a run of another workflow
-    if any(live.scheduler.status == "serving" for live in _manager(request).live_runs(slug)):
+    services = _services(request)  # a run holding a service refuses, waiting, paused or serving
+    if services is not None and any(services.has_services(live.run_id) for live in _manager(request).live_runs(slug)):
         raise HTTPException(409, "a run of this workflow is serving: stop it first")
     try:
         record = await _manager(request).start(wf, **body.model_dump())

@@ -14,6 +14,8 @@ import json
 import logging
 import os
 import shutil
+import time
+from datetime import datetime, timezone
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
@@ -59,6 +61,7 @@ class _Entry:
     stopping: bool = False
     tasks: list[asyncio.Task] = field(default_factory=list)
     timer: asyncio.Task | None = None  # a timed stop, cancelled when the service stops another way
+    stop_at: float | None = None  # when the timed stop fires (epoch seconds)
 
 
 async def machine_addresses() -> list[str]:
@@ -93,6 +96,8 @@ class ServiceManager:
         self.install_id = install_id
         self.addresses: Callable[[], Awaitable[list[str]]] = machine_addresses  # tests replace it
         self._services: dict[tuple[str, str], _Entry] = {}
+        # told (run_id, node_id) once a service has stopped for good: by a stop, a crash or the run's end
+        self.on_stopped: Callable[[str, str], Awaitable[None]] | None = None
 
     async def start(self, ctx: NodeContext, service: Service, *, exposed: list[Exposure]) -> dict[str, str]:
         """Own the service: open its ports, hold the run, watch its events and exit. On any failure
@@ -133,13 +138,13 @@ class ServiceManager:
             return
         await self._halt(entry)
         live = self.manager.live_run(run_id) if self.manager is not None else None
-        if live is None:
-            return
-        try:
-            await self.manager._emit(live, "service_stopped", {"reason": reason}, node_id, entry.iteration)
-        except Exception:  # noqa: BLE001 - the hold must still be released
-            log.exception("run %s: could not record service_stopped for %s", run_id, node_id)
-        live.scheduler.release(node_id)
+        if live is not None:
+            try:
+                await self.manager._emit(live, "service_stopped", {"reason": reason}, node_id, entry.iteration)
+            except Exception:  # noqa: BLE001 - the hold must still be released
+                log.exception("run %s: could not record service_stopped for %s", run_id, node_id)
+            live.scheduler.release(node_id)
+        await self._stopped(run_id, node_id)
 
     async def on_run_finished(self, live, event) -> None:
         """A service never outlives its run."""
@@ -187,16 +192,24 @@ class ServiceManager:
             await _quietly(self.stop(run_id, node_id, TIMED_STOP_REASON), f"the timed stop of {node_id}")
 
         entry.timer = asyncio.create_task(fire())
+        entry.stop_at = time.time() + delay_s
 
     def serves(self, run_id: str, node_id: str) -> bool:
         """Whether this node of the run has a service running."""
         return (run_id, node_id) in self._services
 
+    def has_services(self, run_id: str) -> bool:
+        """Whether the run holds any running service, whatever its scheduler status."""
+        return any(rid == run_id for rid, _ in self._services)
+
     def services(self, run_id: str) -> list[dict]:
-        """The run's running services: their addresses, requests so far and exposed ports."""
+        """The run's running services: their addresses, requests so far, exposed ports and when a
+        timed stop fires (ISO 8601, UTC; None without one)."""
         return [{"node_id": entry.node_id, "addresses": dict(entry.service.addresses),
                  "requests": sum(p.count for p in entry.proxies),
-                 "exposed": [{"port": p.exposure.port, "reach": p.exposure.reach} for p in entry.proxies]}
+                 "exposed": [{"port": p.exposure.port, "reach": p.exposure.reach} for p in entry.proxies],
+                 "stop_at": None if entry.stop_at is None
+                 else datetime.fromtimestamp(entry.stop_at, timezone.utc).isoformat()}
                 for (rid, _), entry in self._services.items() if rid == run_id]
 
     def requests(self, run_id: str, node_id: str) -> int:
@@ -261,6 +274,11 @@ class ServiceManager:
             del self._services[(entry.run_id, entry.node_id)]
         await self._halt(entry)
         scheduler.release(entry.node_id, failed=True, error=error)
+        await self._stopped(entry.run_id, entry.node_id)
+
+    async def _stopped(self, run_id: str, node_id: str) -> None:
+        if self.on_stopped is not None:
+            await _quietly(self.on_stopped(run_id, node_id), f"telling that service {node_id} stopped")
 
 
 async def _quietly(aw, what: str) -> None:

@@ -1,8 +1,9 @@
 """A run that serves: one at a time per workflow, its services listed on the run, and Stop service."""
 
 import socket
+import time
 
-from runs_helpers import save, start, wait_status
+from runs_helpers import edge, save, start, wait_status
 from serving_fake import Serve
 
 
@@ -12,11 +13,28 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def serving_flow(client, *ids, port=None):
+REFUSED = "a run of this workflow is serving: stop it first"
+
+
+def serving_flow(client, *ids, port=None, more=(), edges=()):
     client.app.state.registry.register(Serve())
     nodes = [{"id": i, "type": "serve", "title": f"Web {i}", "config": {"port": port} if port else {}}
              for i in ids]
-    return save(client, "Flow", nodes, [])
+    return save(client, "Flow", [*nodes, *more], list(edges))
+
+
+ASK = {"id": "ask", "type": "human_input", "config": {"prompt": "Approve?"}}
+
+
+def _holds_service(client, run_id):
+    return client.app.state.services.has_services(run_id)
+
+
+def _until(pred, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while not pred():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.02)
 
 
 def _stopped(client, run_id):
@@ -30,10 +48,11 @@ def test_a_second_run_is_refused_while_one_serves(client):
     run = start(client, "flow")
     body = wait_status(client, run["id"], "serving")
     assert body["services"] == [{"node_id": "srv", "addresses": {"address": "http://127.0.0.1:9"},
-                                 "requests": 0, "exposed": [{"port": port, "reach": "machine"}]}]
+                                 "requests": 0, "exposed": [{"port": port, "reach": "machine"}],
+                                 "stop_at": None}]
 
     r = client.post("/api/workflows/flow/runs", json={})
-    assert r.status_code == 409 and r.json()["detail"] == "a run of this workflow is serving: stop it first"
+    assert r.status_code == 409 and r.json()["detail"] == REFUSED
 
     assert client.post(f"/api/runs/{run['id']}/services/srv/stop").status_code == 202
     done = wait_status(client, run["id"], "completed", "failed", "stopped")
@@ -72,3 +91,38 @@ def test_an_operator_of_another_workflow_cannot_stop_a_service(client, operator)
     r = type(operator)(client, "other").post(f"/api/runs/{run['id']}/services/srv/stop")
     assert r.status_code == 403
     assert client.post(f"/api/runs/{run['id']}/services/srv/stop").status_code == 202
+
+
+def test_a_run_holding_a_service_refuses_a_second_run_while_it_waits(client):
+    serving_flow(client, "srv", more=[ASK])
+    run = start(client, "flow")
+    _until(lambda: _holds_service(client, run["id"]))
+    wait_status(client, run["id"], "waiting")  # the human input is open: it waits, it is not "serving"
+    r = client.post("/api/workflows/flow/runs", json={})
+    assert r.status_code == 409 and r.json()["detail"] == REFUSED
+    client.post(f"/api/runs/{run['id']}/stop")
+
+
+def test_a_paused_run_holding_a_service_refuses_a_second_run(client):
+    py = {"id": "py", "type": "python_code", "config": {"code": "result = inputs['input']"}}
+    serving_flow(client, "srv", more=[py], edges=[edge(1, "srv", "address", "py", "input")])
+    run = start(client, "flow", step=True)  # the goal's step, then a pause
+    wait_status(client, run["id"], "paused")
+    assert client.post(f"/api/runs/{run['id']}/step").status_code == 202  # srv's step, then a pause before py
+    _until(lambda: _holds_service(client, run["id"]))
+    wait_status(client, run["id"], "paused")
+    r = client.post("/api/workflows/flow/runs", json={})
+    assert r.status_code == 409 and r.json()["detail"] == REFUSED
+    client.post(f"/api/runs/{run['id']}/stop")
+
+
+def test_a_live_run_without_services_does_not_refuse_a_second_run(client):
+    save(client, "Flow", [ASK], [])
+    run = start(client, "flow")
+    wait_status(client, run["id"], "waiting")
+    start(client, "flow")
+    client.post(f"/api/runs/{run['id']}/stop")
+
+
+def test_stopping_a_service_of_an_unknown_run_is_404(client):
+    assert client.post("/api/runs/no-such-run/services/srv/stop").status_code == 404
