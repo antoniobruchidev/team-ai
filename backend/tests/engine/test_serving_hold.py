@@ -310,3 +310,29 @@ async def test_an_apply_that_disconnects_the_target_frees_a_waiting_service_even
     s.release("svc")
     async with asyncio.timeout(2):
         assert await task == "completed"
+
+
+async def test_a_stop_during_a_service_event_never_leaves_it_waiting():
+    h = Harness()
+    blocked, unblock = asyncio.Event(), asyncio.Event()
+    plain_emit = h.emit
+
+    async def emit(type_, payload, node_id, iteration):
+        if type_ == "service_event":
+            blocked.set()
+            await unblock.wait()
+        await plain_emit(type_, payload, node_id, iteration)
+
+    h.emit = emit
+    s = h.scheduler([("svc", "serve"), ("sink", "sink")], [("svc", "events", "sink", "events")])
+    task = asyncio.create_task(s.run())
+    await h.until(lambda: h.of_type("node_finished", "svc"))
+    send = asyncio.create_task(s.service_event("svc", "events", 1))
+    async with asyncio.timeout(2):
+        await blocked.wait()
+    s.stop("stopped by you")
+    async with asyncio.timeout(2):
+        assert await task == "stopped"  # the loop's finally has released every waiter
+    unblock.set()
+    assert await asyncio.wait_for(send, timeout=1) is None
+    assert s._consumed == {}

@@ -256,6 +256,10 @@ class Scheduler:
             iteration = self._iterations[node_id]
             stored = await self._store(node_id, iteration, {port: value})
             await self._emit("service_event", {"port": port, "value": stored[port]}, node_id, iteration)
+            # A stop (and the loop's final release of waiters) may have landed during those awaits:
+            # a future made now would never be resolved. Nothing below awaits until the waits.
+            if self._gone(node_id) or self._failed:
+                return
             loop = asyncio.get_running_loop()
             waits = []
             for target, target_port in self._downstream.get((node_id, port), []):
