@@ -390,6 +390,20 @@ async def test_only_event_lines_reach_a_downstream_node(setup, fake):
     assert seen == [{"n": 1}, {"n": 2}]  # never once with None at the container's start
 
 
+async def test_logs_that_end_while_the_container_runs_fail_the_node(setup, fake):
+    m, _ = setup
+    (fake / "image").touch()
+    (fake / "listen").touch()
+    record = await _start(m, {"image": IMAGE, "ports": [8080], "network": True})
+    await _serving(m, record.id)
+    (fake / "logs-end").touch()  # `podman logs -f` ends; the container is still up
+    run = await _finished(m, record.id)
+    assert run.status == "failed"
+    [error] = await _failures(m, record.id)
+    assert "reading the service's output failed" in error and "logs ended" in error, error
+    assert ["rm", "-f", container_name(INSTALL, record.id, "web")] in _calls(fake)
+
+
 async def test_a_run_rechecks_podman_when_it_was_not_set_up(monkeypatch):
     checks = []
 

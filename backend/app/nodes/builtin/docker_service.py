@@ -175,8 +175,16 @@ class PodmanContainer:
     def tail_text(self) -> str:
         return self.output.tail_text() if self.output is not None else ""
 
-    def lines(self) -> AsyncIterator[str]:
-        return self.output.lines()
+    async def lines(self) -> AsyncIterator[str]:
+        """The container's log lines. `podman logs -f` ending while the container still runs is a broken
+        stream (nobody would read its output again): it raises, so the manager fails the node. Ending
+        with the container, it just ends (the exit watch reports the exit)."""
+        async for line in self.output.lines():
+            yield line
+        if self._waiter is not None:
+            await asyncio.wait({self._waiter}, timeout=END_S)
+        if not self.exited():
+            raise RuntimeError("the container's logs ended while it still runs")
 
     async def wait_exit(self) -> int:
         return await asyncio.shield(self._waiter)
