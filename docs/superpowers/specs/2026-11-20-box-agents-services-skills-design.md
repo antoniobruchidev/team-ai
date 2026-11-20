@@ -87,7 +87,7 @@ Then the Operator skill is rewritten for how things work now.
   root-equivalent access. Containers get no host network. A port binds only as approved, on
   127.0.0.1, and the harness proxy is the only way in. In Part 1 a container with ports needs
   network on, and network on includes the home network: outbound blocking for containers is a
-  follow-up; the approval page shows "network: on" (it does not yet say the home network is included). Part 1 has no Storage mounts for containers.
+  follow-up; the approval page shows "network: on. home network: on". Part 1 has no Storage mounts for containers.
   Setup is `sudo scripts/setup-operator-user.sh --podman`, once. The Docker node keeps its name. Podman runs the same
   images, though a few images may behave differently.
 - **App node.** It runs as code nodes run: in the same sandbox, the same way. It reaches only
