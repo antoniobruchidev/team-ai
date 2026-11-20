@@ -265,8 +265,8 @@ class NodeContext:
     def cancelled(self) -> bool:
         return self._live.stopped
 
-    def hold(self) -> None:
-        self._live.scheduler.hold(self.node_id)
+    def hold(self) -> bool:
+        return self._live.scheduler.hold(self.node_id)
 
     @property
     def slug(self) -> str:
@@ -862,6 +862,10 @@ class RunManager:
 
     def is_live(self, run_id: str) -> bool:
         return run_id in self._live
+
+    def live_run(self, run_id: str) -> _LiveRun | None:
+        """The live run with this id (its scheduler included), or None once it has ended."""
+        return self._live.get(run_id)
 
     def live_using_type(self, type_name: str) -> list[str]:
         """Ids of live runs whose graph has a node of this type: a box's type, or one inside it."""

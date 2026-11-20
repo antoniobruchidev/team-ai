@@ -39,6 +39,8 @@ class FakeService:
 
     async def lines(self):
         while (line := await self.queue.get()) is not None:
+            if isinstance(line, Exception):
+                raise line  # the stream itself broke
             yield line
 
 
@@ -174,6 +176,42 @@ async def test_an_event_line_reaches_the_scheduler_as_a_service_event(setup):
     assert run.status == "completed"
     assert svc.stops >= 1
     assert [e.payload for e in await _events(m, record.id, "service_stopped", "svc")] == [{"reason": "stopped by you"}]
+
+
+async def test_a_bad_event_line_is_skipped_and_the_watch_goes_on(setup):
+    m, services, prepared, _, seen = setup
+    svc = prepared["svc"] = FakeService()
+    record = await m.start(_wf("svc"))
+    await _serving(m, record.id)
+    await svc.queue.put("TEAMAI-EVENT nope")
+    await svc.queue.put("TEAMAI-EVENT " + "[" * 100_000 + "]" * 100_000)  # too deep to parse
+    await svc.queue.put('TEAMAI-EVENT {"ok": true}')
+
+    async def got():
+        return seen == [{"ok": True}]
+    await _until(got)
+    await _serving(m, record.id)  # the sink's round ends; the service still serves
+    assert svc.stops == 0
+    await services.stop(record.id, "svc", "stopped by you")
+    assert (await _finished(m, record.id)).status == "completed"
+
+
+async def test_a_broken_output_stream_fails_the_node(setup):
+    m, services, prepared, exposed, _ = setup
+    svc = prepared["svc"] = FakeService()
+    port = _free_port()
+    exposed["svc"] = [Exposure(port=port, reach="machine", target=_free_port())]
+    record = await m.start(_wf("svc", sink=False))
+    await _serving(m, record.id)
+    await svc.queue.put(ValueError("Separator is found, but chunk is longer than limit"))
+    run = await _finished(m, record.id)
+    assert run.status == "failed"
+    [failed] = await _events(m, record.id, "node_failed", "svc")
+    assert failed.payload["error"] == (
+        "reading the service's output failed: Separator is found, but chunk is longer than limit")
+    assert svc.stops >= 1
+    assert not await _connects(port)
+    assert services._services == {}
 
 
 async def test_a_crash_after_start_fails_the_node_and_leaves_nothing_running(setup):

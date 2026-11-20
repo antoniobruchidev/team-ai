@@ -161,6 +161,17 @@ async def test_stop_releases_every_hold():
     assert h.of_type("run_finished")[-1][1] == {"status": "stopped", "reason": "stopped by you"}
 
 
+async def test_hold_says_whether_it_was_taken():
+    h = Harness()
+    s, task = await _held(h)
+    assert s.hold("svc") is True
+    s.stop("stopped by you")
+    assert s.hold("svc") is False  # a stopping run takes no new hold
+    async with asyncio.timeout(2):
+        assert await task == "stopped"
+    assert s.hold("svc") is False
+
+
 async def test_service_rounds_skip_the_cap_all_the_way_down():
     h = Harness()
     s = h.scheduler(

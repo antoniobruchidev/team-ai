@@ -102,8 +102,9 @@ class RunContext(Protocol):
 
     def cancelled(self) -> bool: ...
 
-    def hold(self) -> None:
-        """Keep the run live (serving) after this node returns, until its service is released."""
+    def hold(self) -> bool:
+        """Keep the run live (serving) after this node returns, until its service is released.
+        False when refused: the run is stopping, ending or finished."""
         ...
 
     async def memory_get(self, key: str) -> Any: ...

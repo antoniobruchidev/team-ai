@@ -98,7 +98,7 @@ class ServiceManager:
         key = (ctx.run_id, ctx.node_id)
         proxies: list[ReachProxy] = []
         try:
-            live = self.manager._live.get(ctx.run_id)
+            live = self.manager.live_run(ctx.run_id)
             if live is None:
                 raise RuntimeError("the run is no longer live")
             old = self._services.pop(key, None)
@@ -115,8 +115,7 @@ class ServiceManager:
             await _quietly(service.stop(), "stopping a service that failed to start")
             raise
         entry = _Entry(ctx.run_id, ctx.node_id, ctx.iteration, service, proxies)
-        ctx.hold()
-        if ctx.node_id not in live.scheduler._holds:  # refused: the run is stopping or ending
+        if not ctx.hold():  # refused: the run is stopping or ending
             await self._halt(entry)
             raise RuntimeError("the run is ending; the service was stopped")
         self._services[key] = entry
@@ -131,7 +130,7 @@ class ServiceManager:
         if entry is None or entry.stopping:
             return
         await self._halt(entry)
-        live = self.manager._live.get(run_id) if self.manager is not None else None
+        live = self.manager.live_run(run_id) if self.manager is not None else None
         if live is None:
             return
         try:
@@ -202,14 +201,17 @@ class ServiceManager:
                     continue
                 try:
                     value: Any = json.loads(line[len(EVENT_PREFIX):])
-                except ValueError:
-                    log.warning("run %s: service %s printed an event that is not JSON", entry.run_id, entry.node_id)
-                    continue
-                await scheduler.service_event(entry.node_id, "events", value)
+                    await scheduler.service_event(entry.node_id, "events", value)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001 - one bad line is skipped, the watch goes on
+                    log.warning("run %s: service %s: event line skipped (%s: %s)",
+                                entry.run_id, entry.node_id, type(e).__name__, e)
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 - a broken stream is not a crash; the exit watcher decides
+        except Exception as e:  # noqa: BLE001 - nobody would read the output again: fail the node
             log.exception("run %s: reading service %s's output failed", entry.run_id, entry.node_id)
+            await self._fail(entry, scheduler, f"reading the service's output failed: {e}")
 
     async def _watch_exit(self, entry: _Entry, scheduler) -> None:
         try:
@@ -219,12 +221,16 @@ class ServiceManager:
         except Exception as e:  # noqa: BLE001
             log.exception("run %s: waiting on service %s failed", entry.run_id, entry.node_id)
             code = f"unknown ({type(e).__name__})"
+        await self._fail(entry, scheduler, f"the service exited with code {code}")
+
+    async def _fail(self, entry: _Entry, scheduler, error: str) -> None:
+        """The service broke on its own: stop what is left of it and fail the node. Not after a stop began."""
         if entry.stopping:
             return
         if self._services.get((entry.run_id, entry.node_id)) is entry:
             del self._services[(entry.run_id, entry.node_id)]
         await self._halt(entry)
-        scheduler.release(entry.node_id, failed=True, error=f"the service exited with code {code}")
+        scheduler.release(entry.node_id, failed=True, error=error)
 
 
 async def _quietly(aw, what: str) -> None:

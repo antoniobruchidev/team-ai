@@ -221,12 +221,14 @@ class Scheduler:
         self._operator_event.set()
         self._resume.set()
 
-    def hold(self, node_id: str) -> None:
-        """Keep the run live (serving) after node_id finishes, until release(node_id)."""
+    def hold(self, node_id: str) -> bool:
+        """Keep the run live (serving) after node_id finishes, until release(node_id).
+        False (and no hold) once the run is stopped, ending or finished."""
         if self._stopped or self._final is not None or self._ending:
-            return
+            return False
         self._holds.add(node_id)
         self._held_reach = None
+        return True
 
     def release(self, node_id: str, *, failed: bool = False, error: str | None = None) -> None:
         """End node_id's hold. failed: report node_failed with error and fail the run."""
