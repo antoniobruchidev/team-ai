@@ -67,11 +67,16 @@ def _passthrough_sandbox(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_real_podman(monkeypatch):
-    """An app booted on a machine with Podman set up would sweep through sudo: tests never do."""
+def _no_real_podman(request, monkeypatch):
+    """An app booted on a machine with Podman set up would sweep, or check Podman, through sudo: tests
+    never do, except those marked real_podman."""
+    if request.node.get_closest_marker("real_podman"):
+        return
     import app.serving.manager
+    import app.serving.podman
 
     monkeypatch.setattr(app.serving.manager, "WRAPPER", "/nonexistent/teamai-podman")
+    monkeypatch.setattr(app.serving.podman, "WRAPPER", "/nonexistent/teamai-podman")
 
 
 @pytest.fixture

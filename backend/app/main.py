@@ -27,6 +27,7 @@ from app.library.registry_index import RegistryIndex
 from app.library.store import LibraryStore
 from app.library.tester import Tester
 from app.nodes.builtin import register_builtin
+from app.nodes.builtin import docker_service
 from app.nodes.builtin.codespace import CodespaceNode
 from app.nodes.builtin.image_edit import ImageEdit
 from app.nodes.builtin.video_render import VideoRender
@@ -283,6 +284,7 @@ async def lifespan(app: FastAPI):
             resend = asyncio.create_task(wake.run_resend_loop())
             timer = asyncio.create_task(escalations.run_loop())
             pods_timer = asyncio.create_task(pods_lifecycle())
+            podman_check = asyncio.create_task(docker_service.podman_status())  # cached for problems()
             await app.state.telegram.start()
             await check_live()
             process_start = app.state.codespaces.now()
@@ -303,6 +305,7 @@ async def lifespan(app: FastAPI):
             await app.state.transcriber.aclose()
             await _cancel(timer)
             await _cancel(pods_timer)
+            await _cancel(podman_check)
             await app.state.services.close()
             await run_limits.close()
             await proposal_service.close()

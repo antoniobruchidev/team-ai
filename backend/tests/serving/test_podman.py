@@ -34,7 +34,8 @@ def test_run_args_names_the_container_and_passes_env():
 
 
 def test_podman_argv_goes_through_the_wrapper_as_the_operator_user():
-    assert podman_argv(["ps"]) == ["sudo", "-n", "-u", "harness-operator", "--", WRAPPER, "ps"]
+    assert podman_argv(["ps"]) == ["sudo", "-n", "-u", "harness-operator", "--", podman.WRAPPER, "ps"]
+    assert WRAPPER == "/usr/local/libexec/teamai-podman"  # the real one (tests point podman.WRAPPER away)
 
 
 def test_run_args_refuses_a_port_without_a_host_port():

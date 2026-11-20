@@ -4,6 +4,7 @@ from app.nodes.builtin.app_service import AppService
 from app.nodes.builtin.codespace import CodespaceNode
 from app.nodes.builtin.condition import Condition
 from app.nodes.builtin.display import Display
+from app.nodes.builtin.docker_service import DockerService
 from app.nodes.builtin.goal import Goal
 from app.nodes.builtin.guard import Guard
 from app.nodes.builtin.human_input import HumanInput
@@ -21,7 +22,7 @@ from app.nodes.group import GroupNodeType
 from app.nodes.registry import Registry
 
 # Later tasks append their node classes here.
-BUILTIN_NODES: list[type] = [Goal, Text, Condition, Loop, HumanInput, PythonCode, LlmCall, Operator, Guard, Display, Picker, CodespaceNode, Storage, VideoRender, ImageEdit, Unhost, AppService]
+BUILTIN_NODES: list[type] = [Goal, Text, Condition, Loop, HumanInput, PythonCode, LlmCall, Operator, Guard, Display, Picker, CodespaceNode, Storage, VideoRender, ImageEdit, Unhost, AppService, DockerService]
 
 
 def register_builtin(registry: Registry) -> None:
