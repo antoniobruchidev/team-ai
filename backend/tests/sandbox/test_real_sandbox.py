@@ -383,3 +383,60 @@ async def test_a_no_network_run_reaches_its_local_service_and_nothing_else(make_
             server.close()
             await server.wait_closed()
     assert out == {"result": ["ping", "refused"]}
+
+
+async def test_inbound_port_answers_and_nothing_goes_out(make_sandbox):
+    """A service with no network: the host's loopback reaches it, it reaches nothing. Measured here: pasta's
+    forward arrives on the namespace's own address, so a service bound to 127.0.0.1 inside is reset; the App node
+    must tell apps to bind 0.0.0.0 (the namespace is private, the port is only forwarded from the host's loopback)."""
+    bind = "0.0.0.0"
+    sb = await make_sandbox()
+    if not sb.network:
+        pytest.skip(sb.network_reason)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    host_listener = socket.socket()
+    host_listener.bind(("127.0.0.1", 0))
+    host_listener.listen()
+    host_port = host_listener.getsockname()[1]
+    code = (
+        "import socket, struct, sys\n"
+        f"srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
+        f"srv.bind(({bind!r}, {port})); srv.listen(); srv.settimeout(40)\n"
+        "gw = None\n"
+        "for line in open('/proc/net/route').read().splitlines()[1:]:\n"
+        "    f = line.split()\n"
+        "    if f[1] == '00000000': gw = socket.inet_ntoa(struct.pack('<L', int(f[2], 16)))\n"
+        f"for host, p in [('192.0.2.1', 80), ('1.1.1.1', 443), (gw, 80), ('127.0.0.1', {host_port})]:\n"
+        "    if host is None: continue\n"
+        "    try:\n"
+        "        socket.create_connection((host, p), 2); print('reached', host, flush=True)\n"
+        "    except OSError: print('blocked', host, flush=True)\n"
+        "while True:\n"
+        "    conn, _ = srv.accept(); data = conn.recv(100); print('got', data, flush=True)\n"
+        "    conn.sendall(data.upper()); conn.close(); print('served', flush=True)\n"
+    )
+    spawned = await sb.spawn([PY, "-I", "-c", code], python=PY, limits=Limits(), network=False, mounts=[],
+                             timeout_s=60, inbound_ports=[port])
+    reply, errors = None, []
+    try:
+        for _ in range(100):
+            try:
+                with socket.create_connection(("127.0.0.1", port), 2) as c:
+                    c.settimeout(5)
+                    c.sendall(b"ping")
+                    reply = c.recv(100)
+                if reply:
+                    break
+            except OSError as e:
+                errors.append(repr(e))
+            await asyncio.sleep(0.3)
+    finally:
+        host_listener.close()
+        await spawned.kill()
+    out, err = (b.decode() for b in await spawned.proc.communicate())
+    print(out)
+    assert reply == b"PING", out + err + str(errors[-3:])
+    assert "reached" not in out, out
+    assert out.count("blocked") >= 3 and "served" in out, out

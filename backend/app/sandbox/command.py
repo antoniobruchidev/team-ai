@@ -57,7 +57,8 @@ def host_port_rules(lan: bool, hosts: list[str], ports: list[int]) -> str:
     return LAN_HEAD + accept + drop + ("" if lan else LAN_DROP) + LAN_TAIL
 
 
-# Runs as root of pasta's namespace, before bwrap: unless the LAN is open, the nft rules above drop
+# Runs as root of pasta's namespace, before bwrap (used with network, or with inbound ports and no network,
+# where the rules are the drop-all of INBOUND_ONLY_RULES and there are no routes): unless the LAN is open, the nft rules above drop
 # the home network; then every host address gets a blackhole route, so code reaches the internet but
 # never this machine through one of its own addresses (LAN open or not). A node with host_ports gets
 # accept rules for those TCP ports on the host addresses and a drop for the rest instead of the routes. Any failure exits 125 before
@@ -92,6 +93,9 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
                   lan: bool = False, nft: str = "nft", host_ports: list[int] | None = None,
                   inbound_ports: list[int] | None = None) -> list[str]:
     """argv run in a transient service with the limits, seeing only the system, its Python and mounts."""
+    for port in inbound_ports or []:
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            raise ValueError(f"inbound port must be an integer from 1 to 65535, got {port!r}")
     if lan and not network:
         raise ValueError("lan needs network")
     if host_ports and not network:
