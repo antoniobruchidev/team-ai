@@ -14,12 +14,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from pydantic import BaseModel
 
 from app.config import Settings
 from app.engine.codegate import CodeGate
-from app.engine.graph import Node, Workflow
+from app.engine.graph import Edge, Node, Workflow
 from app.engine.runner import RunManager
-from app.nodes.base import NodeError
+from app.nodes.base import NodeError, NodeType, Port
 from app.nodes.builtin import docker_service, register_builtin
 from app.nodes.builtin.docker_service import DockerConfig, DockerService, container_name
 from app.nodes.registry import Registry
@@ -327,6 +328,60 @@ async def test_a_listening_container_serves_and_a_crash_fails_the_node(setup, fa
     assert run.status == "failed"
     assert await _failures(m, record.id) == ["the service exited with code 3"]
     assert ["rm", "-f", name] in _calls(fake)
+
+
+class _Empty(BaseModel):
+    pass
+
+
+class _Sink(NodeType):
+    name = "sink"
+    title = "Sink"
+    family = "test"
+    inputs = [Port("events", "any")]
+    Config = _Empty
+
+    def __init__(self, seen: list):
+        self.seen = seen
+
+    async def run(self, ctx, inputs, config):
+        self.seen.append(inputs.get("events"))  # every launch, None included
+        return {}
+
+
+async def _serving(m, run_id):
+    async def serving():
+        live = m._live.get(run_id)
+        if live is None:
+            raise AssertionError(f"the run ended: {await _failures(m, run_id)}")
+        return live.scheduler.status == "serving"
+    await _until(serving)
+
+
+async def test_only_event_lines_reach_a_downstream_node(setup, fake):
+    m, services = setup
+    seen: list = []
+    m.registry.register(_Sink(seen))
+    (fake / "image").touch()
+    (fake / "listen").touch()
+    wf = Workflow(name="D", slug="d", nodes=[
+        Node(id="web", type="docker_service", config={"image": IMAGE, "ports": [8080], "network": True}),
+        Node(id="sink", type="sink")],
+        edges=[Edge(id="e", source="web", source_port="events", target="sink", target_port="events")])
+    await m.code_gate.approve_workflow(wf, m.registry, "owner")
+    record = await m.start(wf)
+    await _serving(m, record.id)
+    await asyncio.sleep(0.3)  # anything the node's own finish delivers has launched by now
+    (fake / "events.tmp").write_text('TEAMAI-EVENT {"n": 1}\nTEAMAI-EVENT {"n": 2}\n')
+    (fake / "events.tmp").rename(fake / "events")
+
+    async def both():
+        return len(seen) >= 2
+    await _until(both)
+    await asyncio.sleep(0.3)
+    await services.stop(record.id, "web", "stopped by you")
+    assert (await _finished(m, record.id)).status == "completed"
+    assert seen == [{"n": 1}, {"n": 2}]  # never once with None at the container's start
 
 
 async def test_a_run_rechecks_podman_when_it_was_not_set_up(monkeypatch):

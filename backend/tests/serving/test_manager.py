@@ -63,7 +63,7 @@ class Serve(NodeType):
         if ctx.node_id == "late":
             ctx.stop_run("stopped by you")
         addresses = await ctx.services.start(ctx, self.prepared[ctx.node_id], exposed=self.exposed.get(ctx.node_id, []))
-        return {"address": addresses["address"], "events": None}
+        return {"address": addresses["address"]}
 
 
 class Sink(NodeType):

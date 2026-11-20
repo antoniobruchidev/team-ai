@@ -209,7 +209,9 @@ class AppService(NodeType):
         except BaseException:
             await asyncio.shield(app.stop())
             raise
-        return {"address": addresses["address"], "events": None}
+        # No `events` here: a value on it (even None) would launch every node wired to it. Events come
+        # from the service, through the manager.
+        return {"address": addresses["address"]}
 
     async def _wait_listening(self, app: SandboxedApp, loopback: int, config: AppConfig) -> None:
         deadline = time.monotonic() + config.start_timeout_s

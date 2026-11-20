@@ -273,8 +273,9 @@ class DockerService(NodeType):
         except BaseException:
             await asyncio.shield(container.stop())
             raise
+        # No `events` here: a value on it (even None) would launch every node wired to it.
         return {"address": addresses.get("address", ""),
-                "addresses": {k: v for k, v in addresses.items() if k != "address"}, "events": None}
+                "addresses": {k: v for k, v in addresses.items() if k != "address"}}
 
     async def _ensure_image(self, image: str) -> None:
         """Pull the image when it is missing: the harness's own network use, not the container's."""

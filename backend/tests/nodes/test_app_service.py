@@ -264,8 +264,7 @@ class Sink(NodeType):
         self.seen = seen
 
     async def run(self, ctx, inputs, config):
-        if inputs.get("events") is not None:
-            self.seen.append(inputs["events"])
+        self.seen.append(inputs.get("events"))  # every launch, None included
         return {}
 
 
@@ -452,10 +451,11 @@ async def test_an_event_line_starts_a_downstream_round(setup):
     await _serving(m, record.id)
 
     async def got():
-        return seen == [{"ready": True}]
+        return {"ready": True} in seen
     await _until(got)
     await services.stop(record.id, "app", "stopped by you")
     assert (await _finished(m, record.id)).status == "completed"
+    assert seen == [{"ready": True}]  # the sink ran only for the event, never at the app's start
 
 
 @pytest.mark.real_sandbox

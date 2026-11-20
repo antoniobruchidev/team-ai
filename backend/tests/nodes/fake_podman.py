@@ -4,7 +4,8 @@ Every call appends its args as a JSON line to STATE_DIR/argv.log. `run -d` start
 process on the published host port that, like a rootless forwarder with nothing listening behind it,
 accepts and closes at once (or, with STATE_DIR/listen, holds connections open like a real server).
 Files in STATE_DIR steer it: image (the image is present), slow-run (run -d takes 1.5 s), fail-run
-(run -d fails), <name>.exit (the container exits with that code), <name>.removed (rm -f happened).
+(run -d fails), <name>.exit (the container exits with that code), <name>.removed (rm -f happened),
+events (logs -f prints its lines once it appears), logs-end (logs -f ends while the container runs).
 """
 import json
 import os
@@ -84,7 +85,11 @@ elif args[:2] == ["logs", "-f"]:
     print("starting the server", flush=True)
     sys.stderr.write("a warning on stderr\n")
     sys.stderr.flush()
-    while not gone(name):
+    printed = False
+    while not gone(name) and not os.path.exists(path("logs-end")):
+        if not printed and os.path.exists(path("events")):
+            print(open(path("events")).read(), end="", flush=True)
+            printed = True
         time.sleep(0.05)
 elif args[:2] == ["rm", "-f"]:
     name = args[2]
