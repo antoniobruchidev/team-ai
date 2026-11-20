@@ -205,6 +205,8 @@ const portsTimers: Record<string, ReturnType<typeof setTimeout>> = {} // pending
 let baseline: Workflow | null = null
 let inFlight: Workflow | null = null // the document a PUT is carrying right now
 let liveSync: RunConnection | null = null
+// The slug of a group or ungroup the backend is making for this canvas: its echo is ours.
+let serverEdit: string | null = null
 
 function cancelPortsRefresh(id?: string) {
   for (const key of id === undefined ? Object.keys(portsTimers) : [id]) {
@@ -403,7 +405,9 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
       if (get().dirty) return // not saved: the backend would edit an older document
     }
     if (get().workflow?.slug !== slug) return
+    const seq = editSeq // edits made while the backend works are merged in, not overwritten
     let next: Workflow
+    serverEdit = slug
     try {
       next = (await call(slug)).workflow
     } catch (err) {
@@ -416,30 +420,18 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
         set({ issues: [...get().issues, ...found] })
       } else useToasts.getState().push(err instanceof Error ? err.message : String(err))
       return
+    } finally {
+      serverEdit = null
     }
-    if (get().workflow?.slug !== slug || next.revision < get().revision) return
-    cancelPendingSave()
-    const prev = new Map((get().workflow?.nodes ?? []).map((n) => [n.id, n]))
-    const kept = new Set(next.nodes.map((n) => n.id))
-    const portsByNode: Record<string, NodePorts> = {}
-    for (const [id, ports] of Object.entries(get().portsByNode)) {
-      if (kept.has(id) && deepEqual(prev.get(id)?.config, next.nodes.find((n) => n.id === id)?.config)) portsByNode[id] = ports
-      else cancelPortsRefresh(id)
-    }
-    baseline = next
-    const selectedId = get().selectedId
-    set({
-      workflow: next,
-      revision: next.revision,
-      dirty: false,
-      portsByNode,
-      selectedId: selectedId !== null && kept.has(selectedId) ? selectedId : null,
-      issues: get().issues.filter((i) => i.node_id === null || kept.has(i.node_id)),
-    })
-    await Promise.all([
-      ...next.nodes.filter((n) => !(n.id in portsByNode)).map(refreshPorts),
-      get().refreshWaiting(),
-    ])
+    const wf = get().workflow
+    if (!wf || wf.slug !== slug) return
+    // Its echo over the socket may have been adopted already; a newer remote change wins anyway.
+    if (next.revision > get().revision) adoptRemote(wf, next)
+    const edited = editSeq !== seq
+    const kept = new Set((get().workflow?.nodes ?? []).map((n) => n.id))
+    set({ dirty: edited, issues: get().issues.filter((i) => i.node_id === null || kept.has(i.node_id)) })
+    if (edited && saveTimer === null) scheduleSave()
+    await get().refreshWaiting()
   }
 
   return {
@@ -639,6 +631,11 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
       // that revision would make our PUT fail with 409, whose merge then catches up.
       if (inFlight && m.by === 'owner' && m.revision === inFlight.revision + 1) {
         adoptSaved(m.workflow)
+        return
+      }
+      // Our own group or ungroup, echoed before the route replies: adopt it without a toast.
+      if (serverEdit === wf.slug && m.by === 'owner') {
+        adoptRemote(get().dirty ? wf : m.workflow, m.workflow)
         return
       }
       const before = baseline ?? wf

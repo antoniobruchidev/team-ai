@@ -9,6 +9,7 @@ vi.mock('../api/client', async (importOriginal) => {
 
 import { api } from '../api/client'
 import BaseNode from '../components/nodes/BaseNode'
+import { clearMasterGraphs } from '../components/nodes/NodeNotices'
 import { useLibrary } from '../store/library'
 import { boxRunStatus, initialRunData, useRun, type NodeRunState } from '../store/run'
 import { useWorkflow } from '../store/workflow'
@@ -52,6 +53,7 @@ function card(node: WfNode, info: NodeTypeInfo | undefined, inputs: PortInfo[] =
 const state = (status: NodeRunState['status']): NodeRunState => ({ status, iteration: 1, chunks: '' })
 
 beforeEach(() => {
+  clearMasterGraphs()
   vi.mocked(api.libraryVersion).mockReset()
   vi.mocked(api.libraryVersion).mockResolvedValue({ spec: { graph: graph(['text']) } as never, version: 1 })
   useWorkflow.setState({ ...useWorkflow.getInitialState(), registry: [GROUP, master(1), shout(1)] })
@@ -152,5 +154,28 @@ describe('box notices', () => {
     card(masterNode(), master(1))
     expect(screen.getByText('image[comfyui][v1] (latest v2)')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Use v2' })).toBeInTheDocument()
+  })
+
+  it('two cards of the same master version fetch its graph once', async () => {
+    useWorkflow.setState({ registry: [master(1), shout(1), shout(2)] })
+    vi.mocked(api.libraryVersion).mockResolvedValue({ spec: { graph: graph(['lib:shout@1']) } as never, version: 1 })
+    card(masterNode(), master(1))
+    card({ ...masterNode(), id: 'b2' }, master(1))
+    await vi.waitFor(() => expect(screen.getAllByText('newer inside')).toHaveLength(2))
+    expect(api.libraryVersion).toHaveBeenCalledTimes(1)
+  })
+
+  it('a failed fetch is not kept: the next card tries again', async () => {
+    useWorkflow.setState({ registry: [master(1), shout(1), shout(2)] })
+    vi.mocked(api.libraryVersion).mockRejectedValueOnce(new Error('down'))
+    vi.mocked(api.libraryVersion).mockResolvedValue({ spec: { graph: graph(['lib:shout@1']) } as never, version: 1 })
+    const first = card(masterNode(), master(1))
+    await vi.waitFor(() => expect(api.libraryVersion).toHaveBeenCalledTimes(1))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(screen.queryByText('newer inside')).toBeNull()
+    first.unmount()
+    card(masterNode(), master(1))
+    expect(await screen.findByText('newer inside')).toBeInTheDocument()
+    expect(api.libraryVersion).toHaveBeenCalledTimes(2)
   })
 })

@@ -26,9 +26,23 @@ async function pinnedInside(graph: InnerGraph | undefined, registry: NodeTypeInf
   return found
 }
 
-async function masterGraph(name: string, version: number): Promise<InnerGraph | undefined> {
-  const full = await api.libraryVersion(name, version)
-  return (full.spec as unknown as { graph?: InnerGraph }).graph
+// A library version never changes, so its graph is read once; a failed read is not kept.
+const masterGraphs = new Map<string, Promise<InnerGraph | undefined>>()
+
+/** Forgets the graphs read so far (tests). */
+export function clearMasterGraphs(): void {
+  masterGraphs.clear()
+}
+
+function masterGraph(name: string, version: number): Promise<InnerGraph | undefined> {
+  const key = `${name}@${version}`
+  let found = masterGraphs.get(key)
+  if (!found) {
+    found = api.libraryVersion(name, version).then((full) => (full.spec as unknown as { graph?: InnerGraph }).graph)
+    masterGraphs.set(key, found)
+    found.catch(() => masterGraphs.delete(key))
+  }
+  return found
 }
 
 /** The library types pinned inside a box (none for any other node). */

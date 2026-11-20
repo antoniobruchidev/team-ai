@@ -19,6 +19,7 @@ vi.mock('../api/client', async (importOriginal) => {
 vi.mock('../api/ws', () => ({ connectWorkflow: vi.fn(() => ({ close: vi.fn() })) }))
 
 import { ApiError, api } from '../api/client'
+import { useToasts } from '../store/toasts'
 import { isBackEdge, useWorkflow } from '../store/workflow'
 
 const port = (name: string, type: string, required = true, many = false): PortInfo => ({
@@ -421,16 +422,18 @@ describe('group and ungroup', () => {
   it('ungroup saves first and adopts the returned workflow', async () => {
     await setup(boxed())
     const back: Workflow = {
-      ...baseWorkflow(), revision: 6,
+      ...baseWorkflow(), revision: 7,
       nodes: [...baseWorkflow().nodes, { id: 't1', type: 'text', title: '', position: { x: 0, y: 0 }, config: {} }],
     }
     mocked.ungroupNode.mockResolvedValue({ workflow: back })
+    // as the backend does: a saved edit gets the next revision
+    mocked.saveWorkflow.mockImplementation(async (wf) => ({ workflow: { ...wf, revision: wf.revision + 1 }, issues: [] }))
     useWorkflow.getState().moveNode('b1', { x: 5, y: 5 })
     await useWorkflow.getState().ungroup('b1')
     expect(mocked.saveWorkflow).toHaveBeenCalledTimes(1)
     expect(mocked.ungroupNode).toHaveBeenCalledWith('w', 'b1')
     expect(useWorkflow.getState().workflow!.nodes.map((n) => n.id)).toEqual(['goal', 't1'])
-    expect(useWorkflow.getState().revision).toBe(6)
+    expect(useWorkflow.getState().revision).toBe(7)
   })
 
   it('a 400 shows its detail in the issues and keeps the workflow', async () => {
@@ -444,5 +447,42 @@ describe('group and ungroup', () => {
     )
     await useWorkflow.getState().ungroup('goal')
     expect(useWorkflow.getState().issues.map((i) => i.message)).toContain('bad wire')
+  })
+
+  it('the echo of our own group before the reply makes no toast and is adopted once', async () => {
+    await setup()
+    useToasts.setState({ items: [] })
+    const adopted: number[] = []
+    const unsub = useWorkflow.subscribe((st, was) => {
+      if (st.revision !== was.revision) adopted.push(st.revision)
+    })
+    mocked.groupNodes.mockImplementation(async () => {
+      useWorkflow.getState().applyRemote({ type: 'workflow_changed', revision: 5, by: 'owner', workflow: boxed() })
+      return { workflow: boxed(), box: 'b1' }
+    })
+    await useWorkflow.getState().group(['goal', 'x'])
+    unsub()
+    expect(useToasts.getState().items).toEqual([])
+    expect(adopted).toEqual([5])
+    expect(useWorkflow.getState().workflow!.nodes.map((n) => n.id)).toEqual(['goal', 'b1'])
+  })
+
+  it('an edit made while the group is in flight survives and is saved', async () => {
+    await setup()
+    mocked.groupNodes.mockImplementation(async () => {
+      useWorkflow.getState().moveNode('goal', { x: 9, y: 9 })
+      return { workflow: boxed(), box: 'b1' }
+    })
+    await useWorkflow.getState().group(['goal', 'x'])
+    const st = useWorkflow.getState()
+    expect(st.workflow!.nodes.map((n) => n.id)).toEqual(['goal', 'b1'])
+    expect(st.workflow!.nodes[0].position).toEqual({ x: 9, y: 9 })
+    expect(st.revision).toBe(5)
+    expect(st.dirty).toBe(true)
+    await vi.waitFor(() => {
+      const sent = mocked.saveWorkflow.mock.calls.map(([wf]) => wf)
+      expect(sent.some((wf) => wf.revision === 5 && wf.nodes.find((n) => n.id === 'goal')!.position.x === 9 &&
+        wf.nodes.some((n) => n.id === 'b1'))).toBe(true)
+    }, { timeout: 2000 })
   })
 })
