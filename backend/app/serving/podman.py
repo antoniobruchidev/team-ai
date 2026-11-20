@@ -45,22 +45,35 @@ def run_args(spec: ContainerSpec, *, name: str, install_id: str, run_id: str, ho
         args.append("--network=none")
     else:
         for port in spec.ports:
-            if port in host_ports:
-                args += ["-p", f"127.0.0.1:{host_ports[port]}:{port}"]
+            if port not in host_ports:
+                raise ValueError(f"no host port for container port {port}")
+            args += ["-p", f"127.0.0.1:{host_ports[port]}:{port}"]
     for key, value in spec.env.items():
         args += ["-e", f"{key}={value}"]
-    return [*args, spec.image, *spec.command]
+    return [*args, "--", spec.image, *spec.command]
+
+
+async def _podman_out(args: list[str]) -> tuple[int, str]:
+    proc = await asyncio.create_subprocess_exec(
+        *podman_argv(args), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise
+    return proc.returncode, out.decode()
 
 
 async def podman_problem() -> str | None:
-    """None when the operator's rootless Podman works, else why it does not (and how to fix it)."""
+    """None when the operator's rootless Podman works and can limit memory and cpu, else why not."""
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *podman_argv(["info", "--format", "{{.Host.Security.Rootless}}"]),
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
+        code, out = await _podman_out(["info", "--format", "{{.Host.Security.Rootless}}"])
+        if code != 0 or out.strip() != "true":
+            return f"rootless Podman is not set up for {OPERATOR_USER}; {SETUP_HINT}"
+        code, out = await _podman_out(["info", "--format", "{{.Host.CgroupControllers}}"])
     except (OSError, asyncio.TimeoutError) as e:
         return f"rootless Podman is not available for {OPERATOR_USER} ({type(e).__name__}); {SETUP_HINT}"
-    if proc.returncode == 0 and out.decode().strip() == "true":
-        return None
-    return f"rootless Podman is not set up for {OPERATOR_USER}; {SETUP_HINT}"
+    if code != 0 or not {"memory", "cpu"} <= set(out.replace("[", " ").replace("]", " ").split()):
+        return f"rootless Podman for {OPERATOR_USER} cannot limit memory and cpu (cgroup controllers not delegated); {SETUP_HINT}"
+    return None

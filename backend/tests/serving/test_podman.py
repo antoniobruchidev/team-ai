@@ -1,5 +1,7 @@
 import asyncio
 
+import pytest
+
 from app.serving import podman
 from app.serving.podman import WRAPPER, ContainerSpec, podman_argv, podman_problem, run_args
 
@@ -22,7 +24,7 @@ def test_run_args_bind_loopback_only_and_drop_privileges():
                  "--label=teamai.install=i1", "--label=teamai.run=r1", "--rm"):
         assert flag in args
     assert "--network=host" not in args and "--network=none" not in args
-    assert args[-2:] == [spec.image, "serve"]
+    assert args[-3:] == ["--", spec.image, "serve"]
 
 
 def test_run_args_names_the_container_and_passes_env():
@@ -35,36 +37,60 @@ def test_podman_argv_goes_through_the_wrapper_as_the_operator_user():
     assert podman_argv(["ps"]) == ["sudo", "-n", "-u", "harness-operator", "--", WRAPPER, "ps"]
 
 
+def test_run_args_refuses_a_port_without_a_host_port():
+    with pytest.raises(ValueError):
+        run_args(make_spec(network=True), name="n", install_id="i1", run_id="r1", host_ports={})
+
+
 class FakeProc:
-    def __init__(self, out: bytes, code: int):
-        self.out, self.returncode = out, code
+    def __init__(self, out: bytes, code: int, hang: bool = False):
+        self.out, self.returncode, self.hang, self.killed, self.waited = out, code, hang, False, False
 
     async def communicate(self):
+        if self.hang:
+            await asyncio.sleep(10)
         return self.out, b""
 
+    def kill(self):
+        self.killed = True
 
-def fake_exec(monkeypatch, out: bytes, code: int, seen: list):
+    async def wait(self):
+        self.waited = True
+
+
+def fake_exec(monkeypatch, replies: list[tuple[bytes, int]], seen: list):
     async def exec_(*argv, **kw):
         seen.append(list(argv))
-        return FakeProc(out, code)
+        return FakeProc(*replies[min(len(seen), len(replies)) - 1])
     monkeypatch.setattr(podman.asyncio, "create_subprocess_exec", exec_)
 
 
-def test_podman_problem_is_none_when_rootless(monkeypatch):
+ROOTLESS = ["info", "--format", "{{.Host.Security.Rootless}}"]
+CGROUPS = ["info", "--format", "{{.Host.CgroupControllers}}"]
+
+
+def test_podman_problem_is_none_when_rootless_with_limits(monkeypatch):
     seen: list = []
-    fake_exec(monkeypatch, b"true\n", 0, seen)
+    fake_exec(monkeypatch, [(b"true\n", 0), (b"[cpuset cpu io memory pids]\n", 0)], seen)
     assert asyncio.run(podman_problem()) is None
-    assert seen == [podman_argv(["info", "--format", "{{.Host.Security.Rootless}}"])]
+    assert seen == [podman_argv(ROOTLESS), podman_argv(CGROUPS)]
+
+
+def test_podman_problem_without_memory_or_cpu_controllers(monkeypatch):
+    fake_exec(monkeypatch, [(b"true\n", 0), (b"[cpu pids]\n", 0)], [])
+    assert asyncio.run(podman_problem()).endswith(podman.SETUP_HINT)
+    fake_exec(monkeypatch, [(b"true\n", 0), (b"[]\n", 0)], [])
+    assert asyncio.run(podman_problem()).endswith(podman.SETUP_HINT)
 
 
 def test_podman_problem_names_the_setup_step_when_it_fails(monkeypatch):
-    fake_exec(monkeypatch, b"", 1, [])
+    fake_exec(monkeypatch, [(b"", 1)], [])
     reason = asyncio.run(podman_problem())
     assert reason and reason.endswith("run: sudo scripts/setup-operator-user.sh --podman")
 
 
 def test_podman_problem_when_not_rootless(monkeypatch):
-    fake_exec(monkeypatch, b"false\n", 0, [])
+    fake_exec(monkeypatch, [(b"false\n", 0)], [])
     assert "run: sudo scripts/setup-operator-user.sh --podman" in (asyncio.run(podman_problem()) or "")
 
 
@@ -73,3 +99,20 @@ def test_podman_problem_when_sudo_is_missing(monkeypatch):
         raise FileNotFoundError("sudo")
     monkeypatch.setattr(podman.asyncio, "create_subprocess_exec", boom)
     assert asyncio.run(podman_problem()).endswith("run: sudo scripts/setup-operator-user.sh --podman")
+
+
+def test_podman_problem_kills_a_hung_process(monkeypatch):
+    procs: list = []
+
+    async def exec_(*argv, **kw):
+        procs.append(FakeProc(b"", 0, hang=True))
+        return procs[-1]
+    monkeypatch.setattr(podman.asyncio, "create_subprocess_exec", exec_)
+    monkeypatch.setattr(podman.asyncio, "wait_for", lambda coro, timeout: _timeout(coro))
+    assert asyncio.run(podman_problem()).endswith(podman.SETUP_HINT)
+    assert procs[0].killed and procs[0].waited
+
+
+async def _timeout(coro):
+    coro.close()
+    raise asyncio.TimeoutError

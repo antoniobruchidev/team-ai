@@ -70,6 +70,21 @@ with_podman() {
   [ "$WITH_PODMAN" -eq 1 ] || [ -e "${SETUP_OPERATOR_TEST_ROOT:-}$PODMAN_WRAPPER" ]
 }
 
+# Prints the first uid/gid start of a free 65536-wide range: above the highest end found in BOTH
+# /etc/subuid and /etc/subgid (never inside a gap, never below 100000). A range is never shared with
+# another user: sharing the owner's would let the operator's containers own the owner's container files.
+next_subid_start() {
+  local etc="${SETUP_OPERATOR_TEST_ROOT:-}/etc" max=100000 f start count
+  for f in "$etc/subuid" "$etc/subgid"; do
+    [ -r "$f" ] || continue
+    while IFS=: read -r _ start count _; do
+      case "$start$count" in ''|*[!0-9]*) continue ;; esac
+      [ $((start + count)) -gt "$max" ] && max=$((start + count))
+    done < "$f"
+  done
+  echo "$max"
+}
+
 # Prints the vendor/<triple> dir behind the Codex path PATH ($1): either the native binary itself
 # (vendor/<triple>/bin/codex) or npm's Node wrapper (@openai/codex/bin/codex.js), whose platform
 # package sits beside it in node_modules (or, failing that, inside @openai/codex/vendor).
@@ -160,8 +175,9 @@ fi
 #     user), linger (so its /run/user/<uid> exists with no login), and the root-owned wrapper.
 if [ "$WITH_PODMAN" -eq 1 ]; then
   [ -x /usr/bin/podman ] || { echo "no /usr/bin/podman: install podman and re-run with --podman" >&2; exit 1; }
-  if ! grep -q "^$OP_USER:" /etc/subuid 2>/dev/null; then usermod --add-subuids 100000-165535 "$OP_USER"; fi
-  if ! grep -q "^$OP_USER:" /etc/subgid 2>/dev/null; then usermod --add-subgids 100000-165535 "$OP_USER"; fi
+  SUB_START="$(next_subid_start)"; SUB_END=$((SUB_START + 65535))
+  if ! grep -q "^$OP_USER:" /etc/subuid 2>/dev/null; then usermod --add-subuids "$SUB_START-$SUB_END" "$OP_USER"; fi
+  if ! grep -q "^$OP_USER:" /etc/subgid 2>/dev/null; then usermod --add-subgids "$SUB_START-$SUB_END" "$OP_USER"; fi
   loginctl enable-linger "$OP_USER"
   install -d -o root -g root -m 755 "$(dirname "$PODMAN_WRAPPER")"
   install -o root -g root -m 755 "$REPO/scripts/teamai-podman" "$PODMAN_WRAPPER"
