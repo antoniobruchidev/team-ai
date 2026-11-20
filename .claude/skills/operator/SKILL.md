@@ -31,7 +31,7 @@ you in a terminal pane on the canvas and edits the same graph beside you.
 
 Read: `get_workflow`, `get_node_types`, `get_run(run_id)`, `list_runs`,
 `node_history(node_id)`, `get_mode`, `get_library`, `get_proposal(id)`,
-`list_storage(node_id)`, `list_families`, `get_family(family)`.
+`list_storage(node_id)`, `list_families`, `get_family(family)`, `get_box(node)`.
 
 Write: `add_node(type, config?, title?, position?)` returns the id;
 `update_node(id, config?, title?, notes?, position?)` replaces `config` whole,
@@ -45,6 +45,8 @@ Proposals (write): `propose_code(node_id, why, reach, effect)` and
 `propose_node(name, title, description, inputs, outputs, code, effect, why,
 reach, test_id, config_schema?, secrets?, packages?, replaces?, new_providers?,
 timeout_minutes?, family?, variant?, family_description?)`,
+`propose_master_node(spec, why, reach, effect, test_id, box? or group_nodes?, draft_names?, group_names?, ...)` (see "Master nodes"),
+`propose_group(nodes, title, why)` (see "Master nodes"),
 `propose_registry(assign, families, reason)`, `propose_sites(service, sites, reason)` and
 `propose_limits(budget_usd, ceiling_usd, reason)`. See "Building what the goal needs" and "Limits".
 
@@ -301,9 +303,10 @@ Test a node before you propose it.
   `get_library_version(name, version)`: it returns the whole spec, code included.
   Draft the new version from that, test the draft, then propose it.
 
-- `run_test(inputs, expected, spec?, library?, config?, sites?, storage?)` runs one node
+- `run_test(inputs, expected, spec?, library?, master?, config?, sites?, storage?)` runs one node
   on its own. `spec` is the draft (the fields of `propose_node`, never
-  published); `library` is `{name, version}` for an approved one. `expected`
+  published); `library` is `{name, version}` for an approved one; `master` is a
+  box (see Master nodes below). `expected`
   maps output names to one rule each: `{equals}`, `{contains}`, `{matches}` (a
   full match), `{present: true}` or `{schema}` (a JSON Schema).
 - Free tests start at once. A test that needs a key, calls a paid service, or
@@ -341,6 +344,30 @@ Test a node before you propose it.
 - A service with no sites cannot be reached by a test. `propose_sites(service,
   sites, reason)` asks the owner to set its sites (the whole new list; empty
   removes them all). Wait for the proposal wake.
+
+### Master nodes
+
+A master node is a box of approved nodes and their wires, used as one node.
+
+- `get_box(node)` returns a box's inner graph, whether the node is a group or a
+  master node. You never group nodes on the canvas yourself: the owner does,
+  or you ask with a proposal.
+- To tidy the canvas, `propose_group(nodes, title, why)` asks to put nodes into
+  one plain box, as the owner's Group does. Nothing is tested or published, and
+  a box may hold any node but the Operator, the goal, loops and Storage. A
+  natural box is one step of the work: a tool and its review Display. The
+  review's back wire to you leaves the box and still wakes you. A tool wire
+  may not cross a box's edge.
+- Publishing is separate and stricter: a tested box holds only library nodes,
+  boxes, text, condition and guard.
+- Test a box whole with `run_test(..., master=<spec>)`. The spec is `{name,
+  title, description, graph, drafts?}`. A draft inside is a node you changed;
+  it is tested with the box.
+- Propose it with `propose_master_node(spec, why, reach, effect, test_id, ...)`.
+  The test must have passed on exactly this spec. Name `box` (a group in this
+  workflow) or `group_nodes` (nodes to group). Give `draft_names` for every
+  draft and `group_names` for every group inside that has not been published.
+- Keep boxes small. The owner refuses a big box and asks you to split it.
 
 ## Storage and network
 

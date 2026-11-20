@@ -17,7 +17,7 @@ from jsonschema.exceptions import SchemaError
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.library.check_worker import cut as _cut
-from app.library.spec import LibrarySpec
+from app.library.spec import LibrarySpec, MasterSpec
 from app.services.sites import MAX_SITES, host_allowed, site_problem
 
 TEST_STATUSES = ("waiting", "rejected", "running", "passed", "failed", "error")
@@ -85,17 +85,19 @@ class LibraryRef(BaseModel):
 
 
 class TestTarget(BaseModel):
-    """The node under test: a spec not yet in the library, or a library node at a version."""
+    """The node under test: a spec not yet in the library, a library version (a single node or a
+    master node), or a master node not yet in the library (a box, tested whole)."""
 
     __test__ = False
 
     spec: LibrarySpec | None = None
     library: LibraryRef | None = None
+    master: MasterSpec | None = None
 
     @model_validator(mode="after")
     def _one_target(self) -> TestTarget:
-        if (self.spec is None) == (self.library is None):
-            raise ValueError("a test target is exactly one of spec or library")
+        if [self.spec, self.library, self.master].count(None) != 2:
+            raise ValueError("a test target is exactly one of spec, library or master")
         return self
 
 
@@ -107,7 +109,8 @@ class TestRequest(BaseModel):
     expected: dict[str, Expectation] = Field(min_length=1)
     config: dict = {}
     sites: list[str] | None = None  # the sites the Operator expects the node to reach
-    storage: dict[str, str] = {}  # a Storage port to the id of a Storage node of the workflow it reads
+    # A Storage port (a box's: its input) to the id of a Storage node of the workflow it reads.
+    storage: dict[str, str] = {}
 
     @field_validator("sites")
     @classmethod
@@ -225,5 +228,8 @@ def check_reached(sites: list[str] | None, reached: list[dict]) -> OutputCheck |
     )
 
 
-def spec_hash(spec: LibrarySpec) -> str:
-    return hashlib.sha256(json.dumps(spec.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()
+def spec_hash(spec: LibrarySpec | MasterSpec) -> str:
+    # A single node without `kind`: it hashes as it did before master nodes, so its passed tests
+    # still count. A master node hashes whole, its drafts included.
+    dumped = spec.model_dump(mode="json", exclude={"kind"} if isinstance(spec, LibrarySpec) else None)
+    return hashlib.sha256(json.dumps(dumped, sort_keys=True).encode()).hexdigest()

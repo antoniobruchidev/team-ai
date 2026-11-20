@@ -53,6 +53,19 @@ describe('Display windows', () => {
     expect(await screen.findByRole('dialog', { name: 'display' })).toBeInTheDocument()
   })
 
+  it('keeps the window of a Display inside a box, titled as the inner node', async () => {
+    const inner = { nodes: [wfNode('d1', 'Review')], edges: [], inputs: [], outputs: [] }
+    useWorkflow.setState({
+      workflow: { slug: 'w', nodes: [{ ...wfNode('g1', 'Stills', 'group'), config: inner }] } as never,
+    })
+    act(() => useWindows.getState().openDisplay('g1.d1'))
+    render(<DisplayWindows />)
+    expect(await screen.findByRole('dialog', { name: 'Review' })).toBeInTheDocument()
+    expect(api.nodeLastRun).toHaveBeenCalledWith('w', 'g1.d1')
+    act(() => useWorkflow.setState({ workflow: { slug: 'w', nodes: [] } as never })) // the box is gone
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
   it('opens only on a click of a Display card', async () => {
     render(<DisplayWindows />)
     finish('d1', 'r1', 1) // a run finishing does not open it

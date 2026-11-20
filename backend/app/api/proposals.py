@@ -5,8 +5,8 @@ from pydantic import BaseModel, Field
 
 from app.api.identity import Principal, principal, require_owner, require_write
 from app.library.proposals import (
-    CodeProposal, LimitsProposal, NodeProposal, ProposalDecided, ProposalError, ProposalNotFound,
-    RegistryProposal, SitesProposal,
+    CodeProposal, GroupProposal, LimitsProposal, MasterProposal, NodeProposal, ProposalDecided, ProposalError,
+    ProposalNotFound, RegistryProposal, SitesProposal,
 )
 
 router = APIRouter()
@@ -18,6 +18,10 @@ class CodeBody(CodeProposal):
 
 class NodeBody(NodeProposal):
     kind: Literal["node"]
+
+
+class MasterBody(MasterProposal):
+    kind: Literal["master"]
 
 
 class LimitsBody(LimitsProposal):
@@ -32,13 +36,22 @@ class SitesBody(SitesProposal):
     kind: Literal["sites"]
 
 
+class GroupBody(GroupProposal):
+    kind: Literal["group"]
+
+
+class Approval(BaseModel):
+    # A master proposal: the numbers the approving page showed (the row's `body.versions`).
+    versions: dict | None = None
+
+
 class Rejection(BaseModel):
     reason: str | None = None
 
 
 @router.post("/workflows/{slug}/proposals", status_code=201)
 async def submit(
-    slug: str, body: Annotated[CodeBody | NodeBody | LimitsBody | RegistryBody | SitesBody,
+    slug: str, body: Annotated[CodeBody | NodeBody | MasterBody | LimitsBody | RegistryBody | SitesBody | GroupBody,
                 Field(discriminator="kind")],
     request: Request, p: Principal = Depends(require_write()),
 ) -> dict:
@@ -67,9 +80,10 @@ async def get_proposal(id: int, request: Request, p: Principal = Depends(princip
         raise HTTPException(404, "no such proposal")
 
 
-async def _decide(request: Request, p: Principal, id: int, approved: bool, reason: str | None) -> dict:
+async def _decide(request: Request, p: Principal, id: int, approved: bool, reason: str | None,
+                  versions: dict | None = None) -> dict:
     try:
-        return await request.app.state.proposals.decide(id, approved, reason, "canvas")
+        return await request.app.state.proposals.decide(id, approved, reason, "canvas", versions=versions)
     except ProposalNotFound:
         raise HTTPException(404, "no such proposal")
     except ProposalDecided:
@@ -77,8 +91,10 @@ async def _decide(request: Request, p: Principal, id: int, approved: bool, reaso
 
 
 @router.post("/proposals/{id}/approve")
-async def approve(id: int, request: Request, p: Principal = Depends(require_owner)) -> dict:
-    return await _decide(request, p, id, True, None)
+async def approve(
+    id: int, request: Request, body: Approval | None = None, p: Principal = Depends(require_owner)
+) -> dict:
+    return await _decide(request, p, id, True, None, body.versions if body else None)
 
 
 @router.post("/proposals/{id}/reject")

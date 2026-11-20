@@ -184,6 +184,171 @@ describe('Proposals badge', () => {
   })
 })
 
+describe('Master proposals', () => {
+  const grants = { services: [], limits: '', time_limit: '' }
+  const masterRow = (patch: Partial<Proposal> = {}): Proposal => ({
+    ...code(5), kind: 'master', code: null,
+    body: { case: CASE, spec: { ...SPEC, name: 'loud', title: 'Loud' }, replaces: null, box: 'b' },
+    registry_name: 'boxes[loud][v1]',
+    versions: [
+      { registry_name: 'unsorted[shout][v2]', version: 2 },
+      { registry_name: 'boxes[core][v1]', version: 1 },
+      { registry_name: 'boxes[loud][v1]', version: 1 },
+    ],
+    moves: 'In this workflow: box b moves to boxes[loud] v1; other workflows keep their version.',
+    test: null,
+    ...patch,
+  })
+
+  it('lists the versions its approval publishes and what moves', async () => {
+    serve([masterRow()])
+    vi.mocked(api.proposal).mockResolvedValue(masterRow())
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add master node Loud/ }))
+    const versions = await screen.findByRole('list', { name: 'Versions it publishes' })
+    expect(within(versions).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'unsorted[shout][v2]', 'boxes[core][v1]', 'boxes[loud][v1]',
+    ])
+    expect(screen.getByText(/box b moves to boxes\[loud\] v1/)).toBeInTheDocument()
+  })
+
+  it('lists every change inside the box under the versions, never clipped', async () => {
+    const changes = Array.from({ length: 30 }, (_, i) => `removed node n${i} (text)`)
+    changes.push('render: text "old…" → "new…"')
+    serve([masterRow({ changes })])
+    vi.mocked(api.proposal).mockResolvedValue(masterRow({ changes }))
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add master node Loud/ }))
+    const list = await screen.findByRole('list', { name: 'Changes inside' })
+    expect(within(list).getAllByRole('listitem').map((li) => li.textContent)).toEqual(changes)
+  })
+
+  it('shows the code of every draft inside: a new one whole, a replacing one beside the version it replaces', async () => {
+    const drafts = {
+      louder: { ...SPEC, code: 'out = up()\nloud = 1' },
+      whisper: { ...SPEC, name: 'whisper', code: 'out = low()' },
+    }
+    const row = masterRow({
+      body: { case: CASE, spec: { ...SPEC, name: 'loud', title: 'Loud', drafts }, replaces: null, box: 'b' },
+      drafts: [
+        { ...grants, key: 'louder', paths: ['up', 'g.up'], name: 'shout', registry_name: 'unsorted[shout][v4]',
+          against: [{ paths: ['up'], version: 1, source: 'box' }, { paths: ['g.up'], version: 3, source: 'latest' }] },
+        { ...grants, key: 'whisper', paths: ['w'], name: 'whisper', registry_name: 'boxes[whisper][v1]', against: [] },
+      ],
+    })
+    serve([row])
+    vi.mocked(api.proposal).mockResolvedValue(row)
+    vi.mocked(api.libraryVersion).mockImplementation(async (_name, version) => ({
+      spec: { ...SPEC, code: `out = up()\nold = ${version}` }, version,
+    }))
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add master node Loud/ }))
+    const louder = await screen.findByRole('region', { name: 'Draft louder at up, g.up: publishes unsorted[shout][v4]' })
+    const diffs = await within(louder).findAllByRole('table', { name: 'Code changes' })
+    expect(diffs).toHaveLength(2)
+    expect(diffs[0]).toHaveTextContent('v1 (in this box)')
+    expect(diffs[0]).toHaveTextContent('old = 1')
+    expect(diffs[1]).toHaveTextContent('v3 (latest)')
+    expect(diffs[1]).toHaveTextContent('new draft')
+    expect(api.libraryVersion).toHaveBeenCalledWith('shout', 1)
+    expect(api.libraryVersion).toHaveBeenCalledWith('shout', 3)
+    const whisper = screen.getByRole('region', { name: 'Draft whisper at w: publishes boxes[whisper][v1]' })
+    expect(within(whisper).getByTestId('code')).toHaveTextContent('out = low()')
+  })
+
+  it("shows each draft's grants as a node proposal does, and says so when a draft has no code", async () => {
+    const drafts = { louder: { ...SPEC, network: true, lan: true, host_ports: [5000] } }
+    const row = masterRow({
+      body: { case: CASE, spec: { ...SPEC, name: 'loud', title: 'Loud', drafts }, replaces: null, box: 'b' },
+      drafts: [
+        { key: 'louder', paths: ['up'], name: 'shout', registry_name: 'unsorted[shout][v2]', against: [],
+          services: [{ id: 'speech', title: 'Speech', state: 'new', provider: 'speechco', charge: 'unit', unit: 'call', price: 1 }],
+          limits: 'limits: memory 2048 MB', time_limit: 'Time limit: 9 min' },
+        { ...grants, key: 'gone', paths: ['x'], name: 'gone', registry_name: 'unsorted[gone][v1]', against: [] },
+      ],
+    })
+    serve([row])
+    vi.mocked(api.proposal).mockResolvedValue(row)
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add master node Loud/ }))
+    const louder = await screen.findByRole('region', { name: 'Draft louder at up: publishes unsorted[shout][v2]' })
+    const facts = within(louder).getByRole('definition', { name: 'Secrets' })
+    expect(facts).toHaveTextContent('TOK')
+    expect(facts).toHaveTextContent('SPEECH_KEY (provider speechco)')
+    expect(within(louder).getByRole('definition', { name: 'Packages' })).toHaveTextContent('requests==2.32.3')
+    expect(within(louder).getByRole('definition', { name: 'Effect' })).toHaveTextContent('read')
+    expect(within(louder).getByText('limits: memory 2048 MB')).toBeInTheDocument()
+    expect(within(louder).getByText('Time limit: 9 min')).toBeInTheDocument()
+    expect(within(louder).getByText(/home network/i)).toBeInTheDocument()
+    expect(within(louder).getByText(/Speech/)).toBeInTheDocument()
+    const gone = screen.getByRole('region', { name: 'Draft gone at x: publishes unsorted[gone][v1]' })
+    expect(gone).toHaveTextContent('This draft has no code in the proposal')
+  })
+
+  it('says none when the inside is unchanged, and a new box when there is nothing to compare', async () => {
+    serve([masterRow({ changes: [] })])
+    vi.mocked(api.proposal).mockResolvedValue(masterRow({ changes: [] }))
+    const { unmount } = render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add master node Loud/ }))
+    expect(await screen.findByLabelText('Changes inside')).toHaveTextContent('none')
+    unmount()
+    serve([masterRow({ changes: null })])
+    vi.mocked(api.proposal).mockResolvedValue(masterRow({ changes: null }))
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add master node Loud/ }))
+    expect(await screen.findByLabelText('Changes inside')).toHaveTextContent('a new box')
+  })
+
+  it('an approval that was not applied shows why and the new numbers, and stays open', async () => {
+    const renumbered = masterRow({
+      registry_name: 'boxes[loud][v2]',
+      versions: [
+        { registry_name: 'unsorted[shout][v3]', version: 3 },
+        { registry_name: 'boxes[core][v2]', version: 2 },
+        { registry_name: 'boxes[loud][v2]', version: 2 },
+      ],
+    })
+    serve([masterRow()])
+    vi.mocked(api.proposal).mockResolvedValueOnce(masterRow()).mockResolvedValue(renumbered)
+    vi.mocked(api.approveProposal).mockResolvedValue({ ...masterRow(), not_applied: 'disk full; the page now shows the numbers a retry publishes' })
+    const follow = vi.spyOn(useWorkflow.getState(), 'followApprovals')
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add master node Loud/ }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not applied: disk full')
+    const versions = screen.getByRole('list', { name: 'Versions it publishes' })
+    await waitFor(() => expect(within(versions).getAllByRole('listitem')[0]).toHaveTextContent('unsorted[shout][v3]'))
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled()
+    expect(follow).not.toHaveBeenCalled()
+    expect(api.proposal).toHaveBeenCalledTimes(2)
+  })
+
+  it('approving sends the numbers the row shows, and the new ones after a renumber', async () => {
+    const shown = { master: 1, drafts: { louder: 2 }, groups: { c: 1 } }
+    const now = { master: 2, drafts: { louder: 3 }, groups: { c: 2 } }
+    const row = (versions: typeof shown) => masterRow({ body: { ...masterRow().body, versions } })
+    serve([row(shown)])
+    vi.mocked(api.proposal).mockResolvedValueOnce(row(shown)).mockResolvedValue(row(now))
+    vi.mocked(api.approveProposal).mockResolvedValue({ ...row(now), not_applied: 'the numbers changed; the page shows the new ones' })
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add master node Loud/ }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    expect(api.approveProposal).toHaveBeenLastCalledWith(5, shown)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not applied: the numbers changed')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled())
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect(api.approveProposal).toHaveBeenLastCalledWith(5, now)
+  })
+})
+
 describe('lineDiff', () => {
   it('pairs equal lines and marks removed and added ones', () => {
     expect(lineDiff('a\nb\nc', 'a\nb2\nc')).toEqual([
@@ -552,6 +717,26 @@ describe('Proposals with tests', () => {
     expect(screen.getByText('it calls the api')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
     expect(api.approveProposal).toHaveBeenCalledWith(4)
+  })
+
+  it('a group proposal names the nodes, says nothing inside changes, and is approved plainly', async () => {
+    const grouping = {
+      ...code(6), kind: 'group' as const, code: null,
+      body: { nodes: ['grab', 'review'], title: 'Stills', why: 'the canvas is crowded' },
+    }
+    serve([grouping])
+    vi.mocked(api.proposal).mockResolvedValue(grouping)
+    vi.mocked(api.approveProposal).mockResolvedValue({ ...grouping, status: 'approved' })
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /group 2 nodes into Stills/ }))
+    const nodes = within(await screen.findByRole('list', { name: 'Nodes' }))
+    expect(nodes.getAllByRole('listitem').map((l) => l.textContent)).toEqual(['grab', 'review'])
+    expect(screen.getByText('Nothing inside changes: every node runs as before.')).toBeInTheDocument()
+    expect(screen.getByText('the canvas is crowded')).toBeInTheDocument()
+    expect(screen.queryByText('Secrets')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect(api.approveProposal).toHaveBeenCalledWith(6)
   })
 
   it('a waiting test can be approved from the panel', async () => {

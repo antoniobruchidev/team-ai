@@ -90,6 +90,7 @@ class Scheduler:
         self._final: RunStatus | None = None
         self.goal_result: Any = None
         self._only_node: str | None = None
+        self._within: set[str] | None = None  # when set, values propagate only to these nodes
 
     def _build(self, workflow: Workflow) -> None:
         """(Re)build the graph structure; run state (values, iterations) is kept apart."""
@@ -330,22 +331,27 @@ class Scheduler:
     async def run(
         self,
         seed: dict[str, dict[str, Any]] | None = None,
-        start_node: str | None = None,
+        start_node: str | list[str] | None = None,
         *,
         only_node: bool = False,
+        within: set[str] | None = None,
     ) -> RunStatus:
-        """Run to completion. With start_node, seeded values are held but not dirty, so
-        only start_node fires first; only_node stops the run once it finishes."""
-        self._only_node = start_node if only_node else None
+        """Run to completion. With start_node (one id, or several that fire together), seeded
+        values are held but not dirty, so only start_node fires first; only_node stops the run
+        once it finishes. within: values propagate only to these nodes (a box's inner nodes), so
+        the run stops once nothing inside is left to run."""
+        starts = [start_node] if isinstance(start_node, str) else list(start_node or [])
+        self._only_node = start_node if only_node and isinstance(start_node, str) else None
+        self._within = within
         await self._emit("run_started", {}, None, None)
         for nid, ports in (seed or {}).items():
             for port, value in ports.items():
                 self._values[(nid, port)] = value
-                if start_node is None:
+                if not starts:
                     self._dirty[nid].add(port)
 
-        if start_node is not None:
-            phases = deque([[start_node]])
+        if starts:
+            phases = deque([starts])
         else:
             sources = self._sources(self._order)
             phases = deque([[self._goal]] if self._goal else [])
@@ -504,6 +510,8 @@ class Scheduler:
             for target, target_port in self._downstream.get((nid, port), []):
                 if target not in self._dirty:
                     continue  # removed by an apply
+                if self._within is not None and target not in self._within:
+                    continue
                 if target == self._operator:
                     await self._wake_operator(target_port, value)
                 elif target == self._goal:

@@ -141,6 +141,9 @@ class RunRecord(BaseModel):
     workflow_snapshot: dict
     stop_reason: str | None = None  # why a stopped run was stopped
     kind: str = "run"  # "test" for the run of a node test
+    # The boxes the run unpacked: box id -> {"inputs": {input: [[node, port], ...]},
+    # "outputs": {output: [node, port]}}, in the snapshot's (unpacked) ids.
+    boxes: dict[str, dict] = {}
 
 
 def deref(value: Any) -> bool:
@@ -167,6 +170,7 @@ def _record(row: aiosqlite.Row) -> RunRecord:
         workflow_snapshot=json.loads(row["workflow_snapshot"]),
         stop_reason=row["stop_reason"],
         kind=row["kind"],
+        boxes=_loads(row["boxes"]) or {},
     )
 
 
@@ -211,6 +215,8 @@ class RunStore:
             await self._db.execute("ALTER TABLE runs ADD COLUMN stop_reason TEXT")
         if "kind" not in have:
             await self._db.execute("ALTER TABLE runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'run'")
+        if "boxes" not in have:
+            await self._db.execute("ALTER TABLE runs ADD COLUMN boxes TEXT")
         async with self._db.execute("PRAGMA table_info(operator_sessions)") as cur:
             have = {row["name"] for row in await cur.fetchall()}
         for column, ddl in (("resumable", "INTEGER NOT NULL DEFAULT 0"), ("os_user", "TEXT"),
@@ -250,23 +256,23 @@ class RunStore:
 
     @_serialized
     async def create_run(self, workflow: Workflow, parent_run_id: str | None = None,
-                         kind: str = "run") -> RunRecord:
+                         kind: str = "run", boxes: dict[str, dict] | None = None) -> RunRecord:
         run_id = uuid.uuid4().hex[:12]
         snapshot = workflow.model_dump()
         started = time.time()
         await self.db.execute(
-            "INSERT INTO runs (id, workflow_slug, parent_run_id, status, started_at, workflow_snapshot, kind)"
-            " VALUES (?, ?, ?, 'running', ?, ?, ?)",
-            (run_id, workflow.slug, parent_run_id, started, json.dumps(snapshot), kind),
+            "INSERT INTO runs (id, workflow_slug, parent_run_id, status, started_at, workflow_snapshot, kind, boxes)"
+            " VALUES (?, ?, ?, 'running', ?, ?, ?, ?)",
+            (run_id, workflow.slug, parent_run_id, started, json.dumps(snapshot), kind, json.dumps(boxes or {})),
         )
         await self.db.commit()
         return await self._get_run(run_id)
 
     @_serialized
-    async def update_snapshot(self, run_id: str, workflow: Workflow) -> None:
+    async def update_snapshot(self, run_id: str, workflow: Workflow, boxes: dict[str, dict] | None = None) -> None:
         await self.db.execute(
-            "UPDATE runs SET workflow_snapshot = ? WHERE id = ?",
-            (json.dumps(workflow.model_dump()), run_id),
+            "UPDATE runs SET workflow_snapshot = ?, boxes = ? WHERE id = ?",
+            (json.dumps(workflow.model_dump()), json.dumps(boxes or {}), run_id),
         )
         await self.db.commit()
 
@@ -1279,6 +1285,13 @@ class RunStore:
             sql, args = sql + " AND status = ?", [*args, status]
         async with self.db.execute(sql + " ORDER BY id DESC", args) as cur:
             return [self._proposal(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def proposal_set_body(self, id: int, body: dict) -> None:
+        """Replace the stored body of a proposal still pending (a master proposal's re-opened page)."""
+        await self.db.execute("UPDATE proposals SET body = ? WHERE id = ? AND status = 'pending'",
+                              (json.dumps(body), id))
+        await self.db.commit()
 
     @_serialized
     async def proposal_decide(self, id: int, status: str, *, reason: str | None, error: str | None,

@@ -3,7 +3,7 @@ import { api, storageFileUrl, storageThumbUrl } from '../api/client'
 import { useInView, useQueuedSrc } from '../api/fileQueue'
 import { useRun } from '../store/run'
 import { useWindows } from '../store/windows'
-import { useWorkflow } from '../store/workflow'
+import { BOX_SEP, findNode, useWorkflow } from '../store/workflow'
 import FloatingWindow from './FloatingWindow'
 import Markdown from './Markdown'
 import { isBlob, pretty } from './runpanel/format'
@@ -104,10 +104,10 @@ const RETRY_MS = 200
 function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
   // the card's fallback: the node's title, else its type's title
   const title = useWorkflow((s) => {
-    const node = s.workflow?.nodes.find((n) => n.id === nodeId)
+    const node = findNode(s.workflow, s.openBoxes, nodeId)
     return node?.title || s.registry.find((t) => t.name === node?.type)?.title || node?.type || nodeId
   })
-  const isPicker = useWorkflow((s) => s.workflow?.nodes.find((n) => n.id === nodeId)?.type === 'picker')
+  const isPicker = useWorkflow((s) => findNode(s.workflow, s.openBoxes, nodeId)?.type === 'picker')
   const closeDisplay = useWindows((s) => s.closeDisplay)
   const runId = useRun((s) => s.run?.id)
   const live = useRun((s) => s.nodes[nodeId])
@@ -240,7 +240,8 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
   )
 }
 
-/** Every open Display window; closes those whose node is gone or whose workflow was replaced. */
+/** Every open Display window; closes those whose node (or, inside a box, whose box) is gone or whose
+ * workflow was replaced. */
 export default function DisplayWindows() {
   const displays = useWindows((s) => s.displays)
   const slug = useWorkflow((s) => s.workflow?.slug)
@@ -252,7 +253,7 @@ export default function DisplayWindows() {
     const ids = new Set(nodeIds ? nodeIds.split('\n') : [])
     const switched = openSlug.current !== slug
     openSlug.current = slug
-    for (const id of open) if (switched || !ids.has(id)) closeDisplay(id)
+    for (const id of open) if (switched || !ids.has(id.split(BOX_SEP)[0])) closeDisplay(id)
   }, [slug, nodeIds, displays])
 
   if (!slug) return null

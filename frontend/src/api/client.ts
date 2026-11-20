@@ -1,5 +1,6 @@
 import type {
   GitHubStatus,
+  InnerGraph,
   LastRun,
   LeftoverStorage,
   ModelPrices,
@@ -43,6 +44,7 @@ import type {
   Workflow,
   WorkflowListItem,
   WorkflowResult,
+  MasterVersions,
 } from '../types'
 
 export class ApiError extends Error {
@@ -90,6 +92,18 @@ function clipName(blob: Blob): string {
 }
 
 const enc = encodeURIComponent
+
+/** A box's inside as `GET /api/workflows/{slug}/box/{path}` reads it. `optional`: the inputs whose
+ * unwiring reaches no output. `registry_name` is set for a published (master) box. */
+export interface BoxData {
+  node: string
+  type: string
+  title: string
+  published: boolean
+  registry_name: string | null
+  optional: string[]
+  graph: InnerGraph
+}
 
 /** One reply the operator captured; `at` is epoch seconds. Ids restart after a backend restart. */
 export interface OperatorReply {
@@ -176,6 +190,12 @@ export const api = {
   renameWorkflow: (slug: string, name: string) =>
     request<{ workflow: Workflow; warnings: string[] }>('POST', `/api/workflows/${enc(slug)}/rename`, { name }),
   saveWorkflow: (wf: Workflow) => request<WorkflowResult>('PUT', `/api/workflows/${enc(wf.slug)}`, wf),
+  groupNodes: (slug: string, nodes: string[], title: string) =>
+    request<{ workflow: Workflow; box: string }>('POST', `/api/workflows/${enc(slug)}/group`, { nodes, title }),
+  ungroupNode: (slug: string, node: string) =>
+    request<{ workflow: Workflow }>('POST', `/api/workflows/${enc(slug)}/ungroup`, { node }),
+  /** A box's inside; `path` is its id, or a dotted path to a box nested in boxes (`outer.inner`). */
+  box: (slug: string, path: string) => request<BoxData>('GET', `/api/workflows/${enc(slug)}/box/${enc(path)}`),
   startRun: (slug: string, opts: StartRunOptions = {}) =>
     request<RunRecord>('POST', `/api/workflows/${enc(slug)}/runs`, opts),
   run: (id: string) => request<RunDetail>('GET', `/api/runs/${enc(id)}`),
@@ -213,7 +233,9 @@ export const api = {
   approveTest: (id: number) => request<TestRecord>('POST', `/api/tests/${id}/approve`),
   rejectTest: (id: number) => request<TestRecord>('POST', `/api/tests/${id}/reject`),
   proposal: (id: number) => request<Proposal>('GET', `/api/proposals/${id}`),
-  approveProposal: (id: number) => request<Proposal>('POST', `/api/proposals/${id}/approve`),
+  /** `versions`: a master proposal's numbers as the approving view shows them; other numbers are not applied. */
+  approveProposal: (id: number, versions?: MasterVersions) =>
+    request<Proposal>('POST', `/api/proposals/${id}/approve`, versions ? { versions } : undefined),
   rejectProposal: (id: number, reason: string) =>
     request<Proposal>('POST', `/api/proposals/${id}/reject`, { reason }),
   libraryVersion: (name: string, version: number) =>

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.engine.boxes import GROUP_TYPE, InnerGraph, tested_box_refusal
 from app.engine.graph import slugify
 from app.nodes.base import PortType
 from app.sandbox import Limits
@@ -27,7 +28,17 @@ class LibraryOutput(BaseModel):
     type: PortType = "any"
 
 
+DRAFT_PREFIX = "draft:"  # a graph node of type `draft:<key>` runs drafts[<key>]: tests and proposals only
+
+
+def _slug(v: str) -> str:
+    if not v or v != slugify(v):
+        raise ValueError("name must be a slug: lower-case letters, digits and hyphens")
+    return v
+
+
 class LibrarySpec(BaseModel):
+    kind: Literal["node"] = "node"
     name: str  # slug
     title: str
     description: str
@@ -66,9 +77,7 @@ class LibrarySpec(BaseModel):
     @field_validator("name")
     @classmethod
     def _slug(cls, v: str) -> str:
-        if not v or v != slugify(v):
-            raise ValueError("name must be a slug: lower-case letters, digits and hyphens")
-        return v
+        return _slug(v)
 
     @field_validator("secrets")
     @classmethod
@@ -111,14 +120,57 @@ class LibrarySpec(BaseModel):
         return self
 
 
+class MasterSpec(BaseModel):
+    """A master node: a box of pinned nodes. Before it is published its graph may use the drafts it
+    carries; a published one has none."""
+
+    kind: Literal["master"] = "master"
+    name: str  # slug
+    title: str
+    description: str
+    graph: InnerGraph
+    drafts: dict[str, LibrarySpec] = {}
+
+    @field_validator("name")
+    @classmethod
+    def _slug(cls, v: str) -> str:
+        return _slug(v)
+
+
+def _published_master(spec: MasterSpec) -> None:
+    if spec.drafts:
+        raise ValueError("a published master node carries no drafts")
+    for node in spec.graph.nodes:
+        if node.type == GROUP_TYPE:
+            raise ValueError(f"a published master node holds no group: {node.id}")
+        if node.type.startswith(DRAFT_PREFIX):
+            raise ValueError(f"a published master node holds no draft: {node.id}")
+        if refusal := tested_box_refusal(node.type):
+            raise ValueError(refusal)
+
+
 class LibraryVersion(BaseModel):
-    spec: LibrarySpec
+    spec: Annotated[LibrarySpec | MasterSpec, Field(discriminator="kind")]
     version: int
     proposal: dict | None = None
     proposed_by: str
     proposed_at: float
     approved_by: str
     approved_at: float
+
+    @model_validator(mode="before")
+    @classmethod
+    def _kind(cls, data):
+        """A version stored before master nodes has no `kind`: it is a single node."""
+        if isinstance(data, dict) and isinstance(data.get("spec"), dict) and "kind" not in data["spec"]:
+            data = {**data, "spec": {**data["spec"], "kind": "node"}}
+        return data
+
+    @model_validator(mode="after")
+    def _published(self) -> "LibraryVersion":
+        if isinstance(self.spec, MasterSpec):
+            _published_master(self.spec)
+        return self
 
     @property
     def type_key(self) -> str:

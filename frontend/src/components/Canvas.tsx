@@ -9,15 +9,17 @@ import {
   type Edge,
   type EdgeChange,
   type NodeChange,
+  type Viewport,
 } from '@xyflow/react'
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react'
 import { useRun } from '../store/run'
 import { useWindows } from '../store/windows'
-import { createFlowNodeMapper, toFlowEdges, type HarnessFlowNode, type Measured } from '../store/flow'
+import { createFlowNodeMapper, isBox, toFlowEdges, type HarnessFlowNode, type Measured } from '../store/flow'
 import { isValidToolConnection, useWorkflow, type Position } from '../store/workflow'
 import { LIBRARY_SEARCH_ID, NODE_DRAG_MIME } from './Library'
 import HarnessEdge from './edges/HarnessEdge'
 import BaseNode from './nodes/BaseNode'
+import BoxView, { isTap } from './BoxView'
 import CanvasMenu from './CanvasMenu'
 import { useDismiss } from './menuHooks'
 import { isEditable } from './isEditable'
@@ -46,12 +48,21 @@ function EdgeMenu({ x, y, edgeId, onClose }: { x: number; y: number; edgeId: str
   )
 }
 
+/** The selected nodes still on the canvas, as the menu offers them to Group. */
+function selectedNodesOf(picked: ReadonlySet<string>): string[] {
+  const nodes = useWorkflow.getState().workflow?.nodes ?? []
+  return nodes.filter((n) => picked.has(n.id)).map((n) => n.id)
+}
+
 export default function Canvas() {
   const workflow = useWorkflow((s) => s.workflow)
   const registry = useWorkflow((s) => s.registry)
   const portsByNode = useWorkflow((s) => s.portsByNode)
   const selectedId = useWorkflow((s) => s.selectedId)
-  const { screenToFlowPosition } = useReactFlow()
+  const boxOpen = useWorkflow((s) => s.openPath.length > 0)
+  const { screenToFlowPosition, getViewport } = useReactFlow()
+  // The canvas's viewport when a box was opened from it: the canvas comes back to it on close.
+  const [outerView, setOuterView] = useState<{ slug: string; viewport: Viewport } | null>(null)
 
   // View-only state React Flow needs back on every render; not part of the workflow.
   const [measured, setMeasured] = useState<Measured>({})
@@ -61,7 +72,22 @@ export default function Canvas() {
   const [mapNodes] = useState(createFlowNodeMapper)
   const [edgeMenu, setEdgeMenu] = useState<{ x: number; y: number; edgeId: string } | null>(null)
   const closeEdgeMenu = useCallback(() => setEdgeMenu(null), [])
-  const [canvasMenu, setCanvasMenu] = useState<{ x: number; y: number; nodeId: string | null } | null>(null)
+  const [canvasMenu, setCanvasMenu] = useState<{ x: number; y: number; nodeId: string | null; selection: string[] } | null>(null)
+  // Every selected node (shift-click, or a drag box); the store's selectedId is the one inspected.
+  const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set())
+  const pickedRef = useRef(picked)
+  const setPickedNow = useCallback((next: ReadonlySet<string>) => {
+    pickedRef.current = next
+    setPicked(next)
+  }, [])
+  // A selection made elsewhere (the store picks a copy, drops a removed node, opens a workflow).
+  useEffect(() => {
+    const was = pickedRef.current
+    if (selectedId === null ? was.size === 0 : was.has(selectedId)) return
+    setPickedNow(new Set(selectedId === null ? [] : [selectedId]))
+  }, [selectedId, setPickedNow])
+  const selection = useMemo(() => (picked.size ? picked : selectedId), [picked, selectedId])
+  const selectedNodes = useCallback(() => selectedNodesOf(pickedRef.current), [])
   const closeCanvasMenu = useCallback(() => setCanvasMenu(null), [])
 
   // B toggles the back-edge flag of every selected edge.
@@ -78,8 +104,8 @@ export default function Canvas() {
   }, [selectedEdges])
 
   const storeNodes = useMemo(
-    () => mapNodes(workflow, registry, portsByNode, selectedId, measured),
-    [mapNodes, workflow, registry, portsByNode, selectedId, measured],
+    () => mapNodes(workflow, registry, portsByNode, selection, measured),
+    [mapNodes, workflow, registry, portsByNode, selection, measured],
   )
   const nodes = useMemo(
     () =>
@@ -112,6 +138,7 @@ export default function Canvas() {
     const moving: Record<string, Position> = {}
     const dropped: string[] = []
     let selected: string | null | undefined
+    let nextPicked: Set<string> | null = null
     for (const c of changes) {
       if (c.type === 'position') {
         if (c.dragging && c.position) moving[c.id] = c.position
@@ -122,9 +149,20 @@ export default function Canvas() {
       } else if (c.type === 'dimensions' && c.dimensions) sizes[c.id] = c.dimensions
       else if (c.type === 'remove') store.removeNode(c.id)
       else if (c.type === 'select') {
-        if (c.selected) selected = c.id
-        else if (selected === undefined && c.id === store.selectedId) selected = null
+        nextPicked ??= new Set(pickedRef.current)
+        if (c.selected) {
+          selected = c.id
+          nextPicked.add(c.id)
+        } else {
+          nextPicked.delete(c.id)
+          if (selected === undefined && c.id === store.selectedId) selected = null
+        }
       }
+    }
+    if (nextPicked) {
+      // Inspect another selected node rather than none when the inspected one is deselected.
+      if (selected === null && nextPicked.size) selected = [...nextPicked].pop()!
+      setPickedNow(nextPicked)
     }
     if (selected !== undefined) store.select(selected)
     if (Object.keys(sizes).length) setMeasured((m) => ({ ...m, ...sizes }))
@@ -135,7 +173,7 @@ export default function Canvas() {
         return next
       })
     }
-  }, [])
+  }, [setPickedNow])
 
   const onEdgesChange = useCallback((changes: EdgeChange[]) => {
     const picks = changes.filter((c) => c.type === 'select')
@@ -162,17 +200,34 @@ export default function Canvas() {
   // Right-click, or a long-press on a phone (which the browser reports as a context menu).
   const onPaneContextMenu = useCallback((e: MouseEvent | globalThis.MouseEvent) => {
     e.preventDefault()
-    setCanvasMenu({ x: e.clientX, y: e.clientY, nodeId: null })
-  }, [])
+    setCanvasMenu({ x: e.clientX, y: e.clientY, nodeId: null, selection: selectedNodes() })
+  }, [selectedNodes])
 
-  const onNodeClick = useCallback((_e: MouseEvent, node: HarnessFlowNode) => {
+  // Double-click a box (a tap on a touch screen) to see its inside.
+  const openBoxNode = useCallback(
+    (node: HarnessFlowNode) => {
+      const slug = useWorkflow.getState().workflow?.slug
+      if (!slug || !isBox(node.data.node, node.data.info)) return false
+      setOuterView({ slug, viewport: getViewport() })
+      void useWorkflow.getState().openBox(node.id)
+      return true
+    },
+    [getViewport],
+  )
+
+  const onNodeClick = useCallback((e: MouseEvent, node: HarnessFlowNode) => {
+    if (isTap(e) && openBoxNode(node)) return
     if (node.data.node.type === 'display' || node.data.node.type === 'picker') useWindows.getState().openDisplay(node.id)
-  }, [])
+  }, [openBoxNode])
+
+  const onNodeDoubleClick = useCallback((_e: MouseEvent, node: HarnessFlowNode) => {
+    openBoxNode(node)
+  }, [openBoxNode])
 
   const onNodeContextMenu = useCallback((e: MouseEvent, node: { id: string }) => {
     e.preventDefault()
-    setCanvasMenu({ x: e.clientX, y: e.clientY, nodeId: node.id })
-  }, [])
+    setCanvasMenu({ x: e.clientX, y: e.clientY, nodeId: node.id, selection: selectedNodes() })
+  }, [selectedNodes])
 
   // A tool handle only joins a tools handle (and the store vets the rest on drop).
   const isValidConnection = useCallback((c: Edge | Connection) => isValidToolConnection(c), [])
@@ -196,7 +251,7 @@ export default function Canvas() {
   const onDrop = useCallback(
     (e: DragEvent) => {
       const type = e.dataTransfer.getData(NODE_DRAG_MIME)
-      if (!type) return
+      if (!type || useWorkflow.getState().openPath.length) return
       e.preventDefault()
       useWorkflow.getState().addNode(type, screenToFlowPosition({ x: e.clientX, y: e.clientY }))
     },
@@ -204,14 +259,18 @@ export default function Canvas() {
   )
 
   const onDoubleClick = useCallback((e: MouseEvent) => {
+    if (useWorkflow.getState().openPath.length) return
     if ((e.target as HTMLElement).classList.contains('react-flow__pane')) {
       document.getElementById(LIBRARY_SEARCH_ID)?.focus()
     }
   }, [])
 
+  const restored = outerView && outerView.slug === workflow?.slug ? outerView.viewport : undefined
+
   return (
     <div className="canvas" onDragOver={onDragOver} onDrop={onDrop} onDoubleClick={onDoubleClick}>
-      {workflow && (
+      {workflow && boxOpen && <BoxView />}
+      {workflow && !boxOpen && (
         <ReactFlow
           key={workflow.slug}
           nodes={nodes}
@@ -225,6 +284,7 @@ export default function Canvas() {
           onPaneContextMenu={onPaneContextMenu}
           onNodeContextMenu={onNodeContextMenu}
           onNodeClick={onNodeClick}
+          onNodeDoubleClick={onNodeDoubleClick}
           onConnect={onConnect}
           isValidConnection={isValidConnection}
           deleteKeyCode={['Delete', 'Backspace']}
@@ -232,7 +292,7 @@ export default function Canvas() {
           snapGrid={[8, 8]}
           zoomOnDoubleClick={false}
           colorMode="dark"
-          fitView
+          {...(restored ? { defaultViewport: restored } : { fitView: true })}
           fitViewOptions={{ maxZoom: 1 }}
         >
           <Background variant={BackgroundVariant.Lines} gap={24} color="#20232a" bgColor="#191b21" />

@@ -6,6 +6,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from app.engine.boxes import GROUP_TYPE
 from app.engine.graph import Node, Position, Workflow, slugify
 
 
@@ -14,6 +15,19 @@ def ensure_operator(wf: Workflow) -> Workflow:
         return wf
     op = Node(id="operator", type="operator", title="Operator", position=Position(x=40, y=140))
     return wf.model_copy(update={"nodes": [*wf.nodes, op]})
+
+
+def _uses_type(nodes, type_name: str) -> bool:
+    """Whether these saved nodes, or the nodes inside their group boxes at any depth, have this type."""
+    for n in nodes if isinstance(nodes, list) else ():
+        if not isinstance(n, dict):
+            continue
+        if n.get("type") == type_name:
+            return True
+        config = n.get("config")
+        if n.get("type") == GROUP_TYPE and isinstance(config, dict) and _uses_type(config.get("nodes"), type_name):
+            return True
+    return False
 
 
 class WorkflowStore:
@@ -133,7 +147,7 @@ class WorkflowStore:
                     nodes = json.loads(p.read_text()).get("nodes", [])
                 except (ValueError, OSError):
                     continue
-                if any(isinstance(n, dict) and n.get("type") == type_name for n in nodes):
+                if _uses_type(nodes, type_name):
                     slugs.add(p.stem)
         return sorted(slugs)
 

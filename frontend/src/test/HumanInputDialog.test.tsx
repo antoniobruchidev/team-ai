@@ -24,6 +24,17 @@ describe('HumanInputDialog', () => {
     expect(useWindows.getState().displays).toEqual(['d1'])
   })
 
+  it('never shows it for a Display inside a box either, and titles a Human input inside by its title', () => {
+    const inner = { nodes: [wfNode('d1', 'display'), { ...wfNode('h', 'human_input'), title: 'Ask me' }], edges: [], inputs: [], outputs: [] }
+    useWorkflow.setState({ workflow: { slug: 'w', nodes: [{ ...wfNode('g1', 'group'), config: inner }] } as never })
+    render(<HumanInputDialog />)
+    wait('g1.d1', { type: 'string', enum: ['keep', 'revise'] })
+    expect(screen.queryByRole('dialog', { name: 'Human input' })).toBeNull()
+    expect(useWindows.getState().displays).toEqual(['g1.d1'])
+    wait('g1.h', { type: 'string' })
+    expect(screen.getByRole('dialog', { name: 'Human input' })).toHaveTextContent('Ask me')
+  })
+
   it('still asks for a Human input node', () => {
     render(<HumanInputDialog />)
     wait('h', { type: 'string' })

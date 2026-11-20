@@ -142,4 +142,17 @@ describe('LibraryView', () => {
     await userEvent.click(within(v1).getByRole('button', { name: 'Delete' }))
     expect(await within(v1).findByText(/in use by late-wf/)).toBeInTheDocument()
   })
+
+  it('names the master nodes that pin a version when the server refuses with pinned_by', async () => {
+    const actual = await vi.importActual<typeof import('../api/client')>('../api/client')
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ pinned_by: ['image[comfyui][v1]', 'image[comfyui][v2]'] }), { status: 409 }),
+    ) as unknown as typeof fetch
+    vi.mocked(api.deleteLibraryVersion).mockImplementation(actual.api.deleteLibraryVersion)
+    render(<LibraryView onClose={() => {}} />)
+    await openFamily('unsorted')
+    const v1 = await card(/Shout v1/)
+    await userEvent.click(within(v1).getByRole('button', { name: 'Delete' }))
+    expect(await within(v1).findByText('used inside image[comfyui][v1], image[comfyui][v2]')).toBeInTheDocument()
+  })
 })

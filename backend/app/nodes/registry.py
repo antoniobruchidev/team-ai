@@ -25,6 +25,14 @@ class Registry:
         self._types[node_type.name] = node_type
 
     def register_library(self, node_type: NodeType) -> None:
+        """A library version's type: a single node, or a master node, refused when its graph holds
+        itself at any depth (its own type, or a master that holds it)."""
+        graph = getattr(node_type, "graph", None)
+        if graph is not None:
+            from app.engine.boxes import UnpackError, contains_itself  # boxes reads this module
+
+            if contains_itself(node_type.name, graph, self):
+                raise UnpackError("a box cannot contain itself")
         self.register(node_type)
 
     def unregister(self, name: str) -> None:

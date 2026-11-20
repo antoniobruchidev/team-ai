@@ -53,6 +53,8 @@ def escalation_text(slug: str, text: str, run_id: str | None, n: int, kind: str 
     return "\n".join(lines)
 
 
+OUT_OF_DATE = "This page is out of date — use the newest message"
+
 # Callback prefix of the approve/reject buttons per kind.
 DECISION_PREFIX = {"proposal": "prop", "write": "wr", "budget": "bud", "test": "tst"}
 _KIND_BY_PREFIX = {v: k for k, v in DECISION_PREFIX.items()}
@@ -64,7 +66,9 @@ def _buttons(row: dict) -> list[tuple[str, str]]:
         return [("Acknowledge", f"ack:{row['id']}")]
     if row.get("kind") == "budget":
         return [("Keep running", f"{prefix}:a:{row['ref']}"), ("Stop run", f"{prefix}:r:{row['ref']}")]
-    return [("Approve", f"{prefix}:a:{row['ref']}"), ("Reject", f"{prefix}:r:{row['ref']}")]
+    # A proposal's buttons name their page too: a page replaced by a newer one decides nothing.
+    page = f":{row['id']}" if row.get("kind") == "proposal" else ""
+    return [("Approve", f"{prefix}:a:{row['ref']}{page}"), ("Reject", f"{prefix}:r:{row['ref']}{page}")]
 
 
 class EscalationService:
@@ -79,7 +83,8 @@ class EscalationService:
         self._background: set[asyncio.Task] = set()
         # (kind, ref, approved) -> whether the decision took effect; set by whoever owns
         # proposals and write approvals.
-        self.on_decision: Callable[[str, int, bool], Awaitable[bool]] | None = None
+        # (kind, ref, approved, page): `page` is the escalation the tapped buttons were on, or None.
+        self.on_decision: Callable[[str, int, bool, int | None], Awaitable[bool]] | None = None
 
     def _timing(self, slug: str) -> tuple[int, int]:
         try:
@@ -215,6 +220,10 @@ class EscalationService:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def _is_master(self, id: int) -> bool:
+        row = await self.run_store.proposal_get(id)
+        return row is not None and row["kind"] == "master"
+
     async def on_callback(self, data: str) -> str:
         """Handle a button tap; returns the text the bot answers the tap with."""
         kind, _, arg = data.partition(":")
@@ -224,8 +233,17 @@ class EscalationService:
                 await self.ack(int(arg), "telegram")
         elif kind in _KIND_BY_PREFIX and self.on_decision is not None:
             verdict, _, ref = arg.partition(":")
+            ref, has_page, page = ref.partition(":")
+            if has_page:  # the page the buttons were on: once closed, its taps are stale
+                row = await self.run_store.esc_get(int(page)) if page.isdigit() else None
+                if row is None or row["acked_at"] is not None or (ref.isdigit() and row["ref"] != int(ref)):
+                    return "Already decided"
+            elif kind == "prop" and ref.isdigit() and await self._is_master(int(ref)):
+                # Sent before pages carried their id: it may show numbers a newer page replaced.
+                return OUT_OF_DATE
             if verdict in ("a", "r") and ref.isdigit():
-                if not await self.on_decision(_KIND_BY_PREFIX[kind], int(ref), verdict == "a"):
+                tapped = int(page) if has_page else None
+                if not await self.on_decision(_KIND_BY_PREFIX[kind], int(ref), verdict == "a", tapped):
                     return "Already decided"
                 if kind == "bud":
                     return "Keeping it running" if verdict == "a" else "Stopping the run"

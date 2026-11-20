@@ -16,6 +16,7 @@ from app.nodes.builtin.storage import Storage
 from app.nodes.builtin.text import Text
 from app.nodes.builtin.unhost import Unhost
 from app.nodes.builtin.video_render import VideoRender
+from app.nodes.group import GroupNodeType
 from app.nodes.registry import Registry
 
 # Later tasks append their node classes here.
@@ -25,3 +26,4 @@ BUILTIN_NODES: list[type] = [Goal, Text, Condition, Loop, HumanInput, PythonCode
 def register_builtin(registry: Registry) -> None:
     for cls in BUILTIN_NODES:
         registry.register(cls())
+    registry.register(GroupNodeType(registry))

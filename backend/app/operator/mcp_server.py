@@ -225,9 +225,21 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                 ("service", "sites", "reason")),
         True,
     ),
+    "propose_group": (
+        "Ask the owner to put nodes of this workflow into one plain box, as the canvas's Group does: "
+        "every node runs as before, nothing is tested or published. nodes: two or more node ids; wires "
+        "that cross the box's edge become its ports, and a back wire to you stays a back wire. The "
+        "Operator node, the goal, loops and Storage stay outside, and no tool wire may cross. Keep a box "
+        "to one step of the work, such as a tool and its review: the owner refuses a box that is too big. "
+        "title: the box's name. why: what it tidies. The answer arrives as a proposal wake.",
+        _schema({"nodes": {"type": "array", "items": _STR}, "title": _STR, "why": _STR},
+                ("nodes", "title", "why")),
+        True,
+    ),
     "run_test": (
         "Run one node on its own before proposing it: spec is draft code (same fields as propose_node, "
-        "never published), or library {name, version} for an approved one. inputs maps input names to "
+        "never published), library {name, version} for an approved one, or master (a master node spec: "
+        "a box of approved nodes and their wires, tested whole; same fields as propose_master_node's spec). inputs maps input names to "
         "values; expected maps output names to one rule each: {equals}, {contains}, {matches} (a "
         "full-match regex), {present: true} or {schema} (a JSON Schema the value must satisfy: use it "
         "to check the shape of what a service answered). sites: the sites you expect it to reach; "
@@ -239,11 +251,17 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
         _schema({"inputs": {"type": "object"}, "expected": {"type": "object"},
                  "spec": {"type": "object"},
                  "library": _schema({"name": _STR, "version": _INT}, ("name", "version")),
+                 "master": {"type": "object"},
                  "config": {"type": "object"}, "sites": {"type": "array", "items": _STR},
                  "storage": {"type": "object", "additionalProperties": _STR}},
                 ("inputs", "expected")),
         True,
     ),
+    "get_box": (
+        "A box's inner graph (nodes, wires, inputs and outputs): the node is a group or a master node of "
+        "this workflow. Also says whether it is published and its registry name. Read it before you test "
+        "or propose a box. You never group nodes on the canvas yourself: propose_group asks the owner.",
+        _schema({"node": _STR}, ("node",)), False),
     "get_test": ("A test's inputs, expected and actual outputs, each output's match, the sites it reached "
                  "(connections and bytes), the node's log tail, its cost and status.",
                  _schema({"id": _INT}, ("id",)), False),
@@ -286,6 +304,19 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                  "family": _REGISTRY_STR, "variant": _REGISTRY_STR, "family_description": _FAMILY_DESCRIPTION,
                  "test_id": _INT},
                 ("name", "title", "description", "inputs", "outputs", "code", "effect", "why", "reach", "test_id")),
+        True,
+    ),
+    "propose_master_node": (
+        "Propose a master node: a box of approved nodes and their wires, with drafts for inner nodes "
+        "you change and names for nested groups. It needs a passing test of exactly this spec. Name "
+        "`box` (a group in this workflow) or `group_nodes` (nodes to group).",
+        _schema({"spec": {"type": "object"}, "why": _STR, "reach": _STR, "effect": _EFFECT,
+                 "test_id": _INT, "replaces": _INT, "family": _REGISTRY_STR, "variant": _REGISTRY_STR,
+                 "family_description": _FAMILY_DESCRIPTION,
+                 "draft_names": {"type": "object", "additionalProperties": _schema({"name": _STR, "family": _REGISTRY_STR, "variant": _REGISTRY_STR, "title": _STR}, ("name",))},
+                 "group_names": {"type": "object", "additionalProperties": _schema({"name": _STR, "family": _REGISTRY_STR, "variant": _REGISTRY_STR, "title": _STR}, ("name",))},
+                 "box": _STR, "group_nodes": {"type": "array", "items": _STR}},
+                ("spec", "why", "reach", "effect", "test_id")),
         True,
     ),
 }
@@ -731,11 +762,16 @@ class HarnessMcp:
         return await self._req("POST", f"{self._wf_path}/proposals", json={
             "kind": "sites", "service": service, "sites": sites, "reason": reason})
 
+    async def tool_propose_group(self, nodes: list, title: str, why: str) -> dict:
+        return await self._req("POST", f"{self._wf_path}/proposals", json={
+            "kind": "group", "nodes": nodes, "title": title, "why": why})
+
     async def tool_run_test(
         self, inputs: dict, expected: dict, spec: dict | None = None, library: dict | None = None,
         config: dict | None = None, sites: list | None = None, storage: dict | None = None,
+        master: dict | None = None,
     ) -> dict:
-        target = {k: v for k, v in (("spec", spec), ("library", library)) if v is not None}
+        target = {k: v for k, v in (("spec", spec), ("library", library), ("master", master)) if v is not None}
         body: dict = {"target": target, "inputs": inputs, "expected": expected}
         if config is not None:
             body["config"] = config
@@ -744,6 +780,9 @@ class HarnessMcp:
         if storage is not None:
             body["storage"] = storage
         return await self._req("POST", f"{self._wf_path}/tests", json=body)
+
+    async def tool_get_box(self, node: str) -> dict:
+        return await self._req("GET", f"{self._wf_path}/box/{quote(node, safe='')}")
 
     async def tool_get_test(self, id: int) -> dict:
         return await self._req("GET", f"/api/tests/{int(id)}")
@@ -775,6 +814,21 @@ class HarnessMcp:
         if new_providers is not None:
             body["new_providers"] = new_providers
         for key, value in (("family", family), ("variant", variant), ("family_description", family_description)):
+            if value is not None:
+                body[key] = value
+        return await self._req("POST", f"{self._wf_path}/proposals", json=body)
+
+    async def tool_propose_master_node(
+        self, spec: dict, why: str, reach: str, effect: str, test_id: int, replaces: int | None = None,
+        family: str | None = None, variant: str | None = None, family_description: str | None = None,
+        draft_names: dict | None = None, group_names: dict | None = None, box: str | None = None,
+        group_nodes: list | None = None,
+    ) -> dict:
+        body = {"kind": "master", "spec": spec, "test_id": test_id,
+                "case": {"why": why, "reach": reach, "effect": effect}}
+        for key, value in (("replaces", replaces), ("family", family), ("variant", variant),
+                           ("family_description", family_description), ("draft_names", draft_names),
+                           ("group_names", group_names), ("box", box), ("group_nodes", group_nodes)):
             if value is not None:
                 body[key] = value
         return await self._req("POST", f"{self._wf_path}/proposals", json=body)

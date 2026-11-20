@@ -9,10 +9,14 @@ import time
 from pathlib import Path
 
 from app.engine.graph import slugify
-from app.library.spec import LibrarySpec, LibraryVersion
+from app.library.spec import LibrarySpec, LibraryVersion, MasterSpec
 
 _FILE = re.compile(r"^v(\d+)\.json$")
 _HIGH = "highest"  # per name: the highest number ever given, so a deleted one is never reused
+
+
+class KindError(ValueError):
+    """A version of the other kind under a name: a name holds single nodes or master nodes."""
 
 
 def _checked(name: str, version: int) -> None:
@@ -63,16 +67,22 @@ class LibraryStore:
         except (OSError, ValueError):
             return 0
 
+    def next_version(self, name: str) -> int:
+        """The number `add` gives the next version of `name`: past every number ever given."""
+        return max([*self._numbers(name), self._highest(name)], default=0) + 1
+
     def latest(self, name: str) -> LibraryVersion | None:
         numbers = self._numbers(name)
         return self.get(name, numbers[-1]) if numbers else None
 
     def add(
-        self, spec: LibrarySpec, *, proposal: dict | None, proposed_by: str, proposed_at: float,
+        self, spec: LibrarySpec | MasterSpec, *, proposal: dict | None, proposed_by: str, proposed_at: float,
         approved_by: str,
     ) -> LibraryVersion:
         with self._lock:
             numbers = self._numbers(spec.name)
+            if numbers and (kind := self.get(spec.name, numbers[-1]).spec.kind) != spec.kind:
+                raise KindError(f"{spec.name} is a {'master node' if kind == 'master' else 'single node'}")
             record = LibraryVersion(
                 spec=spec, version=max([*numbers, self._highest(spec.name)], default=0) + 1, proposal=proposal,
                 proposed_by=proposed_by, proposed_at=proposed_at, approved_by=approved_by,

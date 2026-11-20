@@ -134,7 +134,7 @@ async def h(tmp_path):
 
     manager.on_run_finished = finished
 
-    async def on_decision(kind, ref, keep):
+    async def on_decision(kind, ref, keep, page=None):
         return await limits.answer(ref, keep, "telegram")
 
     esc.on_decision = on_decision

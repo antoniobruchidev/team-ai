@@ -25,7 +25,7 @@ export interface NodeTypeInfo {
   /** Secrets a built-in declares (a library node declares its own under `library`). */
   secrets?: string[]
   /** Set on a library node type (`lib:<name>@<v>`); null on every other. */
-  library?: { name: string; version: number; family?: string | null; variant?: string | null; registry_name?: string; effect: 'read' | 'write'; secrets: string[]; packages: string[]; network?: boolean; lan?: boolean; host_ports?: number[] } | null
+  library?: { name: string; version: number; family?: string | null; variant?: string | null; registry_name?: string; effect: 'read' | 'write'; secrets: string[]; packages: string[]; network?: boolean; lan?: boolean; host_ports?: number[]; master?: boolean; inside?: number } | null
 }
 
 export interface WfNode {
@@ -35,6 +35,14 @@ export interface WfNode {
   position: { x: number; y: number }
   config: Record<string, unknown>
   notes?: string
+}
+
+/** A box's inside: a `group` node's config, or the graph a master node's version pins. */
+export interface InnerGraph {
+  nodes: WfNode[]
+  edges: WfEdge[]
+  inputs: { name: string; type: string; targets: [string, string][] }[]
+  outputs: { name: string; type: string; node: string; port: string }[]
 }
 
 export interface WfEdge {
@@ -351,6 +359,8 @@ export interface LibrarySpec {
   host_ports?: number[]
   /** Ids of the paid services the node reports use of. */
   services?: string[]
+  /** A master spec: the drafts inside it, by key; each publishes as its own node version. */
+  drafts?: Record<string, LibrarySpec>
 }
 
 export interface SecretStatus {
@@ -491,7 +501,7 @@ export interface LibraryVersionFull {
 export interface Proposal {
   id: number
   workflow_slug: string
-  kind: 'code' | 'node' | 'limits' | 'registry' | 'sites'
+  kind: 'code' | 'node' | 'master' | 'limits' | 'registry' | 'sites' | 'group'
   body: {
     /** Absent on a limits or registry proposal. */
     case?: ProposalCase
@@ -512,11 +522,20 @@ export interface Proposal {
     assign?: Record<string, { family: string; variant: string }>
     families?: Record<string, string>
     /** A registry proposal, as the registry stood when it was made: the entries it moves, the descriptions it changes. */
+    /** A group proposal: the nodes it puts into one plain box, the box's title and why. */
+    nodes?: string[]
+    title?: string
+    why?: string
     /** A sites proposal: the service, the sites it wants, and (as stored) the sites it had. */
     service?: string
     sites?: string[]
     was?: Record<string, { family: string; variant: string }> | string[]
     families_was?: Record<string, string>
+    /** A master proposal: the box of the proposing workflow it moves, or the nodes it groups. */
+    box?: string | null
+    group_nodes?: string[] | null
+    /** A master proposal: the numbers its page shows; approving sends them back unchanged. */
+    versions?: MasterVersions
   }
   code: string[] | null
   status: ProposalStatus
@@ -531,6 +550,41 @@ export interface Proposal {
   registry_name?: string
   /** A node proposal: the test it passed; `missing` once pruned; null when proposed before tests were required. */
   test?: ProposalTest | null
+  /** A master proposal: each version its approval publishes, in order (drafts, groups inside, the master). */
+  versions?: ProposalVersion[]
+  /** A master proposal: what happens to the proposing workflow's box; null when it moves none. */
+  moves?: string | null
+  /** A master proposal: every change it makes inside the box, against what it replaces; null for a new box. */
+  changes?: string[] | null
+  /** A master proposal: each draft inside, where it runs, what it publishes as and the version it replaces. */
+  drafts?: MasterDraft[]
+  /** An approve response that changed nothing: why. The proposal is still pending. */
+  not_applied?: string
+}
+
+/** The numbers a master proposal publishes, as stored: the master's, each draft's, each group's (by path). */
+export interface MasterVersions {
+  master: number
+  drafts: Record<string, number>
+  groups: Record<string, number>
+}
+
+export interface MasterDraft {
+  key: string
+  paths: string[]
+  name: string
+  registry_name: string
+  /** The versions its code is compared with: what the box runs at those paths, else the library's latest. */
+  against: { paths: string[]; version: number; source: 'box' | 'latest' }[]
+  services: ProposalService[]
+  /** `limits: …` when not the defaults, else empty; the same for `Time limit: N min`. */
+  limits: string
+  time_limit: string
+}
+
+export interface ProposalVersion {
+  registry_name: string
+  version: number
 }
 
 export interface ServiceFields {

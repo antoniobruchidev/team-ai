@@ -12,17 +12,20 @@ import json
 import logging
 import time
 import uuid
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 from pydantic import ValidationError
 
+from app.engine.boxes import (
+    GROUP_TYPE, LIBRARY_PREFIX, SEP, InnerGraph, Target, UnpackError, tested_box_refusal, unpack,
+)
 from app.engine.graph import Node, Workflow
-from app.library.node import DraftNodeType, LibraryNodeType
+from app.library.node import DraftNodeType, LibraryNodeType, MasterNodeType, merge_reached
 from app.library.node_tests import TestRequest, check_reached, evaluate, spec_hash
 from app.library.proposals import PAGE_RESERVE, TITLE_MAX, _flat, _money
-from app.library.spec import LibrarySpec
+from app.library.spec import DRAFT_PREFIX, LibrarySpec, LibraryVersion, MasterSpec
 from app.nodes.builtin.operator import TEST_END
 from app.operator.escalation import MAX_TEXT, clip
 from app.services.local import test_problem, where
@@ -39,7 +42,9 @@ MAX_STORED_BYTES = 256 * 1024  # what is kept of the actual outputs (and of the 
 LOG_LINES = 200  # the tail of the node's log a test keeps
 KEEP_S = 30 * 24 * 3600  # a test record is kept this long, longer while a pending proposal names it
 NODE_ID = "test"
+BOX_TYPE_PREFIX = "box-test:"  # a master node under test, not in the library: one test run's own type
 SERVICES_MAX = 1500
+TOO_MUCH = "too many keys or ports to show on one page"
 UNREVIEWED = "Unreviewed code. Its outputs and log go back to the Operator."
 RESTARTED = "TeamAI restarted before the test ended"
 SCRATCH_DIR = "test-scratch"  # under data_dir: each test's scratch Storage folders, thrown away at its end
@@ -51,8 +56,12 @@ def _asks_local(spec: LibrarySpec) -> bool:
     return spec.lan or bool(spec.host_ports)
 
 
+def _storage_ports(spec: LibrarySpec) -> list[str]:
+    return [p.name for p in spec.inputs if p.type == "storage"]
+
+
 def _has_storage(spec: LibrarySpec) -> bool:
-    return any(p.type == "storage" for p in spec.inputs)
+    return bool(_storage_ports(spec))
 
 
 def _remove_scratch(path: Path) -> None:
@@ -65,6 +74,23 @@ class TestError(ValueError):
     """A test refused: the message is shown to the Operator."""
 
     __test__ = False
+
+
+@dataclass(frozen=True)
+class _Inner:
+    """A node inside a tested box that runs code: a library node or one of the box's drafts."""
+
+    path: str  # its id under the box, the ids of the boxes around it first: `g1.render`
+    type: str  # its type key
+    spec: LibrarySpec
+    draft: bool
+    label: str  # its registry name, or a draft's title
+
+
+def _box_workflow(spec: MasterSpec) -> Workflow:
+    """The box's graph as one `group` node NODE_ID: it unpacks as the box would."""
+    return Workflow(name="box", slug="box", edges=[], nodes=[
+        Node(id=NODE_ID, type=GROUP_TYPE, title=spec.title, config=spec.graph.model_dump(mode="json"))])
 
 
 def _clipped(value: Any, room: int) -> Any:
@@ -110,11 +136,14 @@ class Tester:
 
     # --- what a test is ----------------------------------------------------
 
-    def _target(self, request: TestRequest) -> tuple[LibrarySpec, str | None]:
-        """The spec under test, and the registered type key of a library version (None for a draft)."""
+    def _target(self, request: TestRequest) -> tuple[LibrarySpec | MasterSpec, str | None]:
+        """The spec under test (a master node's: a box test), and the registered type key of a
+        library version (None for a draft)."""
         target = request.target
         if target.spec is not None:
             return target.spec, None
+        if target.master is not None:
+            return target.master, None
         ref = target.library
         try:
             version = self.library.get(ref.name, ref.version)
@@ -126,23 +155,165 @@ class Tester:
             raise TestError(f"{version.type_key} is not loaded in this TeamAI") from None
         return version.spec, version.type_key
 
-    def _check(self, request: TestRequest, spec: LibrarySpec) -> None:
-        names = {p.name for p in spec.inputs}
-        if unknown := sorted(set(request.inputs) - names):
-            raise TestError(f"{spec.title} has no input {unknown[0]}")
+    def _check(self, request: TestRequest, title: str, inputs: set[str], outputs: set[str],
+               drafts: Sequence[LibrarySpec]) -> None:
+        if unknown := sorted(set(request.inputs) - inputs):
+            raise TestError(f"{title} has no input {unknown[0]}")
         try:
             size = len(json.dumps(request.inputs))
         except (TypeError, ValueError) as exc:
             raise TestError(f"inputs are not JSON: {exc}") from None
         if size > MAX_INPUT_BYTES:
             raise TestError(f"test inputs are at most {MAX_INPUT_BYTES // 1024} KB as JSON")
-        outputs = {p.name for p in spec.outputs}
         if unknown := sorted(set(request.expected) - outputs):
-            raise TestError(f"{spec.title} has no output {unknown[0]}")
-        if request.target.spec is not None and _asks_local(spec) and request.sites is not None:
+            raise TestError(f"{title} has no output {unknown[0]}")
+        if any(_asks_local(d) for d in drafts) and request.sites is not None:
             raise TestError("a draft given the home network or this machine's ports reaches the internet "
                             "as an approved node does, not through the sites proxy: its sites cannot be "
                             "checked, leave sites out")
+
+    def _check_node(self, request: TestRequest, spec: LibrarySpec) -> None:
+        self._check(request, spec.title, {p.name for p in spec.inputs}, {p.name for p in spec.outputs},
+                    [spec] if request.target.spec is not None else [])
+
+    # --- a box -------------------------------------------------------------
+
+    def _inside(self, spec: MasterSpec) -> list[_Inner]:
+        """Every node inside the box that runs code, at any depth. TestError when the box holds a
+        type a tested box may not hold, a draft it does not carry, or a type not loaded."""
+        found: list[_Inner] = []
+
+        def walk(graph: InnerGraph, prefix: str) -> None:
+            for node in graph.nodes:
+                path = f"{prefix}{node.id}"
+                if node.type == GROUP_TYPE:
+                    try:
+                        inner = InnerGraph.model_validate(node.config)
+                    except ValidationError:
+                        raise TestError(f"{path}: its group graph is not valid") from None
+                    walk(inner, path + SEP)
+                    continue
+                if node.type.startswith(DRAFT_PREFIX):
+                    key = node.type[len(DRAFT_PREFIX):]
+                    if key not in spec.drafts:
+                        raise TestError(f"{path}: no draft {key}")
+                    draft = spec.drafts[key]
+                    found.append(_Inner(path, node.type, draft, True, draft.title))
+                    continue
+                if (refusal := tested_box_refusal(node.type)) is not None:
+                    raise TestError(refusal)
+                if not node.type.startswith(LIBRARY_PREFIX):
+                    continue  # text, condition, guard: nothing to grant
+                try:
+                    node_type = self.registry.get(node.type)
+                except KeyError:
+                    raise TestError(f"{node.type} is not loaded in this TeamAI") from None
+                if isinstance(node_type, MasterNodeType):
+                    walk(node_type.graph, path + SEP)
+                    continue
+                if not isinstance(node_type, LibraryNodeType):
+                    raise TestError(f"{node.type} is not a library node or master node")
+                found.append(_Inner(path, node.type, node_type.version.spec, False,
+                                    node_type.library()["registry_name"]))
+
+        walk(spec.graph, "")
+        return found
+
+    def box_storage(self, spec: MasterSpec) -> dict[str, list[Target]]:
+        """Each Storage input of the box: the (`test.<path>`, port) of every inner Storage port it feeds."""
+        return self._box_storage(spec, self._inside(spec))
+
+    def inside(self, spec: MasterSpec) -> list[_Inner]:
+        """Every node inside the box that runs code, at any depth (TestError as `_inside`)."""
+        return self._inside(spec)
+
+    def _box_storage(self, spec: MasterSpec, inside: list[_Inner]) -> dict[str, list[Target]]:
+        """Each Storage input of the box: the (unpacked id, port) of every inner Storage port it feeds."""
+        wired = {(NODE_ID, i.name) for i in spec.graph.inputs}  # every input: nothing is skipped
+        try:
+            targets = unpack(_box_workflow(spec), self.registry, wired=wired).inputs[NODE_ID]
+        except UnpackError as exc:
+            raise TestError(str(exc)) from None
+        ports = {f"{NODE_ID}{SEP}{i.path}": set(_storage_ports(i.spec)) for i in inside}
+        out: dict[str, list[Target]] = {}
+        for name, fed in targets.items():
+            if hits := [(nid, port) for nid, port in fed if port in ports.get(nid, ())]:
+                out[name] = hits
+        return out
+
+    def _check_box(self, request: TestRequest, spec: MasterSpec, inside: list[_Inner],
+                   storage: dict[str, list[Target]]) -> None:
+        self._check(request, spec.title, {i.name for i in spec.graph.inputs},
+                    {o.name for o in spec.graph.outputs}, [i.spec for i in inside if i.draft])
+        if request.config:
+            raise TestError(f"{spec.title} is a box: it takes no config")
+        # As the run unpacks it: an input left out skips what needs it, and an output it skips is refused.
+        wired = {(NODE_ID, name) for name in [*request.inputs, *storage]}
+        try:
+            unpack(_box_workflow(spec), self.registry, wired=wired)
+        except UnpackError as exc:
+            raise TestError(str(exc)) from None
+
+    def _resolve_box_storage(self, slug: str, spec: MasterSpec, request: TestRequest,
+                             storage: dict[str, list[Target]], scratch_root: Path | None):
+        """The box's mounts by its Storage inputs, the real folders it reads, and each inner node's
+        mounts by its unpacked id (a box input's folder at every inner port it feeds)."""
+        mounts, reads = self._resolve_storage(slug, list(storage), spec.title, request, scratch_root)
+        by_node: dict[str, list] = {}
+        for mount in mounts:
+            for nid, port in storage[mount.port]:
+                by_node.setdefault(nid, []).append(replace(mount, port=port, inside=f"/storage/{port}"))
+        return mounts, reads, by_node
+
+    def _check_box_storage(self, slug: str, spec: MasterSpec, request: TestRequest) -> list:
+        """The real folders a box test reads; TestError when its Storage cannot be given."""
+        storage = self._box_storage(spec, self._inside(spec))
+        if not storage and not request.storage:
+            return []
+        root = self._scratch_base() / f"check-{uuid.uuid4().hex}"
+        try:
+            return self._resolve_box_storage(slug, spec, request, storage, root)[1]
+        finally:
+            _remove_scratch(root)
+
+    def approval_needed_box(self, spec: MasterSpec, *, reads: Sequence[StorageRead] = ()) -> dict | None:
+        """What makes the owner decide first on a box test: what each node inside, at any depth,
+        would need tested on its own (by its path), and the real Storage folders the box reads.
+        None for a free test."""
+        nodes = {}
+        for inner in self._inside(spec):
+            if (need := self.approval_needed(inner.spec, draft=inner.draft)) is not None:
+                nodes[inner.path] = need
+        if not nodes and not reads:
+            return None
+        return {"nodes": nodes, "storage": [asdict(r) for r in reads]}
+
+    def _box_approval_text(self, slug: str, spec: MasterSpec, need: dict) -> str:
+        """The owner's page for a box: one line per node inside with a need, naming it. Nothing on it
+        is clipped: TestError when it does not fit."""
+        lines = self.inside_text(spec, need)
+        text = (f"wants to test box {_flat(spec.title, TITLE_MAX)} on its own. {UNREVIEWED} "
+                f"{self._reads_text(need['storage'])}{lines}Budget and ceiling of {slug} apply.")
+        if len(f"[{slug}] {text}") + PAGE_RESERVE > MAX_TEXT:
+            raise TestError(f"{TOO_MUCH}: the nodes inside ask for too much to approve at once; test fewer "
+                            "of them together")
+        return text
+
+    def inside_text(self, spec: MasterSpec, need: dict) -> str:
+        """One `Inside: <path> (<label>): ...` line per node inside with a need, whole: the box
+        test's page and the master proposal's page both show them."""
+        inside = {i.path: i for i in self._inside(spec)}
+        lines = ""
+        for path, inner_need in need["nodes"].items():
+            inner = inside[path]
+            lines += f"Inside: {path} ({_flat(inner.label, TITLE_MAX)}): " + self._need_text(inner.spec, inner_need)
+        return lines
+
+    def _need_text(self, spec: LibrarySpec, need: dict) -> str:
+        """What one node inside a box asks for, whole: its asks of this machine, keys and services."""
+        services = "; ".join(self._service_text(s) for s in need["services"])
+        return (self._asks_text(spec, need) + f"Keys: {', '.join(need['keys']) or 'none'}. "
+                + (f"Services: {services}. " if services else ""))
 
     def _local_problem(self, spec: LibrarySpec) -> str | None:
         """Why the first local service of the spec cannot be tested with yet, or None."""
@@ -160,9 +331,10 @@ class Tester:
             raise TestError("storage is not configured")
         return settings.data_dir / SCRATCH_DIR
 
-    def _resolve_storage(self, slug: str, spec: LibrarySpec, request: TestRequest, scratch_root: Path | None):
-        """The test's mounts and the real folders it reads, checked as the runner checks them (the
-        workflow as it is now: it may have changed since the test was asked for)."""
+    def _resolve_storage(self, slug: str, ports: list[str], title: str, request: TestRequest,
+                         scratch_root: Path | None):
+        """The test's mounts of these Storage ports and the real folders it reads, checked as the
+        runner checks them (the workflow as it is now: it may have changed since the test was asked for)."""
         from app.library.test_storage import resolve_storage  # it imports TestError from here
 
         workflow = Workflow(name=slug, slug=slug, nodes=[], edges=[])  # scratch only: no node is read
@@ -174,9 +346,9 @@ class Tester:
             except Exception:  # noqa: BLE001 - a corrupt workflow, or no store: refused as unreadable
                 log.exception("test of %s: could not read the workflow", slug)
                 raise TestError("the workflow could not be read") from None
-        return resolve_storage(spec=spec, named=request.storage, workflow=workflow, registry=self.registry,
+        return resolve_storage(ports=ports, named=request.storage, workflow=workflow, registry=self.registry,
                                settings=self.manager.settings, code_gate=self.manager.code_gate,
-                               scratch_root=scratch_root, title=spec.title)
+                               scratch_root=scratch_root, title=title)
 
     def _check_storage(self, slug: str, spec: LibrarySpec, request: TestRequest) -> list:
         """The real folders the test reads; TestError when its Storage cannot be given. The scratch
@@ -185,7 +357,7 @@ class Tester:
             return []
         root = self._scratch_base() / f"check-{uuid.uuid4().hex}"
         try:
-            return self._resolve_storage(slug, spec, request, root)[1]
+            return self._resolve_storage(slug, _storage_ports(spec), spec.title, request, root)[1]
         finally:
             _remove_scratch(root)
 
@@ -210,6 +382,11 @@ class Tester:
         node can no longer be read."""
         try:
             spec, type_key = self._target(TestRequest.model_validate(body))
+            if isinstance(spec, MasterSpec):
+                inside = {i.path: i for i in self._inside(spec)}
+                need = self.approval_needed_box(spec) or {"nodes": {}}
+                lines = [line for path, n in need["nodes"].items() for line in self._overlaps(inside[path].spec, n)]
+                return list(dict.fromkeys(lines))
         except (TestError, ValidationError):
             return []
         return self._overlaps(spec, self.approval_needed(spec, draft=type_key is None) or {})
@@ -226,7 +403,12 @@ class Tester:
         try:
             spec, _ = self._target(request)
             # No scratch root: polling the waiting list never makes or removes a folder.
-            return [asdict(r) for r in self._resolve_storage(slug, spec, request, None)[1]]
+            if isinstance(spec, MasterSpec):
+                storage = self._box_storage(spec, self._inside(spec))
+                reads = self._resolve_box_storage(slug, spec, request, storage, None)[1]
+            else:
+                reads = self._resolve_storage(slug, _storage_ports(spec), spec.title, request, None)[1]
+            return [asdict(r) for r in reads]
         except Exception as exc:  # noqa: BLE001 - one test must never break the owner's whole list
             problem = str(exc) if isinstance(exc, TestError) else f"it could not be checked: {exc}"
         nodes = {}
@@ -297,24 +479,30 @@ class Tester:
         sites = ", ".join(info.sites) or "none"
         return f"{_flat(info.title or sid, TITLE_MAX)}, {price}, sites: {sites}"
 
-    def _approval_text(self, slug: str, spec: LibrarySpec, need: dict) -> str:
-        """The owner's page. The warning, what the draft asks of this machine and every key name are
-        shown whole; the services are cut to whole entries (the rest counted). TestError when those
-        alone overflow the page."""
+    def _asks_text(self, spec: LibrarySpec, need: dict) -> str:
+        """What the node asks of this machine and the local services it reaches directly, whole."""
         asks = ("Home network. " if need.get("lan") else "") + (
             f"This machine's ports: {', '.join(str(p) for p in need['host_ports'])}. " if need.get("host_ports") else "")
         if asks:
             asks += "Open internet, not only its sites. "
-        asks += "".join(line + " " for line in self._overlaps(spec, need))
-        asks += "".join(f"Reads your files: {r['port']} ← {_flat(r['title'], TITLE_MAX)} ({WHERE[r['kind']]}), "
-                        "read-only. " for r in need.get("storage", ()))
+        return asks + "".join(line + " " for line in self._overlaps(spec, need))
+
+    @staticmethod
+    def _reads_text(reads: Sequence[dict]) -> str:
+        return "".join(f"Reads your files: {r['port']} ← {_flat(r['title'], TITLE_MAX)} ({WHERE[r['kind']]}), "
+                       "read-only. " for r in reads)
+
+    def _approval_text(self, slug: str, spec: LibrarySpec, need: dict) -> str:
+        """The owner's page. The warning, what the draft asks of this machine and every key name are
+        shown whole; the services are cut to whole entries (the rest counted). TestError when those
+        alone overflow the page."""
+        asks = self._asks_text(spec, need) + self._reads_text(need.get("storage", ()))
         head = f"wants to test node {_flat(spec.title, TITLE_MAX)} on its own. {UNREVIEWED} {asks}"
         keys = f"Keys: {', '.join(need['keys']) or 'none'}. "
         tail = f"Budget and ceiling of {slug} apply."
         free = MAX_TEXT - PAGE_RESERVE - len(f"[{slug}] ") - len(head) - len(keys) - len(tail)
         if free < 0:
-            raise TestError("too many keys or ports to show on one page: declare fewer or shorter secret "
-                            "names, or fewer host_ports")
+            raise TestError(f"{TOO_MUCH}: declare fewer or shorter secret names, or fewer host_ports")
         room = min(SERVICES_MAX, free - len("Services: . "))
         parts = [self._service_text(s) for s in need["services"]]
         services = ""
@@ -330,14 +518,27 @@ class Tester:
 
     # --- submit and decide -------------------------------------------------
 
-    async def submit(self, slug: str, request: TestRequest) -> dict:
+    def _asked(self, slug: str, request: TestRequest) -> tuple[LibrarySpec | MasterSpec, dict | None, str]:
+        """The spec under test, what it needs approved (None: nothing), and the owner's page for it.
+        TestError, before anything is stored, when it cannot be tested as asked."""
         spec, type_key = self._target(request)
-        self._check(request, spec)
+        if isinstance(spec, MasterSpec):
+            inside = self._inside(spec)
+            self._check_box(request, spec, inside, self._box_storage(spec, inside))
+            for inner in inside:
+                if (problem := self._local_problem(inner.spec)) is not None:
+                    raise TestError(problem)
+            need = self.approval_needed_box(spec, reads=self._check_box_storage(slug, spec, request))
+            return spec, need, self._box_approval_text(slug, spec, need) if need else ""
+        self._check_node(request, spec)
         if (problem := self._local_problem(spec)) is not None:
             raise TestError(problem)
         reads = self._check_storage(slug, spec, request)
         need = self.approval_needed(spec, draft=type_key is None, reads=reads)
-        text = self._approval_text(slug, spec, need) if need else ""  # refused before anything is stored
+        return spec, need, self._approval_text(slug, spec, need) if need else ""
+
+    async def submit(self, slug: str, request: TestRequest) -> dict:
+        spec, need, text = self._asked(slug, request)  # refused before anything is stored
         body = request.model_dump(mode="json", by_alias=True, exclude_unset=True)
         async with self._lock:
             if await self.run_store.test_open_count(slug) >= MAX_OPEN:
@@ -417,48 +618,101 @@ class Tester:
 
     async def _start(self, id: int, slug: str, request: TestRequest, *, keys: bool) -> str:
         """Start the test's run and watch it to its end; "running", or "error" when it could not start."""
-        draft: DraftNodeType | None = None
+        drafts: list[DraftNodeType] = []
         mounts: list | None = None  # None: the node has no Storage
         scratch: Path | None = None
         try:
             spec, type_key = self._target(request)
-            if _has_storage(spec) or request.storage:
-                scratch = self._scratch_base() / str(id)
-                mounts = self._resolve_storage(slug, spec, request, scratch)[0]
-            types = None
-            local = self.services is not None and self.services.local_of(spec.services)
-            if type_key is not None and (local or mounts is not None):
-                ref = request.target.library
-                overlay = LibraryNodeType(self.library.get(ref.name, ref.version), self.envs,
-                                          self.secrets, self.services, test=True)
-                overlay.storage_override = mounts
-                types = {type_key: overlay}
-            if type_key is None:
-                # keys=True only after the owner's approval, which also granted what the draft asked of
-                # this machine (a draft asking for it always waits for that approval).
-                draft = DraftNodeType(spec, id, self.envs, self.secrets, self.services, keys=keys, grants=keys)
-                draft.storage_override = mounts
-                type_key, types = draft.name, {draft.name: draft}
-                if draft.granted:
-                    await self.run_store.test_update(
-                        id, granted={"lan": spec.lan, "host_ports": sorted(spec.host_ports)})
+            inputs = request.inputs
+            if isinstance(spec, MasterSpec):
+                type_key, types, inputs, mounts, scratch = self._box_run(id, slug, request, spec, type_key,
+                                                                         keys, drafts)
+            else:
+                if _has_storage(spec) or request.storage:
+                    scratch = self._scratch_base() / str(id)
+                    mounts = self._resolve_storage(slug, _storage_ports(spec), spec.title, request, scratch)[0]
+                types = None
+                local = self.services is not None and self.services.local_of(spec.services)
+                if type_key is not None and (local or mounts is not None):
+                    ref = request.target.library
+                    overlay = LibraryNodeType(self.library.get(ref.name, ref.version), self.envs,
+                                              self.secrets, self.services, test=True)
+                    overlay.storage_override = mounts
+                    types = {type_key: overlay}
+                if type_key is None:
+                    # keys=True only after the owner's approval, which also granted what the draft asked of
+                    # this machine (a draft asking for it always waits for that approval).
+                    draft = DraftNodeType(spec, id, self.envs, self.secrets, self.services, keys=keys, grants=keys)
+                    draft.storage_override = mounts
+                    drafts.append(draft)
+                    type_key, types = draft.name, {draft.name: draft}
+            granted = {d.name: {"lan": d.version.spec.lan, "host_ports": sorted(d.version.spec.host_ports)}
+                       for d in drafts if d.granted}
+            if granted:
+                # A single draft's grant as it was; a box's by the type of each draft granted.
+                await self.run_store.test_update(
+                    id, granted=granted if isinstance(spec, MasterSpec) else next(iter(granted.values())))
             wf = Workflow(name=f"{slug} test {id}", slug=slug, edges=[], nodes=[
                 Node(id=NODE_ID, type=type_key, title=spec.title, config=request.config)])
-            record = await self.manager.start(wf, inputs={NODE_ID: request.inputs}, types=types, kind="test")
+            record = await self.manager.start(wf, inputs={NODE_ID: inputs}, types=types, kind="test")
         except Exception as exc:  # noqa: BLE001 - the test ends, the Operator is told why
             log.exception("test %s could not start", id)
             written = self._written(mounts, scratch)
             await self._end(id, slug, "", "error", error=clip(f"the test could not start: {exc}", 2000), **written)
             return "error"
         queue = self.manager.subscribe(record.id)  # before any await: the run has not started yet
-        task = asyncio.create_task(self._watch(id, slug, record.id, queue, request, draft, mounts, scratch))
+        task = asyncio.create_task(self._watch(id, slug, record.id, queue, request, drafts, mounts, scratch))
         self._watchers.add(task)
         task.add_done_callback(self._watchers.discard)
         await self.run_store.test_update(id, run_id=record.id)
         return "running"
 
+    def _box_run(self, id: int, slug: str, request: TestRequest, spec: MasterSpec, type_key: str | None,
+                 keys: bool, drafts: list[DraftNodeType]):
+        """A box test's type key, the run's own types, its seeded inputs, its mounts (by the box's
+        Storage inputs; None without any) and scratch folder. Every node inside runs on its test side:
+        a library node as a `test=True` overlay of its version, a draft as a DraftNodeType (keys and
+        grants only after the owner's approval). The drafts made are added to `drafts`."""
+        inside = self._inside(spec)
+        storage = self._box_storage(spec, inside)
+        mounts, scratch, by_node = None, None, {}
+        if storage or request.storage:
+            scratch = self._scratch_base() / str(id)
+            try:
+                mounts, _, by_node = self._resolve_box_storage(slug, spec, request, storage, scratch)
+            except Exception:
+                _remove_scratch(scratch)  # the caller never learns of it
+                raise
+        types: dict = {}
+        for inner in inside:
+            if inner.type in types:
+                continue
+            if inner.draft:
+                node_type = DraftNodeType(inner.spec, id, self.envs, self.secrets, self.services,
+                                          keys=keys, grants=keys)
+                node_type.name = inner.type
+                drafts.append(node_type)
+            else:
+                node_type = LibraryNodeType(self.registry.get(inner.type).version, self.envs, self.secrets,
+                                            self.services, test=True)
+            node_type.storage_by_node = by_node
+            types[inner.type] = node_type
+        if type_key is None:
+            type_key = f"{BOX_TYPE_PREFIX}{id}"
+            # Not validated as a published version: a box under test may hold groups and drafts. Built
+            # on the base registry (its ports and spend read the registered inner types), it never
+            # runs: the run unpacks it, over this test's own types, before anything is scheduled.
+            version = LibraryVersion.model_construct(spec=spec, version=0, proposal=None, proposed_by="operator",
+                                                     proposed_at=0.0, approved_by="", approved_at=0.0)
+            box = MasterNodeType(version, self.registry, self.services)
+            box.name = type_key
+            types[type_key] = box
+        # Its Storage inputs are fed by their mounts: seeded, so the run counts them as wired.
+        inputs = {**{name: None for name in storage}, **request.inputs}
+        return type_key, types, inputs, mounts, scratch
+
     async def _watch(self, id: int, slug: str, run_id: str, queue: asyncio.Queue, request: TestRequest,
-                     draft: DraftNodeType | None, mounts: list | None, scratch: Path | None) -> None:
+                     drafts: list[DraftNodeType], mounts: list | None, scratch: Path | None) -> None:
         try:
             try:
                 while await queue.get() is not None:
@@ -467,7 +721,7 @@ class Tester:
                 self.manager.unsubscribe(run_id, queue)
             fields: dict[str, Any] = {}
             try:
-                status, fields = await self._result(run_id, request, draft)
+                status, fields = await self._result(run_id, request, drafts)
             except Exception:  # noqa: BLE001 - the test still ends, and the Operator still hears of it
                 log.exception("test %s: could not read its run %s", id, run_id)
                 status, fields = "error", {"error": "TeamAI could not read the test's result"}
@@ -490,26 +744,41 @@ class Tester:
             if scratch is not None:
                 _remove_scratch(scratch)
 
-    async def _result(self, run_id: str, request: TestRequest, draft: DraftNodeType | None) -> tuple[str, dict]:
+    async def _result(self, run_id: str, request: TestRequest, drafts: list[DraftNodeType]) -> tuple[str, dict]:
+        """The test's end from its run's events. A box's outputs are those of the inner nodes its
+        outputs name; its log lines and a node's error say which inner node, by its path."""
         events = await self.run_store.events(run_id)
         record = await self.run_store.get_run(run_id)
-        outputs: dict | None = None
+        box = NODE_ID in record.boxes  # a master node under test, unpacked
+        finished: dict[str, dict] = {}
         node_error = run_error = None
         lines: list[str] = []
         for e in events:
-            if e.node_id == NODE_ID and e.type == "node_finished":
-                outputs = {port: await self.run_store.get_blob(run_id, v["$blob"]) if deref(v) else v
-                           for port, v in (e.payload.get("outputs") or {}).items()}
-            elif e.node_id == NODE_ID and e.type == "node_failed":
-                node_error = e.payload.get("error")
-            elif e.node_id == NODE_ID and e.type == "log":
-                level = e.payload.get("level", "info")
-                prefix = "" if level == "info" else f"{level}: "
-                lines += [prefix + line for line in (str(e.payload.get("message", "")).splitlines() or [""])]
-            elif e.type == "run_finished":
+            if e.type == "run_finished":
                 run_error = e.payload.get("error") or e.payload.get("reason")
+                continue
+            if e.node_id != NODE_ID and not (box and (e.node_id or "").startswith(NODE_ID + SEP)):
+                continue
+            where = f"{e.node_id[len(NODE_ID + SEP):]}: " if box else ""
+            if e.type == "node_finished":
+                finished[e.node_id] = e.payload.get("outputs") or {}
+            elif e.type == "node_failed":
+                node_error = where + str(e.payload.get("error"))
+            elif e.type == "log":
+                level = e.payload.get("level", "info")
+                prefix = where + ("" if level == "info" else f"{level}: ")
+                lines += [prefix + line for line in (str(e.payload.get("message", "")).splitlines() or [""])]
+        if box:
+            sources = record.boxes.get(NODE_ID, {}).get("outputs", {})
+            raw = None if any(nid not in finished for nid, _ in sources.values()) else {
+                name: finished[nid][port] for name, (nid, port) in sources.items() if port in finished[nid]}
+        else:
+            raw = finished.get(NODE_ID)
+        outputs = None if raw is None else {
+            port: await self.run_store.get_blob(run_id, v["$blob"]) if deref(v) else v for port, v in raw.items()}
         # None: not recorded (a library node's approved network, or a draft granted this machine's).
-        reached = None if draft is None or draft.granted else (draft.reached or [])
+        watched = [d for d in drafts if not d.granted]
+        reached = merge_reached(d.reached or [] for d in watched) if watched else None
         fields: dict[str, Any] = {"log": "\n".join(lines[-LOG_LINES:]), "reached": reached, "cost": record.cost}
         if outputs is None:
             fields["error"] = node_error or run_error or f"the run ended {record.status} before the node finished"

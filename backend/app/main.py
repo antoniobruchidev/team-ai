@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import build, codespaces, github, library, limits, login, models, nodes, operator, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tests, tickets, voice, workflows, ws
+from app.api import boxes, build, codespaces, github, library, limits, login, models, nodes, operator, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tests, tickets, voice, workflows, ws
 from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate, node_texts
@@ -21,7 +21,7 @@ from app.codespaces.service import CodespaceService
 from app.github.service import GitHubService, _run_git
 from app.github.watch import Watcher, live_check, startup_head
 from app.library.envs import LibraryEnvs
-from app.library.node import LibraryNodeType
+from app.library.node import library_node_type
 from app.library.proposals import ProposalService
 from app.library.registry_index import RegistryIndex
 from app.library.store import LibraryStore
@@ -78,10 +78,10 @@ async def lifespan(app: FastAPI):
         register_builtin(app.state.registry)
         for version in app.state.library.versions():
             try:
-                app.state.registry.register_library(
-                    LibraryNodeType(version, app.state.library_envs, app.state.secrets, app.state.service_catalog,
-                                    app.state.registry_index)
-                )
+                app.state.registry.register_library(library_node_type(
+                    version, app.state.library_envs, app.state.registry, app.state.secrets,
+                    app.state.service_catalog, app.state.registry_index,
+                ))
             except Exception:  # noqa: BLE001 - one bad version must not stop the app
                 log.exception("library version %s skipped", version.type_key)
         app.state.keys = KeySource(app.state.catalog, settings.tokens_dir / "provider-keys", settings.env_file)
@@ -181,13 +181,15 @@ async def lifespan(app: FastAPI):
                         app.state.secrets, app.state.service_catalog, escalations, wake,
                         workflows=app.state.workflow_store)
         app.state.tester = tester
+        proposal_service.tester = tester
+        proposal_service.workflow_bus = app.state.workflow_bus
         try:
             await tester.recover()  # after mark_interrupted, so these wakes are not closed with the runs
             await tester.prune()
         except Exception:  # noqa: BLE001 - old test records left over must not stop the app
             log.exception("recovering or pruning node tests failed")
 
-        async def on_decision(kind: str, ref: int, approved: bool) -> bool:
+        async def on_decision(kind: str, ref: int, approved: bool, page: int | None = None) -> bool:
             """A tap on a page's Approve/Reject; True when it decided. A repeated or stale tap
             does nothing, and nothing raises into the Telegram poller."""
             try:
@@ -201,7 +203,7 @@ async def lifespan(app: FastAPI):
                     except (RunNotLive, KeyError):
                         log.info("write approval %s: stale tap ignored", ref)
                 elif kind == "proposal":
-                    if await proposal_service.start_decision(ref, approved, "telegram"):
+                    if await proposal_service.start_decision(ref, approved, "telegram", page):
                         return True
                     log.info("proposal %s: stale tap ignored", ref)
                 elif kind == "budget":
@@ -334,7 +336,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.voice_busy = set()
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)
     app.state.preview_tasks = {}
-    for module in (workflows, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, build, codespaces, storage, settings_models, settings_services):
+    for module in (workflows, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, build, codespaces, storage, settings_models, settings_services):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(ws.router)
     app.include_router(operator.ws_router)

@@ -187,6 +187,17 @@ export function previewOf(outputs: Record<string, unknown> | undefined): string 
   return text.length > PREVIEW_CHARS ? `${text.slice(0, PREVIEW_CHARS)}…` : text
 }
 
+const BOX_ORDER: NodeRunStatus[] = ['failed', 'running', 'waiting', 'done'] // the first one found wins
+
+/** A box's run state: the combined state of the nodes run under it (ids `<box>.<inner>`, nested
+ * `<box>.<a>.<b>`). An error wins, then running, then waiting, then done; otherwise idle. */
+export function boxRunStatus(nodes: Record<string, NodeRunState>, boxId: string): NodeRunStatus {
+  const prefix = `${boxId}.`
+  const seen = new Set<NodeRunStatus>()
+  for (const [id, n] of Object.entries(nodes)) if (id.startsWith(prefix)) seen.add(n.status)
+  return BOX_ORDER.find((s) => seen.has(s)) ?? 'idle'
+}
+
 /** Ends a run in the view: adopts `status` and idles (or fails) nodes still running or waiting. */
 export function settle<S extends RunData>(state: S, status: RunStatus): S {
   const leftover: NodeRunStatus = status === 'failed' ? 'failed' : 'idle'

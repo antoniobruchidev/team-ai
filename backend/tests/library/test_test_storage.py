@@ -58,7 +58,7 @@ def _approved(registry, wf):
 
 
 def _resolve(spec, named, wf, registry, settings, gate, tmp_path):
-    return resolve_storage(spec=spec, named=named, workflow=wf, registry=registry, settings=settings,
+    return resolve_storage(ports=[p.name for p in spec.inputs if p.type == "storage"], named=named, workflow=wf, registry=registry, settings=settings,
                            code_gate=gate, scratch_root=tmp_path / "scratch", title=spec.title)
 
 

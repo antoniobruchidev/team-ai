@@ -2,7 +2,7 @@ import { Fragment, useEffect, useState } from 'react'
 import { ApiError, api } from '../api/client'
 import { useApprovals } from '../store/approvals'
 import { useWorkflow } from '../store/workflow'
-import type { LibrarySpec, Proposal, ProposalService, ProviderFields, ServicesResponse, TestRecord } from '../types'
+import type { LibrarySpec, MasterDraft, Proposal, ProposalService, ProviderFields, ServicesResponse, TestRecord } from '../types'
 import CodeEditor from './CodeEditor'
 import { lineDiff } from './lineDiff'
 import { NetworkLines, networkLines, networkLinesOfTexts } from './NetworkLines'
@@ -41,7 +41,7 @@ type Replaced = LibrarySpec | 'failed' | null
 
 /** The replaced version of a new-version proposal (null while loading, or when it replaces nothing). */
 function useReplaced(proposal: Proposal | null): Replaced {
-  const spec = proposal?.body.spec
+  const spec = proposal?.kind === 'master' ? undefined : proposal?.body.spec // a master's drafts load their own
   const replaces = proposal?.body.replaces
   const [old, setOld] = useState<Replaced>(null)
   useEffect(() => {
@@ -86,6 +86,88 @@ function Code({ proposal, old }: { proposal: Proposal; old: Replaced }) {
 
 const list = (items: string[]) => items.join(', ') || 'none'
 
+/** One version a draft's code is compared with, beside the draft. */
+function DraftDiff({ name, code, group, many }: { name: string; code: string; group: MasterDraft['against'][number]; many: boolean }) {
+  const [old, setOld] = useState<Replaced>(null)
+  const { version } = group
+  useEffect(() => {
+    let live = true
+    api
+      .libraryVersion(name, version)
+      .then((v) => live && setOld(v.spec))
+      .catch(() => live && setOld('failed'))
+    return () => {
+      live = false
+    }
+  }, [name, version])
+  const from = `v${version} (${group.source === 'box' ? 'in this box' : 'latest'})${many ? ` at ${group.paths.join(', ')}` : ''}`
+  if (old === null) return <div className="insp-muted">loading the replaced version…</div>
+  if (old === 'failed') {
+    return (
+      <>
+        <div className="sf-error">{`${from} could not be loaded; showing the new code only.`}</div>
+        <ReadOnlyCode text={code} />
+      </>
+    )
+  }
+  return <SideBySide before={old.code} after={code} from={from} to="new draft" />
+}
+
+/** One draft inside a master proposal: its grants as a node proposal shows them, then its code,
+ * beside each version it is compared with, or whole for a new name. */
+function DraftCode({ draft, spec }: { draft: MasterDraft; spec: LibrarySpec | undefined }) {
+  const catalog = useServices((s) => s.data?.providers)
+  const label = `Draft ${draft.key} at ${draft.paths.join(', ') || 'nowhere'}: publishes ${draft.registry_name}`
+  if (!spec) {
+    return (
+      <section aria-label={label}>
+        <div className="out-port-name">{label}</div>
+        <div className="sf-error">This draft has no code in the proposal: do not approve what you cannot read.</div>
+      </section>
+    )
+  }
+  const providers: Record<string, ProviderFields> = Object.fromEntries((catalog ?? []).map((p) => [p.id, p]))
+  const services = draft.services ?? []
+  return (
+    <section aria-label={label}>
+      <div className="out-port-name">{label}</div>
+      <dl className="pp-facts">
+        <dt>Effect</dt>
+        <dd aria-label="Effect">{spec.effect === 'write' ? 'write' : 'read'}</dd>
+        <dt>Secrets</dt>
+        <dd aria-label="Secrets">{list([...(spec.secrets ?? []), ...serviceKeys(services, providers)])}</dd>
+        <dt>Packages</dt>
+        <dd aria-label="Packages">{list(spec.packages ?? [])}</dd>
+      </dl>
+      {draft.limits && <div>{draft.limits}</div>}
+      {draft.time_limit && <div>{draft.time_limit}</div>}
+      <NetworkLines lines={networkLines(spec.network, spec.lan, spec.host_ports)} />
+      {!!services.length && <Services services={services} />}
+      <div className="pp-code">
+        {draft.against.length ? (
+          draft.against.map((g) => (
+            <DraftDiff key={`${g.source}:${g.version}`} name={draft.name} code={spec.code} group={g} many={draft.against.length > 1} />
+          ))
+        ) : (
+          <ReadOnlyCode text={spec.code} />
+        )}
+      </div>
+    </section>
+  )
+}
+
+/** The code of every draft inside a master proposal: approving publishes each as a node version. */
+function MasterDrafts({ proposal }: { proposal: Proposal }) {
+  const specs = proposal.body.spec?.drafts ?? {}
+  return (
+    <>
+      {(proposal.drafts ?? []).map((d) => (
+        <DraftCode key={d.key} draft={d} spec={specs[d.key]} />
+      ))}
+    </>
+  )
+}
+
 /** Every key the node's services hand it: `KEY (provider id)` once per plain provider, else
  * `KEY (service id)`; for a conflict the existing service's. A RunPod provider's key is never
  * one: TeamAI holds it. `providers` maps a provider id to its fields (Settings, then the proposal's new ones). */
@@ -115,7 +197,12 @@ function what(p: Proposal): string {
   if (p.kind === 'limits') return 'change the spending limits'
   if (p.kind === 'registry') return 'sort library nodes into the registry'
   if (p.kind === 'sites') return `Sites of ${p.body.service}`
+  if (p.kind === 'group') return `group ${p.body.nodes?.length ?? 0} nodes into ${p.body.title}`
   const { spec, replaces, node_id } = p.body
+  if (p.kind === 'master' && spec)
+    return replaces == null
+      ? `add master node ${spec.title}`
+      : `change master node ${spec.title} (a new version, replacing v${replaces})`
   if (!spec) return `run new code in node ${node_id}`
   return replaces == null ? `add node ${spec.title}` : `change ${spec.title} (a new version, replacing v${replaces})`
 }
@@ -281,7 +368,93 @@ function SitesFacts({ proposal }: { proposal: Proposal }) {
   )
 }
 
+/** A group proposal: the nodes that go into one plain box. Nothing inside changes, so there is no code or test. */
+function GroupFacts({ proposal }: { proposal: Proposal }) {
+  const { nodes = [], title, why } = proposal.body
+  return (
+    <>
+      <div className="pp-title">{`Group into ${title}`}</div>
+      <dl className="pp-facts">
+        <dt>Workflow</dt>
+        <dd>{proposal.workflow_slug}</dd>
+        <dt>Nodes</dt>
+        <dd>
+          <ul aria-label="Nodes" className="pp-sites">
+            {nodes.map((x) => (
+              <li key={x}>{x}</li>
+            ))}
+          </ul>
+        </dd>
+        <dt>Inside</dt>
+        <dd>Nothing inside changes: every node runs as before.</dd>
+        <dt>Why</dt>
+        <dd>{why}</dd>
+      </dl>
+    </>
+  )
+}
+
 /** The test a node proposal passed, or why there is none to show. */
+/** A master proposal: the versions its approval publishes, every change it makes inside the box, what moves in
+ * the workflow, its services and test. */
+function MasterFacts({ proposal }: { proposal: Proposal }) {
+  const why = proposal.body.case
+  return (
+    <>
+      <dl className="pp-facts">
+        <dt>Workflow</dt>
+        <dd>{proposal.workflow_slug}</dd>
+        <dt>Wants to</dt>
+        <dd>{what(proposal)}</dd>
+        {proposal.registry_name && (
+          <>
+            <dt>Registry</dt>
+            <dd>{proposal.registry_name}</dd>
+          </>
+        )}
+        <dt>Publishes</dt>
+        <dd>
+          <ul className="pp-versions" aria-label="Versions it publishes">
+            {(proposal.versions ?? []).map((v) => (
+              <li key={v.registry_name}>{v.registry_name}</li>
+            ))}
+          </ul>
+        </dd>
+        {proposal.changes !== undefined && (
+          <>
+            <dt>Changes inside</dt>
+            {proposal.changes === null || proposal.changes.length === 0 ? (
+              <dd aria-label="Changes inside">{proposal.changes === null ? 'a new box' : 'none'}</dd>
+            ) : (
+              <dd>
+                <ul className="pp-versions" aria-label="Changes inside">
+                  {proposal.changes.map((c, i) => (
+                    <li key={i}>{c}</li>
+                  ))}
+                </ul>
+              </dd>
+            )}
+          </>
+        )}
+        {proposal.moves && (
+          <>
+            <dt>Moves</dt>
+            <dd>{proposal.moves}</dd>
+          </>
+        )}
+        <dt>Reach</dt>
+        <dd>{why?.reach}</dd>
+        <dt>Effect</dt>
+        <dd>{why?.effect === 'write' ? 'write' : 'read'}</dd>
+      </dl>
+      {!!proposal.services?.length && <Services services={proposal.services} />}
+      <MasterDrafts proposal={proposal} />
+      <div className="pp-why">{why?.why}</div>
+      <NodeTest proposal={proposal} />
+    </>
+  )
+}
+
 function NodeTest({ proposal }: { proposal: Proposal }) {
   const t = proposal.test
   if (t === undefined) return null
@@ -303,6 +476,7 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
   }, [loadServices])
   const [busy, setBusy] = useState<'approve' | 'reject' | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [notApplied, setNotApplied] = useState<string | null>(null)
 
   useEffect(() => {
     let live = true
@@ -348,8 +522,20 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
   const decide = async (approve: boolean) => {
     setBusy(approve ? 'approve' : 'reject')
     setError(null)
+    setNotApplied(null)
     try {
-      const after = approve ? await api.approveProposal(id) : await api.rejectProposal(id, reason)
+      // A master is approved with the numbers on screen: if they changed meanwhile, nothing is published.
+      const shown = proposal.kind === 'master' ? proposal.body.versions : undefined
+      const after = approve
+        ? await (shown ? api.approveProposal(id, shown) : api.approveProposal(id))
+        : await api.rejectProposal(id, reason)
+      if (after.not_applied) {
+        // Nothing changed and it is still pending: show why, with the numbers it would publish now.
+        setNotApplied(after.not_applied)
+        setProposal(await api.proposal(id).catch(() => after))
+        await refresh()
+        return
+      }
       if (after.status === 'approved') void useWorkflow.getState().followApprovals() // even if the list missed it
       await refresh()
       if (after.status === 'failed')
@@ -371,10 +557,14 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
     <>
       {isLimits ? (
         <LimitsFacts proposal={proposal} now={limitsNow} />
+      ) : proposal.kind === 'master' ? (
+        <MasterFacts proposal={proposal} />
       ) : proposal.kind === 'registry' ? (
         <RegistryFacts proposal={proposal} />
       ) : proposal.kind === 'sites' ? (
         <SitesFacts proposal={proposal} />
+      ) : proposal.kind === 'group' ? (
+        <GroupFacts proposal={proposal} />
       ) : (
         <>
           <dl className="pp-facts">
@@ -424,6 +614,11 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
       {proposal.status === 'failed' && (
         <div className="sf-error" role="alert">
           Install failed: {proposal.error}
+        </div>
+      )}
+      {notApplied && (
+        <div className="sf-error" role="alert">
+          Not applied: {notApplied}
         </div>
       )}
       {error && <div className="sf-error">{error}</div>}

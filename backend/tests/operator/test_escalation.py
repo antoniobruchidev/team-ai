@@ -296,7 +296,7 @@ async def test_pairing_pages_the_undelivered_escalations_at_once(esc, tg, clock)
 
 async def test_a_proposal_page_has_approve_and_reject_buttons(esc, tg):
     id = await esc.open("flow", "Approve node X?", kind="proposal", ref=7)
-    assert tg.sent[0]["buttons"] == [("Approve", "prop:a:7"), ("Reject", "prop:r:7")]
+    assert tg.sent[0]["buttons"] == [("Approve", f"prop:a:7:{id}"), ("Reject", f"prop:r:7:{id}")]
     assert "Approve node X?" in tg.sent[0]["text"]
     row = await esc.run_store.esc_get(id)
     assert (row["kind"], row["ref"]) == ("proposal", 7)
@@ -306,10 +306,47 @@ async def test_a_proposal_page_has_approve_and_reject_buttons(esc, tg):
     assert tg.sent[2]["buttons"] == [("Acknowledge", "ack:3")]
 
 
+async def test_a_tap_on_a_closed_proposal_page_decides_nothing(esc, tg):
+    calls = []
+
+    async def decide(kind, ref, approved, page=None):
+        calls.append((kind, ref, approved))
+        return True
+
+    esc.on_decision = decide
+    old = await esc.open("flow", "Approve v2?", kind="proposal", ref=7)
+    await esc.close_ref("proposal", 7, "superseded")
+    new = await esc.open("flow", "Approve v3?", kind="proposal", ref=7)
+    assert await esc.on_callback(f"prop:a:7:{old}") == "Already decided"
+    assert calls == []
+    assert await esc.on_callback(f"prop:a:7:{new}") == "Approving - installing packages if any..."
+    assert calls == [("proposal", 7, True)]
+
+
+async def test_a_proposal_tap_without_a_valid_page_decides_nothing_for_a_master(esc, tg):
+    from app.operator.escalation import OUT_OF_DATE
+    calls = []
+
+    async def decide(kind, ref, approved, page=None):
+        calls.append((kind, ref, approved))
+        return True
+
+    esc.on_decision = decide
+    master = await esc.run_store.proposal_add("flow", "master", {}, None)
+    node = await esc.run_store.proposal_add("flow", "node", {}, None)
+    page = await esc.open("flow", "Approve?", kind="proposal", ref=master)
+    assert await esc.on_callback(f"prop:a:{master}:zz") == "Already decided"
+    assert await esc.on_callback(f"prop:a:{node}:{page}") == "Already decided"  # another proposal's page
+    assert await esc.on_callback(f"prop:a:{master}") == OUT_OF_DATE  # sent before pages carried their id
+    assert calls == []
+    assert await esc.on_callback(f"prop:a:{node}") == "Approving - installing packages if any..."
+    assert calls == [("proposal", node, True)]
+
+
 async def test_an_approve_button_calls_on_decision_and_stops_paging(esc, tg, clock, events):
     calls = []
 
-    async def decide(kind, ref, approved):
+    async def decide(kind, ref, approved, page=None):
         calls.append((kind, ref, approved))
         await esc.close_ref(kind, ref, "telegram")
         return ref != 3

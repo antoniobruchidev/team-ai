@@ -529,10 +529,10 @@ async def test_propose_tools_are_absent_in_monitor(api, owner):
     await _save(owner, [])
     async with Session(HarnessMcp(api, "flow", None)) as s:
         names = {t["name"] for t in (await s.request("tools/list"))["result"]["tools"]}
-        assert {"propose_code", "propose_node", "propose_sites", "get_library", "get_proposal"} <= names
+        assert {"propose_code", "propose_node", "propose_sites", "propose_group", "get_library", "get_proposal"} <= names
         await _monitor(owner)
         names = {t["name"] for t in (await s.request("tools/list"))["result"]["tools"]}
-        assert not {"propose_code", "propose_node", "propose_sites"} & names
+        assert not {"propose_code", "propose_node", "propose_sites", "propose_group"} & names
         assert {"get_library", "get_proposal"} <= names
 
 
@@ -565,6 +565,9 @@ async def test_propose_node_posts_the_spec_and_case():
     await mcp.tool_propose_sites("search", ["api.example.com"], "the API moved")
     assert rec.calls[2][2] == {"kind": "sites", "service": "search", "sites": ["api.example.com"],
                                "reason": "the API moved"}
+    await mcp.tool_propose_group(["a", "b"], "Stills", "the canvas is crowded")
+    assert rec.calls[3][2] == {"kind": "group", "nodes": ["a", "b"], "title": "Stills",
+                               "why": "the canvas is crowded"}
 
 
 async def test_get_library_and_get_proposal_are_reads(api, owner, app):

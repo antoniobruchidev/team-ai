@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { isLive, useRun } from '../store/run'
-import { useWorkflow } from '../store/workflow'
+import { boxKey, boxName, useWorkflow } from '../store/workflow'
 import ProposalsBadge from './Proposals'
 import { SettingsWindow } from './settings/SettingsWindow'
 import SandboxNotice from './SandboxNotice'
@@ -89,6 +89,39 @@ function IssuesBadge() {
         </div>
       )}
     </div>
+  )
+}
+
+/** Where the canvas is while a box is open: `<workflow name> › <box name> · read-only`, one step per
+ * nested box. An earlier step goes back to it. */
+function BoxCrumbs() {
+  const name = useWorkflow((s) => s.workflow?.name ?? '')
+  const path = useWorkflow((s) => s.openPath)
+  const boxes = useWorkflow((s) => s.openBoxes)
+  if (!path.length) return null
+  const closeBox = useWorkflow.getState().closeBox
+  return (
+    <nav className="box-crumbs" aria-label="Box path">
+      <button type="button" className="crumb" onClick={() => closeBox(0)}>
+        {name}
+      </button>
+      {path.map((id, i) => {
+        const label = boxName(id, boxes[boxKey(path.slice(0, i + 1))])
+        return (
+          <Fragment key={i}>
+            <span className="crumb-sep"> › </span>
+            {i < path.length - 1 ? (
+              <button type="button" className="crumb" onClick={() => closeBox(i + 1)}>
+                {label}
+              </button>
+            ) : (
+              <span className="crumb-here">{label}</span>
+            )}
+          </Fragment>
+        )
+      })}
+      <span className="crumb-ro"> · read-only</span>
+    </nav>
   )
 }
 
@@ -190,6 +223,7 @@ export default function TopBar() {
   return (
     <div className="topbar">
       {slug ? <WorkflowPicker slug={slug} name={name} /> : <span className="topbar-name">Harness Canvas</span>}
+      <BoxCrumbs />
       {name && <span className={`chip chip-${chipClass}`}>{status}</span>}
       <IssuesBadge />
       <RunChip />

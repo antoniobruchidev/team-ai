@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ValidationError
 
 from app.api.identity import Principal, principal, require_owner, require_same_slug, require_write
+from app.engine.codegate import canvas_id
 from app.engine.graph import ValidationIssue, Workflow, slugify, validate
 
 log = logging.getLogger(__name__)
@@ -23,15 +24,16 @@ class RenameRequest(BaseModel):
 def _with_waiting(request: Request, wf: Workflow, issues):
     """The issues plus one warning per node whose code the owner has not approved yet."""
     state = request.app.state
-    waiting = state.code_gate.unapproved(wf, state.registry)
+    waiting = state.code_gate.unapproved_paths(wf, state.registry)
     return wf, [
         *issues,
         *(
             ValidationIssue(
-                level="warning", node_id=nid,
-                message="code waits for the owner's approval: propose it",
+                level="warning", node_id=canvas_id(wf, path),
+                message=("" if canvas_id(wf, path) == path else f"{path}: ")
+                + "code waits for the owner's approval: propose it",
             )
-            for nid in waiting
+            for path in waiting
         ),
     ]
 
@@ -150,15 +152,21 @@ async def put_workflow(
     wf, issues = validate(wf, request.app.state.registry)
     if any(i.level == "error" for i in issues):
         raise HTTPException(400, {"issues": [i.model_dump() for i in issues]})
-    wf = wf.model_copy(update={"revision": stored.revision + 1})
-    store.save(wf)
-    await _approve_owner_code(request, wf, p, stored)
-    doc = wf.model_dump(mode="json")
-    request.app.state.workflow_bus.publish(
-        slug,
-        {"type": "workflow_changed", "revision": wf.revision, "by": p.kind, "workflow": doc},
-    )
+    wf = await save_edit(request, stored, wf, p)
     return _result(*_with_waiting(request, wf, issues))
+
+
+async def save_edit(request: Request, stored: Workflow, wf: Workflow, p: Principal) -> Workflow:
+    """Save an edit of `stored` one revision on and tell the canvases following it."""
+    wf = wf.model_copy(update={"revision": stored.revision + 1})
+    request.app.state.workflow_store.save(wf)
+    await _approve_owner_code(request, wf, p, stored)
+    request.app.state.workflow_bus.publish(
+        wf.slug,
+        {"type": "workflow_changed", "revision": wf.revision, "by": p.kind,
+         "workflow": wf.model_dump(mode="json")},
+    )
+    return wf
 
 
 @router.delete("/workflows/{slug}", status_code=204, dependencies=[Depends(require_owner)])

@@ -49,8 +49,14 @@ function Version({ row, onDeleted }: { row: LibraryRow; onDeleted: () => Promise
       await api.deleteLibraryVersion(row.name, row.version)
       await onDeleted()
     } catch (err) {
-      const usedBy = err instanceof ApiError && err.status === 409 ? (err.detail as { used_by?: string[] } | null)?.used_by : null
-      setError(usedBy ? `in use by ${usedBy.join(', ')}` : message(err))
+      const refusal = err instanceof ApiError && err.status === 409
+        ? (err.detail as { used_by?: string[]; pinned_by?: string[] } | null)
+        : null
+      const usedBy = refusal?.used_by
+      const pinnedBy = refusal?.pinned_by
+      setError(
+        usedBy ? `in use by ${usedBy.join(', ')}` : pinnedBy ? `used inside ${pinnedBy.join(', ')}` : message(err),
+      )
       if (usedBy) await onDeleted() // the list was stale
     } finally {
       setBusy(false)

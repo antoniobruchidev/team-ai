@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { GROUP_TYPE } from '../store/flow'
 import { useLibrary } from '../store/library'
 import { useWorkflow } from '../store/workflow'
 import type { NodeTypeInfo } from '../types'
@@ -79,6 +80,7 @@ export default function Library() {
       (t) =>
         t.name !== 'goal' &&
         t.name !== 'operator' &&
+        t.name !== GROUP_TYPE && // a box is only made with Group
         (!q || t.title.toLowerCase().includes(q) || t.name.toLowerCase().includes(q) ||
             (t.library?.registry_name ?? '').toLowerCase().includes(q)),
     )

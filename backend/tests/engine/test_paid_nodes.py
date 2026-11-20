@@ -105,3 +105,36 @@ def test_the_palette_says_a_local_only_node_spends_nothing(tmp_path):
     assert rows["lib_local"]["spends_money"] is False
     assert rows["lib_mixed"]["spends_money"] is True
     assert rows["lib_svc"]["spends_money"] is True
+
+
+def _grouped(reg, wf, ids):
+    from app.engine.boxes import group
+
+    return group(wf, ids, reg)
+
+
+def test_a_priced_llm_call_inside_a_group_counts_as_the_box(tmp_path):
+    reg, cat, svc = _env(tmp_path)
+    llm = Node(id="l", type="llm_call", config={"provider": "cloud", "model": "priced"})
+    wf, box = _grouped(reg, _wf(llm, Node(id="t", type="text")), ["l", "t"])
+    assert paid_nodes(wf, reg, cat, svc) == [box]
+
+
+def test_a_paid_node_in_a_nested_group_counts_as_the_outer_box(tmp_path):
+    reg, cat, svc = _env(tmp_path)
+    llm = Node(id="l", type="llm_call", config={"provider": "cloud", "model": "priced"})
+    wf, inner = _grouped(reg, _wf(llm, Node(id="t", type="text"), Node(id="u", type="text")), ["l", "t"])
+    wf, outer = _grouped(reg, wf, [inner, "u"])
+    assert paid_nodes(wf, reg, cat, svc) == [outer]
+
+
+def test_a_free_group_is_not_paid(tmp_path):
+    reg, cat, svc = _env(tmp_path)
+    wf, _ = _grouped(reg, _wf(Node(id="t", type="text"), Node(id="u", type="text")), ["t", "u"])
+    assert paid_nodes(wf, reg, cat, svc) == []
+
+
+def test_a_box_that_does_not_unpack_counts_as_paid(tmp_path):
+    reg, cat, svc = _env(tmp_path)
+    broken = Node(id="b", type="group", config={"nodes": "not a list"})
+    assert paid_nodes(_wf(broken, Node(id="i", type="image_edit")), reg, cat, svc) == ["b", "i"]

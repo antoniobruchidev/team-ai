@@ -28,6 +28,14 @@ describe('usePhoneDisplays', () => {
     expect(useWindows.getState().displays).toEqual(['d1'])
   })
 
+  it('opens the window of a Display waiting inside a box', () => {
+    const inner = { nodes: [wfNode('d1', 'display')], edges: [], inputs: [], outputs: [] }
+    useWorkflow.setState({ workflow: { slug: 'w', nodes: [{ ...wfNode('g1', 'group'), config: inner }] } as never })
+    renderHook(() => usePhoneDisplays())
+    wait('g1.d1', 1, { type: 'string', enum: ['keep', 'redo'] })
+    expect(useWindows.getState().displays).toEqual(['g1.d1'])
+  })
+
   it('opens nothing for a Human input node or a Display without buttons', () => {
     renderHook(() => usePhoneDisplays())
     wait('h', 1, { type: 'string', enum: ['yes', 'no'] })
