@@ -65,8 +65,9 @@ def test_a_type_change_and_a_rename():
 def test_a_draft_compares_as_the_version_it_replaces():
     base = _graph([_n("a", "lib:shout@1")])
     new = _graph([_n("a", "draft:louder")])
-    assert inside_changes(base, new, replaced={"draft:louder": "lib:shout@1"}) == []
+    assert inside_changes(base, new, replaced={"a": "lib:shout@1"}) == []  # by path: what the box runs there
     assert inside_changes(base, new, replaced={}) == ["a: lib:shout@1 → draft:louder"]
+    assert inside_changes(base, new, replaced={"draft:louder": "lib:shout@1"}) == ["a: lib:shout@1 → draft:louder"]
 
 
 def test_box_ports_added_removed_retyped_and_rewired():

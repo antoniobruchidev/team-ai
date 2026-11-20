@@ -570,7 +570,12 @@ export interface MasterDraft {
   paths: string[]
   name: string
   registry_name: string
-  replaces: number | null
+  /** The versions its code is compared with: what the box runs at those paths, else the library's latest. */
+  against: { paths: string[]; version: number; source: 'box' | 'latest' }[]
+  services: ProposalService[]
+  /** `limits: …` when not the defaults, else empty; the same for `Time limit: N min`. */
+  limits: string
+  time_limit: string
 }
 
 export interface ProposalVersion {

@@ -185,6 +185,7 @@ describe('Proposals badge', () => {
 })
 
 describe('Master proposals', () => {
+  const grants = { services: [], limits: '', time_limit: '' }
   const masterRow = (patch: Partial<Proposal> = {}): Proposal => ({
     ...code(5), kind: 'master', code: null,
     body: { case: CASE, spec: { ...SPEC, name: 'loud', title: 'Loud' }, replaces: null, box: 'b' },
@@ -232,21 +233,60 @@ describe('Master proposals', () => {
     const row = masterRow({
       body: { case: CASE, spec: { ...SPEC, name: 'loud', title: 'Loud', drafts }, replaces: null, box: 'b' },
       drafts: [
-        { key: 'louder', paths: ['up', 'g.up'], name: 'shout', registry_name: 'unsorted[shout][v2]', replaces: 1 },
-        { key: 'whisper', paths: ['w'], name: 'whisper', registry_name: 'boxes[whisper][v1]', replaces: null },
+        { ...grants, key: 'louder', paths: ['up', 'g.up'], name: 'shout', registry_name: 'unsorted[shout][v4]',
+          against: [{ paths: ['up'], version: 1, source: 'box' }, { paths: ['g.up'], version: 3, source: 'latest' }] },
+        { ...grants, key: 'whisper', paths: ['w'], name: 'whisper', registry_name: 'boxes[whisper][v1]', against: [] },
       ],
     })
     serve([row])
     vi.mocked(api.proposal).mockResolvedValue(row)
-    vi.mocked(api.libraryVersion).mockResolvedValue({ spec: { ...SPEC, code: 'out = up()' }, version: 1 })
+    vi.mocked(api.libraryVersion).mockImplementation(async (_name, version) => ({
+      spec: { ...SPEC, code: `out = up()\nold = ${version}` }, version,
+    }))
     render(<Proposals />)
     await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
     await userEvent.click(await screen.findByRole('button', { name: /add master node Loud/ }))
-    const louder = await screen.findByRole('region', { name: 'Draft louder at up, g.up: publishes unsorted[shout][v2]' })
-    expect(await within(louder).findByRole('table', { name: 'Code changes' })).toHaveTextContent('loud = 1')
+    const louder = await screen.findByRole('region', { name: 'Draft louder at up, g.up: publishes unsorted[shout][v4]' })
+    const diffs = await within(louder).findAllByRole('table', { name: 'Code changes' })
+    expect(diffs).toHaveLength(2)
+    expect(diffs[0]).toHaveTextContent('v1 (in this box)')
+    expect(diffs[0]).toHaveTextContent('old = 1')
+    expect(diffs[1]).toHaveTextContent('v3 (latest)')
+    expect(diffs[1]).toHaveTextContent('new draft')
     expect(api.libraryVersion).toHaveBeenCalledWith('shout', 1)
+    expect(api.libraryVersion).toHaveBeenCalledWith('shout', 3)
     const whisper = screen.getByRole('region', { name: 'Draft whisper at w: publishes boxes[whisper][v1]' })
     expect(within(whisper).getByTestId('code')).toHaveTextContent('out = low()')
+  })
+
+  it("shows each draft's grants as a node proposal does, and says so when a draft has no code", async () => {
+    const drafts = { louder: { ...SPEC, network: true, lan: true, host_ports: [5000] } }
+    const row = masterRow({
+      body: { case: CASE, spec: { ...SPEC, name: 'loud', title: 'Loud', drafts }, replaces: null, box: 'b' },
+      drafts: [
+        { key: 'louder', paths: ['up'], name: 'shout', registry_name: 'unsorted[shout][v2]', against: [],
+          services: [{ id: 'speech', title: 'Speech', state: 'new', provider: 'speechco', charge: 'unit', unit: 'call', price: 1 }],
+          limits: 'limits: memory 2048 MB', time_limit: 'Time limit: 9 min' },
+        { ...grants, key: 'gone', paths: ['x'], name: 'gone', registry_name: 'unsorted[gone][v1]', against: [] },
+      ],
+    })
+    serve([row])
+    vi.mocked(api.proposal).mockResolvedValue(row)
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /add master node Loud/ }))
+    const louder = await screen.findByRole('region', { name: 'Draft louder at up: publishes unsorted[shout][v2]' })
+    const facts = within(louder).getByRole('definition', { name: 'Secrets' })
+    expect(facts).toHaveTextContent('TOK')
+    expect(facts).toHaveTextContent('SPEECH_KEY (provider speechco)')
+    expect(within(louder).getByRole('definition', { name: 'Packages' })).toHaveTextContent('requests==2.32.3')
+    expect(within(louder).getByRole('definition', { name: 'Effect' })).toHaveTextContent('read')
+    expect(within(louder).getByText('limits: memory 2048 MB')).toBeInTheDocument()
+    expect(within(louder).getByText('Time limit: 9 min')).toBeInTheDocument()
+    expect(within(louder).getByText(/home network/i)).toBeInTheDocument()
+    expect(within(louder).getByText(/Speech/)).toBeInTheDocument()
+    const gone = screen.getByRole('region', { name: 'Draft gone at x: publishes unsorted[gone][v1]' })
+    expect(gone).toHaveTextContent('This draft has no code in the proposal')
   })
 
   it('says none when the inside is unchanged, and a new box when there is nothing to compare', async () => {

@@ -68,8 +68,8 @@ def inside_changes(base: InnerGraph | None, new: InnerGraph, *, replaced: dict[s
     title and settings, then wires, then the box's inputs and outputs; a box inside is compared
     inside as well, its lines under its path. None when there is no base (a new box).
 
-    `replaced` maps a type in `new` to the type it stands for in `base` (a draft to the version it
-    replaces); `inside_of` gives a node's inner graph when it is a box. Positions are not changes."""
+    `replaced` maps a node's path in `new` to the type it stands for in `base` (a draft to the
+    version the box runs at that path); `inside_of` gives a node's inner graph when it is a box. Positions are not changes."""
     if base is None:
         return None
     return _diff(base, new, replaced or {}, inside_of, "")
@@ -111,7 +111,7 @@ def _diff(base: InnerGraph, new: InnerGraph, replaced: dict[str, str],
             lines.append(f"removed node {path} ({old.type})")
             lines += _added(node, inside_of, prefix)
             continue
-        if replaced.get(node.type, node.type) != old.type:
+        if replaced.get(path, node.type) != old.type:
             lines.append(f"{path}: {old.type} → {node.type}")
         if node.title != old.title:
             lines.append(f"{path}: title {' → '.join(_pair(old.title, node.title))}")

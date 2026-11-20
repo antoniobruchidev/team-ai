@@ -624,11 +624,54 @@ def test_a_master_row_names_each_draft_where_it_is_and_what_it_replaces(lib, ope
     r = propose(operator, lib, master(graph, drafts={"louder": LOUDER, "new": new_draft}), box="b", **names)
     assert r.status_code == 201, r.text
     row = lib.get(f"/api/proposals/{r.json()['id']}").json()
-    assert row["drafts"] == [
-        {"key": "louder", "paths": ["up"], "name": "shout", "registry_name": "unsorted[shout][v2]", "replaces": 1},
+    picked = [{k: d[k] for k in ("key", "paths", "name", "registry_name", "against")} for d in row["drafts"]]
+    assert picked == [
+        {"key": "louder", "paths": ["up"], "name": "shout", "registry_name": "unsorted[shout][v2]",
+         "against": [{"paths": ["up"], "version": 1, "source": "box"}]},
         {"key": "new", "paths": ["fresh"], "name": "whisper", "registry_name": "test-boxes[whisper][v1]",
-         "replaces": None},
+         "against": []},
     ]
     assert _approve(lib, r.json()["id"])["status"] == "approved"
     row = lib.get(f"/api/proposals/{r.json()['id']}").json()
-    assert [d["replaces"] for d in row["drafts"]] == [1, None]
+    assert [d["against"] for d in row["drafts"]] == [[{"paths": ["up"], "version": 1, "source": "box"}], []]
+
+
+def _shout_versions(client, *codes):
+    for code in codes:
+        publish(client, LibrarySpec.model_validate({**SHOUT, "code": code}))
+
+
+def test_a_draft_is_compared_with_the_version_the_box_runs_not_the_latest(lib, operator):
+    _shout_versions(lib, "out = inputs['text'] + '2'", "out = inputs['text'] + '3'")  # shout v2, v3
+    flow_with_box(lib, n("b", "group", title="Loud", config=one("lib:shout@1")))
+    r = propose(operator, lib, master(one("draft:louder"), drafts={"louder": LOUDER}), box="b",
+                draft_names={"louder": {"name": "shout"}})
+    assert r.status_code == 201, r.text
+    assert "Changes inside: none. " in _page(lib)
+    [draft] = lib.get(f"/api/proposals/{r.json()['id']}").json()["drafts"]
+    assert draft["registry_name"] == "unsorted[shout][v4]"
+    assert draft["against"] == [{"paths": ["up"], "version": 1, "source": "box"}]
+
+
+def test_a_draft_at_a_new_path_is_compared_with_the_latest(lib, operator):
+    _shout_versions(lib, "out = inputs['text'] + '2'")  # shout v2
+    flow_with_box(lib, n("b", "group", title="Loud", config=one("lib:shout@1")))
+    graph = one("lib:shout@1")
+    graph["nodes"].append(n("extra", "draft:louder"))
+    graph["edges"].append(edge(9, "up", "out", "extra", "text"))
+    r = propose(operator, lib, master(graph, drafts={"louder": LOUDER}), box="b",
+                draft_names={"louder": {"name": "shout"}})
+    assert r.status_code == 201, r.text
+    [draft] = lib.get(f"/api/proposals/{r.json()['id']}").json()["drafts"]
+    assert draft["against"] == [{"paths": ["extra"], "version": 2, "source": "latest"}]
+
+
+def test_a_draft_row_carries_its_grants(lib, operator):
+    flow_with_box(lib, n("b", "group", title="Loud", config=one("lib:shout@1")))
+    draft = {**LOUDER, "limits": {"memory_mb": 2048}, "timeout_minutes": 9}
+    r = propose(operator, lib, master(one("draft:louder"), drafts={"louder": draft}), box="b",
+                draft_names={"louder": {"name": "shout"}})
+    assert r.status_code == 201, r.text
+    [row] = lib.get(f"/api/proposals/{r.json()['id']}").json()["drafts"]
+    assert row["limits"].startswith("limits: memory") and row["time_limit"] == "Time limit: 9 min"
+    assert row["services"] == []

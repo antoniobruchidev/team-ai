@@ -13,7 +13,7 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
 
 from app.api.limits import LimitsRequest, ceiling_problem
-from app.engine.boxes import GROUP_TYPE, SEP, InnerGraph, UnpackError, graph_of, group, unpack
+from app.engine.boxes import GROUP_TYPE, LIBRARY_PREFIX, SEP, InnerGraph, UnpackError, graph_of, group, unpack
 from app.engine.graph import Workflow, slugify, validate
 from app.engine.wiring import storage_wiring, texts_for_node
 from app.library.envs import EnvError
@@ -271,6 +271,14 @@ def _drafts_used(graph: InnerGraph) -> set[str]:
     return used
 
 
+def _pinned_version(type_name: str | None, name: str) -> int | None:
+    """N when `type_name` is `lib:<name>@N`, else None."""
+    prefix = f"{LIBRARY_PREFIX}{name}@"
+    if type_name is None or not type_name.startswith(prefix) or not type_name[len(prefix):].isdigit():
+        return None
+    return int(type_name[len(prefix):])
+
+
 def _draft_paths(graph: InnerGraph, prefix: str = "") -> dict[str, list[str]]:
     """By draft key, the paths of the nodes that run it, at any depth."""
     found: dict[str, list[str]] = {}
@@ -317,7 +325,7 @@ def _graph_fingerprint(graph: InnerGraph) -> str:
 
 def _inside_fields(plan: dict) -> dict:
     """What a master proposal's stored body keeps of the changes inside its page shows."""
-    return {"changes": plan["changes"], "inside_base": plan["inside_base"]}
+    return {"changes": plan["changes"], "inside_base": plan["inside_base"], "draft_against": plan["draft_against"]}
 
 
 class _NotApplied(Exception):
@@ -667,26 +675,60 @@ class ProposalService:
         except ValueError:
             return None
 
-    def _changes_inside(self, proposal: MasterProposal, wf: Workflow, box: str | None) -> tuple[list[str] | None, str | None]:
+    def _type_at(self, graph: InnerGraph | None, path: str) -> str | None:
+        """The type of the node at dotted `path` in `graph`, through the boxes on the way; None when
+        there is none."""
+        node = None
+        for step in path.split(SEP):
+            if graph is None:
+                return None
+            node = next((x for x in graph.nodes if x.id == step), None)
+            if node is None:
+                return None
+            graph = self._inside_of(node)
+        return node.type if node is not None else None
+
+    def _draft_against(self, proposal: MasterProposal, base: InnerGraph | None) -> dict[str, list[dict]]:
+        """By draft key, the versions its code is compared with: at each path that runs it, the
+        version of the same name the base runs there (`box`); where the base runs no version of
+        that name, the library's latest (`latest`); nothing for a new name. Paths that compare
+        with one version are listed together."""
+        paths = _draft_paths(proposal.spec.graph)
+        out: dict[str, list[dict]] = {}
+        for key, names in proposal.draft_names.items():
+            groups: dict[tuple[int, str], list[str]] = {}
+            latest = self.library.latest(names.name)
+            for path in paths.get(key, []):
+                pinned = _pinned_version(self._type_at(base, path), names.name)
+                if pinned is not None:
+                    groups.setdefault((pinned, "box"), []).append(path)
+                elif latest is not None:
+                    groups.setdefault((latest.version, "latest"), []).append(path)
+            out[key] = [{"paths": p, "version": v, "source": src} for (v, src), p in groups.items()]
+        return out
+
+    def _changes_inside(self, proposal: MasterProposal, wf: Workflow,
+                        box: str | None) -> tuple[list[str] | None, str | None, dict[str, list[dict]]]:
         """What approving changes inside the box, against its base: the box's inside as it is saved
         now (grouped first from group_nodes), else the graph of the version it replaces; None when
         there is no base (a new box). Also a fingerprint of the base, None without one: approving
-        re-checks it, so a box the owner edited since is not replaced unseen."""
+        re-checks it, so a box the owner edited since is not replaced unseen; and what each draft's
+        code is compared with (`_draft_against`)."""
         spec = proposal.spec
         base = None
         if box is not None:
             base = self._inside_of(next(x for x in wf.nodes if x.id == box))
         elif proposal.replaces is not None:
             base = self.library.get(spec.name, proposal.replaces).spec.graph
+        against = self._draft_against(proposal, base)
         if base is None:
-            return None, None
-        replaced = {}
-        for key, names in proposal.draft_names.items():
-            latest = self.library.latest(names.name)
-            if latest is not None:
-                replaced[DRAFT_PREFIX + key] = latest.type_key
+            return None, None, against
+        # A draft at a path where the base runs a version of its name stands for that version there.
+        replaced = {path: f"lib:{proposal.draft_names[key].name}@{group['version']}"
+                    for key, groups in against.items() for group in groups if group["source"] == "box"
+                    for path in group["paths"]}
         changes = inside_changes(base, spec.graph, replaced=replaced, inside_of=self._inside_of)
-        return [_flat(c) for c in changes], _graph_fingerprint(base)
+        return [_flat(c) for c in changes], _graph_fingerprint(base), against
 
     def _load(self, slug: str) -> Workflow:
         try:
@@ -779,7 +821,7 @@ class ProposalService:
         elif box is not None:
             moves = (f"In this workflow: nodes {_flat(', '.join(proposal.group_nodes), TITLE_MAX)} go into one box, "
                      f"{plan['pair']} v{plan['version']}. ")
-        changes, plan["inside_base"] = self._changes_inside(proposal, wf, box)
+        changes, plan["inside_base"], plan["draft_against"] = self._changes_inside(proposal, wf, box)
         plan["changes"] = changes  # None: a new box, nothing to compare with
         # Never clipped: a page that cannot show every change is refused below.
         changed = "a new box" if changes is None else "; ".join(changes) or "none"
@@ -1187,20 +1229,36 @@ class ProposalService:
         return {"versions": versions, "moves": moves}
 
     def _master_drafts(self, proposal: MasterProposal, row: dict) -> list[dict]:
-        """Each draft inside, so the owner reads its code: its key, the paths that run it, the
-        library name and registry name it publishes as, and the version it replaces (the newest
-        below the number it publishes, None for a new name)."""
-        stored = ((row["body"] or {}).get("versions") or {}).get("drafts") or {}
+        """Each draft inside, so the owner reads its code and its grants: its key, the paths that
+        run it, the library name and registry name it publishes as, the versions its code is
+        compared with as the page computed them (`against`), its services, limits and time limit."""
+        body = row["body"] or {}
+        stored = (body.get("versions") or {}).get("drafts") or {}
+        against = body.get("draft_against")
+        if against is None:  # stored before the page computed it
+            against = self._draft_against(proposal, None)
         paths = _draft_paths(proposal.spec.graph)
         index = self.registry_index
+        open_ = row["status"] in ("pending", "failed")
         out = []
         for key, names in proposal.draft_names.items():
             number = stored.get(key) or self.library.next_version(names.name)
-            below = [n for n in self.library.numbers(names.name) if n < number]
             entry = names.entry() or (index.entry(names.name) if index is not None else None)
+            spec = proposal.spec.drafts.get(key)
+            services, limits, time_limit = [], "", ""
+            if spec is not None:
+                node = NodeProposal(case=proposal.case.model_copy(update={"effect": spec.effect}),
+                                    spec=LibrarySpec.model_validate({**spec.model_dump(mode="json"),
+                                                                     "name": names.name}),
+                                    test_id=proposal.test_id)
+                services = self._service_entries(node, open_)
+                limits = _limits_text(spec.limits)
+                if spec.timeout_minutes != DEFAULT_TIMEOUT_MINUTES:
+                    time_limit = f"Time limit: {spec.timeout_minutes} min"
             out.append({"key": key, "paths": paths.get(key, []), "name": names.name,
                         "registry_name": display_name(entry, number, name=names.name),
-                        "replaces": below[-1] if below else None})
+                        "against": against.get(key, []), "services": services,
+                        "limits": limits, "time_limit": time_limit})
         return out
 
     def _master_services(self, proposal: MasterProposal, open_: bool) -> list[dict]:

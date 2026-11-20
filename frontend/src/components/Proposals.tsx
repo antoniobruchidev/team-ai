@@ -86,37 +86,72 @@ function Code({ proposal, old }: { proposal: Proposal; old: Replaced }) {
 
 const list = (items: string[]) => items.join(', ') || 'none'
 
-/** One draft inside a master proposal: its code whole, or beside the version it replaces. */
-function DraftCode({ draft, spec }: { draft: MasterDraft; spec: LibrarySpec }) {
+/** One version a draft's code is compared with, beside the draft. */
+function DraftDiff({ name, code, group, many }: { name: string; code: string; group: MasterDraft['against'][number]; many: boolean }) {
   const [old, setOld] = useState<Replaced>(null)
-  const { name, replaces } = draft
+  const { version } = group
   useEffect(() => {
-    if (replaces == null) return
     let live = true
     api
-      .libraryVersion(name, replaces)
+      .libraryVersion(name, version)
       .then((v) => live && setOld(v.spec))
       .catch(() => live && setOld('failed'))
     return () => {
       live = false
     }
-  }, [name, replaces])
-  const label = `Draft ${draft.key} at ${draft.paths.join(', ') || 'nowhere'}: publishes ${draft.registry_name}`
-  let body
-  if (replaces == null) body = <ReadOnlyCode text={spec.code} />
-  else if (old === null) body = <div className="insp-muted">loading the replaced version…</div>
-  else if (old === 'failed') {
-    body = (
+  }, [name, version])
+  const from = `v${version} (${group.source === 'box' ? 'in this box' : 'latest'})${many ? ` at ${group.paths.join(', ')}` : ''}`
+  if (old === null) return <div className="insp-muted">loading the replaced version…</div>
+  if (old === 'failed') {
+    return (
       <>
-        <div className="sf-error">The replaced version could not be loaded; showing the new code only.</div>
-        <ReadOnlyCode text={spec.code} />
+        <div className="sf-error">{`${from} could not be loaded; showing the new code only.`}</div>
+        <ReadOnlyCode text={code} />
       </>
     )
-  } else body = <SideBySide before={old.code} after={spec.code} from={`v${replaces} (replaced)`} to={`draft ${draft.key}`} />
+  }
+  return <SideBySide before={old.code} after={code} from={from} to="new draft" />
+}
+
+/** One draft inside a master proposal: its grants as a node proposal shows them, then its code,
+ * beside each version it is compared with, or whole for a new name. */
+function DraftCode({ draft, spec }: { draft: MasterDraft; spec: LibrarySpec | undefined }) {
+  const catalog = useServices((s) => s.data?.providers)
+  const label = `Draft ${draft.key} at ${draft.paths.join(', ') || 'nowhere'}: publishes ${draft.registry_name}`
+  if (!spec) {
+    return (
+      <section aria-label={label}>
+        <div className="out-port-name">{label}</div>
+        <div className="sf-error">This draft has no code in the proposal: do not approve what you cannot read.</div>
+      </section>
+    )
+  }
+  const providers: Record<string, ProviderFields> = Object.fromEntries((catalog ?? []).map((p) => [p.id, p]))
+  const services = draft.services ?? []
   return (
     <section aria-label={label}>
       <div className="out-port-name">{label}</div>
-      {body}
+      <dl className="pp-facts">
+        <dt>Effect</dt>
+        <dd aria-label="Effect">{spec.effect === 'write' ? 'write' : 'read'}</dd>
+        <dt>Secrets</dt>
+        <dd aria-label="Secrets">{list([...(spec.secrets ?? []), ...serviceKeys(services, providers)])}</dd>
+        <dt>Packages</dt>
+        <dd aria-label="Packages">{list(spec.packages ?? [])}</dd>
+      </dl>
+      {draft.limits && <div>{draft.limits}</div>}
+      {draft.time_limit && <div>{draft.time_limit}</div>}
+      <NetworkLines lines={networkLines(spec.network, spec.lan, spec.host_ports)} />
+      {!!services.length && <Services services={services} />}
+      <div className="pp-code">
+        {draft.against.length ? (
+          draft.against.map((g) => (
+            <DraftDiff key={`${g.source}:${g.version}`} name={draft.name} code={spec.code} group={g} many={draft.against.length > 1} />
+          ))
+        ) : (
+          <ReadOnlyCode text={spec.code} />
+        )}
+      </div>
     </section>
   )
 }
@@ -126,9 +161,9 @@ function MasterDrafts({ proposal }: { proposal: Proposal }) {
   const specs = proposal.body.spec?.drafts ?? {}
   return (
     <>
-      {(proposal.drafts ?? []).map((d) =>
-        specs[d.key] ? <DraftCode key={d.key} draft={d} spec={specs[d.key]} /> : null,
-      )}
+      {(proposal.drafts ?? []).map((d) => (
+        <DraftCode key={d.key} draft={d} spec={specs[d.key]} />
+      ))}
     </>
   )
 }
