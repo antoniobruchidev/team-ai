@@ -495,7 +495,7 @@ class RunManager:
         return await self.write_gate(
             live, nid, iteration, inputs, called_by=called_by, config=config.model_dump(mode="json"),
             network=node_type.network(config),  # what runs: an apply may have changed the live node
-            quote=quote,
+            quote=quote, summary=node_type.approval_summary(config),
         )
 
     async def _gate(self, live: _LiveRun, nid, iteration, node_type, config, inputs) -> str | None:
@@ -536,11 +536,12 @@ class RunManager:
     async def write_gate(
         self, live: _LiveRun, node_id: str, iteration: int | None, inputs: dict,
         *, called_by: str | None = None, config: dict | None = None,
-        network: tuple[bool, bool] | None = None, quote: Quote | None = None,
+        network: tuple[bool, bool] | None = None, quote: Quote | None = None, summary: str = "",
     ) -> tuple[bool, str | None]:
         """Ask the owner, on the canvas and the bot, whether node_id may write with these
         inputs and its saved config (where it writes to: a recipient, a repo); returns
-        (approved, reason) once decided. called_by: the LLM node calling it as a tool."""
+        (approved, reason) once decided. called_by: the LLM node calling it as a tool. summary: what
+        matters most about the node (its image, its exposed ports), shown ahead of the truncated config."""
         config = config or {}
         aid = await self.run_store.write_approval_add(live.run_id, live.slug, node_id, iteration, inputs)
 
@@ -550,6 +551,7 @@ class RunManager:
 
         caller = f" (called by {title(called_by)} as a tool)" if called_by is not None else ""
         net = network_text(*network) if network is not None else self._network_text(live, node_id)
+        summary = clip(" ".join(visible(summary).split()), 600)
         price = ""
         if quote is not None:
             price = f"Price: ${quote.cost_usd:.2f} (estimate). " + "".join(
@@ -557,6 +559,7 @@ class RunManager:
         text = (f"{clip(" ".join(visible(live.workflow.name).split()), 80)}: {title(node_id)} wants to run{caller}. "
                 f"{price}"
                 f"{net + '. ' if net else ''}"
+                f"{summary + '. ' if summary else ''}"
                 f"Inputs: {json.dumps(inputs, default=str)[:600]}. "
                 f"Config: {json.dumps(config, default=str)[:600]}")
 

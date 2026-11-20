@@ -19,7 +19,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.nodes.base import NodeError, NodeType, Port, StorageMount
+from app.nodes.base import NodeError, NodeType, Port, StorageMount, exposed_text
 from app.nodes.subprocess_runner import STORAGE_CHECK_S, STORAGE_FIRST_CHECK_S, cap_text, tree_size
 from app.operator.agents.server_proc import free_port
 from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox
@@ -157,6 +157,12 @@ class AppService(NodeType):
 
     def effect(self, config):
         return "write"
+
+    def approval_summary(self, config):
+        parts = [f"Program: {config.program}", exposed_text([(e.port, e.reach) for e in config.expose])]
+        if not config.network:
+            parts.append("network: off")
+        return ". ".join(p for p in parts if p)
 
     def code_texts(self, config):
         # The real paths: a folder swapped for a link after approval needs approving again.

@@ -20,7 +20,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
-from app.nodes.base import NodeError, NodeType, Port
+from app.nodes.base import NodeError, NodeType, Port, exposed_text
 from app.nodes.builtin.service_common import POLL_S, TAIL_CHARS, Output, accepts, exposed_port_problems
 from app.operator.agents.server_proc import free_port
 from app.serving import podman
@@ -221,8 +221,18 @@ class DockerService(NodeType):
     def ports(self, config):
         return ([], [Port("address", "text"), Port("addresses", "json"), Port("events", "any")])
 
+    def network(self, config):
+        # Network on is Podman's default rootless network: the home network is reachable too.
+        return (config.network, config.network)
+
     def effect(self, config):
         return "write"
+
+    def approval_summary(self, config):
+        parts = [f"Image: {config.image}", exposed_text([(e.port, e.reach) for e in config.expose])]
+        if not config.network:
+            parts.append("network: off")
+        return ". ".join(p for p in parts if p)
 
     def code_texts(self, config):
         return [json.dumps(config.model_dump(mode="json"), sort_keys=True)]

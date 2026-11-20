@@ -180,6 +180,11 @@ class NodeType:
         """Whether the node only reads or can change things outside the run."""
         return "read"
 
+    def approval_summary(self, config: BaseModel) -> str:
+        """A few words a write approval page shows ahead of the (truncated) config: what matters
+        most about what will run. Empty for most nodes."""
+        return ""
+
     def secret_names(self) -> list[str]:
         """Names of the secrets the node reads."""
         return []
@@ -193,6 +198,16 @@ class NodeType:
         self, ctx: RunContext, inputs: dict[str, Any], config: BaseModel
     ) -> dict[str, Any]:
         raise NotImplementedError
+
+
+REACH_WORDS = {"machine": "this machine", "home": "home network"}
+
+
+def exposed_text(ports: list[tuple[int, str]]) -> str:
+    """Exposed ports for an approval page: "Exposes: port 9000 → home network, ..."; empty without any."""
+    if not ports:
+        return ""
+    return "Exposes: " + ", ".join(f"port {p} → {REACH_WORDS.get(r, r)}" for p, r in ports)
 
 
 def network_text(network: bool, lan: bool) -> str:

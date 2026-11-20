@@ -61,6 +61,12 @@ def test_the_node_is_the_docker_write_node_with_addresses_and_events(podman_ok):
     assert node.ports(None)[1] == outs
 
 
+def test_network_on_includes_the_home_network():
+    # Podman's default rootless network reaches the home network too: the approval pages say so.
+    assert DockerService().network(_cfg()) == (True, True)
+    assert DockerService().network(_cfg(ports=[], network=False)) == (False, False)
+
+
 def test_code_texts_is_one_sorted_json_of_every_field():
     [text] = DockerService().code_texts(_cfg())
     assert json.loads(text) == _cfg().model_dump(mode="json")
