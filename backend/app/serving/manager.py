@@ -1,0 +1,234 @@
+"""ServiceManager: owns the long-running services nodes start, and ends them with their run.
+
+A node starts a service (a sandboxed app or a Podman container) and hands it here with the ports it may
+expose. The manager opens those ports through a ReachProxy each, holds the run open (status "serving"),
+turns each `TEAMAI-EVENT <json>` stdout line into a service event downstream, and fails the node when
+the service exits before anyone stopped it. A stop, from the owner or the run ending, closes the proxies,
+stops the service, records `service_stopped` and releases the hold; the last release ends the run.
+At startup `sweep()` removes containers an earlier backend of this install left behind.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import shutil
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Protocol
+
+from app.serving.podman import WRAPPER, podman_argv
+from app.serving.proxy import Exposure, ReachProxy, bind_hosts
+
+if TYPE_CHECKING:
+    from app.engine.runner import NodeContext, RunManager
+
+log = logging.getLogger(__name__)
+
+EVENT_PREFIX = "TEAMAI-EVENT "
+SWEEP_TIMEOUT_S = 30.0
+SHUTDOWN_REASON = "TeamAI shut down"
+RUN_ENDED_REASON = "the run ended"
+
+
+class Service(Protocol):
+    addresses: dict[str, str]
+
+    async def wait_exit(self) -> int:
+        """The exit code, once the service has exited."""
+        ...
+
+    async def stop(self) -> None:
+        """Stop the service; safe to call again."""
+        ...
+
+    def lines(self) -> AsyncIterator[str]:
+        """The service's stdout lines."""
+        ...
+
+
+@dataclass
+class _Entry:
+    run_id: str
+    node_id: str
+    iteration: int
+    service: Service
+    proxies: list[ReachProxy]
+    stopping: bool = False
+    tasks: list[asyncio.Task] = field(default_factory=list)
+
+
+async def machine_addresses() -> list[str]:
+    """This machine's own addresses (from `ip -j addr`), read now; [] when they cannot be read."""
+    from app.sandbox.systemd import host_addresses
+
+    ip = shutil.which("ip") or next((p for p in ("/usr/sbin/ip", "/sbin/ip") if os.path.exists(p)), None)
+    if ip is None:
+        log.warning("cannot read this machine's addresses: no ip command")
+        return []
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            ip, "-j", "addr", stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), 10)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise
+        if proc.returncode != 0:
+            raise ValueError(f"ip exited with {proc.returncode}")
+        return host_addresses(out.decode(errors="replace"))
+    except (OSError, ValueError, KeyError, TypeError, asyncio.TimeoutError) as e:
+        log.warning("cannot read this machine's addresses: %s", e)
+        return []
+
+
+class ServiceManager:
+    def __init__(self, manager: RunManager, install_id: str):
+        self.manager = manager
+        self.install_id = install_id
+        self.addresses: Callable[[], Awaitable[list[str]]] = machine_addresses  # tests replace it
+        self._services: dict[tuple[str, str], _Entry] = {}
+
+    async def start(self, ctx: NodeContext, service: Service, *, exposed: list[Exposure]) -> dict[str, str]:
+        """Own the service: open its ports, hold the run, watch its events and exit. On any failure
+        nothing is left running (the service is stopped) and the error is raised."""
+        key = (ctx.run_id, ctx.node_id)
+        proxies: list[ReachProxy] = []
+        try:
+            live = self.manager._live.get(ctx.run_id)
+            if live is None:
+                raise RuntimeError("the run is no longer live")
+            old = self._services.pop(key, None)
+            if old is not None:  # the node ran again: its old service goes, the hold stays
+                await self._halt(old)
+            addresses = await self.addresses() if any(e.reach == "home" for e in exposed) else []
+            for exposure in exposed:
+                proxy = ReachProxy(exposure, bind_hosts(exposure.reach, addresses), lambda: None)
+                await proxy.start()
+                proxies.append(proxy)
+        except BaseException:
+            for proxy in proxies:
+                await _quietly(proxy.stop(), "stopping a proxy")
+            await _quietly(service.stop(), "stopping a service that failed to start")
+            raise
+        entry = _Entry(ctx.run_id, ctx.node_id, ctx.iteration, service, proxies)
+        ctx.hold()
+        if ctx.node_id not in live.scheduler._holds:  # refused: the run is stopping or ending
+            await self._halt(entry)
+            raise RuntimeError("the run is ending; the service was stopped")
+        self._services[key] = entry
+        entry.tasks = [asyncio.create_task(self._watch_lines(entry, live.scheduler)),
+                       asyncio.create_task(self._watch_exit(entry, live.scheduler))]
+        await ctx.event("service_started", {"addresses": dict(service.addresses)})
+        return dict(service.addresses)
+
+    async def stop(self, run_id: str, node_id: str, reason: str) -> None:
+        """Stop one service, record why, and release its hold. Unknown or already stopped: no-op."""
+        entry = self._services.pop((run_id, node_id), None)
+        if entry is None or entry.stopping:
+            return
+        await self._halt(entry)
+        live = self.manager._live.get(run_id) if self.manager is not None else None
+        if live is None:
+            return
+        try:
+            await self.manager._emit(live, "service_stopped", {"reason": reason}, node_id, entry.iteration)
+        except Exception:  # noqa: BLE001 - the hold must still be released
+            log.exception("run %s: could not record service_stopped for %s", run_id, node_id)
+        live.scheduler.release(node_id)
+
+    async def on_run_finished(self, live, event) -> None:
+        """A service never outlives its run."""
+        reason = (event.payload or {}).get("reason") or RUN_ENDED_REASON
+        for run_id, node_id in [k for k in self._services if k[0] == live.run_id]:
+            await _quietly(self.stop(run_id, node_id, reason), f"stopping service {node_id}")
+
+    async def close(self) -> None:
+        """Stop every service (TeamAI is shutting down)."""
+        for run_id, node_id in list(self._services):
+            await _quietly(self.stop(run_id, node_id, SHUTDOWN_REASON), f"stopping service {node_id}")
+
+    async def sweep(self) -> None:
+        """Remove containers an earlier backend of this install left. Never raises."""
+        if not os.path.exists(WRAPPER):
+            return  # no Podman set up on this machine: nothing can have been left
+        argv = podman_argv(["rm", "-f", "--filter", f"label=teamai.install={self.install_id}"])
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *argv, stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            try:
+                _, err = await asyncio.wait_for(proc.communicate(), SWEEP_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+                log.error("container sweep timed out after %ss", SWEEP_TIMEOUT_S)
+                return
+        except Exception as e:  # noqa: BLE001 - startup must go on
+            log.error("container sweep failed: %s", e)
+            return
+        if proc.returncode != 0:
+            log.error("container sweep failed (exit %s): %s", proc.returncode,
+                      (err or b"").decode(errors="replace").strip()[-500:])
+
+    def requests(self, run_id: str, node_id: str) -> int:
+        """Connections made to this service's exposed ports so far."""
+        entry = self._services.get((run_id, node_id))
+        return sum(p.count for p in entry.proxies) if entry is not None else 0
+
+    # --- internals ---------------------------------------------------------
+
+    async def _halt(self, entry: _Entry) -> None:
+        """Stop watching, close the proxies and stop the service. Marks it stopping first, so an exit
+        that follows is never read as a crash."""
+        entry.stopping = True
+        me = asyncio.current_task()
+        tasks = [t for t in entry.tasks if t is not me]
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        for proxy in entry.proxies:
+            await _quietly(proxy.stop(), "stopping a proxy")
+        await _quietly(entry.service.stop(), "stopping a service")
+
+    async def _watch_lines(self, entry: _Entry, scheduler) -> None:
+        try:
+            async for line in entry.service.lines():
+                if not line.startswith(EVENT_PREFIX):
+                    continue
+                try:
+                    value: Any = json.loads(line[len(EVENT_PREFIX):])
+                except ValueError:
+                    log.warning("run %s: service %s printed an event that is not JSON", entry.run_id, entry.node_id)
+                    continue
+                await scheduler.service_event(entry.node_id, "events", value)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - a broken stream is not a crash; the exit watcher decides
+            log.exception("run %s: reading service %s's output failed", entry.run_id, entry.node_id)
+
+    async def _watch_exit(self, entry: _Entry, scheduler) -> None:
+        try:
+            code = await entry.service.wait_exit()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log.exception("run %s: waiting on service %s failed", entry.run_id, entry.node_id)
+            code = f"unknown ({type(e).__name__})"
+        if entry.stopping:
+            return
+        if self._services.get((entry.run_id, entry.node_id)) is entry:
+            del self._services[(entry.run_id, entry.node_id)]
+        await self._halt(entry)
+        scheduler.release(entry.node_id, failed=True, error=f"the service exited with code {code}")
+
+
+async def _quietly(aw, what: str) -> None:
+    try:
+        await aw
+    except Exception:  # noqa: BLE001
+        log.exception("%s failed", what)

@@ -42,6 +42,7 @@ from app.operator.replies import ReplyService
 from app.operator.telegram import NotPaired, TelegramError, TelegramService
 from app.operator.wake import WakeService
 from app.pods.manager import PodManager
+from app.serving.manager import ServiceManager
 from app.providers.catalog_store import CatalogStore
 from app.services.catalog import ServiceCatalog
 from app.services.store import ServiceStore
@@ -157,6 +158,9 @@ async def lifespan(app: FastAPI):
         app.state.pods.escalations = escalations
         app.state.pods.limits = run_limits
         manager.on_cost = run_limits.on_cost
+        app.state.services = ServiceManager(manager, app.state.pods.install_id)
+        manager.service_manager = app.state.services
+        await app.state.services.sweep()  # before any run can start a container; never raises
 
         async def on_run_finished(live, event):
             try:
@@ -165,7 +169,10 @@ async def lifespan(app: FastAPI):
                 try:
                     await app.state.pods.on_run_finished(live, event)  # a pod never outlives its run
                 finally:
-                    await run_limits.run_finished(live)
+                    try:
+                        await app.state.services.on_run_finished(live, event)  # nor does a service
+                    finally:
+                        await run_limits.run_finished(live)
 
         manager.on_run_finished = on_run_finished
 
@@ -296,6 +303,7 @@ async def lifespan(app: FastAPI):
             await app.state.transcriber.aclose()
             await _cancel(timer)
             await _cancel(pods_timer)
+            await app.state.services.close()
             await run_limits.close()
             await proposal_service.close()
             await tester.close()

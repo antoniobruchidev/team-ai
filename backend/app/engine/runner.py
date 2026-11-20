@@ -28,6 +28,7 @@ from app.store.runs import RunRecord, RunStore, deref
 
 if TYPE_CHECKING:
     from app.pods.manager import PodManager
+    from app.serving.manager import ServiceManager
     from app.config import Settings
     from app.providers.keys import KeySource
 
@@ -276,6 +277,11 @@ class NodeContext:
         """Starts and stops RunPod pods for nodes; None when TeamAI has no PodManager."""
         return self._m.pods
 
+    @property
+    def services(self) -> ServiceManager | None:
+        """Owns the long-running services nodes start; None when TeamAI has no ServiceManager."""
+        return self._m.service_manager
+
     async def memory_get(self, key: str) -> Any:
         return await self._m.run_store.memory_get(self._live.slug, key)
 
@@ -445,6 +451,8 @@ class RunManager:
         self.settings: Settings | None = None  # set by the app; Storage needs it to mount folders
         self.escalations: Any = None  # EscalationService: pages the owner for write approvals
         self.pods: PodManager | None = None  # starts and stops RunPod pods for nodes; set by the app
+        # Owns service nodes' services; set by the app. (`services` is the service price catalog.)
+        self.service_manager: ServiceManager | None = None
         self._live: dict[str, _LiveRun] = {}
         self._subs: dict[str, set[asyncio.Queue]] = {}
         self._drivers: set[asyncio.Task] = set()
