@@ -3,7 +3,7 @@
 A node starts a service (a sandboxed app or a Podman container) and hands it here with the ports it may
 expose. The manager opens those ports through a ReachProxy each, holds the run open (status "serving"),
 turns each `TEAMAI-EVENT <json>` stdout line into a service event downstream, and fails the node when
-the service exits before anyone stopped it. A stop, from the owner or the run ending, closes the proxies,
+the service exits before anyone stopped it. A stop, from the owner, a timed stop or the run ending, closes the proxies,
 stops the service, records `service_stopped` and releases the hold; the last release ends the run.
 At startup `sweep()` removes containers an earlier backend of this install left behind.
 """
@@ -30,6 +30,7 @@ EVENT_PREFIX = "TEAMAI-EVENT "
 SWEEP_TIMEOUT_S = 30.0
 SHUTDOWN_REASON = "TeamAI shut down"
 RUN_ENDED_REASON = "the run ended"
+TIMED_STOP_REASON = "timed stop"
 
 
 class Service(Protocol):
@@ -57,6 +58,7 @@ class _Entry:
     proxies: list[ReachProxy]
     stopping: bool = False
     tasks: list[asyncio.Task] = field(default_factory=list)
+    timer: asyncio.Task | None = None  # a timed stop, cancelled when the service stops another way
 
 
 async def machine_addresses() -> list[str]:
@@ -173,6 +175,30 @@ class ServiceManager:
             log.error("container sweep failed (exit %s): %s", proc.returncode,
                       (err or b"").decode(errors="replace").strip()[-500:])
 
+    def stop_at(self, run_id: str, node_id: str, delay_s: float) -> None:
+        """Stop this service in delay_s seconds, as a "timed stop"; replaces a timed stop set before.
+        KeyError when the run has no such service."""
+        entry = self._services[(run_id, node_id)]
+        if entry.timer is not None:
+            entry.timer.cancel()
+
+        async def fire() -> None:
+            await asyncio.sleep(delay_s)
+            await _quietly(self.stop(run_id, node_id, TIMED_STOP_REASON), f"the timed stop of {node_id}")
+
+        entry.timer = asyncio.create_task(fire())
+
+    def serves(self, run_id: str, node_id: str) -> bool:
+        """Whether this node of the run has a service running."""
+        return (run_id, node_id) in self._services
+
+    def services(self, run_id: str) -> list[dict]:
+        """The run's running services: their addresses, requests so far and exposed ports."""
+        return [{"node_id": entry.node_id, "addresses": dict(entry.service.addresses),
+                 "requests": sum(p.count for p in entry.proxies),
+                 "exposed": [{"port": p.exposure.port, "reach": p.exposure.reach} for p in entry.proxies]}
+                for (rid, _), entry in self._services.items() if rid == run_id]
+
     def requests(self, run_id: str, node_id: str) -> int:
         """Connections made to this service's exposed ports so far."""
         entry = self._services.get((run_id, node_id))
@@ -185,6 +211,8 @@ class ServiceManager:
         that follows is never read as a crash."""
         entry.stopping = True
         me = asyncio.current_task()
+        if entry.timer is not None and entry.timer is not me:
+            entry.timer.cancel()  # not awaited: a timer only sleeps until it fires
         tasks = [t for t in entry.tasks if t is not me]
         for t in tasks:
             t.cancel()

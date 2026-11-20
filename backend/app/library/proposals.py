@@ -53,6 +53,8 @@ CONFLICT_NOTE = "exists already; the node will use the existing price"
 DEFAULT_TIMEOUT_MINUTES = 5  # LibrarySpec's default: the pages say nothing about it
 
 # Room the page keeps for the lines escalation_text adds (a reminder count of up to six digits).
+MINUTE_S = 60.0  # a timed stop's minute, in seconds (tests shorten it)
+MAX_STOP_MINUTES = 7 * 24 * 60  # a timed stop is at most a week away
 PAGE_RESERVE = len("\nReminder 999999: I will keep messaging until you tap Approve or Reject.")
 
 
@@ -160,6 +162,14 @@ class GroupProposal(BaseModel):
     changes, so no test. The owner refuses a box that is too big."""
     nodes: list[str] = Field(min_length=2, max_length=200)
     title: str = Field(min_length=1, max_length=TITLE_MAX)
+    why: str = Field(min_length=1, max_length=2000)
+
+
+class ServiceStopProposal(BaseModel):
+    """A stop of one service of a live run of the proposing workflow, `minutes` after approval."""
+    run_id: str = Field(min_length=1, max_length=200)
+    node_id: str = Field(min_length=1, max_length=400)
+    minutes: int = Field(ge=1, le=MAX_STOP_MINUTES)
     why: str = Field(min_length=1, max_length=2000)
 
 
@@ -389,6 +399,7 @@ class ProposalService:
         self.registry_index = registry_index  # library names -> registry family and variant
         self.tester = None  # the Tester: what the nodes inside a master node ask for
         self.workflow_bus = None  # tells the canvases when an approved master proposal moves a box
+        self.runs = None  # the RunManager: the live runs a service stop proposal names
         self.library_lock = library_lock or asyncio.Lock()  # one version published at a time
         self._deciding: set[int] = set()  # a double tap decides once
         self._background: set[asyncio.Task] = set()
@@ -451,6 +462,8 @@ class ProposalService:
             return await self._submit_master(slug, MasterProposal.model_validate(body))
         elif kind == "group":
             return await self._submit_group(slug, GroupProposal.model_validate(body))
+        elif kind == "service_stop":
+            return await self._submit_service_stop(slug, ServiceStopProposal.model_validate(body))
         else:
             raise ProposalError(f"unknown proposal kind {kind!r}")
         case = proposal.case
@@ -1090,6 +1103,36 @@ class ProposalService:
                                              "workflow": wf.model_dump(mode="json")})
         return {"box": box}
 
+    def _serving_node(self, slug: str, proposal: ServiceStopProposal) -> str:
+        """The title of the service the proposal names; refused when its run is not a live run of
+        this workflow or the node has no service running."""
+        live = self.runs.live_run(proposal.run_id) if self.runs is not None else None
+        if live is None or live.slug != slug:
+            raise ProposalError(f"run {_flat(proposal.run_id, TITLE_MAX)} is not live")
+        services = self.runs.service_manager
+        if services is None or not services.serves(proposal.run_id, proposal.node_id):
+            raise ProposalError(f"{_flat(proposal.node_id, TITLE_MAX)} is not a service of this run")
+        node = next((n for n in live.workflow.nodes if n.id == proposal.node_id), None)
+        return _flat((node.title if node is not None else None) or proposal.node_id, TITLE_MAX)
+
+    async def _submit_service_stop(self, slug: str, proposal: ServiceStopProposal) -> dict:
+        title = self._serving_node(slug, proposal)
+        why = _flat(proposal.why)
+        if not why:
+            raise ProposalError("say why: give the reason for the stop")
+        head = f"wants to stop {title} in {proposal.minutes} min. Why: "
+        # the escalation puts `[slug] ` before the text; the Why is cut, never the facts
+        room = MAX_TEXT - PAGE_RESERVE - len(slug) - 3 - len(head)
+        id = await self.run_store.proposal_add(slug, "service_stop", proposal.model_dump(mode="json"), None)
+        await self.escalations.open(slug, head + clip(why, room), kind="proposal", ref=id)
+        return {"id": id, "status": "pending"}
+
+    def _apply_service_stop(self, row: dict) -> None:
+        """Sets the timer from approval; a run ended or a service stopped since is a reject."""
+        proposal = ServiceStopProposal.model_validate(row["body"])
+        self._serving_node(row["workflow_slug"], proposal)
+        self.runs.service_manager.stop_at(proposal.run_id, proposal.node_id, proposal.minutes * MINUTE_S)
+
     async def _submit_sites(self, slug: str, proposal: SitesProposal) -> dict:
         have = self.services.find(proposal.service) if self.services is not None else None
         if have is None:
@@ -1572,6 +1615,8 @@ class ProposalService:
             return await self._apply_master(row, versions=versions, page=page)
         if row["kind"] == "group":
             return self._apply_group(row)
+        if row["kind"] == "service_stop":
+            return self._apply_service_stop(row)
         proposal = _StoredNodeProposal.model_validate(row["body"])
         spec = proposal.spec
         async with self.library_lock:

@@ -356,3 +356,38 @@ async def test_a_service_that_ended_itself_for_a_reason_fails_the_node_with_it(s
     assert (await _finished(m, record.id)).status == "failed"
     assert [e.payload["error"] for e in await _events(m, record.id, "node_failed", "svc")] == [
         "storage full (limit 10 MB)"]
+
+
+async def test_a_timed_stop_stops_the_service_when_its_time_is_up(setup):
+    m, services, prepared, _, _ = setup
+    svc = prepared["svc"] = FakeService()
+    record = await m.start(_wf("svc", sink=False))
+    await _serving(m, record.id)
+    services.stop_at(record.id, "svc", 30)
+    services.stop_at(record.id, "svc", 0.05)  # the second replaces the first
+    run = await _finished(m, record.id)
+    assert run.status == "completed"
+    assert [e.payload for e in await _events(m, record.id, "service_stopped", "svc")] == [{"reason": "timed stop"}]
+    assert svc.stops == 1
+
+
+async def test_a_timed_stop_is_cancelled_when_the_service_stops_another_way(setup):
+    m, services, prepared, _, _ = setup
+    prepared["a"], prepared["b"], prepared["c"] = FakeService(), FakeService(), FakeService()
+    record = await m.start(_wf("a", "b", "c", sink=False))
+    await _serving(m, record.id)
+    assert [s["node_id"] for s in services.services(record.id)] == ["a", "b", "c"]
+    for node in ("a", "b", "c"):
+        services.stop_at(record.id, node, 30)
+    timers = {node: services._services[(record.id, node)].timer for node in ("a", "b", "c")}
+    await services.stop(record.id, "a", "stopped by you")  # an owner stop
+    await asyncio.sleep(0)  # a cancelled task ends at its next step
+    assert timers["a"].cancelled() and not timers["b"].done()
+    prepared["b"].exit.set_result(1)  # a crash: it fails the run, and the run's end stops c
+    assert (await _finished(m, record.id)).status == "failed"
+    await asyncio.sleep(0)
+    assert all(t.cancelled() for t in timers.values())
+    assert await _events(m, record.id, "service_stopped", "c")  # stopped by the run's end, not the timer
+
+    with pytest.raises(KeyError):  # a timed stop of a service that is gone
+        services.stop_at(record.id, "c", 1)

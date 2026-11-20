@@ -570,6 +570,23 @@ async def test_propose_node_posts_the_spec_and_case():
                                "why": "the canvas is crowded"}
 
 
+async def test_the_operator_tool_posts_a_service_stop_proposal(api, owner):
+    rec = _Recorder()
+    out = await HarnessMcp(rec, "flow", None).tool_propose_service_stop("r1", "web", 30, "nobody uses it")
+    assert out == {"id": 1, "status": "pending"}
+    assert rec.calls == [("POST", "/api/workflows/flow/proposals", {
+        "kind": "service_stop", "run_id": "r1", "node_id": "web", "minutes": 30, "why": "nobody uses it"})]
+    await _save(owner, [])
+    async with Session(HarnessMcp(api, "flow", None)) as s:
+        tools = {t["name"]: t for t in (await s.request("tools/list"))["result"]["tools"]}
+        schema = tools["propose_service_stop"]["inputSchema"]
+        assert set(schema["required"]) == {"run_id", "node_id", "minutes", "why"}
+        assert schema["properties"]["minutes"]["type"] == "integer"
+        await _monitor(owner)
+        names = {t["name"] for t in (await s.request("tools/list"))["result"]["tools"]}
+        assert "propose_service_stop" not in names
+
+
 async def test_get_library_and_get_proposal_are_reads(api, owner, app):
     await _save(owner, [])
     async with Session(HarnessMcp(api, "flow", None)) as s:

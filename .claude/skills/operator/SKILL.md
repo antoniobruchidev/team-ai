@@ -47,7 +47,9 @@ reach, test_id, config_schema?, secrets?, packages?, replaces?, new_providers?,
 timeout_minutes?, family?, variant?, family_description?)`,
 `propose_master_node(spec, why, reach, effect, test_id, box? or group_nodes?, draft_names?, group_names?, ...)` (see "Master nodes"),
 `propose_group(nodes, title, why)` (see "Master nodes"),
-`propose_registry(assign, families, reason)`, `propose_sites(service, sites, reason)` and
+`propose_registry(assign, families, reason)`, `propose_sites(service, sites, reason)`,
+`propose_service_stop(run_id, node_id, minutes, why)` (a timed stop of one service of a
+serving run, 1 to 10080 minutes after approval) and
 `propose_limits(budget_usd, ceiling_usd, reason)`. See "Building what the goal needs" and "Limits".
 
 Limits and history (read-only, so present in `monitor` too): `get_limits()`
