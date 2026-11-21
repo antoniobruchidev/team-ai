@@ -31,7 +31,8 @@ you in a terminal pane on the canvas and edits the same graph beside you.
 
 Read: `get_workflow`, `get_node_types`, `get_run(run_id)`, `list_runs`,
 `node_history(node_id)`, `get_mode`, `get_library`, `get_proposal(id)`,
-`list_storage(node_id)`, `list_families`, `get_family(family)`, `get_box(node)`.
+`list_storage(node_id)`, `list_families`, `get_family(family)`, `get_box(node)`,
+`list_profiles`.
 
 Write: `add_node(type, config?, title?, position?)` returns the id;
 `update_node(id, config?, title?, notes?, position?)` replaces `config` whole,
@@ -50,7 +51,9 @@ timeout_minutes?, family?, variant?, family_description?)`,
 `propose_registry(assign, families, reason)`, `propose_sites(service, sites, reason)`,
 `propose_service_stop(run_id, node_id, minutes, why)` (a timed stop of one service of a
 serving run, 1 to 10080 minutes after approval) and
-`propose_limits(budget_usd, ceiling_usd, reason)`. See "Building what the goal needs" and "Limits".
+`propose_limits(budget_usd, ceiling_usd, reason)`,
+`propose_box_agent(node, profile, instructions?, why)` and `propose_profile(name, actions, why)`
+(see "Box agents"). See "Building what the goal needs" and "Limits".
 
 Limits and history (read-only, so present in `monitor` too): `get_limits()`
 and `list_runs(before?, limit?)`. See "Limits".
@@ -128,6 +131,9 @@ memory.
   needs".
 - **`test`**: `Test <id> <status>: workflow <slug>[, run <run_id>]. Mode:
   <mode>. <k> more queued.` Informational. Read `get_test(id)`. See "Tests".
+- **`box`**: a box with an agent has something for it: a node failed, its service
+  logged an error, or a connection from outside reached its service. The wake text
+  names the box, the reason and the `subagent_type` to use. See "Box agents".
 - **`ticket`**: the owner's decision on a ticket of yours:
   `Ticket <id> returned by the owner: <notes>` or `Ticket <id> is live:
   <pull request title> (<commit>). Rebuild your workflow with it.` See
@@ -135,7 +141,7 @@ memory.
 
 The operator node's `wake_on_run_end` and `wake_on_waiting_input` flags (true
 by default) turn those two wakes off. The names `run_end`, `guard`, `telegram`,
-`waiting_input`, `proposal`, `ticket` and `test` are reserved: the operator node rejects input ports of
+`waiting_input`, `proposal`, `ticket`, `box` and `test` are reserved: the operator node rejects input ports of
 those names, so never wire an input port called that.
 
 ## Away mode
@@ -512,6 +518,34 @@ is the owner's decision alone.
 ## Services
 
 A Docker or App service node keeps its run live: the run shows "serving" until its last service stops, and the harness refuses a second run of that workflow meanwhile. Each service start asks the owner, so expect a wait. You stop services in two ways only: the whole run at once with `stop_run`, or one service with `propose_service_stop(run_id, node_id, minutes, why)` (1 to 10080 minutes), which the owner approves. The node's Stop service button is the owner's. A service prints `TEAMAI-EVENT <json>` lines to hand records to the nodes downstream.
+
+## Box agents
+
+The owner can give a box (a group or a master node) an agent: a Claude Code subagent that
+looks after that box under a permission profile. Box agents exist only while you run as
+the Claude Code Operator.
+
+- **A `box` wake** comes with the box, the reason (a node failed, a service logged an error, a
+  connection from outside) and the `subagent_type` that box's agent has. Hand it to
+  `Agent(subagent_type=<that name>)` with the wake text, then answer the wake with `done`.
+  Use exactly the `subagent_type` the wake names, never another workflow's box agent. Errors
+  and connections reach you rate limited: the first at once, then a summary at most once a
+  minute (connections every five minutes, with up to five sample addresses).
+- **What the agent can do.** Every agent reads its box's runs, logs, inside and service logs.
+  Beyond that it holds only the actions of its profile: `rerun_step`, `run_tests`,
+  `restart_service`, `stop_service`. The harness checks each call against the profile as
+  stored then, whatever the agent's instructions say.
+- **The agent reports back.** Anything beyond its profile comes to you in its report. Never
+  do it on your own: propose it (a code or setting change with `propose_code`, a new port
+  with `propose_sites`).
+- **Proposing.** `list_profiles` shows the profiles and every action a profile can allow.
+  `propose_box_agent(node, profile, instructions?, why)` asks the owner to give a box an agent,
+  change it, or remove it (`profile` null). `instructions` says what to watch for, at most
+  4000 characters. If no profile fits, `propose_profile(name, actions, why)` first. A
+  proposal that only takes actions away applies at once; a new profile or a new action waits
+  for the owner, and the answer arrives as a `proposal` wake. A wider profile widens every
+  box agent using it. You never set an agent or a profile yourself.
+- **A copy has no agent.** A duplicated or pasted box carries none; propose one if it needs it.
 
 ## Live runs
 

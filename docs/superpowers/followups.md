@@ -244,3 +244,19 @@ Left from the master-nodes branch (2026-11-20).
 - **App and host loopback ports are reachable by any local user directly,** skipping the
   proxy's request count.
 - **Part 2 will turn the proxy's per-connection callback into agent wakes.**
+
+## Box agents (2026-11-21)
+
+- **Workflow isolation.** Every Operator's Claude Code session loads all of
+  `.claude/agents/teamai/`, so one workflow's Operator could invoke another's box agent. It stays
+  bounded by that box and its approved profile, and all Operators share one OS user and the
+  owner. Isolating needs a per-slug project directory.
+- Publishing a group as a master freezes inner boxes' agents into the version (invisible to
+  `box_agents` / `box_agent_uses`): strip or refuse at publish. Import skips the profile check.
+- An Operator group/ungroup moving an agent box gets a misleading "propose it" 403.
+- `box_agent_uses` does sync file I/O and skips broken files.
+- The agent code imports `runs._manager` / `_services`; the separator walk skips `lib:` boxes' insides.
+- `RERUN_SCAN=1000` is a silent cap (document it); `BoxMcp._tool_list` catches `ApiError` only, not `httpx.HTTPError`.
+- `forget()` racing a threaded load can leave a stale cache for up to 10 s (a generation counter would close it); a failed summary loses its pending count.
+- A `box_agent` approval holds `profiles.lock` through the sync (waits on `operator.lock`); the workflow PUT profile check is unlocked (owner against owner).
+- Tests: no test of the master-proposal sync path, of the Registry line on box switch, or of a name over 24 characters; the canvas duplicate test's config assertion compares against itself.
