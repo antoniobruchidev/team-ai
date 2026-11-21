@@ -6,6 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, create_model
 
+from app.engine.boxes import without_agents
 from app.library.envs import EnvError, LibraryEnvs
 from app.library.registry_index import RegistryIndex, display_name
 from app.library.spec import LibrarySpec, LibraryVersion, MasterSpec
@@ -453,7 +454,10 @@ def publish_version(
     services: ServiceCatalog | None = None, index: RegistryIndex | None = None,
 ) -> LibraryVersion:
     """Store the next version of spec and register its node type; the caller has already built
-    the environment. A version its registry refuses (a master that contains itself) is not kept."""
+    the environment. A version its registry refuses (a master that contains itself) is not kept.
+    A master's version keeps no box agent at any depth; its hash is the hash of what is stored."""
+    if isinstance(spec, MasterSpec):
+        spec = spec.model_copy(update={"graph": without_agents(spec.graph)})
     version = library.add(
         spec, proposal=proposal, proposed_by=proposed_by, proposed_at=proposed_at, approved_by=approved_by
     )

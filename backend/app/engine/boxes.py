@@ -79,6 +79,21 @@ def graph_of(node: Node, registry: Registry) -> InnerGraph | None:
     return getattr(node_type, "graph", None)
 
 
+def without_agents(graph: InnerGraph) -> InnerGraph:
+    """`graph` with no agent on any node, inside its groups too. A library version keeps none: an
+    agent looks after a box of one workflow, not every workflow that uses the version."""
+    def strip(node: Node) -> Node:
+        update: dict = {"agent": None}
+        if node.type == GROUP_TYPE:
+            try:
+                update["config"] = without_agents(InnerGraph.model_validate(node.config)).model_dump(mode="json")
+            except ValidationError:
+                pass  # a group whose config does not parse; validate reports it
+        return node.model_copy(update=update)
+
+    return graph.model_copy(update={"nodes": [strip(x) for x in graph.nodes]})
+
+
 def box_agents(wf: Workflow) -> dict[str, BoxAgent]:
     """Path id -> agent of every box with one, at any depth. Only groups are opened: a published
     master's inner graph is fixed by its version, so no workflow can give its inner boxes agents."""
@@ -441,6 +456,8 @@ def ungroup(wf: Workflow, box_id: str, registry: Registry) -> Workflow:
     graph = graph_of(box, registry)
     if graph is None:
         raise UnpackError(f"{box.title or box.id} is not a box")
+    if box.type != GROUP_TYPE:  # a master's version: one stored before versions dropped their agents
+        graph = without_agents(graph)
 
     taken = {n.id for n in wf.nodes if n.id != box_id}
     rename: dict[str, str] = {}

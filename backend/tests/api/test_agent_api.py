@@ -82,7 +82,8 @@ def test_a_box_token_is_refused_everywhere_but_the_agent_api(flow):
             ws.receive_text()
     me = flow.get("/api/agent/me", headers=h)
     assert me.status_code == 200
-    assert me.json() == {"slug": "flow", "box": "b1", "profile": "watch", "actions": ["run_tests"]}
+    assert me.json() == {"slug": "flow", "box": "b1", "profile": "watch", "actions": ["run_tests"],
+                         "monitor": False}
 
 
 def test_the_owner_and_the_operator_are_not_box_agents(flow):

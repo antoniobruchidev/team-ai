@@ -108,3 +108,10 @@ async def test_a_refused_me_is_a_clear_error():
         base_url="http://t")
     with pytest.raises(_RpcError, match=r"refused \(403\): revoked"):
         await mcp._tool_list()
+
+
+async def test_in_monitor_mode_no_action_tool_is_listed():
+    def handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"slug": "s", "box": "b", "profile": "p", "actions": [], "monitor": True})
+    mcp = BoxMcp(httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://t"))
+    assert [t["name"] for t in await mcp._tool_list()] == READ

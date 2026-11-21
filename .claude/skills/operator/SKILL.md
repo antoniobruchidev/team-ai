@@ -547,6 +547,10 @@ the Claude Code Operator.
   for the owner, and the answer arrives as a `proposal` wake. A wider profile widens every
   box agent using it. You never set an agent or a profile yourself.
 - **A copy has no agent.** A duplicated box carries none; propose one if it needs it.
+- **Master nodes.** Turning a box into a master node keeps the box's own agent. Agents of
+  boxes inside it are not kept in the version: a workflow that uses it, or ungroups it, gets none.
+- **In monitor mode** box agents only read: their actions are refused with `monitor_mode` and
+  absent from their tool list.
 
 ## Live runs
 

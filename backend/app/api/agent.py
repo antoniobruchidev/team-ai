@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.agents.profiles import Profile
 from app.api.boxes import box_view
-from app.api.identity import Principal, principal
+from app.api.identity import Principal, _refuse_in_monitor, principal
 from app.api.runs import StartRequest, _manager, _services, launch_run, list_runs
 from app.engine.boxes import SEP, box_agents
 from app.engine.graph import BoxAgent
@@ -67,9 +67,12 @@ async def _own_run(request: Request, p: Principal, run_id: str):
 
 
 @router.get("/agent/me")
-async def me(who=Depends(agent_of)) -> dict:
+async def me(request: Request, who=Depends(agent_of)) -> dict:
+    """`actions` are those the agent may take now: none while the Operator is in monitor mode."""
     p, agent, profile = who
-    return {"slug": p.slug, "box": p.box, "profile": profile.name, "actions": profile.actions}
+    monitor = (await request.app.state.run_store.get_workflow_settings(p.slug))["operator_mode"] == "monitor"
+    return {"slug": p.slug, "box": p.box, "profile": profile.name,
+            "actions": [] if monitor else profile.actions, "monitor": monitor}
 
 
 @router.get("/agent/box")
@@ -111,7 +114,7 @@ async def service_logs(run_id: str, node: str, request: Request, who=Depends(age
     return {"logs": services.logs(run_id, node) if services is not None else ""}
 
 
-# --- actions: each needs its entry in the profile as stored now ------------
+# --- actions: none in monitor mode; each needs its entry in the profile as stored now
 
 class RerunRequest(BaseModel):
     node: str
@@ -121,7 +124,9 @@ class StopRequest(BaseModel):
     reason: str = Field(min_length=1, max_length=500)
 
 
-def _allowed(profile: Profile, action: str) -> None:
+async def _allowed(request: Request, p: Principal, profile: Profile, action: str) -> None:
+    """In monitor mode no action at all, refused as the Operator's writes are; then the profile."""
+    await _refuse_in_monitor(request, p, p.slug)
     if action not in profile.actions:
         raise HTTPException(403, f"your profile does not allow {action}")
 
@@ -143,7 +148,7 @@ async def rerun(run_id: str, body: RerunRequest, request: Request, who=Depends(a
     """Run one node of the box again on its inputs recorded in run_id, and nothing after it: a new
     run, as the canvas's Run this node starts it."""
     p, _, profile = who
-    _allowed(profile, "rerun_step")
+    await _allowed(request, p, profile, "rerun_step")
     _mine(p, body.node)
     await _own_run(request, p, run_id)
     record = await launch_run(request, p.slug, StartRequest(
@@ -155,7 +160,7 @@ async def rerun(run_id: str, body: RerunRequest, request: Request, who=Depends(a
 async def tests(request: Request, who=Depends(agent_of)) -> dict:
     """Run again each test of the box's published version that passed last time."""
     p, _, profile = who
-    _allowed(profile, "run_tests")
+    await _allowed(request, p, profile, "run_tests")
     view = box_view(_load(request, p.slug), p.box, request.app.state.registry)
     if not view["published"]:
         raise HTTPException(409, "this box is not published: it has no tests")
@@ -170,7 +175,7 @@ async def tests(request: Request, who=Depends(agent_of)) -> dict:
 async def restart_service(run_id: str, node: str, request: Request, who=Depends(agent_of)) -> dict:
     """A new service in place of the running one, on the same ports; the run keeps serving."""
     p, _, profile = who
-    _allowed(profile, "restart_service")
+    await _allowed(request, p, profile, "restart_service")
     _mine(p, node)
     await _own_run(request, p, run_id)
     services = _serving(request, run_id, node)
@@ -189,7 +194,7 @@ async def restart_service(run_id: str, node: str, request: Request, who=Depends(
 async def stop_service(run_id: str, node: str, body: StopRequest, request: Request,
                        who=Depends(agent_of)) -> dict:
     p, _, profile = who
-    _allowed(profile, "stop_service")
+    await _allowed(request, p, profile, "stop_service")
     _mine(p, node)
     await _own_run(request, p, run_id)
     await _serving(request, run_id, node).stop(run_id, node, f"stopped by the {p.box} agent: {body.reason}")

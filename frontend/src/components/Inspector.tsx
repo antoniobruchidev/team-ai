@@ -305,6 +305,36 @@ function BoxSummary({ node, info, ports }: { node: WfNode; info: NodeTypeInfo | 
   )
 }
 
+/** The agent of a box inside the open box: shown, not edited here. When every open box is a group
+ * the owner can remove it, saved through the groups' config; adding one is done on the canvas. */
+function InnerAgent({ node, path }: { node: WfNode; path: string }) {
+  const removeInnerAgent = useWorkflow((s) => s.removeInnerAgent)
+  const throughGroups = useWorkflow((s) =>
+    s.openPath.every((_, i) => s.openBoxes[boxKey(s.openPath.slice(0, i + 1))]?.type === GROUP_TYPE),
+  )
+  const agent = node.agent
+  return (
+    <div className="sf-field" role="group" aria-label="Agent">
+      <div className="sf-label">Agent</div>
+      {agent ? (
+        <>
+          <div className="sf-label">Profile</div>
+          <div>{agent.profile}</div>
+          <div className="sf-label">Instructions</div>
+          <pre className="insp-ro-value">{agent.instructions || 'None'}</pre>
+          {throughGroups && (
+            <div className="insp-actions">
+              <button onClick={() => removeInnerAgent(path)}>Remove agent</button>
+            </div>
+          )}
+        </>
+      ) : (
+        <div className="insp-muted">No agent</div>
+      )}
+    </div>
+  )
+}
+
 /** A config value as text: strings as they are, anything else as JSON. */
 const shown = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2))
 
@@ -345,6 +375,7 @@ function InnerInspector() {
         ))}
       </div>
       <div className="insp-body">
+        {tab === 'Config' && isBox(node, info) && <InnerAgent node={node} path={selectedId} />}
         {tab === 'Config' &&
           (config.length ? (
             <div className="sf">

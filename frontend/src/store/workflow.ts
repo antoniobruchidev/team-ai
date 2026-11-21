@@ -12,6 +12,7 @@ import type {
   Workflow,
   WorkflowChanged,
 } from '../types'
+import { isBox } from './flow'
 import { deepEqual, mergeWorkflows, nodeChanged } from './merge'
 import { useToasts } from './toasts'
 
@@ -60,6 +61,9 @@ export interface WorkflowState {
   setNotes: (id: string, notes: string) => void
   /** Gives a box its agent, or (null) removes it; saved with the workflow like any node edit. */
   setAgent: (id: string, agent: BoxAgent | null) => void
+  /** Removes the agent of a box inside groups, by its path id (`outer.inner`), through each group's
+   * config; works while a box is open. False when a step of the path is not a group or has no agent. */
+  removeInnerAgent: (path: string) => boolean
   connect: (edge: EdgeRequest) => boolean
   removeEdge: (id: string) => void
   toggleBack: (id: string) => void
@@ -135,6 +139,31 @@ export function withoutAgents(node: WfNode): WfNode {
     return Array.isArray(inner) ? { ...rest, config: { ...rest.config, nodes: inner.map(strip) } } : rest
   }
   return strip(structuredClone(node))
+}
+
+const withoutAgent = (n: WfNode): WfNode => {
+  const { agent: _a, ...rest } = n
+  return rest
+}
+
+/** `nodes` with the agent of the node at `parts` (ids, each inside the group before it) removed;
+ * null when a step is missing or not a group, or that node has no agent. */
+function withoutAgentAt(nodes: WfNode[], parts: string[]): WfNode[] | null {
+  const [id, ...more] = parts
+  const node = nodes.find((n) => n.id === id)
+  if (!node) return null
+  let changed: WfNode
+  if (!more.length) {
+    if (!node.agent) return null
+    changed = withoutAgent(node)
+  } else {
+    const inner = node.type === 'group' ? node.config.nodes : undefined
+    if (!Array.isArray(inner)) return null
+    const nested = withoutAgentAt(inner as WfNode[], more)
+    if (!nested) return null
+    changed = { ...node, config: { ...node.config, nodes: nested } }
+  }
+  return nodes.map((n) => (n === node ? changed : n))
 }
 
 /** The id path of the open box as the backend and run events spell it: `outer.inner`. */
@@ -648,9 +677,14 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
         set({ issues: [...get().issues, ...pruned] })
       }
       set({ portsByNode: rest })
+      const keepsAgent = isBox({ ...node, type }, info) // only a box can have an agent
       edit((w) => ({
         ...w,
-        nodes: w.nodes.map((n) => (n.id === id ? { ...n, type, config: config ?? n.config } : n)),
+        nodes: w.nodes.map((n) => {
+          if (n.id !== id) return n
+          const { agent: _old, ...rest } = n
+          return { ...(keepsAgent ? n : rest), type, config: config ?? n.config }
+        }),
         edges: kept,
       }))
     },
@@ -671,6 +705,23 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
           return agent ? { ...rest, agent: { ...agent } } : rest
         }),
       }))
+    },
+
+    removeInnerAgent: (path) => {
+      const wf = get().workflow
+      const parts = path.split(BOX_SEP)
+      if (!wf || parts.length < 2) return false
+      const nodes = withoutAgentAt(wf.nodes, parts)
+      if (!nodes) return false
+      edit((w) => ({ ...w, nodes: withoutAgentAt(w.nodes, parts) ?? w.nodes }))
+      // The open box shows its inside as read when opened: it shows the change at once.
+      const key = boxKey(parts.slice(0, -1))
+      const box = get().openBoxes[key]
+      if (box) {
+        const graph = { ...box.graph, nodes: box.graph.nodes.map((n) => (n.id === parts[parts.length - 1] ? withoutAgent(n) : n)) }
+        set({ openBoxes: { ...get().openBoxes, [key]: { ...box, graph } } })
+      }
+      return true
     },
 
     connect: (req) => {

@@ -212,3 +212,43 @@ def test_rerun_passed_resubmits_distinct_passed_tests(flow, submitted):
     assert submitted[0][1]["target"] == {"library": {"name": "loud", "version": 1}}
     with pytest.raises(TestError, match="no passed tests of loud v2 to run again"):
         flow.portal.call(flow.app.state.tester.rerun_passed, "flow", "loud", 2)
+
+
+def _mode(client, mode):
+    r = client.put("/api/workflows/flow/operator/mode", json={"mode": mode})
+    assert r.status_code == 200, r.text
+
+
+def test_monitor_mode_refuses_every_action_and_keeps_reads(flow, submitted):
+    run_id = _serving_run(flow)
+    h, hm = _agent(flow), _agent(flow, "m")
+    _passed(flow)
+    calls = {
+        "rerun": lambda: flow.post(f"/api/agent/runs/{run_id}/rerun", headers=h, json={"node": "b1.a"}),
+        "tests": lambda: flow.post("/api/agent/tests", headers=hm),
+        "restart": lambda: flow.post(f"/api/agent/runs/{run_id}/services/b1.s/restart", headers=h),
+        "stop": lambda: flow.post(f"/api/agent/runs/{run_id}/services/b1.s/stop", headers=h,
+                                  json={"reason": "done"}),
+    }
+    _mode(flow, "monitor")
+    for name, call in calls.items():
+        r = call()
+        assert r.status_code == 403, name
+        detail = r.json()["detail"]
+        assert (detail["error"], detail["mode"]) == ("monitor_mode", "monitor"), name
+        assert detail["attempted"].startswith("POST /api/agent/"), name
+    assert flow.app.state.services.has_services(run_id)
+    assert submitted == []
+    me = flow.get("/api/agent/me", headers=h)
+    assert me.status_code == 200 and (me.json()["actions"], me.json()["monitor"]) == ([], True)
+    assert flow.get("/api/agent/box", headers=h).status_code == 200
+    assert flow.get("/api/agent/runs", headers=h).status_code == 200
+    assert flow.get(f"/api/agent/runs/{run_id}", headers=h).status_code == 200
+    assert flow.get(f"/api/agent/runs/{run_id}/services/b1.s/logs", headers=h).status_code == 200
+
+    _mode(flow, "edit")
+    me = flow.get("/api/agent/me", headers=h).json()
+    assert (sorted(me["actions"]), me["monitor"]) == (sorted(ALL), False)
+    assert calls["tests"]().status_code == 200
+    assert calls["restart"]().status_code == 202
+    assert calls["stop"]().status_code == 202

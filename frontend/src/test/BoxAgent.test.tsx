@@ -198,3 +198,93 @@ describe('A box agent through a save', () => {
     expect(retried.nodes[0].agent).toEqual({ profile: 'ops', instructions: '' })
   })
 })
+
+describe('The agent of a box inside an open group', () => {
+  const wf = (nodes: WfNode[]): Workflow => ({
+    version: 1, name: 'W', slug: 'w', nodes, edges: [],
+    settings: { concurrency: 4, max_iterations_per_node: 20 }, revision: 0,
+  })
+  const boxData = (node: WfNode, key: string) => ({
+    node: key, type: node.type, title: node.title, published: false, registry_name: null,
+    agent: node.agent ?? null, optional: [], graph: node.config,
+  })
+
+  /** g1 (agent watch) › inner (agent ops, instructions x) › deep (agent ops), opened down to `path`. */
+  const openAt = (path: string[], selected: string) => {
+    const top = nested()
+    const middle = (top.config.nodes as WfNode[])[0]
+    const boxes: Record<string, unknown> = { g1: boxData(top, 'g1') }
+    if (path.length > 1) boxes['g1.inner'] = boxData(middle, 'g1.inner')
+    useWorkflow.setState({
+      registry: [GROUP], workflow: wf([top]), openPath: path, openBoxes: boxes as never, selectedId: selected,
+      portsByNode: {}, dirty: false,
+    } as never)
+  }
+  const saved = () => useWorkflow.getState().workflow!.nodes[0]
+  const at = (n: WfNode, ...ids: string[]): WfNode =>
+    ids.reduce((x, id) => (x.config.nodes as WfNode[]).find((c) => c.id === id)!, n)
+
+  beforeEach(() => {
+    vi.mocked(api.saveWorkflow).mockImplementation(async (w) => ({ workflow: { ...w, revision: w.revision + 1 }, issues: [] }))
+    vi.mocked(api.ports).mockResolvedValue({ inputs: [], outputs: [] })
+  })
+
+  it('shows the inner box agent read-only, and Remove agent takes it out of the saved workflow', async () => {
+    openAt(['g1'], 'g1.inner')
+    render(<Inspector />)
+    const section = within(screen.getByRole('group', { name: 'Agent' }))
+    expect(section.getByText('ops')).toBeInTheDocument()
+    expect(section.getByText('x')).toBeInTheDocument()
+    expect(section.queryByRole('combobox')).toBeNull()
+    await userEvent.click(section.getByRole('button', { name: 'Remove agent' }))
+    expect('agent' in at(saved(), 'inner')).toBe(false)
+    expect(saved().agent).toEqual({ profile: 'watch', instructions: '' }) // the open box keeps its own
+    expect(at(saved(), 'inner', 'deep').agent).toEqual({ profile: 'ops', instructions: '' })
+    expect(useWorkflow.getState().dirty).toBe(true)
+    await useWorkflow.getState().save()
+    const sent = JSON.parse(JSON.stringify(vi.mocked(api.saveWorkflow).mock.calls[0][0])) as Workflow
+    expect(at(sent.nodes[0], 'inner')).not.toHaveProperty('agent')
+    expect(await screen.findByText('No agent')).toBeInTheDocument()
+  })
+
+  it('removes the agent of a box two groups deep', async () => {
+    openAt(['g1', 'inner'], 'g1.inner.deep')
+    render(<Inspector />)
+    const section = within(screen.getByRole('group', { name: 'Agent' }))
+    await userEvent.click(section.getByRole('button', { name: 'Remove agent' }))
+    expect('agent' in at(saved(), 'inner', 'deep')).toBe(false)
+    expect(at(saved(), 'inner').agent).toEqual({ profile: 'ops', instructions: 'x' })
+  })
+
+  it('says No agent for an inner box without one, and nothing for a node that is not a box', () => {
+    const top = { ...group(), config: { ...inner, nodes: [{ ...group(), id: 'plain' },
+      { id: 't', type: 'text', title: '', position: { x: 0, y: 0 }, config: {} }] } }
+    useWorkflow.setState({
+      registry: [GROUP], workflow: wf([top]), openPath: ['g1'], openBoxes: { g1: boxData(top, 'g1') } as never,
+      selectedId: 'g1.plain', portsByNode: {},
+    } as never)
+    render(<Inspector />)
+    const section = within(screen.getByRole('group', { name: 'Agent' }))
+    expect(section.getByText('No agent')).toBeInTheDocument()
+    expect(section.queryByRole('button', { name: 'Remove agent' })).toBeNull()
+    cleanup()
+    useWorkflow.setState({ selectedId: 'g1.t' } as never)
+    render(<Inspector />)
+    expect(screen.queryByRole('group', { name: 'Agent' })).toBeNull()
+  })
+})
+
+describe('retypeNode and the agent', () => {
+  it('drops the agent when the new type is not a box, and keeps it for a box', () => {
+    const TEXT: NodeTypeInfo = { ...GROUP, name: 'text', family: 'basic', title: 'Text', config_schema: { type: 'object', properties: {} } }
+    useWorkflow.setState({
+      registry: [GROUP, MASTER, TEXT], openPath: [], portsByNode: {}, issues: [],
+      workflow: { slug: 'w', nodes: [group({ profile: 'watch', instructions: '' })], edges: [] } as never,
+    } as never)
+    useWorkflow.getState().retypeNode('g1', 'lib:orders@2', {})
+    expect(current().agent).toEqual({ profile: 'watch', instructions: '' })
+    useWorkflow.getState().retypeNode('g1', 'text', {})
+    expect(current().type).toBe('text')
+    expect('agent' in current()).toBe(false)
+  })
+})
