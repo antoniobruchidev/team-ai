@@ -11,6 +11,7 @@ class Principal(BaseModel):
     kind: Identity
     slug: str | None = None  # operator principals carry their workflow slug
     via: Literal["local", "remote"] = "local"  # "remote": the owner on the phone's token
+    box: str | None = None  # a box agent: an operator principal bound to this box path of its workflow
 
 
 def token_from(conn: Request | WebSocket) -> str | None:
@@ -83,16 +84,27 @@ def _resolve(conn: Request | WebSocket) -> Principal | None:
     return found
 
 
+AGENT_PREFIX = "/api/agent/"
+
+
 async def principal(request: Request) -> Principal:
     found = _resolve(request)
     if found is None:
         raise HTTPException(status_code=401, detail="not signed in")
+    # Deny by default: a box agent's token reaches the agent API and nothing else. The path is
+    # the one the router matches on (scope path, no normalising), so `..` cannot step out of it.
+    if found.box is not None and not request.scope["path"].startswith(AGENT_PREFIX):
+        raise HTTPException(status_code=403, detail="box agents use /api/agent only")
     return found
 
 
 async def principal_ws(ws: WebSocket) -> Principal | None:
-    """None when nobody; the caller closes with code 4401."""
-    return _resolve(ws)
+    """None when nobody; the caller closes with code 4401. A box agent is nobody here: no
+    WebSocket is part of the agent API."""
+    found = _resolve(ws)
+    if found is not None and found.box is not None:
+        return None
+    return found
 
 
 def require_owner(p: Principal = Depends(principal)) -> Principal:

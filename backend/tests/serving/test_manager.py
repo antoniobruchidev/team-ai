@@ -410,3 +410,35 @@ async def test_a_timed_stop_is_cancelled_when_the_service_stops_another_way(setu
 
     with pytest.raises(KeyError):  # a timed stop of a service that is gone
         services.stop_at(record.id, "c", 1)
+
+
+async def test_hooks_are_told_plain_lines_events_and_connections(setup):
+    m, services, prepared, exposed, seen = setup
+    told = []
+
+    async def hook(kind):
+        async def f(slug, run_id, node_id, x):
+            told.append((kind, slug, run_id, node_id, x))
+        return f
+
+    services.on_line, services.on_event, services.on_connection = (
+        await hook("line"), await hook("event"), await hook("connection"))
+    svc = prepared["svc"] = FakeService()
+    port = _free_port()
+    exposed["svc"] = [Exposure(port=port, reach="machine", target=_free_port())]
+    record = await m.start(_wf("svc"))
+    await _serving(m, record.id)
+    await svc.queue.put("ERROR a log line")
+    await svc.queue.put('TEAMAI-EVENT {"level": "error"}')
+    assert await _connects(port)
+
+    async def all_told():
+        return len(told) == 3
+    await _until(all_told)
+    by_kind = {t[0]: t[1:] for t in told}
+    assert by_kind["line"] == ("s", record.id, "svc", "ERROR a log line")
+    assert by_kind["event"] == ("s", record.id, "svc", {"level": "error"})
+    slug, run_id, node_id, peer = by_kind["connection"]
+    assert (slug, run_id, node_id) == ("s", record.id, "svc") and peer.startswith("127.0.0.1:")
+    await services.stop(record.id, "svc", "stopped by you")
+    await _finished(m, record.id)

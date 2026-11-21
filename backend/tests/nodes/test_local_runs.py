@@ -155,5 +155,5 @@ def test_bootstrap_forwards_each_TEAMAI_LOCAL_entry(tmp_path):
 
 
 def test_bootstrap_forwards_local_before_the_code():
-    assert BOOTSTRAP.index("TEAMAI_LOCAL") < BOOTSTRAP.index('exec(payload["code"]')
+    assert BOOTSTRAP.index("TEAMAI_LOCAL") < BOOTSTRAP.index('exec(compile(payload["code"]')
     assert runner.LOCAL_DIR == "/run/teamai-local"

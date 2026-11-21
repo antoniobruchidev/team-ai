@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, Callable, Sequence
 from pydantic import ValidationError
 
 from app.engine.boxes import (
-    GROUP_TYPE, LIBRARY_PREFIX, SEP, InnerGraph, Target, UnpackError, tested_box_refusal, unpack,
+    GROUP_TYPE, LIBRARY_PREFIX, SEP, InnerGraph, Target, UnpackError, tested_box_refusal, unpack, without_agents,
 )
 from app.engine.graph import Node, Workflow
 from app.library.node import DraftNodeType, LibraryNodeType, MasterNodeType, merge_reached
@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 MAX_OPEN = 3  # tests of one workflow running or waiting for the owner at once
+RERUN_SCAN = 1000  # the newest test records rerun_passed looks through; a passed test older than those is not rerun
 MAX_INPUT_BYTES = 256 * 1024  # a test's inputs, as JSON
 MAX_STORED_BYTES = 256 * 1024  # what is kept of the actual outputs (and of the checks), as JSON
 LOG_LINES = 200  # the tail of the node's log a test keeps
@@ -548,6 +549,53 @@ class Tester:
             await self.escalations.open(slug, text, kind="test", ref=id)
             return {"id": id, "status": "waiting"}
         return {"id": id, "status": await self._start(id, slug, request, keys=False)}
+
+    async def rerun_passed(self, slug: str, name: str, version: int) -> list[dict]:
+        """Submit again each distinct test of library `name` v`version` on this workflow whose latest
+        run passed: one submission per body (same spec, inputs, expectations), a body whose latest run
+        did not pass left out. A draft test of exactly the published spec (the test a new version's
+        proposal carried) counts as a test of the version, and runs again on it. Only the newest
+        RERUN_SCAN test records are read: a passed test older than those is not run again. Each
+        submission's result, or its refusal as {"error": ...}."""
+        ref = {"name": name, "version": version}
+        try:
+            published = spec_hash(self.library.get(name, version).spec)
+        except (KeyError, ValueError, OSError):
+            published = None
+        latest: dict[str, tuple[dict, dict]] = {}
+        for row in await self.run_store.test_list(slug, limit=RERUN_SCAN):  # newest first
+            body = row["body"]
+            if not isinstance(body, dict):
+                continue
+            target = body.get("target") or {}
+            if target.get("library") != ref:
+                if published is None or self._draft_hash(body) != published:
+                    continue
+                body = {**body, "target": {"library": ref}}
+            latest.setdefault(json.dumps(body, sort_keys=True), (row, body))
+        passed = [body for row, body in sorted(latest.values(), key=lambda rb: rb[0]["id"])
+                  if row["status"] == "passed"]
+        if not passed:
+            raise TestError(f"no passed tests of {name} v{version} to run again")
+        results = []
+        for body in passed:
+            try:
+                results.append(await self.submit(slug, TestRequest.model_validate(body)))
+            except ValueError as exc:  # a TestError (MAX_OPEN reached, say), or a body that no longer reads
+                results.append({"error": str(exc)})
+        return results
+
+    @staticmethod
+    def _draft_hash(body: dict) -> str | None:
+        """The hash a draft test's spec has once published (a master's agents are stripped then);
+        None for a body that is no draft test or no longer reads."""
+        try:
+            target = TestRequest.model_validate(body).target
+        except ValidationError:
+            return None
+        if target.master is not None:
+            return spec_hash(target.master.model_copy(update={"graph": without_agents(target.master.graph)}))
+        return spec_hash(target.spec) if target.spec is not None else None
 
     async def decide(self, id: int, approved: bool, via: str) -> bool:
         """The owner's decision on a waiting test; False when it is not waiting (already decided)."""

@@ -4,7 +4,7 @@ import re
 import unicodedata
 from typing import Literal
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_serializer
 
 from app.nodes.base import Port
 from app.nodes.registry import Registry
@@ -15,6 +15,14 @@ class Position(BaseModel):
     y: float
 
 
+class BoxAgent(BaseModel):
+    """The agent that looks after one box, under a permission profile the owner approved. Only the
+    owner sets it."""
+
+    profile: str
+    instructions: str = Field("", max_length=4000)
+
+
 class Node(BaseModel):
     id: str
     type: str
@@ -22,6 +30,16 @@ class Node(BaseModel):
     position: Position = Position(x=0, y=0)
     config: dict = {}
     notes: str = ""
+    agent: BoxAgent | None = None
+
+    @model_serializer(mode="wrap")
+    def _no_agent_no_key(self, handler):
+        # A node with no agent dumps as it did before agents: saved files and the hashes of
+        # published masters (whose graphs hold nodes) stay the same.
+        data = handler(self)
+        if self.agent is None and isinstance(data, dict):
+            data.pop("agent", None)
+        return data
 
 
 class Edge(BaseModel):
@@ -121,10 +139,12 @@ def _tool_cycle_edges(edges: list[Edge]) -> set[str]:
     return {e.id for e in tool if reaches(e.target, e.source)}
 
 
-def validate(wf: Workflow, registry: Registry, *, for_run: bool = False) -> tuple[Workflow, list[ValidationIssue]]:
+def validate(wf: Workflow, registry: Registry, *, for_run: bool = False,
+             unpacked: bool = False) -> tuple[Workflow, list[ValidationIssue]]:
     """Check a workflow. A node's `missing()` settings (a just-added App with no program yet) are a
-    warning, so the workflow still saves; with `for_run` they are errors, so a run cannot start."""
-    issues: list[ValidationIssue] = []
+    warning, so the workflow still saves; with `for_run` they are errors, so a run cannot start.
+    `unpacked` is for the check of the workflow boxes unpack into, whose ids are box paths."""
+    issues: list[ValidationIssue] = [] if unpacked else _separator_issues(wf)
     ports: dict[str, tuple[list[Port], list[Port]]] = {}
     seen: set[str] = set()
     nodes: dict[str, Node] = {}
@@ -160,6 +180,8 @@ def validate(wf: Workflow, registry: Registry, *, for_run: bool = False) -> tupl
                 issues.append(ValidationIssue(level="error", message=problem, node_id=n.id))
             for need in node_type.missing(config):
                 issues.append(ValidationIssue(level="error" if for_run else "warning", message=need, node_id=n.id))
+        if n.agent is not None and not _is_box(n, registry):
+            issues.append(ValidationIssue(level="error", message="only a box can have an agent", node_id=n.id))
 
     goals = sum(1 for n in wf.nodes if n.type == "goal")
     if goals != 1:
@@ -236,19 +258,49 @@ def validate(wf: Workflow, registry: Registry, *, for_run: bool = False) -> tupl
     return wf.model_copy(update={"edges": kept}), issues
 
 
+def _is_box(n: Node, registry: Registry) -> bool:
+    from app.engine.boxes import graph_of  # boxes imports this module
+
+    try:
+        return graph_of(n, registry) is not None
+    except ValueError:
+        return True  # a group whose config does not parse; already reported
+
+
+def _separator_issues(wf: Workflow) -> list[ValidationIssue]:
+    """The box separator joins the ids of a box path, so no node id may hold it, at any depth:
+    a top-level `a.b` would read as node b inside box a. An inner one is reported on its
+    top-level box, its path ahead of the message as for other inner issues."""
+    from app.engine.boxes import GROUP_TYPE, SEP, InnerGraph  # boxes imports this module
+
+    message = f'node id holds "{SEP}", the box separator'
+    out: list[ValidationIssue] = []
+
+    def walk(nodes: list[Node], prefix: str, top: str | None) -> None:
+        for n in nodes:
+            path = prefix + n.id
+            if SEP in n.id:
+                out.append(ValidationIssue(level="error", message=message if top is None else f"{path}: {message}",
+                                           node_id=n.id if top is None else top))
+            if n.type == GROUP_TYPE:
+                try:
+                    inner = InnerGraph.model_validate(n.config)
+                except ValueError:
+                    continue  # a group whose config does not parse; its own check reports it
+                walk(inner.nodes, path + SEP, top or n.id)
+
+    walk(wf.nodes, "", None)
+    return out
+
+
 def _box_issues(wf: Workflow, nodes: dict[str, Node], issues: list[ValidationIssue],
                 registry: Registry) -> list[ValidationIssue]:
     """The issues of the workflow its boxes unpack into, each on its box: an inner one with the
     inner path ahead of its message, an unpacking error as it is. A workflow with no box has
     none."""
-    from app.engine.boxes import SEP, graph_of, unpack  # boxes imports this module
+    from app.engine.boxes import SEP, unpack  # boxes imports this module
 
-    def is_box(n: Node) -> bool:
-        try:
-            return graph_of(n, registry) is not None
-        except ValueError:
-            return True  # a group whose config does not parse; already reported
-    boxes = [n for n in nodes.values() if is_box(n)]
+    boxes = [n for n in nodes.values() if _is_box(n, registry)]
     if not boxes:
         return []
     reported = {i.node_id for i in issues if i.level == "error"}
@@ -258,7 +310,7 @@ def _box_issues(wf: Workflow, nodes: dict[str, Node], issues: list[ValidationIss
         combined = combined_error
         out = []
         for box in boxes:  # which boxes fail: each unpacked alone, with the wires the others leave
-            alone = [n for n in wf.nodes if n.id == box.id or not is_box(n)]
+            alone = [n for n in wf.nodes if n.id == box.id or not _is_box(n, registry)]
             ids = {n.id for n in alone}
             try:
                 unpack(wf.model_copy(update={"nodes": alone, "edges": [
@@ -276,7 +328,7 @@ def _box_issues(wf: Workflow, nodes: dict[str, Node], issues: list[ValidationIss
 
     inner_edges = {e.id: e for e in unpacked.edges}
     out = []
-    for issue in validate(unpacked, registry)[1]:
+    for issue in validate(unpacked, registry, unpacked=True)[1]:
         path = issue.node_id
         if box_of(path) is None and issue.edge_id in inner_edges:
             e = inner_edges[issue.edge_id]

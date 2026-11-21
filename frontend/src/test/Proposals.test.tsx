@@ -739,6 +739,79 @@ describe('Proposals with tests', () => {
     expect(api.approveProposal).toHaveBeenCalledWith(6)
   })
 
+  const open = async (p: Proposal, line: string) => {
+    serve([p])
+    vi.mocked(api.proposal).mockResolvedValue(p)
+    vi.mocked(api.approveProposal).mockResolvedValue({ ...p, status: 'approved' })
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: new RegExp(line.replace(/[[\]()]/g, '\\$&')) }))
+    return await screen.findByText(line, { selector: '.pp-title' })
+  }
+
+  it('a box agent proposal names the box, the profile, what it replaces and why', async () => {
+    const p: Proposal = {
+      ...code(7), kind: 'box_agent', code: null,
+      body: { node: 'g1', profile: 'watch', instructions: 'Rerun flaky steps.', why: 'it fails at night', was: { profile: 'ops', instructions: '' } },
+    }
+    await open(p, 'give box g1 the agent watch')
+    expect(screen.getByText('Rerun flaky steps.')).toBeInTheDocument()
+    expect(screen.getByText('it fails at night')).toBeInTheDocument()
+    expect(screen.getByText(/was: ops/)).toBeInTheDocument()
+    expect(screen.queryByText('Secrets')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect(api.approveProposal).toHaveBeenCalledWith(7)
+  })
+
+  it('a box agent proposal with no profile removes the agent', async () => {
+    const p: Proposal = {
+      ...code(8), kind: 'box_agent', code: null,
+      body: { node: 'g1', profile: null, instructions: '', why: 'not needed', was: { profile: 'ops', instructions: '' } },
+    }
+    await open(p, 'remove the agent of box g1')
+  })
+
+  it('a profile proposal lists its actions, or read only, and what it had', async () => {
+    const p: Proposal = {
+      ...code(9), kind: 'profile', code: null,
+      body: { name: 'ops', actions: ['restart_service', 'stop_service'], why: 'the service hangs', was: ['restart_service'] },
+    }
+    await open(p, 'profile ops: restart_service, stop_service')
+    expect(screen.getByText('the service hangs')).toBeInTheDocument()
+    const now = within(screen.getByRole('list', { name: 'May' }))
+    expect(now.getAllByRole('listitem').map((l) => l.textContent)).toEqual(['Restart its service', 'Stop its service'])
+    const before = within(screen.getByRole('list', { name: 'Had' }))
+    expect(before.getAllByRole('listitem').map((l) => l.textContent)).toEqual(['Restart its service'])
+    cleanup()
+    await open({ ...p, id: 10, body: { name: 'look', actions: [], why: 'only watch', was: null } }, 'profile look: read only')
+    expect(screen.getByText('a new profile')).toBeInTheDocument()
+  })
+
+  it('a box agent proposal without what it replaces claims nothing about it', async () => {
+    const p: Proposal = {
+      ...code(12), kind: 'box_agent', code: null, body: { node: 'g1', profile: 'watch', instructions: '', why: 'w' },
+    }
+    await open(p, 'give box g1 the agent watch')
+    expect(screen.queryByText(/was:/)).toBeNull()
+  })
+
+  it('a service stop proposal without minutes does not say "undefined"', async () => {
+    const p: Proposal = { ...code(13), kind: 'service_stop', code: null, body: { node_id: 'comfy', why: 'w' } }
+    await open(p, 'stop service comfy')
+    expect(screen.queryByText(/undefined/)).toBeNull()
+  })
+
+  it('a service stop proposal names the service and when it stops', async () => {
+    const p: Proposal = {
+      ...code(11), kind: 'service_stop', code: null,
+      body: { run_id: 'r1', node_id: 'comfy', minutes: 15, why: 'the run is done with it' },
+    }
+    await open(p, 'stop service comfy in 15 min')
+    expect(screen.getByText('the run is done with it')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect(api.approveProposal).toHaveBeenCalledWith(11)
+  })
+
   it('a waiting test can be approved from the panel', async () => {
     serve([])
     vi.mocked(api.services).mockResolvedValue({

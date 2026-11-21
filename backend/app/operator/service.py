@@ -8,6 +8,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from app.agents.definitions import BoxAgentFiles
+from app.agents.profiles import ProfileStore
 from app.config import Settings
 from app.operator import files, wake_feed
 from app.operator.agents import get_agent
@@ -53,8 +55,9 @@ class _Session:
 class OperatorService:
     def __init__(self, settings: Settings, tokens: TokenStore, run_store: RunStore, launcher: Launcher,
                  agents: Callable[[str], OperatorAgent] | None = None, wake=None, replies=None,
-                 proxy=None):
+                 proxy=None, workflows=None):
         self.settings = settings
+        self.workflows = workflows  # the WorkflowStore a Start reads its box agents from; None: none
         self.wake = wake  # WakeService; None: no wakes are pushed
         self.replies = replies  # ReplyService
         self.proxy = proxy  # (Grants, ProxyServer) or None
@@ -67,6 +70,9 @@ class OperatorService:
         self.terminal_bus = Bus()  # keyed by slug; payloads {"data": bytes}
         self._sessions: dict[str, _Session] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+        # Each box agent of a running Claude Code Operator as a subagent file with its own token.
+        self.box_files = BoxAgentFiles(settings, tokens, ProfileStore(run_store), self._operator_root(),
+                                       running=self._runs_claude_code, lock=self._lock)
 
     def _operator_root(self) -> Path:
         return self.settings.operator_dir or self.settings.tokens_dir / "operator"
@@ -81,6 +87,7 @@ class OperatorService:
         it, is killed. A row with no OS user (an Operator that ran as the owner) is never
         signalled: its record is cleared."""
         self.tokens.revoke_all_operators()
+        self.box_files.clear_all()  # its tokens too
         for mcp in self._operator_root().glob("*/mcp.json"):
             mcp.unlink(missing_ok=True)
         # From the backend's own database only: nothing under the operator dir (which the
@@ -119,6 +126,20 @@ class OperatorService:
 
     def is_running(self, slug: str) -> bool:
         return self._live(slug) is not None
+
+    def _runs_claude_code(self, slug: str) -> bool:
+        s = self.session_for(slug)
+        return s is not None and s.agent.name == "claude_code"
+
+    async def _write_box_files(self, slug: str) -> None:
+        """At a Claude Code launch, before the CLI starts: the box agents of the stored workflow."""
+        wf = None
+        if self.workflows is not None:
+            try:
+                wf = self.workflows.load(slug)
+            except (OSError, ValueError):
+                log.warning("operator %s: workflow not loaded; no box agents", slug)
+        await self.box_files.write(slug, wf)
 
     def process(self, slug: str) -> PtyProcess | None:
         s = self._live(slug)
@@ -172,11 +193,13 @@ class OperatorService:
         ctx = LaunchContext(slug=slug, mode=mode, model=wf["operator_model"], token=token, resume=resume,
                             os_user=os_user, work=self._work_dir(slug), perm=files.file_mode(self.settings),
                             replies=self.replies, on_server=on_server, on_server_gone=on_server_gone,
-                            cap_usd=wf["operator_cap_usd"], proxy=self.proxy)
+                            cap_usd=wf["operator_cap_usd"], proxy=self.proxy,
+                            box_files=lambda: self._write_box_files(slug))
         try:
             launched = await agent.launch(ctx)
         except BaseException:
             self.tokens.revoke_operator(slug)
+            self.box_files.remove(slug)
             if row["id"] is not None:
                 await self.run_store.operator_session_discard(row["id"])
             raise
@@ -236,6 +259,7 @@ class OperatorService:
                             row_id: int | None) -> None:
         """Start failed after the agent launched: nothing it started may outlive the failure."""
         self.tokens.revoke_operator(slug)
+        self.box_files.remove(slug)
         try:
             await launched.proc.terminate(STOP_GRACE_S, hang_up=bool(os_user), kill_wait_s=KILL_WAIT_S)
         except Exception:
@@ -278,6 +302,7 @@ class OperatorService:
             log.exception("operator agent %s of %s did not close cleanly", session.agent.name, slug)
         if self._sessions.get(slug) is session:
             self.tokens.revoke_operator(slug)
+            self.box_files.remove(slug)
             for path in session.launched.files:
                 path.unlink(missing_ok=True)
         if session.report is None and not session.stopping:

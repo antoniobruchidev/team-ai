@@ -13,7 +13,7 @@ HARNESS_PORTS = (7440, 7441)  # TeamAI's own backend and web ports
 PROBE_S = 0.5  # how long a probe connection must stay open to count as the service's
 POLL_S = 0.2
 LINE_MAX = 1024 * 1024  # a longer stdout line is skipped
-TAIL_CHARS = 2000  # of the service's output kept for error messages
+TAIL_CHARS = 8000  # of the service's output kept for error messages and a box agent's logs
 EVENT_QUEUE = 1000
 
 

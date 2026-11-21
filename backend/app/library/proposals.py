@@ -12,9 +12,10 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
 
+from app.agents.profiles import Profile, ProfileStore, box_agent_uses, sync_profile_users
 from app.api.limits import LimitsRequest, ceiling_problem
 from app.engine.boxes import GROUP_TYPE, LIBRARY_PREFIX, SEP, InnerGraph, UnpackError, graph_of, group, unpack
-from app.engine.graph import Workflow, slugify, validate
+from app.engine.graph import BoxAgent, Node, Workflow, slugify, validate
 from app.engine.wiring import storage_wiring, texts_for_node
 from app.library.envs import EnvError
 from app.library.inside_changes import inside_changes
@@ -170,6 +171,20 @@ class ServiceStopProposal(BaseModel):
     run_id: str = Field(min_length=1, max_length=200)
     node_id: str = Field(min_length=1, max_length=400)
     minutes: int = Field(ge=1, le=MAX_STOP_MINUTES)
+    why: str = Field(min_length=1, max_length=2000)
+
+
+class BoxAgentProposal(BaseModel):
+    """The agent of one box of the proposing workflow set or changed (`profile` None removes it).
+    `node` is the box's path: dotted for a box inside plain groups, never inside a master."""
+    node: str = Field(min_length=1, max_length=400)
+    profile: str | None
+    instructions: str = Field("", max_length=4000)
+    why: str = Field(min_length=1, max_length=2000)
+
+
+class ProfileProposal(Profile):
+    """A new permission profile, or new actions for one; one that only narrows applies at once."""
     why: str = Field(min_length=1, max_length=2000)
 
 
@@ -399,7 +414,9 @@ class ProposalService:
         self.registry_index = registry_index  # library names -> registry family and variant
         self.tester = None  # the Tester: what the nodes inside a master node ask for
         self.workflow_bus = None  # tells the canvases when an approved master proposal moves a box
+        self.on_saved = None  # async (slug, wf): the box agents' files follow a workflow a proposal saved
         self.runs = None  # the RunManager: the live runs a service stop proposal names
+        self.profiles: ProfileStore | None = None  # the box agents' permission profiles
         self.library_lock = library_lock or asyncio.Lock()  # one version published at a time
         self._deciding: set[int] = set()  # a double tap decides once
         self._background: set[asyncio.Task] = set()
@@ -464,6 +481,10 @@ class ProposalService:
             return await self._submit_group(slug, GroupProposal.model_validate(body))
         elif kind == "service_stop":
             return await self._submit_service_stop(slug, ServiceStopProposal.model_validate(body))
+        elif kind == "box_agent":
+            return await self._submit_box_agent(slug, BoxAgentProposal.model_validate(body))
+        elif kind == "profile":
+            return await self._submit_profile(slug, ProfileProposal.model_validate(body))
         else:
             raise ProposalError(f"unknown proposal kind {kind!r}")
         case = proposal.case
@@ -944,7 +965,13 @@ class ProposalService:
         if moved is not None and self.workflow_bus is not None:
             self.workflow_bus.publish(slug, {"type": "workflow_changed", "revision": moved.revision, "by": "owner",
                                              "workflow": moved.model_dump(mode="json")})
+        if moved is not None:
+            await self._saved(slug, moved)
         return {"type": master.type_key, "version": master.version}
+
+    async def _saved(self, slug: str, wf: Workflow) -> None:
+        if self.on_saved is not None:
+            await self.on_saved(slug, wf)
 
     async def _new_page(self, row: dict, page: str, versions: dict, plan: dict | None = None) -> None:
         """Stores the numbers a master proposal now publishes (and, given the plan, the changes
@@ -1088,11 +1115,17 @@ class ProposalService:
         await self.escalations.open(slug, head + clip(why, room), kind="proposal", ref=id)
         return {"id": id, "status": "pending"}
 
-    def _apply_group(self, row: dict) -> dict:
+    async def _apply_group(self, row: dict) -> dict:
         """Groups the nodes in the workflow as it is at approval; a node gone since is a reject."""
         slug = row["workflow_slug"]
         stored = self._load(slug)
         wf, box = self._grouped(stored, GroupProposal.model_validate(row["body"]))
+        await self._save_approved(slug, stored, wf)
+        return {"box": box}
+
+    async def _save_approved(self, slug: str, stored: Workflow, wf: Workflow) -> None:
+        """Saves the owner-approved change `wf` of `stored` one revision on and tells the canvases
+        and the box agents' files; refused when the workflow would not be valid."""
         wf, issues = validate(wf, self.registry)
         if errors := [i for i in issues if i.level == "error"]:
             raise ProposalError(f"the workflow would not be valid: {errors[0].message}")
@@ -1101,7 +1134,7 @@ class ProposalService:
         if self.workflow_bus is not None:
             self.workflow_bus.publish(slug, {"type": "workflow_changed", "revision": wf.revision, "by": "owner",
                                              "workflow": wf.model_dump(mode="json")})
-        return {"box": box}
+        await self._saved(slug, wf)
 
     def _serving_node(self, slug: str, proposal: ServiceStopProposal) -> str:
         """The title of the service the proposal names; refused when its run is not a live run of
@@ -1145,6 +1178,155 @@ class ProposalService:
                 await self.decide(row["id"], False, "the service already stopped", "system")
             except ProposalDecided:
                 pass  # decided meanwhile
+
+    async def _profile(self, name: str) -> Profile:
+        profile = await self.profiles.get(name) if self.profiles is not None else None
+        if profile is None:
+            raise ProposalError(f"unknown profile: {name}")
+        return profile
+
+    def _with_box_agent(self, wf: Workflow, path: str, agent: BoxAgent | None) -> tuple[Workflow, Node]:
+        """`wf` with `agent` on the box at `path`, and that box as it was. The path is walked as
+        box_agents walks it: through plain groups only, since a master's inside is its version's."""
+        data = wf.model_dump(mode="json")
+        nodes, parts = data["nodes"], path.split(SEP)
+        for i, part in enumerate(parts):
+            found = next((n for n in nodes if isinstance(n, dict) and n.get("id") == part), None)
+            try:
+                node = Node.model_validate(found)
+            except ValueError:  # gone, or an inner node that does not parse
+                raise ProposalError(f"no box {path}")
+            try:
+                box = node.type == GROUP_TYPE or graph_of(node, self.registry) is not None
+            except ValueError:
+                box = False
+            if i == len(parts) - 1:
+                if not box:
+                    raise ProposalError(f"{path} is not a box: only a box can have an agent")
+                found["agent"] = None if agent is None else agent.model_dump(mode="json")
+                return Workflow.model_validate(data), node
+            if node.type != GROUP_TYPE:
+                if box:
+                    raise ProposalError(f"{SEP.join(parts[:i + 1])} is a master node: "
+                                        "the boxes inside it are fixed by its version")
+                raise ProposalError(f"no box {path}")
+            nodes = (found.get("config") or {}).get("nodes")
+            if not isinstance(nodes, list):
+                raise ProposalError(f"no box {path}")
+        raise AssertionError("unreachable: a path splits into at least one part")
+
+    async def _box_agent_of(self, proposal: BoxAgentProposal) -> BoxAgent | None:
+        """The agent the proposal puts on its box, its profile checked to exist now."""
+        if proposal.profile is None:
+            if proposal.instructions:
+                raise ProposalError("instructions need a profile: removing an agent takes none")
+            return None
+        await self._profile(proposal.profile)
+        return BoxAgent(profile=proposal.profile, instructions=proposal.instructions)
+
+    async def _submit_box_agent(self, slug: str, proposal: BoxAgentProposal) -> dict:
+        agent = await self._box_agent_of(proposal)
+        _, box = self._with_box_agent(self._load(slug), proposal.node, agent)
+        path = _flat(proposal.node, TITLE_MAX)
+        if box.agent == agent:
+            raise ProposalError(f"box {path} has no agent to remove" if agent is None
+                                else f"box {path} already has this agent")
+        why = _flat(proposal.why)
+        if not why:
+            raise ProposalError("say why: give the reason for the agent")
+        name = f"{_flat(box.title, TITLE_MAX)} ({path})" if _flat(box.title) else path
+        if agent is None:
+            head = f"wants to remove the agent {box.agent.profile} of box {name}. "
+        else:
+            actions = ", ".join((await self._profile(agent.profile)).actions) or "read only"
+            head = f"wants to give box {name} the agent {agent.profile}, which may: {actions}. "
+            if box.agent is not None:
+                head += f"It replaces the agent {box.agent.profile}. "
+        # the facts first; the Operator's text after them, cut (the instructions last), never a fact
+        text = head + f"Why: {clip(why, WHY_MAX)}"
+        if agent is not None:
+            text += (" " if text.endswith((".", "!", "?", "…")) else ". ") + "Instructions: "
+            room = MAX_TEXT - PAGE_RESERVE - len(slug) - 3 - len(text)
+            if room < 1:
+                raise ProposalError("the box's path is too long to show on one page")
+            text += clip(_flat(agent.instructions), room) or "none"
+        stored = {**proposal.model_dump(mode="json"),
+                  "was": None if box.agent is None else box.agent.model_dump(mode="json")}
+        id = await self.run_store.proposal_add(slug, "box_agent", stored, None)
+        await self.escalations.open(slug, text, kind="proposal", ref=id)
+        return {"id": id, "status": "pending"}
+
+    async def _apply_box_agent(self, row: dict) -> None:
+        """Sets the agent on the box as the workflow is at approval; a box or profile gone since,
+        or a box whose agent changed since, is a reject."""
+        slug = row["workflow_slug"]
+        proposal = BoxAgentProposal.model_validate(row["body"])
+        was = row["body"].get("was")
+        was = None if was is None else BoxAgent.model_validate(was)
+        # Under the profiles' lock: the profile cannot be deleted between the check and the save.
+        async with self._profiles_lock():
+            agent = await self._box_agent_of(proposal)
+            stored = self._load(slug)
+            wf, box = self._with_box_agent(stored, proposal.node, agent)
+            if box.agent != was:
+                raise ProposalError("the box's agent changed since this was proposed")
+            await self._save_approved(slug, stored, wf)
+
+    def _profiles_lock(self) -> asyncio.Lock:
+        if self.profiles is None:
+            raise ProposalError("there are no profiles to change")
+        return self.profiles.lock
+
+    async def _profile_saved(self, name: str) -> None:
+        """The files of every box agent using profile `name` follow its change."""
+        await sync_profile_users(self.workflow_store, name, self._saved)
+
+    async def _submit_profile(self, slug: str, proposal: ProfileProposal) -> dict:
+        if self.profiles is None:
+            raise ProposalError("there are no profiles to change")
+        new = Profile(name=proposal.name, actions=proposal.actions)
+        why = _flat(proposal.why)
+        if not why:
+            raise ProposalError("say why: give the reason for the profile")
+        # Under the profiles' lock from the read on: no owner save lands between the read a
+        # narrowing is judged against and its write.
+        async with self._profiles_lock():
+            old = await self.profiles.get(new.name)
+            if old is not None and old.actions == new.actions:
+                raise ProposalError(f"profile {new.name} already allows exactly these actions")
+            stored = {**proposal.model_dump(mode="json"), "was": None if old is None else old.actions}
+            narrows = not ProfileStore.widens(old, new)
+            if narrows:  # applies at once, recorded approved
+                await self.profiles.put(new)
+                id = await self.run_store.proposal_add(slug, "profile", stored, None)
+                await self.run_store.proposal_decide(id, "approved", reason=None, error=None, via="narrowing",
+                                                     result=None)
+        if narrows:
+            await self._profile_saved(new.name)
+            return {"id": id, "status": "approved"}
+        uses = box_agent_uses(self.workflow_store, new.name)
+        slugs = sorted({s for s, _ in uses})
+        was = "a new profile" if old is None else ", ".join(old.actions) or "read only"
+        used = (f"Used by {len(uses)} box agent{'' if len(uses) == 1 else 's'}, in: "
+                f"{clip(', '.join(slugs), FOLDER_MAX)}. " if uses else "Used by no box agent. ")
+        head = (f"wants profile {new.name} to allow: {', '.join(new.actions) or 'read only'} (was: {was}). "
+                f"{used}Why: ")
+        # the escalation puts `[slug] ` before the text; the Why is cut, never an action
+        room = MAX_TEXT - PAGE_RESERVE - len(slug) - 3 - len(head)
+        id = await self.run_store.proposal_add(slug, "profile", stored, None)
+        await self.escalations.open(slug, head + clip(why, room), kind="proposal", ref=id)
+        return {"id": id, "status": "pending"}
+
+    async def _apply_profile(self, row: dict) -> None:
+        """Writes the proposed actions when the profile is still as the proposal saw it; one the
+        owner changed, created or deleted since is a reject."""
+        proposal = ProfileProposal.model_validate(row["body"])
+        async with self._profiles_lock():
+            now = await self.profiles.get(proposal.name)
+            if (None if now is None else now.actions) != row["body"].get("was"):
+                raise ProposalError("the profile changed since this was proposed")
+            await self.profiles.put(Profile(name=proposal.name, actions=proposal.actions))
+        await self._profile_saved(proposal.name)
 
     async def _submit_sites(self, slug: str, proposal: SitesProposal) -> dict:
         have = self.services.find(proposal.service) if self.services is not None else None
@@ -1627,9 +1809,13 @@ class ProposalService:
         if row["kind"] == "master":
             return await self._apply_master(row, versions=versions, page=page)
         if row["kind"] == "group":
-            return self._apply_group(row)
+            return await self._apply_group(row)
         if row["kind"] == "service_stop":
             return self._apply_service_stop(row)
+        if row["kind"] == "box_agent":
+            return await self._apply_box_agent(row)
+        if row["kind"] == "profile":
+            return await self._apply_profile(row)
         proposal = _StoredNodeProposal.model_validate(row["body"])
         spec = proposal.spec
         async with self.library_lock:

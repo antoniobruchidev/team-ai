@@ -123,6 +123,9 @@ class SandboxedApp:
     def lines(self) -> AsyncIterator[str]:
         return self.output.lines()
 
+    def tail_text(self) -> str:
+        return self.output.tail_text()
+
     async def wait_exit(self) -> int:
         return await self.spawned.proc.wait()
 
@@ -204,18 +207,28 @@ class AppService(NodeType):
             if sm.writable:
                 watched.append((sm, await asyncio.to_thread(tree_size, sm.host) if sm.kind == "folder" else 0))
         loopback = free_port()
+
+        async def launch() -> SandboxedApp:
+            """The app spawned and listening on `loopback`; a restart launches it again the same way."""
+            try:
+                spawned = await get_sandbox().spawn(
+                    [config.program, *config.args], python=sys.executable, limits=Limits.parse(config.limits),
+                    network=config.network, lan=config.lan, mounts=mounts, timeout_s=None, env=dict(config.env),
+                    inbound_ports=[(loopback, config.port)])
+            except SandboxUnavailable as e:
+                raise NodeError(f"sandbox unavailable: {e}") from None
+            app = SandboxedApp(spawned, f"http://127.0.0.1:{loopback}", watched)
+            try:
+                await self._wait_listening(app, loopback, config)
+            except BaseException:
+                await asyncio.shield(app.stop())
+                raise
+            return app
+
+        app = await launch()
         try:
-            spawned = await get_sandbox().spawn(
-                [config.program, *config.args], python=sys.executable, limits=Limits.parse(config.limits),
-                network=config.network, lan=config.lan, mounts=mounts, timeout_s=None, env=dict(config.env),
-                inbound_ports=[(loopback, config.port)])
-        except SandboxUnavailable as e:
-            raise NodeError(f"sandbox unavailable: {e}") from None
-        app = SandboxedApp(spawned, f"http://127.0.0.1:{loopback}", watched)
-        try:
-            await self._wait_listening(app, loopback, config)
             exposed = [Exposure(port=e.port, reach=e.reach, target=loopback) for e in config.expose]
-            addresses = await services.start(ctx, app, exposed=exposed)
+            addresses = await services.start(ctx, app, exposed=exposed, relaunch=launch)
         except BaseException:
             await asyncio.shield(app.stop())
             raise

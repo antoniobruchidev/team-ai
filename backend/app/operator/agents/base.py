@@ -25,6 +25,7 @@ class LaunchContext:
     on_server_gone: Any = None
     cap_usd: float | None = None  # the per-Start spending cap of a proxied agent; None: no cap
     proxy: Any = None  # (Grants, ProxyServer) for an agent whose provider is reached through the proxy
+    box_files: Any = None  # async (): writes the box agents' subagent files (Claude Code only); None: none
 
 
 @dataclass

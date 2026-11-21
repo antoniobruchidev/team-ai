@@ -204,7 +204,7 @@ async def test_a_failed_start_kills_the_app_and_the_spawn_is_a_service(monkeypat
     monkeypatch.setattr(app_service, "get_sandbox", lambda: sb)
 
     class Refusing:
-        async def start(self, ctx, service, *, exposed):
+        async def start(self, ctx, service, *, exposed, relaunch=None):
             self.exposed = exposed
             raise RuntimeError("the run is ending; the service was stopped")
 
@@ -224,6 +224,39 @@ async def test_a_failed_start_kills_the_app_and_the_spawn_is_a_service(monkeypat
     assert [(str(m.host), m.inside, m.writable) for m in call["mounts"]] == [(str(mount), str(mount), False)]
     [e] = services.exposed
     assert (e.port, e.reach, e.target) == (9000, "home", loopback)
+
+
+async def test_the_relaunch_spawns_the_same_app_on_the_same_port(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from app.nodes.builtin import app_service
+    from app.nodes.builtin.service_common import accepts
+
+    sb = _HostSandbox()
+    monkeypatch.setattr(app_service, "get_sandbox", lambda: sb)
+
+    class Keeping:
+        async def start(self, ctx, service, *, exposed, relaunch=None):
+            self.service, self.relaunch = service, relaunch
+            return dict(service.addresses)
+
+    services = Keeping()
+    mount = tmp_path / "app"
+    mount.mkdir()
+    config = _cfg(program=PY, args=["-x"], env={"A": "1"}, mounts=[str(mount)])
+    out = await AppService().run(SimpleNamespace(services=services, storage_mounts=lambda *a: []), {}, config)
+    first = services.service
+    await first.stop()
+    again = await services.relaunch()
+    try:
+        assert again is not first and again.addresses == first.addresses == {"address": out["address"]}
+        [one, two] = sb.calls
+        assert one["inbound_ports"] == two["inbound_ports"] and one["argv"] == two["argv"]
+        assert [(m.host, m.inside, m.writable) for m in one["mounts"]] == [
+            (m.host, m.inside, m.writable) for m in two["mounts"]]
+        [(loopback, _)] = two["inbound_ports"]
+        assert await accepts(loopback)
+    finally:
+        await again.stop()
 
 
 async def test_a_config_with_problems_never_spawns(monkeypatch):

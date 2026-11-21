@@ -35,6 +35,20 @@ export interface WfNode {
   position: { x: number; y: number }
   config: Record<string, unknown>
   notes?: string
+  /** The agent that looks after a box (groups and master nodes only); absent for none. */
+  agent?: BoxAgent
+}
+
+/** A box's agent: the permission profile it acts under and the owner's instructions (≤ 4000 chars). */
+export interface BoxAgent {
+  profile: string
+  instructions: string
+}
+
+/** A permission profile: the actions a box agent under it may take; every one may read. */
+export interface AgentProfile {
+  name: string
+  actions: string[]
 }
 
 /** A box's inside: a `group` node's config, or the graph a master node's version pins. */
@@ -516,7 +530,7 @@ export interface LibraryVersionFull {
 export interface Proposal {
   id: number
   workflow_slug: string
-  kind: 'code' | 'node' | 'master' | 'limits' | 'registry' | 'sites' | 'group'
+  kind: 'code' | 'node' | 'master' | 'limits' | 'registry' | 'sites' | 'group' | 'service_stop' | 'box_agent' | 'profile'
   body: {
     /** Absent on a limits or registry proposal. */
     case?: ProposalCase
@@ -544,7 +558,18 @@ export interface Proposal {
     /** A sites proposal: the service, the sites it wants, and (as stored) the sites it had. */
     service?: string
     sites?: string[]
-    was?: Record<string, { family: string; variant: string }> | string[]
+    /** A profile proposal: the actions it had (null for a new profile). A box agent proposal: the box's agent it replaces. */
+    was?: Record<string, { family: string; variant: string }> | string[] | BoxAgent | null
+    /** A box agent proposal: the box's path and the profile it gets (null removes the agent), with instructions. */
+    node?: string
+    profile?: string | null
+    instructions?: string
+    /** A profile proposal: the profile and the actions it would allow. */
+    name?: string
+    actions?: string[]
+    /** A service stop proposal: the run whose service `node_id` stops, `minutes` after approval. */
+    run_id?: string
+    minutes?: number
     families_was?: Record<string, string>
     /** A master proposal: the box of the proposing workflow it moves, or the nodes it groups. */
     box?: string | null

@@ -47,6 +47,15 @@ async def test_exception_becomes_node_error_with_traceback():
     assert "ValueError" in str(e.value) and "boom" in str(e.value)
 
 
+async def test_traceback_shows_the_nodes_own_line_not_the_runners():
+    """The runner's own -c source is also '<string>': a traceback used to print its line for the node's number."""
+    with pytest.raises(NodeError) as e:
+        await run("x = 1\n" * 30 + "raise ValueError('boom')")
+    assert 'File "<node code>", line 31' in str(e.value)
+    assert "raise ValueError('boom')" in str(e.value)
+    assert "recv" not in str(e.value)
+
+
 async def test_missing_output_is_error():
     with pytest.raises(NodeError) as e:
         await run("x = 1")

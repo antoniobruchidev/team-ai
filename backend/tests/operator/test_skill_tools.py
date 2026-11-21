@@ -1,0 +1,16 @@
+from pathlib import Path
+
+from app.operator.mcp_server import BOX_TOOLS, TOOLS
+
+SKILL = Path(__file__).resolve().parents[3] / ".claude" / "skills" / "operator" / "SKILL.md"
+
+
+def test_skill_names_the_new_tools():
+    text = SKILL.read_text()
+    for name in ("list_profiles", "propose_box_agent", "propose_profile"):
+        assert name in TOOLS
+        assert f"`{name}" in text
+    section = text.split("## Box agents", 1)[1].split("\n## ", 1)[0]
+    for action in ("rerun_step", "run_tests", "restart_service", "stop_service"):
+        assert action in section
+    assert {a for *_, a in BOX_TOOLS.values() if a} == {"rerun_step", "run_tests", "restart_service", "stop_service"}

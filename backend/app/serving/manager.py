@@ -5,6 +5,8 @@ expose. The manager opens those ports through a ReachProxy each, holds the run o
 turns each `TEAMAI-EVENT <json>` stdout line into a service event downstream, and fails the node when
 the service exits before anyone stopped it. A stop, from the owner, a timed stop or the run ending, closes the proxies,
 stops the service, records `service_stopped` and releases the hold; the last release ends the run.
+A restart (a box agent's) replaces the service with one from the node's `relaunch`, behind the same
+proxies and under the same hold.
 At startup `sweep()` removes containers an earlier backend of this install left behind.
 """
 from __future__ import annotations
@@ -70,6 +72,9 @@ class _Entry:
     tasks: list[asyncio.Task] = field(default_factory=list)
     timer: asyncio.Task | None = None  # a timed stop, cancelled when the service stops another way
     stop_at: float | None = None  # when the timed stop fires (epoch seconds)
+    relaunch: Callable[[], Awaitable[Service]] | None = None  # a new service like this one: restart() uses it
+    restarting: asyncio.Task | None = None  # a restart under way; a stop waits for it
+    slug: str = ""
 
 
 async def machine_addresses() -> list[str]:
@@ -106,10 +111,19 @@ class ServiceManager:
         self._services: dict[tuple[str, str], _Entry] = {}
         # told (run_id, node_id) once a service has stopped for good: by a stop, a crash or the run's end
         self.on_stopped: Callable[[str, str], Awaitable[None]] | None = None
+        # Each told (slug, run_id, node_id, x), a failing one logged: x is a plain (non-event) output
+        # line for on_line, an event's value for on_event, a connection's peer ("host:port") for
+        # on_connection.
+        self.on_line: Callable[[str, str, str, str], Awaitable[None]] | None = None
+        self.on_event: Callable[[str, str, str, Any], Awaitable[None]] | None = None
+        self.on_connection: Callable[[str, str, str, str], Awaitable[None]] | None = None
+        self._hook_tasks: set[asyncio.Task] = set()
 
-    async def start(self, ctx: NodeContext, service: Service, *, exposed: list[Exposure]) -> dict[str, str]:
+    async def start(self, ctx: NodeContext, service: Service, *, exposed: list[Exposure],
+                    relaunch: Callable[[], Awaitable[Service]] | None = None) -> dict[str, str]:
         """Own the service: open its ports, hold the run, watch its events and exit. On any failure
-        nothing is left running (the service is stopped) and the error is raised."""
+        nothing is left running (the service is stopped) and the error is raised. `relaunch` starts a
+        new service with the same config and ports, ready to serve; without it the service cannot restart."""
         key = (ctx.run_id, ctx.node_id)
         proxies: list[ReachProxy] = []
         try:
@@ -121,7 +135,8 @@ class ServiceManager:
                 await self._halt(old)
             addresses = await self.addresses() if any(e.reach == "home" for e in exposed) else []
             for exposure in exposed:
-                proxy = ReachProxy(exposure, bind_hosts(exposure.reach, addresses), lambda: None)
+                proxy = ReachProxy(exposure, bind_hosts(exposure.reach, addresses), lambda: None,
+                                   on_peer=self._peer_hook(live.slug, ctx.run_id, ctx.node_id))
                 await proxy.start()
                 proxies.append(proxy)
         except BaseException:
@@ -129,20 +144,35 @@ class ServiceManager:
                 await _quietly(proxy.stop(), "stopping a proxy")
             await _quietly(service.stop(), "stopping a service that failed to start")
             raise
-        entry = _Entry(ctx.run_id, ctx.node_id, ctx.iteration, service, proxies)
+        entry = _Entry(ctx.run_id, ctx.node_id, ctx.iteration, service, proxies, relaunch=relaunch,
+                       slug=live.slug)
         if not ctx.hold():  # refused: the run is stopping or ending
             await self._halt(entry)
             raise RuntimeError("the run is ending; the service was stopped")
         self._services[key] = entry
-        entry.tasks = [asyncio.create_task(self._watch_lines(entry, live.scheduler)),
-                       asyncio.create_task(self._watch_exit(entry, live.scheduler))]
-        await ctx.event("service_started", {
-            "addresses": dict(service.addresses),
-            "exposed": [{"port": p.exposure.port, "reach": p.exposure.reach} for p in proxies]})
+        self._watch(entry, live.scheduler)
+        await ctx.event("service_started", _started(entry))
         return dict(service.addresses)
+
+    async def restart(self, run_id: str, node_id: str) -> dict[str, str]:
+        """Replace the running service with a new one from its `relaunch`, behind the same proxies and
+        under the same hold: the run keeps serving. KeyError when the run has no such service;
+        RuntimeError when it has no relaunch. A relaunch that fails fails the node, and its error is raised."""
+        entry = self._services.get((run_id, node_id))
+        live = self.manager.live_run(run_id)
+        if entry is None or (entry.stopping and entry.restarting is None) or live is None:
+            raise KeyError(node_id)
+        if entry.relaunch is None:
+            raise RuntimeError("this service cannot restart")
+        if entry.restarting is None:
+            entry.restarting = asyncio.create_task(self._restart(entry, live))
+        return await asyncio.shield(entry.restarting)
 
     async def stop(self, run_id: str, node_id: str, reason: str) -> None:
         """Stop one service, record why, and release its hold. Unknown or already stopped: no-op."""
+        restarting = getattr(self._services.get((run_id, node_id)), "restarting", None)
+        if restarting is not None:  # the new service is stopped, not the old one mid-swap
+            await asyncio.wait({restarting})
         entry = self._services.pop((run_id, node_id), None)
         if entry is None or entry.stopping:
             return
@@ -166,6 +196,10 @@ class ServiceManager:
         """Stop every service (TeamAI is shutting down)."""
         for run_id, node_id in list(self._services):
             await _quietly(self.stop(run_id, node_id, SHUTDOWN_REASON), f"stopping service {node_id}")
+        tasks, self._hook_tasks = list(self._hook_tasks), set()
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def sweep(self) -> None:
         """Remove containers an earlier backend of this install left. Never raises."""
@@ -222,12 +256,54 @@ class ServiceManager:
                  else datetime.fromtimestamp(entry.stop_at, timezone.utc).isoformat()}
                 for (rid, _), entry in self._services.items() if rid == run_id]
 
+    def logs(self, run_id: str, node_id: str) -> str:
+        """The last of the service's output (its `tail_text()`), or "" when it has none or is not running."""
+        entry = self._services.get((run_id, node_id))
+        tail = getattr(entry.service, "tail_text", None) if entry is not None else None
+        return tail() if callable(tail) else ""
+
     def requests(self, run_id: str, node_id: str) -> int:
         """Connections made to this service's exposed ports so far."""
         entry = self._services.get((run_id, node_id))
         return sum(p.count for p in entry.proxies) if entry is not None else 0
 
     # --- internals ---------------------------------------------------------
+
+    def _watch(self, entry: _Entry, scheduler) -> None:
+        entry.tasks = [asyncio.create_task(self._watch_lines(entry, scheduler)),
+                       asyncio.create_task(self._watch_exit(entry, scheduler))]
+
+    async def _restart(self, entry: _Entry, live) -> dict[str, str]:
+        # Stopping, so the old service's exit is not read as a crash; the proxies, the timed stop and
+        # the hold stay.
+        key = (entry.run_id, entry.node_id)
+        entry.stopping = True
+        try:
+            for t in entry.tasks:
+                t.cancel()
+            await asyncio.gather(*entry.tasks, return_exceptions=True)
+            await _quietly(entry.service.stop(), "stopping a service to restart it")
+            try:
+                service = await entry.relaunch()
+            except BaseException as e:  # cancelled too: nothing may be left holding the run
+                if self._services.get(key) is not entry:
+                    raise  # the node ran again meanwhile: its new entry holds the run, not this one
+                entry.stopping = False
+                await self._fail(entry, live.scheduler, f"the service could not restart: {e}")
+                raise
+            if self._services.get(key) is not entry:  # the node ran again meanwhile: nothing uses this one
+                await _quietly(service.stop(), "stopping a service relaunched for a node that ran again")
+                raise RuntimeError("the node ran again during the restart; the relaunched service was stopped")
+            entry.service = service
+            entry.stopping = False
+            self._watch(entry, live.scheduler)
+        finally:
+            entry.restarting = None
+        try:
+            await self.manager._emit(live, "service_started", _started(entry), entry.node_id, entry.iteration)
+        except Exception:  # noqa: BLE001 - the new service runs: the restart stands
+            log.exception("run %s: could not record service_started for %s", entry.run_id, entry.node_id)
+        return dict(entry.service.addresses)
 
     async def _halt(self, entry: _Entry) -> None:
         """Stop watching, close the proxies and stop the service. Marks it stopping first, so an exit
@@ -249,10 +325,12 @@ class ServiceManager:
         try:
             async for line in entry.service.lines():
                 if not line.startswith(EVENT_PREFIX):
+                    await self._tell(self.on_line, entry, line)
                     continue
                 try:
                     value: Any = json.loads(line[len(EVENT_PREFIX):])
                     await scheduler.service_event(entry.node_id, "events", value)
+                    await self._tell(self.on_event, entry, value)
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:  # noqa: BLE001 - one bad line is skipped, the watch goes on
@@ -263,6 +341,31 @@ class ServiceManager:
         except Exception as e:  # noqa: BLE001 - nobody would read the output again: fail the node
             log.exception("run %s: reading service %s's output failed", entry.run_id, entry.node_id)
             await self._fail(entry, scheduler, f"reading the service's output failed: {e}")
+
+    async def _tell(self, hook, entry: _Entry, x) -> None:
+        if hook is None:
+            return
+        try:
+            await hook(entry.slug, entry.run_id, entry.node_id, x)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - a hook must not stop the watch
+            log.exception("run %s: service %s: a line hook failed", entry.run_id, entry.node_id)
+
+    def _peer_hook(self, slug: str, run_id: str, node_id: str) -> Callable[[str], None]:
+        """The proxy's synchronous on_peer, handing the peer to on_connection in a task."""
+        def told(peer: str) -> None:
+            if self.on_connection is None:
+                return
+            task = asyncio.create_task(self.on_connection(slug, run_id, node_id, peer))
+            self._hook_tasks.add(task)
+            task.add_done_callback(self._hook_done)
+        return told
+
+    def _hook_done(self, task: asyncio.Task) -> None:
+        self._hook_tasks.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            log.error("a connection hook failed", exc_info=task.exception())
 
     async def _watch_exit(self, entry: _Entry, scheduler) -> None:
         try:
@@ -304,6 +407,12 @@ class ServiceManager:
     async def _stopped(self, run_id: str, node_id: str) -> None:
         if self.on_stopped is not None:
             await _quietly(self.on_stopped(run_id, node_id), f"telling that service {node_id} stopped")
+
+
+def _started(entry: _Entry) -> dict:
+    """The `service_started` payload: the service's addresses and the ports it is exposed on."""
+    return {"addresses": dict(entry.service.addresses),
+            "exposed": [{"port": p.exposure.port, "reach": p.exposure.reach} for p in entry.proxies]}
 
 
 async def _quietly(aw, what: str) -> None:

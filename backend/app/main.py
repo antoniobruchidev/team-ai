@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import boxes, build, codespaces, github, library, limits, login, models, nodes, operator, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tests, tickets, voice, workflows, ws
+from app.api import agent, agent_profiles, boxes, build, codespaces, github, library, limits, login, models, nodes, operator, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tests, tickets, voice, workflows, ws
 from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate, node_texts
@@ -22,6 +22,9 @@ from app.github.service import GitHubService, _run_git
 from app.github.watch import Watcher, live_check, startup_head
 from app.library.envs import LibraryEnvs
 from app.library.node import library_node_type
+from app.agents.profiles import ProfileStore
+from app.agents.wakes import BoxWakes
+from app.api.workflows import sync_box_files
 from app.library.proposals import ProposalService
 from app.library.registry_index import RegistryIndex
 from app.library.store import LibraryStore
@@ -88,6 +91,7 @@ async def lifespan(app: FastAPI):
                 log.exception("library version %s skipped", version.type_key)
         app.state.keys = KeySource(app.state.catalog, settings.tokens_dir / "provider-keys", settings.env_file)
         app.state.run_store = run_store
+        app.state.profiles = ProfileStore(run_store)
         app.state.proxy_grants = Grants()
         app.state.proxy_server = ProxyServer(app.state.proxy_grants, app.state.keys)
         await app.state.proxy_server.start(settings.operator_proxy_port)
@@ -126,8 +130,18 @@ async def lifespan(app: FastAPI):
         app.state.replies = ReplyService(app.state.workflow_bus, app.state.telegram)
         app.state.operator = OperatorService(settings, app.state.tokens, run_store, Launcher(),
                                              wake=wake, replies=app.state.replies,
-                                             proxy=(app.state.proxy_grants, app.state.proxy_server))
+                                             proxy=(app.state.proxy_grants, app.state.proxy_server),
+                                             workflows=app.state.workflow_store)
         await app.state.operator.clear_leftovers()
+        box_wakes = BoxWakes(wake, load=app.state.workflow_store.load,
+                             running=app.state.operator.box_files.running,
+                             name=app.state.operator.box_files.name)
+        app.state.box_wakes = box_wakes
+
+        async def on_node_failed(live, event):
+            await box_wakes.node_failed(live.slug, live.run_id, event.node_id, event.payload.get("error"))
+
+        manager.on_node_failed = on_node_failed
         (settings.tokens_dir / "voice").mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(settings.tokens_dir / "voice", 0o700)  # mkdir leaves an existing directory's mode alone
         app.state.transcriber = Transcriber(settings)
@@ -161,6 +175,9 @@ async def lifespan(app: FastAPI):
         manager.on_cost = run_limits.on_cost
         app.state.services = ServiceManager(manager, app.state.pods.install_id)
         manager.service_manager = app.state.services
+        app.state.services.on_line = box_wakes.line
+        app.state.services.on_event = box_wakes.error_event
+        app.state.services.on_connection = box_wakes.connection
         await app.state.services.sweep()  # before any run can start a container; never raises
 
         async def on_run_finished(live, event):
@@ -185,6 +202,7 @@ async def lifespan(app: FastAPI):
         )
         proposal_service.run_limits = run_limits
         proposal_service.runs = manager
+        proposal_service.profiles = app.state.profiles
         app.state.services.on_stopped = proposal_service.service_stopped
         app.state.proposals = proposal_service
         tester = Tester(run_store, manager, app.state.registry, app.state.library, app.state.library_envs,
@@ -193,6 +211,7 @@ async def lifespan(app: FastAPI):
         app.state.tester = tester
         proposal_service.tester = tester
         proposal_service.workflow_bus = app.state.workflow_bus
+        proposal_service.on_saved = lambda slug, wf: sync_box_files(app.state, slug, wf)
         try:
             await tester.recover()  # after mark_interrupted, so these wakes are not closed with the runs
             await tester.prune()
@@ -273,6 +292,7 @@ async def lifespan(app: FastAPI):
         timer: asyncio.Task | None = None
         reaper: asyncio.Task | None = None
         pods_timer: asyncio.Task | None = None
+        box_flush: asyncio.Task | None = None
 
         async def pods_lifecycle():
             # The sweep runs in the background: RunPod being slow or down must not hold up startup.
@@ -284,6 +304,7 @@ async def lifespan(app: FastAPI):
 
         try:
             resend = asyncio.create_task(wake.run_resend_loop())
+            box_flush = asyncio.create_task(box_wakes.run_flush_loop())
             timer = asyncio.create_task(escalations.run_loop())
             pods_timer = asyncio.create_task(pods_lifecycle())
             podman_check = asyncio.create_task(docker_service.podman_status())  # cached for problems()
@@ -315,6 +336,7 @@ async def lifespan(app: FastAPI):
             await escalations.close()
             await app.state.telegram.stop()
             await _cancel(resend)
+            await _cancel(box_flush)
     finally:
         proxy_server = getattr(app.state, "proxy_server", None)
         if proxy_server is not None:
@@ -349,7 +371,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.voice_busy = set()
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)
     app.state.preview_tasks = {}
-    for module in (workflows, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, build, codespaces, storage, settings_models, settings_services):
+    for module in (workflows, agent, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, build, codespaces, storage, settings_models, settings_services):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(ws.router)
     app.include_router(operator.ws_router)

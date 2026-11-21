@@ -65,6 +65,12 @@ def _manager(request: Request):
 
 @router.post("/workflows/{slug}/runs", status_code=201, dependencies=[Depends(require_write())])
 async def start_run(slug: str, body: StartRequest, request: Request) -> dict:
+    return (await launch_run(request, slug, body)).model_dump()
+
+
+async def launch_run(request: Request, slug: str, body: StartRequest):
+    """Start a run of the stored workflow as POST /workflows/{slug}/runs does, refusals included; the
+    new run's record."""
     try:
         wf = request.app.state.workflow_store.load(slug)
     except FileNotFoundError:
@@ -83,10 +89,9 @@ async def start_run(slug: str, body: StartRequest, request: Request) -> dict:
     if services is not None and any(services.has_services(live.run_id) for live in _manager(request).live_runs(slug)):
         raise HTTPException(409, "a run of this workflow is serving: stop it first")
     try:
-        record = await _manager(request).start(wf, **body.model_dump())
+        return await _manager(request).start(wf, **body.model_dump())
     except ValueError as exc:
         raise HTTPException(400, str(exc))
-    return record.model_dump()
 
 
 @router.get("/runs")

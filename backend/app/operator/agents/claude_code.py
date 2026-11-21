@@ -63,6 +63,8 @@ class ClaudeCodeAgent:
         # ctx.model is OpenCode's alone: Claude Code keeps its own default.
         try:
             py = files.python(self.settings)
+            if ctx.box_files is not None:
+                await ctx.box_files()  # before the CLI starts, so its first agent scan sees them
             mcp = files.write_mcp_config(ctx.work, f"http://127.0.0.1:{self.settings.port}", ctx.token, ctx.slug,
                                          py, ctx.perm)
             sf = files.write_settings(ctx.work, ctx.mode, self.settings.tokens_dir, self.settings.tickets_dir,

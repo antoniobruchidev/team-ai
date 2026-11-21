@@ -21,6 +21,7 @@ export function nodeChanged(a: WfNode, b: WfNode): boolean {
     !deepEqual(a.config, b.config) ||
     a.title !== b.title ||
     (a.notes ?? '') !== (b.notes ?? '') ||
+    !deepEqual(a.agent ?? null, b.agent ?? null) ||
     !deepEqual(a.position, b.position)
   )
 }

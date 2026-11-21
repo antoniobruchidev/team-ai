@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
-  return { ...actual, api: { secrets: vi.fn(), library: vi.fn(), nodeLastRun: vi.fn(), nodeHistory: vi.fn() } }
+  return { ...actual, api: {
+      secrets: vi.fn(), library: vi.fn(), nodeLastRun: vi.fn(), nodeHistory: vi.fn(),
+      agentProfiles: vi.fn(), box: vi.fn(), operator: vi.fn(),
+    }, }
 })
 
 import { api } from '../api/client'
@@ -54,6 +57,9 @@ const select = (node: WfNode, info: NodeTypeInfo, ports?: { inputs: unknown[]; o
 beforeEach(() => {
   vi.mocked(api.secrets).mockReset().mockResolvedValue({ secrets: [] } as never)
   vi.mocked(api.library).mockReset().mockResolvedValue([])
+  vi.mocked(api.agentProfiles).mockReset().mockResolvedValue([])
+  vi.mocked(api.box).mockReset().mockRejectedValue(new Error('offline'))
+  vi.mocked(api.operator).mockReset().mockResolvedValue({ agent: 'claude_code' } as never)
 })
 afterEach(cleanup)
 
@@ -73,7 +79,9 @@ describe('Inspector for a box', () => {
     expect(summary).toHaveTextContent('Outputs: done (any)')
     // The inside is for looking only: no form edits the inner graph.
     expect(screen.queryByRole('textbox', { name: /nodes|edges/i })).toBeNull()
-    expect(document.querySelector('.insp-body textarea, .insp-body input')).toBeNull()
+    // Only the box's own Agent fields are editable, none of its inside.
+    const fields = [...document.querySelectorAll('.insp-body textarea, .insp-body input, .insp-body select')]
+    expect(fields.every((f) => f.closest('[aria-label="Agent"]'))).toBe(true)
     await userEvent.click(screen.getByRole('button', { name: 'Open' }))
     expect(openBox).toHaveBeenCalledWith('g1')
   })

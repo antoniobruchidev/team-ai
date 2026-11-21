@@ -286,13 +286,24 @@ class DockerService(NodeType):
                              ports=list(config.ports), network=config.network, memory_mb=config.memory_mb,
                              cpus=config.cpus)
         args = run_args(spec, name=name, install_id=services.install_id, run_id=ctx.run_id, host_ports=host_ports)
-        container = PodmanContainer(name, {"address": first, **by_port})
+
+        async def launch() -> PodmanContainer:
+            """The container created and listening on its host ports; a restart creates it again the same
+            way, under the same name (the old one is removed first)."""
+            container = PodmanContainer(name, {"address": first, **by_port})
+            try:
+                await container.create(args)
+                await self._wait_listening(container, host_ports, config)
+            except BaseException:
+                await asyncio.shield(container.stop())
+                raise
+            return container
+
+        container = await launch()
         try:
-            await container.create(args)
-            await self._wait_listening(container, host_ports, config)
             exposed = [Exposure(port=e.port, reach=e.reach, target=host_ports[e.container_port])
                        for e in config.expose]
-            addresses = await services.start(ctx, container, exposed=exposed)
+            addresses = await services.start(ctx, container, exposed=exposed, relaunch=launch)
         except BaseException:
             await asyncio.shield(container.stop())
             raise

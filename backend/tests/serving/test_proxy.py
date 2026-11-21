@@ -133,3 +133,38 @@ async def test_stop_ends_open_connections():
     assert await asyncio.wait_for(reader.read(), 5) == b""
     writer.close()
     server.close()
+
+
+async def test_on_peer_is_told_each_connections_peer():
+    server, target = await _echo_server()
+    port = _free_port()
+    peers = []
+    proxy = ReachProxy(Exposure(port=port, reach="machine", target=target), ["127.0.0.1"], lambda: None,
+                       on_peer=peers.append)
+    await proxy.start()
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(b"hi")
+        assert await asyncio.wait_for(reader.read(100), 5) == b"HI"
+        local = writer.get_extra_info("sockname")
+        writer.close()
+        assert peers == [f"127.0.0.1:{local[1]}"] and proxy.count == 1
+    finally:
+        await proxy.stop()
+        server.close()
+        await server.wait_closed()
+
+
+def test_peer_formats_ipv4_and_brackets_ipv6():
+    from app.serving.proxy import _peer
+
+    class W:
+        def __init__(self, peer):
+            self.peer = peer
+
+        def get_extra_info(self, name):
+            return self.peer
+
+    assert _peer(W(("127.0.0.1", 5000))) == "127.0.0.1:5000"
+    assert _peer(W(("::1", 5000, 0, 0))) == "[::1]:5000"
+    assert _peer(W(None)) == "None"

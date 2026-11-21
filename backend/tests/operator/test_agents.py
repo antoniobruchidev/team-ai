@@ -116,3 +116,25 @@ def test_get_agent_opencode_sees_local_models(tmp_path):
         "models:\n  - {id: tiny, provider: box}\n")
     a = get_agent("opencode", Settings(local_models_yaml=local))
     assert a.catalog.find("box", "tiny") is not None
+
+
+async def test_claude_start_writes_box_agent_files_and_stop_removes_them(tmp_settings, run_store, tokens, tmp_path,
+                                                                        monkeypatch):
+    from app.agents import definitions
+    from app.agents.profiles import Profile, ProfileStore
+    from app.engine.graph import BoxAgent, Node, Workflow
+    from app.store.workflows import WorkflowStore
+
+    monkeypatch.setattr(definitions, "AGENTS_DIR", tmp_path / "agents")
+    await ProfileStore(run_store).put(Profile(name="watch", actions=[]))
+    store = WorkflowStore(tmp_path / "user-wf")
+    store.save(Workflow(name="wf", slug="wf", edges=[],
+                        nodes=[Node(id="a", type="group", agent=BoxAgent(profile="watch"))]))
+    svc = OperatorService(tmp_settings, tokens, run_store, Launcher(), workflows=store)
+    await svc.start("wf", "owner")
+    name = definitions.agent_name("wf", "a")
+    md = tmp_path / "agents" / "wf" / f"{svc.box_files.name('wf', 'a')}.md"
+    tok = svc.work_dir("wf") / "agents" / f"{name}.token"
+    assert md.is_file() and tok.is_file() and tokens.box_paths("wf") == ["a"]
+    await svc.stop("wf")
+    assert not md.exists() and not tok.exists() and tokens.box_paths("wf") == []

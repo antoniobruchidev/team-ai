@@ -171,7 +171,7 @@ Then the Operator skill is rewritten for how things work now.
 - **What a profile is.** A named list of what an agent may do on its own, for example `watch`
   or `ops`. The owner approves a profile once, and its name is short.
 - **Actions a profile can allow** (the builder fixes the final list):
-  - read the box's runs, logs, inside and service logs;
+  - read the box's runs, logs, inside, service logs and test results;
   - rerun a step;
   - run the box's tests;
   - restart the service;
@@ -302,8 +302,17 @@ Each part is its own plan and PR, in this order:
 
 - How a service hands data to downstream nodes while the run serves (for example a log line or
   request record per step).
-- What a service log line must look like to count as an error.
-- The final action list for profiles, and where profiles are stored and edited.
+- What a service log line must look like to count as an error. *Settled (box agents, Part 2):* a
+  `TEAMAI-EVENT` record whose `level` is `error`, `critical` or `fatal`, a plain line matching
+  `ERROR`, `CRITICAL` or `FATAL`, or a Python traceback; see `backend/app/agents/wakes.py` and
+  `docs/superpowers/plans/2026-11-21-box-agents.md`.
+- The final action list for profiles, and where profiles are stored and edited. *Settled:* four
+  actions (`rerun_step`, `run_tests`, `restart_service`, `stop_service`), read always allowed,
+  profiles edited in Settings → Agents (`backend/app/agents/profiles.py`).
 - How container images and installed programs are approved, cached and pinned.
-- The format of the subagent definition files and of the per-box tools.
+- The format of the subagent definition files and of the per-box tools. *Settled:* one file per
+  box under `.claude/agents/teamai/`, named `box-<slug>-<box>-<6 hex hash>-<6 hex version>`
+  (`definitions.py` `agent_name`, `version_of`): the version hashes the definition, because a
+  running Claude Code session keeps an agent it loaded even after its file is rewritten, while it
+  picks up a new file; per-box tools are `BOX_TOOLS` in `backend/app/operator/mcp_server.py`.
 - How the Skills tab caches search results and respects directory rate limits.

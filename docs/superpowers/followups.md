@@ -244,3 +244,25 @@ Left from the master-nodes branch (2026-11-20).
 - **App and host loopback ports are reachable by any local user directly,** skipping the
   proxy's request count.
 - **Part 2 will turn the proxy's per-connection callback into agent wakes.**
+
+## Box agents (2026-11-21)
+
+- **Workflow isolation.** Every Operator's Claude Code session loads all of
+  `.claude/agents/teamai/`, so one workflow's Operator could invoke another's box agent. It stays
+  bounded by that box and its approved profile, and all Operators share one OS user and the
+  owner. Isolating needs a per-slug project directory.
+- Importing a workflow skips the agent profile check.
+- An Operator group/ungroup moving an agent box gets a misleading "propose it" 403.
+- `box_agent_uses` does sync file I/O and skips broken files.
+- The agent code imports `runs._manager` / `_services`; the separator walk skips `lib:` boxes' insides.
+- `RERUN_SCAN=1000` is a silent cap (document it); `BoxMcp._tool_list` catches `ApiError` only, not `httpx.HTTPError`.
+- `forget()` racing a threaded load can leave a stale cache for up to 10 s (a generation counter would close it); a failed summary loses its pending count.
+- A `box_agent` approval holds `profiles.lock` through the sync (waits on `operator.lock`); the workflow PUT profile check is unlocked (owner against owner).
+- Tests: no test of the master-proposal sync path, of the Registry line on box switch, or of a name over 24 characters; the canvas duplicate test's config assertion compares against itself.
+- **A draft's test reaches only catalog sites (ticket 37).** `DraftNodeType` gets
+  `sites_of(spec.services)`, and a service a proposal brings in `new_services` gives the draft
+  nothing, yet the proposal needs a passing test: a node needing a site not yet in the catalog
+  cannot be tested, so cannot be proposed. Workaround: the owner adds a free service with that site
+  in Settings → Services first. Fix: `run_test` takes `new_services` too; such a test always waits
+  for the owner, its page listing their sites, and once approved the draft reaches them.
+- A restarted service's log starts empty: the agent reads the new process's tail only.

@@ -9,6 +9,7 @@ from typing import Any, Literal
 import aiosqlite
 from pydantic import BaseModel
 
+from app.agents.profiles import Profile
 from app.engine.events import RunEvent
 from app.engine.graph import Workflow
 
@@ -106,6 +107,9 @@ CREATE TABLE IF NOT EXISTS budget_pings (
     id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, workflow_slug TEXT NOT NULL,
     budget_usd REAL NOT NULL, status TEXT NOT NULL DEFAULT 'open', via TEXT,
     created REAL NOT NULL, answered REAL
+);
+CREATE TABLE IF NOT EXISTS agent_profiles (
+    name TEXT PRIMARY KEY, actions TEXT NOT NULL, updated REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS pods (
     id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, workflow_slug TEXT NOT NULL,
@@ -1046,6 +1050,31 @@ class RunStore:
         )
         await self.db.commit()
         return cur.rowcount == 1
+
+    @_serialized
+    async def agent_profile_get(self, name: str):
+        async with self.db.execute("SELECT * FROM agent_profiles WHERE name = ?", (name,)) as cur:
+            row = await cur.fetchone()
+        return Profile(name=row["name"], actions=json.loads(row["actions"])) if row is not None else None
+
+    @_serialized
+    async def agent_profiles_list(self) -> list:
+        async with self.db.execute("SELECT * FROM agent_profiles ORDER BY name") as cur:
+            return [Profile(name=r["name"], actions=json.loads(r["actions"])) for r in await cur.fetchall()]
+
+    @_serialized
+    async def agent_profile_put(self, profile) -> None:
+        await self.db.execute(
+            "INSERT INTO agent_profiles (name, actions, updated) VALUES (?, ?, ?)"
+            " ON CONFLICT(name) DO UPDATE SET actions = excluded.actions, updated = excluded.updated",
+            (profile.name, json.dumps(profile.actions), time.time()),
+        )
+        await self.db.commit()
+
+    @_serialized
+    async def agent_profile_delete(self, name: str) -> None:
+        await self.db.execute("DELETE FROM agent_profiles WHERE name = ?", (name,))
+        await self.db.commit()
 
     _TEST_JSON = ("body", "outputs", "checks", "reached", "granted", "written")
     _TEST_FIELDS = frozenset({"spec_hash", "status", "run_id", "outputs", "checks", "reached", "log", "error",

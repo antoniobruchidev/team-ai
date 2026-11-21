@@ -41,11 +41,21 @@ def bind_hosts(reach: str, addresses: list[str]) -> list[str]:
     return hosts
 
 
+def _peer(writer: asyncio.StreamWriter) -> str:
+    peer = writer.get_extra_info("peername")
+    if isinstance(peer, (tuple, list)) and len(peer) >= 2:
+        host = f"[{peer[0]}]" if ":" in str(peer[0]) else peer[0]
+        return f"{host}:{peer[1]}"
+    return str(peer)
+
+
 class ReachProxy:
-    def __init__(self, exposure: Exposure, hosts: list[str], on_connection: Callable[[], None]):
+    def __init__(self, exposure: Exposure, hosts: list[str], on_connection: Callable[[], None],
+                 on_peer: Callable[[str], None] | None = None):
         self.exposure = exposure
         self.hosts = hosts
         self.on_connection = on_connection
+        self.on_peer = on_peer  # told each connection's peer as "host:port"
         self.count = 0
         self._servers: list[asyncio.base_events.Server] = []
         self._writers: set[asyncio.StreamWriter] = set()
@@ -92,6 +102,11 @@ class ReachProxy:
                 self.on_connection()
             except Exception:
                 log.exception("on_connection callback failed")
+            if self.on_peer is not None:
+                try:
+                    self.on_peer(_peer(writer))
+                except Exception:
+                    log.exception("on_peer callback failed")
             try:
                 up_r, up_w = await asyncio.open_connection("127.0.0.1", self.exposure.target)
             except OSError:
