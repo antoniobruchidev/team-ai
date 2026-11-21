@@ -23,6 +23,7 @@ from app.github.watch import Watcher, live_check, startup_head
 from app.library.envs import LibraryEnvs
 from app.library.node import library_node_type
 from app.agents.profiles import ProfileStore
+from app.agents.wakes import BoxWakes
 from app.api.workflows import sync_box_files
 from app.library.proposals import ProposalService
 from app.library.registry_index import RegistryIndex
@@ -132,6 +133,14 @@ async def lifespan(app: FastAPI):
                                              proxy=(app.state.proxy_grants, app.state.proxy_server),
                                              workflows=app.state.workflow_store)
         await app.state.operator.clear_leftovers()
+        box_wakes = BoxWakes(wake, load=app.state.workflow_store.load,
+                             running=app.state.operator.box_files.running)
+        app.state.box_wakes = box_wakes
+
+        async def on_node_failed(live, event):
+            await box_wakes.node_failed(live.slug, live.run_id, event.node_id, event.payload.get("error"))
+
+        manager.on_node_failed = on_node_failed
         (settings.tokens_dir / "voice").mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(settings.tokens_dir / "voice", 0o700)  # mkdir leaves an existing directory's mode alone
         app.state.transcriber = Transcriber(settings)
@@ -165,6 +174,9 @@ async def lifespan(app: FastAPI):
         manager.on_cost = run_limits.on_cost
         app.state.services = ServiceManager(manager, app.state.pods.install_id)
         manager.service_manager = app.state.services
+        app.state.services.on_line = box_wakes.line
+        app.state.services.on_event = box_wakes.error_event
+        app.state.services.on_connection = box_wakes.connection
         await app.state.services.sweep()  # before any run can start a container; never raises
 
         async def on_run_finished(live, event):
@@ -278,6 +290,7 @@ async def lifespan(app: FastAPI):
         timer: asyncio.Task | None = None
         reaper: asyncio.Task | None = None
         pods_timer: asyncio.Task | None = None
+        box_flush: asyncio.Task | None = None
 
         async def pods_lifecycle():
             # The sweep runs in the background: RunPod being slow or down must not hold up startup.
@@ -289,6 +302,7 @@ async def lifespan(app: FastAPI):
 
         try:
             resend = asyncio.create_task(wake.run_resend_loop())
+            box_flush = asyncio.create_task(box_wakes.run_flush_loop())
             timer = asyncio.create_task(escalations.run_loop())
             pods_timer = asyncio.create_task(pods_lifecycle())
             podman_check = asyncio.create_task(docker_service.podman_status())  # cached for problems()
@@ -320,6 +334,7 @@ async def lifespan(app: FastAPI):
             await escalations.close()
             await app.state.telegram.stop()
             await _cancel(resend)
+            await _cancel(box_flush)
     finally:
         proxy_server = getattr(app.state, "proxy_server", None)
         if proxy_server is not None:

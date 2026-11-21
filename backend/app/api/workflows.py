@@ -188,7 +188,11 @@ async def save_edit(request: Request, stored: Workflow, wf: Workflow, p: Princip
 
 
 async def sync_box_files(state, slug: str, wf: Workflow | None) -> None:
-    """The box agents' subagent files follow a saved change; a failure never fails the save."""
+    """The box agents' subagent files follow a saved change; a failure never fails the save.
+    The box wakes read the changed boxes at their next event."""
+    box_wakes = getattr(state, "box_wakes", None)
+    if box_wakes is not None:
+        box_wakes.forget(slug)
     try:
         await state.operator.box_files.sync(slug, wf)
     except Exception:  # noqa: BLE001 - the change is saved; the next sync or Start catches up

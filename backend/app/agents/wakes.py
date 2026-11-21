@@ -1,0 +1,173 @@
+"""Box wakes: something happening inside a box with an agent (a node failing, its service logging
+an error, a connection from outside reaching its service) wakes the workflow's Operator on the
+`box` port, telling it to hand the wake to that box's subagent.
+
+Only the nearest enclosing box with an agent is woken, and only while the slug's Operator runs
+with the Claude Code agent (box agents exist only then). Failures always wake. Errors and
+connections wake at once the first time, then at most once per gap per box: what arrives within
+the gap is counted (connections keep a few sample peers) and summed up by the next event after
+the gap, or by `flush()`."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from app.agents.definitions import agent_name
+from app.engine.boxes import SEP, box_agents
+from app.engine.graph import BoxAgent, Workflow
+from app.nodes.builtin.operator import BOX
+
+log = logging.getLogger(__name__)
+
+ERROR_RE = re.compile(r"\b(ERROR|CRITICAL|FATAL)\b|^Traceback \(most recent call last\):")
+ERROR_GAP_S = 60
+CONNECTION_GAP_S = 300
+SAMPLES = 5
+CACHE_S = 10.0  # a workflow edited on disk, not through a save, takes effect after this
+TEXT_MAX = 300
+ERROR_LEVELS = frozenset({"error", "critical", "fatal"})
+
+
+def is_error_record(record) -> bool:
+    """A service event that records an error: an object whose `level` is error, critical or fatal."""
+    return isinstance(record, dict) and str(record.get("level", "")).lower() in ERROR_LEVELS
+
+
+def _cut(text: str) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= TEXT_MAX else text[:TEXT_MAX - 1] + "…"
+
+
+@dataclass
+class _Limit:
+    """The rate limit of one (slug, box, kind)."""
+    woke_at: float
+    pending: int = 0
+    samples: list[str] = field(default_factory=list)
+    run_id: str = ""
+    node_id: str = ""
+
+
+class BoxWakes:
+    def __init__(self, wake, load: Callable[[str], Workflow], running: Callable[[str], bool],
+                 clock: Callable[[], float] = time.monotonic):
+        self.wake = wake  # WakeService
+        self.load = load  # slug -> its saved Workflow
+        self.running = running  # slug -> whether its Operator runs with the Claude Code agent
+        self.clock = clock
+        self._agents: dict[str, tuple[float, dict[str, BoxAgent]]] = {}
+        self._limits: dict[tuple[str, str, str], _Limit] = {}
+
+    def forget(self, slug: str) -> None:
+        """The workflow changed: its boxes are read again at the next event."""
+        self._agents.pop(slug, None)
+
+    def _box(self, slug: str, node_id: str) -> str | None:
+        """The nearest box enclosing node_id that has an agent, while box agents exist."""
+        if not self.running(slug):
+            return None
+        now = self.clock()
+        cached = self._agents.get(slug)
+        if cached is None or now - cached[0] >= CACHE_S:
+            try:
+                agents = box_agents(self.load(slug))
+            except (OSError, ValueError, KeyError):
+                agents = {}
+            cached = self._agents[slug] = (now, agents)
+        parts = node_id.split(SEP)
+        for n in range(len(parts) - 1, 0, -1):
+            box = SEP.join(parts[:n])
+            if box in cached[1]:
+                return box
+        return None
+
+    async def _enqueue(self, slug: str, box: str, reason: str, run_id: str, node_id: str, **extra) -> None:
+        value = {"box": box, "agent": agent_name(slug, box), "reason": reason, "run_id": run_id,
+                 "node_id": node_id, **extra}
+        await self.wake.enqueue(slug, run_id, BOX, None, value, await self.wake.mode(slug))
+
+    # --- events ----------------------------------------------------------------
+
+    async def node_failed(self, slug: str, run_id: str, node_id: str, error) -> None:
+        box = self._box(slug, node_id)
+        if box is not None:
+            await self._enqueue(slug, box, f"node {node_id} failed: {_cut(error)}", run_id, node_id)
+
+    async def line(self, slug: str, run_id: str, node_id: str, text: str) -> None:
+        """A plain line of a service's output; only an error line can wake."""
+        if ERROR_RE.search(text):
+            await self._error(slug, run_id, node_id, text)
+
+    async def error_event(self, slug: str, run_id: str, node_id: str, record) -> None:
+        """A service event; only an error record (`is_error_record`) can wake."""
+        if is_error_record(record):
+            await self._error(slug, run_id, node_id, record.get("message") or record)
+
+    async def connection(self, slug: str, run_id: str, node_id: str, peer: str) -> None:
+        box = self._box(slug, node_id)
+        if box is not None:
+            await self._limited(slug, box, "connection", run_id, node_id, peer,
+                                f"a connection from outside reached service {node_id} ({peer})")
+
+    async def _error(self, slug: str, run_id: str, node_id: str, what) -> None:
+        box = self._box(slug, node_id)
+        if box is not None:
+            await self._limited(slug, box, "error", run_id, node_id, None,
+                                f"service {node_id} logged an error: {_cut(what)}")
+
+    # --- the rate limit ----------------------------------------------------------
+
+    @staticmethod
+    def _gap(kind: str) -> float:
+        return ERROR_GAP_S if kind == "error" else CONNECTION_GAP_S
+
+    async def _limited(self, slug: str, box: str, kind: str, run_id: str, node_id: str,
+                       sample: str | None, reason: str) -> None:
+        key = (slug, box, kind)
+        now = self.clock()
+        limit = self._limits.get(key)
+        within = limit is not None and now - limit.woke_at < self._gap(kind)
+        if within or (limit is not None and limit.pending):
+            limit.pending += 1
+            limit.run_id, limit.node_id = run_id, node_id
+            if sample is not None and len(limit.samples) < SAMPLES:
+                limit.samples.append(sample)
+            if not within:  # the gap is over: this event closes its summary
+                await self._summary(key, limit, now)
+            return
+        self._limits[key] = _Limit(woke_at=now)
+        await self._enqueue(slug, box, reason, run_id, node_id)
+
+    async def _summary(self, key: tuple[str, str, str], limit: _Limit, now: float) -> None:
+        slug, box, kind = key
+        count = limit.pending
+        if kind == "error":
+            reason, extra = f"{count} errors logged in the box since the last wake", {}
+        else:
+            reason = f"{count} connections from outside reached the box's services since the last wake"
+            extra = {"samples": list(limit.samples)}
+        self._limits[key] = _Limit(woke_at=now)
+        await self._enqueue(slug, box, reason, limit.run_id, limit.node_id, count=count, **extra)
+
+    async def flush(self, now: float | None = None) -> None:
+        """Sends each pending summary whose gap has elapsed, so a quiet tail is not lost."""
+        now = self.clock() if now is None else now
+        for key, limit in list(self._limits.items()):
+            if now - limit.woke_at >= self._gap(key[2]):
+                if limit.pending:
+                    await self._summary(key, limit, now)
+                else:
+                    del self._limits[key]  # nothing pending: the next event wakes at once
+
+    async def run_flush_loop(self, every_s: float = 5.0) -> None:
+        while True:
+            await asyncio.sleep(every_s)
+            try:
+                await self.flush()
+            except Exception:  # noqa: BLE001 - one bad pass must not end the flushes
+                log.exception("box wake flush failed")

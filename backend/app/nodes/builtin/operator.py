@@ -12,8 +12,9 @@ WAITING_INPUT = "waiting_input"
 PROPOSAL = "proposal"
 TICKET = "ticket"
 TEST_END = "test"  # a node test the Operator asked for has ended
+BOX = "box"  # something happened inside a box with an agent: hand it to that box's subagent
 # Informational wakes: nothing to answer, so delivery closes them and the end of their run does not.
-INFO_PORTS = frozenset({RUN_END, GUARD, TELEGRAM, WAITING_INPUT, PROPOSAL, TICKET, TEST_END})
+INFO_PORTS = frozenset({RUN_END, GUARD, TELEGRAM, WAITING_INPUT, PROPOSAL, TICKET, TEST_END, BOX})
 
 
 class OperatorConfig(BaseModel):

@@ -462,6 +462,7 @@ class RunManager:
         self.on_run_finished: Hook | None = None
         self.on_guard_tripped: Hook | None = None
         self.on_waiting_input: Hook | None = None
+        self.on_node_failed: Hook | None = None
         # Called, synchronously, each time a live run's cost grows; a failing one is logged.
         self.on_cost: Callable[[_LiveRun], None] | None = None
 
@@ -828,6 +829,7 @@ class RunManager:
             "run_finished": self.on_run_finished,
             "guard_tripped": self.on_guard_tripped,
             "node_waiting_input": self.on_waiting_input,
+            "node_failed": self.on_node_failed,
         }.get(type_)
         if hook is not None:
             try:

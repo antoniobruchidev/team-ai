@@ -8,7 +8,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
-from app.nodes.builtin.operator import GUARD, INFO_PORTS, PROPOSAL, RUN_END, TELEGRAM, TEST_END, TICKET, WAITING_INPUT  # noqa: F401
+from app.nodes.builtin.operator import BOX, GUARD, INFO_PORTS, PROPOSAL, RUN_END, TELEGRAM, TEST_END, TICKET, WAITING_INPUT  # noqa: F401
 from app.store.bus import Bus
 from app.store.runs import RunStore
 
@@ -97,6 +97,15 @@ def _message(row: dict, mode: str, more: int) -> dict:
             "Do not answer it on your own initiative. If the owner is away (monitor), page them with "
             "notify(text, escalate=true). Informational: there is nothing to emit or mark done for it."
         )
+    elif port == BOX:
+        value = json.loads(row["value_json"])
+        content = (
+            f"Box {value['box']} of workflow {slug}: {value['reason'].rstrip('.')}. Hand it to the box's agent: "
+            f'Agent(subagent_type="{value["agent"]}") with this wake; it reports back to you. '
+            f"Mode: {mode}. {more} more queued.\n"
+            f"Value: {row['value_json']}\n"
+            "Informational: there is nothing to emit or mark done for it."
+        )
     else:
         content = (
             f"Wake: workflow {slug}, run {run_id}, port {port}, iteration {n}. Mode: {mode}. {more} more queued.\n"
@@ -126,7 +135,7 @@ class WakeService:
         self._delivered_at: dict[int, float] = {}  # wake id -> clock() of the last delivery
         self._run_call_at: dict[str, float] = {}  # run id -> clock() of the last tool call
 
-    async def _mode(self, slug: str) -> str:
+    async def mode(self, slug: str) -> str:
         return (await self.run_store.get_workflow_settings(slug))["operator_mode"]
 
     async def enqueue(self, slug: str, run_id: str, port: str, iteration: int | None, value: Any,
@@ -143,7 +152,7 @@ class WakeService:
         rows = await self.run_store.wakes_open(slug)
         if not rows:
             return []
-        mode = await self._mode(slug)
+        mode = await self.mode(slug)
         rows.sort(key=lambda r: (r["delivered"] is not None, r["id"]))
         return [_message(r, mode, len(rows) - 1) for r in rows]
 
@@ -195,7 +204,7 @@ class WakeService:
                 at = self._delivered_at.setdefault(row["id"], now)
                 if now - at <= self.resend_s or self._run_call_at.get(row["run_id"], float("-inf")) >= at:
                     continue
-                mode = mode or await self._mode(slug)
+                mode = mode or await self.mode(slug)
                 self._delivered_at[row["id"]] = now  # the next re-send is one interval later
                 self.bus.publish(bus_key(slug), _message(row, mode, len(rows) - 1))
         # Closed wakes and their runs need no more tracking.
@@ -213,7 +222,7 @@ class WakeService:
     # --- RunManager hooks ----------------------------------------------------
 
     async def on_operator_woken(self, live: _LiveRun, event: RunEvent) -> None:
-        mode = await self._mode(live.slug)
+        mode = await self.mode(live.slug)
         await self.enqueue(live.slug, live.run_id, event.payload["port"], event.iteration,
                            event.payload["value"], mode)
 
@@ -222,19 +231,19 @@ class WakeService:
         await self.close_run(live.run_id, event.type, iteration=event.iteration)
 
     async def on_guard_tripped(self, live: _LiveRun, event: RunEvent) -> None:
-        await self.enqueue(live.slug, live.run_id, GUARD, None, event.payload, await self._mode(live.slug))
+        await self.enqueue(live.slug, live.run_id, GUARD, None, event.payload, await self.mode(live.slug))
 
     async def on_waiting_input(self, live: _LiveRun, event: RunEvent) -> None:
         if await self._operator_flag(live, "wake_on_waiting_input"):
             await self.enqueue(live.slug, live.run_id, WAITING_INPUT, None,
                                {"node_id": event.node_id, "prompt": event.payload.get("prompt")},
-                               await self._mode(live.slug))
+                               await self.mode(live.slug))
 
     async def on_run_finished(self, live: _LiveRun, event: RunEvent) -> None:
         await self.close_run(live.run_id, "run_finished")
         if await self._wake_on_run_end(live):
             await self.enqueue(live.slug, live.run_id, RUN_END, None,
-                               {"status": event.payload.get("status")}, await self._mode(live.slug))
+                               {"status": event.payload.get("status")}, await self.mode(live.slug))
 
     async def _wake_on_run_end(self, live: _LiveRun) -> bool:
         if not (await self.run_store.get_workflow_settings(live.slug))["wake_on_run_end"]:
