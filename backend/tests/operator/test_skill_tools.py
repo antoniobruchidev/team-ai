@@ -5,7 +5,7 @@ from app.operator.mcp_server import BOX_TOOLS, TOOLS
 SKILL = Path(__file__).resolve().parents[3] / ".claude" / "skills" / "operator" / "SKILL.md"
 
 
-def test_skill_names_only_existing_tools():
+def test_skill_names_the_new_tools():
     text = SKILL.read_text()
     for name in ("list_profiles", "propose_box_agent", "propose_profile"):
         assert name in TOOLS

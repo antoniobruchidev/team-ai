@@ -96,7 +96,7 @@ Answer with the harness tools: emit(run_id, port, value) or done(run_id).
 - A wake you have not answered is re-sent every minute. If you see the same
   wake again, answer it; do not treat it as a new event.
 - Only a wired value (a port you declared) needs `emit` or `done`. The wakes
-  on `run_end`, `guard`, `telegram`, `waiting_input`, `proposal` and `test` are informational: they
+  on `run_end`, `guard`, `telegram`, `waiting_input`, `proposal`, `ticket`, `box` and `test` are informational: they
   close on delivery, and there is nothing to emit or mark done for them. See
   "Wake kinds" below.
 - You may `emit` without a wake while a run is live, when the owner asks you to
@@ -527,7 +527,8 @@ the Claude Code Operator.
 
 - **A `box` wake** comes with the box, the reason (a node failed, a service logged an error, a
   connection from outside) and the `subagent_type` that box's agent has. Hand it to
-  `Agent(subagent_type=<that name>)` with the wake text, then answer the wake with `done`.
+  `Agent(subagent_type=<that name>)` with the wake text. The wake is informational: there is
+  nothing to emit or mark done for it, and it may carry no live run.
   Use exactly the `subagent_type` the wake names, never another workflow's box agent. Errors
   and connections reach you rate limited: the first at once, then a summary at most once a
   minute (connections every five minutes, with up to five sample addresses).
@@ -545,7 +546,7 @@ the Claude Code Operator.
   proposal that only takes actions away applies at once; a new profile or a new action waits
   for the owner, and the answer arrives as a `proposal` wake. A wider profile widens every
   box agent using it. You never set an agent or a profile yourself.
-- **A copy has no agent.** A duplicated or pasted box carries none; propose one if it needs it.
+- **A copy has no agent.** A duplicated box carries none; propose one if it needs it.
 
 ## Live runs
 

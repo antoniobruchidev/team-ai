@@ -75,8 +75,8 @@ A group or master node (a box) can have an agent: a Claude Code subagent that lo
 - **A box's Agent section** has a Profile and Instructions (what to watch for, up to 4000 characters). The agent can do only what its profile allows, checked on every call; everything else it reports to the Operator, who proposes it to you.
 - **What wakes it.** A node failing in the box, its service logging an error, or a connection from outside reaching its service. A service signals an error with a `TEAMAI-EVENT` record whose `level` is `error`, `critical` or `fatal`, or a plain line with `ERROR`, `CRITICAL` or `FATAL`, or a Python traceback. Failures wake at once. Errors wake at once the first time, then at most once a minute with a summary; connections at most every five minutes, with up to 5 sample addresses.
 - **Proposals.** The Operator can propose an agent for a box (give, change, remove) and new profiles. A profile change that only takes actions away applies at once. A new profile, a wider one, or any agent change comes to you as a proposal. If the box or profile changed since, the proposal is rejected when you approve it.
-- **A copied box has no agent.** Duplicate or paste a box and choose its agent again.
-- **Moving the workflow to a new version** keeps the box's profile; changing the profile is its own approval.
+- **A copied box has no agent.** Duplicate a box and choose its agent again.
+- **Turning a box into a master node** keeps its agent.
 
 ## Tools for LLM nodes
 
