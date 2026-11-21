@@ -139,10 +139,12 @@ def _tool_cycle_edges(edges: list[Edge]) -> set[str]:
     return {e.id for e in tool if reaches(e.target, e.source)}
 
 
-def validate(wf: Workflow, registry: Registry, *, for_run: bool = False) -> tuple[Workflow, list[ValidationIssue]]:
+def validate(wf: Workflow, registry: Registry, *, for_run: bool = False,
+             unpacked: bool = False) -> tuple[Workflow, list[ValidationIssue]]:
     """Check a workflow. A node's `missing()` settings (a just-added App with no program yet) are a
-    warning, so the workflow still saves; with `for_run` they are errors, so a run cannot start."""
-    issues: list[ValidationIssue] = []
+    warning, so the workflow still saves; with `for_run` they are errors, so a run cannot start.
+    `unpacked` is for the check of the workflow boxes unpack into, whose ids are box paths."""
+    issues: list[ValidationIssue] = [] if unpacked else _separator_issues(wf)
     ports: dict[str, tuple[list[Port], list[Port]]] = {}
     seen: set[str] = set()
     nodes: dict[str, Node] = {}
@@ -265,6 +267,32 @@ def _is_box(n: Node, registry: Registry) -> bool:
         return True  # a group whose config does not parse; already reported
 
 
+def _separator_issues(wf: Workflow) -> list[ValidationIssue]:
+    """The box separator joins the ids of a box path, so no node id may hold it, at any depth:
+    a top-level `a.b` would read as node b inside box a. An inner one is reported on its
+    top-level box, its path ahead of the message as for other inner issues."""
+    from app.engine.boxes import GROUP_TYPE, SEP, InnerGraph  # boxes imports this module
+
+    message = f'node id holds "{SEP}", the box separator'
+    out: list[ValidationIssue] = []
+
+    def walk(nodes: list[Node], prefix: str, top: str | None) -> None:
+        for n in nodes:
+            path = prefix + n.id
+            if SEP in n.id:
+                out.append(ValidationIssue(level="error", message=message if top is None else f"{path}: {message}",
+                                           node_id=n.id if top is None else top))
+            if n.type == GROUP_TYPE:
+                try:
+                    inner = InnerGraph.model_validate(n.config)
+                except ValueError:
+                    continue  # a group whose config does not parse; its own check reports it
+                walk(inner.nodes, path + SEP, top or n.id)
+
+    walk(wf.nodes, "", None)
+    return out
+
+
 def _box_issues(wf: Workflow, nodes: dict[str, Node], issues: list[ValidationIssue],
                 registry: Registry) -> list[ValidationIssue]:
     """The issues of the workflow its boxes unpack into, each on its box: an inner one with the
@@ -300,7 +328,7 @@ def _box_issues(wf: Workflow, nodes: dict[str, Node], issues: list[ValidationIss
 
     inner_edges = {e.id: e for e in unpacked.edges}
     out = []
-    for issue in validate(unpacked, registry)[1]:
+    for issue in validate(unpacked, registry, unpacked=True)[1]:
         path = issue.node_id
         if box_of(path) is None and issue.edge_id in inner_edges:
             e = inner_edges[issue.edge_id]

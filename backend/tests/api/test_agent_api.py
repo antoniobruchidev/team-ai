@@ -192,3 +192,41 @@ def test_service_manager_logs_is_the_tail():
     assert sm.logs("r", "b1.a") == "last lines"
     assert sm.logs("r", "b1.b") == ""
     assert sm.logs("r", "nope") == ""
+
+
+def test_the_run_record_is_cut_to_the_box(flow):
+    store = flow.app.state.run_store
+    wf = Workflow.model_validate({"name": "Flow", "slug": "flow", "nodes": [], "edges": []})
+    unpacked = {"inputs": {}, "outputs": {}}
+
+    async def make():
+        run = await store.create_run(wf, boxes={"b1": unpacked, "b1.b2": unpacked, "b1x": unpacked})
+        await store.set_status(run.id, "completed", goal_result={"met": True, "quote": "b1x said so"})
+        return run.id
+
+    run_id = flow.portal.call(make)
+    h = _agent(flow)
+    one = flow.get(f"/api/agent/runs/{run_id}", headers=h).json()["run"]
+    [listed] = flow.get("/api/agent/runs", headers=h).json()["runs"]
+    for run in (one, listed):
+        assert run["boxes"] == {"b1": unpacked, "b1.b2": unpacked}
+        assert "goal_result" not in run and "workflow_snapshot" not in run
+        assert (run["id"], run["status"], run["workflow_slug"]) == (run_id, "completed", "flow")
+    # the owner still sees the whole record
+    assert flow.get(f"/api/runs/{run_id}").json()["run"]["goal_result"]["quote"] == "b1x said so"
+
+
+def test_an_agent_whose_profile_is_gone_is_403(flow):
+    h = _agent(flow)
+    flow.portal.call(flow.app.state.profiles.delete, "watch")
+    r = flow.get("/api/agent/me", headers=h)
+    assert (r.status_code, r.json()["detail"]) == (403, "profile watch does not exist")
+
+
+def test_an_over_long_box_path_is_a_value_error(settings):
+    from app.tokens import TokenStore
+
+    store = TokenStore(settings.tokens_dir)
+    store.issue_box("flow", "b" * 200)
+    with pytest.raises(ValueError):
+        store.issue_box("flow", "b" * 201)

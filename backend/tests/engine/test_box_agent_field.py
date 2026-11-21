@@ -102,3 +102,14 @@ async def test_use_version_keeps_the_agent(app):
         saved = (await owner.get("/api/workflows/flow")).json()["workflow"]
         [node] = [n for n in saved["nodes"] if n["id"] == "m"]
         assert (node["type"], node["agent"]) == ("lib:orders@2", agent)
+
+
+def test_a_node_id_may_not_hold_the_box_separator():
+    registry = _registry()
+    _, issues = validate(_wf(_text("a.b")), registry)
+    assert [(i.node_id, i.message) for i in issues if i.level == "error"] == [
+        ("a.b", 'node id holds ".", the box separator')]
+
+    _, issues = validate(_wf({"id": "b1", "type": "group", "config": _inner([_text("x.y")])}), registry)
+    assert [(i.node_id, i.message) for i in issues if i.level == "error"] == [
+        ("b1", 'b1.x.y: node id holds ".", the box separator')]

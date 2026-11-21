@@ -10,6 +10,7 @@ from app.config import Settings, get_settings
 from app.engine.boxes import SEP as BOX_SEP
 
 _SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+BOX_PATH_MAX = 200  # a token file's name: well under the filesystem's 255
 
 
 def _write_secret(path: Path, value: str) -> None:
@@ -75,7 +76,7 @@ class TokenStore:
         backslash, a NUL or an empty segment (which also rules out `..`) is refused."""
         if not _SLUG.match(slug):
             raise ValueError(f"invalid workflow slug: {slug!r}")
-        if any(c in box for c in "/\\\0") or "" in box.split(BOX_SEP):
+        if len(box) > BOX_PATH_MAX or any(c in box for c in "/\\\0") or "" in box.split(BOX_SEP):
             raise ValueError(f"invalid box path: {box!r}")
         path = self._boxes / slug / box
         if path.parent != self._boxes / slug:

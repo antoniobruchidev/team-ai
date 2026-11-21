@@ -41,6 +41,18 @@ async def agent_of(request: Request, p: Principal = Depends(principal)) -> tuple
     return p, agent, profile
 
 
+RUN_FIELDS = ("id", "workflow_slug", "parent_run_id", "status", "started_at", "finished_at", "stop_reason", "kind")
+
+
+def run_view(run: dict, box: str) -> dict:
+    """A run record cut to what one box may see: an allow-list of the run's own fields, and `boxes`
+    only for this box and those inside it. Left out: the snapshot (the whole workflow), the goal's
+    result (it may quote any box's outputs), the cost and anything added later."""
+    view = {k: run[k] for k in RUN_FIELDS if k in run}
+    view["boxes"] = {k: v for k, v in (run.get("boxes") or {}).items() if in_box(box, k)}
+    return view
+
+
 async def _own_run(request: Request, p: Principal, run_id: str):
     try:
         record = await request.app.state.run_store.get_run(run_id)
@@ -67,20 +79,21 @@ async def box(request: Request, who=Depends(agent_of)) -> dict:
 async def runs(request: Request, before: float | None = None, before_id: str | None = None,
                limit: int = Query(50, ge=1, le=200), who=Depends(agent_of)) -> dict:
     p = who[0]
-    return {"runs": await list_runs(request, workflow=p.slug, before=before, before_id=before_id, limit=limit, p=p)}
+    rows = await list_runs(request, workflow=p.slug, before=before, before_id=before_id, limit=limit, p=p)
+    return {"runs": [run_view(r, p.box) for r in rows]}
 
 
 @router.get("/agent/runs/{run_id}")
 async def run(run_id: str, request: Request, who=Depends(agent_of)) -> dict:
     """The run as GET /api/runs/{id} gives it, cut to the box: its nodes' events, the run's own
-    `run_*` events, and its services. The snapshot (the whole workflow) is left out."""
+    `run_*` events, and its services; the record itself is `run_view`."""
     p = who[0]
     record = _manager(request).overlay(await _own_run(request, p, run_id))
     events = [e.model_dump() for e in await request.app.state.run_store.events(run_id)
               if (e.node_id is not None and in_box(p.box, e.node_id))
               or (e.node_id is None and e.type.startswith("run_"))]
     services = _services(request)
-    return {"run": record.model_dump(exclude={"workflow_snapshot"}), "events": events,
+    return {"run": run_view(record.model_dump(), p.box), "events": events,
             "services": [s for s in services.services(run_id) if in_box(p.box, s["node_id"])]
             if services is not None else []}
 
