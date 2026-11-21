@@ -233,3 +233,57 @@ async def test_the_write_page_drops_text_direction_controls(manager):
     assert page["text"].startswith("Flow Harmless wants to run.: Send wants to run.")
     assert "\n" not in page["text"].split(" Inputs:")[0]
     await manager.stop(rec.id)
+
+
+DIGEST = "sha256:" + "a" * 64
+LONG_ENV = {f"VAR_{i}": "x" * 40 for i in range(40)}  # pushes the Config JSON far past its 600 characters
+
+
+async def _service_page(manager, node: Node) -> str:
+    wf = Workflow(name="Flow", slug="flow", nodes=[node], edges=[])
+    await manager.code_gate.approve_workflow(wf, manager.registry, "owner")
+    rec = await manager.start(wf)
+    await _until(lambda: any("wants to run" in o["text"] for o in manager.escalations.opened), timeout=20)
+    await manager.stop(rec.id)
+    [page] = [o for o in manager.escalations.opened if "wants to run" in o["text"]]
+    return page["text"]
+
+
+async def test_the_docker_page_leads_with_its_image_ports_and_network(manager, monkeypatch):
+    from app.nodes.builtin import docker_service
+    monkeypatch.setattr(docker_service, "_podman_status", None)
+    image = f"ghcr.io/example/web@{DIGEST}"
+    text = await _service_page(manager, Node(id="web", type="docker_service", title="Web", config={
+        "image": image, "ports": [8080, 9090], "network": True, "env": LONG_ENV,
+        "expose": [{"port": 9000, "reach": "home", "container_port": 8080},
+                   {"port": 9001, "reach": "machine", "container_port": 9090}]}))
+    head = text.split(" Inputs: ")[0]  # before the truncated JSON
+    assert "network: on. home network: on" in head, text
+    assert f"Image: {image}" in head, text
+    assert "port 9000 → home network" in head and "port 9001 → this machine" in head, text
+
+
+async def test_the_app_page_leads_with_its_program_ports_and_network(manager):
+    import sys
+    text = await _service_page(manager, Node(id="app", type="app_service", title="App", config={
+        "program": sys.executable, "env": LONG_ENV, "expose": [{"port": 9000, "reach": "home"}]}))
+    head = text.split(" Inputs: ")[0]
+    assert f"Program: {sys.executable}" in head, text
+    assert "port 9000 → home network" in head, text
+    assert "network: off" in head, text
+
+
+async def test_the_canvas_approval_gets_the_same_summary(manager):
+    """The canvas dialog shows what the page leads with: the event carries the node's summary."""
+    import sys
+    wf = Workflow(name="Flow", slug="flow", edges=[], nodes=[Node(id="app", type="app_service", title="App", config={
+        "program": sys.executable, "expose": [{"port": 9000, "reach": "machine"}]})])
+    await manager.code_gate.approve_workflow(wf, manager.registry, "owner")
+    rec = await manager.start(wf)
+
+    async def requested():
+        return [e for e in await manager.run_store.events(rec.id) if e.type == "write_approval_requested"]
+    await _until(lambda: any("wants to run" in o["text"] for o in manager.escalations.opened), timeout=20)
+    [event] = await requested()
+    await manager.stop(rec.id)
+    assert event.payload["summary"] == f"Program: {sys.executable}. Exposes: port 9000 → this machine. network: off"

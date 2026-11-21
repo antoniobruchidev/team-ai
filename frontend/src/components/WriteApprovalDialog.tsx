@@ -49,6 +49,7 @@ function WriteForm({ pending, runId }: { pending: PendingWrite; runId: string })
         </div>
       )}
       <div className="hid-prompt">This node wants to write with exactly these inputs and this config.</div>
+      {pending.summary && <div className="wa-summary">{pending.summary}</div>}
       <NetworkLines lines={lines ? lines.split('\n') : []} />
       <div className="pp-scroll">
         <OutputView runId={runId} outputs={pending.inputs} />

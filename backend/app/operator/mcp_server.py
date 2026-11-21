@@ -236,6 +236,15 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                 ("nodes", "title", "why")),
         True,
     ),
+    "propose_service_stop": (
+        "Ask the owner to stop one service of a serving run of this workflow, minutes after they "
+        "approve (1 to 10080, a week). run_id: the live run; node_id: the node whose service it is. "
+        "why: what tells you it is no longer needed. The service runs until the time is up; when the "
+        "last service stops, the run ends. The answer arrives as a proposal wake.",
+        _schema({"run_id": _STR, "node_id": _STR, "minutes": _INT, "why": _STR},
+                ("run_id", "node_id", "minutes", "why")),
+        True,
+    ),
     "run_test": (
         "Run one node on its own before proposing it: spec is draft code (same fields as propose_node, "
         "never published), library {name, version} for an approved one, or master (a master node spec: "
@@ -765,6 +774,10 @@ class HarnessMcp:
     async def tool_propose_group(self, nodes: list, title: str, why: str) -> dict:
         return await self._req("POST", f"{self._wf_path}/proposals", json={
             "kind": "group", "nodes": nodes, "title": title, "why": why})
+
+    async def tool_propose_service_stop(self, run_id: str, node_id: str, minutes: int, why: str) -> dict:
+        return await self._req("POST", f"{self._wf_path}/proposals", json={
+            "kind": "service_stop", "run_id": run_id, "node_id": node_id, "minutes": minutes, "why": why})
 
     async def tool_run_test(
         self, inputs: dict, expected: dict, spec: dict | None = None, library: dict | None = None,

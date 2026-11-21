@@ -102,6 +102,11 @@ class RunContext(Protocol):
 
     def cancelled(self) -> bool: ...
 
+    def hold(self) -> bool:
+        """Keep the run live (serving) after this node returns, until its service is released.
+        False when refused: the run is stopping, ending or finished."""
+        ...
+
     async def memory_get(self, key: str) -> Any: ...
 
     async def memory_set(self, key: str, value: Any) -> None: ...
@@ -167,6 +172,11 @@ class NodeType:
         """Errors in the config that can be found without running the node."""
         return []
 
+    def missing(self, config: BaseModel) -> list[str]:
+        """What must still be set (or set up) before the node can run. Unlike problems(), these do not
+        stop the workflow saving: a node is added first and filled in after. A run refuses them."""
+        return []
+
     def network(self, config: BaseModel) -> tuple[bool, bool]:
         """(network, lan): whether the node asks for the internet, and for the home network too."""
         return (False, False)
@@ -174,6 +184,11 @@ class NodeType:
     def effect(self, config: BaseModel) -> Literal["read", "write"]:
         """Whether the node only reads or can change things outside the run."""
         return "read"
+
+    def approval_summary(self, config: BaseModel) -> str:
+        """A few words a write approval page shows ahead of the (truncated) config: what matters
+        most about what will run. Empty for most nodes."""
+        return ""
 
     def secret_names(self) -> list[str]:
         """Names of the secrets the node reads."""
@@ -188,6 +203,16 @@ class NodeType:
         self, ctx: RunContext, inputs: dict[str, Any], config: BaseModel
     ) -> dict[str, Any]:
         raise NotImplementedError
+
+
+REACH_WORDS = {"machine": "this machine", "home": "home network"}
+
+
+def exposed_text(ports: list[tuple[int, str]]) -> str:
+    """Exposed ports for an approval page: "Exposes: port 9000 → home network, ..."; empty without any."""
+    if not ports:
+        return ""
+    return "Exposes: " + ", ".join(f"port {p} → {REACH_WORDS.get(r, r)}" for p, r in ports)
 
 
 def network_text(network: bool, lan: bool) -> str:

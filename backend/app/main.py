@@ -27,6 +27,7 @@ from app.library.registry_index import RegistryIndex
 from app.library.store import LibraryStore
 from app.library.tester import Tester
 from app.nodes.builtin import register_builtin
+from app.nodes.builtin import docker_service
 from app.nodes.builtin.codespace import CodespaceNode
 from app.nodes.builtin.image_edit import ImageEdit
 from app.nodes.builtin.video_render import VideoRender
@@ -42,6 +43,7 @@ from app.operator.replies import ReplyService
 from app.operator.telegram import NotPaired, TelegramError, TelegramService
 from app.operator.wake import WakeService
 from app.pods.manager import PodManager
+from app.serving.manager import ServiceManager
 from app.providers.catalog_store import CatalogStore
 from app.services.catalog import ServiceCatalog
 from app.services.store import ServiceStore
@@ -157,6 +159,9 @@ async def lifespan(app: FastAPI):
         app.state.pods.escalations = escalations
         app.state.pods.limits = run_limits
         manager.on_cost = run_limits.on_cost
+        app.state.services = ServiceManager(manager, app.state.pods.install_id)
+        manager.service_manager = app.state.services
+        await app.state.services.sweep()  # before any run can start a container; never raises
 
         async def on_run_finished(live, event):
             try:
@@ -165,7 +170,10 @@ async def lifespan(app: FastAPI):
                 try:
                     await app.state.pods.on_run_finished(live, event)  # a pod never outlives its run
                 finally:
-                    await run_limits.run_finished(live)
+                    try:
+                        await app.state.services.on_run_finished(live, event)  # nor does a service
+                    finally:
+                        await run_limits.run_finished(live)
 
         manager.on_run_finished = on_run_finished
 
@@ -176,6 +184,8 @@ async def lifespan(app: FastAPI):
             service_store=app.state.service_store, registry_index=app.state.registry_index,
         )
         proposal_service.run_limits = run_limits
+        proposal_service.runs = manager
+        app.state.services.on_stopped = proposal_service.service_stopped
         app.state.proposals = proposal_service
         tester = Tester(run_store, manager, app.state.registry, app.state.library, app.state.library_envs,
                         app.state.secrets, app.state.service_catalog, escalations, wake,
@@ -276,6 +286,7 @@ async def lifespan(app: FastAPI):
             resend = asyncio.create_task(wake.run_resend_loop())
             timer = asyncio.create_task(escalations.run_loop())
             pods_timer = asyncio.create_task(pods_lifecycle())
+            podman_check = asyncio.create_task(docker_service.podman_status())  # cached for problems()
             await app.state.telegram.start()
             await check_live()
             process_start = app.state.codespaces.now()
@@ -296,6 +307,8 @@ async def lifespan(app: FastAPI):
             await app.state.transcriber.aclose()
             await _cancel(timer)
             await _cancel(pods_timer)
+            await _cancel(podman_check)
+            await app.state.services.close()
             await run_limits.close()
             await proposal_service.close()
             await tester.close()

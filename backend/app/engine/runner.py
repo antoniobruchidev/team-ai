@@ -28,6 +28,7 @@ from app.store.runs import RunRecord, RunStore, deref
 
 if TYPE_CHECKING:
     from app.pods.manager import PodManager
+    from app.serving.manager import ServiceManager
     from app.config import Settings
     from app.providers.keys import KeySource
 
@@ -264,6 +265,9 @@ class NodeContext:
     def cancelled(self) -> bool:
         return self._live.stopped
 
+    def hold(self) -> bool:
+        return self._live.scheduler.hold(self.node_id)
+
     @property
     def slug(self) -> str:
         return self._live.slug
@@ -272,6 +276,11 @@ class NodeContext:
     def pods(self) -> PodManager | None:
         """Starts and stops RunPod pods for nodes; None when TeamAI has no PodManager."""
         return self._m.pods
+
+    @property
+    def services(self) -> ServiceManager | None:
+        """Owns the long-running services nodes start; None when TeamAI has no ServiceManager."""
+        return self._m.service_manager
 
     async def memory_get(self, key: str) -> Any:
         return await self._m.run_store.memory_get(self._live.slug, key)
@@ -442,6 +451,8 @@ class RunManager:
         self.settings: Settings | None = None  # set by the app; Storage needs it to mount folders
         self.escalations: Any = None  # EscalationService: pages the owner for write approvals
         self.pods: PodManager | None = None  # starts and stops RunPod pods for nodes; set by the app
+        # Owns service nodes' services; set by the app. (`services` is the service price catalog.)
+        self.service_manager: ServiceManager | None = None
         self._live: dict[str, _LiveRun] = {}
         self._subs: dict[str, set[asyncio.Queue]] = {}
         self._drivers: set[asyncio.Task] = set()
@@ -484,7 +495,7 @@ class RunManager:
         return await self.write_gate(
             live, nid, iteration, inputs, called_by=called_by, config=config.model_dump(mode="json"),
             network=node_type.network(config),  # what runs: an apply may have changed the live node
-            quote=quote,
+            quote=quote, summary=node_type.approval_summary(config),
         )
 
     async def _gate(self, live: _LiveRun, nid, iteration, node_type, config, inputs) -> str | None:
@@ -525,11 +536,12 @@ class RunManager:
     async def write_gate(
         self, live: _LiveRun, node_id: str, iteration: int | None, inputs: dict,
         *, called_by: str | None = None, config: dict | None = None,
-        network: tuple[bool, bool] | None = None, quote: Quote | None = None,
+        network: tuple[bool, bool] | None = None, quote: Quote | None = None, summary: str = "",
     ) -> tuple[bool, str | None]:
         """Ask the owner, on the canvas and the bot, whether node_id may write with these
         inputs and its saved config (where it writes to: a recipient, a repo); returns
-        (approved, reason) once decided. called_by: the LLM node calling it as a tool."""
+        (approved, reason) once decided. called_by: the LLM node calling it as a tool. summary: what
+        matters most about the node (its image, its exposed ports), shown ahead of the truncated config."""
         config = config or {}
         aid = await self.run_store.write_approval_add(live.run_id, live.slug, node_id, iteration, inputs)
 
@@ -539,6 +551,7 @@ class RunManager:
 
         caller = f" (called by {title(called_by)} as a tool)" if called_by is not None else ""
         net = network_text(*network) if network is not None else self._network_text(live, node_id)
+        summary = clip(" ".join(visible(summary).split()), 600)
         price = ""
         if quote is not None:
             price = f"Price: ${quote.cost_usd:.2f} (estimate). " + "".join(
@@ -546,6 +559,7 @@ class RunManager:
         text = (f"{clip(" ".join(visible(live.workflow.name).split()), 80)}: {title(node_id)} wants to run{caller}. "
                 f"{price}"
                 f"{net + '. ' if net else ''}"
+                f"{summary + '. ' if summary else ''}"
                 f"Inputs: {json.dumps(inputs, default=str)[:600]}. "
                 f"Config: {json.dumps(config, default=str)[:600]}")
 
@@ -555,6 +569,8 @@ class RunManager:
                 for port, v in inputs.items()
             }
             payload = {"approval_id": aid, "inputs": stored, "config": config}
+            if summary:
+                payload["summary"] = summary  # what the page leads with, for the canvas dialog too
             if quote is not None:
                 payload["quote"] = {"cost_usd": quote.cost_usd, "lines": list(quote.lines)}
             await self._emit_flushed(live, "write_approval_requested", payload, node_id, iteration)
@@ -852,11 +868,15 @@ class RunManager:
     def is_live(self, run_id: str) -> bool:
         return run_id in self._live
 
+    def live_run(self, run_id: str) -> _LiveRun | None:
+        """The live run with this id (its scheduler included), or None once it has ended."""
+        return self._live.get(run_id)
+
     def live_using_type(self, type_name: str) -> list[str]:
         """Ids of live runs whose graph has a node of this type: a box's type, or one inside it."""
         return sorted(
             live.run_id for live in self._live.values()
-            if live.scheduler.status in ("running", "waiting", "paused")
+            if live.scheduler.status in ("running", "waiting", "paused", "serving")
             and type_name in _types_in(live.packed.nodes) | {n.type for n in live.workflow.nodes}
         )
 
@@ -865,11 +885,11 @@ class RunManager:
         return [live for live in self._live.values() if live.slug == slug]
 
     def live_by_slug(self) -> dict[str, str]:
-        """The scheduler status (running, waiting, paused) of each workflow's live run."""
+        """The scheduler status (running, waiting, paused, serving) of each workflow's live run."""
         return {
             live.slug: live.scheduler.status
             for live in self._live.values()
-            if live.scheduler.status in ("running", "waiting", "paused")
+            if live.scheduler.status in ("running", "waiting", "paused", "serving")
         }
 
     def _get(self, run_id: str) -> _LiveRun:
@@ -879,10 +899,10 @@ class RunManager:
             raise RunNotLive(run_id) from None
 
     def overlay(self, record: RunRecord) -> RunRecord:
-        """Overlay the scheduler's live status (waiting, paused) on a stored record.
+        """Overlay the scheduler's live status (waiting, paused, serving) on a stored record.
         A terminal status is only reported once persisted, together with finished_at."""
         live = self._live.get(record.id)
-        if live is not None and live.scheduler.status in ("running", "waiting", "paused"):
+        if live is not None and live.scheduler.status in ("running", "waiting", "paused", "serving"):
             record.status = live.scheduler.status
         return record
 

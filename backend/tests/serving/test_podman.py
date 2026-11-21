@@ -1,0 +1,123 @@
+import asyncio
+
+import pytest
+
+from app.serving import podman
+from app.serving.podman import WRAPPER, ContainerSpec, podman_argv, podman_problem, run_args
+
+
+def make_spec(**kw) -> ContainerSpec:
+    base = dict(image="ghcr.io/x/app@sha256:" + "a" * 64, command=["serve"], env={"MODE": "live"},
+                ports=[8080], network=False, memory_mb=512, cpus=1.0)
+    return ContainerSpec(**{**base, **kw})
+
+
+def test_run_args_bind_loopback_only_and_drop_privileges():
+    spec = make_spec()
+    args = run_args(spec, name="teamai-i1-r1-web", install_id="i1", run_id="r1", host_ports={8080: 41234})
+    assert args[:2] == ["run", "-d"]
+    assert "--network=none" in args and "-p" not in args          # no network: no published port
+    spec.network = True
+    args = run_args(spec, name="teamai-i1-r1-web", install_id="i1", run_id="r1", host_ports={8080: 41234})
+    assert ["-p", "127.0.0.1:41234:8080"] == args[args.index("-p"):args.index("-p") + 2]
+    for flag in ("--security-opt=no-new-privileges", "--memory=512m", "--cpus=1.0",
+                 "--label=teamai.install=i1", "--label=teamai.run=r1", "--rm"):
+        assert flag in args
+    # rootless Podman's default capabilities, inside the user namespace: nginx, postgres and the like
+    # need CHOWN, SETUID and SETGID there; no-new-privileges stays
+    assert not any(a.startswith("--cap-drop") or a.startswith("--cap-add") for a in args), args
+    assert "--privileged" not in args
+    assert "--network=host" not in args and "--network=none" not in args
+    assert args[-3:] == ["--", spec.image, "serve"]
+
+
+def test_run_args_names_the_container_and_passes_env():
+    args = run_args(make_spec(), name="teamai-i1-r1-web", install_id="i1", run_id="r1", host_ports={})
+    assert args[args.index("--name") + 1] == "teamai-i1-r1-web"
+    assert ["-e", "MODE=live"] == args[args.index("-e"):args.index("-e") + 2]
+
+
+def test_podman_argv_goes_through_the_wrapper_as_the_operator_user():
+    assert podman_argv(["ps"]) == ["sudo", "-n", "-u", "harness-operator", "--", podman.WRAPPER, "ps"]
+    assert WRAPPER == "/usr/local/libexec/teamai-podman"  # the real one (tests point podman.WRAPPER away)
+
+
+def test_run_args_refuses_a_port_without_a_host_port():
+    with pytest.raises(ValueError):
+        run_args(make_spec(network=True), name="n", install_id="i1", run_id="r1", host_ports={})
+
+
+class FakeProc:
+    def __init__(self, out: bytes, code: int, hang: bool = False):
+        self.out, self.returncode, self.hang, self.killed, self.waited = out, code, hang, False, False
+
+    async def communicate(self):
+        if self.hang:
+            await asyncio.sleep(10)
+        return self.out, b""
+
+    def kill(self):
+        self.killed = True
+
+    async def wait(self):
+        self.waited = True
+
+
+def fake_exec(monkeypatch, replies: list[tuple[bytes, int]], seen: list):
+    async def exec_(*argv, **kw):
+        seen.append(list(argv))
+        return FakeProc(*replies[min(len(seen), len(replies)) - 1])
+    monkeypatch.setattr(podman.asyncio, "create_subprocess_exec", exec_)
+
+
+ROOTLESS = ["info", "--format", "{{.Host.Security.Rootless}}"]
+CGROUPS = ["info", "--format", "{{.Host.CgroupControllers}}"]
+
+
+def test_podman_problem_is_none_when_rootless_with_limits(monkeypatch):
+    seen: list = []
+    fake_exec(monkeypatch, [(b"true\n", 0), (b"[cpuset cpu io memory pids]\n", 0)], seen)
+    assert asyncio.run(podman_problem()) is None
+    assert seen == [podman_argv(ROOTLESS), podman_argv(CGROUPS)]
+
+
+def test_podman_problem_without_memory_or_cpu_controllers(monkeypatch):
+    fake_exec(monkeypatch, [(b"true\n", 0), (b"[cpu pids]\n", 0)], [])
+    assert asyncio.run(podman_problem()).endswith(podman.SETUP_HINT)
+    fake_exec(monkeypatch, [(b"true\n", 0), (b"[]\n", 0)], [])
+    assert asyncio.run(podman_problem()).endswith(podman.SETUP_HINT)
+
+
+def test_podman_problem_names_the_setup_step_when_it_fails(monkeypatch):
+    fake_exec(monkeypatch, [(b"", 1)], [])
+    reason = asyncio.run(podman_problem())
+    assert reason and reason.endswith("run: sudo scripts/setup-operator-user.sh --podman")
+
+
+def test_podman_problem_when_not_rootless(monkeypatch):
+    fake_exec(monkeypatch, [(b"false\n", 0)], [])
+    assert "run: sudo scripts/setup-operator-user.sh --podman" in (asyncio.run(podman_problem()) or "")
+
+
+def test_podman_problem_when_sudo_is_missing(monkeypatch):
+    async def boom(*a, **kw):
+        raise FileNotFoundError("sudo")
+    monkeypatch.setattr(podman.asyncio, "create_subprocess_exec", boom)
+    assert asyncio.run(podman_problem()).endswith("run: sudo scripts/setup-operator-user.sh --podman")
+
+
+def test_podman_problem_kills_a_hung_process(monkeypatch):
+    procs: list = []
+
+    async def exec_(*argv, **kw):
+        procs.append(FakeProc(b"", 0, hang=True))
+        return procs[-1]
+    monkeypatch.setattr(podman.asyncio, "create_subprocess_exec", exec_)
+    monkeypatch.setattr(podman.asyncio, "wait_for", lambda coro, timeout: _timeout(coro))
+    assert asyncio.run(podman_problem()).endswith(podman.SETUP_HINT)
+    assert procs[0].killed and procs[0].waited
+
+
+async def _timeout(coro):
+    coro.close()
+    raise asyncio.TimeoutError

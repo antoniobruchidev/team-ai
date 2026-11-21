@@ -121,7 +121,9 @@ def _tool_cycle_edges(edges: list[Edge]) -> set[str]:
     return {e.id for e in tool if reaches(e.target, e.source)}
 
 
-def validate(wf: Workflow, registry: Registry) -> tuple[Workflow, list[ValidationIssue]]:
+def validate(wf: Workflow, registry: Registry, *, for_run: bool = False) -> tuple[Workflow, list[ValidationIssue]]:
+    """Check a workflow. A node's `missing()` settings (a just-added App with no program yet) are a
+    warning, so the workflow still saves; with `for_run` they are errors, so a run cannot start."""
     issues: list[ValidationIssue] = []
     ports: dict[str, tuple[list[Port], list[Port]]] = {}
     seen: set[str] = set()
@@ -153,8 +155,11 @@ def validate(wf: Workflow, registry: Registry) -> tuple[Workflow, list[Validatio
                 )
             )
         else:
-            for problem in registry.get(n.type).problems(registry.parse_config(n.type, n.config)):
+            node_type, config = registry.get(n.type), registry.parse_config(n.type, n.config)
+            for problem in node_type.problems(config):
                 issues.append(ValidationIssue(level="error", message=problem, node_id=n.id))
+            for need in node_type.missing(config):
+                issues.append(ValidationIssue(level="error" if for_run else "warning", message=need, node_id=n.id))
 
     goals = sum(1 for n in wf.nodes if n.type == "goal")
     if goals != 1:

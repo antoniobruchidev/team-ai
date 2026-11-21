@@ -1,10 +1,10 @@
 import { create } from 'zustand'
 import { ApiError, api } from '../api/client'
 import { connectRun, type RunConnection } from '../api/ws'
-import type { BudgetPing, RunEvent, RunRecord, RunSummary, RunStatus, StartRunOptions, ValidationIssue } from '../types'
+import type { BudgetPing, RunDetail, RunEvent, RunRecord, RunSummary, RunStatus, StartRunOptions, ValidationIssue } from '../types'
 import { useWorkflow } from './workflow'
 
-export type NodeRunStatus = 'idle' | 'running' | 'done' | 'failed' | 'waiting'
+export type NodeRunStatus = 'idle' | 'running' | 'done' | 'failed' | 'waiting' | 'serving'
 
 export interface NodeRunState {
   status: NodeRunStatus
@@ -20,6 +20,12 @@ export interface NodeRunState {
   tokens?: number
   /** The `clip` input of the current iteration, as node_started carried it (a Display's waiting take). */
   clip?: unknown
+  /** A serving node: its addresses by name, the connections made to its exposed ports (only those are
+   *  counted: its own address goes straight to the app), the ports it exposes, and when it stops (ISO). */
+  addresses?: Record<string, string>
+  requests?: number
+  exposed?: { port: number; reach: string }[]
+  stopAt?: string | null
 }
 
 export interface TimelineRow {
@@ -80,6 +86,8 @@ export interface PendingWrite {
   inputs: Record<string, unknown>
   /** The node's saved config it would write with (where to: a recipient, a repo). */
   config: Record<string, unknown>
+  /** What matters most about what will run (an app's program, its exposed ports, its network). */
+  summary?: string
   /** The price the node quoted for this write; absent when it quotes none. */
   quote?: { cost_usd: number; lines: string[] }
 }
@@ -108,6 +116,10 @@ export interface RunData {
   warnings: Record<string, string[]>
   /** The budget question the attached run is waiting on, else null. */
   budgetPing: BudgetPing | null
+  /** The run's first node failure, as `<node title>: <error>`. */
+  failure: string | null
+  /** Why the run ended, once it has: the first failure of a failed run, the reason a run was stopped. */
+  endReason: string | null
 }
 
 export interface ServiceUse {
@@ -146,7 +158,7 @@ export interface RunState extends RunData {
   follow: (slug: string) => Promise<void>
 }
 
-export const LIVE_STATUSES: readonly RunStatus[] = ['running', 'waiting', 'paused']
+export const LIVE_STATUSES: readonly RunStatus[] = ['running', 'waiting', 'paused', 'serving']
 export const isLive = (s: RunStatus | null | undefined): boolean => !!s && LIVE_STATUSES.includes(s)
 
 const PREVIEW_CHARS = 160
@@ -171,6 +183,8 @@ export function initialRunData(): RunData {
     services: {},
     warnings: {},
     budgetPing: null,
+    failure: null,
+    endReason: null,
   }
 }
 
@@ -187,7 +201,7 @@ export function previewOf(outputs: Record<string, unknown> | undefined): string 
   return text.length > PREVIEW_CHARS ? `${text.slice(0, PREVIEW_CHARS)}…` : text
 }
 
-const BOX_ORDER: NodeRunStatus[] = ['failed', 'running', 'waiting', 'done'] // the first one found wins
+const BOX_ORDER: NodeRunStatus[] = ['failed', 'running', 'serving', 'waiting', 'done'] // the first one found wins
 
 /** A box's run state: the combined state of the nodes run under it (ids `<box>.<inner>`, nested
  * `<box>.<a>.<b>`). An error wins, then running, then waiting, then done; otherwise idle. */
@@ -203,7 +217,7 @@ export function settle<S extends RunData>(state: S, status: RunStatus): S {
   const leftover: NodeRunStatus = status === 'failed' ? 'failed' : 'idle'
   const nodes: Record<string, NodeRunState> = {}
   for (const [nid, n] of Object.entries(state.nodes)) {
-    nodes[nid] = n.status === 'running' || n.status === 'waiting' ? { ...n, status: leftover } : n
+    nodes[nid] = n.status === 'running' || n.status === 'waiting' || n.status === 'serving' ? { ...n, status: leftover } : n
   }
   return { ...state, status, nodes, pendingInputs: [], pendingWrites: [], openWakes: [] }
 }
@@ -316,7 +330,7 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
         ...(error !== undefined && { note: error }),
       }
       const next = putNode({
-        status: failed ? 'failed' : 'done',
+        status: failed ? 'failed' : node?.status === 'serving' ? 'serving' : 'done', // a service goes on after its node returned
         iteration,
         durationMs,
         error,
@@ -326,8 +340,27 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
         ...next,
         timeline: [...state.timeline, row],
         outputs: outputs ? { ...state.outputs, [id]: { ...state.outputs[id], [iteration]: outputs } } : state.outputs,
+        failure: state.failure ?? (failed ? `${titleFor(id)}: ${error}` : null),
       }
     }
+
+    case 'service_started': {
+      const raw = p.addresses
+      const addresses: Record<string, string> = {}
+      if (raw && typeof raw === 'object') for (const [k, v] of Object.entries(raw)) addresses[k] = String(v)
+      const exposed = Array.isArray(p.exposed)
+        ? p.exposed.filter((e): e is { port: number; reach: string } =>
+          !!e && typeof e === 'object' && typeof (e as { port?: unknown }).port === 'number')
+          .map((e) => ({ port: e.port, reach: String(e.reach) }))
+        : []
+      return putNode({ status: 'serving', addresses, requests: 0, exposed, stopAt: null })
+    }
+
+    case 'service_event':
+      return state  // an event is not a request: `requests` counts proxy connections, from the server only
+
+    case 'service_stopped':
+      return putNode({ status: 'done' })
 
     case 'node_waiting_input': {
       if (!id) return state
@@ -359,7 +392,10 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
           : undefined
       return {
         ...state,
-        pendingWrites: [...rest, { approvalId: p.approval_id, nodeId: id, inputs, config, ...(quote && { quote }) }],
+        pendingWrites: [...rest, {
+          approvalId: p.approval_id, nodeId: id, inputs, config, ...(quote && { quote }),
+          ...(typeof p.summary === 'string' && p.summary && { summary: p.summary }),
+        }],
       }
     }
 
@@ -512,8 +548,10 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
 
     case 'run_finished': {
       const status = (typeof p.status === 'string' ? p.status : 'completed') as RunStatus
-      const settled = settle(state, status)
-      if (typeof p.reason !== 'string' || !p.reason) return settled
+      const reason = typeof p.reason === 'string' && p.reason ? p.reason : null
+      const endReason = status === 'failed' ? (state.failure ?? null) : status === 'stopped' ? reason : null
+      const settled = { ...settle(state, status), endReason }
+      if (!reason) return settled
       return { ...settled, timeline: [...settled.timeline, noteRow(NOTICE_ID, 'Run', e.iteration, `${status} · ${p.reason}`)] }
     }
 
@@ -571,6 +609,24 @@ export function describeError(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
+/** Lays the server's serving facts (request count, stop time) over the nodes that serve. */
+function withServing(nodes: Record<string, NodeRunState>, services: RunDetail['services']): Record<string, NodeRunState> {
+  if (!services?.length) return nodes
+  const next = { ...nodes }
+  for (const sv of services) {
+    const n = next[sv.node_id]
+    if (n && n.status === 'serving') next[sv.node_id] = { ...n, requests: sv.requests, exposed: sv.exposed, stopAt: sv.stop_at }
+  }
+  return next
+}
+
+const SERVING_REFRESH_MS = 5000
+let servingTimer: ReturnType<typeof setTimeout> | null = null
+function clearServingTimer() {
+  if (servingTimer !== null) clearTimeout(servingTimer)
+  servingTimer = null
+}
+
 export const useRun = create<RunState>()((set, get) => {
   /**
    * Refetches the run record. Its status is adopted while the view is live; a terminal status
@@ -580,11 +636,11 @@ export const useRun = create<RunState>()((set, get) => {
     const id = get().run?.id
     if (!id) return
     try {
-      const { run } = await api.run(id)
+      const { run, services } = await api.run(id)
       if (token !== attachToken) return
       set((s) => {
         if (!isLive(s.status)) return { run }
-        if (isLive(run.status)) return { run, status: run.status }
+        if (isLive(run.status)) return { run, status: run.status, nodes: withServing(s.nodes, services) }
         return adoptTerminal ? { ...settle(s, run.status), run } : { run }
       })
     } catch {
@@ -636,6 +692,17 @@ export const useRun = create<RunState>()((set, get) => {
       statusTimer = null
       void refresh(token)
     }, 300)
+  }
+
+  /** While any node serves, re-reads the run every SERVING_REFRESH_MS for its request counts and stop times. */
+  const watchServing = (token: number) => {
+    if (token !== attachToken) return // a stale chain never touches the current run's timer
+    clearServingTimer()
+    if (!Object.values(get().nodes).some((n) => n.status === 'serving')) return
+    servingTimer = setTimeout(() => {
+      servingTimer = null
+      void refresh(token).finally(() => watchServing(token))
+    }, SERVING_REFRESH_MS)
   }
 
   /** Runs an api call; a failure lands in `error` instead of rejecting. */
@@ -726,6 +793,8 @@ export const useRun = create<RunState>()((set, get) => {
       set({ ...data, budgetPing: budget_ping ?? null, connection: isLive(run.status) ? 'live' : 'closed', error: null })
       watchPing(token)
       if (!isLive(run.status)) return
+      if (Object.values(get().nodes).some((n) => n.status === 'serving')) void refresh(token)
+      watchServing(token)
       if (stepping) refreshSoon(token)
       const lastSeq = events.length ? events[events.length - 1].seq : -1
       conn = connectRun(
@@ -734,10 +803,15 @@ export const useRun = create<RunState>()((set, get) => {
         (e) => {
           if (token !== attachToken) return
           set((s) => applyEvent(s, e, title))
+          if (e.type === 'service_started') {
+            void refresh(token)
+            if (servingTimer === null) watchServing(token)
+          }
           if (e.type === 'run_finished') {
             set({ budgetPing: null })
             clearPingTimer()
             clearStatusTimer()
+            clearServingTimer()
             void refresh(token)
           } else if (e.type === 'notified') {
             void refreshPing(token)
@@ -769,6 +843,7 @@ export const useRun = create<RunState>()((set, get) => {
       pingAgain = false
       clearPingTimer()
       clearStatusTimer()
+      clearServingTimer()
       conn?.close()
       conn = null
     },

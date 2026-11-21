@@ -3,7 +3,7 @@
 # sudo rule that lets the owner start it and kill it. Idempotent: run it again after a Claude
 # Code update to copy the new binary.
 #
-#   sudo scripts/setup-operator-user.sh [--owner USER] [--repo PATH] [--opencode PATH] [--codex PATH]
+#   sudo scripts/setup-operator-user.sh [--owner USER] [--repo PATH] [--opencode PATH] [--codex PATH] [--podman]
 #   scripts/setup-operator-user.sh --print-sudoers [--owner USER] [--opencode PATH] [--codex PATH]   (no root, no changes)
 #
 # --opencode PATH also copies that OpenCode binary into the operator's home, lets the owner run it
@@ -15,6 +15,9 @@
 # (root's: the native binary finds bwrap and rg beside itself, and needs no Node), and
 # $OP_HOME/.local/bin/codex is a small wrapper script that runs it. sudo keeps, for Codex, the
 # variables its harness MCP server reads and the pane's app-server token (never a ChatGPT token).
+# --podman sets up rootless Podman for the operator (a subuid/subgid range of 65536, linger, the
+# wrapper scripts/teamai-podman at /usr/local/libexec/teamai-podman, and its sudo rule); refused without
+# /usr/bin/podman. A re-run without it keeps the rule while the wrapper is installed.
 # --print-sudoers without root cannot see into the operator's home: pass --opencode or --codex there
 # to print that rule. (SETUP_OPERATOR_TEST_ROOT is read only by the tests, to find that file.)
 set -euo pipefail
@@ -29,9 +32,11 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OPENCODE_SRC=""
 CODEX_SRC=""
 PRINT_SUDOERS=0
+WITH_PODMAN=0
+PODMAN_WRAPPER=/usr/local/libexec/teamai-podman
 
 usage() {
-  echo "usage: sudo $0 [--owner USER] [--repo PATH] [--opencode PATH] [--codex PATH] | --print-sudoers" >&2; exit 2
+  echo "usage: sudo $0 [--owner USER] [--repo PATH] [--opencode PATH] [--codex PATH] [--podman] | --print-sudoers" >&2; exit 2
 }
 
 while [ $# -gt 0 ]; do
@@ -43,6 +48,7 @@ while [ $# -gt 0 ]; do
     --repo) REPO="$(cd "$2" && pwd)"; shift 2 ;;
     --opencode) OPENCODE_SRC="$2"; shift 2 ;;
     --codex) CODEX_SRC="$2"; shift 2 ;;
+    --podman) WITH_PODMAN=1; shift ;;
     --print-sudoers) PRINT_SUDOERS=1; shift ;;
     *) usage ;;
   esac
@@ -57,6 +63,26 @@ with_opencode() {
 # Codex's rule follows the same logic as OpenCode's.
 with_codex() {
   [ -n "$CODEX_SRC" ] || [ -e "${SETUP_OPERATOR_TEST_ROOT:-}$OP_HOME/.local/bin/codex" ]
+}
+
+# Podman's rule follows the same logic.
+with_podman() {
+  [ "$WITH_PODMAN" -eq 1 ] || [ -e "${SETUP_OPERATOR_TEST_ROOT:-}$PODMAN_WRAPPER" ]
+}
+
+# Prints the first uid/gid start of a free 65536-wide range: above the highest end found in BOTH
+# /etc/subuid and /etc/subgid (never inside a gap, never below 100000). A range is never shared with
+# another user: sharing the owner's would let the operator's containers own the owner's container files.
+next_subid_start() {
+  local etc="${SETUP_OPERATOR_TEST_ROOT:-}/etc" max=100000 f start count
+  for f in "$etc/subuid" "$etc/subgid"; do
+    [ -r "$f" ] || continue
+    while IFS=: read -r _ start count _; do
+      case "$start$count" in ''|*[!0-9]*) continue ;; esac
+      [ $((start + count)) -gt "$max" ] && max=$((start + count))
+    done < "$f"
+  done
+  echo "$max"
 }
 
 # Prints the vendor/<triple> dir behind the Codex path PATH ($1): either the native binary itself
@@ -94,6 +120,7 @@ sudoers_text() {
   if with_codex; then cmds="$cmds, $OP_HOME/.local/bin/codex"; fi
   echo "$OWNER ALL=($OP_USER) NOPASSWD: $cmds"
   echo "$OWNER ALL=($OP_USER) NOPASSWD: ${UPLOAD_PACK:-$upload_pack}"
+  if with_podman; then echo "$OWNER ALL=($OP_USER) NOPASSWD: $PODMAN_WRAPPER"; fi
   if with_opencode; then
     echo "Defaults!$OP_HOME/.local/bin/opencode env_keep += \"OPENCODE_PASSWORD OPENCODE_CONFIG_CONTENT XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME\""
   fi
@@ -142,6 +169,18 @@ if [ -n "$OPENCODE_SRC" ]; then
   OC_SRC="$(readlink -f "$OPENCODE_SRC")"
   [ -x "$OC_SRC" ] || { echo "no OpenCode at $OPENCODE_SRC" >&2; exit 1; }
   install -o "$OP_USER" -g "$OP_USER" -m 755 "$OC_SRC" "$OP_HOME/.local/bin/opencode"
+fi
+
+# 3d. Optional: rootless Podman for service nodes. A subuid/subgid range (none by default for a system
+#     user), linger (so its /run/user/<uid> exists with no login), and the root-owned wrapper.
+if [ "$WITH_PODMAN" -eq 1 ]; then
+  [ -x /usr/bin/podman ] || { echo "no /usr/bin/podman: install podman and re-run with --podman" >&2; exit 1; }
+  SUB_START="$(next_subid_start)"; SUB_END=$((SUB_START + 65535))
+  if ! grep -q "^$OP_USER:" /etc/subuid 2>/dev/null; then usermod --add-subuids "$SUB_START-$SUB_END" "$OP_USER"; fi
+  if ! grep -q "^$OP_USER:" /etc/subgid 2>/dev/null; then usermod --add-subgids "$SUB_START-$SUB_END" "$OP_USER"; fi
+  loginctl enable-linger "$OP_USER"
+  install -d -o root -g root -m 755 "$(dirname "$PODMAN_WRAPPER")"
+  install -o root -g root -m 755 "$REPO/scripts/teamai-podman" "$PODMAN_WRAPPER"
 fi
 
 # 3c. Optional: Codex. The whole platform vendor dir (the native binary finds bwrap and rg beside

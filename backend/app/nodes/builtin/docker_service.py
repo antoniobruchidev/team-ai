@@ -1,0 +1,340 @@
+"""The Docker node: runs a container under the operator user's rootless Podman as a long-lived service.
+
+Each container port is published on a free port of this machine's loopback (127.0.0.1 only). Once the
+first port accepts connections the node hands the container to the ServiceManager, which keeps the run
+serving, opens the approved `expose` ports through its proxy, and turns `TEAMAI-EVENT <json>` lines of its
+logs into `events` downstream. Any failure before that removes the container: nothing is left running.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import json
+import logging
+import os
+import re
+import time
+from collections.abc import AsyncIterator
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, Field
+
+from app.nodes.base import NodeError, NodeType, Port, exposed_text
+from app.nodes.builtin.service_common import POLL_S, TAIL_CHARS, Output, accepts, exposed_port_problems
+from app.operator.agents.server_proc import free_port
+from app.serving import podman
+from app.serving.podman import OPERATOR_USER, SETUP_HINT, ContainerSpec, podman_argv, podman_problem, run_args
+from app.serving.proxy import Exposure
+
+log = logging.getLogger(__name__)
+
+IMAGE_RE = re.compile(r"[A-Za-z0-9][^\s@]*@sha256:[0-9a-f]{64}")
+NAME_MAX = 63
+CHECK_TIMEOUT_S = 30
+PULL_TIMEOUT_S = 900
+RUN_TIMEOUT_S = 120
+RM_TIMEOUT_S = 60
+END_S = 5  # how long logs and wait get to end by themselves once the container is gone
+
+_UNCHECKED = object()
+_podman_status: object = _UNCHECKED  # None (set up), why not (str), or _UNCHECKED
+
+
+async def podman_status(*, fresh: bool = False) -> str | None:
+    """Why the operator's rootless Podman cannot run containers, or None; checked once per process unless
+    `fresh`. Without the wrapper it never shells out."""
+    global _podman_status
+    if fresh or _podman_status is _UNCHECKED:
+        if not os.path.exists(podman.WRAPPER):
+            why = f"rootless Podman is not set up for {OPERATOR_USER}; {SETUP_HINT}"
+        else:
+            try:
+                why = await podman_problem()
+            except Exception as e:  # noqa: BLE001 - a check that broke is a problem, not a crash
+                why = f"rootless Podman could not be checked ({type(e).__name__}: {e}); {SETUP_HINT}"
+        _podman_status = why
+    return _podman_status  # type: ignore[return-value]
+
+
+def cached_podman_problem() -> str | None:
+    """The last check's result; None when it has not run yet (run() checks then)."""
+    return None if _podman_status is _UNCHECKED else _podman_status  # type: ignore[return-value]
+
+
+def container_name(install_id: str, run_id: str, node_id: str, iteration: int = 0) -> str:
+    """`teamai-<install>-<run>-<node>` in Podman's name charset, cut to 63 characters. A later iteration of
+    the same node gets its own name (its predecessor is still being stopped). A name that had to be cut ends
+    in a short hash of the whole, so two long node ids never share one."""
+    full = f"teamai-{install_id}-{run_id}-{node_id}" + (f"-{iteration}" if iteration > 1 else "")  # from 1
+    name = re.sub(r"[^a-zA-Z0-9_.-]", "-", full)
+    if len(name) <= NAME_MAX:
+        return name
+    digest = hashlib.sha256(full.encode()).hexdigest()[:8]
+    return f"{name[:NAME_MAX - 9]}-{digest}"
+
+
+def _tail(text: str) -> str:
+    text = text.strip()[-TAIL_CHARS:]
+    return f":\n{text}" if text else ""
+
+
+async def _end(proc: asyncio.subprocess.Process, grace: float = END_S) -> None:
+    """Let a podman call end; past the grace, SIGTERM (sudo passes it on), then SIGKILL."""
+    if proc.returncode is not None:
+        return
+    with contextlib.suppress(asyncio.TimeoutError):
+        await asyncio.wait_for(proc.wait(), grace)
+        return
+    with contextlib.suppress(ProcessLookupError):
+        proc.terminate()
+    try:
+        await asyncio.wait_for(proc.wait(), 5)
+    except asyncio.TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        await proc.wait()
+
+
+async def _podman(args: list[str], timeout: float | None) -> tuple[int, str, str]:
+    """Run one podman call to its end: (exit code, stdout, stderr). Cancelled or timed out, the call is
+    ended before this returns."""
+    proc = await asyncio.create_subprocess_exec(
+        *podman_argv(args), stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout)
+    except BaseException:
+        await asyncio.shield(_end(proc, grace=0))
+        raise
+    return proc.returncode, out.decode(errors="replace"), err.decode(errors="replace")
+
+
+class Expose(BaseModel):
+    port: int  # the outside port
+    reach: Literal["machine", "home"]
+    container_port: int  # one of the container's ports
+
+
+ContainerPort = Annotated[int, Field(ge=1, le=65535)]
+
+
+class DockerConfig(BaseModel):
+    image: str = ""  # with its digest: name@sha256:<64 hex>
+    command: list[str] = []
+    env: dict[str, str] = {}
+    ports: list[ContainerPort] = []  # where it listens inside the container; the first is `address`
+    expose: list[Expose] = []
+    network: bool = False
+    memory_mb: int = Field(1024, ge=1)
+    cpus: float = Field(1.0, gt=0)
+    start_timeout_s: int = Field(120, ge=1)
+
+
+class PodmanContainer:
+    """A container as a Service: its log lines, its exit (`podman wait`), and a stop that removes it."""
+
+    def __init__(self, name: str, addresses: dict[str, str]):
+        self.name = name
+        self.addresses = addresses
+        self.failure: str | None = None  # read by the manager; nothing here ends a container by itself
+        self.output: Output | None = None
+        self._creating: asyncio.Task | None = None
+        self._waiter: asyncio.Task | None = None
+        self._logs: asyncio.subprocess.Process | None = None
+        self._stopping: asyncio.Task | None = None
+
+    async def create(self, args: list[str]) -> None:
+        """`podman run -d`, then follow its logs and its exit. Cancelled, the run still goes to its end
+        (stop() waits for it), so the container it makes is never missed by the remove."""
+        self._creating = asyncio.create_task(_podman(args, RUN_TIMEOUT_S))
+        try:
+            code, _, err = await asyncio.shield(self._creating)
+        except asyncio.TimeoutError:
+            raise NodeError(f"podman run did not finish within {RUN_TIMEOUT_S} s") from None
+        except OSError as e:
+            raise NodeError(f"podman could not be started: {e}") from None
+        if code != 0:
+            raise NodeError(f"podman run failed (exit {code}){_tail(err)}")
+        self._waiter = asyncio.create_task(self._wait())
+        self._logs = await asyncio.create_subprocess_exec(
+            *podman_argv(["logs", "-f", self.name]), stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        self.output = Output(self._logs.stdout, self._logs.stderr)
+
+    async def _wait(self) -> int:
+        code, out, err = await _podman(["wait", self.name], None)
+        try:
+            return int(out.split()[-1])
+        except (IndexError, ValueError):
+            raise RuntimeError(f"podman wait failed (exit {code}){_tail(err)}") from None
+
+    def exited(self) -> bool:
+        return self._waiter is not None and self._waiter.done()
+
+    def tail_text(self) -> str:
+        return self.output.tail_text() if self.output is not None else ""
+
+    async def lines(self) -> AsyncIterator[str]:
+        """The container's log lines. `podman logs -f` ending while the container still runs is a broken
+        stream (nobody would read its output again): it raises, so the manager fails the node. Ending
+        with the container, it just ends (the exit watch reports the exit)."""
+        async for line in self.output.lines():
+            yield line
+        if self._waiter is not None:
+            await asyncio.wait({self._waiter}, timeout=END_S)
+        if not self.exited():
+            raise RuntimeError("the container's logs ended while it still runs")
+
+    async def wait_exit(self) -> int:
+        return await asyncio.shield(self._waiter)
+
+    async def stop(self) -> None:
+        if self._stopping is None:
+            self._stopping = asyncio.create_task(self._stop())
+        await asyncio.shield(self._stopping)
+
+    async def _stop(self) -> None:
+        if self._creating is not None and not self._creating.done():
+            await asyncio.wait({self._creating}, timeout=RUN_TIMEOUT_S + 10)
+        try:
+            code, _, err = await _podman(["rm", "-f", self.name], RM_TIMEOUT_S)
+            if code != 0:
+                log.error("removing container %s failed (exit %s): %s", self.name, code, err.strip()[-500:])
+        except Exception:  # noqa: BLE001 - what follows must still end
+            log.exception("removing container %s failed", self.name)
+        if self._logs is not None:
+            await _end(self._logs)
+        if self.output is not None:
+            await self.output.drain(END_S)
+        if self._waiter is not None:
+            await asyncio.wait({self._waiter}, timeout=END_S)
+            if not self._waiter.done():
+                self._waiter.cancel()
+            await asyncio.gather(self._waiter, return_exceptions=True)
+
+
+class DockerService(NodeType):
+    family = "code"
+    name = "docker_service"
+    title = "Docker"
+    description = ("Serves a container image (pinned by digest) under rootless Podman for as long as the run "
+                   "lives. The container must listen on 0.0.0.0:<port> for each of its `ports`; each is "
+                   "published on this machine's loopback only. `address` is the first port's, `addresses` "
+                   "maps every port to its address, and `expose` opens a port further, as far as approved. "
+                   "A log line `TEAMAI-EVENT <json>` sends that value out of `events`.")
+    Config = DockerConfig
+    ui = {"color": "#2496ed"}
+
+    def ports(self, config):
+        return ([], [Port("address", "text"), Port("addresses", "json"), Port("events", "any")])
+
+    def network(self, config):
+        # Network on is Podman's default rootless network: the home network is reachable too.
+        return (config.network, config.network)
+
+    def effect(self, config):
+        return "write"
+
+    def approval_summary(self, config):
+        parts = [f"Image: {config.image}", exposed_text([(e.port, e.reach) for e in config.expose])]
+        if not config.network:
+            parts.append("network: off")
+        return ". ".join(p for p in parts if p)
+
+    def code_texts(self, config):
+        return [json.dumps(config.model_dump(mode="json"), sort_keys=True)]
+
+    def problems(self, config):
+        problems = []
+        if config.image and not IMAGE_RE.fullmatch(config.image):
+            problems.append("image must name its digest: <name>@sha256:<64 lowercase hex>")
+        for key in config.env:
+            if not key or "=" in key:
+                problems.append(f"env key {key!r} must be non-empty and without '='")
+        if len(set(config.ports)) != len(config.ports):
+            problems.append("a container port is listed twice")
+        if config.ports and not config.network:
+            problems.append("a container with ports needs network on in this version")
+        for e in config.expose:
+            if e.container_port not in config.ports:
+                problems.append(f"expose {e.port}: container port {e.container_port} is not one of its ports")
+        problems += exposed_port_problems(e.port for e in config.expose)
+        return problems
+
+    def missing(self, config):
+        # Podman not set up yet must not stop the workflow saving: the owner sets it up, then runs.
+        need = [] if config.image else ["set the image, with its digest: <name>@sha256:<64 lowercase hex>"]
+        if why := cached_podman_problem():
+            need.append(why)
+        return need
+
+    async def run(self, ctx, inputs, config):
+        if _podman_status is not None:  # not checked yet, or not set up last time: check now
+            await podman_status(fresh=True)
+        if problems := self.missing(config) + self.problems(config):
+            raise NodeError("; ".join(problems))
+        services = ctx.services
+        if services is None:
+            raise NodeError("TeamAI cannot serve containers here (no service manager)")
+        await self._ensure_image(config.image)
+        host_ports = {p: free_port() for p in config.ports}
+        by_port = {str(p): f"http://127.0.0.1:{h}" for p, h in host_ports.items()}
+        first = by_port[str(config.ports[0])] if config.ports else ""
+        name = container_name(services.install_id, ctx.run_id, ctx.node_id, getattr(ctx, "iteration", 0))
+        spec = ContainerSpec(image=config.image, command=list(config.command), env=dict(config.env),
+                             ports=list(config.ports), network=config.network, memory_mb=config.memory_mb,
+                             cpus=config.cpus)
+        args = run_args(spec, name=name, install_id=services.install_id, run_id=ctx.run_id, host_ports=host_ports)
+        container = PodmanContainer(name, {"address": first, **by_port})
+        try:
+            await container.create(args)
+            await self._wait_listening(container, host_ports, config)
+            exposed = [Exposure(port=e.port, reach=e.reach, target=host_ports[e.container_port])
+                       for e in config.expose]
+            addresses = await services.start(ctx, container, exposed=exposed)
+        except BaseException:
+            await asyncio.shield(container.stop())
+            raise
+        # No `events` here: a value on it (even None) would launch every node wired to it.
+        return {"address": addresses.get("address", ""),
+                "addresses": {k: v for k, v in addresses.items() if k != "address"}}
+
+    async def _ensure_image(self, image: str) -> None:
+        """Pull the image when it is missing: the harness's own network use, not the container's."""
+        try:
+            code, _, err = await _podman(["image", "exists", image], CHECK_TIMEOUT_S)
+            if code == 1:
+                code, _, err = await _podman(["pull", image], PULL_TIMEOUT_S)
+                if code != 0:
+                    raise NodeError(f"pulling {image} failed (exit {code}){_tail(err)}")
+            elif code != 0:
+                raise NodeError(f"podman could not check for {image} (exit {code}){_tail(err)}")
+        except asyncio.TimeoutError:
+            raise NodeError(f"podman did not finish with {image} in time") from None
+        except OSError as e:
+            raise NodeError(f"podman could not be started: {e}") from None
+
+    async def _wait_listening(self, container: PodmanContainer, host_ports: dict[int, int],
+                              config: DockerConfig) -> None:
+        deadline = time.monotonic() + config.start_timeout_s
+        while True:
+            if container.exited():
+                await container.output.drain(2)  # the last of its logs
+                try:
+                    code = container._waiter.result()
+                except Exception as e:  # noqa: BLE001
+                    code = f"unknown ({e})"
+                raise NodeError(f"the container exited with code {code} before it listened"
+                                + _tail(container.tail_text()))
+            if not config.ports:
+                return  # nothing to listen on: running is ready
+            port = config.ports[0]
+            if await accepts(host_ports[port]):
+                return
+            if time.monotonic() >= deadline:
+                tail = container.tail_text()
+                raise NodeError(f"the container did not listen on port {port} within {config.start_timeout_s} s "
+                                f"(it must listen on 0.0.0.0:{port} inside the container)"
+                                + (f"; its output:\n{tail}" if tail else ""))
+            await asyncio.sleep(POLL_S)

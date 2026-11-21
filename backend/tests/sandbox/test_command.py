@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 import sys
@@ -265,3 +266,114 @@ async def test_spawn_lan_needs_network(tmp_path):
     sb = systemd.SystemdSandbox(Settings(data_dir=tmp_path))
     with pytest.raises(ValueError):
         await sb.spawn(["true"], python="python", limits=Limits(), network=False, lan=True, mounts=[], timeout_s=1)
+
+
+def test_inbound_ports_forward_into_the_sandbox_and_nothing_else_is_reachable():
+    cmd = _cmd(network=False, inbound_ports=[8502, 8501, 8501], ip="/usr/sbin/ip", nft="/usr/sbin/nft")
+    head = cmd[cmd.index("pasta"):cmd.index("bwrap")]
+    # forwarded from the host's loopback only, no UDP, no outbound loopback forward
+    assert _has_seq(head, "-t", "127.0.0.1/8501,8502")
+    assert _has_seq(head, "-u", "none")
+    assert _has_seq(head, "-T", "none")
+    # the sandbox shares pasta's namespace, or the forward would not reach it
+    assert "--unshare-net" not in cmd
+    rules = _wrapper(cmd)[6]
+    assert "ct state established,related accept" in rules
+    assert rules.index("ct state established,related accept") < rules.index("drop")
+    assert rules.index("ct state established,related accept") < rules.index("    drop\n")
+    assert rules.endswith("    drop\n  }\n}\n")  # a bare drop closes the chain
+    assert "169.254.1.1" not in rules and "dport 53" not in rules  # no DNS forwarder accept
+    assert _wrapper(cmd)[7:] == ["--"]  # no routes: nothing outbound is reachable anyway
+
+
+def test_inbound_ports_with_network_only_add_the_forward():
+    cmd = _cmd(network=True, inbound_ports=[8501], blocked=["192.168.50.82"], ip="ip", nft="nft")
+    head = cmd[cmd.index("pasta"):cmd.index("bwrap")]
+    assert _has_seq(head, "-t", "127.0.0.1/8501")
+    rules = _wrapper(cmd)[6]
+    assert rules.index("ct state established,related accept") < rules.index("drop")
+    assert _wrapper(cmd)[7:] == ["192.168.50.82", "--"]
+
+
+def test_no_inbound_ports_keeps_code_nodes_as_they_were():
+    head = lambda cmd: cmd[cmd.index("pasta"):cmd.index("bwrap")]
+    assert _has_seq(head(_cmd(network=True)), "-t", "none")
+    assert "pasta" not in _cmd(network=False)
+    assert "--unshare-net" in _cmd(network=False)
+
+
+def test_no_timeout_leaves_out_runtime_max():
+    assert not any(a.startswith("RuntimeMaxSec") for a in _cmd(runtime_max_s=None))
+    assert "RuntimeMaxSec=90" in _cmd(runtime_max_s=90)
+
+
+def test_an_inbound_pair_maps_a_host_port_to_another_port_inside():
+    cmd = _cmd(network=False, inbound_ports=[(40123, 8501), 8502, (40123, 8501)])
+    head = cmd[cmd.index("pasta"):cmd.index("bwrap")]
+    # pasta's SPEC: <host port>:<port in the namespace>, still bound to the host's loopback only
+    assert _has_seq(head, "-t", "127.0.0.1/8502,40123:8501")
+
+
+@pytest.mark.parametrize("bad", [(0, 8501), (8501, 65536), (8501,), (8501, 8502, 8503), ("1", 2), (True, 8501),
+                                 [40000, 8501]])
+def test_inbound_pairs_are_validated(bad):
+    with pytest.raises(ValueError):
+        _cmd(network=False, inbound_ports=[8501, bad])
+
+
+@pytest.mark.parametrize("bad", [0, 65536, -1, "8501", 8501.0, True])
+def test_inbound_ports_are_validated(bad):
+    with pytest.raises(ValueError):
+        _cmd(network=False, inbound_ports=[8501, bad])
+
+
+def _capture(monkeypatch, tmp_path, *, network):
+    sb = systemd.SystemdSandbox(Settings(data_dir=tmp_path))
+    sb.network = network
+    seen = {}
+
+    async def host_addresses():
+        return []
+
+    async def python_paths(python):
+        return []
+
+    async def slice_oom():
+        return None
+
+    class Proc:
+        async def wait(self):
+            return 0
+
+    async def fake_exec(*cmd, **kw):
+        return Proc()
+
+    def fake_build(argv, **kw):
+        seen.update(kw)
+        return ["true"]
+
+    monkeypatch.setattr(sb, "host_addresses", host_addresses)
+    monkeypatch.setattr(sb, "python_paths", python_paths)
+    monkeypatch.setattr(sb, "_slice_oom", slice_oom)
+    monkeypatch.setattr(systemd, "build_command", fake_build)
+    monkeypatch.setattr(systemd.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(systemd.SystemdSpawned, "_watch_cgroup", lambda self: asyncio.sleep(0))
+    return sb, seen
+
+
+async def test_spawn_without_timeout_has_no_runtime_max(tmp_path, monkeypatch):
+    sb, seen = _capture(monkeypatch, tmp_path, network=True)
+    await sb.spawn(["true"], python="python", limits=Limits(), network=False, mounts=[], timeout_s=None,
+                   inbound_ports=[8501])
+    assert seen["runtime_max_s"] is None and seen["inbound_ports"] == [8501]
+    await sb.spawn(["true"], python="python", limits=Limits(), network=False, mounts=[], timeout_s=10)
+    assert seen["runtime_max_s"] == 10 + systemd.RUNTIME_SLACK_S
+
+
+async def test_spawn_with_inbound_ports_needs_pasta(tmp_path, monkeypatch):
+    sb, seen = _capture(monkeypatch, tmp_path, network=False)
+    sb.network_reason = "no network helper (install passt)"
+    with pytest.raises(SandboxUnavailable, match="install passt"):
+        await sb.spawn(["true"], python="python", limits=Limits(), network=False, mounts=[], timeout_s=None,
+                       inbound_ports=[8501])
+    assert seen == {}

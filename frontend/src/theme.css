@@ -348,6 +348,17 @@ body {
 .chip-run-ok { color: var(--ok); border-color: var(--ok); }
 .chip-run-err { color: var(--err); border-color: var(--err); }
 .chip-run-muted { color: var(--mut); }
+.chip-run-reason {
+  display: inline-block;
+  max-width: 40ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+@media (max-width: 640px) {
+  .chip-run-reason { max-width: 18ch; }
+}
 .topbar-error {
   color: var(--err);
   font-size: 12px;
@@ -499,10 +510,11 @@ body {
 }
 .pill-done, .pill-completed { color: var(--ok); border-color: var(--ok); }
 .pill-failed { color: var(--err); border-color: var(--err); }
-.pill-running, .pill-waiting, .pill-paused { color: var(--run); border-color: var(--run); }
+.pill-running, .pill-waiting, .pill-paused, .pill-serving { color: var(--run); border-color: var(--run); }
 
 /* --- node run status --- */
 .hnode.node-running { border-color: var(--run); box-shadow: 0 0 0 1px var(--run), 0 0 12px rgba(245, 185, 66, 0.55); }
+.hnode.node-serving { border-color: var(--ok); box-shadow: 0 0 0 2px var(--ok); } /* steady: no pulse */
 .hnode.node-done { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok); }
 .hnode.node-failed { border-color: var(--err); box-shadow: 0 0 0 2px var(--err); }
 .hnode.node-waiting { border-color: var(--acc); animation: node-pulse 1.2s ease-in-out infinite; }
@@ -834,6 +846,10 @@ img.dw-clip { object-fit: contain; }
 .pp-why { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow-y: auto; }
 .pp-code { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .pp-scroll { max-height: 40vh; overflow: auto; min-width: 0; }
+.wa-summary {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
 .wa-config { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .wa-price { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 10px 12px; border: 2px solid var(--acc); border-radius: 6px; background: var(--panel2); }
 .wa-price-total { font-size: 24px; font-weight: 700; line-height: 1.2; }

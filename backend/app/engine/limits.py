@@ -17,7 +17,7 @@ log = logging.getLogger(__name__)
 
 HEADSUP_SHARE = 0.8
 PING_INTERVAL_S = 3600
-_LIVE = ("running", "waiting", "paused")
+_LIVE = ("running", "waiting", "paused", "serving")
 
 
 def short(run_id: str) -> str:

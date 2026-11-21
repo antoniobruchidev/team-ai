@@ -59,3 +59,42 @@ def test_node_ids_hold_no_control_characters():
         assert hit and hit[0].level == "error", repr(bad)
         assert hit[0].message == "node id holds a control character"
     assert not [i for i in _issues(Node(id="text-1 ü", type="text", config={"text": "x"})) if i.level == "error"]
+
+
+def _wf(node):
+    return Workflow(
+        name="x", slug="x", edges=[],
+        nodes=[Node(id="goal", type="goal"), Node(id="operator", type="operator"), node],
+    )
+
+
+def test_a_new_app_node_saves_and_only_a_run_asks_for_its_program():
+    """A just-added App node has no program yet: saving the workflow must work (the owner and the
+    Operator fill the settings in afterwards); starting a run is what refuses it."""
+    node = Node(id="a", type="app_service")
+    saved = [i for i in validate(_wf(node), _reg())[1] if i.node_id == "a"]
+    assert [i.level for i in saved] == ["warning"]
+    assert "program" in saved[0].message
+    run = [i for i in validate(_wf(node), _reg(), for_run=True)[1] if i.node_id == "a"]
+    assert [i.level for i in run] == ["error"]
+
+
+def test_a_new_docker_node_saves_without_an_image_or_podman():
+    from app.nodes.builtin import docker_service
+
+    before = docker_service._podman_status
+    docker_service._podman_status = "rootless Podman is not set up for harness-operator"
+    try:
+        node = Node(id="d", type="docker_service")
+        saved = [i for i in validate(_wf(node), _reg())[1] if i.node_id == "d"]
+        assert saved and all(i.level == "warning" for i in saved)
+        run = [i for i in validate(_wf(node), _reg(), for_run=True)[1] if i.node_id == "d"]
+        assert run and all(i.level == "error" for i in run)
+    finally:
+        docker_service._podman_status = before
+
+
+def test_a_wrong_program_is_still_an_error_on_save():
+    node = Node(id="a", type="app_service", config={"program": "relative/app"})
+    saved = [i for i in validate(_wf(node), _reg())[1] if i.node_id == "a"]
+    assert [i.level for i in saved] == ["error"]

@@ -12,14 +12,14 @@ from pydantic import BaseModel
 from app.engine.events import RunEvent
 from app.engine.graph import Workflow
 
-RunStatus = Literal["running", "waiting", "paused", "completed", "failed", "stopped", "interrupted"]
+RunStatus = Literal["running", "waiting", "paused", "serving", "completed", "failed", "stopped", "interrupted"]
 
 BLOB_THRESHOLD = 4096
 PREVIEW_CHARS = 200
 LAST_RUN_LOGS = 500
 AGENTS = ("claude_code", "opencode", "codex")
 _TERMINAL = ("completed", "failed", "stopped", "interrupted")
-_LIVE = ("running", "waiting", "paused")
+_LIVE = ("running", "waiting", "paused", "serving")
 # Every table with a workflow_slug column: what a rename moves.
 _SLUG_TABLES = ("runs", "memory", "workflow_settings", "operator_sessions", "wake_queue",
                 "telegram_messages", "escalations", "write_approvals", "proposals", "pods", "node_tests")

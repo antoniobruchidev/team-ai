@@ -31,6 +31,19 @@ LAN_DROP = (
     f"    ip6 daddr {{ {', '.join(LAN_V6)} }} drop\n"
 )
 LAN_TAIL = "  }\n}\n"
+ESTABLISHED = "    ct state established,related accept\n"
+# A run with inbound ports and no network: it answers connections made to it and dials nothing. Loopback
+# (the app's own processes) and neighbour discovery are accepted, replies on established connections
+# too, and every new outbound connection is dropped.
+INBOUND_ONLY_RULES = (
+    "table inet teamai_lan {\n"
+    "  chain out {\n"
+    "    type filter hook output priority 0; policy accept;\n"
+    '    oifname "lo" accept\n'
+    "    icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept\n"
+    + ESTABLISHED +
+    "    drop\n" + LAN_TAIL
+)
 LAN_RULES = LAN_HEAD + LAN_DROP + LAN_TAIL
 
 
@@ -44,7 +57,8 @@ def host_port_rules(lan: bool, hosts: list[str], ports: list[int]) -> str:
     return LAN_HEAD + accept + drop + ("" if lan else LAN_DROP) + LAN_TAIL
 
 
-# Runs as root of pasta's namespace, before bwrap: unless the LAN is open, the nft rules above drop
+# Runs as root of pasta's namespace, before bwrap (used with network, or with inbound ports and no network,
+# where the rules are the drop-all of INBOUND_ONLY_RULES and there are no routes): unless the LAN is open, the nft rules above drop
 # the home network; then every host address gets a blackhole route, so code reaches the internet but
 # never this machine through one of its own addresses (LAN open or not). A node with host_ports gets
 # accept rules for those TCP ports on the host addresses and a drop for the rest instead of the routes. Any failure exits 125 before
@@ -73,11 +87,34 @@ def _top_dir(name: str) -> list[str]:
     return ["--ro-bind-try", str(p), str(p)]
 
 
+def _port(port: object) -> int:
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ValueError(f"inbound port must be an integer from 1 to 65535, got {port!r}")
+    return port
+
+
+def _inbound_forwards(inbound_ports: list[int | tuple[int, int]]) -> list[tuple[int, int]]:
+    """(host port, port inside) for each inbound port, sorted by host port; a host port forwards to one port."""
+    forwards: dict[int, int] = {}
+    for entry in inbound_ports:
+        if isinstance(entry, tuple):
+            if len(entry) != 2:
+                raise ValueError(f"an inbound pair is (host port, port inside), got {entry!r}")
+            host, inside = _port(entry[0]), _port(entry[1])
+        else:
+            host = inside = _port(entry)
+        if forwards.setdefault(host, inside) != inside:
+            raise ValueError(f"inbound host port {host} is forwarded to two ports inside")
+    return sorted(forwards.items())
+
+
 def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list[Path], limits: Limits,
                   network: bool, mounts: list[Mount], env: dict[str, str], resolv_conf: Path | None = None,
                   runtime_max_s: int | None = None, blocked: list[str] | None = None, ip: str = "ip",
-                  lan: bool = False, nft: str = "nft", host_ports: list[int] | None = None) -> list[str]:
+                  lan: bool = False, nft: str = "nft", host_ports: list[int] | None = None,
+                  inbound_ports: list[int | tuple[int, int]] | None = None) -> list[str]:
     """argv run in a transient service with the limits, seeing only the system, its Python and mounts."""
+    forwards = _inbound_forwards(inbound_ports or [])
     if lan and not network:
         raise ValueError("lan needs network")
     if host_ports and not network:
@@ -95,13 +132,21 @@ def build_command(argv: list[str], *, unit: str, slice_: str, python_paths: list
         rules, routes = host_port_rules(lan, routes, sorted(set(host_ports))), []
     # -T forwards the node's own 127.0.0.1:<port> to the host's loopback, for exactly the host_ports.
     loopback = ",".join(str(p) for p in sorted(set(host_ports))) if host_ports else "none"
-    if network:
+    # inbound_ports: pasta forwards them from the host's loopback only (never another host interface).
+    # A pair is pasta's <host port>:<port inside>; a plain port is the same number on both sides.
+    inbound = "127.0.0.1/" + ",".join(str(h) if h == i else f"{h}:{i}" for h, i in forwards) if forwards else "none"
+    if inbound_ports and network:  # replies to the forwarded connections must never meet the LAN drop
+        rules = rules.replace(LAN_HEAD, LAN_HEAD + ESTABLISHED, 1)
+    if inbound_ports and not network:
+        rules, routes = INBOUND_ONLY_RULES, []
+    shared_ns = network or bool(inbound_ports)  # the sandbox lives in pasta's namespace
+    if shared_ns:
         cmd += ["pasta", "--quiet", "--foreground", "--config-net", "--no-map-gw",
-                "-t", "none", "-u", "none", "-T", loopback, "-U", "none", "--dns-forward", DNS_FORWARD, "--",
+                "-t", inbound, "-u", "none", "-T", loopback, "-U", "none", "--dns-forward", DNS_FORWARD, "--",
                 "sh", "-c", BLOCK_SCRIPT, "sh", ip, nft, rules, *routes, "--"]
     cmd += ["bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--new-session",
             "--clearenv"]
-    if not network:
+    if not shared_ns:
         cmd.append("--unshare-net")
     cmd += ["--ro-bind", "/usr", "/usr"]
     for name in TOP_DIRS:

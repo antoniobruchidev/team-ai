@@ -204,3 +204,61 @@ def test_a_failed_codex_copy_leaves_no_staging_dir(tmp_path):
     assert run.returncode != 0
     assert list((tmp_path / "t").iterdir()) == []
     assert not (home / ".local" / "lib" / "codex").exists()
+
+
+def test_print_sudoers_with_podman_lists_the_wrapper():
+    out = print_sudoers("--podman")
+    assert "someone ALL=(harness-operator) NOPASSWD: /usr/local/libexec/teamai-podman" in out.splitlines()
+    assert "podman" not in print_sudoers()
+
+
+def test_rerun_without_podman_keeps_its_rule_while_the_wrapper_exists(tmp_path):
+    installed = tmp_path / "usr/local/libexec/teamai-podman"
+    installed.parent.mkdir(parents=True)
+    installed.write_text("")
+    r = subprocess.run(["bash", str(SCRIPT), "--print-sudoers", "--owner", "someone"],
+                       capture_output=True, text=True, timeout=30,
+                       env={"PATH": "/usr/bin:/bin", "SETUP_OPERATOR_TEST_ROOT": str(tmp_path)})
+    assert r.returncode == 0, r.stderr
+    assert "someone ALL=(harness-operator) NOPASSWD: /usr/local/libexec/teamai-podman" in r.stdout.splitlines()
+
+
+def test_podman_wrapper_sets_the_runtime_dir_and_execs_podman():
+    text = (REPO / "scripts" / "teamai-podman").read_text()
+    assert "XDG_RUNTIME_DIR=/run/user/$(id -u)" in text
+    assert "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" in text
+    assert 'exec /usr/bin/podman --events-backend=file "$@"' in text
+    assert "cgroupfs" not in text.replace("systemd cgroup manager", "")
+
+
+def next_subid_start(tmp_path: Path, subuid: str = "", subgid: str = "") -> str:
+    """The script's next_subid_start against fake /etc/subuid and /etc/subgid under a test root."""
+    (tmp_path / "etc").mkdir(exist_ok=True)
+    (tmp_path / "etc/subuid").write_text(subuid)
+    (tmp_path / "etc/subgid").write_text(subgid)
+    script = tmp_path / "subid.sh"
+    script.write_text("set -euo pipefail\n" + _block("next_subid_start() {", "\n# Prints the vendor") + "\nnext_subid_start\n")
+    r = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=30,
+                       env={"PATH": "/usr/bin:/bin", "SETUP_OPERATOR_TEST_ROOT": str(tmp_path)})
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def test_subid_range_starts_above_an_existing_owner_range(tmp_path):
+    assert next_subid_start(tmp_path, "someone:100000:65536\n", "someone:100000:65536\n") == "165536"
+
+
+def test_subid_range_is_never_inside_a_gap_and_considers_both_files(tmp_path):
+    uid = "a:100000:65536\nb:300000:65536\n"
+    assert next_subid_start(tmp_path, uid, "a:100000:65536\n") == "365536"
+    assert next_subid_start(tmp_path, "a:100000:65536\n", uid) == "365536"
+
+
+def test_subid_range_with_no_files_starts_at_100000(tmp_path):
+    assert next_subid_start(tmp_path) == "100000"
+
+
+def test_podman_step_adds_a_range_only_when_the_operator_has_none():
+    text = _block("# 3d.", "# 3c.")
+    assert 'grep -q "^$OP_USER:" /etc/subuid' in text and 'grep -q "^$OP_USER:" /etc/subgid' in text
+    assert "100000-165535" not in text

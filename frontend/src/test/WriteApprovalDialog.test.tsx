@@ -182,3 +182,22 @@ describe('WriteApprovalDialog price', () => {
     expect(screen.queryByText(/Price:/)).toBeNull()
   })
 })
+
+
+describe('WriteApprovalDialog summary', () => {
+  const summary = 'Program: /usr/bin/python3. Exposes: port 8590 → this machine. network: off'
+
+  it('shows the summary before the config, as plain text', async () => {
+    render(<WriteApprovalDialog />)
+    await feed(ev('write_approval_requested', { approval_id: 12, inputs: {}, config: { program: '/usr/bin/python3' }, summary }))
+    const line = screen.getByText(summary)
+    const config = screen.getByRole('group', { name: 'Config' })
+    expect(line.compareDocumentPosition(config) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('shows no summary line without one', async () => {
+    render(<WriteApprovalDialog />)
+    await feed(request())
+    expect(screen.queryByText(/Program:/)).toBeNull()
+  })
+})

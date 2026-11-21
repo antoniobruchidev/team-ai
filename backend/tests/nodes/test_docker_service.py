@@ -1,0 +1,474 @@
+"""The Docker node: a container served under the operator's rootless Podman, for as long as its run lives."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import signal
+import socket
+import sys
+import time
+import urllib.request
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from pydantic import BaseModel
+
+from app.config import Settings
+from app.engine.codegate import CodeGate
+from app.engine.graph import Edge, Node, Workflow
+from app.engine.runner import RunManager
+from app.nodes.base import NodeError, NodeType, Port
+from app.nodes.builtin import docker_service, register_builtin
+from app.nodes.builtin.docker_service import DockerConfig, DockerService, container_name
+from app.nodes.registry import Registry
+from app.providers.catalog import Catalog
+from app.serving import podman
+from app.serving.manager import ServiceManager
+from app.store.runs import RunStore
+from sandbox_fake import _keys
+
+PY = sys.executable
+FAKE = str(Path(__file__).with_name("fake_podman.py"))
+DIGEST = "sha256:" + "a" * 64
+IMAGE = f"ghcr.io/example/web@{DIGEST}"
+INSTALL = "0123456789abcdef"
+
+
+def _cfg(**kw) -> DockerConfig:
+    base = dict(image=IMAGE, ports=[8080], network=True)
+    base.update(kw)
+    return DockerConfig(**base)
+
+
+@pytest.fixture
+def podman_ok(monkeypatch):
+    """Podman counts as set up (nothing shells out to check)."""
+    monkeypatch.setattr(docker_service, "_podman_status", None)
+
+
+# --- config ------------------------------------------------------------------
+
+def test_the_node_is_the_docker_write_node_with_addresses_and_events(podman_ok):
+    node = DockerService()
+    assert node.name == "docker_service" and node.title == "Docker"
+    assert node.effect(_cfg()) == "write"
+    ins, outs = node.ports(_cfg())
+    assert ins == []
+    assert [(p.name, p.type) for p in outs] == [("address", "text"), ("addresses", "json"), ("events", "any")]
+    assert node.ports(None)[1] == outs
+
+
+def test_network_on_includes_the_home_network():
+    # Podman's default rootless network reaches the home network too: the approval pages say so.
+    assert DockerService().network(_cfg()) == (True, True)
+    assert DockerService().network(_cfg(ports=[], network=False)) == (False, False)
+
+
+def test_code_texts_is_one_sorted_json_of_every_field():
+    [text] = DockerService().code_texts(_cfg())
+    assert json.loads(text) == _cfg().model_dump(mode="json")
+    assert text == json.dumps(_cfg().model_dump(mode="json"), sort_keys=True)
+    assert set(json.loads(text)) == set(DockerConfig.model_fields)
+
+
+@pytest.mark.parametrize("change", [
+    {"image": f"ghcr.io/example/other@{DIGEST}"}, {"command": ["serve"]}, {"env": {"A": "1"}},
+    {"ports": [8080, 9090]}, {"expose": [{"port": 9000, "reach": "machine", "container_port": 8080}]},
+    {"network": False, "ports": []}, {"memory_mb": 2048}, {"cpus": 2.0}, {"start_timeout_s": 5},
+])
+def test_code_texts_change_when_any_field_changes(change):
+    assert DockerService().code_texts(_cfg(**change)) != DockerService().code_texts(_cfg())
+
+
+def test_a_good_config_has_no_problems(podman_ok):
+    assert DockerService().problems(_cfg(
+        ports=[8080, 9090], env={"MODE": "live"},
+        expose=[{"port": 9000, "reach": "machine", "container_port": 8080},
+                {"port": 9001, "reach": "home", "container_port": 9090}])) == []
+    assert DockerService().problems(_cfg(ports=[], network=False)) == []
+
+
+@pytest.mark.parametrize("change, words", [
+    ({"image": "ghcr.io/example/web:latest"}, "digest"),
+    ({"image": "ghcr.io/example/web@sha256:" + "a" * 63}, "digest"),
+    ({"image": "ghcr.io/example/web@sha256:" + "A" * 64}, "digest"),
+    ({"image": "ghcr.io/example/web:1@sha256:" + "a" * 64 + "x"}, "digest"),
+    ({"image": "-v@" + DIGEST}, "digest"),
+    ({"expose": [{"port": 9000, "reach": "machine", "container_port": 9999}]}, "not one of its ports"),
+    ({"expose": [{"port": 9000, "reach": "machine", "container_port": 8080},
+                 {"port": 9000, "reach": "home", "container_port": 8080}]}, "twice"),
+    ({"expose": [{"port": 80, "reach": "machine", "container_port": 8080}]}, "1024"),
+    ({"expose": [{"port": 7440, "reach": "machine", "container_port": 8080}]}, "TeamAI"),
+    ({"network": False}, "needs network on"),
+    ({"env": {"": "x"}}, "env"),
+    ({"env": {"A=B": "x"}}, "env"),
+    ({"ports": [8080, 8080]}, "twice"),
+])
+def test_problems_refuse(change, words, podman_ok):
+    problems = DockerService().problems(_cfg(**change))
+    assert len(problems) == 1 and words in problems[0], problems
+
+
+def test_podman_not_set_up_is_missing_so_the_workflow_still_saves(monkeypatch):
+    monkeypatch.setattr(docker_service, "_podman_status", "rootless Podman is not set up; run: setup")
+    assert DockerService().problems(_cfg()) == []
+    assert DockerService().missing(_cfg()) == ["rootless Podman is not set up; run: setup"]
+    monkeypatch.setattr(docker_service, "_podman_status", docker_service._UNCHECKED)
+    assert DockerService().missing(_cfg()) == []  # not known yet: run() checks
+
+
+def test_an_unset_image_is_missing_not_a_problem(monkeypatch):
+    monkeypatch.setattr(docker_service, "_podman_status", None)
+    assert DockerService().problems(_cfg(image="")) == []
+    assert "set the image" in DockerService().missing(_cfg(image=""))[0]
+
+
+async def test_without_the_wrapper_the_check_never_shells_out(monkeypatch):
+    called = []
+
+    async def problem():
+        called.append(1)
+        return None
+    monkeypatch.setattr(docker_service, "podman_problem", problem)
+    monkeypatch.setattr(podman, "WRAPPER", "/nonexistent/teamai-podman")
+    monkeypatch.setattr(docker_service, "_podman_status", docker_service._UNCHECKED)
+    why = await docker_service.podman_status(fresh=True)
+    assert "not set up" in why and podman.SETUP_HINT in why and called == []
+    assert DockerService().missing(_cfg()) == [why]
+
+
+def test_the_config_rejects_values_no_container_could_use():
+    for bad in ({"ports": [0]}, {"ports": [65536]}, {"start_timeout_s": 0}, {"memory_mb": 0}, {"cpus": 0},
+                {"expose": [{"port": 9000, "reach": "internet", "container_port": 8080}]}):
+        with pytest.raises(ValueError):
+            _cfg(**bad)
+
+
+def test_the_container_name_is_cut_to_63_and_sanitised():
+    assert container_name("i1", "r1", "web") == "teamai-i1-r1-web"
+    assert container_name("i1", "r1", "my node/2") == "teamai-i1-r1-my-node-2"
+    long = container_name("0123456789abcdef", "r" * 40, "n" * 40)
+    assert len(long) == 63 and long.startswith("teamai-0123456789abcdef-rrr")
+    # a later iteration of the node gets its own name, and so does each long node id, even when cut
+    assert container_name("i1", "r1", "web", 1) == "teamai-i1-r1-web"
+    assert container_name("i1", "r1", "web", 2) == "teamai-i1-r1-web-2"
+    names = {container_name("0123456789abcdef", "r" * 12, "n" * 40 + tail, i)
+             for tail in ("a", "b") for i in (1, 2)}
+    assert len(names) == 4 and all(len(n) == 63 for n in names)
+    assert all(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", n) for n in names)
+
+
+# --- runs, through a fake podman ---------------------------------------------
+
+@pytest.fixture
+def fake(tmp_path, monkeypatch, podman_ok):
+    state = tmp_path / "podman"
+    state.mkdir()
+    monkeypatch.setattr(docker_service, "podman_argv", lambda args: [PY, "-I", FAKE, str(state), *args])
+    yield state
+    for pids in state.glob("*.pid"):  # never leave a stand-in container behind
+        for pid in pids.read_text().split():
+            try:
+                os.kill(int(pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def _calls(state: Path) -> list[list[str]]:
+    log = state / "argv.log"
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def _connects(port: int) -> bool:
+    try:
+        socket.create_connection(("127.0.0.1", port), 1).close()
+        return True
+    except OSError:
+        return False
+
+
+@pytest.fixture
+async def setup(tmp_path):
+    store = RunStore(tmp_path / "runs.sqlite")
+    await store.open()
+    registry = Registry()
+    register_builtin(registry)
+    m = RunManager(registry, store, Catalog(Settings().models_yaml), _keys())
+    m.settings = Settings(data_dir=tmp_path / "data")
+    gate = CodeGate()
+    await gate.load(store)
+    m.code_gate = gate
+
+    async def approve_writes(*a, **kw):
+        return True, None
+    m.write_gate = approve_writes
+    services = ServiceManager(m, INSTALL)
+    m.service_manager = services
+    m.on_run_finished = services.on_run_finished
+    yield m, services
+    await m.shutdown()
+    await services.close()
+    await store.close()
+
+
+async def _start(m, config: dict):
+    wf = Workflow(name="D", slug="d", nodes=[Node(id="web", type="docker_service", config=config)], edges=[])
+    await m.code_gate.approve_workflow(wf, m.registry, "owner")
+    return await m.start(wf)
+
+
+async def _until(pred, timeout=30.0):
+    async with asyncio.timeout(timeout):
+        while not await pred():
+            await asyncio.sleep(0.05)
+
+
+async def _finished(m, run_id):
+    async def done():
+        return not m.is_live(run_id)
+    await _until(done)
+    return await m.run_store.get_run(run_id)
+
+
+async def _failures(m, run_id):
+    return [e.payload.get("error") for e in await m.run_store.events(run_id) if e.type == "node_failed"]
+
+
+def _host_port(calls) -> int:
+    [run] = [c for c in calls if c[:2] == ["run", "-d"]]
+    published = run[run.index("-p") + 1]
+    assert published.startswith("127.0.0.1:") and published.endswith(":8080")
+    return int(published.split(":")[1])
+
+
+async def test_a_container_that_never_listens_is_removed_and_the_node_fails(setup, fake):
+    m, _ = setup
+    began = time.monotonic()
+    record = await _start(m, {"image": IMAGE, "ports": [8080], "network": True, "start_timeout_s": 2,
+                              "env": {"MODE": "live"}, "command": ["serve", "--port", "8080"]})
+    run = await _finished(m, record.id)
+    assert run.status == "failed"
+    assert time.monotonic() - began < 15
+    [error] = await _failures(m, record.id)
+    # the stand-in forwarder accepts and closes at once: a bare connect would have counted as listening
+    assert error.startswith("the container did not listen on port 8080 within 2 s"), error
+    assert "starting the server" in error  # the tail of its logs
+    calls = _calls(fake)
+    name = container_name(INSTALL, record.id, "web")
+    assert calls[0] == ["image", "exists", IMAGE] and calls[1] == ["pull", IMAGE]  # missing: pulled first
+    [run_call] = [c for c in calls if c[:2] == ["run", "-d"]]
+    assert f"--label=teamai.install={INSTALL}" in run_call and run_call[run_call.index("--name") + 1] == name
+    assert run_call[-4:] == [IMAGE, "serve", "--port", "8080"] and ["-e", "MODE=live"] in [
+        run_call[i:i + 2] for i in range(len(run_call))]
+    assert ["rm", "-f", name] in calls
+    assert not await asyncio.to_thread(_connects, _host_port(calls))  # nothing left running
+
+
+async def test_stopping_the_run_while_the_container_starts_removes_it(setup, fake):
+    m, _ = setup
+    (fake / "image").touch()
+    record = await _start(m, {"image": IMAGE, "ports": [8080], "network": True, "start_timeout_s": 60})
+
+    async def created():
+        return any(c[0] == "run-done" for c in _calls(fake))
+    await _until(created)
+    await asyncio.sleep(0.5)  # well inside the readiness poll
+    began = time.monotonic()
+    await m.stop(record.id, "stopped by you")
+    run = await _finished(m, record.id)
+    assert run.status != "serving" and time.monotonic() - began < 15
+    calls = _calls(fake)
+    assert ["pull", IMAGE] not in calls  # present: no pull
+    assert ["rm", "-f", container_name(INSTALL, record.id, "web")] in calls
+    assert not await asyncio.to_thread(_connects, _host_port(calls))
+
+
+async def test_a_stop_during_run_d_waits_for_it_then_removes_the_container(setup, fake):
+    m, _ = setup
+    (fake / "image").touch()
+    (fake / "slow-run").touch()
+    record = await _start(m, {"image": IMAGE, "ports": [8080], "network": True, "start_timeout_s": 60})
+
+    async def running():
+        return any(c[:2] == ["run", "-d"] for c in _calls(fake))
+    await _until(running)
+    await m.stop(record.id, "stopped by you")
+    await _finished(m, record.id)
+    calls = _calls(fake)
+    name = container_name(INSTALL, record.id, "web")
+    # the remove comes after `run -d` created the container, never before it
+    assert calls.index(["run-done", name]) < calls.index(["rm", "-f", name]), calls
+    assert not await asyncio.to_thread(_connects, _host_port(calls))
+
+
+async def test_a_failed_run_fails_the_node_with_podmans_error(setup, fake):
+    m, _ = setup
+    (fake / "image").touch()
+    (fake / "fail-run").touch()
+    record = await _start(m, {"image": IMAGE, "ports": [8080], "network": True})
+    assert (await _finished(m, record.id)).status == "failed"
+    [error] = await _failures(m, record.id)
+    assert "no such entrypoint" in error and "126" in error, error
+    assert ["rm", "-f", container_name(INSTALL, record.id, "web")] in _calls(fake)
+
+
+async def test_a_listening_container_serves_and_a_crash_fails_the_node(setup, fake):
+    m, services = setup
+    (fake / "image").touch()
+    (fake / "listen").touch()
+    outside = _free_port()
+    record = await _start(m, {"image": IMAGE, "ports": [8080], "network": True,
+                              "expose": [{"port": outside, "reach": "machine", "container_port": 8080}]})
+
+    async def serving():
+        live = m._live.get(record.id)
+        if live is None:
+            raise AssertionError(f"the run ended: {await _failures(m, record.id)}")
+        return live.scheduler.status == "serving"
+    await _until(serving)
+    [started] = [e for e in await m.run_store.events(record.id) if e.type == "service_started"]
+    host = _host_port(_calls(fake))
+    assert started.payload["addresses"] == {"address": f"http://127.0.0.1:{host}",
+                                            "8080": f"http://127.0.0.1:{host}"}
+    assert await asyncio.to_thread(_connects, outside)  # the proxy reaches the container's host port
+    name = container_name(INSTALL, record.id, "web")
+    (fake / f"{name}.exit").write_text("3")
+    run = await _finished(m, record.id)
+    assert run.status == "failed"
+    assert await _failures(m, record.id) == ["the service exited with code 3"]
+    assert ["rm", "-f", name] in _calls(fake)
+
+
+class _Empty(BaseModel):
+    pass
+
+
+class _Sink(NodeType):
+    name = "sink"
+    title = "Sink"
+    family = "test"
+    inputs = [Port("events", "any")]
+    Config = _Empty
+
+    def __init__(self, seen: list):
+        self.seen = seen
+
+    async def run(self, ctx, inputs, config):
+        self.seen.append(inputs.get("events"))  # every launch, None included
+        return {}
+
+
+async def _serving(m, run_id):
+    async def serving():
+        live = m._live.get(run_id)
+        if live is None:
+            raise AssertionError(f"the run ended: {await _failures(m, run_id)}")
+        return live.scheduler.status == "serving"
+    await _until(serving)
+
+
+async def test_only_event_lines_reach_a_downstream_node(setup, fake):
+    m, services = setup
+    seen: list = []
+    m.registry.register(_Sink(seen))
+    (fake / "image").touch()
+    (fake / "listen").touch()
+    wf = Workflow(name="D", slug="d", nodes=[
+        Node(id="web", type="docker_service", config={"image": IMAGE, "ports": [8080], "network": True}),
+        Node(id="sink", type="sink")],
+        edges=[Edge(id="e", source="web", source_port="events", target="sink", target_port="events")])
+    await m.code_gate.approve_workflow(wf, m.registry, "owner")
+    record = await m.start(wf)
+    await _serving(m, record.id)
+    await asyncio.sleep(0.3)  # anything the node's own finish delivers has launched by now
+    (fake / "events.tmp").write_text('TEAMAI-EVENT {"n": 1}\nTEAMAI-EVENT {"n": 2}\n')
+    (fake / "events.tmp").rename(fake / "events")
+
+    async def both():
+        return len(seen) >= 2
+    await _until(both)
+    await asyncio.sleep(0.3)
+    await services.stop(record.id, "web", "stopped by you")
+    assert (await _finished(m, record.id)).status == "completed"
+    assert seen == [{"n": 1}, {"n": 2}]  # never once with None at the container's start
+
+
+async def test_logs_that_end_while_the_container_runs_fail_the_node(setup, fake):
+    m, _ = setup
+    (fake / "image").touch()
+    (fake / "listen").touch()
+    record = await _start(m, {"image": IMAGE, "ports": [8080], "network": True})
+    await _serving(m, record.id)
+    (fake / "logs-end").touch()  # `podman logs -f` ends; the container is still up
+    run = await _finished(m, record.id)
+    assert run.status == "failed"
+    [error] = await _failures(m, record.id)
+    assert "reading the service's output failed" in error and "logs ended" in error, error
+    assert ["rm", "-f", container_name(INSTALL, record.id, "web")] in _calls(fake)
+
+
+async def test_a_run_rechecks_podman_when_it_was_not_set_up(monkeypatch):
+    checks = []
+
+    async def problem():
+        checks.append(1)
+        return "rootless Podman is not set up; run: setup"
+    monkeypatch.setattr(docker_service, "podman_problem", problem)
+    monkeypatch.setattr(podman, "WRAPPER", PY)  # exists, so the check runs (faked above)
+    monkeypatch.setattr(docker_service, "_podman_status", "stale")
+    with pytest.raises(NodeError, match="not set up"):
+        await DockerService().run(SimpleNamespace(services=object()), {}, _cfg())
+    assert checks == [1]
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+# --- a real container ----------------------------------------------------------
+
+# busybox 1.37.0 (the multi-arch index on Docker Hub): small, and its httpd applet serves a folder.
+BUSYBOX = "docker.io/library/busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
+
+
+def _get(url: str) -> bytes:
+    with urllib.request.urlopen(url, timeout=5) as r:
+        return r.read()
+
+
+@pytest.mark.real_podman
+async def test_a_real_container_serves_through_its_loopback_port(setup, monkeypatch):
+    monkeypatch.setattr(docker_service, "_podman_status", docker_service._UNCHECKED)
+    if why := await docker_service.podman_status(fresh=True):
+        pytest.skip(why)
+    m, services = setup
+    record = await _start(m, {
+        "image": BUSYBOX, "ports": [8080], "network": True, "memory_mb": 64, "cpus": 0.5,
+        "start_timeout_s": 300,  # the first run pulls the image
+        "command": ["sh", "-c", "mkdir -p /w && echo hello from the container > /w/index.html && "
+                                "exec httpd -f -p 8080 -h /w"]})
+
+    async def serving():
+        live = m._live.get(record.id)
+        if live is None:
+            raise AssertionError(f"the run ended: {await _failures(m, record.id)}")
+        return live.scheduler.status == "serving"
+    await _until(serving, timeout=320)
+    [started] = [e for e in await m.run_store.events(record.id) if e.type == "service_started"]
+    address = started.payload["addresses"]["address"]
+    assert address.startswith("http://127.0.0.1:")
+    assert await asyncio.to_thread(_get, address) == b"hello from the container\n"
+    await services.stop(record.id, "web", "stopped by you")
+    assert (await _finished(m, record.id)).status == "completed"
+    assert not await asyncio.to_thread(_connects, int(address.rsplit(":", 1)[1]))
+    name = container_name(services.install_id, record.id, "web")
+    proc = await asyncio.create_subprocess_exec(
+        *podman.podman_argv(["ps", "-a", "--format", "{{.Names}}", "--filter", f"name={name}"]),
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    out, _ = await proc.communicate()
+    assert out.decode().strip() == ""

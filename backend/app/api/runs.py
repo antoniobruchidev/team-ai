@@ -69,7 +69,7 @@ async def start_run(slug: str, body: StartRequest, request: Request) -> dict:
         wf = request.app.state.workflow_store.load(slug)
     except FileNotFoundError:
         raise HTTPException(404, "workflow not found")
-    wf, issues = validate(wf, request.app.state.registry)
+    wf, issues = validate(wf, request.app.state.registry, for_run=True)
     if any(i.level == "error" for i in issues):
         raise HTTPException(400, {"issues": [i.model_dump() for i in issues]})
     if body.parent_run_id is not None:
@@ -79,6 +79,9 @@ async def start_run(slug: str, body: StartRequest, request: Request) -> dict:
             raise HTTPException(404, "parent run not found")
         if parent.workflow_slug != slug:
             raise HTTPException(404, "parent run not found")  # a run of another workflow
+    services = _services(request)  # a run holding a service refuses, waiting, paused or serving
+    if services is not None and any(services.has_services(live.run_id) for live in _manager(request).live_runs(slug)):
+        raise HTTPException(409, "a run of this workflow is serving: stop it first")
     try:
         record = await _manager(request).start(wf, **body.model_dump())
     except ValueError as exc:
@@ -112,7 +115,12 @@ async def get_run(run_id: str, request: Request) -> dict:
     events = await request.app.state.run_store.events(run_id)
     run_limits = getattr(request.app.state, "run_limits", None)
     return {"run": record.model_dump(), "events": [e.model_dump() for e in events],
-            "budget_ping": run_limits.open_ping(run_id) if run_limits is not None else None}
+            "budget_ping": run_limits.open_ping(run_id) if run_limits is not None else None,
+            "services": _services(request).services(run_id) if _services(request) is not None else []}
+
+
+def _services(request: Request):
+    return _manager(request).service_manager
 
 
 async def _control(request: Request, action: str, run_id: str, *args, **kwargs) -> None:
@@ -133,6 +141,17 @@ async def stop_run(
     else:
         reason = "stopped by you"
     await _control(request, "stop", run_id, reason)
+    return {}
+
+
+@router.post("/runs/{run_id}/services/{node_id}/stop", status_code=202,
+             dependencies=[Depends(require_write_for_run())])
+async def stop_service(run_id: str, node_id: str, request: Request, p: Principal = Depends(principal)) -> dict:
+    """Stop one service of a live run (the canvas's Stop service); the last one stopped ends the run."""
+    services = _services(request)
+    if services is None or not services.serves(run_id, node_id):
+        raise HTTPException(404, f"{node_id} is not a service of this run")
+    await services.stop(run_id, node_id, "stopped by the Operator" if p.kind == "operator" else "stopped by you")
     return {}
 
 
@@ -260,7 +279,7 @@ async def apply_to_run(
         wf = request.app.state.workflow_store.load(slug)
     except FileNotFoundError:
         raise HTTPException(404, "workflow not found")
-    wf, issues = validate(wf, request.app.state.registry)
+    wf, issues = validate(wf, request.app.state.registry, for_run=True)
     if any(i.level == "error" for i in issues):
         raise HTTPException(400, {"issues": [i.model_dump() for i in issues]})
     await _control(request, "apply", run_id, wf, p.kind)

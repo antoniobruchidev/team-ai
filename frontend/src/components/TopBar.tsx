@@ -30,16 +30,18 @@ function RunChip() {
   const done = useRun((s) => Object.values(s.nodes).filter((n) => n.status === 'done').length)
   const total = useWorkflow((s) => s.workflow?.nodes.length ?? 0)
   const stale = useRun((s) => s.connection === 'stale')
+  const endReason = useRun((s) => s.endReason)
   const live = isLive(status) && !stale
   const now = useNow(live)
   if (!run) return null
   const end = live ? now : (run.finished_at ?? now)
   const tone =
-    status === 'completed' ? 'ok' : status === 'failed' ? 'err' : live ? 'run' : 'muted'
+    status === 'completed' || status === 'serving' ? 'ok' : status === 'failed' ? 'err' : live ? 'run' : 'muted'
   return (
-    <span className={`chip chip-run-${tone}`} title={status ?? ''}>
+    <span className={`chip chip-run-${tone}`} title={endReason ? `${status}: ${endReason}` : (status ?? '')}>
       run #{shortId(run.id)} · {status}
       {stale ? ' (stale)' : ''} · {fmtElapsed(end - run.started_at)} · {done}/{total} nodes
+      {endReason && !live && <> · <span className="chip-run-reason">{endReason}</span></>}
     </span>
   )
 }

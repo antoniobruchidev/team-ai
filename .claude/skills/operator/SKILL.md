@@ -47,7 +47,9 @@ reach, test_id, config_schema?, secrets?, packages?, replaces?, new_providers?,
 timeout_minutes?, family?, variant?, family_description?)`,
 `propose_master_node(spec, why, reach, effect, test_id, box? or group_nodes?, draft_names?, group_names?, ...)` (see "Master nodes"),
 `propose_group(nodes, title, why)` (see "Master nodes"),
-`propose_registry(assign, families, reason)`, `propose_sites(service, sites, reason)` and
+`propose_registry(assign, families, reason)`, `propose_sites(service, sites, reason)`,
+`propose_service_stop(run_id, node_id, minutes, why)` (a timed stop of one service of a
+serving run, 1 to 10080 minutes after approval) and
 `propose_limits(budget_usd, ceiling_usd, reason)`. See "Building what the goal needs" and "Limits".
 
 Limits and history (read-only, so present in `monitor` too): `get_limits()`
@@ -506,6 +508,10 @@ again, since the library has changed, and rebuild your workflow with it.
 
 You never send a ticket anywhere. Sending to a repository or a Claude session
 is the owner's decision alone.
+
+## Services
+
+A Docker or App service node keeps its run live: the run shows "serving" until its last service stops, and the harness refuses a second run of that workflow meanwhile. Each service start asks the owner, so expect a wait. You stop services in two ways only: the whole run at once with `stop_run`, or one service with `propose_service_stop(run_id, node_id, minutes, why)` (1 to 10080 minutes), which the owner approves. The node's Stop service button is the owner's. A service prints `TEAMAI-EVENT <json>` lines to hand records to the nodes downstream.
 
 ## Live runs
 

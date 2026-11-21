@@ -31,4 +31,5 @@ include = ["app*"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
-markers = ["real_sandbox: runs code in the real sandbox (skipped where it is unavailable)"]
+markers = ["real_sandbox: runs code in the real sandbox (skipped where it is unavailable)",
+           "real_podman: runs a container under the operator's rootless Podman (skipped where it is not set up)"]
