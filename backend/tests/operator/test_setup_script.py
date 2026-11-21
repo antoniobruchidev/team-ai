@@ -1,3 +1,4 @@
+import os
 import platform
 import re
 import shutil
@@ -11,10 +12,12 @@ REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "scripts" / "setup-operator-user.sh"
 
 
-def print_sudoers(*extra: str) -> str:
-    """Runs the script in print mode: no root, nothing on the system changes."""
+def print_sudoers(*extra: str, root: Path | None = None) -> str:
+    """Runs the script in print mode: no root, nothing on the system changes. With `root`, the
+    script looks for installed copies under it instead of on the machine."""
+    env = None if root is None else {**os.environ, "SETUP_OPERATOR_TEST_ROOT": str(root)}
     r = subprocess.run(["bash", str(SCRIPT), "--print-sudoers", "--owner", "someone", *extra],
-                       capture_output=True, text=True, timeout=30)
+                       capture_output=True, text=True, timeout=30, env=env)
     assert r.returncode == 0, r.stderr
     return r.stdout
 
@@ -206,10 +209,10 @@ def test_a_failed_codex_copy_leaves_no_staging_dir(tmp_path):
     assert not (home / ".local" / "lib" / "codex").exists()
 
 
-def test_print_sudoers_with_podman_lists_the_wrapper():
+def test_print_sudoers_with_podman_lists_the_wrapper(tmp_path):
     out = print_sudoers("--podman")
     assert "someone ALL=(harness-operator) NOPASSWD: /usr/local/libexec/teamai-podman" in out.splitlines()
-    assert "podman" not in print_sudoers()
+    assert "podman" not in print_sudoers(root=tmp_path)  # an empty root: no wrapper installed
 
 
 def test_rerun_without_podman_keeps_its_rule_while_the_wrapper_exists(tmp_path):
