@@ -23,6 +23,7 @@ from app.github.watch import Watcher, live_check, startup_head
 from app.library.envs import LibraryEnvs
 from app.library.node import library_node_type
 from app.agents.profiles import ProfileStore
+from app.api.workflows import sync_box_files
 from app.library.proposals import ProposalService
 from app.library.registry_index import RegistryIndex
 from app.library.store import LibraryStore
@@ -196,6 +197,7 @@ async def lifespan(app: FastAPI):
         app.state.tester = tester
         proposal_service.tester = tester
         proposal_service.workflow_bus = app.state.workflow_bus
+        proposal_service.on_saved = lambda slug, wf: sync_box_files(app.state, slug, wf)
         try:
             await tester.recover()  # after mark_interrupted, so these wakes are not closed with the runs
             await tester.prune()

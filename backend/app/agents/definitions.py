@@ -3,9 +3,11 @@
 `harness_box`, holding a token bound to one workflow and one box. Box agents exist only for a
 Claude Code Operator, and only while it runs."""
 
+import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -24,7 +26,16 @@ NAME_MAX = 64
 
 
 def agent_name(slug: str, box: str) -> str:
-    return ("box-" + slug + "-" + box.replace(SEP, "-"))[:NAME_MAX]
+    """`box-<slug>-<box path, dots as dashes>` in Claude Code's alphabet (lowercase letters,
+    digits, single hyphens). One longer than 64 characters is cut and ends in a hash of the
+    whole name, so two cut names never meet."""
+    full = "box-" + slug + "-" + box.replace(SEP, "-")
+    name = re.sub(r"[^a-z0-9-]+", "-", full.lower())
+    name = re.sub(r"-{2,}", "-", name).strip("-")
+    if len(name) <= NAME_MAX:
+        return name
+    digest = hashlib.sha256(full.encode()).hexdigest()[:8]
+    return name[:NAME_MAX - len(digest) - 1].rstrip("-") + "-" + digest
 
 
 def _line(text: str) -> str:
@@ -70,18 +81,22 @@ def render(slug: str, box: str, title: str, agent: BoxAgent, profile, *, api_url
 
 def _title(wf: Workflow, path: str) -> str:
     """The box node's title, else its id."""
+    fallback = path.rsplit(SEP, 1)[-1]
+    ids = path.split(SEP)
     nodes: list[Node] = wf.nodes
-    node = None
-    for nid in path.split(SEP):
+    for depth, nid in enumerate(ids):
         node = next((n for n in nodes if n.id == nid), None)
         if node is None:
-            return path.rsplit(SEP, 1)[-1]
-        if node.type == GROUP_TYPE:
-            try:
-                nodes = InnerGraph.model_validate(node.config).nodes
-            except ValueError:
-                nodes = []
-    return node.title if node is not None and node.title else path.rsplit(SEP, 1)[-1]
+            return fallback
+        if depth == len(ids) - 1:
+            return node.title or fallback
+        if node.type != GROUP_TYPE:  # only groups are opened
+            return fallback
+        try:
+            nodes = InnerGraph.model_validate(node.config).nodes
+        except ValueError:
+            return fallback
+    return fallback
 
 
 class BoxAgentFiles:

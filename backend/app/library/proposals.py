@@ -399,6 +399,7 @@ class ProposalService:
         self.registry_index = registry_index  # library names -> registry family and variant
         self.tester = None  # the Tester: what the nodes inside a master node ask for
         self.workflow_bus = None  # tells the canvases when an approved master proposal moves a box
+        self.on_saved = None  # async (slug, wf): the box agents' files follow a workflow a proposal saved
         self.runs = None  # the RunManager: the live runs a service stop proposal names
         self.library_lock = library_lock or asyncio.Lock()  # one version published at a time
         self._deciding: set[int] = set()  # a double tap decides once
@@ -944,7 +945,13 @@ class ProposalService:
         if moved is not None and self.workflow_bus is not None:
             self.workflow_bus.publish(slug, {"type": "workflow_changed", "revision": moved.revision, "by": "owner",
                                              "workflow": moved.model_dump(mode="json")})
+        if moved is not None:
+            await self._saved(slug, moved)
         return {"type": master.type_key, "version": master.version}
+
+    async def _saved(self, slug: str, wf: Workflow) -> None:
+        if self.on_saved is not None:
+            await self.on_saved(slug, wf)
 
     async def _new_page(self, row: dict, page: str, versions: dict, plan: dict | None = None) -> None:
         """Stores the numbers a master proposal now publishes (and, given the plan, the changes
@@ -1088,7 +1095,7 @@ class ProposalService:
         await self.escalations.open(slug, head + clip(why, room), kind="proposal", ref=id)
         return {"id": id, "status": "pending"}
 
-    def _apply_group(self, row: dict) -> dict:
+    async def _apply_group(self, row: dict) -> dict:
         """Groups the nodes in the workflow as it is at approval; a node gone since is a reject."""
         slug = row["workflow_slug"]
         stored = self._load(slug)
@@ -1101,6 +1108,7 @@ class ProposalService:
         if self.workflow_bus is not None:
             self.workflow_bus.publish(slug, {"type": "workflow_changed", "revision": wf.revision, "by": "owner",
                                              "workflow": wf.model_dump(mode="json")})
+        await self._saved(slug, wf)
         return {"box": box}
 
     def _serving_node(self, slug: str, proposal: ServiceStopProposal) -> str:
@@ -1627,7 +1635,7 @@ class ProposalService:
         if row["kind"] == "master":
             return await self._apply_master(row, versions=versions, page=page)
         if row["kind"] == "group":
-            return self._apply_group(row)
+            return await self._apply_group(row)
         if row["kind"] == "service_stop":
             return self._apply_service_stop(row)
         proposal = _StoredNodeProposal.model_validate(row["body"])

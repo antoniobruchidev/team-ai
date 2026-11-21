@@ -1,5 +1,6 @@
 """Box agents as Claude Code subagent files, each with its own scoped MCP server and token."""
 
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -24,7 +25,26 @@ def _front(text: str) -> tuple[dict, str]:
 
 def test_agent_name_joins_and_cuts():
     assert agent_name("orders", "g1.svc") == "box-orders-g1-svc"
-    assert len(agent_name("s" * 50, "b" * 50)) == 64
+    # Claude Code's alphabet: lowercase letters, digits, single hyphens
+    assert agent_name("My_Flow.v2", "Box.A__b") == "box-my-flow-v2-box-a-b"
+    assert agent_name("x--", "-y") == "box-x-y"
+    # cut names end in a hash of the whole name: these two share their first 64 characters
+    one, two = agent_name("s" * 70, "a"), agent_name("s" * 70, "b")
+    assert len(one) == len(two) == 64 and one != two and one.startswith("box-sss")
+    for name in (one, two):
+        assert re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name)
+
+
+def test_title_opens_groups_only():
+    inner = {"nodes": [{"id": "s", "type": "text", "title": "Inner"}], "edges": [], "inputs": [], "outputs": []}
+    wf = Workflow(name="o", slug="o", edges=[], nodes=[
+        Node(id="g", type="group", title="G", config=inner),
+        Node(id="m", type="lib:x@1", title="M", config=inner),
+    ])
+    assert definitions._title(wf, "g") == "G"
+    assert definitions._title(wf, "g.s") == "Inner"
+    assert definitions._title(wf, "m.s") == "s"  # a non-group mid-path: the id
+    assert definitions._title(wf, "nope.s") == "s"
 
 
 def test_render_has_inline_server_and_wildcard_tools_and_no_token(tmp_path):
