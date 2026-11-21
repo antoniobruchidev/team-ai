@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
-import { api } from '../api/client'
+import { useEffect, useId, useMemo, useState } from 'react'
+import { api, type BoxData } from '../api/client'
+import { useOperator } from '../store/operator'
 import { isLive, lastNodeRow, useRun } from '../store/run'
 import { GROUP_TYPE, insideCount, isBox } from '../store/flow'
 import { BOX_SEP, boxKey, boxName, useWorkflow } from '../store/workflow'
-import type { LastRun, NodeHistoryEntry, NodeTypeInfo, PortInfo, WfNode } from '../types'
+import type { AgentProfile, LastRun, NodeHistoryEntry, NodeTypeInfo, PortInfo, WfNode } from '../types'
 import OutputView from './OutputView'
 import { fmtClock, fmtCost, fmtDuration, shortId } from './runpanel/format'
 import SaveToLibrary from './SaveToLibrary'
@@ -180,10 +181,99 @@ function FootStats({ nodeId }: { nodeId: string }) {
 
 const portList = (ports: PortInfo[] | undefined) => (ports ?? []).map((p) => `${p.name} (${p.type})`).join(', ') || 'none'
 
+const AGENT_NEEDS_CLAUDE = 'Box agents need a Claude Code Operator.'
+
+/** The box's agent: the profile it acts under (or none) and the owner's instructions. Saved with
+ * the workflow like any node edit. */
+function AgentSection({ node }: { node: WfNode }) {
+  const id = useId()
+  const setAgent = useWorkflow((s) => s.setAgent)
+  const slug = useWorkflow((s) => s.workflow?.slug)
+  const operatorAgent = useOperator((s) => s.status?.agent)
+  const [profiles, setProfiles] = useState<AgentProfile[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    api.agentProfiles().then(
+      (p) => !cancelled && setProfiles(p),
+      (err: unknown) => !cancelled && setError(err instanceof Error ? err.message : String(err)),
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [])
+  useEffect(() => {
+    // The Operator node's card polls the status; without one on screen, read it once.
+    if (slug && !useOperator.getState().status) void useOperator.getState().load(slug)
+  }, [slug])
+  const agent = node.agent
+  const names = (profiles ?? []).map((p) => p.name)
+  if (agent && !names.includes(agent.profile)) names.push(agent.profile) // a profile gone since: still shown
+  return (
+    <div className="sf-field" role="group" aria-label="Agent">
+      <div className="sf-label">Agent</div>
+      <label className="sf-label" htmlFor={`${id}-profile`}>
+        Profile
+      </label>
+      <select
+        id={`${id}-profile`}
+        className="sf-input"
+        value={agent?.profile ?? ''}
+        onChange={(e) =>
+          setAgent(node.id, e.target.value ? { profile: e.target.value, instructions: agent?.instructions ?? '' } : null)
+        }
+      >
+        <option value="">No agent</option>
+        {names.map((n) => (
+          <option key={n} value={n}>
+            {n}
+          </option>
+        ))}
+      </select>
+      <label className="sf-label" htmlFor={`${id}-instructions`}>
+        Instructions
+      </label>
+      <textarea
+        id={`${id}-instructions`}
+        className="sf-input"
+        maxLength={4000}
+        disabled={!agent}
+        placeholder={agent ? 'What this box\'s agent should look after…' : 'Pick a profile first'}
+        value={agent?.instructions ?? ''}
+        onChange={(e) => agent && setAgent(node.id, { profile: agent.profile, instructions: e.target.value })}
+      />
+      {operatorAgent && operatorAgent !== 'claude_code' && <div className="insp-muted">{AGENT_NEEDS_CLAUDE}</div>}
+      {error && <div className="sf-error">{error}</div>}
+    </div>
+  )
+}
+
+/** A published box's registry name as the backend reads it, tagged with its saved agent's profile. */
+function useRegistryName(node: WfNode, info: NodeTypeInfo | undefined): string {
+  const slug = useWorkflow((s) => s.workflow?.slug ?? '')
+  const revision = useWorkflow((s) => s.revision) // a saved agent change retags it
+  const [box, setBox] = useState<BoxData | null>(null)
+  const published = node.type !== GROUP_TYPE
+  useEffect(() => {
+    if (!published || !slug) return
+    let cancelled = false
+    api.box(slug, node.id).then(
+      (b) => !cancelled && setBox(b),
+      () => {}, // keep the registry's untagged name
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [published, slug, node.id, revision])
+  if (!published) return 'not published'
+  return box?.registry_name ?? info?.library?.registry_name ?? node.type
+}
+
 /** A box on the canvas: what it is and what it holds, never its inner graph as a form. The inside
  * is for looking only, from Open. */
 function BoxSummary({ node, info, ports }: { node: WfNode; info: NodeTypeInfo | undefined; ports: { inputs: PortInfo[]; outputs: PortInfo[] } | undefined }) {
   const openBox = useWorkflow((s) => s.openBox)
+  const registryName = useRegistryName(node, info)
   return (
     <div className="sf" aria-label="Box summary">
       <div className="sf-field">
@@ -192,7 +282,7 @@ function BoxSummary({ node, info, ports }: { node: WfNode; info: NodeTypeInfo | 
       </div>
       <div className="sf-field">
         <div className="sf-label">Registry</div>
-        <div>{node.type === GROUP_TYPE ? 'not published' : (info?.library?.registry_name ?? node.type)}</div>
+        <div>{registryName}</div>
       </div>
       <div className="sf-field">
         <div>{`${insideCount(node, info)} inside`}</div>
@@ -201,6 +291,7 @@ function BoxSummary({ node, info, ports }: { node: WfNode; info: NodeTypeInfo | 
         <div>{`Inputs: ${portList(ports?.inputs)}`}</div>
         <div>{`Outputs: ${portList(ports?.outputs)}`}</div>
       </div>
+      <AgentSection node={node} />
       <div className="insp-muted">The inside is read-only: open the box to look at it.</div>
       <div className="insp-actions">
         <button onClick={() => void openBox(node.id)}>Open</button>

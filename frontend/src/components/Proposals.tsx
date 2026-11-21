@@ -2,11 +2,13 @@ import { Fragment, useEffect, useState } from 'react'
 import { ApiError, api } from '../api/client'
 import { useApprovals } from '../store/approvals'
 import { useWorkflow } from '../store/workflow'
-import type { LibrarySpec, MasterDraft, Proposal, ProposalService, ProviderFields, ServicesResponse, TestRecord } from '../types'
+import type { BoxAgent, LibrarySpec, MasterDraft, Proposal, ProposalService, ProviderFields, ServicesResponse, TestRecord } from '../types'
 import CodeEditor from './CodeEditor'
 import { lineDiff } from './lineDiff'
 import { NetworkLines, networkLines, networkLinesOfTexts } from './NetworkLines'
 import { dollars, servicePrice } from './settings/prices'
+import { ACTION_LABELS, EVERY_PROFILE_READS } from './settings/AgentsTab'
+import { shortId } from './runpanel/format'
 import TestResults from './TestResults'
 import { useServices } from '../store/services'
 
@@ -198,6 +200,10 @@ function what(p: Proposal): string {
   if (p.kind === 'registry') return 'sort library nodes into the registry'
   if (p.kind === 'sites') return `Sites of ${p.body.service}`
   if (p.kind === 'group') return `group ${p.body.nodes?.length ?? 0} nodes into ${p.body.title}`
+  if (p.kind === 'box_agent')
+    return p.body.profile ? `give box ${p.body.node} the agent ${p.body.profile}` : `remove the agent of box ${p.body.node}`
+  if (p.kind === 'profile') return `profile ${p.body.name}: ${p.body.actions?.join(', ') || 'read only'}`
+  if (p.kind === 'service_stop') return `stop service ${p.body.node_id} in ${p.body.minutes} min`
   const { spec, replaces, node_id } = p.body
   if (p.kind === 'master' && spec)
     return replaces == null
@@ -394,6 +400,88 @@ function GroupFacts({ proposal }: { proposal: Proposal }) {
   )
 }
 
+const boxAgentOf = (v: unknown): BoxAgent | null =>
+  v && typeof v === 'object' && !Array.isArray(v) && typeof (v as BoxAgent).profile === 'string' ? (v as BoxAgent) : null
+
+/** A box agent proposal: the box, the profile its agent gets (or none), the instructions and what it replaces. */
+function BoxAgentFacts({ proposal }: { proposal: Proposal }) {
+  const { node, profile = null, instructions = '', why } = proposal.body
+  const was = boxAgentOf(proposal.body.was)
+  return (
+    <>
+      <div className="pp-title">{what(proposal)}</div>
+      <dl className="pp-facts">
+        <dt>Workflow</dt>
+        <dd>{proposal.workflow_slug}</dd>
+        <dt>Box</dt>
+        <dd>{node}</dd>
+        <dt>Profile</dt>
+        <dd>
+          {profile ?? 'no agent'}
+          <Was now={profile ?? 'no agent'} before={was ? was.profile : 'no agent'} />
+        </dd>
+        <dt>Instructions</dt>
+        <dd>{profile ? <pre className="insp-ro-value">{instructions || 'none'}</pre> : 'none'}</dd>
+        <dt>Why</dt>
+        <dd>{why}</dd>
+      </dl>
+    </>
+  )
+}
+
+const actionList = (label: string, actions: string[]) => (
+  <ul aria-label={label} className="pp-sites">
+    {actions.length ? actions.map((a) => <li key={a}>{ACTION_LABELS[a] ?? a}</li>) : <li>read only</li>}
+  </ul>
+)
+
+/** A profile proposal: the actions it would allow, against those it had, and why. */
+function ProfileFacts({ proposal }: { proposal: Proposal }) {
+  const { name, actions = [], why } = proposal.body
+  const was = Array.isArray(proposal.body.was) ? proposal.body.was : null
+  return (
+    <>
+      <div className="pp-title">{what(proposal)}</div>
+      <dl className="pp-facts">
+        <dt>Workflow</dt>
+        <dd>{proposal.workflow_slug}</dd>
+        <dt>Profile</dt>
+        <dd>{name}</dd>
+        <dt>May</dt>
+        <dd>{actionList('May', actions)}</dd>
+        <dt>Had</dt>
+        <dd>{was ? actionList('Had', was) : 'a new profile'}</dd>
+        <dt>Reads</dt>
+        <dd>{EVERY_PROFILE_READS}</dd>
+        <dt>Why</dt>
+        <dd>{why}</dd>
+      </dl>
+    </>
+  )
+}
+
+/** A service stop proposal: the service of a live run and how long after approval it stops. */
+function ServiceStopFacts({ proposal }: { proposal: Proposal }) {
+  const { node_id, run_id, minutes, why } = proposal.body
+  return (
+    <>
+      <div className="pp-title">{what(proposal)}</div>
+      <dl className="pp-facts">
+        <dt>Workflow</dt>
+        <dd>{proposal.workflow_slug}</dd>
+        <dt>Service</dt>
+        <dd>{node_id}</dd>
+        <dt>Run</dt>
+        <dd>{run_id ? `#${shortId(run_id)}` : '–'}</dd>
+        <dt>Stops</dt>
+        <dd>{`${minutes} min after you approve`}</dd>
+        <dt>Why</dt>
+        <dd>{why}</dd>
+      </dl>
+    </>
+  )
+}
+
 /** The test a node proposal passed, or why there is none to show. */
 /** A master proposal: the versions its approval publishes, every change it makes inside the box, what moves in
  * the workflow, its services and test. */
@@ -565,6 +653,12 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
         <SitesFacts proposal={proposal} />
       ) : proposal.kind === 'group' ? (
         <GroupFacts proposal={proposal} />
+      ) : proposal.kind === 'box_agent' ? (
+        <BoxAgentFacts proposal={proposal} />
+      ) : proposal.kind === 'profile' ? (
+        <ProfileFacts proposal={proposal} />
+      ) : proposal.kind === 'service_stop' ? (
+        <ServiceStopFacts proposal={proposal} />
       ) : (
         <>
           <dl className="pp-facts">

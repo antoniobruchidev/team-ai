@@ -1,4 +1,6 @@
 import type {
+  AgentProfile,
+  BoxAgent,
   GitHubStatus,
   InnerGraph,
   LastRun,
@@ -100,7 +102,9 @@ export interface BoxData {
   type: string
   title: string
   published: boolean
+  /** A published box's registry name, tagged with its agent's profile (`orders[docker][v2][watch]`). */
   registry_name: string | null
+  agent?: BoxAgent | null
   optional: string[]
   graph: InnerGraph
 }
@@ -196,6 +200,13 @@ export const api = {
     request<{ workflow: Workflow }>('POST', `/api/workflows/${enc(slug)}/ungroup`, { node }),
   /** A box's inside; `path` is its id, or a dotted path to a box nested in boxes (`outer.inner`). */
   box: (slug: string, path: string) => request<BoxData>('GET', `/api/workflows/${enc(slug)}/box/${enc(path)}`),
+  agentProfiles: () =>
+    request<{ profiles: AgentProfile[] }>('GET', '/api/agent-profiles').then((r) => r.profiles),
+  /** Creates or replaces a profile; a refused name or action comes back as the server's message. */
+  putAgentProfile: (name: string, actions: string[]) =>
+    request<AgentProfile>('PUT', `/api/agent-profiles/${enc(name)}`, { actions }),
+  /** Refused (409) while a box's agent uses the profile. */
+  deleteAgentProfile: (name: string) => request<{ deleted: string }>('DELETE', `/api/agent-profiles/${enc(name)}`),
   startRun: (slug: string, opts: StartRunOptions = {}) =>
     request<RunRecord>('POST', `/api/workflows/${enc(slug)}/runs`, opts),
   run: (id: string) => request<RunDetail>('GET', `/api/runs/${enc(id)}`),

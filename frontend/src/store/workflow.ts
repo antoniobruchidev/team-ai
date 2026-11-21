@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { ApiError, api, type BoxData } from '../api/client'
 import { connectWorkflow, type RunConnection } from '../api/ws'
 import type {
+  BoxAgent,
   InnerGraph,
   NodeTypeInfo,
   PortInfo,
@@ -57,6 +58,8 @@ export interface WorkflowState {
   retypeNode: (id: string, type: string, config?: Record<string, unknown>) => void
   setTitle: (id: string, title: string) => void
   setNotes: (id: string, notes: string) => void
+  /** Gives a box its agent, or (null) removes it; saved with the workflow like any node edit. */
+  setAgent: (id: string, agent: BoxAgent | null) => void
   connect: (edge: EdgeRequest) => boolean
   removeEdge: (id: string) => void
   toggleBack: (id: string) => void
@@ -638,6 +641,20 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     setTitle: (id, title) => patchNode(id, { title }),
 
     setNotes: (id, notes) => patchNode(id, { notes }),
+
+    setAgent: (id, agent) => {
+      if (locked()) return
+      const node = get().workflow?.nodes.find((n) => n.id === id)
+      if (!node || deepEqual(node.agent ?? null, agent)) return
+      edit((w) => ({
+        ...w,
+        nodes: w.nodes.map((n) => {
+          if (n.id !== id) return n
+          const { agent: _old, ...rest } = n // removed: the saved node has no agent key
+          return agent ? { ...rest, agent: { ...agent } } : rest
+        }),
+      }))
+    },
 
     connect: (req) => {
       const wf = get().workflow
