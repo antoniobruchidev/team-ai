@@ -53,7 +53,7 @@ describe('AgentsTab', () => {
     expect(watch.getByRole('checkbox', { name: 'Restart its service' })).not.toBeChecked()
     expect(watch.getByRole('checkbox', { name: 'Stop its service' })).not.toBeChecked()
     expect(screen.getByRole('group', { name: 'ops' })).toBeInTheDocument()
-    expect(screen.getByText("Every profile can read its box's runs, logs, inside, service logs and test results.")).toBeInTheDocument()
+    expect(screen.getByText("Every profile can read its box's runs, logs, inside and service logs.")).toBeInTheDocument()
   })
 
   it('saves the ticked actions of one profile', async () => {

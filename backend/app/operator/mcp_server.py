@@ -247,7 +247,7 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
     ),
     "list_profiles": (
         "The permission profiles a box agent can have, and every action a profile can allow. Every "
-        "profile may read its box's runs, logs, inside, service logs and test results; actions are what it may do beyond.",
+        "profile may read its box's runs, logs, inside and service logs; actions are what it may do beyond.",
         _schema(), False),
     "propose_box_agent": (
         "Ask the owner to give a box of this workflow an agent, change it, or remove it (profile null). "
@@ -899,11 +899,16 @@ BOX_TOOLS: dict[str, tuple[str, dict, str | None]] = {
     "get_run": ("One run record, your box's slice of it.", _schema({"run_id": _STR}, ("run_id",)), None),
     "service_logs": ("The logs of a running service in your box. A step that is no service has none: its output and errors are in the run's events (get_run).",
                      _schema(_RUN_NODE, ("run_id", "node_id")), None),
-    "get_test": ("How one test of your box ended (its status, outputs and checks), by the id "
-                 "run_box_tests answered with.", _schema({"id": _INT}, ("id",)), None),
     "rerun_step": ("Re-run one step of a run on your box.",
                    _schema(_RUN_NODE, ("run_id", "node_id")), "rerun_step"),
-    "run_box_tests": ("Run your box's tests.", _schema(), "run_tests"),
+    "run_box_tests": ("Run your box's tests again (those that passed last time). Answers how many "
+                      "started; read how they went with test_summary.", _schema(), "run_tests"),
+    "test_summary": ("How your latest run_box_tests batch stands: passed, failed, error, running "
+                     "(waiting and not_run when any).", _schema(), "run_tests"),
+    "list_failures": ("The failed tests of your latest batch, by which outputs failed, and the errors, "
+                      "by their last line.", _schema(), "run_tests"),
+    "get_test_failure": ("One failed test: its failing checks (expected and actual, cut short), its "
+                         "error and the end of its log.", _schema({"id": _INT}, ("id",)), "run_tests"),
     "restart_service": ("Restart your box's service in a run.",
                         _schema(_RUN_NODE, ("run_id", "node_id")), "restart_service"),
     "stop_service": ("Stop your box's service in a run, saying why.",
@@ -964,8 +969,14 @@ class BoxMcp(HarnessMcp):
     async def tool_rerun_step(self, run_id: str, node_id: str):
         return await self._req("POST", f"/api/agent/runs/{self._id(run_id)}/rerun", json={"node": node_id})
 
-    async def tool_get_test(self, id: int):
-        return await self._req("GET", f"/api/agent/tests/{int(id)}")
+    async def tool_test_summary(self):
+        return await self._req("GET", "/api/agent/tests/summary")
+
+    async def tool_list_failures(self):
+        return await self._req("GET", "/api/agent/tests/failures")
+
+    async def tool_get_test_failure(self, id: int):
+        return await self._req("GET", f"/api/agent/tests/{int(id)}/failure")
 
     async def tool_run_box_tests(self):
         return await self._req("POST", "/api/agent/tests")

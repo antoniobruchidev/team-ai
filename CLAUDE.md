@@ -33,4 +33,4 @@ Stage 2a plan to a local session. (That plan is a historical record; the Operato
 
 ## Current work
 
-Run budget, ceiling and RunPod pods (PR pending); next: let a cloud session reach the owner.
+Box agents (Part 2 of the 2026-11-20 spec) merged in PR #35; next: Part 3 (agent steps) of that spec, or ticket 37 (draft tests reach only catalog sites).

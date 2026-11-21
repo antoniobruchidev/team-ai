@@ -538,10 +538,13 @@ the Claude Code Operator.
   with. Errors
   and connections reach you rate limited: the first at once, then a summary at most once a
   minute (connections every five minutes, with up to five sample addresses).
-- **What the agent can do.** Every agent reads its box's runs, logs, inside, service logs and test results (`get_test` with an id `run_box_tests` gave).
+- **What the agent can do.** Every agent reads its box's runs, logs, inside and service logs.
   Beyond that it holds only the actions of its profile: `rerun_step`, `run_tests`,
   `restart_service`, `stop_service`. The harness checks each call against the profile as
-  stored then, whatever the agent's instructions say.
+  stored then, whatever the agent's instructions say. `run_tests` also brings three short
+  reads of the latest batch: `test_summary` (counts), `list_failures` (which tests failed, by
+  output or error line) and `get_test_failure` (one test's failing checks, cut short). A
+  test's full record never reaches the agent: a big box's would fill its context.
 - **The agent reports back.** Anything beyond its profile comes to you in its report. Never
   do it on your own: propose it (a code or setting change with `propose_code`, a new port
   with `propose_sites`).

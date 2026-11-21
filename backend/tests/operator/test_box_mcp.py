@@ -5,7 +5,7 @@ import pytest
 
 from app.operator.mcp_server import BOX_TOOLS, BoxMcp, _token
 
-READ = ["get_box", "list_runs", "get_run", "service_logs", "get_test"]
+READ = ["get_box", "list_runs", "get_run", "service_logs"]
 
 
 def _mcp(actions, seen=None, fail=None):
@@ -28,6 +28,11 @@ async def test_box_mode_lists_only_allowed_tools():
     # narrowed profile shows on the next call
     mcp.api = _mcp([]).api
     assert [t["name"] for t in await mcp._tool_list()] == READ
+
+
+async def test_the_test_result_tools_come_with_run_tests():
+    names = [t["name"] for t in await _mcp(["run_tests"])._tool_list()]
+    assert names == [*READ, "run_box_tests", "test_summary", "list_failures", "get_test_failure"]
 
 
 async def test_calls_map_to_routes():
@@ -73,7 +78,9 @@ CASES = [
     ("service_logs", {"run_id": "r1", "node_id": "a/b"}, "GET", "/api/agent/runs/r1/services/a%2Fb/logs", None),
     ("rerun_step", {"run_id": "r1", "node_id": "b1.a"}, "POST", "/api/agent/runs/r1/rerun", {"node": "b1.a"}),
     ("run_box_tests", {}, "POST", "/api/agent/tests", None),
-    ("get_test", {"id": 11}, "GET", "/api/agent/tests/11", None),
+    ("test_summary", {}, "GET", "/api/agent/tests/summary", None),
+    ("list_failures", {}, "GET", "/api/agent/tests/failures", None),
+    ("get_test_failure", {"id": 11}, "GET", "/api/agent/tests/11/failure", None),
     ("restart_service", {"run_id": "r1", "node_id": "b1.a"}, "POST", "/api/agent/runs/r1/services/b1.a/restart", None),
     ("stop_service", {"run_id": "r1", "node_id": "a/b", "reason": "x"}, "POST",
      "/api/agent/runs/r1/services/a%2Fb/stop", {"reason": "x"}),

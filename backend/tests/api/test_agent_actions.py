@@ -142,7 +142,7 @@ def test_each_action_needs_its_profile_entry(flow, submitted):
 
     r = calls["run_tests"]()
     assert r.status_code == 200, r.text
-    assert r.json() == {"tests": [{"id": 101, "status": "running"}]}
+    assert r.json() == {"started": 1}
     assert [s for s, _ in submitted] == ["flow"]
 
 
@@ -229,15 +229,102 @@ def test_the_test_a_master_was_published_on_counts_for_its_version(flow, submitt
         ({"library": {"name": "loud", "version": 1}}, {"text": "hi"})]
 
 
-def test_an_agent_reads_the_result_of_its_boxs_tests_only(flow):
+@pytest.fixture
+def batch(flow, monkeypatch):
+    """Each submission stores a running test of loud v1, as the tester would, without running it.
+    Returns `end(id, status, **fields)`, which records how a test ended."""
+    store = flow.app.state.run_store
+    refuse = []
+
+    async def submit(slug, request):
+        if refuse:
+            raise TestError(refuse.pop())
+        body = request.model_dump(mode="json", by_alias=True, exclude_unset=True)
+        return {"id": await store.test_add(slug, body, None, "running"), "status": "running"}
+
+    monkeypatch.setattr(flow.app.state.tester, "submit", submit)
+
+    def end(id, status, **fields):
+        flow.portal.call(lambda: store.test_update(id, status=status, finished_at=time.time(), **fields))
+
+    end.refuse = refuse
+    return end
+
+
+def _check(output, ok, actual="HI", expected="HI"):
+    return {"output": output, "expected": {"equals": expected}, "actual": actual, "ok": ok, "note": ""}
+
+
+def _started(flow, *inputs, headers=None):
+    for text in inputs:
+        _passed(flow, inputs={"text": text})
+    r = flow.post("/api/agent/tests", headers=headers or _agent(flow, "m"))
+    assert r.status_code == 200, r.text
+    rows = flow.portal.call(flow.app.state.run_store.test_list, "flow")
+    return r.json(), sorted(row["id"] for row in rows if row["status"] == "running")
+
+
+def test_run_box_tests_answers_a_count(flow, batch):
+    batch.refuse.append("5 tests of flow are running or waiting already: wait for one to end")
+    answer, ids = _started(flow, "a", "b")
+    assert answer == {"started": 1, "not_run": 1,
+                      "why": "5 tests of flow are running or waiting already: wait for one to end"}
+    assert len(ids) == 1
+
+
+def test_the_summary_counts_the_latest_batch(flow, batch):
     h = _agent(flow, "m")
-    mine = _passed(flow)
-    r = flow.get(f"/api/agent/tests/{mine}", headers=h)
-    assert r.status_code == 200 and r.json()["status"] == "passed" and r.json()["id"] == mine
-    draft = _passed(flow, spec=flow.app.state.library.get("loud", 1).spec)  # not a test of the version
-    assert flow.get(f"/api/agent/tests/{draft}", headers=h).status_code == 403
-    assert flow.get(f"/api/agent/tests/{mine}", headers=_agent(flow)).status_code == 403  # b1: not published
-    assert flow.get("/api/agent/tests/999", headers=h).status_code == 404
+    r = flow.get("/api/agent/tests/summary", headers=h)
+    assert (r.status_code, r.json()["detail"]) == (404, "no box tests started since TeamAI started: run_box_tests first")
+    answer, (a, b, c, d) = _started(flow, "a", "b", "c", "d", headers=h)
+    assert answer == {"started": 4}
+    batch(a, "passed", checks=[_check("out", True)])
+    batch(b, "failed", checks=[_check("out", False, actual="no")])
+    batch(c, "error", error="boom")
+    assert flow.get("/api/agent/tests/summary", headers=h).json() == {
+        "passed": 1, "failed": 1, "error": 1, "running": 1}
+    batch(d, "rejected")
+    assert flow.get("/api/agent/tests/summary", headers=h).json() == {
+        "passed": 1, "failed": 1, "error": 1, "running": 0, "not_run": 1}
+    # another box's agent has no batch of its own
+    assert flow.get("/api/agent/tests/summary", headers=_agent(flow)).status_code == 404
+
+
+def test_list_failures_names_only_what_failed(flow, batch):
+    h = _agent(flow, "m")
+    _, (a, b, c) = _started(flow, "a", "b", "c", headers=h)
+    batch(a, "passed", checks=[_check("out", True)])
+    batch(b, "failed", checks=[_check("out", False, actual="no"), _check("len", True)])
+    batch(c, "error", error="Traceback (most recent call last):\n  ...\nValueError: boom")
+    assert flow.get("/api/agent/tests/failures", headers=h).json() == {"failures": [
+        {"id": b, "failed": ["out"]},
+        {"id": c, "error": "ValueError: boom"},
+    ]}
+
+
+def test_a_failure_shows_only_its_failing_checks_cut_short(flow, batch):
+    h = _agent(flow, "m")
+    _, (a,) = _started(flow, "a", headers=h)
+    batch(a, "failed", checks=[_check("out", False, actual="x" * 50_000), _check("len", True)],
+          outputs={"out": "x" * 50_000}, log="\n".join(f"line {i}" for i in range(100)))
+    r = flow.get(f"/api/agent/tests/{a}/failure", headers=h)
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert len(r.content) < 2000
+    assert set(got) == {"id", "status", "checks", "log"} and got["status"] == "failed"
+    [check] = got["checks"]
+    assert check["output"] == "out" and check["expected"] == {"equals": "HI"}
+    assert check["actual"].startswith("xxx") and check["actual"].endswith("… (50000 characters)")
+    assert got["log"].splitlines() == [f"line {i}" for i in range(80, 100)]
+
+
+def test_a_failure_of_another_box_or_workflow_is_refused(flow, batch):
+    h = _agent(flow, "m")
+    _, (a,) = _started(flow, "a", headers=h)
+    draft = _passed(flow, spec=flow.app.state.library.get("loud", 1).spec)  # no test of the version
+    assert flow.get(f"/api/agent/tests/{draft}/failure", headers=h).status_code == 403
+    assert flow.get(f"/api/agent/tests/{a}/failure", headers=_agent(flow)).status_code == 403  # b1: not published
+    assert flow.get("/api/agent/tests/999/failure", headers=h).status_code == 404
 
 
 def _mode(client, mode):
