@@ -235,6 +235,24 @@ async def test_a_crash_after_start_fails_the_node_and_leaves_nothing_running(set
     await services.stop(record.id, "svc", "late")  # unknown now: a no-op
 
 
+async def test_a_signal_teamai_did_not_send_stops_the_run_instead_of_failing_it(setup):
+    """Restarting the backend sends SIGTERM to its process group, the sandbox's client too: the service
+    ends with -15 before TeamAI's own shutdown stops it. That is a stop, not a crash."""
+    m, services, prepared, exposed, _ = setup
+    svc = prepared["svc"] = FakeService()
+    record = await m.start(_wf("svc", sink=False))
+    await _serving(m, record.id)
+
+    svc.exit.set_result(-15)
+    run = await _finished(m, record.id)
+    assert run.status == "stopped"
+    assert run.stop_reason == "the service was stopped from outside TeamAI (signal SIGTERM)"
+    assert not await _events(m, record.id, "node_failed")
+    assert [e.payload["reason"] for e in await _events(m, record.id, "service_stopped", "svc")] == [
+        "the service was stopped from outside TeamAI (signal SIGTERM)"]
+    assert not services.has_services(record.id)
+
+
 async def test_the_run_ending_stops_its_services(setup):
     m, services, prepared, exposed, _ = setup
     svc = prepared["svc"] = FakeService()

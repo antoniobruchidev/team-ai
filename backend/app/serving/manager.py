@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import shutil
+import signal
 import time
 from datetime import datetime, timezone
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -49,6 +50,13 @@ class Service(Protocol):
     def lines(self) -> AsyncIterator[str]:
         """The service's stdout lines."""
         ...
+
+
+def _signal_name(number: int) -> str:
+    try:
+        return signal.Signals(number).name
+    except ValueError:
+        return str(number)
 
 
 @dataclass
@@ -266,7 +274,22 @@ class ServiceManager:
             code = f"unknown ({type(e).__name__})"
         # A service that ended itself for a reason (a Storage cap) says so in `failure`.
         why = getattr(entry.service, "failure", None)
+        if not why and not entry.stopping and isinstance(code, int) and code < 0:
+            # Its client was killed by a signal TeamAI did not send (a backend restart signals the whole
+            # process group): someone stopped it, so the run stops; it did not crash.
+            await self._stopped_from_outside(entry, _signal_name(-code))
+            return
         await self._fail(entry, scheduler, why or f"the service exited with code {code}")
+
+    async def _stopped_from_outside(self, entry: _Entry, signal_name: str) -> None:
+        from app.engine.runner import RunNotLive  # runner imports this module
+
+        reason = f"the service was stopped from outside TeamAI (signal {signal_name})"
+        try:
+            await self.manager.stop(entry.run_id, reason)  # first, so its hold ending cannot complete the run
+        except RunNotLive:
+            pass  # the run already ended
+        await self.stop(entry.run_id, entry.node_id, reason)
 
     async def _fail(self, entry: _Entry, scheduler, error: str) -> None:
         """The service broke on its own: stop what is left of it and fail the node. Not after a stop began."""
