@@ -74,11 +74,14 @@ def _serving_run(client) -> str:
     return r.json()["id"]
 
 
-def _passed(client, name="loud", version=1, status="passed", inputs=None) -> int:
+def _passed(client, name="loud", version=1, status="passed", inputs=None, spec=None) -> int:
+    """A finished test of library `name` v`version`; with `spec`, of that master spec as a draft
+    (the way a master node is tested before it is published)."""
     store = client.app.state.run_store
-    spec = client.app.state.library.get(name, version).spec
-    body = {"target": {"library": {"name": name, "version": version}}, "inputs": inputs or {"text": "hi"},
-            "expected": {"out": {"equals": "HI"}}}
+    target = ({"master": spec.model_dump(mode="json")} if spec is not None
+              else {"library": {"name": name, "version": version}})
+    spec = spec or client.app.state.library.get(name, version).spec
+    body = {"target": target, "inputs": inputs or {"text": "hi"}, "expected": {"out": {"equals": "HI"}}}
 
     async def add():
         id = await store.test_add("flow", body, spec_hash(spec), "running")
@@ -212,6 +215,29 @@ def test_rerun_passed_resubmits_distinct_passed_tests(flow, submitted):
     assert submitted[0][1]["target"] == {"library": {"name": "loud", "version": 1}}
     with pytest.raises(TestError, match="no passed tests of loud v2 to run again"):
         flow.portal.call(flow.app.state.tester.rerun_passed, "flow", "loud", 2)
+
+
+def test_the_test_a_master_was_published_on_counts_for_its_version(flow, submitted):
+    """A new master node's only passed test is the draft test its proposal carried: it is run
+    again on the published version, not refused as 'no passed tests'."""
+    spec = flow.app.state.library.get("loud", 1).spec
+    _passed(flow, spec=spec)
+    _passed(flow, spec=spec.model_copy(update={"description": "another spec"}), inputs={"text": "no"})
+    got = flow.portal.call(flow.app.state.tester.rerun_passed, "flow", "loud", 1)
+    assert got == [{"id": 101, "status": "running"}]
+    assert [(body["target"], body["inputs"]) for _, body in submitted] == [
+        ({"library": {"name": "loud", "version": 1}}, {"text": "hi"})]
+
+
+def test_an_agent_reads_the_result_of_its_boxs_tests_only(flow):
+    h = _agent(flow, "m")
+    mine = _passed(flow)
+    r = flow.get(f"/api/agent/tests/{mine}", headers=h)
+    assert r.status_code == 200 and r.json()["status"] == "passed" and r.json()["id"] == mine
+    draft = _passed(flow, spec=flow.app.state.library.get("loud", 1).spec)  # not a test of the version
+    assert flow.get(f"/api/agent/tests/{draft}", headers=h).status_code == 403
+    assert flow.get(f"/api/agent/tests/{mine}", headers=_agent(flow)).status_code == 403  # b1: not published
+    assert flow.get("/api/agent/tests/999", headers=h).status_code == 404
 
 
 def _mode(client, mode):
