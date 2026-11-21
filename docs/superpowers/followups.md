@@ -251,8 +251,7 @@ Left from the master-nodes branch (2026-11-20).
   `.claude/agents/teamai/`, so one workflow's Operator could invoke another's box agent. It stays
   bounded by that box and its approved profile, and all Operators share one OS user and the
   owner. Isolating needs a per-slug project directory.
-- Publishing a group as a master freezes inner boxes' agents into the version (invisible to
-  `box_agents` / `box_agent_uses`): strip or refuse at publish. Import skips the profile check.
+- Importing a workflow skips the agent profile check.
 - An Operator group/ungroup moving an agent box gets a misleading "propose it" 403.
 - `box_agent_uses` does sync file I/O and skips broken files.
 - The agent code imports `runs._manager` / `_services`; the separator walk skips `lib:` boxes' insides.
