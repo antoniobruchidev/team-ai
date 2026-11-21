@@ -847,6 +847,96 @@ class HarnessMcp:
         return await self._req("POST", f"{self._wf_path}/proposals", json=body)
 
 
+BOX_INSTRUCTIONS = (
+    "You are a box agent: your tools reach only your own box's runs, logs and the actions your "
+    "permission profile allows. Anything else is a proposal for the owner, not a tool call."
+)
+
+_RUN_NODE = {"run_id": _STR, "node_id": _STR}
+# name -> (description, schema, action in the profile that gates it, or None for always listed)
+BOX_TOOLS: dict[str, tuple[str, dict, str | None]] = {
+    "get_box": ("Your box: its nodes and their state.", _schema(), None),
+    "list_runs": ("The runs that touched your box.", _schema(), None),
+    "get_run": ("One run record, your box's slice of it.", _schema({"run_id": _STR}, ("run_id",)), None),
+    "service_logs": ("The logs of your box's service in a run.",
+                     _schema(_RUN_NODE, ("run_id", "node_id")), None),
+    "rerun_step": ("Re-run one step of a run on your box.",
+                   _schema(_RUN_NODE, ("run_id", "node_id")), "rerun_step"),
+    "run_box_tests": ("Run your box's tests.", _schema(), "run_tests"),
+    "restart_service": ("Restart your box's service in a run.",
+                        _schema(_RUN_NODE, ("run_id", "node_id")), "restart_service"),
+    "stop_service": ("Stop your box's service in a run, saying why.",
+                     _schema({**_RUN_NODE, "reason": _STR}, ("run_id", "node_id", "reason")),
+                     "stop_service"),
+}
+
+
+class BoxMcp(HarnessMcp):
+    """The box agent's server: `BOX_TOOLS` over `/api/agent`, no wake channel and none of the
+    Operator's tools. `/api/agent/me` is re-read on each `tools/list`."""
+
+    def __init__(self, api: httpx.AsyncClient) -> None:
+        super().__init__(api, "", None, claude=False)
+
+    async def _dispatch(self, method: str, params: dict) -> dict:
+        result = await super()._dispatch(method, params)
+        if method == "initialize":
+            result = {**result, "instructions": BOX_INSTRUCTIONS}
+        return result
+
+    async def _tool_list(self) -> list[dict]:
+        actions = (await self._req("GET", "/api/agent/me")).get("actions") or []
+        return [
+            {"name": name, "description": desc, "inputSchema": schema}
+            for name, (desc, schema, action) in BOX_TOOLS.items()
+            if action is None or action in actions
+        ]
+
+    async def _call_tool(self, name: Any, arguments: dict) -> dict:
+        if name not in BOX_TOOLS:
+            raise _RpcError(-32602, f"unknown tool: {name}")
+        fn = getattr(self, f"tool_{name}")
+        try:
+            inspect.signature(fn).bind(**arguments)
+        except TypeError as exc:
+            return _error_result({"error": "bad_arguments", "message": str(exc)})
+        try:
+            return _ok_result(await fn(**arguments))
+        except ApiError as exc:
+            detail = exc.body.get("detail", exc.body) if isinstance(exc.body, dict) else exc.body
+            return _error_result({"status": exc.status, "detail": detail})
+        except httpx.HTTPError as exc:
+            return _error_result({"error": "harness_unreachable", "message": str(exc)})
+
+    @staticmethod
+    def _svc(run_id: str, node_id: str) -> str:
+        return f"/api/agent/runs/{_p(run_id)}/services/{_p(node_id)}"
+
+    async def tool_get_box(self):
+        return await self._req("GET", "/api/agent/box")
+
+    async def tool_list_runs(self):
+        return await self._req("GET", "/api/agent/runs")
+
+    async def tool_get_run(self, run_id: str):
+        return await self._req("GET", f"/api/agent/runs/{_p(run_id)}")
+
+    async def tool_service_logs(self, run_id: str, node_id: str):
+        return await self._req("GET", f"{self._svc(run_id, node_id)}/logs")
+
+    async def tool_rerun_step(self, run_id: str, node_id: str):
+        return await self._req("POST", f"/api/agent/runs/{_p(run_id)}/rerun", json={"node": node_id})
+
+    async def tool_run_box_tests(self):
+        return await self._req("POST", "/api/agent/tests")
+
+    async def tool_restart_service(self, run_id: str, node_id: str):
+        return await self._req("POST", f"{self._svc(run_id, node_id)}/restart")
+
+    async def tool_stop_service(self, run_id: str, node_id: str, reason: str):
+        return await self._req("POST", f"{self._svc(run_id, node_id)}/stop", json={"reason": reason})
+
+
 class _RpcError(Exception):
     def __init__(self, code: int, message: str) -> None:
         super().__init__(message)
@@ -1048,22 +1138,33 @@ def _harness_kwargs(env: Mapping[str, str]) -> dict:
     return {"claude": claude, "channel": claude}
 
 
+def _token(env: Mapping[str, str]) -> str:
+    """HARNESS_TOKEN_FILE, when set, wins over HARNESS_OPERATOR_TOKEN."""
+    if env.get("HARNESS_TOKEN_FILE"):
+        return Path(env["HARNESS_TOKEN_FILE"]).read_text().strip()
+    return env["HARNESS_OPERATOR_TOKEN"]
+
+
 async def _main() -> None:
     logging.basicConfig(stream=sys.stderr, level=logging.INFO)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     api_base = os.environ["HARNESS_API"]
-    token = os.environ["HARNESS_OPERATOR_TOKEN"]
-    slug = os.environ["HARNESS_SLUG"]
+    token = _token(os.environ)
+    box = os.environ.get("HARNESS_AGENT") == "box"
+    slug = "" if box else os.environ["HARNESS_SLUG"]
     headers = {"Authorization": f"Bearer {token}"}
     async with httpx.AsyncClient(base_url=api_base, headers=headers, timeout=30.0) as api:
         reader, writer = await stdio_streams(sys.stdin.fileno(), sys.stdout.fileno())
         kw = _harness_kwargs(os.environ)
         channel = None
-        if kw["channel"]:
+        if box:
+            await BoxMcp(api).serve(reader, writer)
+        elif kw["channel"]:
             claude_dir = Path(os.environ.get("HARNESS_CLAUDE_DIR", Path.home() / ".claude"))
             channel = WsChannel(channel_url(api_base, slug), token, claude_dir=claude_dir,
                                 start_pid=os.getppid())
-        await HarnessMcp(api, slug, channel, claude=kw["claude"]).serve(reader, writer)
+        if not box:
+            await HarnessMcp(api, slug, channel, claude=kw["claude"]).serve(reader, writer)
     for thread in _OUTPUT_RELAYS:
         thread.join(timeout=5)
 
