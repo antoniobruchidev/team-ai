@@ -59,6 +59,11 @@ def display_name(entry: Entry | None, version: int, *, name: str | None = None) 
     return f"{entry.family}[{entry.variant}][v{version}]"
 
 
+def with_profile(registry_name: str, profile: str | None) -> str:
+    """The registry name with a box agent's profile as its fourth tag; a box with no agent has none."""
+    return registry_name if profile is None else f"{registry_name}[{profile}]"
+
+
 class RegistryIndex:
     """Side index from library names to a registry family and variant, kept in one JSON file:
     `{"families": {family: description}, "entries": {name: {"family", "variant"}}}`."""

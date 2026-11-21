@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ValidationError
 
 from app.api.identity import Principal, principal, require_owner, require_same_slug, require_write
+from app.engine.boxes import box_agents
 from app.engine.codegate import canvas_id
 from app.engine.graph import ValidationIssue, Workflow, slugify, validate
 
@@ -156,8 +157,24 @@ async def put_workflow(
     return _result(*_with_waiting(request, wf, issues))
 
 
+AGENT_IS_THE_OWNERS = "a box's agent is the owner's: propose it with propose_box_agent"
+
+
+async def _check_agents(request: Request, stored: Workflow, wf: Workflow, p: Principal) -> None:
+    """Box agents, by path, are the owner's to set: an Operator edit that adds, changes, removes or
+    moves one is refused. Every agent the edit sets names a profile that exists."""
+    before, after = box_agents(stored), box_agents(wf)
+    if p.kind != "owner" and before != after:
+        raise HTTPException(403, AGENT_IS_THE_OWNERS)
+    for agent in {a.profile for path, a in after.items() if before.get(path) != a}:
+        if await request.app.state.profiles.get(agent) is None:
+            raise HTTPException(400, f"unknown profile: {agent}")
+
+
 async def save_edit(request: Request, stored: Workflow, wf: Workflow, p: Principal) -> Workflow:
-    """Save an edit of `stored` one revision on and tell the canvases following it."""
+    """Save an edit of `stored` one revision on and tell the canvases following it. Group, ungroup
+    and PUT all save here, so the agent check covers each."""
+    await _check_agents(request, stored, wf, p)
     wf = wf.model_copy(update={"revision": stored.revision + 1})
     request.app.state.workflow_store.save(wf)
     await _approve_owner_code(request, wf, p, stored)

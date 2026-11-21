@@ -7,6 +7,7 @@ from app.api.identity import Principal, principal, require_same_slug, require_wr
 from app.api.workflows import save_edit
 from app.engine.boxes import GROUP_TYPE, SEP, UnpackError, graph_of, group, optional_inputs, ungroup
 from app.engine.graph import Workflow, validate
+from app.library.registry_index import with_profile
 
 router = APIRouter()
 
@@ -80,7 +81,10 @@ async def get_box(slug: str, node: str, request: Request) -> dict:
     registry_name = None
     if found.type != GROUP_TYPE:
         registry_name = registry.get(found.type).library().get("registry_name")
+        if registry_name:
+            registry_name = with_profile(registry_name, found.agent.profile if found.agent else None)
     return {"node": node, "type": found.type, "title": found.title,
             "published": found.type != GROUP_TYPE, "registry_name": registry_name,
+            "agent": found.agent.model_dump() if found.agent else None,
             "optional": sorted(optional_inputs(graph, registry)),
             "graph": graph.model_dump(mode="json")}

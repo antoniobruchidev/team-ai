@@ -29,7 +29,7 @@ async def put_profile(name: str, body: ProfileBody, request: Request, _: Princip
 
 @router.delete("/agent-profiles/{name}")
 async def delete_profile(name: str, request: Request, _: Principal = Depends(require_owner)):
-    for slug, node_id in box_agent_uses(name):
+    for slug, node_id in box_agent_uses(request.app.state.workflow_store, name):
         raise HTTPException(409, f"profile {name} is used by box {node_id} of {slug}")
     await request.app.state.profiles.delete(name)
     return {"deleted": name}

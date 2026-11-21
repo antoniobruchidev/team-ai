@@ -26,9 +26,19 @@ class Profile(BaseModel):
         return sorted(set(v))
 
 
-def box_agent_uses(name: str) -> list[tuple[str, str]]:
-    """(slug, node_id) of every stored box agent carrying this profile. Stub until the box agent field exists."""
-    return []
+def box_agent_uses(store, name: str) -> list[tuple[str, str]]:
+    """(slug, box path) of every box agent with this profile in the stored workflows (`store` is
+    the WorkflowStore), inner boxes included."""
+    from app.engine.boxes import box_agents
+
+    uses = []
+    for row in store.list():
+        try:
+            wf = store.load(row["slug"])
+        except (OSError, ValueError):
+            continue  # a file that does not load holds no agent anyone can use
+        uses.extend((row["slug"], path) for path, agent in box_agents(wf).items() if agent.profile == name)
+    return uses
 
 
 class ProfileStore:

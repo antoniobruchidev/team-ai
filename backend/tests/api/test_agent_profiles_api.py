@@ -26,7 +26,7 @@ def test_delete_unused_missing_profile_is_ok(client):
 def test_delete_refused_while_a_box_uses_it(client, monkeypatch):
     from app.api import agent_profiles
     client.put(f"{BASE}/watch", json={"actions": []})
-    monkeypatch.setattr(agent_profiles, "box_agent_uses", lambda name: [("flow", "n1")])
+    monkeypatch.setattr(agent_profiles, "box_agent_uses", lambda store, name: [("flow", "n1")])
     r = client.delete(f"{BASE}/watch")
     assert r.status_code == 409
     assert r.json()["detail"] == "profile watch is used by box n1 of flow"
