@@ -3,7 +3,7 @@ import { api, type BoxData } from '../api/client'
 import { useOperator } from '../store/operator'
 import { isLive, lastNodeRow, useRun } from '../store/run'
 import { GROUP_TYPE, insideCount, isBox } from '../store/flow'
-import { BOX_SEP, boxKey, boxName, useWorkflow } from '../store/workflow'
+import { BOX_SEP, boxKey, boxName, useWorkflow, withoutAgents } from '../store/workflow'
 import type { AgentProfile, LastRun, NodeHistoryEntry, NodeTypeInfo, PortInfo, WfNode } from '../types'
 import OutputView from './OutputView'
 import { fmtClock, fmtCost, fmtDuration, shortId } from './runpanel/format'
@@ -182,6 +182,7 @@ function FootStats({ nodeId }: { nodeId: string }) {
 const portList = (ports: PortInfo[] | undefined) => (ports ?? []).map((p) => `${p.name} (${p.type})`).join(', ') || 'none'
 
 const AGENT_NEEDS_CLAUDE = 'Box agents need a Claude Code Operator.'
+const INSTRUCTIONS_MAX = 4000 // the backend's BoxAgent limit
 
 /** The box's agent: the profile it acts under (or none) and the owner's instructions. Saved with
  * the workflow like any node edit. */
@@ -190,6 +191,7 @@ function AgentSection({ node }: { node: WfNode }) {
   const setAgent = useWorkflow((s) => s.setAgent)
   const slug = useWorkflow((s) => s.workflow?.slug)
   const operatorAgent = useOperator((s) => s.status?.agent)
+  const locked = useWorkflow((s) => s.openPath.length > 0) // edits do nothing while a box is open
   const [profiles, setProfiles] = useState<AgentProfile[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
@@ -219,6 +221,7 @@ function AgentSection({ node }: { node: WfNode }) {
         id={`${id}-profile`}
         className="sf-input"
         value={agent?.profile ?? ''}
+        disabled={locked}
         onChange={(e) =>
           setAgent(node.id, e.target.value ? { profile: e.target.value, instructions: agent?.instructions ?? '' } : null)
         }
@@ -236,12 +239,13 @@ function AgentSection({ node }: { node: WfNode }) {
       <textarea
         id={`${id}-instructions`}
         className="sf-input"
-        maxLength={4000}
-        disabled={!agent}
+        maxLength={INSTRUCTIONS_MAX}
+        disabled={!agent || locked}
         placeholder={agent ? 'What this box\'s agent should look after…' : 'Pick a profile first'}
         value={agent?.instructions ?? ''}
         onChange={(e) => agent && setAgent(node.id, { profile: agent.profile, instructions: e.target.value })}
       />
+      <div className="insp-muted">{`${agent?.instructions.length ?? 0}/${INSTRUCTIONS_MAX}`}</div>
       {operatorAgent && operatorAgent !== 'claude_code' && <div className="insp-muted">{AGENT_NEEDS_CLAUDE}</div>}
       {error && <div className="sf-error">{error}</div>}
     </div>
@@ -258,7 +262,7 @@ function useRegistryName(node: WfNode, info: NodeTypeInfo | undefined): string {
     if (!published || !slug) return
     let cancelled = false
     api.box(slug, node.id).then(
-      (b) => !cancelled && setBox(b),
+      (b) => !cancelled && setBox({ ...b, node: node.id }),
       () => {}, // keep the registry's untagged name
     )
     return () => {
@@ -266,7 +270,8 @@ function useRegistryName(node: WfNode, info: NodeTypeInfo | undefined): string {
     }
   }, [published, slug, node.id, revision])
   if (!published) return 'not published'
-  return box?.registry_name ?? info?.library?.registry_name ?? node.type
+  const mine = box?.node === node.id ? box : null // another box's name never shows while this one loads
+  return mine?.registry_name ?? info?.library?.registry_name ?? node.type
 }
 
 /** A box on the canvas: what it is and what it holds, never its inner graph as a form. The inside
@@ -402,7 +407,7 @@ function CanvasInspector() {
 
   const duplicate = () => {
     const copy = addNode(node.type, { x: node.position.x + 40, y: node.position.y + 40 })
-    updateConfig(copy, structuredClone(node.config))
+    updateConfig(copy, withoutAgents(node).config) // a copy carries no box agent
     select(copy)
   }
 

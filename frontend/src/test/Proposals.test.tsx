@@ -787,6 +787,20 @@ describe('Proposals with tests', () => {
     expect(screen.getByText('a new profile')).toBeInTheDocument()
   })
 
+  it('a box agent proposal without what it replaces claims nothing about it', async () => {
+    const p: Proposal = {
+      ...code(12), kind: 'box_agent', code: null, body: { node: 'g1', profile: 'watch', instructions: '', why: 'w' },
+    }
+    await open(p, 'give box g1 the agent watch')
+    expect(screen.queryByText(/was:/)).toBeNull()
+  })
+
+  it('a service stop proposal without minutes does not say "undefined"', async () => {
+    const p: Proposal = { ...code(13), kind: 'service_stop', code: null, body: { node_id: 'comfy', why: 'w' } }
+    await open(p, 'stop service comfy')
+    expect(screen.queryByText(/undefined/)).toBeNull()
+  })
+
   it('a service stop proposal names the service and when it stops', async () => {
     const p: Proposal = {
       ...code(11), kind: 'service_stop', code: null,

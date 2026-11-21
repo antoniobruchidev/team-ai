@@ -24,7 +24,8 @@ function ProfileRow({ profile, onChanged }: { profile: AgentProfile; onChanged: 
   const [draft, setDraft] = useState<string[]>(profile.actions)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  useEffect(() => setDraft(profile.actions), [profile.actions])
+  const saved = profile.actions.join(',') // a reload with the same actions keeps unsaved ticks
+  useEffect(() => setDraft(saved ? saved.split(',') : []), [saved])
 
   const toggle = (action: string) =>
     setDraft((d) => (d.includes(action) ? d.filter((x) => x !== action) : [...d, action]))

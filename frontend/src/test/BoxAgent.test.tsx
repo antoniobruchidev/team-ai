@@ -18,7 +18,7 @@ vi.mock('../api/ws', () => ({ connectWorkflow: vi.fn(() => ({ close: vi.fn() }))
 import { ApiError, api } from '../api/client'
 import Inspector from '../components/Inspector'
 import { useOperator } from '../store/operator'
-import { useWorkflow } from '../store/workflow'
+import { useWorkflow, withoutAgents } from '../store/workflow'
 import type { NodeTypeInfo, OperatorStatus, WfNode, Workflow } from '../types'
 
 const GROUP: NodeTypeInfo = {
@@ -52,6 +52,15 @@ const select = (node: WfNode, info: NodeTypeInfo) =>
   } as never)
 
 const current = () => useWorkflow.getState().workflow!.nodes[0]
+
+/** A group with an agent holding a group whose inner box has one too. */
+const nested = (): WfNode => {
+  const innerBox = { ...group({ profile: 'ops', instructions: '' }), id: 'deep' }
+  const middle = { ...group({ profile: 'ops', instructions: 'x' }), id: 'inner', config: { ...inner, nodes: [innerBox] } }
+  return { ...group({ profile: 'watch', instructions: '' }), config: { ...inner, nodes: [middle] } }
+}
+const hasAgent = (n: WfNode): boolean =>
+  'agent' in n || (Array.isArray(n.config.nodes) && (n.config.nodes as WfNode[]).some(hasAgent))
 
 beforeEach(() => {
   for (const f of Object.values(api)) vi.mocked(f).mockReset()
@@ -101,6 +110,24 @@ describe("A box's Agent section", () => {
     expect(within(summary).getByLabelText('Profile')).toHaveValue('watch')
   })
 
+  it('counts the instructions against their 4000 limit', async () => {
+    select(group({ profile: 'watch', instructions: 'be calm' }), GROUP)
+    render(<Inspector />)
+    expect(screen.getByText('7/4000')).toBeInTheDocument()
+    expect(screen.getByLabelText('Instructions')).toHaveAttribute('maxLength', '4000')
+  })
+
+  it("the Inspector's Duplicate copies a box with no agent, on it or inside it", async () => {
+    vi.mocked(api.ports).mockResolvedValue({ inputs: [], outputs: [] })
+    select(nested(), GROUP)
+    render(<Inspector />)
+    await userEvent.click(screen.getByRole('button', { name: 'Duplicate' }))
+    const [orig, copy] = useWorkflow.getState().workflow!.nodes
+    expect(orig.agent).toEqual({ profile: 'watch', instructions: '' })
+    expect(hasAgent(copy)).toBe(false)
+    expect((copy.config.nodes as WfNode[])[0].id).toBe('inner')
+  })
+
   it('says box agents need a Claude Code Operator when it is another agent', async () => {
     useOperator.setState({ status: status('opencode') })
     select(group(), GROUP)
@@ -135,6 +162,29 @@ describe('A box agent through a save', () => {
     await useWorkflow.getState().save()
     const second = vi.mocked(api.saveWorkflow).mock.calls[1][0]
     expect(JSON.parse(JSON.stringify(second)).nodes[0]).not.toHaveProperty('agent')
+  })
+
+  it('the canvas Duplicate copies a box with no agent, on it or inside it', async () => {
+    vi.mocked(api.workflow).mockResolvedValue({ workflow: wf([nested()]), issues: [] })
+    await useWorkflow.getState().open('w')
+    const id = useWorkflow.getState().duplicateNode('g1')!
+    const copy = useWorkflow.getState().workflow!.nodes.find((n) => n.id === id)!
+    expect(hasAgent(copy)).toBe(false)
+    expect(hasAgent(useWorkflow.getState().workflow!.nodes[0])).toBe(true)
+    expect(withoutAgents(nested()).config).toEqual(withoutAgents(copy).config)
+  })
+
+  it('shows a save refused in words, and does not resend it until the next edit', async () => {
+    vi.mocked(api.saveWorkflow).mockRejectedValue(new ApiError(400, 'unknown profile: watch'))
+    useWorkflow.getState().setAgent('g1', { profile: 'nope', instructions: '' })
+    await useWorkflow.getState().save()
+    expect(useWorkflow.getState().issues.map((i) => i.message)).toContain('Not saved: unknown profile: watch')
+    expect(useWorkflow.getState().dirty).toBe(true)
+    await new Promise((r) => setTimeout(r, 700)) // past the save debounce
+    expect(api.saveWorkflow).toHaveBeenCalledTimes(1)
+    vi.mocked(api.saveWorkflow).mockRejectedValue(new ApiError(403, "a box's agent is the owner's"))
+    await useWorkflow.getState().save()
+    expect(useWorkflow.getState().issues.map((i) => i.message)).toEqual(["Not saved: a box's agent is the owner's"])
   })
 
   it('keeps a local agent change when a save conflict merges a newer document', async () => {

@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -44,6 +44,21 @@ describe('AgentsTab', () => {
     await userEvent.click(ops.getByRole('checkbox', { name: 'Stop its service' }))
     await userEvent.click(ops.getByRole('button', { name: 'Save' }))
     expect(api.putAgentProfile).toHaveBeenCalledWith('ops', ['stop_service'])
+  })
+
+  it('keeps unsaved ticks of one profile when another is saved', async () => {
+    vi.mocked(api.putAgentProfile).mockResolvedValue({ name: 'watch', actions: [] })
+    render(<AgentsTab />)
+    const ops = within(await screen.findByRole('group', { name: 'ops' }))
+    const watch = within(screen.getByRole('group', { name: 'watch' }))
+    await userEvent.click(ops.getByRole('checkbox', { name: 'Rerun a step' }))
+    vi.mocked(api.agentProfiles).mockResolvedValue([{ name: 'ops', actions: [] }, { name: 'watch', actions: [] }])
+    await userEvent.click(watch.getByRole('checkbox', { name: 'Rerun a step' }))
+    await userEvent.click(watch.getByRole('checkbox', { name: "Run the box's tests" }))
+    await userEvent.click(watch.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.agentProfiles).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(watch.getByRole('button', { name: 'Save' })).toBeDisabled())
+    expect(ops.getByRole('checkbox', { name: 'Rerun a step' })).toBeChecked()
   })
 
   it('creates a read-only profile, refusing a bad name before asking the server', async () => {

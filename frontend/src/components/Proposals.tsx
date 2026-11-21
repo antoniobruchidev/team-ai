@@ -203,7 +203,8 @@ function what(p: Proposal): string {
   if (p.kind === 'box_agent')
     return p.body.profile ? `give box ${p.body.node} the agent ${p.body.profile}` : `remove the agent of box ${p.body.node}`
   if (p.kind === 'profile') return `profile ${p.body.name}: ${p.body.actions?.join(', ') || 'read only'}`
-  if (p.kind === 'service_stop') return `stop service ${p.body.node_id} in ${p.body.minutes} min`
+  if (p.kind === 'service_stop')
+    return p.body.minutes == null ? `stop service ${p.body.node_id}` : `stop service ${p.body.node_id} in ${p.body.minutes} min`
   const { spec, replaces, node_id } = p.body
   if (p.kind === 'master' && spec)
     return replaces == null
@@ -406,6 +407,7 @@ const boxAgentOf = (v: unknown): BoxAgent | null =>
 /** A box agent proposal: the box, the profile its agent gets (or none), the instructions and what it replaces. */
 function BoxAgentFacts({ proposal }: { proposal: Proposal }) {
   const { node, profile = null, instructions = '', why } = proposal.body
+  const known = 'was' in proposal.body // absent: what the box had is not known
   const was = boxAgentOf(proposal.body.was)
   return (
     <>
@@ -418,7 +420,7 @@ function BoxAgentFacts({ proposal }: { proposal: Proposal }) {
         <dt>Profile</dt>
         <dd>
           {profile ?? 'no agent'}
-          <Was now={profile ?? 'no agent'} before={was ? was.profile : 'no agent'} />
+          <Was now={profile ?? 'no agent'} before={!known ? undefined : was ? was.profile : 'no agent'} />
         </dd>
         <dt>Instructions</dt>
         <dd>{profile ? <pre className="insp-ro-value">{instructions || 'none'}</pre> : 'none'}</dd>
@@ -474,7 +476,7 @@ function ServiceStopFacts({ proposal }: { proposal: Proposal }) {
         <dt>Run</dt>
         <dd>{run_id ? `#${shortId(run_id)}` : '–'}</dd>
         <dt>Stops</dt>
-        <dd>{`${minutes} min after you approve`}</dd>
+        <dd>{minutes == null ? 'not given' : `${minutes} min after you approve`}</dd>
         <dt>Why</dt>
         <dd>{why}</dd>
       </dl>

@@ -126,6 +126,17 @@ function schemaDefaults(info: NodeTypeInfo | undefined): Record<string, unknown>
 
 const label = (n: WfNode) => n.title || n.id
 
+/** A copy of `node` with no box agent on it or on any box inside it (a group's `config.nodes`, at any
+ * depth): an agent is the owner's choice for one box, never carried to a copy. */
+export function withoutAgents(node: WfNode): WfNode {
+  const strip = (n: WfNode): WfNode => {
+    const { agent: _a, ...rest } = n
+    const inner = rest.type === 'group' ? rest.config?.nodes : undefined
+    return Array.isArray(inner) ? { ...rest, config: { ...rest.config, nodes: inner.map(strip) } } : rest
+  }
+  return strip(structuredClone(node))
+}
+
 /** The id path of the open box as the backend and run events spell it: `outer.inner`. */
 export const BOX_SEP = '.'
 export const boxKey = (path: string[]) => path.join(BOX_SEP)
@@ -422,9 +433,15 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
           return 'conflict'
         }
       }
-      if (err instanceof ApiError && err.status === 400) {
-        const detail = err.detail as { issues?: ValidationIssue[] } | null
-        set({ issues: [...(detail?.issues ?? []), ...localIssues] })
+      if (err instanceof ApiError && (err.status === 400 || err.status === 403)) {
+        // A refusal in words (an unknown profile, an agent only the owner may set) is shown as an
+        // issue; it is not retried until the next edit.
+        const detail = err.detail as { issues?: ValidationIssue[] } | string | null
+        const found =
+          typeof detail === 'string'
+            ? [{ level: 'error' as const, message: `Not saved: ${detail}`, node_id: null, edge_id: null }]
+            : (detail?.issues ?? [])
+        set({ issues: [...found, ...localIssues] })
       }
       set({ dirty: true })
       return 'failed'
@@ -575,7 +592,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
       const src = wf?.nodes.find((n) => n.id === id)
       if (!wf || !src || src.type === 'goal' || src.type === 'operator' || locked()) return null
       const copy: WfNode = {
-        ...structuredClone(src),
+        ...withoutAgents(src),
         id: newId(src.type, new Set(wf.nodes.map((n) => n.id))),
         position: { x: src.position.x + 40, y: src.position.y + 40 },
       }
