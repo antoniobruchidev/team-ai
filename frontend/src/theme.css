@@ -348,6 +348,17 @@ body {
 .chip-run-ok { color: var(--ok); border-color: var(--ok); }
 .chip-run-err { color: var(--err); border-color: var(--err); }
 .chip-run-muted { color: var(--mut); }
+.chip-run-reason {
+  display: inline-block;
+  max-width: 40ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+@media (max-width: 640px) {
+  .chip-run-reason { max-width: 18ch; }
+}
 .topbar-error {
   color: var(--err);
   font-size: 12px;

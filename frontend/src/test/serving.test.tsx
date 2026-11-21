@@ -207,3 +207,39 @@ describe('Stop service button state', () => {
     expect(screen.getByRole('button', { name: 'Stop service' })).toBeEnabled()
   })
 })
+
+describe('why a run ended, in the top bar', () => {
+  const finished = (events: RunEvent[]) => {
+    let data = { ...initialRunData(), run: { ...record, status: 'running', started_at: 0, finished_at: 9 } as RunRecord,
+      status: 'running' as const }
+    for (const e of events) data = applyEvent(data, e, (id) => (id === 'app1' ? 'App' : id))
+    useRun.setState(data)
+  }
+
+  it('a failed run shows the first node failure', () => {
+    finished([
+      ev('node_started', {}, 1),
+      ev('node_failed', { error: 'port 8090 is already in use on this machine' }, 2),
+      { ...ev('node_failed', { error: 'later failure' }, 3), node_id: 'b' },
+      { ...ev('run_finished', { status: 'failed' }, 4), node_id: null },
+    ])
+    render(<TopBar />)
+    expect(screen.getByText('App: port 8090 is already in use on this machine')).toBeInTheDocument()
+  })
+
+  it('a stopped run shows its stop reason', () => {
+    finished([
+      ev('node_started', {}, 1),
+      { ...ev('run_finished', { status: 'stopped', reason: 'the service was stopped from outside TeamAI (signal SIGTERM)' }, 2),
+        node_id: null },
+    ])
+    render(<TopBar />)
+    expect(screen.getByText('the service was stopped from outside TeamAI (signal SIGTERM)')).toBeInTheDocument()
+  })
+
+  it('a completed run shows no reason', () => {
+    finished([ev('node_failed', { error: 'boom' }, 1), { ...ev('run_finished', { status: 'completed' }, 2), node_id: null }])
+    render(<TopBar />)
+    expect(screen.queryByText(/boom/)).toBeNull()
+  })
+})

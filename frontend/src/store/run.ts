@@ -114,6 +114,10 @@ export interface RunData {
   warnings: Record<string, string[]>
   /** The budget question the attached run is waiting on, else null. */
   budgetPing: BudgetPing | null
+  /** The run's first node failure, as `<node title>: <error>`. */
+  failure: string | null
+  /** Why the run ended, once it has: the first failure of a failed run, the reason a run was stopped. */
+  endReason: string | null
 }
 
 export interface ServiceUse {
@@ -177,6 +181,8 @@ export function initialRunData(): RunData {
     services: {},
     warnings: {},
     budgetPing: null,
+    failure: null,
+    endReason: null,
   }
 }
 
@@ -332,6 +338,7 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
         ...next,
         timeline: [...state.timeline, row],
         outputs: outputs ? { ...state.outputs, [id]: { ...state.outputs[id], [iteration]: outputs } } : state.outputs,
+        failure: state.failure ?? (failed ? `${titleFor(id)}: ${error}` : null),
       }
     }
 
@@ -536,8 +543,10 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
 
     case 'run_finished': {
       const status = (typeof p.status === 'string' ? p.status : 'completed') as RunStatus
-      const settled = settle(state, status)
-      if (typeof p.reason !== 'string' || !p.reason) return settled
+      const reason = typeof p.reason === 'string' && p.reason ? p.reason : null
+      const endReason = status === 'failed' ? (state.failure ?? null) : status === 'stopped' ? reason : null
+      const settled = { ...settle(state, status), endReason }
+      if (!reason) return settled
       return { ...settled, timeline: [...settled.timeline, noteRow(NOTICE_ID, 'Run', e.iteration, `${status} · ${p.reason}`)] }
     }
 
