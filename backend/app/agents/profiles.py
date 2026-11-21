@@ -1,0 +1,53 @@
+import re
+
+from pydantic import BaseModel, field_validator
+
+ACTIONS: tuple[str, ...] = ("rerun_step", "run_tests", "restart_service", "stop_service")
+NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,23}$")
+
+
+class Profile(BaseModel):
+    name: str
+    actions: list[str]
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        if not NAME_RE.match(v):
+            raise ValueError("a profile name is a lowercase letter then up to 23 lowercase letters, digits or dashes")
+        return v
+
+    @field_validator("actions")
+    @classmethod
+    def _actions(cls, v: list[str]) -> list[str]:
+        unknown = sorted(set(v) - set(ACTIONS))
+        if unknown:
+            raise ValueError(f"unknown actions: {', '.join(unknown)}")
+        return sorted(set(v))
+
+
+def box_agent_uses(name: str) -> list[tuple[str, str]]:
+    """(slug, node_id) of every stored box agent carrying this profile. Stub until the box agent field exists."""
+    return []
+
+
+class ProfileStore:
+    def __init__(self, runs):
+        self.runs = runs
+
+    async def get(self, name: str) -> Profile | None:
+        return await self.runs.agent_profile_get(name)
+
+    async def list(self) -> list[Profile]:
+        return await self.runs.agent_profiles_list()
+
+    async def put(self, profile: Profile) -> None:
+        await self.runs.agent_profile_put(profile)
+
+    async def delete(self, name: str) -> None:
+        await self.runs.agent_profile_delete(name)
+
+    @staticmethod
+    def widens(old: Profile | None, new: Profile) -> bool:
+        """True when this save needs the owner's approval: a new profile, or one with an action it lacked."""
+        return old is None or bool(set(new.actions) - set(old.actions))
