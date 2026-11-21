@@ -201,6 +201,7 @@ async def lifespan(app: FastAPI):
         )
         proposal_service.run_limits = run_limits
         proposal_service.runs = manager
+        proposal_service.profiles = app.state.profiles
         app.state.services.on_stopped = proposal_service.service_stopped
         app.state.proposals = proposal_service
         tester = Tester(run_store, manager, app.state.registry, app.state.library, app.state.library_envs,

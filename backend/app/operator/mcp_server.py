@@ -245,6 +245,31 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                 ("run_id", "node_id", "minutes", "why")),
         True,
     ),
+    "list_profiles": (
+        "The permission profiles a box agent can have, and every action a profile can allow. Every "
+        "profile may read its box's runs, logs, inside and service logs; actions are what it may do beyond.",
+        _schema(), False),
+    "propose_box_agent": (
+        "Ask the owner to give a box of this workflow an agent, change it, or remove it (profile null). "
+        "You never set a box's agent yourself. node: the box's path (a group or master node; a box "
+        "inside a group is group.box, never one inside a master). profile: an existing profile "
+        "(list_profiles); propose_profile first if none fits. instructions: what the agent should "
+        "watch for (at most 4000 characters); it can only do what its profile allows and reports "
+        "the rest to you. why: what the box needs looking after for. The answer arrives as a proposal wake.",
+        _schema({"node": _STR, "profile": {"type": ["string", "null"]}, "instructions": _STR, "why": _STR},
+                ("node", "profile", "why")),
+        True,
+    ),
+    "propose_profile": (
+        "Ask for a new permission profile, or new actions for an existing one. actions is the whole "
+        "new list, from the actions list_profiles names. A change that only takes actions away applies "
+        "at once (status approved); a new profile or a new action waits for the owner, and the answer "
+        "arrives as a proposal wake. A wider profile widens every box agent using it. why: what the "
+        "agents need it for.",
+        _schema({"name": _STR, "actions": {"type": "array", "items": _STR}, "why": _STR},
+                ("name", "actions", "why")),
+        True,
+    ),
     "run_test": (
         "Run one node on its own before proposing it: spec is draft code (same fields as propose_node, "
         "never published), library {name, version} for an approved one, or master (a master node spec: "
@@ -780,6 +805,18 @@ class HarnessMcp:
     async def tool_propose_service_stop(self, run_id: str, node_id: str, minutes: int, why: str) -> dict:
         return await self._req("POST", f"{self._wf_path}/proposals", json={
             "kind": "service_stop", "run_id": run_id, "node_id": node_id, "minutes": minutes, "why": why})
+
+    async def tool_list_profiles(self) -> dict:
+        return await self._req("GET", "/api/agent-profiles")
+
+    async def tool_propose_box_agent(self, node: str, profile: str | None, instructions: str = "",
+                                     why: str = "") -> dict:
+        return await self._req("POST", f"{self._wf_path}/proposals", json={
+            "kind": "box_agent", "node": node, "profile": profile, "instructions": instructions, "why": why})
+
+    async def tool_propose_profile(self, name: str, actions: list, why: str) -> dict:
+        return await self._req("POST", f"{self._wf_path}/proposals", json={
+            "kind": "profile", "name": name, "actions": actions, "why": why})
 
     async def tool_run_test(
         self, inputs: dict, expected: dict, spec: dict | None = None, library: dict | None = None,

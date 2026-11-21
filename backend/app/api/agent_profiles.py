@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ValidationError
 
-from app.agents.profiles import ACTIONS, Profile, box_agent_uses
+from app.agents.profiles import ACTIONS, Profile, box_agent_uses, sync_profile_users
 from app.api.identity import Principal, require_owner
 from app.api.workflows import sync_box_files
 
@@ -27,13 +27,8 @@ async def put_profile(name: str, body: ProfileBody, request: Request, _: Princip
     await request.app.state.profiles.put(profile)
     # Every workflow whose box agents use it gets their files rewritten (a running Claude Code
     # Operator's only: sync is a no-op otherwise).
-    store = request.app.state.workflow_store
-    for slug in sorted({slug for slug, _ in box_agent_uses(store, name)}):
-        try:
-            wf = store.load(slug)
-        except (OSError, ValueError):
-            continue
-        await sync_box_files(request.app.state, slug, wf)
+    state = request.app.state
+    await sync_profile_users(state.workflow_store, name, lambda slug, wf: sync_box_files(state, slug, wf))
     return profile.model_dump()
 
 

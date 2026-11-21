@@ -41,6 +41,17 @@ def box_agent_uses(store, name: str) -> list[tuple[str, str]]:
     return uses
 
 
+async def sync_profile_users(store, name: str, sync) -> None:
+    """After a change to profile `name`, `sync(slug, wf)` (async) for every stored workflow whose
+    box agents use it, so their files follow the profile."""
+    for slug in sorted({slug for slug, _ in box_agent_uses(store, name)}):
+        try:
+            wf = store.load(slug)
+        except (OSError, ValueError):
+            continue
+        await sync(slug, wf)
+
+
 class ProfileStore:
     def __init__(self, runs):
         self.runs = runs
