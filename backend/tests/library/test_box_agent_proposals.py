@@ -100,12 +100,14 @@ def test_box_agent_proposal_applies_on_approve(flow, operator):
     assert "the agent watch, which may: read only" in _page(flow)
     assert flow.post(f"/api/proposals/{pid}/approve", json={}).json()["status"] == "approved"
     assert _node(_wf(flow), "g.b2")["agent"] == {"profile": "watch", "instructions": ""}
+    b1 = flow.app.state.operator.box_files.name("flow", "b1")
     r = propose_agent(operator, "b1", profile=None)
     assert r.status_code == 201, r.text
     assert "wants to remove the agent keeper of box Checks (b1)" in _page(flow)
     assert flow.post(f"/api/proposals/{r.json()['id']}/approve", json={}).json()["status"] == "approved"
     assert _node(_wf(flow), "b1").get("agent") is None
-    assert list(_md(flow)) == [flow.app.state.operator.box_files.name("flow", "g.b2")]
+    assert sorted(_md(flow)) == sorted([b1, flow.app.state.operator.box_files.name("flow", "g.b2")])
+    assert flow.app.state.tokens.box_paths("flow") == ["g.b2"]  # b1's file stays, its token is revoked
 
 
 def test_box_agent_proposal_on_a_plain_node_is_refused(flow, operator):

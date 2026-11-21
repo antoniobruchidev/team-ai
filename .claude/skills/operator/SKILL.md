@@ -533,7 +533,9 @@ the Claude Code Operator.
   never one remembered from an earlier wake: an approved change to the agent's instructions or
   profile gives it a new name, and an older name of the same box runs the old instructions. A
   new name reaches your session only from your next turn: if `Agent` answers that the type is
-  not found, end the turn and hand the wake over in the next one. Errors
+  not found, end the turn and hand the wake over in the next one. Start a fresh agent for each
+  wake rather than resuming an earlier one: a resumed agent keeps the instructions it started
+  with. Errors
   and connections reach you rate limited: the first at once, then a summary at most once a
   minute (connections every five minutes, with up to five sample addresses).
 - **What the agent can do.** Every agent reads its box's runs, logs, inside and service logs.

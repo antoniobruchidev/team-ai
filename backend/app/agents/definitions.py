@@ -167,21 +167,22 @@ class BoxAgentFiles:
 
     def _apply(self, slug: str, plan: dict) -> None:
         """No awaits: a stop cannot interleave with the writes. Tokens are filed under the stable
-        `agent_name`, definitions under the versioned one."""
+        `agent_name`, definitions under the versioned one.
+
+        Nothing is deleted here, only revoked: while the session runs, Claude Code resumes an agent
+        by its type's name, and an agent whose file is gone resumes without its box tools and with
+        the session's own (bug ticket 36). A kept file keeps the agent on `harness_box`, where the
+        harness checks each call against the profile as stored then and refuses a revoked token.
+        `remove` deletes them all when the Operator stops."""
         folder = self.agents_dir / slug
         tdir = self._tokens_dir(slug)
         held = set(self.tokens.box_paths(slug))
         wanted_boxes = {box for box, *_ in plan.values()}
         for box in held - wanted_boxes:
             self.tokens.revoke_box(slug, box)
-        if tdir.is_dir():
-            for f in tdir.glob("*.token"):
-                if f.stem not in plan:
-                    f.unlink(missing_ok=True)
         api_url = f"http://127.0.0.1:{self.settings.port}"
         python = files.python(self.settings)
         perm = files.file_mode(self.settings)
-        written: set[str] = set()
         for key in [k for k in self._names if k[0] == slug]:
             del self._names[key]
         for name, (box, title, agent, profile) in plan.items():
@@ -203,12 +204,7 @@ class BoxAgentFiles:
                 tmp = folder / f".{versioned}.tmp"
                 files.write_private_text(tmp, render(*args, **kw, version=version), 0o644)  # no secret in it
                 os.replace(tmp, target)  # whole, for the session's hot reload
-            written.add(versioned)
             self._names[(slug, box)] = versioned
-        if folder.is_dir():  # last: a changed definition's new file exists before its old one goes
-            for f in folder.glob("*.md"):
-                if f.stem not in written:
-                    f.unlink(missing_ok=True)
 
     def remove(self, slug: str) -> None:
         self.tokens.revoke_boxes(slug)

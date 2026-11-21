@@ -129,8 +129,11 @@ async def test_sync_writes_and_removes(svc):
     old = tok.read_text()
     assert svc.tokens.resolve(old).box == "b"
 
+    # b's agent is removed: its token is revoked, but its files stay while the session runs. Claude
+    # Code resumes an agent by its type's name; with the file gone it would resume without its box
+    # tools and with the session's own (bug ticket 36). With the file, its tools are refused instead.
     await svc.box_files.sync("orders", _wf(a=watch, b=None))
-    assert _files(svc) == ([f"{va}.md"], [f"{a}.token"])
+    assert _files(svc) == (sorted([f"{va}.md", f"{vb}.md"]), sorted([f"{a}.token", f"{b}.token"]))
     assert svc.tokens.resolve(old) is None
     assert svc.tokens.box_paths("orders") == ["a"]
 
@@ -151,13 +154,27 @@ async def test_a_changed_definition_is_a_new_agent_type_keeping_its_token(svc):
     await svc.box_files.sync("orders", _wf(a=BoxAgent(profile="watch", instructions="rerun once")))
     new = svc.box_files.name("orders", "a")
     assert new != old
-    assert _files(svc)[0] == [f"{new}.md"]
+    assert _files(svc)[0] == sorted([f"{old}.md", f"{new}.md"])  # the old one stays: see ticket 36
     front, body = _front((definitions.AGENTS_DIR / "orders" / f"{new}.md").read_text())
     assert front["name"] == new and "rerun once" in body
     assert (svc.work_dir("orders") / "agents" / f"{agent_name('orders', 'a')}.token").read_text() == tok
 
     await svc.box_files.sync("orders", _wf(a=BoxAgent(profile="watch", instructions="rerun once")))
     assert svc.box_files.name("orders", "a") == new  # the same definition keeps its name
+
+    await svc.box_files.sync("orders", None)  # the Operator stops: every version goes
+    assert _files(svc) == ([], [])
+
+
+async def test_a_box_agent_added_back_gets_a_fresh_token_in_the_same_file(svc):
+    _running(svc, "claude_code")
+    await svc.box_files.sync("orders", _wf(a=BoxAgent(profile="watch")))
+    tok = svc.work_dir("orders") / "agents" / f"{agent_name('orders', 'a')}.token"
+    first = tok.read_text()
+    await svc.box_files.sync("orders", _wf(a=None))
+    assert svc.tokens.resolve(first) is None and tok.is_file()
+    await svc.box_files.sync("orders", _wf(a=BoxAgent(profile="watch")))
+    assert tok.read_text() != first and svc.tokens.resolve(tok.read_text()).box == "a"
 
 
 def test_a_long_versioned_name_keeps_both_hashes_within_the_limit():
