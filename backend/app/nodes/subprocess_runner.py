@@ -85,7 +85,7 @@ for _teamai_entry in filter(None, _os.environ.get("TEAMAI_LOCAL", "").split(",")
     _teamai_port, _, _teamai_path = _teamai_entry.partition("=")
     _teamai_forward(_teamai_path, int(_teamai_port))
 
-import io, json, sys, threading, traceback
+import io, json, linecache, sys, threading, traceback
 
 class _LogWriter:
     def __init__(self, real):
@@ -170,7 +170,9 @@ if payload.get("pods"):
     ns["list_pod_templates"] = list_pod_templates
 sys.stdout = writer
 try:
-    exec(payload["code"], ns)
+    # its own file name, with its source in linecache: under '<string>' a traceback would print this runner's line
+    linecache.cache["<node code>"] = (len(payload["code"]), None, payload["code"].splitlines(True), "<node code>")
+    exec(compile(payload["code"], "<node code>", "exec"), ns)
 except BaseException:
     writer.finish()
     sys.stdout = real

@@ -175,7 +175,7 @@ async def test_proxy_refusals_reach_the_warn_log(use_sandbox, tracked):
 def test_bootstrap_starts_the_forwarder_before_the_code():
     assert BOOTSTRAP.startswith(FORWARDER)
     start = BOOTSTRAP.index("_teamai_forward(", len(FORWARDER))
-    assert start < BOOTSTRAP.index('exec(payload["code"]')
+    assert start < BOOTSTRAP.index('exec(compile(payload["code"]')
     assert f"{PROXY_PORT}" in BOOTSTRAP[start:start + 200] and "TEAMAI_PROXY_SOCKET" in BOOTSTRAP
 
 
