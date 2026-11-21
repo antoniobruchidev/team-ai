@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 MAX_OPEN = 3  # tests of one workflow running or waiting for the owner at once
-RERUN_SCAN = 1000  # the newest test records rerun_passed looks through
+RERUN_SCAN = 1000  # the newest test records rerun_passed looks through; a passed test older than those is not rerun
 MAX_INPUT_BYTES = 256 * 1024  # a test's inputs, as JSON
 MAX_STORED_BYTES = 256 * 1024  # what is kept of the actual outputs (and of the checks), as JSON
 LOG_LINES = 200  # the tail of the node's log a test keeps
@@ -553,7 +553,8 @@ class Tester:
     async def rerun_passed(self, slug: str, name: str, version: int) -> list[dict]:
         """Submit again each distinct test of library `name` v`version` on this workflow whose latest
         run passed: one submission per body (same spec, inputs, expectations), a body whose latest run
-        did not pass left out. Each submission's result, or its refusal as {"error": ...}."""
+        did not pass left out. Only the newest RERUN_SCAN test records are read: a passed test older
+        than those is not run again. Each submission's result, or its refusal as {"error": ...}."""
         ref = {"name": name, "version": version}
         latest: dict[tuple[str | None, str], dict] = {}
         for row in await self.run_store.test_list(slug, limit=RERUN_SCAN):  # newest first

@@ -1,5 +1,7 @@
 """ServiceManager.restart: a new service behind the same proxies, the run's hold kept."""
 
+import asyncio
+
 import pytest
 from pydantic import BaseModel
 
@@ -130,3 +132,77 @@ async def test_a_relaunch_that_fails_fails_the_node(world):
     assert failed.payload["error"].startswith("the service could not restart:")
     assert not services.has_services(record.id)
     assert not await _connects(port)
+
+
+class SlowRelaunching(Relaunching):
+    """Its relaunch waits for `go`, then hands out services[1] or, with `fail`, raises."""
+    name = "slow_relaunching"
+
+    def __init__(self, services: list, exposed: list):
+        super().__init__(services, exposed)
+        self.go, self.waiting, self.fail = asyncio.Event(), asyncio.Event(), False
+
+    async def run(self, ctx, inputs, config):
+        async def relaunch():
+            self.waiting.set()
+            await self.go.wait()
+            if self.fail:
+                raise RuntimeError("relaunch broke")
+            return self.services[1]
+
+        addresses = await ctx.services.start(ctx, self.services[0], exposed=self.exposed, relaunch=relaunch)
+        return {"address": addresses["address"]}
+
+
+@pytest.mark.parametrize("fail", [False, True])
+async def test_a_node_run_again_during_a_restart_keeps_its_new_service_and_nothing_else(world, fail):
+    from app.engine.runner import NodeContext
+
+    m, services = world
+    old, relaunched, again = FakeService(), FakeService(), FakeService()
+    again.addresses = {"address": "http://127.0.0.1:11"}
+    port = _free_port()
+    node = SlowRelaunching([old, relaunched], [Exposure(port=port, reach="machine", target=_free_port())])
+    node.fail = fail
+    m.registry.register(node)
+    wf = Workflow(name="S", slug="s", nodes=[Node(id="svc", type="slow_relaunching")], edges=[])
+    record = await m.start(wf)
+    await _serving(m, record.id)
+
+    restart = asyncio.create_task(services.restart(record.id, "svc"))
+    await node.waiting.wait()
+    # The node runs again while the relaunch is pending: its new service replaces the entry.
+    ctx = NodeContext(m, m._live[record.id], "svc", 2)
+    await services.start(ctx, again, exposed=[Exposure(port=_free_port(), reach="machine", target=_free_port())])
+    node.go.set()
+    with pytest.raises(RuntimeError):
+        await restart
+
+    assert relaunched.stops == (0 if fail else 1)  # relaunched for nobody: stopped
+    assert services._services[(record.id, "svc")].service is again
+    assert not await _connects(port)  # the old entry's proxy is closed
+    assert not await _events(m, record.id, "node_failed")
+    await _serving(m, record.id)
+    started = [e.payload["addresses"] for e in await _events(m, record.id, "service_started", "svc")]
+    assert started == [{"address": "http://127.0.0.1:9"}, {"address": "http://127.0.0.1:11"}]
+    await services.stop(record.id, "svc", "stopped by you")
+    assert (await _finished(m, record.id)).status == "completed"
+    assert again.stops >= 1
+
+
+async def test_a_failed_service_started_record_does_not_undo_the_restart(world, monkeypatch):
+    m, services = world
+    old, new = FakeService(), FakeService()
+    m.registry.register(Relaunching([old, new], []))
+    record = await m.start(_wf())
+    await _serving(m, record.id)
+    emit = m._emit
+
+    async def failing(live, type_, *a):
+        if type_ == "service_started":
+            raise OSError("disk full")
+        return await emit(live, type_, *a)
+
+    monkeypatch.setattr(m, "_emit", failing)
+    assert await services.restart(record.id, "svc") == new.addresses
+    assert services._services[(record.id, "svc")].service is new and new.stops == 0

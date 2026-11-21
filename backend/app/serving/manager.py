@@ -262,6 +262,7 @@ class ServiceManager:
     async def _restart(self, entry: _Entry, live) -> dict[str, str]:
         # Stopping, so the old service's exit is not read as a crash; the proxies, the timed stop and
         # the hold stay.
+        key = (entry.run_id, entry.node_id)
         entry.stopping = True
         try:
             for t in entry.tasks:
@@ -269,16 +270,25 @@ class ServiceManager:
             await asyncio.gather(*entry.tasks, return_exceptions=True)
             await _quietly(entry.service.stop(), "stopping a service to restart it")
             try:
-                entry.service = await entry.relaunch()
+                service = await entry.relaunch()
             except BaseException as e:  # cancelled too: nothing may be left holding the run
+                if self._services.get(key) is not entry:
+                    raise  # the node ran again meanwhile: its new entry holds the run, not this one
                 entry.stopping = False
                 await self._fail(entry, live.scheduler, f"the service could not restart: {e}")
                 raise
+            if self._services.get(key) is not entry:  # the node ran again meanwhile: nothing uses this one
+                await _quietly(service.stop(), "stopping a service relaunched for a node that ran again")
+                raise RuntimeError("the node ran again during the restart; the relaunched service was stopped")
+            entry.service = service
             entry.stopping = False
             self._watch(entry, live.scheduler)
         finally:
             entry.restarting = None
-        await self.manager._emit(live, "service_started", _started(entry), entry.node_id, entry.iteration)
+        try:
+            await self.manager._emit(live, "service_started", _started(entry), entry.node_id, entry.iteration)
+        except Exception:  # noqa: BLE001 - the new service runs: the restart stands
+            log.exception("run %s: could not record service_started for %s", entry.run_id, entry.node_id)
         return dict(entry.service.addresses)
 
     async def _halt(self, entry: _Entry) -> None:
