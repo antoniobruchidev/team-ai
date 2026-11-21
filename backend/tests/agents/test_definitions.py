@@ -120,8 +120,9 @@ async def test_sync_writes_and_removes(svc):
     watch = BoxAgent(profile="watch")
     await svc.box_files.sync("orders", _wf(a=watch, b=watch))
     a, b = agent_name("orders", "a"), agent_name("orders", "b")
-    assert _files(svc) == (sorted([f"{a}.md", f"{b}.md"]), sorted([f"{a}.token", f"{b}.token"]))
-    md = definitions.AGENTS_DIR / "orders" / f"{b}.md"
+    va, vb = svc.box_files.name("orders", "a"), svc.box_files.name("orders", "b")
+    assert _files(svc) == (sorted([f"{va}.md", f"{vb}.md"]), sorted([f"{a}.token", f"{b}.token"]))
+    md = definitions.AGENTS_DIR / "orders" / f"{vb}.md"
     assert md.stat().st_mode & 0o777 == 0o644
     tok = svc.work_dir("orders") / "agents" / f"{b}.token"
     assert tok.stat().st_mode & 0o007 == 0
@@ -129,13 +130,40 @@ async def test_sync_writes_and_removes(svc):
     assert svc.tokens.resolve(old).box == "b"
 
     await svc.box_files.sync("orders", _wf(a=watch, b=None))
-    assert _files(svc) == ([f"{a}.md"], [f"{a}.token"])
+    assert _files(svc) == ([f"{va}.md"], [f"{a}.token"])
     assert svc.tokens.resolve(old) is None
     assert svc.tokens.box_paths("orders") == ["a"]
 
     await svc.box_files.sync("orders", None)
     assert _files(svc) == ([], [])
     assert svc.tokens.box_paths("orders") == []
+
+
+async def test_a_changed_definition_is_a_new_agent_type_keeping_its_token(svc):
+    """Claude Code keeps serving the agent it loaded under a name even after its file is rewritten:
+    a change must reach a running session under a new name, in a new file."""
+    _running(svc, "claude_code")
+    await svc.box_files.sync("orders", _wf(a=BoxAgent(profile="watch", instructions="do not rerun")))
+    old = svc.box_files.name("orders", "a")
+    assert old.startswith(agent_name("orders", "a") + "-") and len(old) <= definitions.NAME_MAX
+    tok = (svc.work_dir("orders") / "agents" / f"{agent_name('orders', 'a')}.token").read_text()
+
+    await svc.box_files.sync("orders", _wf(a=BoxAgent(profile="watch", instructions="rerun once")))
+    new = svc.box_files.name("orders", "a")
+    assert new != old
+    assert _files(svc)[0] == [f"{new}.md"]
+    front, body = _front((definitions.AGENTS_DIR / "orders" / f"{new}.md").read_text())
+    assert front["name"] == new and "rerun once" in body
+    assert (svc.work_dir("orders") / "agents" / f"{agent_name('orders', 'a')}.token").read_text() == tok
+
+    await svc.box_files.sync("orders", _wf(a=BoxAgent(profile="watch", instructions="rerun once")))
+    assert svc.box_files.name("orders", "a") == new  # the same definition keeps its name
+
+
+def test_a_long_versioned_name_keeps_both_hashes_within_the_limit():
+    name = agent_name("s" * 70, "a", "abc123")
+    assert len(name) <= definitions.NAME_MAX
+    assert name.endswith("-" + agent_name("s" * 70, "a")[-6:] + "-abc123")
 
 
 async def test_sync_is_a_noop_for_a_codex_operator(svc):

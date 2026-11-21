@@ -55,8 +55,10 @@ class _Limit:
 
 class BoxWakes:
     def __init__(self, wake, load: Callable[[str], Workflow], running: Callable[[str], bool],
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic,
+                 name: Callable[[str, str], str] = agent_name):
         self.wake = wake  # WakeService
+        self.name = name  # (slug, box) -> the agent type of the box's current definition
         self.load = load  # slug -> its saved Workflow
         self.running = running  # slug -> whether its Operator runs with the Claude Code agent
         self.clock = clock
@@ -87,7 +89,7 @@ class BoxWakes:
         return None
 
     async def _enqueue(self, slug: str, box: str, reason: str, run_id: str, node_id: str, **extra) -> None:
-        value = {"box": box, "agent": agent_name(slug, box), "reason": reason, "run_id": run_id,
+        value = {"box": box, "agent": self.name(slug, box), "reason": reason, "run_id": run_id,
                  "node_id": node_id, **extra}
         await self.wake.enqueue(slug, run_id, BOX, None, value, await self.wake.mode(slug))
 

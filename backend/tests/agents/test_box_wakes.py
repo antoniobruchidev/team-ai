@@ -80,6 +80,14 @@ def _value(msg: dict) -> dict:
     return json.loads(msg["content"].split("\nValue: ", 1)[1].split("\n", 1)[0])
 
 
+async def test_a_wake_names_the_current_definition(store, bus, q):
+    box_wakes = BoxWakes(WakeService(store, bus), load=lambda slug: _workflow(), running=lambda slug: True,
+                         name=lambda slug, box: f"{slug}-{box}-v2")
+    await box_wakes.node_failed("flow", "r1", "b1.x", "boom")
+    [msg] = _drain(q)
+    assert _value(msg)["agent"] == "flow-b1-v2" and 'subagent_type="flow-b1-v2"' in msg["content"]
+
+
 def test_box_is_an_info_port():
     assert BOX == "box" and BOX in INFO_PORTS
 

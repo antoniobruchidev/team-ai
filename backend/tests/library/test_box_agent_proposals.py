@@ -93,7 +93,7 @@ def test_box_agent_proposal_applies_on_approve(flow, operator):
     wf = _wf(flow)
     assert _node(wf, "b1")["agent"] == {"profile": "keeper", "instructions": "restart nothing"}
     assert wf["revision"] == before["revision"] + 1
-    assert list(_md(flow)) == [definitions.agent_name("flow", "b1")]  # the subagent file follows
+    assert list(_md(flow)) == [flow.app.state.operator.box_files.name("flow", "b1")]  # the subagent file follows
 
     # A box inside a plain group; then the agent removed again.
     pid = propose_agent(operator, "g.b2", profile="watch").json()["id"]
@@ -105,7 +105,7 @@ def test_box_agent_proposal_applies_on_approve(flow, operator):
     assert "wants to remove the agent keeper of box Checks (b1)" in _page(flow)
     assert flow.post(f"/api/proposals/{r.json()['id']}/approve", json={}).json()["status"] == "approved"
     assert _node(_wf(flow), "b1").get("agent") is None
-    assert list(_md(flow)) == [definitions.agent_name("flow", "g.b2")]
+    assert list(_md(flow)) == [flow.app.state.operator.box_files.name("flow", "g.b2")]
 
 
 def test_box_agent_proposal_on_a_plain_node_is_refused(flow, operator):
@@ -157,7 +157,7 @@ def test_a_narrowing_profile_proposal_applies_at_once(flow, operator):
         **_wf(flow), "nodes": [{**n, "agent": {"profile": "keeper"}} if n["id"] == "b1" else n
                                for n in _wf(flow)["nodes"]]})
     assert owner_put.status_code == 200, owner_put.text
-    name = definitions.agent_name("flow", "b1")
+    name = flow.app.state.operator.box_files.name("flow", "b1")
     assert "(run_tests, stop_service)" in _md(flow)[name]
 
     r = propose_profile(operator, "keeper", ["run_tests"])
@@ -169,7 +169,7 @@ def test_a_narrowing_profile_proposal_applies_at_once(flow, operator):
     assert row["kind"] == "profile" and row["status"] == "approved" and row["via"] == "narrowing"
     assert row["body"]["was"] == ["run_tests", "stop_service"]
     assert flow.portal.call(flow.app.state.run_store.esc_open, "flow", "proposal") == []  # no page
-    assert "(run_tests)" in _md(flow)[name]  # the box agent's file follows the narrower profile
+    assert "(run_tests)" in _md(flow)[flow.app.state.operator.box_files.name("flow", "b1")]  # the file follows
 
     r = propose_profile(operator, "keeper", ["run_tests"])
     assert r.status_code == 422 and r.json()["detail"] == "profile keeper already allows exactly these actions"

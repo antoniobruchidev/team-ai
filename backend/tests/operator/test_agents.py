@@ -133,7 +133,7 @@ async def test_claude_start_writes_box_agent_files_and_stop_removes_them(tmp_set
     svc = OperatorService(tmp_settings, tokens, run_store, Launcher(), workflows=store)
     await svc.start("wf", "owner")
     name = definitions.agent_name("wf", "a")
-    md = tmp_path / "agents" / "wf" / f"{name}.md"
+    md = tmp_path / "agents" / "wf" / f"{svc.box_files.name('wf', 'a')}.md"
     tok = svc.work_dir("wf") / "agents" / f"{name}.token"
     assert md.is_file() and tok.is_file() and tokens.box_paths("wf") == ["a"]
     await svc.stop("wf")

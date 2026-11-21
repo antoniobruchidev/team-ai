@@ -529,7 +529,9 @@ the Claude Code Operator.
   connection from outside) and the `subagent_type` that box's agent has. Hand it to
   `Agent(subagent_type=<that name>)` with the wake text. The wake is informational: there is
   nothing to emit or mark done for it, and it may carry no live run.
-  Use exactly the `subagent_type` the wake names, never another workflow's box agent. Errors
+  Use exactly the `subagent_type` the wake names, never another workflow's box agent, and
+  never one remembered from an earlier wake: an approved change to the agent's instructions or
+  profile gives it a new name, and an older name of the same box runs the old instructions. Errors
   and connections reach you rate limited: the first at once, then a summary at most once a
   minute (connections every five minutes, with up to five sample addresses).
 - **What the agent can do.** Every agent reads its box's runs, logs, inside and service logs.

@@ -311,6 +311,8 @@ Each part is its own plan and PR, in this order:
   profiles edited in Settings → Agents (`backend/app/agents/profiles.py`).
 - How container images and installed programs are approved, cached and pinned.
 - The format of the subagent definition files and of the per-box tools. *Settled:* one file per
-  box under `.claude/agents/teamai/`, named `box-<slug>-<box>-<6 hex hash>` (`definitions.py`
-  `agent_name`); per-box tools are `BOX_TOOLS` in `backend/app/operator/mcp_server.py`.
+  box under `.claude/agents/teamai/`, named `box-<slug>-<box>-<6 hex hash>-<6 hex version>`
+  (`definitions.py` `agent_name`, `version_of`): the version hashes the definition, because a
+  running Claude Code session keeps an agent it loaded even after its file is rewritten, while it
+  picks up a new file; per-box tools are `BOX_TOOLS` in `backend/app/operator/mcp_server.py`.
 - How the Skills tab caches search results and respects directory rate limits.

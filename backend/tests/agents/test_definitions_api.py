@@ -44,12 +44,14 @@ def _md(client) -> dict[str, str]:
 
 
 def test_a_put_writes_the_file_and_a_profile_put_rewrites_it(flow):
-    name = definitions.agent_name("flow", "b1")
+    name = flow.app.state.operator.box_files.name("flow", "b1")
     files = _md(flow)
-    assert list(files) == [name]
+    assert list(files) == [name] and name.startswith(definitions.agent_name("flow", "b1") + "-")
     assert "Keeper box" in files[name] and "(run_tests)" in files[name]
     assert flow.put("/api/agent-profiles/keeper", json={"actions": ["stop_service"]}).status_code == 200
-    assert "(stop_service)" in _md(flow)[name]
+    [(renamed, text)] = _md(flow).items()  # a changed definition is a new agent type
+    assert renamed != name and renamed == flow.app.state.operator.box_files.name("flow", "b1")
+    assert "(stop_service)" in text
 
 
 def test_an_approved_group_proposal_moves_the_files_and_tokens(flow, operator):
@@ -61,6 +63,7 @@ def test_an_approved_group_proposal_moves_the_files_and_tokens(flow, operator):
     r = flow.post(f"/api/proposals/{r.json()['id']}/approve", json={})
     assert r.status_code == 200 and r.json()["status"] == "approved", r.text
     outer = r.json()["result"]["box"]
-    assert list(_md(flow)) == [definitions.agent_name("flow", f"{outer}.b1")]
+    assert list(_md(flow)) == [flow.app.state.operator.box_files.name("flow", f"{outer}.b1")]
+    assert list(_md(flow))[0].startswith(definitions.agent_name("flow", f"{outer}.b1") + "-")
     assert tokens.resolve(old) is None
     assert tokens.box_paths("flow") == [f"{outer}.b1"]

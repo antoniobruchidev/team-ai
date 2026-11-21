@@ -1,5 +1,5 @@
 """Each box agent as a Claude Code subagent file, which the Operator's session finds under
-`.claude/agents/` (recursively, hot-reloaded). Its only tools are an inline stdio MCP server,
+`.claude/agents/` (recursively; new files are picked up mid-session, rewritten ones are not). Its only tools are an inline stdio MCP server,
 `harness_box`, holding a token bound to one workflow and one box. Box agents exist only for a
 Claude Code Operator, and only while it runs."""
 
@@ -25,14 +25,23 @@ TOOLS = f"mcp__{SERVER}__*"  # the spike: only the wildcard is accepted in tools
 NAME_MAX = 64
 
 
-def agent_name(slug: str, box: str) -> str:
+def agent_name(slug: str, box: str, version: str = "") -> str:
     """`box-<slug>-<box path, dots as dashes>` in Claude Code's alphabet (lowercase letters,
     digits, single hyphens), cut to fit, then always `-` and a hash of the workflow and box:
-    every Operator loads every workflow's files, so no two box agents may share a name."""
+    every Operator loads every workflow's files, so no two box agents may share a name. With a
+    `version`, that follows as one more `-<version>` (see `version_of`)."""
     digest = hashlib.sha256((slug + "\0" + box).encode()).hexdigest()[:6]
+    tail = digest + ("-" + version if version else "")
     name = re.sub(r"[^a-z0-9-]+", "-", ("box-" + slug + "-" + box.replace(SEP, "-")).lower())
     name = re.sub(r"-{2,}", "-", name).strip("-")
-    return name[:NAME_MAX - len(digest) - 1].rstrip("-") + "-" + digest
+    return name[:NAME_MAX - len(tail) - 1].rstrip("-") + "-" + tail
+
+
+def version_of(text: str) -> str:
+    """A hash of a definition. A running Claude Code session keeps the agent it loaded under a
+    name even after the file is rewritten, but picks up a new file: so the name the session sees
+    carries this, and any change to a definition arrives as a new agent type."""
+    return hashlib.sha256(text.encode()).hexdigest()[:6]
 
 
 def _line(text: str) -> str:
@@ -41,7 +50,7 @@ def _line(text: str) -> str:
 
 
 def render(slug: str, box: str, title: str, agent: BoxAgent, profile, *, api_url: str, python: Path,
-           token_file: Path) -> str:
+           token_file: Path, version: str = "") -> str:
     """The file text. Each frontmatter value is a JSON scalar or flow collection (valid YAML) on
     one line, so nothing in a title can end the frontmatter or add a key. The token stays in
     `token_file`: the definition file is world-readable."""
@@ -55,7 +64,7 @@ def render(slug: str, box: str, title: str, agent: BoxAgent, profile, *, api_url
                 "HARNESS_TOKEN_FILE": str(token_file), "PYTHONPATH": str(files.BACKEND)},
     }
     front = {
-        "name": agent_name(slug, box),
+        "name": agent_name(slug, box, version),
         "description": f"Looks after box {title} ({box}) of workflow {slug}. "
                        "The Operator hands it wakes about this box.",
         "tools": TOOLS,
@@ -110,6 +119,11 @@ class BoxAgentFiles:
         self.running = running
         self.lock = lock
         self._agents_dir = agents_dir
+        self._names: dict[tuple[str, str], str] = {}  # (slug, box) -> the name its file was written under
+
+    def name(self, slug: str, box: str) -> str:
+        """The agent type a wake hands work to: the versioned name of the file written last."""
+        return self._names.get((slug, box)) or agent_name(slug, box)
 
     @property
     def agents_dir(self) -> Path:
@@ -152,21 +166,24 @@ class BoxAgentFiles:
         return plan
 
     def _apply(self, slug: str, plan: dict) -> None:
-        """No awaits: a stop cannot interleave with the writes."""
+        """No awaits: a stop cannot interleave with the writes. Tokens are filed under the stable
+        `agent_name`, definitions under the versioned one."""
         folder = self.agents_dir / slug
         tdir = self._tokens_dir(slug)
         held = set(self.tokens.box_paths(slug))
         wanted_boxes = {box for box, *_ in plan.values()}
         for box in held - wanted_boxes:
             self.tokens.revoke_box(slug, box)
-        for d, suffix in ((folder, ".md"), (tdir, ".token")):
-            if d.is_dir():
-                for f in d.glob(f"*{suffix}"):
-                    if f.stem not in plan:
-                        f.unlink(missing_ok=True)
+        if tdir.is_dir():
+            for f in tdir.glob("*.token"):
+                if f.stem not in plan:
+                    f.unlink(missing_ok=True)
         api_url = f"http://127.0.0.1:{self.settings.port}"
         python = files.python(self.settings)
         perm = files.file_mode(self.settings)
+        written: set[str] = set()
+        for key in [k for k in self._names if k[0] == slug]:
+            del self._names[key]
         for name, (box, title, agent, profile) in plan.items():
             token_file = tdir / f"{name}.token"
             try:
@@ -176,15 +193,27 @@ class BoxAgentFiles:
             except ValueError as exc:  # a box path the token store refuses
                 log.warning("box agent %s of %s not written: %s", box, slug, exc)
                 continue
-            text = render(slug, box, title, agent, profile, api_url=api_url, python=python,
-                          token_file=token_file)
+            args = (slug, box, title, agent, profile)
+            kw = {"api_url": api_url, "python": python, "token_file": token_file}
+            version = version_of(render(*args, **kw))
+            versioned = agent_name(slug, box, version)
             folder.mkdir(parents=True, exist_ok=True)
-            tmp = folder / f".{name}.tmp"
-            files.write_private_text(tmp, text, 0o644)  # no secret in it
-            os.replace(tmp, folder / f"{name}.md")  # whole, for the session's hot reload
+            target = folder / f"{versioned}.md"
+            if not target.is_file():  # the same definition is left alone: its name and file stand
+                tmp = folder / f".{versioned}.tmp"
+                files.write_private_text(tmp, render(*args, **kw, version=version), 0o644)  # no secret in it
+                os.replace(tmp, target)  # whole, for the session's hot reload
+            written.add(versioned)
+            self._names[(slug, box)] = versioned
+        if folder.is_dir():  # last: a changed definition's new file exists before its old one goes
+            for f in folder.glob("*.md"):
+                if f.stem not in written:
+                    f.unlink(missing_ok=True)
 
     def remove(self, slug: str) -> None:
         self.tokens.revoke_boxes(slug)
+        for key in [k for k in self._names if k[0] == slug]:
+            del self._names[key]
         for d in (self.agents_dir / slug, self._tokens_dir(slug)):
             if d.is_dir() and not d.is_symlink():
                 shutil.rmtree(d, ignore_errors=True)
@@ -192,6 +221,7 @@ class BoxAgentFiles:
     def clear_all(self) -> None:
         """At boot: no box agent outlives the backend."""
         self.tokens.revoke_all_boxes()
+        self._names.clear()
         if self.agents_dir.is_dir():
             shutil.rmtree(self.agents_dir, ignore_errors=True)
         for d in self.operator_root.glob("*/agents"):
