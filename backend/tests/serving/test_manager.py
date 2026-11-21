@@ -156,7 +156,8 @@ async def test_an_event_line_reaches_the_scheduler_as_a_service_event(setup):
     exposed["svc"] = [Exposure(port=port, reach="machine", target=_free_port())]
     record = await m.start(_wf("svc"))
     await _serving(m, record.id)
-    assert [e.payload for e in await _events(m, record.id, "service_started", "svc")] == [{"addresses": svc.addresses}]
+    assert [e.payload for e in await _events(m, record.id, "service_started", "svc")] == [
+        {"addresses": svc.addresses, "exposed": [{"port": port, "reach": "machine"}]}]
 
     await svc.queue.put("just a log line")
     await svc.queue.put('TEAMAI-EVENT {"a": 1}')

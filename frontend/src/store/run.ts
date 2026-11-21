@@ -20,9 +20,11 @@ export interface NodeRunState {
   tokens?: number
   /** The `clip` input of the current iteration, as node_started carried it (a Display's waiting take). */
   clip?: unknown
-  /** A serving node: its addresses by name, the requests it has answered, and when it stops itself (ISO). */
+  /** A serving node: its addresses by name, the connections made to its exposed ports (only those are
+   *  counted: its own address goes straight to the app), the ports it exposes, and when it stops (ISO). */
   addresses?: Record<string, string>
   requests?: number
+  exposed?: { port: number; reach: string }[]
   stopAt?: string | null
 }
 
@@ -337,7 +339,12 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
       const raw = p.addresses
       const addresses: Record<string, string> = {}
       if (raw && typeof raw === 'object') for (const [k, v] of Object.entries(raw)) addresses[k] = String(v)
-      return putNode({ status: 'serving', addresses, requests: 0, stopAt: null })
+      const exposed = Array.isArray(p.exposed)
+        ? p.exposed.filter((e): e is { port: number; reach: string } =>
+          !!e && typeof e === 'object' && typeof (e as { port?: unknown }).port === 'number')
+          .map((e) => ({ port: e.port, reach: String(e.reach) }))
+        : []
+      return putNode({ status: 'serving', addresses, requests: 0, exposed, stopAt: null })
     }
 
     case 'service_event':
@@ -594,7 +601,7 @@ function withServing(nodes: Record<string, NodeRunState>, services: RunDetail['s
   const next = { ...nodes }
   for (const sv of services) {
     const n = next[sv.node_id]
-    if (n && n.status === 'serving') next[sv.node_id] = { ...n, requests: sv.requests, stopAt: sv.stop_at }
+    if (n && n.status === 'serving') next[sv.node_id] = { ...n, requests: sv.requests, exposed: sv.exposed, stopAt: sv.stop_at }
   }
   return next
 }

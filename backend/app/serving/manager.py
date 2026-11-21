@@ -128,7 +128,9 @@ class ServiceManager:
         self._services[key] = entry
         entry.tasks = [asyncio.create_task(self._watch_lines(entry, live.scheduler)),
                        asyncio.create_task(self._watch_exit(entry, live.scheduler))]
-        await ctx.event("service_started", {"addresses": dict(service.addresses)})
+        await ctx.event("service_started", {
+            "addresses": dict(service.addresses),
+            "exposed": [{"port": p.exposure.port, "reach": p.exposure.reach} for p in proxies]})
         return dict(service.addresses)
 
     async def stop(self, run_id: str, node_id: str, reason: str) -> None:

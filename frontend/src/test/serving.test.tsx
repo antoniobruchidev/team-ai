@@ -26,10 +26,10 @@ const ev = (type: RunEvent['type'], payload: Record<string, unknown> = {}, seq =
 const title = (id: string) => id
 const record = { id: 'r1', workflow_slug: 'w', status: 'serving' } as unknown as RunRecord
 
-function serve() {
+function serve(exposed: unknown = [{ port: 8090, reach: 'machine' }]) {
   let data = { ...initialRunData(), run: record, status: 'serving' as const }
   data = applyEvent(data, ev('node_started', {}, 1), title)
-  data = applyEvent(data, ev('service_started', { addresses: { web: 'http://box:9000' } }, 2), title)
+  data = applyEvent(data, ev('service_started', { addresses: { web: 'http://box:9000' }, exposed }, 2), title)
   useRun.setState(data)
 }
 
@@ -47,7 +47,7 @@ describe('serving on the canvas', () => {
     serve()
     render(<NodeNotices node={node} info={undefined} />)
     expect(screen.getByText('serving · http://box:9000')).toBeInTheDocument()
-    expect(screen.getByText('0 requests')).toBeInTheDocument()
+    expect(screen.getByText('0 requests from outside')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Stop service' })).toBeInTheDocument()
   })
 
@@ -58,15 +58,22 @@ describe('serving on the canvas', () => {
     expect(s.nodes.app1.requests).toBe(0)  // events are not requests: the server counts proxy connections
     useRun.setState({ nodes: { app1: { ...s.nodes.app1, requests: 1, stopAt: new Date(Date.now() + 3 * 60000 - 1000).toISOString() } } })
     render(<NodeNotices node={node} info={undefined} />)
-    expect(screen.getByText('1 request')).toBeInTheDocument()
+    expect(screen.getByText('1 request from outside')).toBeInTheDocument()
     expect(screen.getByText('stops in 3 min')).toBeInTheDocument()
+  })
+
+  it('a node with no exposed port shows no request count: nothing counts visits to its own address', () => {
+    serve([])
+    render(<NodeNotices node={node} info={undefined} />)
+    expect(screen.getByText('serving · http://box:9000')).toBeInTheDocument()
+    expect(screen.queryByText(/request/)).toBeNull()
   })
 
   it('a count other than one is plural', () => {
     serve()
     useRun.setState({ nodes: { app1: { ...useRun.getState().nodes.app1, requests: 2 } } })
     render(<NodeNotices node={node} info={undefined} />)
-    expect(screen.getByText('2 requests')).toBeInTheDocument()
+    expect(screen.getByText('2 requests from outside')).toBeInTheDocument()
   })
 
   it('Stop service calls the API with the run and node', async () => {
