@@ -300,3 +300,74 @@ def test_a_failed_rollback_is_logged_and_the_refusal_stands(lib, monkeypatch, ca
         with pytest.raises(UnpackError, match="a box cannot contain itself"):
             publish(lib, master("loop", graph=loud_graph("lib:loop@1")))
     assert "lib:loop@1" in caplog.text and "disk gone" in caplog.text
+
+
+SAVER = {
+    "name": "saver", "title": "Saver", "description": "writes into its folder", "effect": "read",
+    "inputs": [{"name": "text", "type": "text", "description": "in"},
+               {"name": "media", "type": "storage", "description": "a folder"}],
+    "outputs": [{"name": "out", "type": "text"}],
+    "code": "out = inputs['text'].upper()",
+}
+
+
+@pytest.mark.parametrize("fan_out", [False, True])
+def test_a_master_with_storage_wired_inside_runs(lib, fan_out):
+    """Ticket 38: a published box fed a Storage folder failed its inner node with 'code waits for
+    the owner's approval', while a plain group with the same wiring ran."""
+    assert lib.post("/api/library", json=SAVER).status_code == 201
+    graph = {
+        "nodes": [{"id": "up", "type": "lib:saver@1", "title": "Up", "position": {"x": 0, "y": 0}},
+                  {"id": "up2", "type": "lib:saver@1", "title": "Up 2", "position": {"x": 0, "y": 0}}][:1 + fan_out],
+        "edges": [],
+        "inputs": [{"name": "text", "type": "text", "targets": [["up", "text"], ["up2", "text"]][:1 + fan_out]},
+                   {"name": "media", "type": "storage", "targets": [["up", "media"], ["up2", "media"]][:1 + fan_out]}],
+        "outputs": [{"name": "out", "type": "text", "node": "up", "port": "out"}],
+    }
+    publish(lib, master("boxed", graph=graph))
+    save(lib, "Boxed", [
+        {"id": "t", "type": "text", "config": {"text": "hi"}},
+        {"id": "s1", "type": "storage", "config": {"kind": "managed", "access": "read-write"}},
+        {"id": "m", "type": "lib:boxed@1", "title": "Boxed"},
+    ], [edge(1, "t", "text", "m", "text"), edge(2, "s1", "files", "m", "media"),
+        edge(3, "m", "out", "goal", "result")])
+    run = start(lib, "boxed")
+    done = wait_status(lib, run["id"], "completed", "failed")
+    errors = [e["payload"].get("error") for e in done["events"] if e["type"] == "node_failed"]
+    assert done["run"]["status"] == "completed", errors
+
+
+def test_a_code_proposal_for_a_box_names_the_inner_nodes_that_wait(lib, operator):
+    """Ticket 38: a code proposal naming a master node approved the master's own wiring, which no
+    run checks (a master runs unpacked), and the inner nodes kept waiting. It is refused, naming
+    the inner paths to propose instead; proposing those lets the run through."""
+    assert lib.post("/api/library", json=SAVER).status_code == 201
+    graph = {
+        "nodes": [{"id": "up", "type": "lib:saver@1", "title": "Up", "position": {"x": 0, "y": 0}}],
+        "edges": [],
+        "inputs": [{"name": "text", "type": "text", "targets": [["up", "text"]]},
+                   {"name": "media", "type": "storage", "targets": [["up", "media"]]}],
+        "outputs": [{"name": "out", "type": "text", "node": "up", "port": "out"}],
+    }
+    publish(lib, master("boxed", graph=graph))
+    wf = save(lib, "Flow", [{"id": "t", "type": "text", "config": {"text": "hi"}}],
+              [edge(1, "t", "text", "goal", "result")])
+    # The Operator wires the box in: its inner storage wiring is new and waits for the owner.
+    wf["nodes"] += [{"id": "s1", "type": "storage", "config": {"kind": "managed", "access": "read-write"}},
+                    {"id": "m", "type": "lib:boxed@1", "title": "Boxed"}]
+    wf["edges"] = [edge(1, "t", "text", "m", "text"), edge(2, "s1", "files", "m", "media"),
+                   edge(3, "m", "out", "goal", "result")]
+    r = operator.put("/api/workflows/flow", json=wf)
+    assert r.status_code == 200, r.text
+    case = {"why": "because the owner asked for this and it cannot be done otherwise. " * 4,
+            "reach": "nothing outside", "effect": "read"}
+    r = operator.post("/api/workflows/flow/proposals", json={"kind": "code", "case": case, "node_id": "m"})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == ("node m is a box: it never runs, its inner nodes do. "
+                                  "Propose the code of each that waits: m.up")
+    r = operator.post("/api/workflows/flow/proposals", json={"kind": "code", "case": case, "node_id": "m.up"})
+    assert r.status_code == 201, r.text
+    assert lib.post(f"/api/proposals/{r.json()['id']}/approve").status_code == 200
+    run = start(lib, "flow")
+    done = wait_status(lib, run["id"], "completed", "failed")
+    assert done["run"]["status"] == "completed", done

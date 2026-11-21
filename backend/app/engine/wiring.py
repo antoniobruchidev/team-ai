@@ -93,6 +93,8 @@ def texts_for_node(wf: Workflow, node: Node, registry: Registry,
     """The type's code texts plus one text per Storage wire (`wires`: ones already resolved,
     so the texts checked are those of the very wires about to be mounted)."""
     node_type = registry.get(node.type)
+    if getattr(node_type, "graph", None) is not None:
+        return []  # a master node never runs: unpacked, its inner nodes carry the texts (ticket 38)
     texts = list(node_type.code_texts(registry.parse_config(node.type, node.config)))
     if node_type.family == "library":
         code_id = f"library:{node.type}"

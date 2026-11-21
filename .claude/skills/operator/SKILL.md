@@ -222,6 +222,10 @@ a capability, in this order: use an existing library node (`get_library`),
 else propose a new version of one (`propose_node` with `replaces`), else a new
 node. `propose_code` is a separate case: it asks approval for the code of a
 Python node you already saved in the graph, whose code is not yet approved.
+Inside a box, name the inner node by its path (`b1.render`), as the canvas
+warning does: a box (a group or a master node) never runs, so a proposal
+naming the box itself is refused with the paths that wait. A node wired to
+Storage also waits for the wiring itself: propose it the same way.
 
 - **The case.** `why` (at least 200 characters, one paragraph) says the goal,
   what is missing, how the graph changes, and what you already tried. The
