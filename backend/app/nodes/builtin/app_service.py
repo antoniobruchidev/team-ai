@@ -123,6 +123,9 @@ class SandboxedApp:
     def lines(self) -> AsyncIterator[str]:
         return self.output.lines()
 
+    def tail_text(self) -> str:
+        return self.output.tail_text()
+
     async def wait_exit(self) -> int:
         return await self.spawned.proc.wait()
 

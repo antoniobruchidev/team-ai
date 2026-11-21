@@ -62,11 +62,13 @@ async def ungroup_node(slug: str, body: UngroupRequest, request: Request,
 
 @router.get("/workflows/{slug}/box/{node}", dependencies=[Depends(require_same_slug())])
 async def get_box(slug: str, node: str, request: Request) -> dict:
+    return box_view(_load(request, slug), node, request.app.state.registry)
+
+
+def box_view(wf: Workflow, node: str, registry) -> dict:
     """A box's inner graph: a group's own, or the graph a master node's version pins. `node` may be
     a dotted path (`outer.inner`) to a box nested in another; each step is looked up in the graph
     of the box before it."""
-    wf = _load(request, slug)
-    registry = request.app.state.registry
     nodes = wf.nodes
     found, graph = None, None
     steps = node.split(SEP)

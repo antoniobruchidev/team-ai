@@ -222,6 +222,12 @@ class ServiceManager:
                  else datetime.fromtimestamp(entry.stop_at, timezone.utc).isoformat()}
                 for (rid, _), entry in self._services.items() if rid == run_id]
 
+    def logs(self, run_id: str, node_id: str) -> str:
+        """The last of the service's output (its `tail_text()`), or "" when it has none or is not running."""
+        entry = self._services.get((run_id, node_id))
+        tail = getattr(entry.service, "tail_text", None) if entry is not None else None
+        return tail() if callable(tail) else ""
+
     def requests(self, run_id: str, node_id: str) -> int:
         """Connections made to this service's exposed ports so far."""
         entry = self._services.get((run_id, node_id))

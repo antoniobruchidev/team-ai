@@ -7,6 +7,7 @@ from pathlib import Path
 
 from app.api.identity import Principal
 from app.config import Settings, get_settings
+from app.engine.boxes import SEP as BOX_SEP
 
 _SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
@@ -25,6 +26,7 @@ class TokenStore:
         self._owner_file = tokens_dir / "owner_token"
         self._remote_file = tokens_dir / "remote_token"
         self._operators = tokens_dir / "operators"
+        self._boxes = tokens_dir / "boxes"
 
     def owner_token(self) -> str:
         if self._owner_file.is_file():
@@ -68,6 +70,46 @@ class TokenStore:
                 if f.is_file():
                     f.unlink(missing_ok=True)
 
+    def _box_file(self, slug: str, box: str) -> Path:
+        """`boxes/<slug>/<box>`: a box path is node ids joined by dots, so a name with a slash, a
+        backslash, a NUL or an empty segment (which also rules out `..`) is refused."""
+        if not _SLUG.match(slug):
+            raise ValueError(f"invalid workflow slug: {slug!r}")
+        if any(c in box for c in "/\\\0") or "" in box.split(BOX_SEP):
+            raise ValueError(f"invalid box path: {box!r}")
+        path = self._boxes / slug / box
+        if path.parent != self._boxes / slug:
+            raise ValueError(f"invalid box path: {box!r}")
+        return path
+
+    def issue_box(self, slug: str, box: str) -> str:
+        token = secrets.token_hex(32)
+        _write_secret(self._box_file(slug, box), token)
+        return token
+
+    def revoke_box(self, slug: str, box: str) -> None:
+        self._box_file(slug, box).unlink(missing_ok=True)
+
+    def box_paths(self, slug: str) -> list[str]:
+        """The boxes of this workflow that hold a token now."""
+        if not _SLUG.match(slug):
+            raise ValueError(f"invalid workflow slug: {slug!r}")
+        folder = self._boxes / slug
+        return sorted(f.name for f in folder.iterdir() if f.is_file()) if folder.is_dir() else []
+
+    def revoke_boxes(self, slug: str) -> None:
+        for box in self.box_paths(slug):
+            self.revoke_box(slug, box)
+
+    def revoke_all_boxes(self) -> None:
+        """At boot, as for operators: no box agent outlives the backend."""
+        if self._boxes.is_dir():
+            for folder in self._boxes.iterdir():
+                if folder.is_dir():
+                    for f in folder.iterdir():
+                        if f.is_file():
+                            f.unlink(missing_ok=True)
+
     def resolve(self, token: str) -> Principal | None:
         if not token:
             return None
@@ -79,6 +121,13 @@ class TokenStore:
             for f in self._operators.iterdir():
                 if f.is_file() and hmac.compare_digest(token.encode(), f.read_text().strip().encode()):
                     return Principal(kind="operator", slug=f.name)
+        if self._boxes.is_dir():
+            for folder in self._boxes.iterdir():
+                if not folder.is_dir():
+                    continue
+                for f in folder.iterdir():
+                    if f.is_file() and hmac.compare_digest(token.encode(), f.read_text().strip().encode()):
+                        return Principal(kind="operator", slug=folder.name, box=f.name)
         return None
 
 

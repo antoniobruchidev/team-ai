@@ -81,6 +81,7 @@ class OperatorService:
         it, is killed. A row with no OS user (an Operator that ran as the owner) is never
         signalled: its record is cleared."""
         self.tokens.revoke_all_operators()
+        self.tokens.revoke_all_boxes()
         for mcp in self._operator_root().glob("*/mcp.json"):
             mcp.unlink(missing_ok=True)
         # From the backend's own database only: nothing under the operator dir (which the
