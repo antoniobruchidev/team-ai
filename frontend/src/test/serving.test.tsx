@@ -47,7 +47,7 @@ describe('serving on the canvas', () => {
     serve()
     render(<NodeNotices node={node} info={undefined} />)
     expect(screen.getByText('serving · http://box:9000')).toBeInTheDocument()
-    expect(screen.getByText('0 requests from outside')).toBeInTheDocument()
+    expect(screen.getByText('0 connections from outside')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Stop service' })).toBeInTheDocument()
   })
 
@@ -58,22 +58,22 @@ describe('serving on the canvas', () => {
     expect(s.nodes.app1.requests).toBe(0)  // events are not requests: the server counts proxy connections
     useRun.setState({ nodes: { app1: { ...s.nodes.app1, requests: 1, stopAt: new Date(Date.now() + 3 * 60000 - 1000).toISOString() } } })
     render(<NodeNotices node={node} info={undefined} />)
-    expect(screen.getByText('1 request from outside')).toBeInTheDocument()
+    expect(screen.getByText('1 connection from outside')).toBeInTheDocument()
     expect(screen.getByText('stops in 3 min')).toBeInTheDocument()
   })
 
-  it('a node with no exposed port shows no request count: nothing counts visits to its own address', () => {
+  it('a node with no exposed port shows no connection count: nothing counts visits to its own address', () => {
     serve([])
     render(<NodeNotices node={node} info={undefined} />)
     expect(screen.getByText('serving · http://box:9000')).toBeInTheDocument()
-    expect(screen.queryByText(/request/)).toBeNull()
+    expect(screen.queryByText(/connection/)).toBeNull()
   })
 
   it('a count other than one is plural', () => {
     serve()
     useRun.setState({ nodes: { app1: { ...useRun.getState().nodes.app1, requests: 2 } } })
     render(<NodeNotices node={node} info={undefined} />)
-    expect(screen.getByText('2 requests from outside')).toBeInTheDocument()
+    expect(screen.getByText('2 connections from outside')).toBeInTheDocument()
   })
 
   it('Stop service calls the API with the run and node', async () => {

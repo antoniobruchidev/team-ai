@@ -77,7 +77,7 @@ function minutesLeft(stopAt: string): number {
   return Math.max(1, Math.ceil((Date.parse(stopAt) - Date.now()) / 60000))
 }
 
-/** A serving node's lines: where it answers, requests from outside (with an exposed port), when it stops, and a Stop button. */
+/** A serving node's lines: where it answers, connections from outside (with an exposed port), when it stops, and a Stop button. */
 function ServingNotice({ nodeId, readOnly }: { nodeId: string; readOnly: boolean }) {
   const node = useRun((s) => s.nodes[nodeId])
   const runId = useRun((s) => s.run?.id)
@@ -93,7 +93,7 @@ function ServingNotice({ nodeId, readOnly }: { nodeId: string; readOnly: boolean
     <div className="hnode-notices">
       <div className="hnode-notice">{`serving${addresses.length ? ` · ${addresses.join(' ')}` : ''}`}</div>
       {(node.exposed?.length ?? 0) > 0 && (
-        <div className="hnode-notice">{`${node.requests ?? 0} ${(node.requests ?? 0) === 1 ? 'request' : 'requests'} from outside`}</div>
+        <div className="hnode-notice">{`${node.requests ?? 0} ${(node.requests ?? 0) === 1 ? 'connection' : 'connections'} from outside`}</div>
       )}
       {node.stopAt && !Number.isNaN(Date.parse(node.stopAt)) && (
         <div className="hnode-notice">{`stops in ${minutesLeft(node.stopAt)} min`}</div>
