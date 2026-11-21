@@ -11,7 +11,7 @@ READ = ["get_box", "list_runs", "get_run", "service_logs"]
 def _mcp(actions, seen=None, fail=None):
     def handler(req: httpx.Request) -> httpx.Response:
         if seen is not None:
-            seen.append((req.method, req.url.path, req.content))
+            seen.append((req.method, req.url.raw_path.decode(), req.content))
         if fail and req.url.path != "/api/agent/me":
             return httpx.Response(fail[0], json={"detail": fail[1]})
         if req.url.path == "/api/agent/me":
@@ -43,9 +43,11 @@ async def test_calls_map_to_routes():
 def test_token_file_wins(tmp_path):
     f = tmp_path / "tok"
     f.write_text("from-file\n")
-    env = {"HARNESS_TOKEN_FILE": str(f), "HARNESS_OPERATOR_TOKEN": "from-env"}
+    env = {"HARNESS_AGENT": "box", "HARNESS_TOKEN_FILE": str(f), "HARNESS_OPERATOR_TOKEN": "from-env"}
     assert _token(env) == "from-file"
     assert _token({"HARNESS_OPERATOR_TOKEN": "from-env"}) == "from-env"
+    # the Operator's server ignores the file
+    assert _token({**env, "HARNESS_AGENT": "claude_code"}) == "from-env"
 
 
 async def test_a_403_comes_back_as_a_tool_error_with_its_message():
@@ -60,3 +62,49 @@ async def test_operator_tools_are_unknown():
     from app.operator.mcp_server import _RpcError
     with pytest.raises(_RpcError):
         await _mcp([])._call_tool("add_node", {})
+
+
+ALL = ["rerun_step", "run_tests", "restart_service", "stop_service"]
+CASES = [
+    ("get_box", {}, "GET", "/api/agent/box", None),
+    ("list_runs", {}, "GET", "/api/agent/runs", None),
+    ("get_run", {"run_id": "r1"}, "GET", "/api/agent/runs/r1", None),
+    ("service_logs", {"run_id": "r1", "node_id": "b1.a"}, "GET", "/api/agent/runs/r1/services/b1.a/logs", None),
+    ("service_logs", {"run_id": "r1", "node_id": "a/b"}, "GET", "/api/agent/runs/r1/services/a%2Fb/logs", None),
+    ("rerun_step", {"run_id": "r1", "node_id": "b1.a"}, "POST", "/api/agent/runs/r1/rerun", {"node": "b1.a"}),
+    ("run_box_tests", {}, "POST", "/api/agent/tests", None),
+    ("restart_service", {"run_id": "r1", "node_id": "b1.a"}, "POST", "/api/agent/runs/r1/services/b1.a/restart", None),
+    ("stop_service", {"run_id": "r1", "node_id": "a/b", "reason": "x"}, "POST",
+     "/api/agent/runs/r1/services/a%2Fb/stop", {"reason": "x"}),
+]
+
+
+@pytest.mark.parametrize("name,args,method,path,body", CASES)
+async def test_every_tool_maps_to_its_route(name, args, method, path, body):
+    seen = []
+    res = await _mcp(ALL, seen)._call_tool(name, args)
+    assert "isError" not in res
+    [(m, raw_path, content)] = seen
+    assert (m, raw_path) == (method, path)
+    assert (json.loads(content) if content else None) == body
+
+
+@pytest.mark.parametrize("bad", [".", "..", ""])
+@pytest.mark.parametrize("name,field", [("get_run", "run_id"), ("service_logs", "run_id"),
+                                        ("restart_service", "node_id"), ("stop_service", "node_id")])
+async def test_dot_and_empty_ids_are_refused(bad, name, field):
+    seen = []
+    args = {"run_id": "r1", "node_id": "n", "reason": "x", field: bad}
+    args = {k: v for k, v in args.items() if k in BOX_TOOLS[name][1]["properties"]}
+    res = await _mcp(ALL, seen)._call_tool(name, args)
+    assert res["isError"] is True and seen == []
+
+
+async def test_a_refused_me_is_a_clear_error():
+    from app.operator.mcp_server import _RpcError
+    mcp = _mcp([], fail=None)
+    mcp.api = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda r: httpx.Response(403, json={"detail": "revoked"})),
+        base_url="http://t")
+    with pytest.raises(_RpcError, match=r"refused \(403\): revoked"):
+        await mcp._tool_list()

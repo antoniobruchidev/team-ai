@@ -351,6 +351,8 @@ def _p(segment: str) -> str:
 
 
 class HarnessMcp:
+    _tools: Mapping[str, tuple] = TOOLS  # name -> (description, schema, ...); a subclass swaps the table
+
     def __init__(
         self,
         api: httpx.AsyncClient,
@@ -511,7 +513,7 @@ class HarnessMcp:
         ]
 
     async def _call_tool(self, name: Any, arguments: dict) -> dict:
-        if name not in TOOLS:
+        if name not in self._tools:
             raise _RpcError(-32602, f"unknown tool: {name}")
         fn = getattr(self, f"tool_{name}")
         try:
@@ -875,6 +877,8 @@ class BoxMcp(HarnessMcp):
     """The box agent's server: `BOX_TOOLS` over `/api/agent`, no wake channel and none of the
     Operator's tools. `/api/agent/me` is re-read on each `tools/list`."""
 
+    _tools = BOX_TOOLS
+
     def __init__(self, api: httpx.AsyncClient) -> None:
         super().__init__(api, "", None, claude=False)
 
@@ -885,32 +889,26 @@ class BoxMcp(HarnessMcp):
         return result
 
     async def _tool_list(self) -> list[dict]:
-        actions = (await self._req("GET", "/api/agent/me")).get("actions") or []
+        try:
+            actions = (await self._req("GET", "/api/agent/me")).get("actions") or []
+        except ApiError as exc:
+            detail = exc.body.get("detail", exc.body) if isinstance(exc.body, dict) else exc.body
+            raise _RpcError(-32603, f"this box agent's token was refused ({exc.status}): {detail}") from None
         return [
             {"name": name, "description": desc, "inputSchema": schema}
             for name, (desc, schema, action) in BOX_TOOLS.items()
             if action is None or action in actions
         ]
 
-    async def _call_tool(self, name: Any, arguments: dict) -> dict:
-        if name not in BOX_TOOLS:
-            raise _RpcError(-32602, f"unknown tool: {name}")
-        fn = getattr(self, f"tool_{name}")
-        try:
-            inspect.signature(fn).bind(**arguments)
-        except TypeError as exc:
-            return _error_result({"error": "bad_arguments", "message": str(exc)})
-        try:
-            return _ok_result(await fn(**arguments))
-        except ApiError as exc:
-            detail = exc.body.get("detail", exc.body) if isinstance(exc.body, dict) else exc.body
-            return _error_result({"status": exc.status, "detail": detail})
-        except httpx.HTTPError as exc:
-            return _error_result({"error": "harness_unreachable", "message": str(exc)})
-
     @staticmethod
-    def _svc(run_id: str, node_id: str) -> str:
-        return f"/api/agent/runs/{_p(run_id)}/services/{_p(node_id)}"
+    def _id(value: str) -> str:
+        """A path segment; "." and ".." would be collapsed by the HTTP client into another route."""
+        if not isinstance(value, str) or value in ("", ".", ".."):
+            raise ToolError(f"invalid id {value!r}")
+        return _p(value)
+
+    def _svc(self, run_id: str, node_id: str) -> str:
+        return f"/api/agent/runs/{self._id(run_id)}/services/{self._id(node_id)}"
 
     async def tool_get_box(self):
         return await self._req("GET", "/api/agent/box")
@@ -919,13 +917,13 @@ class BoxMcp(HarnessMcp):
         return await self._req("GET", "/api/agent/runs")
 
     async def tool_get_run(self, run_id: str):
-        return await self._req("GET", f"/api/agent/runs/{_p(run_id)}")
+        return await self._req("GET", f"/api/agent/runs/{self._id(run_id)}")
 
     async def tool_service_logs(self, run_id: str, node_id: str):
         return await self._req("GET", f"{self._svc(run_id, node_id)}/logs")
 
     async def tool_rerun_step(self, run_id: str, node_id: str):
-        return await self._req("POST", f"/api/agent/runs/{_p(run_id)}/rerun", json={"node": node_id})
+        return await self._req("POST", f"/api/agent/runs/{self._id(run_id)}/rerun", json={"node": node_id})
 
     async def tool_run_box_tests(self):
         return await self._req("POST", "/api/agent/tests")
@@ -1139,8 +1137,8 @@ def _harness_kwargs(env: Mapping[str, str]) -> dict:
 
 
 def _token(env: Mapping[str, str]) -> str:
-    """HARNESS_TOKEN_FILE, when set, wins over HARNESS_OPERATOR_TOKEN."""
-    if env.get("HARNESS_TOKEN_FILE"):
+    """Box mode only: HARNESS_TOKEN_FILE, when set, wins over HARNESS_OPERATOR_TOKEN."""
+    if env.get("HARNESS_AGENT") == "box" and env.get("HARNESS_TOKEN_FILE"):
         return Path(env["HARNESS_TOKEN_FILE"]).read_text().strip()
     return env["HARNESS_OPERATOR_TOKEN"]
 
