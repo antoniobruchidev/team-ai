@@ -2,16 +2,19 @@
 
 A box token is an operator principal with `box` set; `principal()` refuses it everywhere but
 here. Every call reloads the workflow and the profile, so an agent the owner removed, or a
-profile the owner narrowed, takes effect on the next call."""
+profile the owner narrowed, takes effect on the next call. An action (rerun a step, run the
+box's tests, restart or stop one of its services) needs its entry in that profile."""
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 
 from app.agents.profiles import Profile
 from app.api.boxes import box_view
 from app.api.identity import Principal, principal
-from app.api.runs import _manager, _services, list_runs
+from app.api.runs import StartRequest, _manager, _services, launch_run, list_runs
 from app.engine.boxes import SEP, box_agents
 from app.engine.graph import BoxAgent
+from app.library.tester import TestError
 
 router = APIRouter()
 
@@ -106,3 +109,88 @@ async def service_logs(run_id: str, node: str, request: Request, who=Depends(age
         raise HTTPException(403, f"{node} is not in box {p.box}")
     services = _services(request)
     return {"logs": services.logs(run_id, node) if services is not None else ""}
+
+
+# --- actions: each needs its entry in the profile as stored now ------------
+
+class RerunRequest(BaseModel):
+    node: str
+
+
+class StopRequest(BaseModel):
+    reason: str = Field(min_length=1, max_length=500)
+
+
+def _allowed(profile: Profile, action: str) -> None:
+    if action not in profile.actions:
+        raise HTTPException(403, f"your profile does not allow {action}")
+
+
+def _mine(p: Principal, node: str) -> None:
+    if not in_box(p.box, node):
+        raise HTTPException(403, f"node {node} is not in box {p.box}")
+
+
+def _serving(request: Request, run_id: str, node: str):
+    services = _services(request)
+    if services is None or not services.serves(run_id, node):
+        raise HTTPException(404, f"{node} is not a service of this run")
+    return services
+
+
+@router.post("/agent/runs/{run_id}/rerun", status_code=201)
+async def rerun(run_id: str, body: RerunRequest, request: Request, who=Depends(agent_of)) -> dict:
+    """Run one node of the box again on its inputs recorded in run_id, and nothing after it: a new
+    run, as the canvas's Run this node starts it."""
+    p, _, profile = who
+    _allowed(profile, "rerun_step")
+    _mine(p, body.node)
+    await _own_run(request, p, run_id)
+    record = await launch_run(request, p.slug, StartRequest(
+        from_node=body.node, parent_run_id=run_id, continue_downstream=False))
+    return run_view(record.model_dump(), p.box)
+
+
+@router.post("/agent/tests")
+async def tests(request: Request, who=Depends(agent_of)) -> dict:
+    """Run again each test of the box's published version that passed last time."""
+    p, _, profile = who
+    _allowed(profile, "run_tests")
+    view = box_view(_load(request, p.slug), p.box, request.app.state.registry)
+    if not view["published"]:
+        raise HTTPException(409, "this box is not published: it has no tests")
+    lib = request.app.state.registry.get(view["type"]).library()
+    try:
+        return {"tests": await request.app.state.tester.rerun_passed(p.slug, lib["name"], lib["version"])}
+    except TestError as exc:
+        raise HTTPException(409, str(exc))
+
+
+@router.post("/agent/runs/{run_id}/services/{node}/restart", status_code=202)
+async def restart_service(run_id: str, node: str, request: Request, who=Depends(agent_of)) -> dict:
+    """A new service in place of the running one, on the same ports; the run keeps serving."""
+    p, _, profile = who
+    _allowed(profile, "restart_service")
+    _mine(p, node)
+    await _own_run(request, p, run_id)
+    services = _serving(request, run_id, node)
+    try:
+        await services.restart(run_id, node)
+    except KeyError:
+        raise HTTPException(404, f"{node} is not a service of this run")
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc))
+    except Exception as exc:  # noqa: BLE001 - the relaunch failed: the node has failed with it
+        raise HTTPException(409, f"the service could not restart: {exc}")
+    return {}
+
+
+@router.post("/agent/runs/{run_id}/services/{node}/stop", status_code=202)
+async def stop_service(run_id: str, node: str, body: StopRequest, request: Request,
+                       who=Depends(agent_of)) -> dict:
+    p, _, profile = who
+    _allowed(profile, "stop_service")
+    _mine(p, node)
+    await _own_run(request, p, run_id)
+    await _serving(request, run_id, node).stop(run_id, node, f"stopped by the {p.box} agent: {body.reason}")
+    return {}

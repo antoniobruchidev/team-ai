@@ -59,6 +59,8 @@ elif args[:2] == ["run", "-d"]:
         sys.stderr.write("Error: the image has no such entrypoint\n")
         sys.exit(126)
     name = args[args.index("--name") + 1]
+    if os.path.exists(path(name + ".removed")):  # a name rm -f freed is a new container
+        os.remove(path(name + ".removed"))
     hold = "hold" if os.path.exists(path("listen")) else "close"
     pids = []
     for i, a in enumerate(args):

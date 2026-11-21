@@ -342,6 +342,38 @@ async def test_a_listening_container_serves_and_a_crash_fails_the_node(setup, fa
     assert ["rm", "-f", name] in _calls(fake)
 
 
+async def test_a_restart_removes_the_container_and_runs_it_again_on_the_same_ports(setup, fake):
+    m, services = setup
+    (fake / "image").touch()
+    (fake / "listen").touch()
+    outside = _free_port()
+    record = await _start(m, {"image": IMAGE, "ports": [8080], "network": True,
+                              "expose": [{"port": outside, "reach": "machine", "container_port": 8080}]})
+
+    async def serving():
+        live = m._live.get(record.id)
+        if live is None:
+            raise AssertionError(f"the run ended: {await _failures(m, record.id)}")
+        return live.scheduler.status == "serving"
+    await _until(serving)
+    host = _host_port(_calls(fake))
+    name = container_name(INSTALL, record.id, "web")
+
+    addresses = await services.restart(record.id, "web")
+
+    calls = _calls(fake)
+    runs = [i for i, c in enumerate(calls) if c[:2] == ["run", "-d"]]
+    assert len(runs) == 2 and calls[runs[0]] == calls[runs[1]]  # same name, image and host port
+    assert ["rm", "-f", name] in calls[runs[0]:runs[1]]  # the old one removed first
+    assert addresses == {"address": f"http://127.0.0.1:{host}", "8080": f"http://127.0.0.1:{host}"}
+    assert await asyncio.to_thread(_connects, outside)
+    started = [e for e in await m.run_store.events(record.id) if e.type == "service_started"]
+    assert len(started) == 2 and started[0].payload == started[1].payload
+    assert m._live[record.id].scheduler.status == "serving" and await _failures(m, record.id) == []
+    await services.stop(record.id, "web", "stopped by you")
+    assert (await _finished(m, record.id)).status == "completed"
+
+
 class _Empty(BaseModel):
     pass
 

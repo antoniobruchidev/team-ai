@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 MAX_OPEN = 3  # tests of one workflow running or waiting for the owner at once
+RERUN_SCAN = 1000  # the newest test records rerun_passed looks through
 MAX_INPUT_BYTES = 256 * 1024  # a test's inputs, as JSON
 MAX_STORED_BYTES = 256 * 1024  # what is kept of the actual outputs (and of the checks), as JSON
 LOG_LINES = 200  # the tail of the node's log a test keeps
@@ -548,6 +549,28 @@ class Tester:
             await self.escalations.open(slug, text, kind="test", ref=id)
             return {"id": id, "status": "waiting"}
         return {"id": id, "status": await self._start(id, slug, request, keys=False)}
+
+    async def rerun_passed(self, slug: str, name: str, version: int) -> list[dict]:
+        """Submit again each distinct test of library `name` v`version` on this workflow whose latest
+        run passed: one submission per body (same spec, inputs, expectations), a body whose latest run
+        did not pass left out. Each submission's result, or its refusal as {"error": ...}."""
+        ref = {"name": name, "version": version}
+        latest: dict[tuple[str | None, str], dict] = {}
+        for row in await self.run_store.test_list(slug, limit=RERUN_SCAN):  # newest first
+            body = row["body"]
+            if not isinstance(body, dict) or (body.get("target") or {}).get("library") != ref:
+                continue
+            latest.setdefault((row["spec_hash"], json.dumps(body, sort_keys=True)), row)
+        passed = [row["body"] for row in sorted(latest.values(), key=lambda r: r["id"]) if row["status"] == "passed"]
+        if not passed:
+            raise TestError(f"no passed tests of {name} v{version} to run again")
+        results = []
+        for body in passed:
+            try:
+                results.append(await self.submit(slug, TestRequest.model_validate(body)))
+            except ValueError as exc:  # a TestError (MAX_OPEN reached, say), or a body that no longer reads
+                results.append({"error": str(exc)})
+        return results
 
     async def decide(self, id: int, approved: bool, via: str) -> bool:
         """The owner's decision on a waiting test; False when it is not waiting (already decided)."""
