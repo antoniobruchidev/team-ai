@@ -24,10 +24,30 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
+/** Profiles start collapsed: open one and return its card. */
+async function expand(name: string) {
+  const card = within(await screen.findByRole('group', { name }))
+  await userEvent.click(card.getByRole('button', { name: `Expand ${name}` }))
+  return card
+}
+
 describe('AgentsTab', () => {
+  it('starts every profile collapsed, its header saying what it allows', async () => {
+    render(<AgentsTab />)
+    const ops = within(await screen.findByRole('group', { name: 'ops' }))
+    const watch = within(screen.getByRole('group', { name: 'watch' }))
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    expect(ops.getByText('read only')).toBeInTheDocument()
+    expect(watch.getByText('2 actions')).toBeInTheDocument()
+    await userEvent.click(watch.getByRole('button', { name: 'Expand watch' }))
+    expect(watch.getAllByRole('checkbox')).toHaveLength(4)
+    await userEvent.click(watch.getByRole('button', { name: 'Collapse watch' }))
+    expect(screen.queryByRole('checkbox')).toBeNull()
+  })
+
   it('lists the profiles with their actions ticked and the line every profile shares', async () => {
     render(<AgentsTab />)
-    const watch = within(await screen.findByRole('group', { name: 'watch' }))
+    const watch = await expand('watch')
     expect(watch.getByRole('checkbox', { name: 'Rerun a step' })).toBeChecked()
     expect(watch.getByRole('checkbox', { name: "Run the box's tests" })).toBeChecked()
     expect(watch.getByRole('checkbox', { name: 'Restart its service' })).not.toBeChecked()
@@ -39,7 +59,7 @@ describe('AgentsTab', () => {
   it('saves the ticked actions of one profile', async () => {
     vi.mocked(api.putAgentProfile).mockResolvedValue({ name: 'ops', actions: ['stop_service'] })
     render(<AgentsTab />)
-    const ops = within(await screen.findByRole('group', { name: 'ops' }))
+    const ops = await expand('ops')
     expect(ops.getByRole('button', { name: 'Save' })).toBeDisabled()
     await userEvent.click(ops.getByRole('checkbox', { name: 'Stop its service' }))
     await userEvent.click(ops.getByRole('button', { name: 'Save' }))
@@ -49,8 +69,8 @@ describe('AgentsTab', () => {
   it('keeps unsaved ticks of one profile when another is saved', async () => {
     vi.mocked(api.putAgentProfile).mockResolvedValue({ name: 'watch', actions: [] })
     render(<AgentsTab />)
-    const ops = within(await screen.findByRole('group', { name: 'ops' }))
-    const watch = within(screen.getByRole('group', { name: 'watch' }))
+    const ops = await expand('ops')
+    const watch = await expand('watch')
     await userEvent.click(ops.getByRole('checkbox', { name: 'Rerun a step' }))
     vi.mocked(api.agentProfiles).mockResolvedValue([{ name: 'ops', actions: [] }, { name: 'watch', actions: [] }])
     await userEvent.click(watch.getByRole('checkbox', { name: 'Rerun a step' }))
@@ -75,14 +95,15 @@ describe('AgentsTab', () => {
     vi.mocked(api.agentProfiles).mockResolvedValue([...PROFILES, { name: 'night', actions: [] }])
     await userEvent.click(screen.getByRole('button', { name: 'New profile' }))
     expect(api.putAgentProfile).toHaveBeenCalledWith('night', [])
-    expect(await screen.findByRole('group', { name: 'night' })).toBeInTheDocument()
+    const night = within(await screen.findByRole('group', { name: 'night' }))
+    expect(night.getByRole('checkbox', { name: 'Rerun a step' })).not.toBeChecked() // the new one opens to be ticked
   })
 
   it("shows the server's message when a delete is refused", async () => {
     vi.mocked(api.deleteAgentProfile).mockRejectedValue(new ApiError(409, 'profile watch is used by box g1 of wf'))
     render(<AgentsTab />)
     const watch = within(await screen.findByRole('group', { name: 'watch' }))
-    await userEvent.click(watch.getByRole('button', { name: 'Delete' }))
+    await userEvent.click(watch.getByRole('button', { name: 'Delete' })) // Delete works collapsed, and so does its error
     expect(api.deleteAgentProfile).toHaveBeenCalledWith('watch')
     expect(await screen.findByRole('alert')).toHaveTextContent('profile watch is used by box g1 of wf')
     expect(screen.getByRole('group', { name: 'watch' })).toBeInTheDocument()

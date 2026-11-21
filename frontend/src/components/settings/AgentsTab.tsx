@@ -20,7 +20,10 @@ const NAME_RULE = 'A profile name is a lowercase letter then up to 23 lowercase 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const sameActions = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x))
 
-function ProfileRow({ profile, onChanged }: { profile: AgentProfile; onChanged: () => Promise<void> }) {
+const allows = (n: number) => (n === 0 ? 'read only' : n === 1 ? '1 action' : `${n} actions`)
+
+function ProfileRow({ profile, onChanged, startOpen }: { profile: AgentProfile; onChanged: () => Promise<void>; startOpen: boolean }) {
+  const [open, setOpen] = useState(startOpen) // collapsed by default: a long list would not fit the window
   const [draft, setDraft] = useState<string[]>(profile.actions)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -47,7 +50,17 @@ function ProfileRow({ profile, onChanged }: { profile: AgentProfile; onChanged: 
   return (
     <section className="settings-prov" role="group" aria-label={profile.name}>
       <div className="settings-prov-h">
+        <button
+          type="button"
+          className="settings-ghost"
+          aria-expanded={open}
+          aria-label={`${open ? 'Collapse' : 'Expand'} ${profile.name}`}
+          onClick={() => setOpen(!open)}
+        >
+          {open ? '▾' : '▸'}
+        </button>
         <span className="settings-prov-name">{profile.name}</span>
+        <span className="settings-chip">{allows(profile.actions.length)}</span>
         <button
           type="button"
           className="settings-pri"
@@ -60,19 +73,21 @@ function ProfileRow({ profile, onChanged }: { profile: AgentProfile; onChanged: 
           Delete
         </button>
       </div>
-      <div className="settings-prov-b">
-        {ACTIONS.map((a) => (
-          <label key={a} className="settings-switch">
-            <input type="checkbox" checked={draft.includes(a)} disabled={busy} onChange={() => toggle(a)} />
-            {ACTION_LABELS[a]}
-          </label>
-        ))}
-        {error && (
-          <div className="settings-err" role="alert">
-            {error}
-          </div>
-        )}
-      </div>
+      {open && (
+        <div className="settings-prov-b">
+          {ACTIONS.map((a) => (
+            <label key={a} className="settings-switch">
+              <input type="checkbox" checked={draft.includes(a)} disabled={busy} onChange={() => toggle(a)} />
+              {ACTION_LABELS[a]}
+            </label>
+          ))}
+        </div>
+      )}
+      {error && (
+        <div className="settings-err" role="alert">
+          {error}
+        </div>
+      )}
     </section>
   )
 }
@@ -83,6 +98,7 @@ export function AgentsTab() {
   const [error, setError] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [newError, setNewError] = useState<string | null>(null)
+  const [created, setCreated] = useState<string | null>(null) // the one just made opens, to be ticked
 
   const load = useCallback(async () => {
     try {
@@ -104,6 +120,7 @@ export function AgentsTab() {
     try {
       await api.putAgentProfile(wanted, []) // a new profile starts read only
       setName('')
+      setCreated(wanted)
       await load()
     } catch (e) {
       setNewError(message(e))
@@ -144,7 +161,7 @@ export function AgentsTab() {
         <div className="settings-scroll">
           {profiles.length === 0 && <div className="settings-none">No profiles yet.</div>}
           {profiles.map((p) => (
-            <ProfileRow key={p.name} profile={p} onChanged={load} />
+            <ProfileRow key={p.name} profile={p} onChanged={load} startOpen={p.name === created} />
           ))}
         </div>
       )}
