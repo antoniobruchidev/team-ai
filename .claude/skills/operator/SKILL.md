@@ -531,7 +531,9 @@ the Claude Code Operator.
   nothing to emit or mark done for it, and it may carry no live run.
   Use exactly the `subagent_type` the wake names, never another workflow's box agent, and
   never one remembered from an earlier wake: an approved change to the agent's instructions or
-  profile gives it a new name, and an older name of the same box runs the old instructions. Errors
+  profile gives it a new name, and an older name of the same box runs the old instructions. A
+  new name reaches your session only from your next turn: if `Agent` answers that the type is
+  not found, end the turn and hand the wake over in the next one. Errors
   and connections reach you rate limited: the first at once, then a summary at most once a
   minute (connections every five minutes, with up to five sample addresses).
 - **What the agent can do.** Every agent reads its box's runs, logs, inside and service logs.
