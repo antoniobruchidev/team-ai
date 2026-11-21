@@ -32,6 +32,7 @@ DENY_BOTH = [
 ALLOW = [
     "mcp__harness__get_workflow", "mcp__harness__get_node_types", "mcp__harness__get_run",
     "mcp__harness__list_runs", "mcp__harness__node_history", "mcp__harness__get_mode",
+    "mcp__harness_box__*",
 ]
 
 

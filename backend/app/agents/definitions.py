@@ -1,0 +1,187 @@
+"""Each box agent as a Claude Code subagent file, which the Operator's session finds under
+`.claude/agents/` (recursively, hot-reloaded). Its only tools are an inline stdio MCP server,
+`harness_box`, holding a token bound to one workflow and one box. Box agents exist only for a
+Claude Code Operator, and only while it runs."""
+
+import json
+import logging
+import os
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+
+from app.config import REPO, Settings
+from app.engine.boxes import GROUP_TYPE, SEP, InnerGraph, box_agents
+from app.engine.graph import BoxAgent, Node, Workflow
+from app.operator import files
+
+log = logging.getLogger(__name__)
+
+AGENTS_DIR = REPO / ".claude" / "agents" / "teamai"
+SERVER = "harness_box"
+TOOLS = f"mcp__{SERVER}__*"  # the spike: only the wildcard is accepted in tools:
+NAME_MAX = 64
+
+
+def agent_name(slug: str, box: str) -> str:
+    return ("box-" + slug + "-" + box.replace(SEP, "-"))[:NAME_MAX]
+
+
+def _line(text: str) -> str:
+    """One line: a title's newlines never reach the prompt as structure."""
+    return " ".join(text.split())
+
+
+def render(slug: str, box: str, title: str, agent: BoxAgent, profile, *, api_url: str, python: Path,
+           token_file: Path) -> str:
+    """The file text. Each frontmatter value is a JSON scalar or flow collection (valid YAML) on
+    one line, so nothing in a title can end the frontmatter or add a key. The token stays in
+    `token_file`: the definition file is world-readable."""
+    title = _line(title) or box
+    server = {
+        "type": "stdio",
+        "command": str(python),
+        "args": ["-P", "-m", "app.operator.mcp_server"],
+        # -P keeps the session's cwd off sys.path, so PYTHONPATH finds the backend package.
+        "env": {"HARNESS_API": api_url, "HARNESS_SLUG": slug, "HARNESS_AGENT": "box",
+                "HARNESS_TOKEN_FILE": str(token_file), "PYTHONPATH": str(files.BACKEND)},
+    }
+    front = {
+        "name": agent_name(slug, box),
+        "description": f"Looks after box {title} ({box}) of workflow {slug}. "
+                       "The Operator hands it wakes about this box.",
+        "tools": TOOLS,
+        "model": "inherit",
+        "mcpServers": [{SERVER: server}],
+    }
+    head = "\n".join(f"{k}: {json.dumps(v)}" for k, v in front.items())
+    actions = ", ".join(profile.actions) or "none"
+    preamble = (
+        f'You look after box "{title}" ({box}) of workflow "{slug}" in the Harness canvas, under the '
+        f'permission profile "{profile.name}". Your tools reach only this box: its runs, its logs, and '
+        f"the actions the profile allows ({actions}). The harness checks every action against the "
+        "profile. Anything else, report back to the Operator, who proposes it to the owner."
+    )
+    body = preamble
+    if agent.instructions.strip():
+        body += "\n\nThe owner's instructions for this box:\n\n" + agent.instructions
+    return f"---\n{head}\n---\n\n{body}\n"
+
+
+def _title(wf: Workflow, path: str) -> str:
+    """The box node's title, else its id."""
+    nodes: list[Node] = wf.nodes
+    node = None
+    for nid in path.split(SEP):
+        node = next((n for n in nodes if n.id == nid), None)
+        if node is None:
+            return path.rsplit(SEP, 1)[-1]
+        if node.type == GROUP_TYPE:
+            try:
+                nodes = InnerGraph.model_validate(node.config).nodes
+            except ValueError:
+                nodes = []
+    return node.title if node is not None and node.title else path.rsplit(SEP, 1)[-1]
+
+
+class BoxAgentFiles:
+    """The definition files under `agents_dir/<slug>/` and their tokens under
+    `<operator dir>/<slug>/agents/`. `running(slug)` tells whether the slug's Operator runs with
+    the Claude Code agent; `lock(slug)` is the lock Start and Stop hold."""
+
+    def __init__(self, settings: Settings, tokens, profiles, operator_root: Path,
+                 running: Callable[[str], bool], lock: Callable, agents_dir: Path | None = None):
+        self.settings = settings
+        self.tokens = tokens
+        self.profiles = profiles
+        self.operator_root = operator_root
+        self.running = running
+        self.lock = lock
+        self._agents_dir = agents_dir
+
+    @property
+    def agents_dir(self) -> Path:
+        return self._agents_dir or AGENTS_DIR
+
+    def _tokens_dir(self, slug: str) -> Path:
+        return self.operator_root / slug / "agents"
+
+    async def sync(self, slug: str, wf: Workflow | None) -> None:
+        """Brings the files of `slug` in line with `wf` while its Claude Code Operator runs;
+        otherwise does nothing. `wf=None` removes them all, running or not."""
+        async with self.lock(slug):
+            if wf is None:
+                self.remove(slug)
+                return
+            if not self.running(slug):
+                return
+            plan = await self._plan(slug, wf)
+            if self.running(slug):  # it may have ended during the profile reads
+                self._apply(slug, plan)
+
+    async def write(self, slug: str, wf: Workflow | None) -> None:
+        """As sync, unconditionally: at the Operator's launch (under Start's lock), before the
+        session exists."""
+        self._apply(slug, await self._plan(slug, wf) if wf is not None else {})
+
+    async def _plan(self, slug: str, wf: Workflow) -> dict[str, tuple[str, str, BoxAgent, object]]:
+        """name -> (box, title, agent, profile) of each box agent whose profile exists."""
+        plan: dict[str, tuple[str, str, BoxAgent, object]] = {}
+        for box, agent in sorted(box_agents(wf).items()):
+            profile = await self.profiles.get(agent.profile)
+            if profile is None:
+                log.warning("box agent %s of %s: profile %s does not exist", box, slug, agent.profile)
+                continue
+            name = agent_name(slug, box)
+            if name in plan:
+                log.warning("box agent %s of %s: its name %s is taken by box %s", box, slug, name, plan[name][0])
+                continue
+            plan[name] = (box, _title(wf, box), agent, profile)
+        return plan
+
+    def _apply(self, slug: str, plan: dict) -> None:
+        """No awaits: a stop cannot interleave with the writes."""
+        folder = self.agents_dir / slug
+        tdir = self._tokens_dir(slug)
+        held = set(self.tokens.box_paths(slug))
+        wanted_boxes = {box for box, *_ in plan.values()}
+        for box in held - wanted_boxes:
+            self.tokens.revoke_box(slug, box)
+        for d, suffix in ((folder, ".md"), (tdir, ".token")):
+            if d.is_dir():
+                for f in d.glob(f"*{suffix}"):
+                    if f.stem not in plan:
+                        f.unlink(missing_ok=True)
+        api_url = f"http://127.0.0.1:{self.settings.port}"
+        python = files.python(self.settings)
+        perm = files.file_mode(self.settings)
+        for name, (box, title, agent, profile) in plan.items():
+            token_file = tdir / f"{name}.token"
+            try:
+                if box not in held or not token_file.is_file():
+                    # A token survives a sync: a box agent at work keeps its server's token.
+                    files.write_private_text(token_file, self.tokens.issue_box(slug, box), perm)
+            except ValueError as exc:  # a box path the token store refuses
+                log.warning("box agent %s of %s not written: %s", box, slug, exc)
+                continue
+            text = render(slug, box, title, agent, profile, api_url=api_url, python=python,
+                          token_file=token_file)
+            folder.mkdir(parents=True, exist_ok=True)
+            tmp = folder / f".{name}.tmp"
+            files.write_private_text(tmp, text, 0o644)  # no secret in it
+            os.replace(tmp, folder / f"{name}.md")  # whole, for the session's hot reload
+
+    def remove(self, slug: str) -> None:
+        self.tokens.revoke_boxes(slug)
+        for d in (self.agents_dir / slug, self._tokens_dir(slug)):
+            if d.is_dir() and not d.is_symlink():
+                shutil.rmtree(d, ignore_errors=True)
+
+    def clear_all(self) -> None:
+        """At boot: no box agent outlives the backend."""
+        self.tokens.revoke_all_boxes()
+        if self.agents_dir.is_dir():
+            shutil.rmtree(self.agents_dir, ignore_errors=True)
+        for d in self.operator_root.glob("*/agents"):
+            if d.is_dir() and not d.is_symlink():
+                shutil.rmtree(d, ignore_errors=True)

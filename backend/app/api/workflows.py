@@ -183,7 +183,16 @@ async def save_edit(request: Request, stored: Workflow, wf: Workflow, p: Princip
         {"type": "workflow_changed", "revision": wf.revision, "by": p.kind,
          "workflow": wf.model_dump(mode="json")},
     )
+    await sync_box_files(request.app.state, wf.slug, wf)
     return wf
+
+
+async def sync_box_files(state, slug: str, wf: Workflow | None) -> None:
+    """The box agents' subagent files follow a saved change; a failure never fails the save."""
+    try:
+        await state.operator.box_files.sync(slug, wf)
+    except Exception:  # noqa: BLE001 - the change is saved; the next sync or Start catches up
+        log.exception("box agent files of %s not synced", slug)
 
 
 @router.delete("/workflows/{slug}", status_code=204, dependencies=[Depends(require_owner)])

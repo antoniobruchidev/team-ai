@@ -10,3 +10,4 @@ __pycache__/
 .claude/settings.local.json
 config/local-models.yaml
 config/local-external-resources.yaml
+.claude/agents/teamai/
