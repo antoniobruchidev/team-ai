@@ -11,7 +11,7 @@ export const ACTION_LABELS: Record<string, string> = {
 }
 const ACTIONS = Object.keys(ACTION_LABELS)
 
-export const EVERY_PROFILE_READS = "Every profile can read its box's runs, logs, inside and service logs."
+export const EVERY_PROFILE_READS = "Every profile can read its box's runs, logs, inside, service logs and test results."
 
 /** The backend's NAME_RE; its own message is shown when it refuses a name anyway. */
 const NAME_RE = /^[a-z][a-z0-9-]{0,23}$/

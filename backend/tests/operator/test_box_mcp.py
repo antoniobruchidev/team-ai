@@ -5,7 +5,7 @@ import pytest
 
 from app.operator.mcp_server import BOX_TOOLS, BoxMcp, _token
 
-READ = ["get_box", "list_runs", "get_run", "service_logs"]
+READ = ["get_box", "list_runs", "get_run", "service_logs", "get_test"]
 
 
 def _mcp(actions, seen=None, fail=None):
@@ -73,6 +73,7 @@ CASES = [
     ("service_logs", {"run_id": "r1", "node_id": "a/b"}, "GET", "/api/agent/runs/r1/services/a%2Fb/logs", None),
     ("rerun_step", {"run_id": "r1", "node_id": "b1.a"}, "POST", "/api/agent/runs/r1/rerun", {"node": "b1.a"}),
     ("run_box_tests", {}, "POST", "/api/agent/tests", None),
+    ("get_test", {"id": 11}, "GET", "/api/agent/tests/11", None),
     ("restart_service", {"run_id": "r1", "node_id": "b1.a"}, "POST", "/api/agent/runs/r1/services/b1.a/restart", None),
     ("stop_service", {"run_id": "r1", "node_id": "a/b", "reason": "x"}, "POST",
      "/api/agent/runs/r1/services/a%2Fb/stop", {"reason": "x"}),

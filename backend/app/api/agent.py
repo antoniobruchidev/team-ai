@@ -175,6 +175,25 @@ async def tests(request: Request, who=Depends(agent_of)) -> dict:
         raise HTTPException(409, str(exc))
 
 
+@router.get("/agent/tests/{id}")
+async def get_test(id: int, request: Request, who=Depends(agent_of)) -> dict:
+    """One test of the box's published version, as run_box_tests started it: how it ended."""
+    p = who[0]
+    try:
+        row = await request.app.state.tester.get(id)
+    except TestError:
+        raise HTTPException(404, "no such test")
+    if row["workflow_slug"] != p.slug:
+        raise HTTPException(404, "no such test")
+    view = box_view(_load(request, p.slug), p.box, request.app.state.registry)
+    lib = request.app.state.registry.get(view["type"]).library() if view["published"] else None
+    target = row["body"].get("target") if isinstance(row.get("body"), dict) else None
+    if lib is None or not isinstance(target, dict) or target.get("library") != {
+            "name": lib["name"], "version": lib["version"]}:
+        raise HTTPException(403, f"test {id} is not a test of box {p.box}")
+    return row
+
+
 @router.post("/agent/runs/{run_id}/services/{node}/restart", status_code=202)
 async def restart_service(run_id: str, node: str, request: Request, who=Depends(agent_of)) -> dict:
     """A new service in place of the running one, on the same ports; the run keeps serving."""

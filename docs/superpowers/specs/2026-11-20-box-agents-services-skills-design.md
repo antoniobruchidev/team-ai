@@ -171,7 +171,7 @@ Then the Operator skill is rewritten for how things work now.
 - **What a profile is.** A named list of what an agent may do on its own, for example `watch`
   or `ops`. The owner approves a profile once, and its name is short.
 - **Actions a profile can allow** (the builder fixes the final list):
-  - read the box's runs, logs, inside and service logs;
+  - read the box's runs, logs, inside, service logs and test results;
   - rerun a step;
   - run the box's tests;
   - restart the service;
