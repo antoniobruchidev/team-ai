@@ -44,22 +44,23 @@ def _md(client) -> dict[str, str]:
 
 
 def test_a_put_writes_the_file_and_a_profile_put_rewrites_it(flow):
+    name = definitions.agent_name("flow", "b1")
     files = _md(flow)
-    assert list(files) == ["box-flow-b1"]
-    assert "Keeper box" in files["box-flow-b1"] and "(run_tests)" in files["box-flow-b1"]
+    assert list(files) == [name]
+    assert "Keeper box" in files[name] and "(run_tests)" in files[name]
     assert flow.put("/api/agent-profiles/keeper", json={"actions": ["stop_service"]}).status_code == 200
-    assert "(stop_service)" in _md(flow)["box-flow-b1"]
+    assert "(stop_service)" in _md(flow)[name]
 
 
 def test_an_approved_group_proposal_moves_the_files_and_tokens(flow, operator):
     tokens = flow.app.state.tokens
-    old = (flow.app.state.operator.work_dir("flow") / "agents" / "box-flow-b1.token").read_text()
+    old = (flow.app.state.operator.work_dir("flow") / "agents" / f"{definitions.agent_name('flow', 'b1')}.token").read_text()
     r = operator.post("/api/workflows/flow/proposals",
                       json={"kind": "group", "nodes": ["b1", "t"], "title": "Outer", "why": "tidy"})
     assert r.status_code == 201, r.text
     r = flow.post(f"/api/proposals/{r.json()['id']}/approve", json={})
     assert r.status_code == 200 and r.json()["status"] == "approved", r.text
     outer = r.json()["result"]["box"]
-    assert list(_md(flow)) == [f"box-flow-{outer}-b1"]
+    assert list(_md(flow)) == [definitions.agent_name("flow", f"{outer}.b1")]
     assert tokens.resolve(old) is None
     assert tokens.box_paths("flow") == [f"{outer}.b1"]

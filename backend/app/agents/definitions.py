@@ -27,14 +27,11 @@ NAME_MAX = 64
 
 def agent_name(slug: str, box: str) -> str:
     """`box-<slug>-<box path, dots as dashes>` in Claude Code's alphabet (lowercase letters,
-    digits, single hyphens). One longer than 64 characters is cut and ends in a hash of the
-    whole name, so two cut names never meet."""
-    full = "box-" + slug + "-" + box.replace(SEP, "-")
-    name = re.sub(r"[^a-z0-9-]+", "-", full.lower())
+    digits, single hyphens), cut to fit, then always `-` and a hash of the workflow and box:
+    every Operator loads every workflow's files, so no two box agents may share a name."""
+    digest = hashlib.sha256((slug + "\0" + box).encode()).hexdigest()[:6]
+    name = re.sub(r"[^a-z0-9-]+", "-", ("box-" + slug + "-" + box.replace(SEP, "-")).lower())
     name = re.sub(r"-{2,}", "-", name).strip("-")
-    if len(name) <= NAME_MAX:
-        return name
-    digest = hashlib.sha256(full.encode()).hexdigest()[:8]
     return name[:NAME_MAX - len(digest) - 1].rstrip("-") + "-" + digest
 
 

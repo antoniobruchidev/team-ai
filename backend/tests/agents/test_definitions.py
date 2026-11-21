@@ -1,5 +1,6 @@
 """Box agents as Claude Code subagent files, each with its own scoped MCP server and token."""
 
+import hashlib
 import re
 from types import SimpleNamespace
 
@@ -24,14 +25,20 @@ def _front(text: str) -> tuple[dict, str]:
 
 
 def test_agent_name_joins_and_cuts():
-    assert agent_name("orders", "g1.svc") == "box-orders-g1-svc"
+    def h(slug, box):
+        return hashlib.sha256((slug + "\0" + box).encode()).hexdigest()[:6]
+
+    assert agent_name("orders", "g1.svc") == "box-orders-g1-svc-" + h("orders", "g1.svc")
     # Claude Code's alphabet: lowercase letters, digits, single hyphens
-    assert agent_name("My_Flow.v2", "Box.A__b") == "box-my-flow-v2-box-a-b"
-    assert agent_name("x--", "-y") == "box-x-y"
-    # cut names end in a hash of the whole name: these two share their first 64 characters
+    assert agent_name("My_Flow.v2", "Box.A__b") == "box-my-flow-v2-box-a-b-" + h("My_Flow.v2", "Box.A__b")
+    assert agent_name("x--", "-y") == "box-x-y-" + h("x--", "-y")
+    # the same readable part in two workflows: the hash tells them apart
+    assert agent_name("a-b", "c") != agent_name("a", "b.c")
+    # long names are cut, the hash kept: these two share their first 64 characters
     one, two = agent_name("s" * 70, "a"), agent_name("s" * 70, "b")
     assert len(one) == len(two) == 64 and one != two and one.startswith("box-sss")
-    for name in (one, two):
+    assert one.endswith("-" + h("s" * 70, "a"))
+    for name in (one, two, agent_name("a-b", "c")):
         assert re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name)
 
 
@@ -58,7 +65,7 @@ def test_render_has_inline_server_and_wildcard_tools_and_no_token(tmp_path):
     front, body = _front(text)
     assert secret not in text
     assert set(front) == {"name", "description", "tools", "model", "mcpServers"}
-    assert front["name"] == "box-orders-g1-svc"
+    assert front["name"] == agent_name("orders", "g1.svc")
     assert front["tools"] == "mcp__harness_box__*"
     assert front["model"] == "inherit"
     assert front["description"].startswith("Looks after box Svc --- name: evil (g1.svc) of workflow orders.")
@@ -112,16 +119,17 @@ async def test_sync_writes_and_removes(svc):
     _running(svc, "claude_code")
     watch = BoxAgent(profile="watch")
     await svc.box_files.sync("orders", _wf(a=watch, b=watch))
-    assert _files(svc) == (["box-orders-a.md", "box-orders-b.md"], ["box-orders-a.token", "box-orders-b.token"])
-    md = definitions.AGENTS_DIR / "orders" / "box-orders-b.md"
+    a, b = agent_name("orders", "a"), agent_name("orders", "b")
+    assert _files(svc) == (sorted([f"{a}.md", f"{b}.md"]), sorted([f"{a}.token", f"{b}.token"]))
+    md = definitions.AGENTS_DIR / "orders" / f"{b}.md"
     assert md.stat().st_mode & 0o777 == 0o644
-    tok = svc.work_dir("orders") / "agents" / "box-orders-b.token"
+    tok = svc.work_dir("orders") / "agents" / f"{b}.token"
     assert tok.stat().st_mode & 0o007 == 0
     old = tok.read_text()
     assert svc.tokens.resolve(old).box == "b"
 
     await svc.box_files.sync("orders", _wf(a=watch, b=None))
-    assert _files(svc) == (["box-orders-a.md"], ["box-orders-a.token"])
+    assert _files(svc) == ([f"{a}.md"], [f"{a}.token"])
     assert svc.tokens.resolve(old) is None
     assert svc.tokens.box_paths("orders") == ["a"]
 
@@ -143,7 +151,7 @@ async def test_sync_is_a_noop_for_a_codex_operator(svc):
 async def test_clear_all_at_boot(svc):
     _running(svc, "claude_code")
     await svc.box_files.sync("orders", _wf(a=BoxAgent(profile="watch")))
-    tok = (svc.work_dir("orders") / "agents" / "box-orders-a.token").read_text()
+    tok = (svc.work_dir("orders") / "agents" / f"{agent_name('orders', 'a')}.token").read_text()
     await svc.clear_leftovers()
     assert _files(svc) == ([], [])
     assert svc.tokens.resolve(tok) is None

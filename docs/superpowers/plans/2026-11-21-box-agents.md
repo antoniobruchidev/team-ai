@@ -258,7 +258,7 @@
 - Consumes: `box_agents`, `TokenStore.issue_box/revoke_box/box_paths`, `ProfileStore`.
 - Produces:
   - `AGENTS_DIR = REPO / ".claude" / "agents" / "teamai"`.
-  - `agent_name(slug, box) -> str` is `"box-" + slug + "-" + box.replace(".", "-")`, cut to 64 characters.
+  - `agent_name(slug, box) -> str` is `"box-" + slug + "-" + box.replace(".", "-")` in Claude Code's alphabet (lowercase, digits, single hyphens), cut so that `"-" + sha256((slug + "\0" + box).encode()).hexdigest()[:6]`, always appended, keeps it within 64 characters (ruled in Task 6 review: every Operator loads every workflow's files, so names must never collide).
   - `def render(slug, box, title, agent: BoxAgent, profile: Profile, *, api_url, python, token_file) -> str`. It returns the file text.
     - Frontmatter keys: `name`, `description` (`"Looks after box {title} ({box}) of workflow {slug}. The Operator hands it wakes about this box."`), `tools: mcp__harness_box__*`, `model: inherit`.
     - `mcpServers` holds one inline stdio server `harness_box`. Its command is `python`, its args are `["-P", "-m", "app.operator.mcp_server"]`, and its env is `HARNESS_API`, `HARNESS_SLUG`, `HARNESS_AGENT=box`, `HARNESS_TOKEN_FILE` and `PYTHONPATH`.
