@@ -135,7 +135,8 @@ async def lifespan(app: FastAPI):
         await app.state.operator.clear_leftovers()
         box_wakes = BoxWakes(wake, load=app.state.workflow_store.load,
                              running=app.state.operator.box_files.running,
-                             name=app.state.operator.box_files.name)
+                             name=app.state.operator.box_files.name,
+                             settle_in=app.state.operator.box_files.settle_in)
         app.state.box_wakes = box_wakes
 
         async def on_node_failed(live, event):

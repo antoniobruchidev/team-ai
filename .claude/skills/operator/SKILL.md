@@ -531,9 +531,10 @@ the Claude Code Operator.
   nothing to emit or mark done for it, and it may carry no live run.
   Use exactly the `subagent_type` the wake names, never another workflow's box agent, and
   never one remembered from an earlier wake: an approved change to the agent's instructions or
-  profile gives it a new name, and an older name of the same box runs the old instructions. A
-  new name reaches your session only from your next turn: if `Agent` answers that the type is
-  not found, end the turn and hand the wake over in the next one. Start a fresh agent for each
+  profile gives it a new name, and an older name of the same box runs the old instructions. Claude
+  Code lists a new agent file only within a few seconds, so the harness holds a box wake until
+  the box's current file is ten seconds old. If `Agent` still answers that the type is not
+  found, end the turn and hand the wake over in the next one. Start a fresh agent for each
   wake rather than resuming an earlier one: a resumed agent keeps the instructions it started
   with. Errors
   and connections reach you rate limited: the first at once, then a summary at most once a

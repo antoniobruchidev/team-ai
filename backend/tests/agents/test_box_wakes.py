@@ -88,6 +88,39 @@ async def test_a_wake_names_the_current_definition(store, bus, q):
     assert _value(msg)["agent"] == "flow-b1-v2" and 'subagent_type="flow-b1-v2"' in msg["content"]
 
 
+async def test_a_wake_waits_until_the_boxs_new_definition_has_settled(store, bus, q, clock):
+    """Claude Code sees a new agent file only within a few seconds: a wake sent before that names a
+    type the Operator cannot start yet. It is held, then sent by flush, naming the current type."""
+    ready = {"b1": 10.0}
+    names = {"b1": "v1"}
+    box_wakes = BoxWakes(WakeService(store, bus), load=lambda slug: _workflow(), running=lambda slug: True,
+                         clock=clock, name=lambda slug, box: names[box],
+                         settle_in=lambda slug, box: ready.get(box, 0.0))
+    await box_wakes.node_failed("flow", "r1", "b1.x", "boom")
+    assert _drain(q) == []
+    clock.now += 5
+    await box_wakes.flush()
+    assert _drain(q) == []
+    clock.now += 5
+    names["b1"] = "v2"
+    await box_wakes.flush()
+    [msg] = _drain(q)
+    assert _value(msg)["agent"] == "v2" and _value(msg)["reason"] == "node b1.x failed: boom"
+    await box_wakes.flush()
+    assert _drain(q) == []  # sent once
+
+
+async def test_a_held_wake_is_dropped_when_the_operator_stops(store, bus, q, clock):
+    running = {"flow"}
+    box_wakes = BoxWakes(WakeService(store, bus), load=lambda slug: _workflow(), running=lambda slug: slug in running,
+                         clock=clock, settle_in=lambda slug, box: 10.0)
+    await box_wakes.node_failed("flow", "r1", "b1.x", "boom")
+    running.clear()
+    clock.now += 10
+    await box_wakes.flush()
+    assert _drain(q) == []
+
+
 def test_box_is_an_info_port():
     assert BOX == "box" and BOX in INFO_PORTS
 
