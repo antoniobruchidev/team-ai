@@ -897,7 +897,7 @@ BOX_TOOLS: dict[str, tuple[str, dict, str | None]] = {
     "get_box": ("Your box: its nodes and their state.", _schema(), None),
     "list_runs": ("The runs that touched your box.", _schema(), None),
     "get_run": ("One run record, your box's slice of it.", _schema({"run_id": _STR}, ("run_id",)), None),
-    "service_logs": ("The logs of your box's service in a run.",
+    "service_logs": ("The logs of a running service in your box. A step that is no service has none: its output and errors are in the run's events (get_run).",
                      _schema(_RUN_NODE, ("run_id", "node_id")), None),
     "rerun_step": ("Re-run one step of a run on your box.",
                    _schema(_RUN_NODE, ("run_id", "node_id")), "rerun_step"),

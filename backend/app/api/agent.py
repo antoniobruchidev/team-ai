@@ -111,7 +111,11 @@ async def service_logs(run_id: str, node: str, request: Request, who=Depends(age
     if not in_box(p.box, node):
         raise HTTPException(403, f"{node} is not in box {p.box}")
     services = _services(request)
-    return {"logs": services.logs(run_id, node) if services is not None else ""}
+    if services is None or not any(s["node_id"] == node for s in services.services(run_id)):
+        # an empty log would read as "it printed nothing": say where a step's errors are instead
+        raise HTTPException(404, f"{node} is not a running service of run {run_id}: "
+                                 "a step's output and errors are in the run's events (get_run)")
+    return {"logs": services.logs(run_id, node)}
 
 
 # --- actions: none in monitor mode; each needs its entry in the profile as stored now

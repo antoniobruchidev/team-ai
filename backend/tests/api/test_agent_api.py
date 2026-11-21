@@ -124,8 +124,14 @@ def test_logs_of_a_service_outside_the_box_are_403(flow):
     h = _agent(flow)
     assert flow.get(f"/api/agent/runs/{run_id}/services/c/logs", headers=h).status_code == 403
     assert flow.get(f"/api/agent/runs/{run_id}/services/b1x.a/logs", headers=h).status_code == 403
-    r = flow.get(f"/api/agent/runs/{run_id}/services/b1.a/logs", headers=h)
-    assert (r.status_code, r.json()) == (200, {"logs": ""})
+
+def test_logs_of_a_step_that_is_no_service_say_where_its_errors_are(flow):
+    """An empty log would read as 'the step printed nothing'; a code step's errors are in the run's events."""
+    run_id = _run(flow, "b1.a")
+    r = flow.get(f"/api/agent/runs/{run_id}/services/b1.a/logs", headers=_agent(flow))
+    assert r.status_code == 404
+    assert r.json()["detail"] == (f"b1.a is not a running service of run {run_id}: "
+                                  "a step's output and errors are in the run's events (get_run)")
 
 
 def test_an_agent_removed_from_the_box_loses_access(flow):
