@@ -271,3 +271,19 @@ async def test_the_app_page_leads_with_its_program_ports_and_network(manager):
     assert f"Program: {sys.executable}" in head, text
     assert "port 9000 → home network" in head, text
     assert "network: off" in head, text
+
+
+async def test_the_canvas_approval_gets_the_same_summary(manager):
+    """The canvas dialog shows what the page leads with: the event carries the node's summary."""
+    import sys
+    wf = Workflow(name="Flow", slug="flow", edges=[], nodes=[Node(id="app", type="app_service", title="App", config={
+        "program": sys.executable, "expose": [{"port": 9000, "reach": "machine"}]})])
+    await manager.code_gate.approve_workflow(wf, manager.registry, "owner")
+    rec = await manager.start(wf)
+
+    async def requested():
+        return [e for e in await manager.run_store.events(rec.id) if e.type == "write_approval_requested"]
+    await _until(lambda: any("wants to run" in o["text"] for o in manager.escalations.opened), timeout=20)
+    [event] = await requested()
+    await manager.stop(rec.id)
+    assert event.payload["summary"] == f"Program: {sys.executable}. Exposes: port 9000 → this machine. network: off"

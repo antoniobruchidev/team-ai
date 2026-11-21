@@ -86,6 +86,8 @@ export interface PendingWrite {
   inputs: Record<string, unknown>
   /** The node's saved config it would write with (where to: a recipient, a repo). */
   config: Record<string, unknown>
+  /** What matters most about what will run (an app's program, its exposed ports, its network). */
+  summary?: string
   /** The price the node quoted for this write; absent when it quotes none. */
   quote?: { cost_usd: number; lines: string[] }
 }
@@ -390,7 +392,10 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
           : undefined
       return {
         ...state,
-        pendingWrites: [...rest, { approvalId: p.approval_id, nodeId: id, inputs, config, ...(quote && { quote }) }],
+        pendingWrites: [...rest, {
+          approvalId: p.approval_id, nodeId: id, inputs, config, ...(quote && { quote }),
+          ...(typeof p.summary === 'string' && p.summary && { summary: p.summary }),
+        }],
       }
     }
 

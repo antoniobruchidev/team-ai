@@ -569,6 +569,8 @@ class RunManager:
                 for port, v in inputs.items()
             }
             payload = {"approval_id": aid, "inputs": stored, "config": config}
+            if summary:
+                payload["summary"] = summary  # what the page leads with, for the canvas dialog too
             if quote is not None:
                 payload["quote"] = {"cost_usd": quote.cost_usd, "lines": list(quote.lines)}
             await self._emit_flushed(live, "write_approval_requested", payload, node_id, iteration)

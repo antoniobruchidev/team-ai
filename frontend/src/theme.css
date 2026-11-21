@@ -846,6 +846,10 @@ img.dw-clip { object-fit: contain; }
 .pp-why { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow-y: auto; }
 .pp-code { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .pp-scroll { max-height: 40vh; overflow: auto; min-width: 0; }
+.wa-summary {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
 .wa-config { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .wa-price { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 10px 12px; border: 2px solid var(--acc); border-radius: 6px; background: var(--panel2); }
 .wa-price-total { font-size: 24px; font-weight: 700; line-height: 1.2; }
