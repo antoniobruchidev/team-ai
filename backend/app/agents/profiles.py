@@ -1,3 +1,4 @@
+import asyncio
 import re
 
 from pydantic import BaseModel, field_validator
@@ -55,6 +56,9 @@ async def sync_profile_users(store, name: str, sync) -> None:
 class ProfileStore:
     def __init__(self, runs):
         self.runs = runs
+        # Held by every change, from the read it is judged against to its write: the owner's
+        # save and delete, a proposal's narrowing and an approval.
+        self.lock = asyncio.Lock()
 
     async def get(self, name: str) -> Profile | None:
         return await self.runs.agent_profile_get(name)

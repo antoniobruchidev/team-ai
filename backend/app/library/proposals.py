@@ -1245,7 +1245,7 @@ class ProposalService:
         # the facts first; the Operator's text after them, cut (the instructions last), never a fact
         text = head + f"Why: {clip(why, WHY_MAX)}"
         if agent is not None:
-            text += ". Instructions: "
+            text += (" " if text.endswith((".", "!", "?", "…")) else ". ") + "Instructions: "
             room = MAX_TEXT - PAGE_RESERVE - len(slug) - 3 - len(text)
             if room < 1:
                 raise ProposalError("the box's path is too long to show on one page")
@@ -1257,14 +1257,25 @@ class ProposalService:
         return {"id": id, "status": "pending"}
 
     async def _apply_box_agent(self, row: dict) -> None:
-        """Sets the agent on the box as the workflow is at approval; a box or profile gone since is
-        a reject."""
+        """Sets the agent on the box as the workflow is at approval; a box or profile gone since,
+        or a box whose agent changed since, is a reject."""
         slug = row["workflow_slug"]
         proposal = BoxAgentProposal.model_validate(row["body"])
-        agent = await self._box_agent_of(proposal)
-        stored = self._load(slug)
-        wf, _ = self._with_box_agent(stored, proposal.node, agent)
-        await self._save_approved(slug, stored, wf)
+        was = row["body"].get("was")
+        was = None if was is None else BoxAgent.model_validate(was)
+        # Under the profiles' lock: the profile cannot be deleted between the check and the save.
+        async with self._profiles_lock():
+            agent = await self._box_agent_of(proposal)
+            stored = self._load(slug)
+            wf, box = self._with_box_agent(stored, proposal.node, agent)
+            if box.agent != was:
+                raise ProposalError("the box's agent changed since this was proposed")
+            await self._save_approved(slug, stored, wf)
+
+    def _profiles_lock(self) -> asyncio.Lock:
+        if self.profiles is None:
+            raise ProposalError("there are no profiles to change")
+        return self.profiles.lock
 
     async def _profile_saved(self, name: str) -> None:
         """The files of every box agent using profile `name` follow its change."""
@@ -1274,24 +1285,32 @@ class ProposalService:
         if self.profiles is None:
             raise ProposalError("there are no profiles to change")
         new = Profile(name=proposal.name, actions=proposal.actions)
-        old = await self.profiles.get(new.name)
-        if old is not None and old.actions == new.actions:
-            raise ProposalError(f"profile {new.name} already allows exactly these actions")
         why = _flat(proposal.why)
         if not why:
             raise ProposalError("say why: give the reason for the profile")
-        stored = {**proposal.model_dump(mode="json"), "was": None if old is None else old.actions}
-        if not ProfileStore.widens(old, new):  # only narrows: applies at once, recorded approved
-            await self.profiles.put(new)
-            id = await self.run_store.proposal_add(slug, "profile", stored, None)
-            await self.run_store.proposal_decide(id, "approved", reason=None, error=None, via="narrowing",
-                                                 result=None)
+        # Under the profiles' lock from the read on: no owner save lands between the read a
+        # narrowing is judged against and its write.
+        async with self._profiles_lock():
+            old = await self.profiles.get(new.name)
+            if old is not None and old.actions == new.actions:
+                raise ProposalError(f"profile {new.name} already allows exactly these actions")
+            stored = {**proposal.model_dump(mode="json"), "was": None if old is None else old.actions}
+            narrows = not ProfileStore.widens(old, new)
+            if narrows:  # applies at once, recorded approved
+                await self.profiles.put(new)
+                id = await self.run_store.proposal_add(slug, "profile", stored, None)
+                await self.run_store.proposal_decide(id, "approved", reason=None, error=None, via="narrowing",
+                                                     result=None)
+        if narrows:
             await self._profile_saved(new.name)
             return {"id": id, "status": "approved"}
-        uses = len(box_agent_uses(self.workflow_store, new.name))
+        uses = box_agent_uses(self.workflow_store, new.name)
+        slugs = sorted({s for s, _ in uses})
         was = "a new profile" if old is None else ", ".join(old.actions) or "read only"
+        used = (f"Used by {len(uses)} box agent{'' if len(uses) == 1 else 's'}, in: "
+                f"{clip(', '.join(slugs), FOLDER_MAX)}. " if uses else "Used by no box agent. ")
         head = (f"wants profile {new.name} to allow: {', '.join(new.actions) or 'read only'} (was: {was}). "
-                f"Used by {uses} box agent{'' if uses == 1 else 's'}. Why: ")
+                f"{used}Why: ")
         # the escalation puts `[slug] ` before the text; the Why is cut, never an action
         room = MAX_TEXT - PAGE_RESERVE - len(slug) - 3 - len(head)
         id = await self.run_store.proposal_add(slug, "profile", stored, None)
@@ -1299,10 +1318,14 @@ class ProposalService:
         return {"id": id, "status": "pending"}
 
     async def _apply_profile(self, row: dict) -> None:
+        """Writes the proposed actions when the profile is still as the proposal saw it; one the
+        owner changed, created or deleted since is a reject."""
         proposal = ProfileProposal.model_validate(row["body"])
-        if self.profiles is None:
-            raise ProposalError("there are no profiles to change")
-        await self.profiles.put(Profile(name=proposal.name, actions=proposal.actions))
+        async with self._profiles_lock():
+            now = await self.profiles.get(proposal.name)
+            if (None if now is None else now.actions) != row["body"].get("was"):
+                raise ProposalError("the profile changed since this was proposed")
+            await self.profiles.put(Profile(name=proposal.name, actions=proposal.actions))
         await self._profile_saved(proposal.name)
 
     async def _submit_sites(self, slug: str, proposal: SitesProposal) -> dict:

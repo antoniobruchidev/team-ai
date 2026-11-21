@@ -179,7 +179,7 @@ def test_a_widening_profile_proposal_waits(flow, operator):
     r = propose_profile(operator, "watch", ["rerun_step"], why="it should retry a flaky step")
     assert r.status_code == 201, r.text
     assert r.json() == {"id": r.json()["id"], "status": "pending"}
-    assert _page(flow) == ("wants profile watch to allow: rerun_step (was: read only). Used by 0 box agents. "
+    assert _page(flow) == ("wants profile watch to allow: rerun_step (was: read only). Used by no box agent. "
                            "Why: it should retry a flaky step")
     profiles = {p["name"]: p["actions"] for p in flow.get("/api/agent-profiles").json()["profiles"]}
     assert profiles["watch"] == []
@@ -201,6 +201,83 @@ def test_a_new_profile_waits(flow, operator):
     r = flow.post("/api/proposals/1/reject", json={})
     assert r.json()["status"] == "rejected"
     assert "ops" not in {p["name"] for p in flow.get("/api/agent-profiles").json()["profiles"]}
+
+
+def _set_agent(client, path, agent):
+    wf = _wf(client)
+    _node(wf, path)["agent"] = agent
+    r = client.put("/api/workflows/flow", json=wf)
+    assert r.status_code == 200, r.text
+
+
+def test_the_widening_page_names_the_workflows_using_the_profile(flow, operator):
+    _set_agent(flow, "b1", {"profile": "keeper"})
+    _set_agent(flow, "g.b2", {"profile": "keeper"})
+    assert propose_profile(operator, "keeper", ["rerun_step"]).json()["status"] == "pending"
+    assert _page(flow) == ("wants profile keeper to allow: rerun_step (was: run_tests, stop_service). "
+                           "Used by 2 box agents, in: flow. Why: the box needs it")
+
+
+def test_a_why_ending_in_a_full_stop_is_joined_once(flow, operator):
+    assert propose_agent(operator, "b1", instructions="x", why="it needs a minder.").status_code == 201
+    assert _page(flow).endswith("Why: it needs a minder. Instructions: x")
+
+
+def test_a_profile_changed_since_the_proposal_is_rejected_at_approval(flow, operator):
+    pid = propose_profile(operator, "watch", ["rerun_step"]).json()["id"]
+    assert flow.put("/api/agent-profiles/watch", json={"actions": ["run_tests"]}).status_code == 200
+    r = flow.post(f"/api/proposals/{pid}/approve", json={})
+    assert r.json()["status"] == "rejected" and r.json()["reason"] == "the profile changed since this was proposed"
+    # A new profile the owner made meanwhile, and one the owner deleted meanwhile.
+    pid = propose_profile(operator, "ops", ["stop_service"]).json()["id"]
+    assert flow.put("/api/agent-profiles/ops", json={"actions": []}).status_code == 200
+    r = flow.post(f"/api/proposals/{pid}/approve", json={})
+    assert r.json()["status"] == "rejected" and r.json()["reason"] == "the profile changed since this was proposed"
+    pid = propose_profile(operator, "ops", ["stop_service"]).json()["id"]
+    assert flow.delete("/api/agent-profiles/ops").status_code == 200
+    r = flow.post(f"/api/proposals/{pid}/approve", json={})
+    assert r.json()["status"] == "rejected" and r.json()["reason"] == "the profile changed since this was proposed"
+    profiles = {p["name"]: p["actions"] for p in flow.get("/api/agent-profiles").json()["profiles"]}
+    assert profiles["watch"] == ["run_tests"] and "ops" not in profiles
+
+
+def test_a_box_agent_changed_since_the_proposal_is_rejected_at_approval(flow, operator):
+    pid = propose_agent(operator, "b1").json()["id"]
+    _set_agent(flow, "b1", {"profile": "watch"})
+    r = flow.post(f"/api/proposals/{pid}/approve", json={})
+    assert r.json()["status"] == "rejected"
+    assert r.json()["reason"] == "the box's agent changed since this was proposed"
+    assert _node(_wf(flow), "b1")["agent"] == {"profile": "watch", "instructions": ""}
+
+
+def test_a_profile_deleted_before_approval_rejects_the_box_agent(flow, operator):
+    pid = propose_agent(operator, "b1", profile="watch").json()["id"]
+    assert flow.delete("/api/agent-profiles/watch").status_code == 200
+    r = flow.post(f"/api/proposals/{pid}/approve", json={})
+    assert r.json()["status"] == "rejected" and r.json()["reason"] == "unknown profile: watch"
+    assert _node(_wf(flow), "b1").get("agent") is None
+
+
+def test_every_profile_change_holds_the_profiles_lock(flow, operator, monkeypatch):
+    """The read a change is judged against and its write happen under one lock, so an owner save
+    cannot land between a narrowing's read and its write."""
+    profiles = flow.app.state.profiles
+    seen = []
+    for name in ("get", "put", "delete"):
+        real = getattr(profiles, name)
+
+        async def held(*a, _real=real, _name=name):
+            seen.append((_name, profiles.lock.locked()))
+            return await _real(*a)
+
+        monkeypatch.setattr(profiles, name, held)
+    assert propose_profile(operator, "keeper", ["run_tests"]).json()["status"] == "approved"  # narrowing
+    pid = propose_profile(operator, "watch", ["rerun_step"]).json()["id"]
+    assert flow.post(f"/api/proposals/{pid}/approve", json={}).json()["status"] == "approved"
+    assert flow.put("/api/agent-profiles/ops", json={"actions": []}).status_code == 200
+    assert flow.delete("/api/agent-profiles/ops").status_code == 200
+    assert [n for n, _ in seen] == ["get", "put", "get", "get", "put", "put", "delete"]
+    assert all(locked for _, locked in seen), seen
 
 
 class _Recorder:
