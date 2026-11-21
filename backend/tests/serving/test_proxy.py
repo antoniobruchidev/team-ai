@@ -153,3 +153,18 @@ async def test_on_peer_is_told_each_connections_peer():
         await proxy.stop()
         server.close()
         await server.wait_closed()
+
+
+def test_peer_formats_ipv4_and_brackets_ipv6():
+    from app.serving.proxy import _peer
+
+    class W:
+        def __init__(self, peer):
+            self.peer = peer
+
+        def get_extra_info(self, name):
+            return self.peer
+
+    assert _peer(W(("127.0.0.1", 5000))) == "127.0.0.1:5000"
+    assert _peer(W(("::1", 5000, 0, 0))) == "[::1]:5000"
+    assert _peer(W(None)) == "None"

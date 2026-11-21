@@ -67,7 +67,7 @@ class BoxWakes:
         """The workflow changed: its boxes are read again at the next event."""
         self._agents.pop(slug, None)
 
-    def _box(self, slug: str, node_id: str) -> str | None:
+    async def _box(self, slug: str, node_id: str) -> str | None:
         """The nearest box enclosing node_id that has an agent, while box agents exist."""
         if not self.running(slug):
             return None
@@ -75,7 +75,7 @@ class BoxWakes:
         cached = self._agents.get(slug)
         if cached is None or now - cached[0] >= CACHE_S:
             try:
-                agents = box_agents(self.load(slug))
+                agents = box_agents(await asyncio.to_thread(self.load, slug))
             except (OSError, ValueError, KeyError):
                 agents = {}
             cached = self._agents[slug] = (now, agents)
@@ -94,9 +94,9 @@ class BoxWakes:
     # --- events ----------------------------------------------------------------
 
     async def node_failed(self, slug: str, run_id: str, node_id: str, error) -> None:
-        box = self._box(slug, node_id)
+        box = await self._box(slug, node_id)
         if box is not None:
-            await self._enqueue(slug, box, f"node {node_id} failed: {_cut(error)}", run_id, node_id)
+            await self._enqueue(slug, box, f"node {node_id} failed: {_cut(error or 'unknown error')}", run_id, node_id)
 
     async def line(self, slug: str, run_id: str, node_id: str, text: str) -> None:
         """A plain line of a service's output; only an error line can wake."""
@@ -109,13 +109,13 @@ class BoxWakes:
             await self._error(slug, run_id, node_id, record.get("message") or record)
 
     async def connection(self, slug: str, run_id: str, node_id: str, peer: str) -> None:
-        box = self._box(slug, node_id)
+        box = await self._box(slug, node_id)
         if box is not None:
             await self._limited(slug, box, "connection", run_id, node_id, peer,
                                 f"a connection from outside reached service {node_id} ({peer})")
 
     async def _error(self, slug: str, run_id: str, node_id: str, what) -> None:
-        box = self._box(slug, node_id)
+        box = await self._box(slug, node_id)
         if box is not None:
             await self._limited(slug, box, "error", run_id, node_id, None,
                                 f"service {node_id} logged an error: {_cut(what)}")
@@ -145,6 +145,9 @@ class BoxWakes:
 
     async def _summary(self, key: tuple[str, str, str], limit: _Limit, now: float) -> None:
         slug, box, kind = key
+        if not self.running(slug):  # no Operator to hand it to: the summary is dropped
+            self._limits.pop(key, None)
+            return
         count = limit.pending
         if kind == "error":
             reason, extra = f"{count} errors logged in the box since the last wake", {}
@@ -159,10 +162,13 @@ class BoxWakes:
         now = self.clock() if now is None else now
         for key, limit in list(self._limits.items()):
             if now - limit.woke_at >= self._gap(key[2]):
-                if limit.pending:
+                if not limit.pending:
+                    self._limits.pop(key, None)  # nothing pending: the next event wakes at once
+                    continue
+                try:
                     await self._summary(key, limit, now)
-                else:
-                    del self._limits[key]  # nothing pending: the next event wakes at once
+                except Exception:  # noqa: BLE001 - one failing summary must not hold up the others
+                    log.exception("box wake summary for %s of %s failed", key[1], key[0])
 
     async def run_flush_loop(self, every_s: float = 5.0) -> None:
         while True:

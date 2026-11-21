@@ -175,3 +175,46 @@ async def test_a_changed_workflow_takes_effect(store, bus, clock, q):
     box_wakes.forget("flow")
     await box_wakes.node_failed("flow", "r1", "b1.y", "boom")
     assert _drain(q) == []
+
+
+async def test_pending_summaries_are_dropped_once_the_operator_stops(box_wakes, q, clock, running):
+    for i in range(3):
+        await box_wakes.line("flow", "r1", "b1.y", f"ERROR {i}")
+    assert len(_drain(q)) == 1
+    running.clear()
+    clock.now += ERROR_GAP_S + 1
+    await box_wakes.flush()
+    assert _drain(q) == []
+    running.add("flow")  # started again: nothing old is sent, the next error wakes at once
+    await box_wakes.flush()
+    assert _drain(q) == []
+    await box_wakes.line("flow", "r1", "b1.y", "ERROR new")
+    [msg] = _drain(q)
+    assert "count" not in _value(msg)
+
+
+async def test_one_failing_summary_does_not_hold_up_the_others(store, bus, clock, q, caplog):
+    class Flaky(WakeService):
+        async def enqueue(self, slug, run_id, port, iteration, value, mode):
+            if value.get("count") and value["box"] == "b1" and value["reason"].startswith("2 errors"):
+                raise RuntimeError("store down")
+            return await super().enqueue(slug, run_id, port, iteration, value, mode)
+
+    box_wakes = BoxWakes(Flaky(store, bus), load=lambda slug: _workflow(), running=lambda slug: True,
+                         clock=clock)
+    for _ in range(3):
+        await box_wakes.line("flow", "r1", "b1.y", "ERROR x")
+    for i in range(3):
+        await box_wakes.connection("flow", "r1", "b1.y", f"127.0.0.1:{i}")
+    _drain(q)
+    clock.now += CONNECTION_GAP_S
+    await box_wakes.flush()
+    [msg] = _drain(q)
+    assert _value(msg)["count"] == 2 and _value(msg)["samples"] == ["127.0.0.1:1", "127.0.0.1:2"]
+    assert "box wake summary for b1 of flow failed" in caplog.text
+
+
+async def test_a_failure_without_an_error_says_so(box_wakes, q):
+    await box_wakes.node_failed("flow", "r1", "b1.y", None)
+    [msg] = _drain(q)
+    assert _value(msg)["reason"] == "node b1.y failed: unknown error"
