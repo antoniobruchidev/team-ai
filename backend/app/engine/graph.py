@@ -254,7 +254,7 @@ def validate(wf: Workflow, registry: Registry, *, for_run: bool = False,
                 )
             )
 
-    issues.extend(_box_issues(wf, nodes, issues, registry))
+    issues.extend(_box_issues(wf, nodes, issues, registry, for_run))
     return wf.model_copy(update={"edges": kept}), issues
 
 
@@ -294,11 +294,15 @@ def _separator_issues(wf: Workflow) -> list[ValidationIssue]:
 
 
 def _box_issues(wf: Workflow, nodes: dict[str, Node], issues: list[ValidationIssue],
-                registry: Registry) -> list[ValidationIssue]:
+                registry: Registry, for_run: bool = False) -> list[ValidationIssue]:
     """The issues of the workflow its boxes unpack into, each on its box: an inner one with the
-    inner path ahead of its message, an unpacking error as it is. A workflow with no box has
-    none."""
-    from app.engine.boxes import SEP, unpack  # boxes imports this module
+    inner path ahead of its message, an unpacking error as it is. A box input an output needs but
+    wired nowhere is a warning, so the box saves before it is wired; with `for_run` an error. A
+    workflow with no box has none."""
+    from app.engine.boxes import SEP, UnwiredInputError, unpack  # boxes imports this module
+
+    def level(exc: Exception) -> str:
+        return "warning" if isinstance(exc, UnwiredInputError) and not for_run else "error"
 
     boxes = [n for n in nodes.values() if _is_box(n, registry)]
     if not boxes:
@@ -317,9 +321,9 @@ def _box_issues(wf: Workflow, nodes: dict[str, Node], issues: list[ValidationIss
                     e for e in wf.edges if e.source in ids and e.target in ids]}), registry)
             except ValueError as exc:
                 if box.id not in reported:
-                    out.append(ValidationIssue(level="error", message=str(exc), node_id=box.id))
+                    out.append(ValidationIssue(level=level(exc), message=str(exc), node_id=box.id))
         if not out:  # no box fails alone, so they fail together: each one says so
-            out = [ValidationIssue(level="error", message=str(combined), node_id=box.id)
+            out = [ValidationIssue(level=level(combined), message=str(combined), node_id=box.id)
                    for box in boxes if box.id not in reported]
         return out
 

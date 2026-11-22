@@ -58,6 +58,11 @@ class UnpackError(ValueError):
     pass
 
 
+class UnwiredInputError(UnpackError):
+    """A box input an output needs is wired nowhere: a run cannot start, but the workflow saves
+    (a box is added first and wired after)."""
+
+
 @dataclass
 class Unpacked:
     workflow: Workflow
@@ -298,7 +303,7 @@ def _unpack(nodes: list[Node], edges: list[Edge], registry: Registry, wired_from
         for o in graph.outputs:
             if (source := flat.outputs[o.name][0]) in skipped:
                 culprit = _culprit(flat, unwired, source, registry)
-                raise UnpackError(f"{title}: input {culprit} is needed for output {o.name}")
+                raise UnwiredInputError(f"{title}: input {culprit} is needed for output {o.name}")
         flat.nodes = {nid: n for nid, n in flat.nodes.items() if nid not in skipped}
         flat.edges = [e for e in flat.edges if e.source not in skipped and e.target not in skipped]
         flats[node.id] = flat
