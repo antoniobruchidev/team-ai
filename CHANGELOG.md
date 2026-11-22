@@ -1,0 +1,36 @@
+# Changelog
+
+Notable changes to TeamAI, in plain language. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+The first release. What TeamAI does today:
+
+- A canvas for agentic workflows: wire goal, text, LLM, Python, loop, Storage
+  and human-input nodes into a graph, and watch each run execute live.
+- An Operator, a Claude Code session of its own, looks after a workflow: it
+  answers wakes, edits the graph, tests new nodes and proposes them. Nothing it
+  writes runs until the owner approves it.
+- A node library with families, variants and versions. Boxes group nodes, and a
+  published box (a master node) can be reused in any workflow.
+- Box agents watch one box each, with the actions their permission profile
+  allows: rerun a step, run the box's tests, restart or stop a service.
+- Service nodes run long-lived services. Paid services, RunPod pods and the
+  owner's local services are budgeted and gated.
+- Sandboxed node code that reaches only the sites its services name, through a
+  proxy.
+- A phone view with voice messages and Telegram notifications.
+
+### Added
+
+- A draft node's test can bring a service the catalog lacks. It waits for the
+  owner's approval, its page lists the new sites, and once approved the draft
+  reaches them.
+- The Operator can give a new service's sites when it proposes a node.
+
+### Fixed
+
+- A box whose inputs are not wired yet can be added to the canvas; a run still
+  refuses it until it is wired.
