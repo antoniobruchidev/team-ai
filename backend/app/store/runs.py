@@ -17,6 +17,7 @@ from app.webhooks import WEBHOOK_LOG_KEEP, WEBHOOK_POST_IDS_KEEP
 RunStatus = Literal["running", "waiting", "paused", "serving", "completed", "failed", "stopped", "interrupted"]
 
 PACKAGE_POST_IDS_KEEP = 1000  # post ids a package remembers
+PACKAGE_HEALTH_IDS_KEEP = 1000  # health post ids TeamAI remembers per package instance
 BLOB_THRESHOLD = 4096
 PREVIEW_CHARS = 200
 LAST_RUN_LOGS = 500
@@ -29,6 +30,7 @@ _RUN_TABLES = ("events", "blobs", "node_io", "wake_queue", "telegram_messages", 
 # Not webhook_post_ids: it keeps its own newest WEBHOOK_POST_IDS_KEEP, so a post id outlives its run and a
 # repeated post stays a duplicate.
 # Nor package_post_ids: not run-keyed, it keeps its own newest PACKAGE_POST_IDS_KEEP.
+# Nor package_health_ids: its run_id is a package's, and it keeps its own newest PACKAGE_HEALTH_IDS_KEEP.
 # Every table with a workflow_slug column: what a rename moves.
 _SLUG_TABLES = ("runs", "memory", "workflow_settings", "operator_sessions", "wake_queue",
                 "telegram_messages", "escalations", "write_approvals", "proposals", "pods", "node_tests")
@@ -159,6 +161,14 @@ CREATE TABLE IF NOT EXISTS package_jobs (
 CREATE INDEX IF NOT EXISTS package_jobs_state ON package_jobs (state, received_at);
 CREATE TABLE IF NOT EXISTS package_post_ids (
     post_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS package_instances (
+    name TEXT PRIMARY KEY, slug TEXT NOT NULL, version INTEGER NOT NULL, interval_s REAL NOT NULL,
+    created_at REAL NOT NULL, last_beat_at REAL, last_ok_at REAL, state TEXT NOT NULL DEFAULT 'ok',
+    incident_at REAL, failures INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS package_health_ids (
+    name TEXT NOT NULL, id TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(name, id)
 );
 CREATE TABLE IF NOT EXISTS outbox_state (key TEXT PRIMARY KEY, value REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS outbox (
@@ -1180,6 +1190,71 @@ class RunStore:
         async with self.db.execute("SELECT MAX(version) AS v FROM packages WHERE slug = ?", (slug,)) as cur:
             row = await cur.fetchone()
         return (row["v"] or 0) + 1
+
+    _INSTANCE_FIELDS = frozenset({"interval_s", "last_beat_at", "last_ok_at", "state", "incident_at", "failures"})
+
+    @_serialized
+    async def package_instance_add(self, name: str, slug: str, version: int, created_at: float,
+                                   interval_s: float = 300) -> bool:
+        """False when the name is taken."""
+        cur = await self.db.execute(
+            "INSERT OR IGNORE INTO package_instances (name, slug, version, interval_s, created_at)"
+            " VALUES (?, ?, ?, ?, ?)", (name, slug, version, interval_s, created_at),
+        )
+        await self.db.commit()
+        return cur.rowcount == 1
+
+    @_serialized
+    async def package_instance_get(self, name: str) -> dict | None:
+        async with self.db.execute("SELECT * FROM package_instances WHERE name = ?", (name,)) as cur:
+            row = await cur.fetchone()
+        return dict(row) if row is not None else None
+
+    @_serialized
+    async def package_instances_list(self) -> list[dict]:
+        async with self.db.execute("SELECT * FROM package_instances ORDER BY name") as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def package_instance_update(self, name: str, **fields: Any) -> None:
+        unknown = set(fields) - self._INSTANCE_FIELDS
+        if unknown:
+            raise ValueError(f"unknown package instance fields: {sorted(unknown)}")
+        if not fields:
+            return
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        await self.db.execute(f"UPDATE package_instances SET {sets} WHERE name = ?", (*fields.values(), name))
+        await self.db.commit()
+
+    @_serialized
+    async def package_instance_delete(self, name: str) -> bool:
+        """False when there was no such instance."""
+        await self.db.execute("DELETE FROM package_health_ids WHERE name = ?", (name,))
+        cur = await self.db.execute("DELETE FROM package_instances WHERE name = ?", (name,))
+        await self.db.commit()
+        return cur.rowcount == 1
+
+    @_serialized
+    async def package_health_id_take(self, name: str, id: str) -> bool:
+        """Remember a health post id; False when it was already taken. The newest
+        PACKAGE_HEALTH_IDS_KEEP ids per instance are kept."""
+        cur = await self.db.execute("INSERT OR IGNORE INTO package_health_ids (name, id, at) VALUES (?, ?, ?)",
+                                    (name, id, time.time()))
+        if cur.rowcount != 1:
+            return False
+        await self.db.execute(
+            "DELETE FROM package_health_ids WHERE name = ? AND id NOT IN"
+            " (SELECT id FROM package_health_ids WHERE name = ? ORDER BY at DESC, rowid DESC LIMIT ?)",
+            (name, name, PACKAGE_HEALTH_IDS_KEEP),
+        )
+        await self.db.commit()
+        return True
+
+    @_serialized
+    async def package_health_id_release(self, name: str, id: str) -> None:
+        """A post that could not be handled is not taken: the package may send it again."""
+        await self.db.execute("DELETE FROM package_health_ids WHERE name = ? AND id = ?", (name, id))
+        await self.db.commit()
 
     @staticmethod
     def _webhook(row) -> dict:

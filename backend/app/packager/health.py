@@ -1,0 +1,154 @@
+"""TeamAI hears its deployed packages: an instance is a name, the package it runs and a health secret.
+Its signed failure and heartbeat posts, and its silences, become incidents; each incident wakes the
+workflow's Operator and messages the owner once."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import secrets
+import time
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from app.nodes.builtin.operator import PACKAGE
+
+log = logging.getLogger(__name__)
+
+TICK_S = 60  # how often silence is looked for
+SILENT_BEATS = 3  # missed heartbeats before an instance is silent
+DEFAULT_INTERVAL_S = 300  # a package's heartbeat_s default, until its first heartbeat says otherwise
+INTERVAL_MAX_S = 7 * 86400
+ERROR_MAX = 8000  # what a package sends at most
+NOTIFY_ERROR_CHARS = 200
+ANOTHER_PACKAGE = "this heartbeat is from another package"
+
+Notify = Callable[[str, str], Awaitable[None]]
+
+
+class InstanceExists(Exception):
+    pass
+
+
+async def make_instance(state, name: str, slug: str, version: int) -> str:
+    """Make the instance and its health secret; the secret is returned once and kept only in
+    package-secrets.json. Raises InstanceExists when the name is taken."""
+    async with state.package_instances_lock:  # the secrets file is an unlocked read-modify-write
+        if not await state.run_store.package_instance_add(name, slug, version, time.time(), DEFAULT_INTERVAL_S):
+            raise InstanceExists(name)
+        secret = secrets.token_urlsafe(32)
+        state.package_secrets.set(name, secret)
+    return secret
+
+
+async def delete_instance(state, name: str) -> bool:
+    """False when there was no such instance."""
+    async with state.package_instances_lock:
+        if not await state.run_store.package_instance_delete(name):
+            return False
+        state.package_secrets.delete(name)
+    return True
+
+
+def _number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _text(value: Any) -> str | None:
+    return None if value is None else str(value)
+
+
+class PackageHealth:
+    def __init__(self, store, wake, notify: Notify, clock: Callable[[], float] = time.time,
+                 started_at: float | None = None) -> None:
+        self.store = store
+        self.wake = wake
+        self.notify = notify
+        self.clock = clock  # wall-clock epoch seconds, like last_beat_at
+        self.started_at = clock() if started_at is None else started_at
+        self._lock = asyncio.Lock()  # one state change at a time: a check and its write are separate awaits
+
+    async def heartbeat(self, name: str, body: dict) -> None:
+        """Raises ValueError for a heartbeat this instance cannot take; nothing is recorded then."""
+        package = body.get("package")
+        interval = body.get("interval_s")
+        last_ok = body.get("last_ok_at")
+        if not isinstance(package, dict):
+            raise ValueError("a heartbeat names its package")
+        if not _number(interval) or not 0 < interval <= INTERVAL_MAX_S:
+            raise ValueError("a heartbeat's interval_s is a number of seconds")
+        if last_ok is not None and not _number(last_ok):
+            raise ValueError("a heartbeat's last_ok_at is a time or null")
+        async with self._lock:
+            row = await self.store.package_instance_get(name)
+            if row is None:
+                return
+            version = package.get("version")
+            if package.get("slug") != row["slug"] or type(version) is not int or version != row["version"]:
+                raise ValueError(ANOTHER_PACKAGE)
+            fields: dict[str, Any] = {"last_beat_at": self.clock(), "interval_s": interval, "last_ok_at": last_ok}
+            event = None
+            if row["state"] == "silent":
+                fields["state"] = "ok"
+                event = "back"
+            elif row["state"] == "failing" and last_ok is not None and last_ok > (row["incident_at"] or 0):
+                fields["state"] = "ok"  # a good post since the failure: closed without a word
+            await self.store.package_instance_update(name, **fields)
+        if event is not None:
+            await self._tell(row, {"instance": name, "event": "back"}, f"package {name} (v{row['version']}) is back")
+
+    async def failure(self, name: str, body: dict) -> None:
+        error = str(body.get("error") or "the node failed")[:ERROR_MAX]
+        run_id, node = _text(body.get("run_id")), _text(body.get("node"))
+        async with self._lock:
+            row = await self.store.package_instance_get(name)
+            if row is None:
+                return
+            if row["state"] != "ok":  # failing already, or silent: the open incident covers it
+                await self.store.package_instance_update(name, failures=row["failures"] + 1)
+                return
+            await self.store.package_instance_update(name, state="failing", incident_at=self.clock(), failures=1)
+        value = {"instance": name, "event": "failure"}
+        value |= {k: v for k, v in (("run_id", run_id), ("node", node)) if v is not None}
+        value["error"] = error
+        text = f"package {name} (v{row['version']}): {node or 'a node'} failed: {error[:NOTIFY_ERROR_CHARS]}"
+        await self._tell(row, value, text)
+
+    async def tick(self) -> None:
+        """Mark silent every instance with no heartbeat for SILENT_BEATS intervals while TeamAI was up."""
+        now = self.clock()
+        told = []
+        async with self._lock:
+            for row in await self.store.package_instances_list():
+                if row["state"] == "silent":
+                    continue
+                last = row["last_beat_at"] if row["last_beat_at"] is not None else row["created_at"]
+                if now - max(last, self.started_at) <= SILENT_BEATS * row["interval_s"]:
+                    continue
+                await self.store.package_instance_update(row["name"], state="silent", incident_at=now)
+                told.append((row, int((now - last) // 60)))
+        for row, minutes in told:
+            name = row["name"]
+            await self._tell(row, {"instance": name, "event": "silent"},
+                             f"package {name} (v{row['version']}) is silent: no heartbeat for {minutes} min")
+
+    async def run_loop(self) -> None:
+        while True:
+            await asyncio.sleep(TICK_S)
+            try:
+                await self.tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - one bad tick must not end the watch
+                log.exception("package health: the silence check failed")
+
+    async def _tell(self, row: dict, value: dict, text: str) -> None:
+        """One wake to the workflow's Operator and one bot message to the owner."""
+        slug = row["slug"]
+        try:
+            await self.wake.enqueue(slug, "", PACKAGE, None, value, await self.wake.mode(slug))
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the owner is still told
+            log.exception("package %s: the %s wake was not queued", row["name"], value["event"])
+        await self.notify(slug, text)

@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import time
 from contextlib import asynccontextmanager
 from functools import partial
 
@@ -9,7 +10,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agent, agent_profiles, agent_steps, boxes, build, codespaces, destinations, github, hooks, library, limits, login, models, nodes, operator, packages, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
+from app.api import agent, agent_profiles, agent_steps, boxes, build, codespaces, destinations, github, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
 from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate, node_texts
@@ -48,6 +49,7 @@ from app.operator.routing import Router
 from app.operator.replies import ReplyService
 from app.operator.telegram import NotPaired, TelegramError, TelegramService
 from app.operator.wake import WakeService
+from app.packager.health import PackageHealth
 from app.pods.manager import PodManager
 from app.posting import DirectPoster
 from app.serving.manager import ServiceManager
@@ -188,6 +190,7 @@ async def lifespan(app: FastAPI):
                 log.warning("ticket %s was left %s by a crash; reopened", id, stranded.get(id))
         escalations = EscalationService(run_store, app.state.telegram, app.state.workflow_store, manager.record_event)
         app.state.escalations = escalations
+        app.state.package_health = PackageHealth(run_store, wake, escalations.say, started_at=time.time())
         manager.escalations = escalations
         run_limits = RunLimits(run_store, manager, escalations)
         await run_limits.close_stale()
@@ -324,6 +327,7 @@ async def lifespan(app: FastAPI):
         reaper: asyncio.Task | None = None
         pods_timer: asyncio.Task | None = None
         box_flush: asyncio.Task | None = None
+        health_watch: asyncio.Task | None = None
 
         async def pods_lifecycle():
             # The sweep runs in the background: RunPod being slow or down must not hold up startup.
@@ -337,6 +341,7 @@ async def lifespan(app: FastAPI):
             resend = asyncio.create_task(wake.run_resend_loop())
             box_flush = asyncio.create_task(box_wakes.run_flush_loop())
             timer = asyncio.create_task(escalations.run_loop())
+            health_watch = asyncio.create_task(app.state.package_health.run_loop())
             pods_timer = asyncio.create_task(pods_lifecycle())
             podman_check = asyncio.create_task(docker_service.podman_status())  # cached for problems()
             await app.state.telegram.start()
@@ -355,6 +360,7 @@ async def lifespan(app: FastAPI):
         finally:
             # The pager first (its timer and in-flight first sends use the bot), then the bot.
             await _cancel(reaper)
+            await _cancel(health_watch)  # before the pager and the bot it messages through
             await watcher.stop()
             await app.state.transcriber.aclose()
             await _cancel(timer)
@@ -396,6 +402,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.tokens = TokenStore(app.state.settings.tokens_dir)
     app.state.secrets = SecretStore(app.state.settings.tokens_dir / "secrets.json")
     app.state.webhook_secrets = WebhookSecrets(app.state.settings.tokens_dir / "webhook-secrets.json")
+    app.state.package_secrets = WebhookSecrets(app.state.settings.tokens_dir / "package-secrets.json")
+    app.state.package_instances_lock = asyncio.Lock()  # every instance change: the secrets file is unlocked
     app.state.destinations = DestinationStore(app.state.settings.tokens_dir / "destinations.json")
     app.state.library = LibraryStore(settings.data_dir / "library")
     app.state.registry_index = RegistryIndex(settings.data_dir / "library" / "registry.json")
@@ -414,6 +422,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(operator.ws_router)
     app.include_router(login.router)
     app.include_router(hooks.router)  # no token: the signature is a post's identity
+    app.include_router(package_health.router)  # no token: the signature is a post's identity
     login.hide_url_tokens()
 
     @app.get("/api/sandbox", dependencies=[Depends(principal)])
