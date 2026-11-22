@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import Any, Sequence
 
 from pydantic import BaseModel, ConfigDict, create_model
 
@@ -272,13 +272,15 @@ class DraftNodeType(LibraryNodeType):
     family = "draft"
 
     def __init__(self, spec: LibrarySpec, test_id: int, envs: LibraryEnvs, secrets: SecretStore,
-                 services: ServiceCatalog | None, *, keys: bool, grants: bool = False) -> None:
+                 services: ServiceCatalog | None, *, keys: bool, grants: bool = False,
+                 new_sites: Sequence[str] = ()) -> None:
         version = LibraryVersion(spec=spec, version=0, proposed_by="operator", proposed_at=0.0,
                                  approved_by="", approved_at=0.0)
         super().__init__(version, envs, secrets, services, test=True)
         self.name = f"draft:{test_id}"
         self.keys = keys
         self.granted = grants and spec.network and (spec.lan or bool(spec.host_ports))
+        self.new_sites = list(new_sites)  # the sites of the services its approved test brought
         # What the host proxy saw, by the node id that ran it (a box test may run one draft at
         # several paths); empty until the node has run.
         self.reached_by: dict[str, list[dict]] = {}
@@ -313,8 +315,9 @@ class DraftNodeType(LibraryNodeType):
             self.reached_by[node_id] = merge_reached([self.reached_by.get(node_id, []), reached])
 
         # [] when its services name no sites: a hosts-only run with no network at all.
+        known = cat.sites_of(spec.services) if cat is not None else []
         return {"network": False, "lan": False, "host_ports": [], "on_reach": on_reach,
-                "hosts": cat.sites_of(spec.services) if cat is not None else []}
+                "hosts": sorted({*known, *self.new_sites})}
 
     def _check_services(self) -> None:
         pass  # a draft may list a service the proposal brings in new_services: an unknown id gives it nothing

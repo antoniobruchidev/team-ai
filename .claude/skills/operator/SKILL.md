@@ -242,7 +242,7 @@ Storage also waits for the wiring itself: propose it the same way.
   calls, and call `spend(service, quantity)` in its code for what was used
   (hours for a `charge: hour` service, units for a `charge: unit` one). If a
   service is not in the catalog, put its definition in `new_services`
-  (`{id: {title, charge, unit, per, price, key}}`), with the price taken from
+  (`{id: {title, charge, unit, per, price, key, sites}}`), with the price taken from
   the service's public pricing and the source named in `why`; the owner sees it
   on the proposal and an existing id keeps its existing price. If the service
   charges in a way neither kind fits, propose nothing for it and file a ticket
@@ -356,6 +356,13 @@ Test a node before you propose it.
 - A service with no sites cannot be reached by a test. `propose_sites(service,
   sites, reason)` asks the owner to set its sites (the whole new list; empty
   removes them all). Wait for the proposal wake.
+- A draft needing a service the catalog lacks: give `run_test` the same
+  `new_services` you will propose, sites included. That test always waits for
+  the owner, whose page lists the new sites; once approved the draft reaches
+  them, with no key and no price (the catalog does not have it yet). The test
+  adds nothing to the catalog: approving the proposal does. Only for draft
+  code, never a library version; each id must be one the draft lists and the
+  catalog lacks.
 
 ### Master nodes
 

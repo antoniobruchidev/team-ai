@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from app.library.check_worker import cut as _cut
 from app.library.spec import LibrarySpec, MasterSpec
+from app.services.catalog import ServiceFields
 from app.services.sites import MAX_SITES, host_allowed, site_problem
 
 TEST_STATUSES = ("waiting", "rejected", "running", "passed", "failed", "error")
@@ -111,6 +112,9 @@ class TestRequest(BaseModel):
     sites: list[str] | None = None  # the sites the Operator expects the node to reach
     # A Storage port (a box's: its input) to the id of a Storage node of the workflow it reads.
     storage: dict[str, str] = {}
+    # Services the catalog lacks, as a proposal would bring them: a draft's test reaches their sites
+    # after the owner approves it, and nothing else of them (ticket 37).
+    new_services: dict[str, ServiceFields] = {}
 
     @field_validator("sites")
     @classmethod
