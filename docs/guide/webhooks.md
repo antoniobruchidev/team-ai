@@ -24,14 +24,16 @@ SECRET='<the secret shown when the webhook was made>'
 printf '%s' '{"hello": "world"}' > body.json
 TS=$(date +%s)
 SIG=$( { printf '%s.' "$TS"; cat body.json; } | openssl dgst -sha256 -hmac "$SECRET" -hex | sed 's/^.* //')
-curl -X POST "http://<your-teamai-host>/hooks/<name>" \
+curl -X POST "https://<machine>.<tailnet>.ts.net/hooks/<name>" \
   -H "Content-Type: application/json" \
   -H "X-TeamAI-Timestamp: $TS" \
   -H "X-TeamAI-Signature: sha256=$SIG" \
   --data-binary @body.json
 ```
 
-Use your own host and name for the placeholders, and keep the secret out of shell history and version control.
+Use your own address and name for the placeholders, and keep the secret out of shell history and version control.
+
+The signature covers only the timestamp and the body, not the address or port, so post to whatever address reaches TeamAI. TeamAI listens on port 7440 on `127.0.0.1` only, so another machine reaches it the way your phone does: through `tailscale serve` (see [Phone access](phone-access.md)). That gives `https://<machine>.<tailnet>.ts.net`, or `:7443` on the end if you serve it on another port. On the same machine, `http://127.0.0.1:7440/hooks/<name>` works too.
 
 `/hooks/` is served on the same listener as the rest of TeamAI. Keep it on your tailnet, and never expose it with Tailscale Funnel or a public proxy.
 
