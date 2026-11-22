@@ -37,4 +37,4 @@ Stage 2a plan to a local session. (That plan is a historical record; the Operato
 
 ## Current work
 
-Box agents (Part 2 of the 2026-11-20 spec) merged in PR #35; next: Part 3 (agent steps) of that spec.
+Part 3 (agent steps) of the 2026-11-20 spec is on branch `spec/agent-steps`, awaiting the owner's live check.

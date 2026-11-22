@@ -138,10 +138,13 @@ memory.
   `Ticket <id> returned by the owner: <notes>` or `Ticket <id> is live:
   <pull request title> (<commit>). Rebuild your workflow with it.` See
   "Tickets".
+- **`agent_step`**: `Agent step "<title>" (<node id>) of workflow <slug> waits in run
+  <run_id>. Hand it to its agent: Agent(subagent_type="<name>", prompt="run_id <run_id>").`
+  Not informational: it stays open until the step is answered or its run ends. See "Agent steps".
 
 The operator node's `wake_on_run_end` and `wake_on_waiting_input` flags (true
 by default) turn those two wakes off. The names `run_end`, `guard`, `telegram`,
-`waiting_input`, `proposal`, `ticket`, `box` and `test` are reserved: the operator node rejects input ports of
+`waiting_input`, `proposal`, `ticket`, `box`, `agent_step` and `test` are reserved: the operator node rejects input ports of
 those names, so never wire an input port called that.
 
 ## Away mode
@@ -315,7 +318,7 @@ Test a node before you propose it.
   `get_library_version(name, version)`: it returns the whole spec, code included.
   Draft the new version from that, test the draft, then propose it.
 
-- `run_test(inputs, expected, spec?, library?, master?, config?, sites?, storage?)` runs one node
+- `run_test(inputs, expected, spec?, library?, master?, config?, sites?, storage?, agent_answers?)` runs one node
   on its own. `spec` is the draft (the fields of `propose_node`, never
   published); `library` is `{name, version}` for an approved one; `master` is a
   box (see Master nodes below). `expected`
@@ -572,6 +575,42 @@ the Claude Code Operator.
   boxes inside it are not kept in the version: a workflow that uses it, or ungroups it, gets none.
 - **In monitor mode** box agents only read: their actions are refused with `monitor_mode` and
   absent from their tool list.
+
+## Agent steps
+
+An `agent_step` node hands its wired inputs and its instructions to a Claude Code subagent of
+yours and outputs the subagent's answer. It exists only while you run as the Claude Code
+Operator. Its work bills to the owner's Claude subscription.
+
+- **The wake.** An `agent_step` wake names the step, the run and the `subagent_type` to use.
+  Hand it over with `Agent(subagent_type=<that name>, prompt="run_id <run_id>")`, using exactly
+  the name the wake gives. Several steps may wait at once: start their agents in parallel.
+  Never answer a step yourself, and never call `answer_step`: that is the subagent's tool.
+  Unlike other wakes it is not informational. It stays open until the step is answered or its
+  run ends, so a restart of yours replays it; it is never re-sent while you run, because a
+  subagent works for minutes. Do not start a second agent for a step whose agent is still working.
+- **The step's agent.** Its definition file is `step-<slug>-<path>-<hash>-<ver>.md`, with an
+  MCP server `harness_step` offering `get_step` (instructions, inputs, scratch folder) and
+  `answer_step`. The instructions are read on every call and are not stored in the file. The
+  agent's token reaches only its own step.
+- **Output.** The answer is text, or JSON that must fit the node's optional JSON Schema. An
+  answer that does not fit is refused with a 422 and the reason, and the agent tries again.
+- **Tools come from the profile.** `web` gives WebSearch and WebFetch. `files` gives Read,
+  Write, Edit, Glob and Grep, and a scratch folder `<your work dir>/steps/<run id>/<step path>/`
+  that exists only for a profile with `files` and is removed when the run ends. A step with
+  neither only thinks over its inputs. Claude Code's permission rules apply to your whole
+  session, not per subagent: a `files` step can read whatever you can read and writes without
+  a prompt only under `steps/`, and a workflow whose steps have `web` gives you web search and
+  fetch too.
+- **Adding a step.** Add an `agent_step` with instructions, inputs and output, and an empty
+  `profile`. Never set or change a step's `profile` yourself: it is the owner's. Tell the
+  owner which profile the step needs and why, and ask them to set it. A step with no profile
+  does not run.
+- **In a test.** A step never wakes you in a test. `run_test` takes `agent_answers`, a map from
+  each step's path inside the box to the answer the test supplies, and a box holding agent
+  steps needs one for each.
+- **In monitor mode** a step is still answered: that is the run's own work, which the owner set up.
+- **Proposals.** A master proposal page lists each inner agent step with its profile.
 
 ## Live runs
 
