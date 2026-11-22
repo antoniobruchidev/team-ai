@@ -1,0 +1,390 @@
+import asyncio
+import json
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import pytest
+
+from app.engine.codegate import node_texts
+from app.engine.runner import CODE_WAITS
+from app.library.node import library_node_type
+from app.library.spec import LibrarySpec
+from app.package import jobs as jobs_mod
+from app.package.__main__ import _serve as serve_command
+from app.package.engine import missing_setup, open_engine
+from app.package.home import PackageHome
+from app.package.jobs import JobQueue, QueueFull
+from app.packager.build import build_package
+from app.store.secrets import SecretStore
+
+BACKEND = Path(__file__).resolve().parents[2]
+TESTS = BACKEND / "tests"
+GOAL = {"id": "goal", "type": "goal", "config": {"objective": "x", "criteria": ["y"]}}
+OPERATOR = {"id": "operator", "type": "operator"}
+HOOK = {"id": "hook", "type": "webhook_input", "config": {}}
+
+
+def _edge(i, s, sp, t, tp):
+    return {"id": f"e{i}", "source": s, "source_port": sp, "target": t, "target_port": tp}
+
+
+def _code(code, **config):
+    return {"id": "code", "type": "python_code", "config": {"code": code, **config}}
+
+
+HOOK_TO_CODE = [_edge(1, "hook", "body", "code", "input")]
+
+
+@pytest.fixture
+def make_package(client, tmp_path):
+    """Save a workflow in TeamAI, approve its code, build its package and extract it: the
+    extracted `teamai-package` folder."""
+
+    def make(name, nodes, edges=(), *, webhook=None):
+        wf = client.post("/api/workflows", json={"name": name}).json()
+        wf["nodes"], wf["edges"] = [GOAL, OPERATOR, *nodes], list(edges)
+        r = client.put(f"/api/workflows/{wf['slug']}", json=wf)
+        assert r.status_code == 200, r.text
+        state = client.app.state
+        saved = state.workflow_store.load(wf["slug"])
+        client.portal.call(state.code_gate.approve,
+                           [t for _, ts in node_texts(saved, state.registry) for t in ts], "test")
+        record = client.portal.call(lambda: build_package(state, wf["slug"], webhook=webhook))
+        archive = state.settings.data_dir / "packages" / record.slug / f"v{record.version}.tar.gz"
+        out = tmp_path / f"extracted-{record.slug}"
+        with tarfile.open(archive) as tar:
+            tar.extractall(out, filter="data")
+        return out / "teamai-package"
+
+    return make
+
+
+@pytest.fixture
+def home(tmp_path):
+    return tmp_path / "home"
+
+
+@asynccontextmanager
+async def engine_and_jobs(archive, home, *, max_runs=2, max_queued=20, on_failure=None):
+    engine = await open_engine(archive, home)
+    if on_failure is not None:
+        engine.on_failure = on_failure
+    jobs = JobQueue(engine, max_runs, max_queued)
+    await jobs.start()
+    try:
+        yield engine, jobs
+    finally:
+        await jobs.close()
+        await engine.close()
+
+
+async def _until(check, timeout=30.0):
+    deadline = time.monotonic() + timeout
+    while True:
+        value = await check()
+        if value:
+            return value
+        if time.monotonic() > deadline:
+            raise AssertionError("timed out")
+        await asyncio.sleep(0.02)
+
+
+async def _done(engine, job_id, timeout=30.0):
+    async def check():
+        job = await engine.run_store.package_job_get(job_id)
+        return job if job["state"] == "done" else None
+
+    return await _until(check, timeout)
+
+
+def _finished_outputs(events, node_id):
+    return next(e.payload["outputs"] for e in events if e.type == "node_finished" and e.node_id == node_id)
+
+
+def _set_up(home, *, webhook):
+    """Everything a package can miss, given."""
+    h = PackageHome(home)
+    h.secrets.set("LIB_SECRET", "lib-value")
+    h.secrets.set("TEAMAI_HEALTH", "health-value")
+    h.destinations.put("crm", "https://hooks.example.com/in", "dest-secret")
+    h.hook_secrets.set(webhook, "hook-secret")
+    h.provider_keys.mkdir(parents=True, exist_ok=True)
+    (h.provider_keys / "anthropic").write_text("prov-key")
+    h.settings_path.write_text(json.dumps({
+        "teamai": {"url": "https://teamai.example.com", "instance": "box-one"},
+        "agents": {"provider": "anthropic", "model": "claude-opus-5-5"},
+    }))
+
+
+async def test_start_refuses_and_names_every_missing_secret(client, make_package, home, monkeypatch, capsys):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    state = client.app.state
+    version = state.library.add(
+        LibrarySpec(name="pdf-tool", title="T", description="d", inputs=[{"name": "inp", "description": "i"}],
+                    outputs=[{"name": "out"}], effect="read", code="out = 1", secrets=["LIB_SECRET"]),
+        proposal=None, proposed_by="o", proposed_at=1, approved_by="o")
+    state.registry.register_library(library_node_type(
+        version, state.library_envs, state.registry, state.secrets, state.service_catalog))
+    state.destinations.put("crm", "https://hooks.example.com/in", "s")
+    assert client.put("/api/agent-profiles/watch", json={"actions": []}).status_code == 200
+    archive = make_package("Needs All", [
+        HOOK,
+        {"id": "lib", "type": "lib:pdf-tool@1", "config": {}},
+        {"id": "post", "type": "webhook_post", "config": {"destination": "crm"}},
+        {"id": "step", "type": "agent_step", "config": {"profile": "watch", "instructions": "do"}},
+        {"id": "llm", "type": "llm_call", "config": {"provider": "anthropic", "model": "claude-opus-5-5"}},
+    ], [_edge(1, "hook", "body", "lib", "inp"), _edge(2, "hook", "body", "post", "body"),
+        _edge(3, "hook", "body", "step", "input"), _edge(4, "hook", "body", "llm", "input")], webhook="intake")
+
+    engine = await open_engine(archive, home)
+    try:
+        lines = missing_setup(engine)
+    finally:
+        await engine.close()
+    assert len(lines) == 7, lines
+    for needle in ("LIB_SECRET", "anthropic", "crm", "intake", "agents", "teamai", "TEAMAI_HEALTH"):
+        assert sum(needle in line for line in lines) >= 1, (needle, lines)
+
+    assert await serve_command(archive, home) == 2  # the sandbox is the tests' passthrough
+    err = capsys.readouterr().err
+    for line in lines:
+        assert line in err
+
+    _set_up(home, webhook="intake")
+    engine = await open_engine(archive, home)
+    try:
+        assert missing_setup(engine) == []
+    finally:
+        await engine.close()
+
+
+async def test_a_job_runs_the_frozen_workflow_with_the_body(make_package, home):
+    archive = make_package("Echo", [HOOK, _code("result = inputs['input']")], HOOK_TO_CODE)
+    async with engine_and_jobs(archive, home) as (engine, jobs):
+        job_id = await jobs.submit({"order": 7})
+        assert job_id.startswith("j-") and len(job_id) == 14
+        job = await _done(engine, job_id)
+        run = await engine.run_store.get_run(job["run_id"])
+        assert run.status == "completed"
+        events = await engine.run_store.events(run.id)
+        assert _finished_outputs(events, "code") == {"result": {"order": 7}}
+
+
+async def test_unapproved_code_is_refused_even_if_edited(make_package, home):
+    archive = make_package("Edited", [HOOK, _code("result = inputs['input']")], HOOK_TO_CODE)
+    wf = json.loads((archive / "workflow.json").read_text())
+    node = next(n for n in wf["nodes"] if n["id"] == "code")
+    node["config"]["code"] = "result = 'not what was approved'"
+    (archive / "workflow.json").write_text(json.dumps(wf))
+    async with engine_and_jobs(archive, home) as (engine, jobs):
+        job = await _done(engine, await jobs.submit({"a": 1}))
+        run = await engine.run_store.get_run(job["run_id"])
+        assert run.status == "failed"
+        events = await engine.run_store.events(run.id)
+        failed = [e for e in events if e.type == "node_failed" and e.node_id == "code"]
+        assert failed and CODE_WAITS in failed[0].payload["error"]
+        assert not any(e.type == "node_finished" and e.node_id == "code" for e in events)
+
+
+async def test_writes_are_approved_by_the_package(make_package, home):
+    archive = make_package("Writer", [HOOK, _code("result = inputs['input']", effect="write")], HOOK_TO_CODE)
+    assert json.loads((archive / "manifest.json").read_text())["writes"] == ["code"]
+    async with engine_and_jobs(archive, home) as (engine, jobs):
+        job = await _done(engine, await jobs.submit({"w": 1}))
+        run = await engine.run_store.get_run(job["run_id"])
+        assert run.status == "completed"
+        events = await engine.run_store.events(run.id)
+        decided = [e for e in events if e.type == "write_approval_decided"]
+        assert len(decided) == 1 and decided[0].node_id == "code"
+        assert decided[0].payload["approved"] is True and decided[0].payload["via"] == "package"
+        row = await engine.run_store.write_approval_get(decided[0].payload["approval_id"])
+        assert row["status"] == "approved" and row["via"] == "package"
+        assert row["reason"] == "approved with the package"
+        assert _finished_outputs(events, "code") == {"result": {"w": 1}}
+
+
+def _slow_code(flag: Path) -> str:
+    return (f"import os, time\nwhile not os.path.exists({str(flag)!r}):\n    time.sleep(0.02)\n"
+            "result = inputs['input']")
+
+
+async def test_at_most_max_runs_at_once_and_queue_full(make_package, home, tmp_path):
+    flag = tmp_path / "go"
+    archive = make_package("Slow", [HOOK, _code(_slow_code(flag))], HOOK_TO_CODE)
+    async with engine_and_jobs(archive, home, max_runs=2, max_queued=20) as (engine, jobs):
+        store = engine.run_store
+        first = [await jobs.submit({"n": i}) for i in range(2)]
+
+        async def two_running():
+            return await store.package_jobs_count("running") == 2
+
+        await _until(two_running)
+        rest = [await jobs.submit({"n": i}) for i in range(2, 22)]
+        await asyncio.sleep(0.2)
+        assert await store.package_jobs_count("running") == 2
+        assert await store.package_jobs_count("queued") == 20
+        assert len(engine.manager._live) == 2
+        with pytest.raises(QueueFull):
+            await jobs.submit({"n": 22})
+
+        flag.touch()
+        most = 0
+
+        async def all_done():
+            nonlocal most
+            most = max(most, len(engine.manager._live))
+            return await store.package_jobs_count("done") == 22
+
+        await _until(all_done, timeout=90)
+        assert most <= 2
+        for job_id in first + rest:
+            job = await store.package_job_get(job_id)
+            assert (await store.get_run(job["run_id"])).status == "completed"
+
+
+CRASH = """
+import asyncio, sys
+from pathlib import Path
+sys.path[:0] = [sys.argv[1], sys.argv[2]]
+from sandbox_fake import PassthroughSandbox
+from app.package.engine import open_engine
+from app.package.jobs import JobQueue
+
+async def main():
+    engine = await open_engine(Path(sys.argv[3]), Path(sys.argv[4]), sandbox=PassthroughSandbox())
+    jobs = JobQueue(engine, 1, 20)
+    await jobs.start()
+    first = await jobs.submit({"n": 1})
+    second = await jobs.submit({"n": 2})
+    while True:
+        job = await engine.run_store.package_job_get(first)
+        if job["state"] == "running" and job["run_id"] and engine.manager._live:
+            break
+        await asyncio.sleep(0.02)
+    print(first, second, job["run_id"], flush=True)
+    await asyncio.Event().wait()
+
+asyncio.run(main())
+"""
+
+
+async def test_queued_jobs_survive_a_restart_and_running_ones_report(make_package, home, tmp_path):
+    flag = tmp_path / "go"
+    archive = make_package("Crash", [HOOK, _code(_slow_code(flag))], HOOK_TO_CODE)
+    script = tmp_path / "scripts" / "crash.py"
+    script.parent.mkdir()
+    script.write_text(CRASH)
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-I", str(script), str(BACKEND), str(TESTS), str(archive), str(home),
+        stdout=asyncio.subprocess.PIPE, start_new_session=True)
+    try:
+        line = await asyncio.wait_for(proc.stdout.readline(), 120)
+    finally:
+        os.killpg(proc.pid, signal.SIGKILL)  # the package dies mid-run, its code's process with it
+        await proc.wait()
+    first, second, run_id = line.decode().split()
+
+    flag.touch()
+    reported = []
+
+    async def record(failure):
+        reported.append(failure)
+
+    async with engine_and_jobs(archive, home, on_failure=record) as (engine, jobs):
+        job = await _done(engine, second)
+        assert (await engine.run_store.get_run(job["run_id"])).status == "completed"
+        assert (await engine.run_store.package_job_get(first))["state"] == "done"
+        assert (await engine.run_store.get_run(run_id)).status == "interrupted"
+        assert len(reported) == 1
+        assert reported[0]["run_id"] == run_id and set(reported[0]) == {"run_id", "node", "error"}
+        assert reported[0]["error"]
+
+
+def _rows_for(db: Path, run_ids: set[str]) -> dict[str, int]:
+    con = sqlite3.connect(db)
+    try:
+        tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+        out = {}
+        marks = ",".join("?" * len(run_ids))
+        for table in tables:
+            cols = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+            col = "run_id" if "run_id" in cols else ("id" if table == "runs" else None)
+            if col is not None:
+                out[table] = con.execute(f"SELECT COUNT(*) FROM {table} WHERE {col} IN ({marks})",
+                                         tuple(run_ids)).fetchone()[0]
+        return out
+    finally:
+        con.close()
+
+
+async def test_runs_are_pruned_to_keep(make_package, home, monkeypatch):
+    monkeypatch.setattr(jobs_mod, "RUNS_KEEP", 3)
+    archive = make_package("Pruned", [HOOK, _code("result = inputs['input']", effect="write")], HOOK_TO_CODE)
+    big = "x" * 6000  # over the blob threshold: the body and the result are stored as blobs
+    async with engine_and_jobs(archive, home, max_runs=1) as (engine, jobs):
+        run_ids = []
+        for i in range(5):
+            job = await _done(engine, await jobs.submit({"i": i, "big": big}))
+            run_ids.append(job["run_id"])
+        kept = [r.id for r in await engine.run_store.list_runs()]
+        assert kept == run_ids[:1:-1]
+        db = engine.settings.data_dir / "runs.sqlite"
+    gone = _rows_for(db, set(run_ids[:2]))
+    assert gone and all(n == 0 for n in gone.values()), gone
+    left = _rows_for(db, set(run_ids[2:]))
+    for table in ("runs", "events", "blobs", "node_io", "write_approvals", "package_jobs"):
+        assert left[table] > 0, table
+
+
+async def test_runs_cli_lists_runs(make_package, home):
+    archive = make_package("Listed", [HOOK, _code("result = inputs['input']")], HOOK_TO_CODE)
+    async with engine_and_jobs(archive, home) as (engine, jobs):
+        ids = []
+        for i in range(2):
+            ids.append((await _done(engine, await jobs.submit({"i": i})))["run_id"])
+
+    def cli(*args):
+        out = subprocess.run([sys.executable, "-m", "app.package", *args], cwd=BACKEND, capture_output=True,
+                             text=True, timeout=120)
+        assert out.returncode == 0, out.stderr
+        return out.stdout
+
+    rows = json.loads(cli("runs", "--home", str(home), "--json"))
+    assert [r["id"] for r in rows] == ids[::-1]
+    assert all(r["status"] == "completed" and r["error"] is None and r["end"] >= r["start"] for r in rows)
+    text = cli("runs", "--home", str(home))
+    assert ids[0] in text and "completed" in text
+    events = [json.loads(line) for line in cli("run", "--home", str(home), ids[0]).splitlines()]
+    assert events[0]["type"] == "run_started" or events[0]["seq"] == 0
+    assert events[-1]["type"] == "run_finished"
+
+
+NO_MAIN = """
+import asyncio, sys
+from pathlib import Path
+sys.path[:0] = [sys.argv[1], sys.argv[2]]
+from sandbox_fake import PassthroughSandbox
+from app.package.engine import open_engine
+
+async def main():
+    engine = await open_engine(Path(sys.argv[3]), Path(sys.argv[4]), sandbox=PassthroughSandbox())
+    await engine.close()
+
+asyncio.run(main())
+print("app.main" in sys.modules, "app.operator.service" in sys.modules)
+"""
+
+
+def test_engine_never_imports_app_main(make_package, home):
+    archive = make_package("Lean", [HOOK, _code("result = inputs['input']")], HOOK_TO_CODE)
+    out = subprocess.run([sys.executable, "-I", "-c", NO_MAIN, str(BACKEND), str(TESTS), str(archive), str(home)],
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split() == ["False", "False"]

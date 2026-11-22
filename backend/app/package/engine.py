@@ -1,0 +1,214 @@
+"""The headless engine: a package's frozen workflow run on a server, with no canvas, no Operator and no
+workflow store. It is an entry point of the backend, not a fork: it never imports `app.main`."""
+
+from __future__ import annotations
+
+import json
+import logging
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+from app import sandbox as sandbox_mod
+from app.config import Settings
+from app.engine.codegate import CodeGate, code_hash
+from app.engine.graph import Workflow, validate
+from app.engine.runner import RunManager
+from app.library.envs import LibraryEnvs
+from app.library.node import library_node_type
+from app.library.store import LibraryStore
+from app.nodes.builtin import register_builtin
+from app.nodes.base import Quote
+from app.nodes.registry import Registry
+from app.package.home import TEAMAI_HEALTH, PackageHome, PackageSettings
+from app.posting import DirectPoster
+from app.providers.catalog import Catalog
+from app.providers.keys import KeySource
+from app.services.catalog import ServiceCatalog
+from app.store.runs import RunStore
+
+log = logging.getLogger(__name__)
+
+MIN_PYTHON = (3, 12)
+APPROVED = "approved with the package"
+SANDBOX_SLICE = "teamai-package.slice"
+# Not TeamAI's `teamai-sbx-`: a package started on TeamAI's machine never sweeps TeamAI's sandboxed runs.
+SANDBOX_UNIT_PREFIX = "teamai-pkg-sbx-"
+NONE = "none"  # the name, under the home, of the files a package never has (local catalogs)
+
+
+class EngineError(Exception):
+    """The package cannot run here: the reason is for the person starting it."""
+
+
+class FrozenGate(CodeGate):
+    """The code a package may run is the code TeamAI approved when it was built: the manifest's
+    hashes, never more."""
+
+    def __init__(self, hashes: list[str]) -> None:
+        super().__init__()
+        self._approved = set(hashes)
+
+    def is_approved(self, text: str) -> bool:
+        return code_hash(text) in self._approved
+
+    async def approve(self, texts, via: str) -> None:
+        raise RuntimeError("a package's code is frozen: approve it in TeamAI and build again")
+
+
+class PackageRunManager(RunManager):
+    """Writes are approved by the package: it has no one to ask, and deploying it was the owner's
+    approval (the manifest lists every write node)."""
+
+    async def write_gate(
+        self, live, node_id: str, iteration: int | None, inputs: dict,
+        *, called_by: str | None = None, config: dict | None = None,
+        network: tuple[bool, bool] | None = None, quote: Quote | None = None, summary: str = "",
+    ) -> tuple[bool, str | None]:
+        aid = await self.run_store.write_approval_add(live.run_id, live.slug, node_id, iteration, inputs)
+        await self.run_store.write_approval_decide(aid, True, APPROVED, "package")
+        await self._emit_flushed(
+            live, "write_approval_decided",
+            {"approval_id": aid, "approved": True, "reason": APPROVED, "via": "package"}, node_id, iteration,
+        )
+        return True, APPROVED
+
+
+async def _no_failure(failure: dict) -> None:
+    return None
+
+
+@dataclass
+class Engine:
+    archive: Path
+    home: PackageHome
+    package: PackageSettings
+    manifest: dict
+    workflow: Workflow  # validated for a run, as every job runs it
+    settings: Settings
+    registry: Registry
+    run_store: RunStore
+    keys: KeySource
+    manager: PackageRunManager
+    # Told of a run that failed outside a node ({run_id, node, error}): an interrupted one. Task 8
+    # points it at the outbox; a failing one is logged.
+    on_failure: Callable[[dict], Awaitable[None]] = field(default=_no_failure)
+
+    async def report_failure(self, run_id: str | None, node: str | None, error: str) -> None:
+        try:
+            await self.on_failure({"run_id": run_id, "node": node, "error": error})
+        except Exception:  # noqa: BLE001 - a report must not stop the engine
+            log.exception("run %s: the failure report failed", run_id)
+
+    async def close(self) -> None:
+        try:
+            await self.manager.shutdown()
+        finally:
+            await self.run_store.close()
+
+
+def package_settings(archive: Path, home: PackageHome) -> Settings:
+    """TeamAI's Settings pointed at the archive and the home: nothing read from a .env, nothing under
+    the code's folder."""
+    none = home.root / NONE
+    return Settings(
+        _env_file=None,
+        data_dir=home.data_dir,
+        tokens_dir=home.secrets_dir,
+        models_yaml=archive / "config" / "models.yaml",
+        local_models_yaml=none / "local-models.yaml",
+        services_yaml=archive / "services.yaml",  # Task 5 ships the ServiceCatalog YAML itself
+        local_services_yaml=none / "local-services.yaml",
+        env_file=None,
+        sandbox_slice=SANDBOX_SLICE,
+        sandbox_unit_prefix=SANDBOX_UNIT_PREFIX,
+        workflows_dir=none / "workflows",
+        user_workflows_dir=none / "workflows",
+        tickets_dir=none / "tickets",
+        frontend_dist=none / "dist",
+        claude_sessions_dir=none / "sessions",
+    )
+
+
+def _read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        raise EngineError(f"{path.name} cannot be read: {exc}") from None
+
+
+async def open_engine(archive: Path, home: Path, *, sandbox=None) -> Engine:
+    """Open the extracted archive (the `teamai-package` folder) with its home. `sandbox`: one already
+    started (tests); otherwise it is started here. Raises EngineError when it cannot run."""
+    if sys.version_info < MIN_PYTHON:
+        raise EngineError(f"a package needs Python {'.'.join(map(str, MIN_PYTHON))} or newer")
+    archive = Path(archive).resolve()
+    manifest = _read_json(archive / "manifest.json")
+    try:
+        wf = Workflow.model_validate(_read_json(archive / "workflow.json"))
+    except ValueError as exc:
+        raise EngineError(f"workflow.json is not a workflow: {exc}") from None
+    place = PackageHome(home)
+    place.make()
+    try:
+        package = place.settings()
+    except ValueError as exc:
+        raise EngineError(f"settings.json does not parse: {exc}") from None
+    settings = package_settings(archive, place)
+    catalog = Catalog(settings.models_yaml)
+    services = ServiceCatalog(settings.services_yaml, settings.local_services_yaml)
+    if catalog.errors or services.errors:
+        raise EngineError(f"the archive's catalogs do not load: {catalog.errors or services.errors}")
+
+    box = sandbox if sandbox is not None else await sandbox_mod.start_sandbox(settings)
+    sandbox_mod.set_sandbox(box)
+    if not box.available:
+        log.warning("code sandbox unavailable: %s", box.reason)
+    run_store = RunStore(place.runs_db)
+    await run_store.open()
+    try:
+        await run_store.mark_interrupted()
+        registry = Registry()
+        register_builtin(registry)
+        envs = LibraryEnvs(place.library_envs)
+        for version in LibraryStore(archive / "library").versions():
+            registry.register_library(library_node_type(version, envs, registry, place.secrets, services))
+        keys = KeySource(catalog, place.provider_keys, env_file=None)
+        manager = PackageRunManager(registry, run_store, catalog, keys, services)
+        manager.code_gate = FrozenGate(manifest.get("code_hashes", []))
+        manager.settings = settings
+        manager.poster = DirectPoster(place.destinations)  # Task 8 puts the outbox here
+        wf, issues = validate(wf, registry, for_run=True)
+        errors = [i for i in issues if i.level == "error"]
+        if errors:
+            raise EngineError("the workflow does not validate: " + "; ".join(
+                f"{i.node_id}: {i.message}" if i.node_id else i.message for i in errors))
+    except BaseException:
+        await run_store.close()
+        raise
+    return Engine(archive=archive, home=place, package=package, manifest=manifest, workflow=wf,
+                  settings=settings, registry=registry, run_store=run_store, keys=keys, manager=manager)
+
+
+def missing_setup(engine: Engine) -> list[str]:
+    """One line per thing the home lacks for this package to serve."""
+    m, place, package = engine.manifest, engine.home, engine.package
+    have = place.secrets.names()
+    lines = [f"secret {name}: set it in {place.secrets.path}" for name in m.get("secrets", []) if name not in have]
+    for provider in m.get("providers", []):
+        if engine.keys.state(provider) == "none":
+            lines.append(f"provider key {provider}: write it to {place.provider_keys / provider}")
+    for name in m.get("destinations", []):
+        if place.destinations.get(name) is None:
+            lines.append(f"destination {name}: add its url and secret to {place.destinations.path}")
+    if (hook := m.get("webhook")) and not place.hook_secrets.get(hook):
+        lines.append(f"hook secret {hook}: add the webhook's signing secret to {place.hook_secrets.path}")
+    agents = m.get("agents") or {}
+    if (agents.get("steps") or agents.get("boxes")) and package.agents is None:
+        lines.append(f"agents: set agents {{provider, model}} in {place.settings_path}")
+    if package.teamai is None:
+        lines.append(f"teamai: set teamai {{url, instance}} in {place.settings_path}")
+    if TEAMAI_HEALTH not in have:
+        lines.append(f"secret {TEAMAI_HEALTH}: set the health secret TeamAI showed in {place.secrets.path}")
+    return lines

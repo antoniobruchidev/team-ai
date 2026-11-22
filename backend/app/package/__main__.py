@@ -1,0 +1,132 @@
+"""`python -m app.package serve|runs|run`: serve a package, or read its runs."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import signal
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+from app.package.engine import EngineError, missing_setup, open_engine
+from app.package.home import PackageHome
+from app.package.jobs import JobQueue
+from app.store.runs import RunStore
+
+RUNS_SHOWN = 50
+
+
+async def _serve(archive: Path, home: Path) -> int:
+    try:
+        engine = await open_engine(archive, home)
+    except EngineError as exc:
+        print(f"teamai-package: {exc}", file=sys.stderr)
+        return 2
+    try:
+        if lines := missing_setup(engine):
+            print("teamai-package: this home is missing what the package needs:", file=sys.stderr)
+            for line in lines:
+                print(line, file=sys.stderr)
+            return 2
+        jobs = JobQueue(engine, engine.package.max_runs, engine.package.max_queued)
+        await jobs.start()
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, stop.set)
+        try:
+            await stop.wait()
+        finally:
+            await jobs.close()
+        return 0
+    finally:
+        await engine.close()
+
+
+def _error(events) -> str | None:
+    """Why the run did not complete: the run's own error, else its first failed node's."""
+    for e in reversed(events):
+        if e.type == "run_finished" and e.payload.get("error"):
+            return str(e.payload["error"])
+    for e in events:
+        if e.type == "node_failed":
+            return f"{e.node_id}: {e.payload.get('error')}"
+    return None
+
+
+def _when(ts: float | None) -> str:
+    return "-" if ts is None else datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+async def _open_store(home: Path) -> RunStore:
+    db = PackageHome(home).runs_db
+    if not db.is_file():
+        raise EngineError(f"no runs yet: {db} does not exist")
+    store = RunStore(db)
+    await store.open()
+    return store
+
+
+async def _runs(home: Path, as_json: bool) -> int:
+    store = await _open_store(home)
+    try:
+        rows = []
+        for r in await store.list_runs(limit=RUNS_SHOWN):
+            error = _error(await store.events(r.id)) or (r.stop_reason if r.status == "stopped" else None)
+            rows.append({"id": r.id, "start": r.started_at, "end": r.finished_at, "status": r.status,
+                         "error": error})
+    finally:
+        await store.close()
+    if as_json:
+        print(json.dumps(rows, indent=2))
+    else:
+        for row in rows:
+            print(f"{row['id']}  {_when(row['start'])}  {_when(row['end'])}  {row['status']:<11}  {row['error'] or ''}")
+    return 0
+
+
+async def _run(home: Path, run_id: str) -> int:
+    store = await _open_store(home)
+    try:
+        try:
+            await store.get_run(run_id)
+        except KeyError:
+            print(f"teamai-package: no run {run_id}", file=sys.stderr)
+            return 1
+        for e in await store.events(run_id):
+            print(e.model_dump_json())
+    finally:
+        await store.close()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m app.package")
+    sub = parser.add_subparsers(dest="command", required=True)
+    serve = sub.add_parser("serve", help="run the package")
+    serve.add_argument("--archive", type=Path, required=True, help="the extracted teamai-package folder")
+    serve.add_argument("--home", type=Path, required=True)
+    runs = sub.add_parser("runs", help=f"the newest {RUNS_SHOWN} runs")
+    runs.add_argument("--home", type=Path, required=True)
+    runs.add_argument("--json", action="store_true")
+    run = sub.add_parser("run", help="one run's events")
+    run.add_argument("--home", type=Path, required=True)
+    run.add_argument("run_id")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    try:
+        if args.command == "serve":
+            return asyncio.run(_serve(args.archive, args.home))
+        if args.command == "runs":
+            return asyncio.run(_runs(args.home, args.json))
+        return asyncio.run(_run(args.home, args.run_id))
+    except EngineError as exc:
+        print(f"teamai-package: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

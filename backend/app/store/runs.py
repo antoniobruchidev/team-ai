@@ -22,6 +22,10 @@ LAST_RUN_LOGS = 500
 AGENTS = ("claude_code", "opencode", "codex")
 _TERMINAL = ("completed", "failed", "stopped", "interrupted")
 _LIVE = ("running", "waiting", "paused", "serving")
+# Every table with a run_id column: what pruning a run deletes with it (`runs` itself goes last).
+_RUN_TABLES = ("events", "blobs", "node_io", "wake_queue", "telegram_messages", "escalations",
+               "write_approvals", "budget_pings", "pods", "node_tests", "webhook_posts", "webhook_post_ids",
+               "package_jobs")
 # Every table with a workflow_slug column: what a rename moves.
 _SLUG_TABLES = ("runs", "memory", "workflow_settings", "operator_sessions", "wake_queue",
                 "telegram_messages", "escalations", "write_approvals", "proposals", "pods", "node_tests")
@@ -145,6 +149,11 @@ CREATE TABLE IF NOT EXISTS packages (
     slug TEXT NOT NULL, version INTEGER NOT NULL, revision INTEGER NOT NULL, built_at REAL NOT NULL,
     size INTEGER NOT NULL, manifest TEXT NOT NULL, PRIMARY KEY(slug, version)
 );
+CREATE TABLE IF NOT EXISTS package_jobs (
+    id TEXT PRIMARY KEY, body TEXT NOT NULL, received_at REAL NOT NULL,
+    state TEXT NOT NULL DEFAULT 'queued', run_id TEXT
+);
+CREATE INDEX IF NOT EXISTS package_jobs_state ON package_jobs (state, received_at);
 """
 
 
@@ -1527,3 +1536,58 @@ class RunStore:
         for key in ("body", "code", "result"):
             out[key] = None if out[key] is None else json.loads(out[key])
         return out
+
+    @_serialized
+    async def runs_prune(self, keep: int) -> int:
+        """Delete every ended run older than the newest `keep` runs, with every row keyed by its id
+        (events, blobs, steps and their usage, approvals, jobs); returns how many runs went. A live
+        run is never pruned."""
+        ended = ",".join("?" * len(_TERMINAL))
+        old = (f"SELECT id FROM runs WHERE status IN ({ended}) AND id NOT IN"
+               " (SELECT id FROM runs ORDER BY started_at DESC, rowid DESC LIMIT ?)")
+        args = (*_TERMINAL, max(keep, 0))
+        try:
+            for table in _RUN_TABLES:  # every child first: the subquery reads runs, deleted last
+                await self.db.execute(f"DELETE FROM {table} WHERE run_id IN ({old})", args)
+            cur = await self.db.execute(f"DELETE FROM runs WHERE id IN ({old})", args)
+            await self.db.commit()
+        except BaseException:
+            await self.db.rollback()
+            raise
+        return cur.rowcount
+
+    @staticmethod
+    def _job(row) -> dict:
+        return {"id": row["id"], "body": json.loads(row["body"]), "received_at": row["received_at"],
+                "state": row["state"], "run_id": row["run_id"]}
+
+    @_serialized
+    async def package_job_add(self, id: str, body: Any, received_at: float) -> None:
+        await self.db.execute("INSERT INTO package_jobs (id, body, received_at) VALUES (?, ?, ?)",
+                              (id, json.dumps(body), received_at))
+        await self.db.commit()
+
+    @_serialized
+    async def package_job_get(self, id: str) -> dict | None:
+        async with self.db.execute("SELECT * FROM package_jobs WHERE id = ?", (id,)) as cur:
+            row = await cur.fetchone()
+        return None if row is None else self._job(row)
+
+    @_serialized
+    async def package_jobs(self, state: str) -> list[dict]:
+        """The jobs in this state, oldest first."""
+        async with self.db.execute("SELECT * FROM package_jobs WHERE state = ? ORDER BY received_at, rowid",
+                                   (state,)) as cur:
+            return [self._job(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def package_jobs_count(self, state: str) -> int:
+        async with self.db.execute("SELECT COUNT(*) AS n FROM package_jobs WHERE state = ?", (state,)) as cur:
+            return (await cur.fetchone())["n"]
+
+    @_serialized
+    async def package_job_set(self, id: str, state: str, run_id: str | None = None) -> None:
+        """A new state; a run id given is kept, one left out keeps the job's own."""
+        await self.db.execute("UPDATE package_jobs SET state = ?, run_id = COALESCE(?, run_id) WHERE id = ?",
+                              (state, run_id, id))
+        await self.db.commit()
