@@ -1,0 +1,84 @@
+import secrets
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, ValidationError, field_validator
+
+from app.agents.profiles import NAME_RE
+from app.api.identity import Principal, principal, require_owner
+from app.webhooks import webhook_input_problem
+
+router = APIRouter()
+
+
+class WebhookName(BaseModel):
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        if not NAME_RE.match(v):
+            raise ValueError("a webhook name is a lowercase letter then up to 23 lowercase letters, digits or dashes")
+        return v
+
+
+class WebhookBody(BaseModel):
+    slug: str
+    enabled: bool = True
+
+
+async def _row(state, row: dict) -> dict:
+    return {**row, "posts": await state.run_store.webhook_posts(row["name"])}
+
+
+@router.get("/webhooks")
+async def list_webhooks(request: Request, p: Principal = Depends(principal)):
+    state = request.app.state
+    rows = await state.run_store.webhooks_list(p.slug if p.kind == "operator" else None)
+    return {"webhooks": [await _row(state, r) for r in rows]}
+
+
+@router.put("/webhooks/{name}")
+async def put_webhook(name: str, body: WebhookBody, request: Request, _: Principal = Depends(require_owner)):
+    try:
+        WebhookName(name=name)
+    except ValidationError as e:
+        raise HTTPException(422, "; ".join(err["msg"] for err in e.errors()))
+    state = request.app.state
+    try:
+        wf = state.workflow_store.load(body.slug)
+    except FileNotFoundError:
+        raise HTTPException(404, "workflow not found")
+    if problem := webhook_input_problem(wf):
+        raise HTTPException(400, problem)
+    async with state.webhooks_lock:
+        created = await state.run_store.webhook_get(name) is None
+        await state.run_store.webhook_put(name, wf.slug, body.enabled)
+        secret = None
+        if created:
+            secret = secrets.token_urlsafe(32)
+            state.webhook_secrets.set(name, secret)
+        row = await state.run_store.webhook_get(name)
+    out = await _row(state, row)
+    if secret is not None:
+        out["secret"] = secret
+    return out
+
+
+@router.post("/webhooks/{name}/rotate")
+async def rotate_webhook(name: str, request: Request, _: Principal = Depends(require_owner)):
+    state = request.app.state
+    async with state.webhooks_lock:
+        if await state.run_store.webhook_get(name) is None:
+            raise HTTPException(404, "webhook not found")
+        secret = secrets.token_urlsafe(32)
+        state.webhook_secrets.set(name, secret)
+    return {"secret": secret}
+
+
+@router.delete("/webhooks/{name}")
+async def delete_webhook(name: str, request: Request, _: Principal = Depends(require_owner)):
+    state = request.app.state
+    async with state.webhooks_lock:
+        await state.run_store.webhook_delete(name)
+        state.webhook_secrets.delete(name)
+    return {"deleted": name}
