@@ -25,7 +25,7 @@ BACKOFF_CAP_S = 600
 POLL_S = 1.0
 HEALTH = "teamai-health"  # the destination name health rows carry; it is not in destinations.json
 UNKNOWN_DESTINATION = "unknown destination"
-HEALTH_OK = "health_ok_at"  # outbox_state: the last time TeamAI took a health post
+RUN_OK = "run_ok_at"  # outbox_state: when the last run that completed ended
 PERMANENT_STATUSES = frozenset({400, 413, 415, 422})  # the receiver refused this body: sending it again cannot help
 ERROR_MAX = 8000
 
@@ -88,8 +88,6 @@ class Outbox:
                 error = type(exc).__name__
             if error is None:
                 await self.store.outbox_delete(row["id"])
-                if row["destination"] == HEALTH:
-                    await self.store.outbox_state_set(HEALTH_OK, self.clock())
                 sent += 1
             elif permanent:
                 await self.store.outbox_delete(row["id"])
@@ -167,7 +165,7 @@ async def heartbeat_once(engine) -> None:
     await outbox.add("heartbeat", HEALTH, {
         "kind": "heartbeat", "id": post_id, "at": outbox.clock(),
         "package": {"slug": engine.manifest.get("slug"), "version": engine.manifest.get("package_version")},
-        "interval_s": engine.package.heartbeat_s, "last_ok_at": await engine.run_store.outbox_state_get(HEALTH_OK),
+        "interval_s": engine.package.heartbeat_s, "last_ok_at": await engine.run_store.outbox_state_get(RUN_OK),
     }, post_id)
 
 

@@ -1,6 +1,8 @@
 """PackageHealth: a deployed package's failures and silences become incidents, each waking the
 workflow's Operator and messaging the owner once."""
 
+import asyncio
+
 import pytest
 
 from app.packager.health import PackageHealth
@@ -147,3 +149,59 @@ async def test_only_the_newest_health_ids_are_kept_per_instance(store, monkeypat
     assert await store.package_health_id_take("box-2", "a") is True  # per instance
     assert await store.package_health_id_take("box-1", "c") is False
     assert await store.package_health_id_take("box-1", "a") is True  # forgotten: the oldest went first
+
+
+async def _silence(health, clock, interval_s=60):
+    clock.now += SILENT_AFTER(interval_s)
+    await health.tick()
+
+
+def SILENT_AFTER(interval_s):
+    return 3 * interval_s + 1
+
+
+async def test_a_failure_while_silent_is_the_only_notice(health, store, wake, notify, clock):
+    await health.heartbeat("box-1", _beat(interval_s=60))
+    await _silence(health, clock)
+    assert [s[4]["event"] for s in wake.sent] == ["silent"]
+    failed_at = clock() - 30  # the package's own time of the failure
+    await health.failure("box-1", {**_failure(), "at": failed_at})
+    row = await store.package_instance_get("box-1")
+    assert row["state"] == "failing" and row["failures"] == 1 and row["incident_at"] == clock()
+    assert row["incident_event_at"] == failed_at and row["last_beat_at"] == clock()
+    await health.heartbeat("box-1", _beat(interval_s=60, last_ok_at=failed_at))  # no good run since
+    assert [s[4]["event"] for s in wake.sent] == ["silent", "failure"]
+    assert [t for _, t in notify.said][1:] == ["package box-1 (v3): fetch failed: boom"]
+    assert (await store.package_instance_get("box-1"))["state"] == "failing"
+    await health.heartbeat("box-1", _beat(interval_s=60, last_ok_at=failed_at + 1))
+    assert (await store.package_instance_get("box-1"))["state"] == "ok"
+    assert len(wake.sent) == 2 and len(notify.said) == 2
+
+
+@pytest.mark.parametrize("last_ok_delta, after", [(0, "failing"), (1, "ok")])
+async def test_back_from_a_silence_over_a_failure(health, store, wake, notify, clock, last_ok_delta, after):
+    await health.failure("box-1", _failure())  # at START, the package's clock
+    await store.package_instance_update("box-1", interval_s=60)
+    await _silence(health, clock)
+    assert (await store.package_instance_get("box-1"))["state"] == "silent"
+    await health.heartbeat("box-1", _beat(interval_s=60, last_ok_at=START + last_ok_delta))
+    assert (await store.package_instance_get("box-1"))["state"] == after
+    assert [s[4]["event"] for s in wake.sent] == ["failure", "silent", "back"]
+    assert notify.said[-1] == ("flow", "package box-1 (v3) is back")
+
+
+async def test_node_and_run_id_are_one_bounded_line(health, wake, notify):
+    await health.failure("box-1", {**_failure(), "node": "a\nb" + "n" * 300, "run_id": "r\r\n" + "x" * 300})
+    value = wake.sent[0][4]
+    assert value["node"] == ("a b" + "n" * 300)[:128] and value["run_id"] == ("r " + "x" * 300)[:128]
+    assert "\n" not in notify.said[0][1].split(" failed: ")[0]
+
+
+async def test_a_tick_racing_a_heartbeat_keeps_the_notices_in_order(health, store, wake, notify, clock):
+    await health.heartbeat("box-1", _beat(interval_s=60))
+    clock.now += SILENT_AFTER(60)
+    await asyncio.gather(health.tick(), health.heartbeat("box-1", _beat(interval_s=60)))
+    events = [s[4]["event"] for s in wake.sent]
+    assert events in ([], ["silent", "back"])  # the beat first, or the silence then its end: never "back" first
+    assert (await store.package_instance_get("box-1"))["state"] == "ok"
+    assert len(notify.said) == len(events)

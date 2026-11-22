@@ -13,7 +13,7 @@ from app.package.engine import open_engine
 from app.nodes.base import NodeError
 from app.package import outbox as outbox_mod
 from app.package.outbox import (
-    BACKOFF_CAP_S, HEALTH, HEALTH_OK, OUTBOX_KEEP_S, OutboxPoster, heartbeat_forever, heartbeat_once,
+    BACKOFF_CAP_S, HEALTH, OUTBOX_KEEP_S, RUN_OK, OutboxPoster, heartbeat_forever, heartbeat_once,
 )
 from app.webhooks import sign
 from tests.package.test_engine import (  # the helpers of the engine tests (their fixtures are in conftest.py)
@@ -92,9 +92,9 @@ async def test_heartbeats_coalesce_and_failures_keep_order(make_package, home):
             [b["id"] for b in sent]
         assert sent[3]["package"]["slug"] and sent[3]["interval_s"] == 300
         assert await engine.run_store.outbox_rows() == []
-        assert await engine.run_store.outbox_state_get(HEALTH_OK) == clock.now  # kept in the store
+        assert await engine.run_store.outbox_state_get(RUN_OK) is None  # delivering health changes nothing
         await heartbeat_once(engine)
-        assert (await engine.run_store.outbox_rows())[0]["body"]["last_ok_at"] == clock.now
+        assert (await engine.run_store.outbox_rows())[0]["body"]["last_ok_at"] is None
     finally:
         await engine.close()
 
@@ -317,3 +317,34 @@ async def test_an_interrupted_run_at_restart_makes_a_failure_row(make_package, h
         rows = [r for r in await engine.run_store.outbox_rows() if r["kind"] == "failure"]
         assert [r["body"]["run_id"] for r in rows] == [run_id]
         assert rows[0]["body"]["error"]
+
+
+async def _last_ok(engine):
+    await heartbeat_once(engine)
+    return (await engine.run_store.outbox_rows())[-1]["body"]["last_ok_at"]
+
+
+async def test_last_ok_at_is_the_end_of_the_last_completed_run(make_package, home):
+    ok = make_package("Fine", [HOOK, _code("result = 1")], HOOK_TO_CODE)
+    _set_up(home, webhook="intake")
+    async with engine_and_jobs(ok, home) as (engine, jobs):
+        assert await _last_ok(engine) is None
+        job = await _done(engine, await jobs.submit({"n": 1}))
+        ended = (await engine.run_store.get_run(job["run_id"])).finished_at
+        assert (await _last_ok(engine)) == pytest.approx(ended, abs=1)
+        before = await _last_ok(engine)
+        with respx.mock(assert_all_mocked=True) as m:  # delivering health leaves it alone
+            m.post(HEALTH_URL).respond(200)
+            await engine.report_failure("r1", "code", "boom")
+            await engine.outbox.drain_once()
+        assert await _last_ok(engine) == before
+    async with engine_and_jobs(ok, home) as (engine, _jobs):  # it survives a reopen
+        assert await _last_ok(engine) == before
+
+
+async def test_a_failed_run_does_not_set_last_ok_at(make_package, home):
+    bad = make_package("Broken", [HOOK, _code("raise ValueError('boom')")], HOOK_TO_CODE)
+    _set_up(home, webhook="intake")
+    async with engine_and_jobs(bad, home) as (engine, jobs):
+        await _done(engine, await jobs.submit({"n": 1}))
+        assert await _last_ok(engine) is None

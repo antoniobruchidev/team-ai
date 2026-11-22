@@ -23,7 +23,7 @@ from app.nodes.base import Quote
 from app.nodes.registry import Registry
 from app.package.home import TEAMAI_HEALTH, PackageHome, PackageSettings
 from app.package.jobs import PackageRunStore
-from app.package.outbox import ERROR_MAX, HEALTH, Outbox, OutboxPoster, make_sender, new_post_id
+from app.package.outbox import ERROR_MAX, HEALTH, RUN_OK, Outbox, OutboxPoster, make_sender, new_post_id
 from app.providers.catalog import Catalog
 from app.providers.keys import KeySource
 from app.services.catalog import ServiceCatalog
@@ -204,6 +204,15 @@ async def open_engine(archive: Path, home: Path, *, sandbox=None, transport=None
         await engine.report_failure(live.run_id, event.node_id, event.payload.get("error"))
 
     manager.on_node_failed = on_node_failed
+    previous_finished = manager.on_run_finished
+
+    async def on_run_finished(live, event):
+        if previous_finished is not None:
+            await previous_finished(live, event)
+        if event.payload.get("status") == "completed":  # the heartbeat's last_ok_at
+            await run_store.outbox_state_set(RUN_OK, event.ts)
+
+    manager.on_run_finished = on_run_finished
     return engine
 
 

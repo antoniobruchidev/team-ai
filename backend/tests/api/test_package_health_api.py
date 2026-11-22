@@ -3,6 +3,8 @@
 import json
 import time
 
+import pytest
+
 from app.webhooks import sign
 
 
@@ -105,12 +107,39 @@ def test_a_known_id_is_a_duplicate(client):
     assert again.status_code == 200 and again.json() == {"duplicate": True}
     [row] = client.get("/api/packages/instances").json()
     assert row["state"] == "failing" and row["failures"] == 1
+
+
+def test_a_post_needs_its_signed_body_id(client):
+    secret = _instance(client)["secret"]
     no_id = json.loads(_failure())
     del no_id["id"]
-    raw = json.dumps(no_id).encode()
-    assert _post(client, "box-1", raw, secret, post_id="f-2").status_code == 202  # the header id instead
-    assert _post(client, "box-1", raw, secret, post_id="f-2").status_code == 200
-    assert client.get("/api/packages/instances").json()[0]["failures"] == 2
+    for body in (no_id, {**no_id, "id": 7}, {**no_id, "id": "bad id"}):
+        r = _post(client, "box-1", json.dumps(body).encode(), secret, post_id="f-2")  # the header is no stand-in
+        assert r.status_code == 400 and r.json()["detail"] == "a health post needs its id"
+    raw = _failure("f-1")
+    assert _post(client, "box-1", raw, secret, post_id="h-1").status_code == 202
+    replay = _post(client, "box-1", raw, secret, post_id="h-2")  # the same signed body under a new header id
+    assert replay.status_code == 200 and replay.json() == {"duplicate": True}
+    assert client.get("/api/packages/instances").json()[0]["failures"] == 1
+
+
+def test_a_refused_heartbeat_is_not_taken(client):
+    secret = _instance(client)["secret"]
+    assert _post(client, "box-1", _beat("hb-1", version=2), secret).status_code == 400
+    assert _post(client, "box-1", _beat("hb-1"), secret).status_code == 202  # the same id, corrected
+
+
+def test_a_failing_notice_keeps_the_id_taken(client):
+    secret = _instance(client)["secret"]
+
+    async def broken(slug, text):
+        raise RuntimeError("bot down")
+
+    client.app.state.package_health.notify = broken
+    with pytest.raises(RuntimeError):
+        _post(client, "box-1", _failure("f-1"), secret)
+    assert _post(client, "box-1", _failure("f-1"), secret).json() == {"duplicate": True}
+    assert client.get("/api/packages/instances").json()[0]["state"] == "failing"
 
 
 def test_a_failure_wakes_the_workflows_operator(client):

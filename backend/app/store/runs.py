@@ -165,7 +165,7 @@ CREATE TABLE IF NOT EXISTS package_post_ids (
 CREATE TABLE IF NOT EXISTS package_instances (
     name TEXT PRIMARY KEY, slug TEXT NOT NULL, version INTEGER NOT NULL, interval_s REAL NOT NULL,
     created_at REAL NOT NULL, last_beat_at REAL, last_ok_at REAL, state TEXT NOT NULL DEFAULT 'ok',
-    incident_at REAL, failures INTEGER NOT NULL DEFAULT 0
+    incident_at REAL, incident_event_at REAL, failures INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS package_health_ids (
     name TEXT NOT NULL, id TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(name, id)
@@ -1191,7 +1191,8 @@ class RunStore:
             row = await cur.fetchone()
         return (row["v"] or 0) + 1
 
-    _INSTANCE_FIELDS = frozenset({"interval_s", "last_beat_at", "last_ok_at", "state", "incident_at", "failures"})
+    _INSTANCE_FIELDS = frozenset({"interval_s", "last_beat_at", "last_ok_at", "state", "incident_at",
+                                  "incident_event_at", "failures"})
 
     @_serialized
     async def package_instance_add(self, name: str, slug: str, version: int, created_at: float,

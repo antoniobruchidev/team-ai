@@ -4,12 +4,14 @@ without the token dependency: the HMAC signature over the raw body is the route'
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from app.agents.profiles import NAME_RE
-from app.hooks_common import parse_body, post_id, read_capped, signed
+from app.hooks_common import POST_ID_RE, parse_body, read_capped, signed
+from app.packager.health import HealthRefused
 
 router = APIRouter()
 
 HEALTH_MAX_BYTES = 64 * 1024
 TOO_BIG = "a health post is at most 64 KB"
+NEEDS_ID = "a health post needs its id"
 
 
 @router.post("/package-health/{name}", status_code=202)
@@ -29,14 +31,12 @@ async def post_health(name: str, request: Request, response: Response) -> dict:
         raise HTTPException(400, "the body is not JSON")
     if not isinstance(body, dict) or body.get("kind") not in ("failure", "heartbeat"):
         raise HTTPException(400, "kind is failure or heartbeat")
-    try:
-        pid = body.get("id") if body.get("id") is not None else post_id(request)
-    except ValueError:
-        raise HTTPException(400, "bad post id")
-    if pid is not None and (not isinstance(pid, str) or not 0 < len(pid) <= 128):
-        raise HTTPException(400, "bad post id")
+    pid = body.get("id")
+    if not isinstance(pid, str) or not POST_ID_RE.fullmatch(pid):
+        # the body's id, not the unsigned X-TeamAI-Post-Id header: the signature covers it
+        raise HTTPException(400, NEEDS_ID)
     # taken before it is handled, in one statement, so two retries in flight cannot both pass
-    if pid is not None and not await store.package_health_id_take(name, pid):
+    if not await store.package_health_id_take(name, pid):
         response.status_code = 200
         return {"duplicate": True}
     health = state.package_health
@@ -45,12 +45,7 @@ async def post_health(name: str, request: Request, response: Response) -> dict:
             await health.heartbeat(name, body)
         else:
             await health.failure(name, body)
-    except ValueError as exc:
-        if pid is not None:
-            await store.package_health_id_release(name, pid)
+    except HealthRefused as exc:  # raised before anything was written: the post is not taken
+        await store.package_health_id_release(name, pid)
         raise HTTPException(400, str(exc))
-    except BaseException:
-        if pid is not None:
-            await store.package_health_id_release(name, pid)
-        raise
     return {}
