@@ -148,6 +148,8 @@ export type EventType =
   | 'node_failed'
   | 'node_waiting_input'
   | 'node_input_received'
+  | 'agent_step_waiting'
+  | 'agent_step_answered'
   | 'write_approval_requested'
   | 'write_approval_decided'
   | 'log'

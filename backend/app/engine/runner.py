@@ -262,6 +262,9 @@ class NodeContext:
     async def wait_input(self, prompt: str, schema: dict | None) -> Any:
         return await self._live.scheduler.wait_input(self.node_id, prompt, schema)
 
+    async def wait_agent(self, request: dict) -> Any:
+        return await self._live.scheduler.wait_agent(self.node_id, request)
+
     def cancelled(self) -> bool:
         return self._live.stopped
 
@@ -944,6 +947,14 @@ class RunManager:
         live = self._get(run_id)
         live.scheduler.decide(approval_id, approved, reason)
         live.decided_via[approval_id] = via  # read when the gate resumes, after this returns
+
+    def agent_request(self, run_id: str, node_id: str) -> dict:
+        """Raises RunNotLive, or KeyError when no agent wait is open on node_id."""
+        return self._get(run_id).scheduler.agent_request(node_id)
+
+    async def answer_agent(self, run_id: str, node_id: str, value: Any) -> None:
+        """Raises RunNotLive, or KeyError when no open agent wait is on node_id."""
+        self._get(run_id).scheduler.answer_agent(node_id, value)
 
     def waiting_schema(self, run_id: str, node_id: str) -> dict | None:
         """Raises RunNotLive, or KeyError when nothing is waiting on node_id."""
