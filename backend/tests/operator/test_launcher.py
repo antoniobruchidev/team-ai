@@ -182,3 +182,11 @@ async def test_hang_up_without_kill_ends_a_process_that_exits_on_sighup(tmp_path
         launcher.os.killpg = real
         _reap_stray(proc.pid)
     assert not proc.alive() and with_killpg == []
+
+
+async def test_a_spec_umask_reaches_the_child(tmp_path):
+    show = "import os\nprint('umask:%04o' % os.umask(0), flush=True)"
+    proc = Launcher().spawn(SpawnSpec(slug="flow", cwd=tmp_path, env={}, argv=[sys.executable, "-c", show],
+                                      umask=0o007))
+    assert b"umask:0007" in await _read_until(proc, b"umask:")
+    await proc.terminate()

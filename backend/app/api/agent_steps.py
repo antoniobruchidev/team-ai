@@ -6,21 +6,27 @@ because no box agent sits at that path. Every call reloads the stored workflow a
 profile, and reads the step's instructions and inputs from the live run: a step the owner removed,
 or a profile the owner deleted, takes effect on the next call."""
 
+import asyncio
+import json
+import logging
 from dataclasses import dataclass
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ValidationError
 
-from app.agents.definitions import step_scratch, step_title
+from app.agents.definitions import make_step_scratch, step_title
 from app.agents.profiles import Profile
 from app.api.agent import _own_run
 from app.api.identity import Principal, principal
 from app.engine.boxes import agent_steps
 from app.engine.graph import Node
 from app.engine.runner import RunNotLive
+from app.library.tester import MAX_INPUT_BYTES
 from app.nodes.builtin.agent_step import AgentStepConfig, check_answer
 from app.store.runs import deref
+
+log = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -82,8 +88,13 @@ async def get_step(run_id: str, request: Request, step: StepAgent = Depends(step
     inputs = {name: await store.get_blob(run_id, v["$blob"]) if deref(v) else v
               for name, v in (req.get("inputs") or {}).items()}
     scratch = None
-    if "files" in step.profile.tools:
-        scratch = str(step_scratch(request.app.state.operator.work_dir(step.p.slug), run_id, step.p.box))
+    if "files" in step.profile.tools:  # made here too, in case making it when the step began failed
+        try:
+            folder = await asyncio.to_thread(make_step_scratch, request.app.state.operator.work_dir(step.p.slug),
+                                             run_id, step.p.box)
+        except OSError as exc:
+            raise HTTPException(500, f"the scratch folder could not be made: {exc.strerror or exc}")
+        scratch = str(folder)
     return {"run_id": run_id, "step": step.p.box, "title": step_title(step.node, step.p.box),
             "instructions": req["instructions"], "inputs": inputs, "output": req["output"],
             "schema": req["schema"], "scratch": scratch}
@@ -99,6 +110,8 @@ async def answer_step(run_id: str, body: AnswerRequest, request: Request,
     """The step's output. An answer that does not fit its output is a 422 saying why, so the agent
     can fix it; a second answer is a 409 and the first one stands."""
     await _own_run(request, step.p, run_id)
+    if len(json.dumps(body.answer)) > MAX_INPUT_BYTES:  # an answer is a value as large as an input may be
+        raise HTTPException(413, f"an answer is at most {MAX_INPUT_BYTES // 1024} KB as JSON")
     manager = request.app.state.run_manager
     path = step.p.box
     try:
@@ -118,5 +131,8 @@ async def answer_step(run_id: str, body: AnswerRequest, request: Request,
         if await _was_answered(request, run_id, path):
             raise HTTPException(409, "already answered")
         raise _not_waiting(step, run_id)
-    await request.app.state.wake.close_step(run_id, path, "answered")
+    try:
+        await request.app.state.wake.close_step(run_id, path, "answered")
+    except Exception:  # noqa: BLE001 - the answer is in; the run's end closes the wake anyway
+        log.exception("run %s: wake of answered step %s not closed", run_id, path)
     return {}

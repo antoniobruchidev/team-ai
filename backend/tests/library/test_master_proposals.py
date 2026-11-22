@@ -713,3 +713,19 @@ def test_an_agent_step_in_a_nested_published_box_shows_its_full_path(lib, operat
     r = propose(operator, lib, master(outer), box="b")
     assert r.status_code == 201, r.text
     assert 'Inside: m.judge (agent step "Judge"): profile keeper (web), 2 actions. ' in _page(lib)
+
+
+def test_a_master_with_a_step_that_has_no_profile_says_so(lib, operator):
+    flow_with_box(lib, n("b", "group", title="Loud", config=one("lib:shout@1")))
+    step = n("judge", "agent_step", title="Judge", config={"profile": "", "instructions": "judge"})
+    r = propose(operator, lib, master(_step_graph(step)), box="b")
+    assert r.status_code >= 400
+    assert r.json()["detail"] == "agent step judge needs a profile: ask the owner to set one before proposing"
+
+
+def test_a_master_with_a_step_of_an_unknown_profile_names_the_step(lib, operator):
+    flow_with_box(lib, n("b", "group", title="Loud", config=one("lib:shout@1")))
+    step = n("judge", "agent_step", title="Judge", config={"profile": "nope", "instructions": "judge"})
+    r = propose(operator, lib, master(_step_graph(step)), box="b")
+    assert r.status_code >= 400
+    assert r.json()["detail"] == "agent step judge: unknown profile nope"

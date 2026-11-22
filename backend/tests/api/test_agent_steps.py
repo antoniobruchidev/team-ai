@@ -60,6 +60,27 @@ def test_a_files_profile_gets_its_scratch_folder(client):
     assert got["scratch"] == str(step_scratch(work, run_id, "judge")) == str(work / "steps" / run_id / "judge")
 
 
+def test_a_failed_scratch_mkdir_still_wakes_and_get_step_makes_it(client, monkeypatch):
+    import app.main
+
+    def fail(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(app.main, "make_step_scratch", fail)
+    _profile(client, "files", ["files"])
+    _flow(client, profile="files")
+    run_id = _waiting(client)
+    deadline = time.monotonic() + 10
+    while not [r for r in client.portal.call(client.app.state.run_store.wakes_open, "flow")
+               if r["port"] == "agent_step" and r["run_id"] == run_id]:
+        assert time.monotonic() < deadline, "no wake"
+        time.sleep(0.02)
+    folder = step_scratch(client.app.state.operator.work_dir("flow"), run_id, "judge")
+    assert not folder.exists()
+    got = client.get(f"/api/agent/step/{run_id}", headers=_h(client)).json()
+    assert got["scratch"] == str(folder) and folder.is_dir()
+
+
 def test_a_blob_held_input_arrives_as_its_value(client):
     _profile(client)
     big = "x" * 9000
@@ -80,6 +101,33 @@ def test_a_text_answer_finishes_the_step(client):
     # the run is over: nothing waits there
     r = client.get(f"/api/agent/step/{run_id}", headers=_h(client))
     assert (r.status_code, r.json()["detail"]) == (404, f"step judge is not waiting in run {run_id}")
+
+
+def test_an_answer_is_taken_even_if_closing_its_wake_fails(client, monkeypatch):
+    _profile(client)
+    _flow(client)
+    run_id = _waiting(client)
+
+    async def broken(*args):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(client.app.state.wake, "close_step", broken)
+    r = client.post(f"/api/agent/step/{run_id}/answer", headers=_h(client), json={"answer": "good"})
+    assert (r.status_code, r.json()) == (200, {})
+    assert _answered(client, run_id) == "good"
+
+
+def test_an_answer_too_large_is_413(client):
+    from app.library.tester import MAX_INPUT_BYTES
+
+    _profile(client)
+    _flow(client)
+    run_id = _waiting(client)
+    r = client.post(f"/api/agent/step/{run_id}/answer", headers=_h(client), json={"answer": "x" * MAX_INPUT_BYTES})
+    assert r.status_code == 413
+    assert r.json()["detail"] == f"an answer is at most {MAX_INPUT_BYTES // 1024} KB as JSON"
+    r = client.post(f"/api/agent/step/{run_id}/answer", headers=_h(client), json={"answer": "good"})
+    assert r.status_code == 200  # still waiting: a smaller answer is taken
 
 
 def test_a_json_answer_must_fit_the_schema(client):

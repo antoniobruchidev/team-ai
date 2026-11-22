@@ -1,5 +1,11 @@
 """Each agent step as a Claude Code subagent file: its own scoped MCP server, token and tools."""
 
+import logging
+import os
+import stat
+
+import pytest
+
 from app.agents import definitions
 from app.agents.definitions import agent_name, render_step
 from app.agents.profiles import Profile, ProfileStore
@@ -75,8 +81,76 @@ async def test_a_step_whose_profile_does_not_exist_gets_no_file(svc):
     assert svc.tokens.box_paths("orders") == []
 
 
+async def test_a_step_with_no_file_is_named_as_a_step(svc):
+    """With no file written (no profile, say), a step's agent falls back to the step kind's name."""
+    _running(svc, "claude_code")
+    await svc.box_files.sync("orders", _wf(profile="nope"))
+    assert svc.box_files.name("orders", "g.judge", kind="step") == agent_name("orders", "g.judge", kind="step")
+    assert svc.box_files.name("orders", "g.judge") == agent_name("orders", "g.judge")
+
+
 async def test_write_tells_the_tools_of_the_steps(svc):
     await _web(svc)
     assert await svc.box_files.write("orders", _wf()) == {"web"}
     assert await svc.box_files.write("orders", _wf(profile="nope")) == set()
     assert await svc.box_files.write("orders", None) == set()
+
+
+def test_a_scratch_folder_keeps_what_the_operator_writes_group_writable(tmp_path):
+    """The Operator's OS user writes there under its own umask: the folder's default ACL keeps its
+    files and folders group-writable, so the backend (in the group) can remove them."""
+    folder = definitions.make_step_scratch(tmp_path, "r1", "judge")
+    if not definitions._has_default_acl(folder):
+        pytest.skip("no POSIX ACLs on this filesystem")
+    old = os.umask(0o022)
+    try:
+        (folder / "sub").mkdir()
+        (folder / "sub" / "f.txt").write_text("x")
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE((folder / "sub").stat().st_mode) & 0o070 == 0o070
+    assert stat.S_IMODE((folder / "sub" / "f.txt").stat().st_mode) & 0o060 == 0o060
+
+
+def test_removing_a_runs_scratch_logs_what_is_left(tmp_path, caplog):
+    folder = definitions.make_step_scratch(tmp_path, "r1", "judge")
+    (folder / "sub").mkdir()
+    (folder / "sub" / "f.txt").write_text("x")
+    os.chmod(folder / "sub", 0o500)  # as a folder the backend cannot write in
+    try:
+        with caplog.at_level(logging.WARNING, logger="app.agents.definitions"):
+            definitions.remove_run_scratch(tmp_path, "r1")
+        assert any(str(folder / "sub" / "f.txt") in r.getMessage() for r in caplog.records)
+    finally:
+        os.chmod(folder / "sub", 0o700)
+
+
+def test_clearing_scratch_at_boot_removes_every_run_folder(tmp_path):
+    definitions.make_step_scratch(tmp_path, "r1", "judge")
+    definitions.make_step_scratch(tmp_path, "r2", "g.critic")
+    outside = tmp_path.parent / (tmp_path.name + "-outside")
+    outside.mkdir()
+    (outside / "keep").write_text("x")
+    (tmp_path / "steps" / "link").symlink_to(outside)
+    definitions.clear_scratch(tmp_path)
+    assert list((tmp_path / "steps").iterdir()) == []
+    assert (outside / "keep").is_file()  # a link is removed, never followed
+
+
+def test_clearing_scratch_never_follows_a_linked_steps_folder(tmp_path):
+    outside = tmp_path / "outside"
+    (outside / "r1").mkdir(parents=True)
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "steps").symlink_to(outside)
+    definitions.clear_scratch(work)
+    definitions.remove_run_scratch(work, "r1")
+    assert (outside / "r1").is_dir()
+
+
+async def test_clear_leftovers_clears_every_workflows_scratch(svc):
+    definitions.make_step_scratch(svc.work_dir("orders"), "r1", "judge")
+    definitions.make_step_scratch(svc.work_dir("other"), "r2", "judge")
+    await svc.clear_leftovers()
+    assert list((svc.work_dir("orders") / "steps").iterdir()) == []
+    assert list((svc.work_dir("other") / "steps").iterdir()) == []

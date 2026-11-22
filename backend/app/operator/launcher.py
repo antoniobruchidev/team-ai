@@ -26,6 +26,7 @@ class SpawnSpec:
     cwd: Path
     env: dict[str, str]
     argv: list[str]  # complete; files.argv builds it
+    umask: int | None = None  # the child's; None: the backend's own
 
 
 class PtyProcess:
@@ -175,6 +176,7 @@ class Launcher:
                 stdin=slave,
                 stdout=slave,
                 stderr=slave,
+                umask=-1 if spec.umask is None else spec.umask,
                 preexec_fn=lambda: (os.setsid(), fcntl.ioctl(slave, termios.TIOCSCTTY, 0)),
             )
         except BaseException:

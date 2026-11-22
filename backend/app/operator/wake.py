@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from app.nodes.builtin.operator import (  # noqa: F401
     AGENT_STEP, BOX, GUARD, INFO_PORTS, PROPOSAL, RUN_END, STEP_PORTS, TELEGRAM, TEST_END, TICKET, WAITING_INPUT,
 )
+from app.agents.definitions import _line
 from app.store.bus import Bus
 from app.store.runs import RunStore
 
@@ -114,7 +115,7 @@ def _message(row: dict, mode: str, more: int) -> dict:
     elif port == AGENT_STEP:
         value = json.loads(row["value_json"])
         content = (
-            f'Agent step "{value["title"]}" ({value["step"]}) of workflow {slug} waits in run {run_id}. '
+            f'Agent step "{_line(value["title"]) or value["step"]}" ({value["step"]}) of workflow {slug} waits in run {run_id}. '
             f'Hand it to its agent: Agent(subagent_type="{value["agent"]}", prompt="run_id {run_id}"). '
             "It reads its inputs with get_step and answers with answer_step; do not answer it yourself. "
             "Several steps may wait at once: run their agents in parallel. "
@@ -151,6 +152,8 @@ class WakeService:
         # (slug, step path) -> the agent type to hand a step to now. A step wake waits in the queue
         # until an Operator replays it, by when its agent's name may have moved on.
         self.step_agent: Callable[[str, str], str] | None = None
+        # run id -> whether the run is live: a step wake of a run that ended is never replayed. None: all are.
+        self.run_live: Callable[[str], bool] | None = None
 
     async def mode(self, slug: str) -> str:
         return (await self.run_store.get_workflow_settings(slug))["operator_mode"]
@@ -167,6 +170,8 @@ class WakeService:
     async def replay(self, slug: str) -> list[dict]:
         """What a freshly connected channel receives: open wakes, undelivered first."""
         rows = await self.run_store.wakes_open(slug)
+        if self.run_live is not None:  # no subagent can answer a step whose run has ended
+            rows = [r for r in rows if r["port"] not in STEP_PORTS or self.run_live(r["run_id"])]
         if not rows:
             return []
         mode = await self.mode(slug)

@@ -16,6 +16,7 @@ _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 CHANNEL_PROMPT_MARKERS = (b"developmentchannels", b"Entertoconfirm")
 
 _KEEP = {"\n", "\t"}
+UMASK = 0o007
 
 
 def _asks_channel_confirmation(scrollback: bytes) -> bool:
@@ -76,8 +77,10 @@ class ClaudeCodeAgent:
             # The harness variables claude needs are set in mcp.json; none of the backend's leak.
             env = self._base_env()
             env["TERM"] = "xterm-256color"
+            # What it creates stays group-writable (its steps' scratch folders are the backend's to
+            # remove), wherever sudo keeps this umask; the folders' default ACL covers it where not.
             spec = SpawnSpec(slug=ctx.slug, cwd=REPO, env=env,
-                             argv=files.argv(self.settings, mcp, sf, prompt, ctx.resume))
+                             argv=files.argv(self.settings, mcp, sf, prompt, ctx.resume), umask=UMASK)
             proc = self.launcher.spawn(spec)
         except BaseException:
             (ctx.work / "mcp.json").unlink(missing_ok=True)

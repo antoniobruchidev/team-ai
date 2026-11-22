@@ -872,7 +872,13 @@ class ProposalService:
             inner_lines += (f"Inside: {_flat(inner.path, TITLE_MAX)} ({_flat(inner.label, TITLE_MAX)}): "
                             + self._node_facts(node, folders.get(inner.path, ""), draft=inner.draft))
         for path, step in self.tester.agent_steps(spec).items():
-            profile = await self._profile(AgentStepConfig.model_validate(step.config).profile)
+            name = AgentStepConfig.model_validate(step.config).profile
+            if not name:
+                raise ProposalError(f"agent step {_flat(path, TITLE_MAX)} needs a profile: "
+                                    "ask the owner to set one before proposing")
+            profile = await self.profiles.get(name) if self.profiles is not None else None
+            if profile is None:
+                raise ProposalError(f"agent step {_flat(path, TITLE_MAX)}: unknown profile {_flat(name, TITLE_MAX)}")
             inner_lines += (f"Inside: {_flat(path, TITLE_MAX)} (agent step \"{_flat(step.title, TITLE_MAX)}\"): "
                             f"profile {profile.name} ({', '.join(profile.tools) or 'no tools'}), "
                             f"{len(profile.actions)} actions. ")

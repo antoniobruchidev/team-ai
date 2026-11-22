@@ -172,3 +172,22 @@ async def test_claude_start_opens_the_tools_of_its_agent_steps(tmp_settings, run
     assert "WebSearch" not in got and f"Read(/{steps.resolve()}/**)" in got and f"Edit(/{steps.resolve()}/**)" in got
     got, _ = await allow()
     assert "mcp__harness_step__*" in got and "WebSearch" not in got and not any(r.startswith("Read(") for r in got)
+
+
+async def test_claude_runs_with_a_group_writable_umask(tmp_settings, run_store, tokens):
+    """What the Operator's OS user creates (in a step's scratch folder) stays writable by the group,
+    so the backend can remove it at the run's end."""
+    specs = []
+
+    class Recording(Launcher):
+        def spawn(self, spec):
+            specs.append(spec)
+            return super().spawn(spec)
+
+    svc = OperatorService(tmp_settings, tokens, run_store, Recording(),
+                          agents=lambda n: ClaudeCodeAgent(tmp_settings, Recording()))
+    await svc.start("wf", "owner")
+    try:
+        assert [s.umask for s in specs] == [0o007]
+    finally:
+        await svc.stop("wf")

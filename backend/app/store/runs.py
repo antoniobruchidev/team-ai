@@ -796,7 +796,8 @@ class RunStore:
     @_serialized
     async def mark_interrupted(self) -> int:
         """At boot: no run survives a restart. Live runs become interrupted, and the open wakes
-        of interrupted runs are closed, since nothing can answer them any more."""
+        of interrupted runs (and every open agent step wake) are closed, since nothing can answer
+        them any more."""
         marks = ",".join("?" * len(_LIVE))
         now = time.time()
         cur = await self.db.execute(
@@ -807,6 +808,12 @@ class RunStore:
         await self.db.execute(
             "UPDATE wake_queue SET closed = ?, closed_by = 'interrupted' WHERE closed IS NULL"
             " AND run_id IN (SELECT id FROM runs WHERE status = 'interrupted')",
+            (now,),
+        )
+        # Nor does any agent step wait any more: a step wake left open by a run that ended (written
+        # as it ended) is closed too, or every Operator start would replay it.
+        await self.db.execute(
+            "UPDATE wake_queue SET closed = ?, closed_by = 'interrupted' WHERE closed IS NULL AND port = 'agent_step'",
             (now,),
         )
         # Nothing can decide a write of an interrupted run any more: stop paging for it.

@@ -109,6 +109,18 @@ async def test_mark_interrupted_closes_the_wakes_of_interrupted_runs(store):
     assert [r["id"] for r in await store.wakes_open("flow")] == [run_end]  # informational, kept
 
 
+async def test_mark_interrupted_closes_every_open_step_wake(store):
+    """No run survives a restart: a step wake left open by an ended run is closed too."""
+    done = await store.create_run(wf())
+    await store.set_status(done.id, "completed")
+    stray = await store.wake_add("flow", done.id, "agent_step", None, {"step": "judge"})
+    kept = await store.wake_add("flow", done.id, "brief", 1, "a")
+    await store.mark_interrupted()
+    row = await store.wake_get(stray)
+    assert row["closed"] is not None and row["closed_by"] == "interrupted"
+    assert [r["id"] for r in await store.wakes_open("flow")] == [kept]
+
+
 async def test_node_history_across_runs(store):
     r1 = await store.create_run(wf("a"))
     r2 = await store.create_run(wf("a"))

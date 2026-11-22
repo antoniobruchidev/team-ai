@@ -22,7 +22,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from functools import partial
 
-from app.agents.definitions import agent_name
+from app.agents.definitions import _line, agent_name
 from app.engine.boxes import SEP, box_agents
 from app.engine.graph import BoxAgent, Workflow
 from app.nodes.builtin.operator import AGENT_STEP, BOX
@@ -62,9 +62,15 @@ class BoxWakes:
     def __init__(self, wake, load: Callable[[str], Workflow], running: Callable[[str], bool],
                  clock: Callable[[], float] = time.monotonic,
                  name: Callable[[str, str], str] = agent_name,
-                 settle_in: Callable[[str, str], float] = lambda slug, box: 0.0):
+                 settle_in: Callable[[str, str], float] = lambda slug, box: 0.0,
+                 step_name: Callable[[str, str], str] = partial(agent_name, kind="step"),
+                 live: Callable[[str], bool] = lambda run_id: True):
         self.wake = wake  # WakeService
         self.name = name  # (slug, box) -> the agent type of the box's current definition
+        self.step_name = step_name  # (slug, step path) -> the agent type of the step's current definition
+        # run id -> whether the run is live; with drop_run's record, no step wake outlives its run
+        self.live = live
+        self._ended: set[str] = set()  # runs passed to drop_run, kept while `live` still says so
         # (slug, box) -> seconds until the session can start that type: Claude Code sees a new agent
         # file "within a few seconds", and a wake before then names a type it does not list yet.
         self.settle_in = settle_in
@@ -116,9 +122,18 @@ class BoxWakes:
                  "node_id": node_id, **extra}
         await self.wake.enqueue(slug, run_id, BOX, None, value, await self.wake.mode(slug))
 
+    def _run_live(self, run_id: str) -> bool:
+        return run_id not in self._ended and self.live(run_id)
+
     async def _send_step(self, slug: str, run_id: str, path: str, title: str) -> None:
-        value = {"step": path, "title": title, "agent": self.name(slug, path)}
+        """Never for a run that has ended; a wake written as its run ends is closed again, since
+        nothing else would close it (the run's close_run may already have passed)."""
+        if not self._run_live(run_id):
+            return
+        value = {"step": path, "title": _line(title) or path, "agent": self.step_name(slug, path)}
         await self.wake.enqueue(slug, run_id, AGENT_STEP, None, value, await self.wake.mode(slug))
+        if not self._run_live(run_id):
+            await self.wake.close_step(run_id, path, "run_finished")
 
     # --- events ----------------------------------------------------------------
 
@@ -129,8 +144,10 @@ class BoxWakes:
 
     def drop_run(self, run_id: str) -> None:
         """The run is ending: its held step wakes are never sent. Call it before the run's wakes are
-        closed, as nothing would close one sent after (delivery and re-sends leave step wakes open)."""
+        closed, as nothing would close one sent after (delivery and re-sends leave step wakes open).
+        One being sent now (taken out by flush, or sent at once) sees the run ended and closes itself."""
         self._held = [h for h in self._held if h[3] != run_id]
+        self._ended.add(run_id)
 
     async def node_failed(self, slug: str, run_id: str, node_id: str, error) -> None:
         box = await self._box(slug, node_id)
@@ -201,6 +218,7 @@ class BoxWakes:
         and each held step wake whose file has settled (never dropped), then each pending summary
         whose gap has elapsed, so a quiet tail is not lost."""
         now = self.clock() if now is None else now
+        self._ended = {r for r in self._ended if self.live(r)}  # a run gone from `live` needs no record
         due, self._held = [h for h in self._held if h[0] <= now], [h for h in self._held if h[0] > now]
         for _, slug, path, step_run, send in due:
             if step_run is None and not self.running(slug):

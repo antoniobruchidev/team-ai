@@ -10,6 +10,8 @@ import logging
 import os
 import re
 import shutil
+import struct
+import sys
 import time
 from collections.abc import Callable
 from functools import partial
@@ -88,20 +90,75 @@ def step_scratch(work_dir: Path, run_id: str, path: str) -> Path:
 
 
 SCRATCH_MODE = 0o2770  # shared with the Operator's OS user through the group; new files keep it
+# POSIX ACL xattr (linux/posix_acl_xattr.h): version 2, then (tag, perm, id) entries in tag order.
+_ACL_XATTR = "system.posix_acl_default"
+_ACL_UNDEFINED_ID = 0xFFFFFFFF
+_ACL_USER_OBJ, _ACL_GROUP_OBJ, _ACL_OTHER = 0x01, 0x04, 0x20
+# rwx for the owner and the group, nothing for others: the default ACL of each scratch folder.
+# What the Operator's OS user creates in it then ignores its umask (sudo's is at least 022) and stays
+# group-writable, so the backend, in the group, can remove it.
+_GROUP_RWX = struct.pack("<I", 2) + b"".join(
+    struct.pack("<HHI", tag, perm, _ACL_UNDEFINED_ID)
+    for tag, perm in ((_ACL_USER_OBJ, 7), (_ACL_GROUP_OBJ, 7), (_ACL_OTHER, 0)))
+
+
+def _has_default_acl(folder: Path) -> bool:
+    try:
+        return bool(os.getxattr(folder, _ACL_XATTR, follow_symlinks=False))
+    except OSError:
+        return False
 
 
 def make_step_scratch(work_dir: Path, run_id: str, path: str) -> Path:
-    """Make the step's scratch folder, and the steps and run folders above it, with SCRATCH_MODE."""
+    """Make the step's scratch folder, and the steps and run folders above it, with SCRATCH_MODE
+    and a default ACL that keeps what is made inside group-writable."""
     folder = step_scratch(work_dir, run_id, path)
+    if (work_dir / "steps").is_symlink():
+        raise OSError(f"{work_dir / 'steps'} is a symlink")
     for d in (work_dir / "steps", work_dir / "steps" / run_id, folder):
         d.mkdir(parents=True, exist_ok=True)
         os.chmod(d, SCRATCH_MODE)  # mkdir's mode is cut by the umask
+        try:  # on each level: the Operator may write anywhere under steps/
+            os.setxattr(d, _ACL_XATTR, _GROUP_RWX, follow_symlinks=False)
+        except OSError as exc:  # a filesystem without POSIX ACLs: the run's end may leave files behind
+            log.warning("scratch folder %s has no default ACL: %s", d, exc)
     return folder
 
 
+def _left_behind(func, path, exc) -> None:
+    """shutil.rmtree's error handler: each path it cannot remove is logged, never silently kept."""
+    log.warning("scratch %s left behind: %s", path, exc[1] if isinstance(exc, tuple) else exc)
+
+
+def _rmtree(path: Path) -> None:
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_left_behind)
+    else:
+        shutil.rmtree(path, onerror=_left_behind)
+
+
 def remove_run_scratch(work_dir: Path, run_id: str) -> None:
-    """The run ended: its steps' scratch folders go."""
-    shutil.rmtree(work_dir / "steps" / run_id, ignore_errors=True)
+    """The run ended: its steps' scratch folders go. Anything that cannot be removed is logged."""
+    steps = work_dir / "steps"
+    if steps.is_symlink() or not (steps / run_id).exists():
+        return
+    _rmtree(steps / run_id)
+
+
+def clear_scratch(work_dir: Path) -> None:
+    """At boot: no run survives a restart, so every run folder under `<work_dir>/steps` goes.
+    A link is removed, never followed."""
+    steps = work_dir / "steps"
+    if steps.is_symlink() or not steps.is_dir():
+        return
+    for child in steps.iterdir():
+        if child.is_dir() and not child.is_symlink():
+            _rmtree(child)
+        else:
+            try:
+                child.unlink()
+            except OSError as exc:
+                log.warning("scratch %s left behind: %s", child, exc)
 
 
 def step_title(node: Node | None, path: str) -> str:
@@ -209,9 +266,10 @@ class BoxAgentFiles:
         at = self._written.get((slug, box))
         return 0.0 if at is None else max(0.0, SETTLE_S - (self.clock() - at))
 
-    def name(self, slug: str, box: str) -> str:
-        """The agent type a wake hands work to: the versioned name of the file written last."""
-        return self._names.get((slug, box)) or agent_name(slug, box)
+    def name(self, slug: str, box: str, kind: str = "box") -> str:
+        """The agent type a wake hands work to: the versioned name of the file written last, else
+        the stable name of `kind` (`box`, `step`)."""
+        return self._names.get((slug, box)) or agent_name(slug, box, kind=kind)
 
     @property
     def agents_dir(self) -> Path:

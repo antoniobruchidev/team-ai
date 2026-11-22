@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from app.agents.definitions import BoxAgentFiles
+from app.agents.definitions import BoxAgentFiles, clear_scratch
 from app.agents.profiles import ProfileStore
 from app.config import Settings
 from app.operator import files, wake_feed
@@ -91,6 +91,8 @@ class OperatorService:
         self.box_files.clear_all()  # its tokens too
         for mcp in self._operator_root().glob("*/mcp.json"):
             mcp.unlink(missing_ok=True)
+        for steps in self._operator_root().glob("*/steps"):  # nor does any run, nor its steps' scratch
+            clear_scratch(steps.parent)
         # From the backend's own database only: nothing under the operator dir (which the
         # operator user can write in 2b) decides what is signalled.
         for row in await self.run_store.operator_sessions_with_server():
