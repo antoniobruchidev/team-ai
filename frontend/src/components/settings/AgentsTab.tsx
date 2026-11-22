@@ -14,10 +14,12 @@ const ACTIONS = Object.keys(ACTION_LABELS)
 /** The Claude Code tool groups a profile may give its agent (`TOOLS` in app/agents/profiles.py). */
 export const TOOL_LABELS: Record<string, string> = {
   web: 'Web: search and fetch',
-  files: 'Files: its scratch folder',
+  files: 'Files: read what the Operator can read; write without asking only in step scratch folders',
 }
 const TOOLS = Object.keys(TOOL_LABELS)
 export const TOOLS_REACH_AT_START = "A change to a profile's tools reaches a running Operator at its next Start."
+export const TOOLS_WHOLE_SESSION =
+  'Tools apply to the whole Operator session: web lets the Operator itself search and fetch without asking, in monitor mode too.'
 
 export const EVERY_PROFILE_READS = "Every profile can read its box's runs, logs, inside and service logs."
 
@@ -101,6 +103,7 @@ function ProfileRow({ profile, onChanged, startOpen }: { profile: AgentProfile; 
             </label>
           ))}
           <div className="settings-hint">{TOOLS_REACH_AT_START}</div>
+          <div className="settings-hint">{TOOLS_WHOLE_SESSION}</div>
         </div>
       )}
       {error && (

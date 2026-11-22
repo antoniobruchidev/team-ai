@@ -61,9 +61,12 @@ describe('AgentsTab', () => {
     render(<AgentsTab />)
     const watch = await expand('watch')
     expect(watch.getByRole('checkbox', { name: 'Web: search and fetch' })).toBeChecked()
-    expect(watch.getByRole('checkbox', { name: 'Files: its scratch folder' })).not.toBeChecked()
+    expect(watch.getByRole('checkbox', { name: 'Files: read what the Operator can read; write without asking only in step scratch folders' })).not.toBeChecked()
     expect(watch.getByText("A change to a profile's tools reaches a running Operator at its next Start.")).toBeInTheDocument()
-    await userEvent.click(watch.getByRole('checkbox', { name: 'Files: its scratch folder' }))
+    expect(
+      watch.getByText('Tools apply to the whole Operator session: web lets the Operator itself search and fetch without asking, in monitor mode too.'),
+    ).toBeInTheDocument()
+    await userEvent.click(watch.getByRole('checkbox', { name: 'Files: read what the Operator can read; write without asking only in step scratch folders' }))
     await userEvent.click(watch.getByRole('button', { name: 'Save' }))
     expect(api.putAgentProfile).toHaveBeenCalledWith('watch', ['rerun_step', 'run_tests'], ['web', 'files'])
   })

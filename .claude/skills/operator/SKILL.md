@@ -600,8 +600,9 @@ Operator. Its work bills to the owner's Claude subscription.
   that exists only for a profile with `files` and is removed when the run ends. A step with
   neither only thinks over its inputs. Claude Code's permission rules apply to your whole
   session, not per subagent: a `files` step can read whatever you can read and writes without
-  a prompt only under `steps/`, and a workflow whose steps have `web` gives you web search and
-  fetch too.
+  a prompt only under `steps/` (so a files step can read and write other steps' scratch
+  folders), and a workflow whose steps have `web` gives you web search and fetch too, without
+  asking, in monitor mode too.
 - **Adding a step.** Add an `agent_step` with instructions, inputs and output, and an empty
   `profile`. Never set or change a step's `profile` yourself: it is the owner's. Tell the
   owner which profile the step needs and why, and ask them to set it. A step with no profile
