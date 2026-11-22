@@ -12,6 +12,8 @@ Notable changes to TeamAI, in plain language. The format follows
   other way, it gives its sample.
 - A webhook can start a workflow: a signed post to it starts a run with the
   posted body.
+- Settings has a Webhooks section: make a webhook for a workflow, see its
+  recent posts, rotate or delete its secret.
 
 ## [0.1.0] - 2026-11-22
 

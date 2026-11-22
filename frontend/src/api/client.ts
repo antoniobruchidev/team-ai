@@ -1,5 +1,6 @@
 import type {
   AgentProfile,
+  Webhook,
   BoxAgent,
   GitHubStatus,
   InnerGraph,
@@ -207,6 +208,12 @@ export const api = {
     request<AgentProfile>('PUT', `/api/agent-profiles/${enc(name)}`, { actions, tools }),
   /** Refused (409) while a box's agent uses the profile. */
   deleteAgentProfile: (name: string) => request<{ deleted: string }>('DELETE', `/api/agent-profiles/${enc(name)}`),
+  webhooks: () => request<{ webhooks: Webhook[] }>('GET', '/api/webhooks').then((r) => r.webhooks),
+  /** Creates (the row comes back with its `secret`) or updates a webhook; a refusal is the server's message. */
+  putWebhook: (name: string, slug: string, enabled: boolean) =>
+    request<Webhook & { secret?: string }>('PUT', `/api/webhooks/${enc(name)}`, { slug, enabled }),
+  rotateWebhook: (name: string) => request<{ secret: string }>('POST', `/api/webhooks/${enc(name)}/rotate`),
+  deleteWebhook: (name: string) => request<unknown>('DELETE', `/api/webhooks/${enc(name)}`),
   startRun: (slug: string, opts: StartRunOptions = {}) =>
     request<RunRecord>('POST', `/api/workflows/${enc(slug)}/runs`, opts),
   run: (id: string) => request<RunDetail>('GET', `/api/runs/${enc(id)}`),
