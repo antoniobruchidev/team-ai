@@ -187,14 +187,10 @@ def test_a_step_inside_a_group_is_reached_by_its_path(client):
     assert r.status_code == 200
 
 
-def test_a_step_inside_a_published_master_waits_under_its_path(client, monkeypatch):
-    from app.engine import boxes
+def test_a_step_inside_a_published_master_waits_under_its_path(client):
     from app.engine.boxes import agent_steps
     from tests.library.test_master_nodes import _NoEnvs, master, publish
 
-    # Publishing refuses an agent step inside a master today (IN_TESTED_BOX); the run's path is
-    # what is checked here, so the refusal is lifted for this test.
-    monkeypatch.setattr(boxes, "IN_TESTED_BOX", (*boxes.IN_TESTED_BOX, "agent_step"))
     _profile(client)
     client.app.state.library_envs = client.app.state.proposals.envs = _NoEnvs()
     graph = {"nodes": [{**_step(), "position": {"x": 0, "y": 0}}], "edges": [],

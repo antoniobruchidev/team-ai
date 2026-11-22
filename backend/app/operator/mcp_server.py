@@ -289,6 +289,9 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
         "a paid service waits for the owner. The result arrives as a test wake; read it with get_test. "
         "new_services: services draft code lists that the catalog lacks, as propose_node takes them; such a "
         "test always waits for the owner, and once approved the draft reaches their sites (no key, no price). "
+        "agent_answers: a box that holds agent steps needs {path inside the box: answer} for each, "
+        "a string for a text step, a JSON value fitting its schema for a json step; the test never "
+        "runs a subagent. "
         "storage: {port: Storage node id}. Storage ports you name read that Storage node of this "
         "workflow, read-only, after the owner approves; every other Storage port gets an empty scratch "
         "folder, listed in `written` and then deleted.",
@@ -298,7 +301,8 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                  "master": {"type": "object"},
                  "config": {"type": "object"}, "sites": {"type": "array", "items": _STR},
                  "storage": {"type": "object", "additionalProperties": _STR},
-                 "new_services": {"type": "object", "additionalProperties": _NEW_SERVICE}},
+                 "new_services": {"type": "object", "additionalProperties": _NEW_SERVICE},
+                 "agent_answers": {"type": "object"}},
                 ("inputs", "expected")),
         True,
     ),
@@ -829,6 +833,7 @@ class HarnessMcp:
         self, inputs: dict, expected: dict, spec: dict | None = None, library: dict | None = None,
         config: dict | None = None, sites: list | None = None, storage: dict | None = None,
         master: dict | None = None, new_services: dict | None = None,
+        agent_answers: dict | None = None,
     ) -> dict:
         target = {k: v for k, v in (("spec", spec), ("library", library), ("master", master)) if v is not None}
         body: dict = {"target": target, "inputs": inputs, "expected": expected}
@@ -840,6 +845,8 @@ class HarnessMcp:
             body["storage"] = storage
         if new_services is not None:
             body["new_services"] = new_services
+        if agent_answers is not None:
+            body["agent_answers"] = agent_answers
         return await self._req("POST", f"{self._wf_path}/tests", json=body)
 
     async def tool_get_box(self, node: str) -> dict:

@@ -34,6 +34,8 @@ The first release. What TeamAI does today:
   owner's approval, its page lists the new sites, and once approved the draft
   reaches them.
 - The Operator can give a new service's sites when it proposes a node.
+- A box test gives each agent step inside it its answer, so tests never wake the
+  Operator.
 
 ### Fixed
 

@@ -234,7 +234,7 @@ def test_a_published_master_holds_only_library_nodes_text_condition_and_guard(li
     graph = loud_graph()
     graph["nodes"].append({"id": "x", "type": bad, "position": {"x": 0, "y": 0}})
     with pytest.raises(ValueError, match=f"{bad} cannot be in a tested box: only library nodes, boxes, "
-                                         "text, condition and guard"):
+                                         "text, condition, guard and agent_step"):
         publish(lib, master(graph=graph))
     assert lib.app.state.library.latest("loud") is None
     ok = loud_graph()

@@ -115,6 +115,9 @@ class TestRequest(BaseModel):
     # Services the catalog lacks, as a proposal would bring them: a draft's test reaches their sites
     # after the owner approves it, and nothing else of them (ticket 37).
     new_services: dict[str, ServiceFields] = {}
+    # A box test: each agent step's answer, keyed by the step's path inside the box. A test never
+    # waits for a subagent.
+    agent_answers: dict[str, Any] = {}
 
     @field_validator("sites")
     @classmethod

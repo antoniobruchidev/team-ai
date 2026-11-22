@@ -8,6 +8,7 @@ paid service waits for the owner's decision first. The Operator is told every en
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -26,6 +27,7 @@ from app.library.node import DraftNodeType, LibraryNodeType, MasterNodeType, mer
 from app.library.node_tests import TestRequest, check_reached, evaluate, spec_hash
 from app.library.proposals import PAGE_RESERVE, TITLE_MAX, _flat, _money
 from app.library.spec import DRAFT_PREFIX, LibrarySpec, LibraryVersion, MasterSpec
+from app.nodes.builtin.agent_step import ANSWER, AgentStep, AgentStepConfig, check_answer
 from app.nodes.builtin.operator import TEST_END
 from app.operator.escalation import MAX_TEXT, clip
 from app.services.local import test_problem, where
@@ -87,6 +89,16 @@ class _Inner:
     spec: LibrarySpec
     draft: bool
     label: str  # its registry name, or a draft's title
+
+
+class _GivenAnswers(AgentStep):
+    """The `agent_step` of a test run: it outputs the answer the test gave and never waits."""
+
+    def __init__(self, answers: dict[str, Any]) -> None:
+        self.answers = answers
+
+    async def run(self, ctx, inputs, config):
+        return {ANSWER: self.answers[ctx.node_id]}
 
 
 def _box_workflow(spec: MasterSpec) -> Workflow:
@@ -220,6 +232,37 @@ class Tester:
 
         walk(spec.graph, "")
         return found
+
+    def _agent_steps(self, spec: MasterSpec) -> dict[str, AgentStepConfig]:
+        """Path inside the box -> config of every agent step in it, through groups and boxes."""
+        found: dict[str, AgentStepConfig] = {}
+
+        def walk(graph: InnerGraph, prefix: str) -> None:
+            for node in graph.nodes:
+                path = f"{prefix}{node.id}"
+                if node.type == "agent_step":
+                    found[path] = AgentStepConfig.model_validate(node.config)
+                elif node.type == GROUP_TYPE:
+                    walk(InnerGraph.model_validate(node.config), path + SEP)
+                elif node.type.startswith(LIBRARY_PREFIX):
+                    with contextlib.suppress(KeyError):  # _inside refuses a type that is not loaded
+                        if (box := getattr(self.registry.get(node.type), "graph", None)) is not None:
+                            walk(box, path + SEP)
+
+        walk(spec.graph, "")
+        return found
+
+    def _check_agent_answers(self, request: TestRequest, spec: MasterSpec) -> None:
+        """A box test names each agent step's answer, and each one fits what the step outputs."""
+        steps = self._agent_steps(spec)
+        for path in request.agent_answers:
+            if path not in steps:
+                raise TestError(f"{path} is not an agent step of this box")
+        for path, config in steps.items():
+            if path not in request.agent_answers:
+                raise TestError(f"agent step {path} needs an answer in agent_answers")
+            if (problem := check_answer(config, request.agent_answers[path])) is not None:
+                raise TestError(f"agent step {path}: {problem}")
 
     def box_storage(self, spec: MasterSpec) -> dict[str, list[Target]]:
         """Each Storage input of the box: the (`test.<path>`, port) of every inner Storage port it feeds."""
@@ -541,6 +584,7 @@ class Tester:
         if isinstance(spec, MasterSpec):
             inside = self._inside(spec)
             self._check_box(request, spec, inside, self._box_storage(spec, inside))
+            self._check_agent_answers(request, spec)
             for inner in inside:
                 if (problem := self._local_problem(inner.spec)) is not None:
                     raise TestError(problem)
@@ -797,6 +841,8 @@ class Tester:
             box = MasterNodeType(version, self.registry, self.services)
             box.name = type_key
             types[type_key] = box
+        if request.agent_answers:
+            types["agent_step"] = _GivenAnswers({f"{NODE_ID}{SEP}{p}": a for p, a in request.agent_answers.items()})
         # Its Storage inputs are fed by their mounts: seeded, so the run counts them as wired.
         inputs = {**{name: None for name in storage}, **request.inputs}
         return type_key, types, inputs, mounts, scratch
