@@ -7,7 +7,7 @@ import anthropic
 from app.providers.base import Done, ProviderError, ProviderEvent, ProviderRequest, TextDelta, ToolCall, Usage
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
-SERVER_TOOLS = {"web_search": {"type": "web_search_20260209", "name": "web_search"}}
+SERVER_TOOLS = {"web_search": {"type": "web_search_20260209", "name": "web_search", "max_uses": 5}}
 # A turn the API paused in its own server-tool loop is sent back as it stands, at most this many times.
 MAX_CONTINUATIONS = 5
 

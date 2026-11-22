@@ -37,7 +37,15 @@ TOO_MANY = "(too many connections)"
 CHUNK = 65536
 HALF_CLOSED_S = 60.0  # how long the other direction may still flow once one side has finished sending
 
-_NETS = [ipaddress.ip_network(n) for n in [*LAN_V4, *LAN_V6, "127.0.0.0/8", "::1/128", "0.0.0.0/8"]]
+_NETS = [ipaddress.ip_network(n) for n in [
+    *LAN_V4, *LAN_V6, "127.0.0.0/8", "::1/128", "0.0.0.0/8",
+    "240.0.0.0/4", "255.255.255.255/32", "198.18.0.0/15", "192.0.0.0/24",  # reserved, broadcast, benchmarking
+]]
+# IPv6 ranges that carry an IPv4 address, judged as that address too: NAT64 and IPv4-compatible (the
+# last 32 bits), and the local-use NAT64 /48 (RFC 6052: bits 48-63 and 72-87). 6to4 and mapped are read
+# by ipaddress itself; Teredo is refused outright (its IPv4 is obfuscated and it tunnels anywhere).
+_LAST_32 = [ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("::/96")]
+_NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
 _TOKEN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 _HOST = re.compile(r"^[A-Za-z0-9_.-]{1,254}$")
 
@@ -64,10 +72,27 @@ def _address(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     return None
 
 
+def _embedded_v4(address: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    if address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    if address.sixtofour is not None:
+        return address.sixtofour
+    if any(address in net for net in _LAST_32):
+        return ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
+    if address in _NAT64_LOCAL:
+        packed = address.packed
+        return ipaddress.IPv4Address(packed[6:8] + packed[9:11])
+    return None
+
+
 def _barred(address, blocked: set) -> bool:
-    """Whether the address is one the tunnel may never reach (an IPv4-mapped one is judged as its IPv4)."""
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-        if _barred(address.ipv4_mapped, blocked):
+    """Whether the address is one the tunnel may never reach. An IPv6 address that carries an IPv4 one
+    (mapped, 6to4, NAT64, IPv4-compatible) is judged as that IPv4 too; Teredo never passes."""
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.teredo is not None:
+            return True
+        inner = _embedded_v4(address)
+        if inner is not None and _barred(inner, blocked):
             return True
     return (address in blocked or address.is_multicast or address.is_unspecified
             or any(address in net for net in _NETS if net.version == address.version))

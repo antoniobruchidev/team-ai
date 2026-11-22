@@ -6,6 +6,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -26,10 +28,36 @@ log = logging.getLogger(__name__)
 
 RULE = "Answer only with answer_step."
 NO_ANSWER = "the package's agent gave no valid answer for {path}"
+STEP_TIMEOUT_S = 30 * 60  # one step's whole agent run
 
 
 def scratch_folder(data_dir: Path, run_id: str, path: str) -> Path:
     return data_dir / "scratch" / run_id / path
+
+
+async def prune_scratch(data_dir: Path, store) -> None:
+    """Remove the scratch folder of every run runs.sqlite no longer holds. The folders are listed before
+    the runs are read, so a run started meanwhile, folder and all, is among those read."""
+    root = data_dir / "scratch"
+    try:
+        names = await asyncio.to_thread(lambda: [e.name for e in os.scandir(root)])
+    except FileNotFoundError:
+        return
+    gone = set(names) - await store.run_ids()
+    if gone:
+        await asyncio.to_thread(_remove, root, sorted(gone))
+
+
+def _remove(root: Path, names: list[str]) -> None:
+    for name in names:
+        path = root / name
+        try:
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)  # never follows a link out
+            else:
+                path.unlink()
+        except OSError:
+            log.exception("the scratch of run %s was not removed", name)
 
 
 def read_profiles(archive: Path) -> dict[str, Profile]:
@@ -152,8 +180,15 @@ class StepAgents:
         inputs = {name: await store.get_blob(run_id, v["$blob"]) if deref(v) else v
                   for name, v in (request.get("inputs") or {}).items()}
         system = "\n\n".join(p for p in (request.get("instructions") or "", RULE) if p)
-        await run_agent(provider, agents.model, system, json.dumps(inputs, default=str, ensure_ascii=False), tools,
-                        max_rounds=agents.max_rounds, max_tokens=agents.max_tokens, server_tools=server_tools)
+        try:
+            async with asyncio.timeout(STEP_TIMEOUT_S):
+                await run_agent(provider, agents.model, system, json.dumps(inputs, default=str, ensure_ascii=False),
+                                tools, max_rounds=agents.max_rounds, max_tokens=agents.max_tokens,
+                                server_tools=server_tools)
+        except TimeoutError:
+            if not answered:
+                await self._fail(run_id, path, NO_ANSWER.format(path=path) + f" in {STEP_TIMEOUT_S / 60:g} min")
+            return
         if not answered:
             await self._fail(run_id, path, NO_ANSWER.format(path=path))
 

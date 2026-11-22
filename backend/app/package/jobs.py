@@ -11,7 +11,8 @@ from contextvars import ContextVar
 from typing import Any
 
 from app.nodes.builtin.webhook_input import TYPE, given_body
-from app.store.runs import _TERMINAL, RunStore
+from app.package.steps import prune_scratch
+from app.store.runs import _TERMINAL, RunStore, _serialized
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +31,11 @@ class PackageRunStore(RunStore):
     async def _run_created(self, run_id: str) -> None:
         if (job_id := CURRENT_JOB.get()) is not None:
             await self.db.execute("UPDATE package_jobs SET run_id = ? WHERE id = ? AND run_id IS NULL", (run_id, job_id))
+
+    @_serialized
+    async def run_ids(self) -> set[str]:
+        async with self.db.execute("SELECT id FROM runs") as cur:
+            return {row[0] for row in await cur.fetchall()}
 
 
 class QueueFull(Exception):
@@ -120,5 +126,6 @@ class JobQueue:
             engine.manager.unsubscribe(record.id, events)
         try:
             await store.runs_prune(RUNS_KEEP)
+            await prune_scratch(engine.home.data_dir, store)  # a pruned run's agent steps' folders go with it
         finally:
             await store.package_job_set(job_id, "done")

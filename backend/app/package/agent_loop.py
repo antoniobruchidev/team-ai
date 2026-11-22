@@ -15,6 +15,8 @@ from app.providers.base import Done, Message, Provider, ProviderError, ProviderR
 log = logging.getLogger(__name__)
 
 RETRIES = 2  # a transient provider error (no status, or 5xx) is retried this many times per turn
+MAX_CALLS = 20  # tool calls run in one turn; the rest get an error
+TOO_MANY = "error: too many tool calls in one turn"
 
 
 class AgentDone(Exception):
@@ -80,11 +82,14 @@ async def run_agent(provider: Provider, model: str, system: str, prompt: str, to
         if not done.tool_calls:  # keyed on the calls, never on stop_reason (providers word it differently)
             return done.text
         messages.append(Message(role="assistant", content=done.text, tool_calls=done.tool_calls))
-        for call in done.tool_calls:
-            try:
-                content, failed = await _run_tool(by_name, call.name, call.arguments)
-            except AgentDone as finished:
-                return finished.value
+        for i, call in enumerate(done.tool_calls):
+            if i >= MAX_CALLS:
+                content, failed = TOO_MANY, True
+            else:
+                try:
+                    content, failed = await _run_tool(by_name, call.name, call.arguments)
+                except AgentDone as finished:
+                    return finished.value
             messages.append(Message(role="tool", content=content, tool_call_id=call.id, is_error=failed))
         req = req.model_copy(update={"messages": list(messages)})
     return None
