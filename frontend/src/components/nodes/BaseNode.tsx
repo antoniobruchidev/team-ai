@@ -98,6 +98,9 @@ function BaseNode({ data, selected, isConnectable }: NodeProps<HarnessFlowNode>)
           Approve write…
         </button>
       )}
+      {node.type === 'agent_step' && run?.status === 'waiting' && (
+        <div className="hnode-notice">waiting for its agent</div>
+      )}
       {run?.preview && <div className="hnode-preview">{run.preview}</div>}
     </div>
   )

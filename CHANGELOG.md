@@ -26,6 +26,7 @@ The first release. What TeamAI does today:
 ### Added
 
 - An Agent step node hands its inputs to an agent of the Operator and outputs its answer.
+- The canvas shows an Agent step waiting for its agent, and its Inspector picks the profile and the output (text or JSON with a schema).
 - A permission profile can also list the Claude Code tools its agent may use: web
   search and fetch, and files in its scratch folder.
 - Each agent step gets its own agent, which reaches only its own step and has
