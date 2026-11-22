@@ -133,7 +133,10 @@ class BoxWakes:
         value = {"step": path, "title": _line(title) or path, "agent": self.step_name(slug, path)}
         await self.wake.enqueue(slug, run_id, AGENT_STEP, None, value, await self.wake.mode(slug))
         if not self._run_live(run_id):
-            await self.wake.close_step(run_id, path, "run_finished")
+            try:
+                await self.wake.close_step(run_id, path, "run_finished")
+            except Exception:  # noqa: BLE001 - logged as flush logs a failing send; boot closes it
+                log.exception("step wake for %s of %s, whose run ended, not closed", path, slug)
 
     # --- events ----------------------------------------------------------------
 

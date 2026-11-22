@@ -154,3 +154,32 @@ async def test_clear_leftovers_clears_every_workflows_scratch(svc):
     await svc.clear_leftovers()
     assert list((svc.work_dir("orders") / "steps").iterdir()) == []
     assert list((svc.work_dir("other") / "steps").iterdir()) == []
+
+
+@pytest.mark.parametrize("level", ["run", "step"])
+def test_a_scratch_level_planted_as_a_link_is_refused(tmp_path, level):
+    """The Operator's OS user can write under steps/: a link it plants is never followed, so no
+    mode, ACL or folder lands on a directory of the backend's."""
+    target = tmp_path / "target"
+    target.mkdir()
+    os.chmod(target, 0o755)
+    work = tmp_path / "work"
+    run = work / "steps" / "r1"
+    run.mkdir(parents=True)
+    if level == "run":
+        run.rmdir()
+        run.symlink_to(target)
+    else:
+        (run / "judge").symlink_to(target)
+    with pytest.raises(OSError):
+        definitions.make_step_scratch(work, "r1", "judge")
+    assert stat.S_IMODE(target.stat().st_mode) == 0o755
+    assert list(target.iterdir()) == []
+    assert not definitions._has_default_acl(target)
+
+
+def test_a_scratch_level_planted_as_a_file_is_refused(tmp_path):
+    (tmp_path / "steps").mkdir()
+    (tmp_path / "steps" / "r1").write_text("x")
+    with pytest.raises(OSError):
+        definitions.make_step_scratch(tmp_path, "r1", "judge")

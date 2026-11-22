@@ -81,6 +81,30 @@ def test_a_failed_scratch_mkdir_still_wakes_and_get_step_makes_it(client, monkey
     assert got["scratch"] == str(folder) and folder.is_dir()
 
 
+def test_get_step_never_follows_a_planted_scratch_link(client, tmp_path):
+    import os
+    import stat
+
+    _profile(client, "files", ["files"])
+    _flow(client, profile="files")
+    run_id = _waiting(client)
+    folder = step_scratch(client.app.state.operator.work_dir("flow"), run_id, "judge")
+    deadline = time.monotonic() + 10
+    while not folder.is_dir():
+        assert time.monotonic() < deadline, "no scratch folder"
+        time.sleep(0.02)
+    target = tmp_path / "target"
+    target.mkdir()
+    os.chmod(target, 0o755)
+    folder.rmdir()
+    folder.symlink_to(target)
+    r = client.get(f"/api/agent/step/{run_id}", headers=_h(client))
+    assert r.status_code == 500 and "scratch folder could not be made" in r.json()["detail"]
+    assert stat.S_IMODE(target.stat().st_mode) == 0o755 and list(target.iterdir()) == []
+    client.post(f"/api/runs/{run_id}/stop")
+    wait_status(client, run_id, "stopped", "failed", "completed")
+
+
 def test_a_blob_held_input_arrives_as_its_value(client):
     _profile(client)
     big = "x" * 9000

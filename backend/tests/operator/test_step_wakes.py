@@ -306,3 +306,20 @@ async def test_replay_skips_the_step_wakes_of_runs_not_live(store, wake):
     wake.run_live = lambda run_id: run_id == "live"
     msgs = await wake.replay("flow")
     assert sorted((m["meta"]["run_id"], m["meta"]["port"]) for m in msgs) == [("gone", "brief"), ("live", AGENT_STEP)]
+
+
+async def test_a_failing_close_of_a_late_step_wake_is_logged(store, wake, caplog):
+    ended = set()
+    box_wakes = BoxWakes(wake, load=None, running=lambda slug: True, live=lambda run_id: run_id not in ended)
+    real = wake.enqueue
+
+    async def enqueue(*args, **kw):
+        ended.add("r1")
+        return await real(*args, **kw)
+
+    async def broken(*args):
+        raise RuntimeError("database is locked")
+
+    wake.enqueue, wake.close_step = enqueue, broken
+    await box_wakes.step("flow", "r1", "judge", "Judge")  # does not raise
+    assert any("not closed" in r.getMessage() for r in caplog.records)

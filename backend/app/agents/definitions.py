@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import struct
 import sys
 import time
@@ -111,17 +112,36 @@ def _has_default_acl(folder: Path) -> bool:
 
 def make_step_scratch(work_dir: Path, run_id: str, path: str) -> Path:
     """Make the step's scratch folder, and the steps and run folders above it, with SCRATCH_MODE
-    and a default ACL that keeps what is made inside group-writable."""
+    and a default ACL that keeps what is made inside group-writable.
+
+    The Operator's OS user can write under steps/, so every level is made and opened relative to
+    the one above (dir_fd) and never through a link: a level that is a link, or not a folder,
+    raises OSError, and no mode, ACL or folder lands outside."""
     folder = step_scratch(work_dir, run_id, path)
-    if (work_dir / "steps").is_symlink():
-        raise OSError(f"{work_dir / 'steps'} is a symlink")
-    for d in (work_dir / "steps", work_dir / "steps" / run_id, folder):
-        d.mkdir(parents=True, exist_ok=True)
-        os.chmod(d, SCRATCH_MODE)  # mkdir's mode is cut by the umask
-        try:  # on each level: the Operator may write anywhere under steps/
-            os.setxattr(d, _ACL_XATTR, _GROUP_RWX, follow_symlinks=False)
-        except OSError as exc:  # a filesystem without POSIX ACLs: the run's end may leave files behind
-            log.warning("scratch folder %s has no default ACL: %s", d, exc)
+    parts = folder.relative_to(work_dir).parts
+    if any(p in ("", ".", "..") for p in parts):
+        raise OSError(f"bad scratch path {folder}")
+    work_dir.mkdir(parents=True, exist_ok=True)  # the backend's own; only what is below is shared
+    fd = os.open(work_dir, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for name in parts:
+            try:
+                os.mkdir(name, 0o700, dir_fd=fd)  # never follows: an existing link is EEXIST
+            except FileExistsError:
+                pass
+            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISDIR(st.st_mode):  # a link or a file planted there
+                raise OSError(f"scratch level {name} under {folder} is not a folder")
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            os.fchmod(fd, SCRATCH_MODE)  # mkdir's mode is cut by the umask
+            try:  # on each level: the Operator may write anywhere under steps/
+                os.setxattr(fd, _ACL_XATTR, _GROUP_RWX)
+            except OSError as exc:  # a filesystem without POSIX ACLs: the run's end may leave files behind
+                log.warning("scratch folder %s has no default ACL: %s", folder, exc)
+    finally:
+        os.close(fd)
     return folder
 
 
