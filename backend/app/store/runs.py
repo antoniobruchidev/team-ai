@@ -16,6 +16,7 @@ from app.webhooks import WEBHOOK_LOG_KEEP, WEBHOOK_POST_IDS_KEEP
 
 RunStatus = Literal["running", "waiting", "paused", "serving", "completed", "failed", "stopped", "interrupted"]
 
+PACKAGE_POST_IDS_KEEP = 1000  # post ids a package remembers
 BLOB_THRESHOLD = 4096
 PREVIEW_CHARS = 200
 LAST_RUN_LOGS = 500
@@ -27,6 +28,7 @@ _RUN_TABLES = ("events", "blobs", "node_io", "wake_queue", "telegram_messages", 
                "write_approvals", "budget_pings", "pods", "node_tests", "webhook_posts", "package_jobs")
 # Not webhook_post_ids: it keeps its own newest WEBHOOK_POST_IDS_KEEP, so a post id outlives its run and a
 # repeated post stays a duplicate.
+# Nor package_post_ids: not run-keyed, it keeps its own newest PACKAGE_POST_IDS_KEEP.
 # Every table with a workflow_slug column: what a rename moves.
 _SLUG_TABLES = ("runs", "memory", "workflow_settings", "operator_sessions", "wake_queue",
                 "telegram_messages", "escalations", "write_approvals", "proposals", "pods", "node_tests")
@@ -155,6 +157,9 @@ CREATE TABLE IF NOT EXISTS package_jobs (
     state TEXT NOT NULL DEFAULT 'queued', run_id TEXT
 );
 CREATE INDEX IF NOT EXISTS package_jobs_state ON package_jobs (state, received_at);
+CREATE TABLE IF NOT EXISTS package_post_ids (
+    post_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, at REAL NOT NULL
+);
 """
 
 
@@ -1575,10 +1580,29 @@ class RunStore:
                 "state": row["state"], "run_id": row["run_id"]}
 
     @_serialized
-    async def package_job_add(self, id: str, body: Any, received_at: float) -> None:
-        await self.db.execute("INSERT INTO package_jobs (id, body, received_at) VALUES (?, ?, ?)",
-                              (id, json.dumps(body), received_at))
-        await self.db.commit()
+    async def package_job_add(self, id: str, body: Any, received_at: float, post_id: str | None = None) -> None:
+        """A new queued job; with a post id, the id is remembered in the same commit."""
+        try:
+            await self.db.execute("INSERT INTO package_jobs (id, body, received_at) VALUES (?, ?, ?)",
+                                  (id, json.dumps(body), received_at))
+            if post_id is not None:
+                await self.db.execute("INSERT OR REPLACE INTO package_post_ids (post_id, job_id, at) VALUES (?, ?, ?)",
+                                      (post_id, id, received_at))
+                await self.db.execute(
+                    "DELETE FROM package_post_ids WHERE post_id NOT IN"
+                    " (SELECT post_id FROM package_post_ids ORDER BY at DESC, rowid DESC LIMIT ?)",
+                    (PACKAGE_POST_IDS_KEEP,))
+            await self.db.commit()
+        except BaseException:
+            await self.db.rollback()
+            raise
+
+    @_serialized
+    async def package_post_id_get(self, post_id: str) -> str | None:
+        """The job a post id queued, or None when the id is new."""
+        async with self.db.execute("SELECT job_id FROM package_post_ids WHERE post_id = ?", (post_id,)) as cur:
+            row = await cur.fetchone()
+        return None if row is None else row["job_id"]
 
     @_serialized
     async def package_job_get(self, id: str) -> dict | None:

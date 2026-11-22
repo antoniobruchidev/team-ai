@@ -29,7 +29,7 @@ class PackageRunStore(RunStore):
 
     async def _run_created(self, run_id: str) -> None:
         if (job_id := CURRENT_JOB.get()) is not None:
-            await self.db.execute("UPDATE package_jobs SET run_id = ? WHERE id = ?", (run_id, job_id))
+            await self.db.execute("UPDATE package_jobs SET run_id = ? WHERE id = ? AND run_id IS NULL", (run_id, job_id))
 
 
 class QueueFull(Exception):
@@ -75,14 +75,15 @@ class JobQueue:
         await asyncio.gather(*self._workers, return_exceptions=True)
         self._workers = []
 
-    async def submit(self, body: Any) -> str:
-        """Queue a job for this body; its id. Raises QueueFull at the cap."""
+    async def submit(self, body: Any, post_id: str | None = None) -> str:
+        """Queue a job for this body, with its post id remembered in the same commit; the job's id.
+        Raises QueueFull at the cap."""
         store = self.engine.run_store
         async with self._lock:
             if await store.package_jobs_count("queued") >= self.max_queued:
                 raise QueueFull("the queue is full")
             job_id = new_job_id()
-            await store.package_job_add(job_id, body, time.time())
+            await store.package_job_add(job_id, body, time.time(), post_id)
             self._queue.put_nowait(job_id)
         return job_id
 

@@ -30,6 +30,7 @@ from pathlib import Path  # noqa: E402
 from app.package.engine import EngineError, missing_setup, open_engine  # noqa: E402
 from app.package.home import PackageHome  # noqa: E402
 from app.package.jobs import JobQueue  # noqa: E402
+from app.package.server import serve  # noqa: E402
 from app.store.runs import RunStore  # noqa: E402
 
 RUNS_SHOWN = 50
@@ -53,9 +54,18 @@ async def _serve(archive: Path, home: Path) -> int:
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, stop.set)
+        server = asyncio.create_task(serve(engine, jobs, engine.package.listen), name="package-server")
         try:
-            await stop.wait()
+            await asyncio.wait({server, asyncio.create_task(stop.wait())}, return_when=asyncio.FIRST_COMPLETED)
+            if server.done() and not stop.is_set():
+                try:
+                    server.result()
+                except OSError as exc:  # a port in use
+                    print(f"teamai-package: the webhook could not listen: {exc}", file=sys.stderr)
+                    return 2
         finally:
+            server.cancel()
+            await asyncio.gather(server, return_exceptions=True)
             await jobs.close()
         return 0
     finally:
