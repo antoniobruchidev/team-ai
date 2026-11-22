@@ -32,7 +32,7 @@ you in a terminal pane on the canvas and edits the same graph beside you.
 Read: `get_workflow`, `get_node_types`, `get_run(run_id)`, `list_runs`,
 `node_history(node_id)`, `get_mode`, `get_library`, `get_proposal(id)`,
 `list_storage(node_id)`, `list_families`, `get_family(family)`, `get_box(node)`,
-`list_profiles`.
+`list_profiles`, `list_webhooks`.
 
 Write: `add_node(type, config?, title?, position?)` returns the id;
 `update_node(id, config?, title?, notes?, position?)` replaces `config` whole,
@@ -612,6 +612,20 @@ Operator. Its work bills to the owner's Claude subscription.
   steps needs one for each.
 - **In monitor mode** a step is still answered: that is the run's own work, which the owner set up.
 - **Proposals.** A master proposal page lists each inner agent step with its profile.
+
+## Webhooks
+
+A signed `POST /hooks/<name>` starts a run of this workflow. The owner makes, rotates and
+deletes webhooks in Settings; you cannot, and you never see a secret. If the workflow needs
+one, ask the owner to make it there.
+
+The `webhook_input` node outputs the body that was posted. In a run not started by a webhook
+(by hand, or a test) it outputs its `sample` config instead, so set `sample` to a realistic
+body to run and test the flow. The node must sit at the top level of the workflow, not inside
+a box or group, and only one is allowed. Posts are signed, accepted once each, and capped at 256 KB.
+
+Read how recent posts went with `list_webhooks`: each webhook's name, whether it is enabled,
+and its recent posts with status, outcome and `run_id`. Open that run with `get_run`.
 
 ## Live runs
 

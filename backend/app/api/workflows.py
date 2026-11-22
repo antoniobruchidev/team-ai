@@ -213,7 +213,7 @@ async def sync_box_files(state, slug: str, wf: Workflow | None) -> None:
 
 
 @router.delete("/workflows/{slug}", status_code=204, dependencies=[Depends(require_owner)])
-def delete_workflow(slug: str, request: Request) -> Response:
+async def delete_workflow(slug: str, request: Request) -> Response:
     state = request.app.state
     if state.operator.is_running(slug) or slug in state.run_manager.live_by_slug():
         raise HTTPException(409, "stop the operator and the run first")
@@ -221,6 +221,9 @@ def delete_workflow(slug: str, request: Request) -> Response:
         request.app.state.workflow_store.delete(slug)
     except FileNotFoundError:
         raise HTTPException(404, "workflow not found")
+    async with state.webhooks_lock:
+        for name in await state.run_store.webhooks_delete_workflow(slug):
+            state.webhook_secrets.delete(name)
     return Response(status_code=204)
 
 
@@ -261,6 +264,11 @@ async def _move_the_rest(state, old: str, new: str) -> list[str]:
     await step(f"library versions still credit operator:{old}",
                lambda: state.library.rename_proposer(f"operator:{old}", f"operator:{new}"))
     await step(f"the Operator's folder {state.operator.work_dir(old)} was not renamed", work_dir)
+    async def webhooks() -> None:
+        async with state.webhooks_lock:
+            await state.run_store.webhooks_rename_workflow(old, new)
+
+    await step(f"webhooks still point at {old}", webhooks)
     await step("the old Operator token could not be revoked", lambda: state.tokens.revoke_operator(old))
     state.replies.rename(old, new)
     return warnings

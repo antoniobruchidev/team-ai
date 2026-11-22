@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from app.agents.profiles import Profile
 from app.engine.events import RunEvent
 from app.engine.graph import Workflow
+from app.webhooks import WEBHOOK_LOG_KEEP
 
 RunStatus = Literal["running", "waiting", "paused", "serving", "completed", "failed", "stopped", "interrupted"]
 
@@ -129,6 +130,14 @@ CREATE TABLE IF NOT EXISTS node_tests (
 );
 CREATE INDEX IF NOT EXISTS node_tests_slug ON node_tests (workflow_slug, id);
 CREATE INDEX IF NOT EXISTS node_tests_status ON node_tests (status, id);
+CREATE TABLE IF NOT EXISTS webhooks (
+    name TEXT PRIMARY KEY, slug TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS webhook_posts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, at REAL NOT NULL, status INTEGER NOT NULL,
+    outcome TEXT NOT NULL, run_id TEXT, count INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS webhook_posts_name ON webhook_posts (name, id);
 """
 
 
@@ -257,6 +266,10 @@ class RunStore:
             have = {row["name"] for row in await cur.fetchall()}
         if "tools" not in have:  # the Claude Code tools a profile lists
             await self._db.execute("ALTER TABLE agent_profiles ADD COLUMN tools TEXT NOT NULL DEFAULT '[]'")
+        async with self._db.execute("PRAGMA table_info(webhook_posts)") as cur:
+            have = {row["name"] for row in await cur.fetchall()}
+        if "count" not in have:  # repeats of the same refusal, coalesced into one row
+            await self._db.execute("ALTER TABLE webhook_posts ADD COLUMN count INTEGER NOT NULL DEFAULT 1")
 
     async def close(self) -> None:
         if self._db is not None:
@@ -1099,6 +1112,93 @@ class RunStore:
     async def agent_profile_delete(self, name: str) -> None:
         await self.db.execute("DELETE FROM agent_profiles WHERE name = ?", (name,))
         await self.db.commit()
+
+    @staticmethod
+    def _webhook(row) -> dict:
+        return {"name": row["name"], "slug": row["slug"], "enabled": bool(row["enabled"]),
+                "created_at": row["created_at"]}
+
+    @_serialized
+    async def webhook_put(self, name: str, slug: str, enabled: bool) -> None:
+        await self.db.execute(
+            "INSERT INTO webhooks (name, slug, enabled, created_at) VALUES (?, ?, ?, ?)"
+            " ON CONFLICT(name) DO UPDATE SET slug = excluded.slug, enabled = excluded.enabled",
+            (name, slug, int(enabled), time.time()),
+        )
+        await self.db.commit()
+
+    @_serialized
+    async def webhook_get(self, name: str) -> dict | None:
+        async with self.db.execute("SELECT * FROM webhooks WHERE name = ?", (name,)) as cur:
+            row = await cur.fetchone()
+        return self._webhook(row) if row is not None else None
+
+    @_serialized
+    async def webhooks_list(self, slug: str | None = None) -> list[dict]:
+        sql, args = "SELECT * FROM webhooks", ()
+        if slug is not None:
+            sql, args = sql + " WHERE slug = ?", (slug,)
+        async with self.db.execute(sql + " ORDER BY name", args) as cur:
+            return [self._webhook(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def webhook_delete(self, name: str) -> None:
+        await self.db.execute("DELETE FROM webhook_posts WHERE name = ?", (name,))
+        await self.db.execute("DELETE FROM webhooks WHERE name = ?", (name,))
+        await self.db.commit()
+
+    @_serialized
+    async def webhooks_rename_workflow(self, old: str, new: str) -> None:
+        await self.db.execute("UPDATE webhooks SET slug = ? WHERE slug = ?", (new, old))
+        await self.db.commit()
+
+    @_serialized
+    async def webhooks_delete_workflow(self, slug: str) -> list[str]:
+        async with self.db.execute("SELECT name FROM webhooks WHERE slug = ? ORDER BY name", (slug,)) as cur:
+            names = [r["name"] for r in await cur.fetchall()]
+        for name in names:
+            await self.db.execute("DELETE FROM webhook_posts WHERE name = ?", (name,))
+        await self.db.execute("DELETE FROM webhooks WHERE slug = ?", (slug,))
+        await self.db.commit()
+        return names
+
+    @_serialized
+    async def webhook_post_add(self, name: str, status: int, outcome: str, run_id: str | None) -> None:
+        """Log a post. A refusal (status 400 and up) with the status and outcome of an earlier row bumps
+        that row's count and time instead: refusals have few distinct outcomes, so a flood of bad posts
+        fills a few rows and cannot push the started ones out of the log."""
+        async with self.db.execute("SELECT MAX(at) AS at FROM webhook_posts WHERE name = ?", (name,)) as cur:
+            latest = (await cur.fetchone())["at"]
+        at = time.time() if latest is None else max(time.time(), latest + 1e-6)  # newest is strictly last
+        if status >= 400:
+            async with self.db.execute(
+                "SELECT id FROM webhook_posts WHERE name = ? AND status = ? AND outcome = ? AND run_id IS NULL"
+                " ORDER BY at DESC, id DESC LIMIT 1", (name, status, outcome),
+            ) as cur:
+                same = await cur.fetchone()
+            if same is not None:
+                await self.db.execute("UPDATE webhook_posts SET at = ?, count = count + 1 WHERE id = ?",
+                                      (at, same["id"]))
+                await self.db.commit()
+                return
+        await self.db.execute(
+            "INSERT INTO webhook_posts (name, at, status, outcome, run_id) VALUES (?, ?, ?, ?, ?)",
+            (name, at, status, outcome, run_id),
+        )
+        await self.db.execute(
+            "DELETE FROM webhook_posts WHERE name = ? AND id NOT IN"
+            " (SELECT id FROM webhook_posts WHERE name = ? ORDER BY at DESC, id DESC LIMIT ?)",
+            (name, name, WEBHOOK_LOG_KEEP),
+        )
+        await self.db.commit()
+
+    @_serialized
+    async def webhook_posts(self, name: str) -> list[dict]:
+        async with self.db.execute("SELECT * FROM webhook_posts WHERE name = ? ORDER BY at DESC, id DESC",
+                                   (name,)) as cur:
+            return [{"at": r["at"], "status": r["status"], "outcome": r["outcome"], "run_id": r["run_id"],
+                     "count": r["count"]}
+                    for r in await cur.fetchall()]
 
     _TEST_JSON = ("body", "outputs", "checks", "reached", "granted", "written")
     _TEST_FIELDS = frozenset({"spec_hash", "status", "run_id", "outputs", "checks", "reached", "log", "error",

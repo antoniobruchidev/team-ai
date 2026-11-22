@@ -6,7 +6,8 @@ vi.mock('../api/client', async (importOriginal) => {
 })
 
 import { ApiError, api } from '../api/client'
-import { deleteWorkflow, exportWorkflow, nav, newWorkflow, openWorkflowFile, renameWorkflow } from '../components/workflowActions'
+import { deleteWorkflow, exportWorkflow, nav, newWorkflow, openRun, openWorkflowFile, renameWorkflow } from '../components/workflowActions'
+import { useRun } from '../store/run'
 import { useToasts } from '../store/toasts'
 import { useWorkflow } from '../store/workflow'
 import type { Workflow, WorkflowListItem } from '../types'
@@ -34,6 +35,22 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks())
 
 describe('workflow actions', () => {
+  it('opens a run of the workflow on screen in place', async () => {
+    useWorkflow.setState({ workflow: WF })
+    const attach = vi.spyOn(useRun.getState(), 'attach').mockResolvedValue()
+    await openRun('my-flow', 'run1')
+    expect(attach).toHaveBeenCalledWith('run1')
+    expect(nav.go).not.toHaveBeenCalled()
+  })
+
+  it('opens a run of another workflow by loading that workflow with the run', async () => {
+    useWorkflow.setState({ workflow: WF })
+    const attach = vi.spyOn(useRun.getState(), 'attach').mockResolvedValue()
+    await openRun('other flow', 'run 2')
+    expect(nav.go).toHaveBeenCalledWith('/?workflow=other%20flow&run=run%202')
+    expect(attach).not.toHaveBeenCalled()
+  })
+
   it('New asks for a name, creates the workflow and opens it', async () => {
     vi.spyOn(window, 'prompt').mockReturnValue('Fresh one')
     vi.mocked(api.createWorkflow).mockResolvedValue({ ...WF, slug: 'fresh-one' })

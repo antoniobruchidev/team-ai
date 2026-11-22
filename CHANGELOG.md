@@ -6,6 +6,17 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A Webhook input node gives a run the body posted to its webhook; started any
+  other way, it gives its sample.
+- A webhook can start a workflow: a signed post to it starts a run with the
+  posted body.
+- Settings has a Webhooks section: make a webhook for a workflow, see its
+  recent posts, rotate or delete its secret.
+- The Operator can list its workflow's webhooks and their recent posts (never
+  their secrets).
+
 ## [0.1.0] - 2026-11-22
 
 The first release. What TeamAI does today:
