@@ -174,8 +174,8 @@ async def _check_agents(request: Request, stored: Workflow, wf: Workflow, p: Pri
         if await request.app.state.profiles.get(agent) is None:
             raise HTTPException(400, f"unknown profile: {agent}")
     registry = request.app.state.registry
-    was = {path: n.config.get("profile", "") for path, n in agent_steps(stored, registry).items()}
-    now = {path: n.config.get("profile", "") for path, n in agent_steps(wf, registry).items()}
+    was = {path: n.config.get("profile", "") for path, n in agent_steps(stored, registry, open_masters=False).items()}
+    now = {path: n.config.get("profile", "") for path, n in agent_steps(wf, registry, open_masters=False).items()}
     set_now = {path: name for path, name in now.items() if name and name != was.get(path, "")}
     if p.kind != "owner" and set_now:
         raise HTTPException(403, STEP_PROFILE_IS_THE_OWNERS)

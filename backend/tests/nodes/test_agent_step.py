@@ -101,3 +101,12 @@ def test_agent_steps_finds_them_at_any_depth():
         Node(id="bad", type="group", config={"nodes": 1}),
     ])
     assert set(agent_steps(wf, reg)) == {"top", "g.inner", "m.judge"}
+
+
+def test_agent_steps_can_leave_masters_closed():
+    reg = _reg()
+    reg.register(_Master(InnerGraph(nodes=[_step("judge")], edges=[], inputs=[], outputs=[])))
+    group = InnerGraph(nodes=[_step("inner")], edges=[], inputs=[], outputs=[])
+    wf = Workflow(name="x", slug="x", edges=[], nodes=[
+        Node(id="g", type="group", config=group.model_dump(mode="json")), Node(id="m", type="lib:m")])
+    assert set(agent_steps(wf, reg, open_masters=False)) == {"g.inner"}

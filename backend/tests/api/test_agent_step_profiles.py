@@ -49,3 +49,38 @@ def test_the_operator_removes_a_step_with_a_profile(client, operator):
     _profile(client)
     wf = save(client, "flow", [_step("watch")], [])
     assert operator.put("/api/workflows/flow", json=_with(wf, [])).status_code == 200
+
+
+def _register_master(client):
+    from app.engine.boxes import InnerGraph
+    from tests.nodes.test_agent_step import _Master, _step
+
+    inner = _step("judge").model_copy(update={"config": {"profile": "watch", "instructions": "x"}})
+    client.app.state.registry.register(_Master(InnerGraph(nodes=[inner], edges=[], inputs=[], outputs=[])))
+
+
+def test_a_master_keeps_its_inner_profile(client, operator):
+    _profile(client)
+    _register_master(client)
+    wf = save(client, "flow", [], [])
+    with_master = _with(wf, [{"id": "m", "type": "lib:m"}])
+    assert operator.put("/api/workflows/flow", json=with_master).status_code == 200
+
+
+def test_the_owner_sets_a_valid_profile(client):
+    _profile(client)
+    wf = save(client, "flow", [], [])
+    assert client.put("/api/workflows/flow", json=_with(wf, [_step("watch")])).status_code == 200
+
+
+def test_a_step_in_a_group_follows_the_same_rule(client, operator):
+    _profile(client)
+    wf = save(client, "flow", [], [])
+
+    def group(profile):
+        graph = {"nodes": [_step(profile)], "edges": [], "inputs": [], "outputs": []}
+        return {"id": "g", "type": "group", "config": graph}
+
+    r = operator.put("/api/workflows/flow", json=_with(wf, [group("watch")]))
+    assert r.status_code == 403 and r.json()["detail"] == REFUSED
+    assert operator.put("/api/workflows/flow", json=_with(wf, [group("")])).status_code == 200

@@ -120,9 +120,10 @@ def box_agents(wf: Workflow) -> dict[str, BoxAgent]:
     return found
 
 
-def agent_steps(wf: Workflow, registry: Registry) -> dict[str, Node]:
+def agent_steps(wf: Workflow, registry: Registry, *, open_masters: bool = True) -> dict[str, Node]:
     """Path id -> node of every `agent_step`, at any depth. Groups and published masters are opened;
-    a box that does not parse is skipped (validate reports it)."""
+    a box that does not parse is skipped (validate reports it). With `open_masters=False` only groups
+    are opened, as `box_agents` does."""
     found: dict[str, Node] = {}
 
     def walk(nodes: list[Node], prefix: str) -> None:
@@ -130,6 +131,8 @@ def agent_steps(wf: Workflow, registry: Registry) -> dict[str, Node]:
             path = prefix + n.id
             if n.type == "agent_step":
                 found[path] = n
+                continue
+            if n.type != GROUP_TYPE and not open_masters:
                 continue
             try:
                 inner = graph_of(n, registry)
