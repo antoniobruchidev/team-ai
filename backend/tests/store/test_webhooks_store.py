@@ -104,7 +104,15 @@ async def test_a_repeated_refusal_coalesces_into_one_row(store):
     await store.webhook_post_add("alpha", 403, "webhook is off", None)
     await store.webhook_post_add("alpha", 401, "bad signature", None)
     posts = await store.webhook_posts("alpha")
-    assert [(p["status"], p["count"]) for p in posts] == [(401, 1), (403, 1), (401, 30), (202, 1)]
+    assert [(p["status"], p["count"]) for p in posts] == [(401, 31), (403, 1), (202, 1)]
+
+
+async def test_alternating_refusals_cannot_push_out_a_started_row(store):
+    await store.webhook_post_add("alpha", 202, "started", "r1")
+    for i in range(40):
+        await store.webhook_post_add("alpha", 413 if i % 2 else 401, "x" if i % 2 else "y", None)
+    posts = await store.webhook_posts("alpha")
+    assert [(p["status"], p["count"]) for p in posts] == [(413, 20), (401, 20), (202, 1)]
 
 
 async def test_successes_never_coalesce(store):

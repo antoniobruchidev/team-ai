@@ -143,6 +143,19 @@ def test_repeated_bad_posts_coalesce_and_keep_the_started_row(client):
     assert _logged_counts(client) == [(401, "bad signature", 30), (202, "started", 1)]
 
 
+def test_alternating_refusals_keep_the_started_row(client):
+    secret = _setup(client)
+    assert _post(client, "orders", RAW, _signed(secret, RAW)).status_code == 202
+    big = b'"' + b"x" * WEBHOOK_MAX_BYTES + b'"'
+    for i in range(40):
+        if i % 2:
+            assert _post(client, "orders", big, {}).status_code == 413
+        else:
+            assert _post(client, "orders", RAW, {}).status_code == 401
+    assert _logged_counts(client) == [(413, "a webhook body is at most 256 KB", 20),
+                                      (401, "bad signature", 20), (202, "started", 1)]
+
+
 def test_the_same_signed_post_twice_starts_one_run(client):
     secret = _setup(client)
     headers = _signed(secret, RAW)

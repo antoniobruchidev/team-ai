@@ -1164,32 +1164,38 @@ class RunStore:
 
     @_serialized
     async def webhook_post_add(self, name: str, status: int, outcome: str, run_id: str | None) -> None:
-        """Log a post. A refusal (status 400 and up) that repeats the newest row's status and outcome
-        bumps that row's count and time instead, so a flood of bad posts cannot push out the log."""
+        """Log a post. A refusal (status 400 and up) with the status and outcome of an earlier row bumps
+        that row's count and time instead: refusals have few distinct outcomes, so a flood of bad posts
+        fills a few rows and cannot push the started ones out of the log."""
+        async with self.db.execute("SELECT MAX(at) AS at FROM webhook_posts WHERE name = ?", (name,)) as cur:
+            latest = (await cur.fetchone())["at"]
+        at = time.time() if latest is None else max(time.time(), latest + 1e-6)  # newest is strictly last
         if status >= 400:
             async with self.db.execute(
-                "SELECT id, status, outcome FROM webhook_posts WHERE name = ? ORDER BY id DESC LIMIT 1", (name,)
+                "SELECT id FROM webhook_posts WHERE name = ? AND status = ? AND outcome = ? AND run_id IS NULL"
+                " ORDER BY at DESC, id DESC LIMIT 1", (name, status, outcome),
             ) as cur:
-                newest = await cur.fetchone()
-            if newest is not None and newest["status"] == status and newest["outcome"] == outcome:
+                same = await cur.fetchone()
+            if same is not None:
                 await self.db.execute("UPDATE webhook_posts SET at = ?, count = count + 1 WHERE id = ?",
-                                      (time.time(), newest["id"]))
+                                      (at, same["id"]))
                 await self.db.commit()
                 return
         await self.db.execute(
             "INSERT INTO webhook_posts (name, at, status, outcome, run_id) VALUES (?, ?, ?, ?, ?)",
-            (name, time.time(), status, outcome, run_id),
+            (name, at, status, outcome, run_id),
         )
         await self.db.execute(
             "DELETE FROM webhook_posts WHERE name = ? AND id NOT IN"
-            " (SELECT id FROM webhook_posts WHERE name = ? ORDER BY id DESC LIMIT ?)",
+            " (SELECT id FROM webhook_posts WHERE name = ? ORDER BY at DESC, id DESC LIMIT ?)",
             (name, name, WEBHOOK_LOG_KEEP),
         )
         await self.db.commit()
 
     @_serialized
     async def webhook_posts(self, name: str) -> list[dict]:
-        async with self.db.execute("SELECT * FROM webhook_posts WHERE name = ? ORDER BY id DESC", (name,)) as cur:
+        async with self.db.execute("SELECT * FROM webhook_posts WHERE name = ? ORDER BY at DESC, id DESC",
+                                   (name,)) as cur:
             return [{"at": r["at"], "status": r["status"], "outcome": r["outcome"], "run_id": r["run_id"],
                      "count": r["count"]}
                     for r in await cur.fetchall()]
