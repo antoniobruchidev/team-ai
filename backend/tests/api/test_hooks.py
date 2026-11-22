@@ -334,3 +334,101 @@ def test_no_post_id_works_as_before(client):
     b = _post(client, "orders", raw, _signed(secret, raw, int(time.time()) + 1))
     assert a.status_code == 202 and b.status_code == 202
     assert a.json()["run_id"] != b.json()["run_id"]
+
+
+def test_a_junk_post_never_reads_the_secret_store(client, monkeypatch):
+    from app.store.webhook_secrets import WebhookSecrets
+    secret = _setup(client)
+    calls = []
+    real = WebhookSecrets.get
+    monkeypatch.setattr(WebhookSecrets, "get", lambda self, n: calls.append(n) or real(self, n))
+    raw = b"{}"
+    assert _post(client, "orders", raw, {}).status_code == 401
+    stale = _signed(secret, raw, int(time.time()) - 10_000)
+    assert _post(client, "orders", raw, stale).status_code == 401
+    assert calls == []
+    assert _post(client, "orders", raw, _signed(secret, raw)).status_code == 202
+    assert calls == ["orders"]
+
+
+def test_a_duplicate_id_with_a_bad_signature_is_401(client):
+    secret = _setup(client)
+    raw = b"{}"
+    ok = _post(client, "orders", raw, {**_signed(secret, raw), "X-TeamAI-Post-Id": "p1"})
+    assert ok.status_code == 202
+    bad = _post(client, "orders", raw, {**_signed("wrong", raw), "X-TeamAI-Post-Id": "p1"})
+    assert bad.status_code == 401
+
+
+def test_post_ids_are_per_webhook(client):
+    secret = _setup(client)
+    other = _hook(client, "second")
+    raw = b"{}"
+    a = _post(client, "orders", raw, {**_signed(secret, raw), "X-TeamAI-Post-Id": "same"})
+    b = _post(client, "second", raw, {**_signed(other, raw), "X-TeamAI-Post-Id": "same"})
+    assert a.status_code == 202 and b.status_code == 202
+    assert a.json()["run_id"] != b.json()["run_id"]
+    assert len(_runs(client)) == 2
+
+
+def test_a_post_id_in_flight_is_reserved(client, monkeypatch):
+    import threading
+    import app.api.hooks as hooks
+    secret = _setup(client)
+    raw = b"{}"
+    entered, release_it = threading.Event(), threading.Event()
+    real = hooks.launch_run
+
+    async def slow(*a, **kw):
+        import asyncio
+        entered.set()
+        while not release_it.is_set():
+            await asyncio.sleep(0.01)
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(hooks, "launch_run", slow)
+    first = {}
+    t = threading.Thread(target=lambda: first.update(
+        r=_post(client, "orders", raw, {**_signed(secret, raw), "X-TeamAI-Post-Id": "p1"})))
+    t.start()
+    assert entered.wait(10)
+    try:  # the first post holds the client's token popped, so this goes out without it too
+        second = client.post("/hooks/orders", content=raw,
+                             headers={**_signed(secret, raw, int(time.time()) + 1), "X-TeamAI-Post-Id": "p1"})
+    finally:
+        release_it.set()
+    assert second.status_code == 409
+    assert second.json()["detail"] == "this post is being taken"
+    release_it.set()
+    t.join(10)
+    assert first["r"].status_code == 202
+    assert len(_runs(client)) == 1
+    assert client.app.state.webhook_reserved == {}
+
+
+def test_a_refused_post_releases_its_post_id(client, monkeypatch):
+    import app.api.hooks as hooks
+    from fastapi import HTTPException
+
+    async def refuse(*a, **kw):
+        raise HTTPException(409, "serving")
+    monkeypatch.setattr(hooks, "launch_run", refuse)
+    secret = _setup(client)
+    raw = b"{}"
+    r = _post(client, "orders", raw, {**_signed(secret, raw), "X-TeamAI-Post-Id": "p1"})
+    assert r.status_code == 409
+    assert client.app.state.webhook_reserved == {}
+
+
+def test_only_the_newest_post_ids_are_kept(client, monkeypatch):
+    import app.store.runs as runs_mod
+    monkeypatch.setattr(runs_mod, "WEBHOOK_POST_IDS_KEEP", 3)
+    secret = _setup(client)
+    raw = b"{}"
+    for i in range(5):
+        r = _post(client, "orders", raw, {**_signed(secret, raw, int(time.time()) + i), "X-TeamAI-Post-Id": f"p{i}"})
+        assert r.status_code == 202
+    again = _post(client, "orders", raw, {**_signed(secret, raw, int(time.time()) + 9), "X-TeamAI-Post-Id": "p4"})
+    assert again.status_code == 200 and again.json()["duplicate"] is True
+    old = _post(client, "orders", raw, {**_signed(secret, raw, int(time.time()) + 10), "X-TeamAI-Post-Id": "p0"})
+    assert old.status_code == 202  # forgotten, so it starts a new run

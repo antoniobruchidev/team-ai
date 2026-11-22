@@ -4,7 +4,7 @@ dependency: the HMAC signature over the raw body is the route's only identity.""
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from app.api.runs import StartRequest, launch_run
-from app.hooks_common import parse_body, post_id, read_capped, release, signed, take
+from app.hooks_common import parse_body, post_id, read_capped, release, reserve, signed, take, unreserve
 from app.nodes.builtin.webhook_input import TYPE, given_body
 from app.webhooks import webhook_input_problem
 
@@ -29,7 +29,7 @@ async def post_hook(name: str, request: Request, response: Response) -> dict:
     raw = await read_capped(request)
     if raw is None:
         await refuse(413, TOO_BIG)
-    if not signed(state.webhook_secrets.get(name), request, raw):
+    if not signed(lambda: state.webhook_secrets.get(name), request, raw):
         await refuse(401, BAD_SIGNATURE)
     if not hook["enabled"]:
         await refuse(403, "webhook is off")
@@ -41,11 +41,25 @@ async def post_hook(name: str, request: Request, response: Response) -> dict:
         pid = post_id(request)
     except ValueError:
         await refuse(400, "bad post id")
-    if pid is not None:
+    if pid is None:
+        return await _start(request, response, name, hook, value, None, refuse)
+    # reserved before the store is asked, so two retries in flight cannot both pass the check
+    if not reserve(state.webhook_reserved, name, pid):
+        await refuse(409, "this post is being taken")
+    try:
         first = await store.webhook_post_id_get(name, pid)
         if first is not None:  # a retry: answered with the first run, not logged as a refusal
             response.status_code = 200
             return {"run_id": first, "duplicate": True}
+        return await _start(request, response, name, hook, value, pid, refuse)
+    finally:
+        unreserve(state.webhook_reserved, name, pid)
+
+
+async def _start(request: Request, response: Response, name: str, hook: dict, value, pid: str | None,
+                 refuse) -> dict:
+    state = request.app.state
+    store = state.run_store
     slug = hook["slug"]
     try:
         wf = state.workflow_store.load(slug)

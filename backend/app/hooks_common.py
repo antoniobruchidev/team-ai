@@ -5,6 +5,7 @@ import hmac
 import json
 import re
 import time
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import Request
@@ -35,10 +36,10 @@ def parse_body(raw: bytes) -> Any:
     return json.loads(raw, parse_constant=_not_json)
 
 
-def signed(secret: str | None, request: Request, raw: bytes) -> bool:
-    """True when the headers carry a fresh timestamp and the signature of raw under secret. The
-    caller looks the secret up, so it does so only for a post that passed the cheap checks: this
-    takes the value, and a missing or empty one fails closed."""
+def signed(get_secret: Callable[[], str | None], request: Request, raw: bytes) -> bool:
+    """True when the headers carry a fresh timestamp and the signature of raw under the secret.
+    get_secret is called only once the header and timestamp checks pass, so a junk post never reads
+    the secret store; a missing or empty secret fails closed."""
     timestamp = request.headers.get("x-teamai-timestamp")
     signature = request.headers.get("x-teamai-signature")
     if timestamp is None or signature is None:
@@ -47,6 +48,7 @@ def signed(secret: str | None, request: Request, raw: bytes) -> bool:
         return False
     if abs(time.time() - int(timestamp)) > WEBHOOK_SKEW_S:
         return False
+    secret = get_secret()
     if not secret:
         return False
     prefix, _, hexpart = signature.partition("=")
@@ -83,3 +85,17 @@ def post_id(request: Request) -> str | None:
     if not POST_ID_RE.fullmatch(value):
         raise ValueError("bad post id")
     return value
+
+
+def reserve(reserved: dict, name: str, pid: str) -> bool:
+    """Hold (name, post id) while its post is being taken; False when another post holds it. Call it
+    with no await between the check and the mark, and unreserve on every way out."""
+    key = (name, pid)
+    if key in reserved:
+        return False
+    reserved[key] = True
+    return True
+
+
+def unreserve(reserved: dict, name: str, pid: str) -> None:
+    reserved.pop((name, pid), None)
