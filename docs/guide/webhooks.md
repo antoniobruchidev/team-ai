@@ -8,7 +8,7 @@ A webhook lets another program start a run of a workflow by sending a signed HTT
 2. Open `Settings → Webhooks`, type a name and pick the workflow. A name is a lowercase letter followed by up to 23 lowercase letters, digits or dashes. A workflow may have several webhooks, each with its own secret.
 3. The secret is shown once, when the webhook is made. Copy it then; it cannot be shown again. If it is lost, rotate it.
 
-Only you make, rotate or delete webhooks. The Operator can read its own workflow's webhooks with `list_webhooks` (name, on/off, recent posts), never a secret. Each webhook has an on/off switch; a post to a webhook that is off is refused.
+Only you make, rotate or delete webhooks. The Operator can read its own workflow's webhooks with `list_webhooks` (name, on/off, recent posts), never a secret. Each webhook has an on/off switch; a post to a webhook that is off is refused. Switching a webhook off always works, even after its workflow lost its Webhook input.
 
 ## Sign and send a post
 
@@ -33,6 +33,8 @@ curl -X POST "http://<your-teamai-host>/hooks/<name>" \
 
 Use your own host and name for the placeholders, and keep the secret out of shell history and version control.
 
+`/hooks/` is served on the same listener as the rest of TeamAI. Keep it on your tailnet, and never expose it with Tailscale Funnel or a public proxy.
+
 ## Responses
 
 | Status | Meaning |
@@ -49,7 +51,7 @@ A run refused for being busy or invalid does not use up the post: the sender may
 
 ## The log
 
-`Settings → Webhooks` shows each webhook's recent posts with time, status and outcome. Refused posts with the same status and outcome merge into one row with a count. The log keeps 20 rows per webhook. Open the `run_id` of a good post to see the run.
+`Settings → Webhooks` shows each webhook's recent posts with time, status and outcome. Refused posts with the same status and outcome merge into one row with a count. The log keeps 20 rows per webhook. A good post shows its run's id: click it to open that run on the canvas.
 
 ## In the workflow
 

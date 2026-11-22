@@ -48,7 +48,9 @@ async def put_webhook(name: str, body: WebhookBody, request: Request, _: Princip
         wf = state.workflow_store.load(body.slug)
     except FileNotFoundError:
         raise HTTPException(404, "workflow not found")
-    if problem := webhook_input_problem(wf):
+    existing = await state.run_store.webhook_get(name)
+    switching_off = not body.enabled and existing is not None and existing["slug"] == wf.slug
+    if not switching_off and (problem := webhook_input_problem(wf)):  # switching off always works
         raise HTTPException(400, problem)
     async with state.webhooks_lock:
         created = await state.run_store.webhook_get(name) is None

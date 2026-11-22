@@ -55,7 +55,8 @@ export interface AgentProfile {
 
 /** One post to a webhook as the log keeps it; `count` is how many times a refusal of this kind repeated. */
 export interface WebhookPost {
-  at: string
+  /** Unix seconds. */
+  at: number
   status: number
   outcome: string
   run_id: string | null
@@ -67,7 +68,8 @@ export interface Webhook {
   name: string
   slug: string
   enabled: boolean
-  created_at: string
+  /** Unix seconds. */
+  created_at: number
   posts: WebhookPost[]
 }
 

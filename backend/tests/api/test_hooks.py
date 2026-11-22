@@ -281,3 +281,24 @@ def test_no_token_is_needed_and_a_token_does_not_help(client):
     assert r.status_code == 401 and r.json()["detail"] == "bad signature"
     r = _post(client, "orders", RAW, _signed(secret, RAW))  # no token at all
     assert r.status_code == 202, r.text
+
+
+def test_a_workflow_that_does_not_validate_gives_409_with_its_issues(client):
+    secret = _setup(client)
+    store = client.app.state.workflow_store  # a node whose type is gone since the save, e.g. an uninstalled pack
+    wf = store.load("flow")
+    store.save(wf.model_copy(update={"nodes": [*wf.nodes, wf.nodes[-1].model_copy(update={"id": "odd", "type": "no_such_type"})]}))
+    r = _post(client, "orders", RAW, _signed(secret, RAW))
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["issues"]
+    assert _runs(client) == []
+    assert _logged(client) == [(409, "the workflow does not validate", None)]
+
+
+def test_a_deeply_nested_body_is_400(client):
+    secret = _setup(client)
+    raw = b"[" * 100000
+    r = _post(client, "orders", raw, _signed(secret, raw))
+    assert r.status_code == 400 and r.json()["detail"] == "the body is not JSON"
+    assert _runs(client) == []
+    assert _logged(client) == [(400, "the body is not JSON", None)]

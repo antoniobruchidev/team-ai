@@ -99,3 +99,17 @@ def test_delete_workflow_drops_its_webhooks(client):
     assert client.delete("/api/workflows/flow").status_code == 204
     assert client.get(BASE).json()["webhooks"] == []
     assert "orders" not in _secrets_file(client)
+
+
+def test_switching_off_works_once_the_workflow_lost_its_webhook_input(client):
+    _flow(client)
+    client.put(f"{BASE}/orders", json={"slug": "flow", "enabled": True})
+    wf = client.get("/api/workflows/flow").json()
+    wf = wf.get("workflow", wf)
+    wf["nodes"] = [n for n in wf["nodes"] if n["type"] != "webhook_input"]
+    assert client.put("/api/workflows/flow", json=wf).status_code == 200
+    r = client.put(f"{BASE}/orders", json={"slug": "flow", "enabled": False})
+    assert r.status_code == 200, r.text
+    assert client.get(BASE).json()["webhooks"][0]["enabled"] is False
+    r = client.put(f"{BASE}/orders", json={"slug": "flow", "enabled": True})
+    assert r.status_code == 400 and r.json()["detail"] == "workflow flow has no Webhook input"

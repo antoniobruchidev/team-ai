@@ -87,7 +87,7 @@ export function SettingsWindow({ onClose, initialTab }: { onClose: () => void; i
           {tab === 'models' && <ModelsTab />}
           {tab === 'services' && <ServicesTab />}
           {tab === 'agents' && <AgentsTab />}
-          {tab === 'webhooks' && <WebhooksTab />}
+          {tab === 'webhooks' && <WebhooksTab onClose={onClose} />}
           {tab === 'telegram' && <TelegramPanel onClose={onClose} />}
           {tab === 'github' && <GitHubPanel onClose={onClose} />}
           {tab === 'routine' && <RoutinePanel onClose={onClose} />}

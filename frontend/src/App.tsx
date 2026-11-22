@@ -25,10 +25,13 @@ import { useWorkflow } from './store/workflow'
 const FOLLOW_EVERY_MS = 3000
 const FILES_AFTER_MS = 8000
 
-/** Loads the run list and re-attaches to a run still in progress (e.g. after a page reload). */
+/** Loads the run list and attaches to the run the URL names (`?run=`, e.g. from Settings → Webhooks),
+ * else re-attaches to a run still in progress (e.g. after a page reload). */
 async function restoreRuns(slug: string): Promise<void> {
   const run = useRun.getState()
   await run.loadRuns(slug)
+  const wanted = new URLSearchParams(window.location.search).get('run')
+  if (wanted) return run.attach(wanted)
   const latest = useRun.getState().runs[0]
   if (latest && isLive(latest.status)) await run.attach(latest.id)
 }

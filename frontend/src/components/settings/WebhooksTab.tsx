@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../../api/client'
 import type { Webhook, WorkflowListItem } from '../../types'
+import { shortId } from '../runpanel/format'
+import { openRun } from '../workflowActions'
 
 export const COPY_NOW = 'Copy it now: it is not shown again.'
 export const ROTATE_WARNING = 'Senders using the old secret stop working.'
@@ -42,18 +44,20 @@ function SecretBox({ secret, onClose }: { secret: string; onClose: () => void })
 }
 
 const postLine = (p: Webhook['posts'][number]) =>
-  `${new Date(p.at).toLocaleString()}  ${p.status} ${p.outcome}${p.count > 1 ? ` ×${p.count}` : ''}`
+  `${new Date(p.at * 1000).toLocaleString()}  ${p.status} ${p.outcome}${p.count > 1 ? ` ×${p.count}` : ''}`
 
 function WebhookRow({
   hook,
   workflowName,
   onChanged,
   onSecret,
+  onClose,
 }: {
   hook: Webhook
   workflowName: string
   onChanged: () => Promise<void>
   onSecret: (secret: string) => void
+  onClose?: () => void
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -121,6 +125,24 @@ function WebhookRow({
         {hook.posts.map((p, i) => (
           <div key={i} className="settings-hint">
             {postLine(p)}
+            {p.status === 202 && p.run_id && (
+              <>
+                {' '}
+                <button
+                  type="button"
+                  className="settings-ghost"
+                  aria-label={`Open run #${shortId(p.run_id)}`}
+                  onClick={() =>
+                    void act(async () => {
+                      await openRun(hook.slug, p.run_id as string)
+                      onClose?.() // the run is on the canvas behind Settings
+                    })
+                  }
+                >
+                  #{shortId(p.run_id)}
+                </button>
+              </>
+            )}
           </div>
         ))}
       </div>
@@ -134,7 +156,7 @@ function WebhookRow({
 }
 
 /** Settings → Webhooks: the signed endpoints that start a workflow. */
-export function WebhooksTab() {
+export function WebhooksTab({ onClose }: { onClose?: () => void } = {}) {
   const [hooks, setHooks] = useState<Webhook[] | null>(null)
   const [workflows, setWorkflows] = useState<WorkflowListItem[]>([])
   const [error, setError] = useState<string | null>(null)
@@ -161,6 +183,7 @@ export function WebhooksTab() {
     const wanted = name.trim()
     if (!wanted) return setNewError('Give the webhook a name.')
     if (!chosen) return setNewError('There is no workflow to start.')
+    if (hooks?.some((h) => h.name === wanted)) return setNewError(`a webhook named ${wanted} exists`)
     setNewError(null)
     try {
       const made = await api.putWebhook(wanted, chosen, true)
@@ -194,6 +217,9 @@ export function WebhooksTab() {
         <button type="button" onClick={() => void create()}>
           New webhook
         </button>
+        <button type="button" className="settings-ghost" onClick={() => void load()}>
+          Refresh
+        </button>
       </div>
       {newError && (
         <div className="settings-err" role="alert">
@@ -225,6 +251,7 @@ export function WebhooksTab() {
               workflowName={workflows.find((w) => w.slug === h.slug)?.name ?? h.slug}
               onChanged={load}
               onSecret={setSecret}
+              onClose={onClose}
             />
           ))}
         </div>

@@ -14,6 +14,8 @@ Notable changes to TeamAI, in plain language. The format follows
   posted body.
 - Settings has a Webhooks section: make a webhook for a workflow, see its
   recent posts, rotate or delete its secret.
+- The Operator can list its workflow's webhooks and their recent posts (never
+  their secrets).
 
 ## [0.1.0] - 2026-11-22
 

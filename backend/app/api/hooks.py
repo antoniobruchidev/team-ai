@@ -94,7 +94,7 @@ async def post_hook(name: str, request: Request) -> dict:
         await refuse(403, "webhook is off")
     try:
         value = json.loads(raw, parse_constant=_not_json)
-    except ValueError:  # bad UTF-8 and NaN/Infinity included
+    except (ValueError, RecursionError):  # bad UTF-8, NaN/Infinity and too-deep nesting included
         await refuse(400, "the body is not JSON")
     slug = hook["slug"]
     try:
@@ -109,9 +109,11 @@ async def post_hook(name: str, request: Request) -> dict:
     try:
         record = await launch_run(request, slug, StartRequest(), types={TYPE: given_body(value)})
     except HTTPException as exc:  # launch_run's own refusals: issues, serving, a vanished workflow
-        detail = exc.detail if isinstance(exc.detail, str) else "the workflow does not validate"
         _release(state, name, request)
-        await store.webhook_post_add(name, exc.status_code, detail, None)
+        if not isinstance(exc.detail, str):  # the validation issues: the workflow, not the post, is at fault
+            await store.webhook_post_add(name, 409, "the workflow does not validate", None)
+            raise HTTPException(409, exc.detail)
+        await store.webhook_post_add(name, exc.status_code, exc.detail, None)
         raise
     await store.webhook_post_add(name, 202, "started", record.id)
     return {"run_id": record.id}

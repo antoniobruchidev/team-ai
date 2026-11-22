@@ -10,7 +10,10 @@ vi.mock('../api/client', async (importOriginal) => {
   }
 })
 
+vi.mock('../components/workflowActions', () => ({ openRun: vi.fn() }))
+
 import { ApiError, api } from '../api/client'
+import { openRun } from '../components/workflowActions'
 import { WebhooksTab } from '../components/settings/WebhooksTab'
 
 const HOOKS = [
@@ -18,10 +21,10 @@ const HOOKS = [
     name: 'deploy',
     slug: 'build-site',
     enabled: true,
-    created_at: '2026-11-22T10:00:00Z',
+    created_at: 1763799000,
     posts: [
-      { at: '2026-11-22T10:05:00Z', status: 401, outcome: 'bad signature', run_id: null, count: 30 },
-      { at: '2026-11-22T10:01:00Z', status: 202, outcome: 'started', run_id: 'r1', count: 1 },
+      { at: 1763800300, status: 401, outcome: 'bad signature', run_id: null, count: 30 },
+      { at: 1763800000, status: 202, outcome: 'started', run_id: 'r1abcdef99', count: 1 },
     ],
   },
 ]
@@ -32,6 +35,7 @@ const WORKFLOWS = [
 
 beforeEach(() => {
   for (const f of Object.values(api)) vi.mocked(f).mockReset()
+  vi.mocked(openRun).mockReset()
   vi.mocked(api.webhooks).mockResolvedValue(HOOKS)
   vi.mocked(api.workflows).mockResolvedValue(WORKFLOWS as never)
 })
@@ -102,5 +106,39 @@ describe('WebhooksTab', () => {
     expect(example.textContent).toContain('POST /hooks/<name>')
     expect(example.textContent).toContain('X-TeamAI-Timestamp')
     expect(example.textContent).toContain('X-TeamAI-Signature: sha256=')
+  })
+
+  it('shows post times in their real year, not 1970', async () => {
+    render(<WebhooksTab />)
+    const card = within(await screen.findByRole('group', { name: 'deploy' }))
+    const year = String(new Date(1763800000 * 1000).getFullYear())
+    expect(year).toBe('2025')
+    expect(card.getByText(/202 started/).textContent).toContain(year)
+    expect(card.queryByText(/1970/)).toBeNull()
+  })
+
+  it('opens the run a good post started', async () => {
+    render(<WebhooksTab />)
+    const card = within(await screen.findByRole('group', { name: 'deploy' }))
+    const link = card.getByRole('button', { name: /Open run #r1abcd/ })
+    await userEvent.click(link)
+    expect(openRun).toHaveBeenCalledWith('build-site', 'r1abcdef99')
+  })
+
+  it('refuses a name already taken without calling the server', async () => {
+    render(<WebhooksTab />)
+    await screen.findByRole('group', { name: 'deploy' })
+    await userEvent.type(screen.getByLabelText('Webhook name'), 'deploy')
+    await userEvent.click(screen.getByRole('button', { name: 'New webhook' }))
+    expect(screen.getByText('a webhook named deploy exists')).toBeInTheDocument()
+    expect(api.putWebhook).not.toHaveBeenCalled()
+  })
+
+  it('reloads the list on Refresh', async () => {
+    render(<WebhooksTab />)
+    await screen.findByRole('group', { name: 'deploy' })
+    expect(api.webhooks).toHaveBeenCalledTimes(1)
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(api.webhooks).toHaveBeenCalledTimes(2)
   })
 })

@@ -1,4 +1,5 @@
 import { ApiError, api } from '../api/client'
+import { useRun } from '../store/run'
 import { useToasts } from '../store/toasts'
 import { useWorkflow } from '../store/workflow'
 import type { Workflow } from '../types'
@@ -11,6 +12,12 @@ export const nav = {
 /** Opens a workflow in this tab, the way a fresh page load does. */
 export function openWorkflow(slug: string) {
   nav.go(`/?workflow=${encodeURIComponent(slug)}`)
+}
+
+/** Shows a run on the canvas: in place for the workflow on screen, else by loading its workflow with the run. */
+export async function openRun(slug: string, runId: string): Promise<void> {
+  if (useWorkflow.getState().workflow?.slug === slug) await useRun.getState().attach(runId)
+  else nav.go(`/?workflow=${encodeURIComponent(slug)}&run=${encodeURIComponent(runId)}`)
 }
 
 const toast = (text: string) => useToasts.getState().push(text)
