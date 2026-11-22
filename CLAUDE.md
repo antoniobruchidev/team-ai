@@ -37,4 +37,4 @@ Stage 2a plan to a local session. (That plan is a historical record; the Operato
 
 ## Current work
 
-The Webhooks part (Part 1 of the 2026-11-22 spec) is on branch `spec/webhooks`, awaiting the owner's live check.
+Part 2 (the packager) of the 2026-11-22 spec is being planned on branch `spec/packager`. Webhooks (Part 1) merged as #41.
