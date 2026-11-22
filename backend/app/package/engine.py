@@ -24,6 +24,7 @@ from app.nodes.registry import Registry
 from app.package.home import TEAMAI_HEALTH, PackageHome, PackageSettings
 from app.package.jobs import PackageRunStore
 from app.package.outbox import ERROR_MAX, HEALTH, RUN_OK, Outbox, OutboxPoster, make_sender, new_post_id
+from app.package.boxes import BoxAgents
 from app.package.steps import StepAgents, read_profiles
 from app.providers.catalog import Catalog
 from app.providers.keys import KeySource
@@ -100,6 +101,7 @@ class Engine:
     on_failure: Callable[[dict], Awaitable[None]] = field(default=_no_failure)
     outbox: Outbox | None = None
     step_agents: StepAgents | None = None  # answers the agent steps; open_engine sets it
+    box_agents: BoxAgents | None = None  # look after the boxes that have an agent; open_engine sets it
 
     async def report_failure(self, run_id: str | None, node: str | None, error: str | None) -> None:
         try:
@@ -111,6 +113,8 @@ class Engine:
         try:
             if self.step_agents is not None:
                 await self.step_agents.close()
+            if self.box_agents is not None:
+                await self.box_agents.close()
             await self.manager.shutdown()
         finally:
             await self.run_store.close()
@@ -205,11 +209,13 @@ async def open_engine(archive: Path, home: Path, *, sandbox=None, transport=None
                     outbox=outbox)
     engine.on_failure = lambda failure: _queue_failure(engine, failure)
     previous = manager.on_node_failed
+    engine.box_agents = boxes = BoxAgents(engine, profiles)
 
     async def on_node_failed(live, event):
         if previous is not None:
             await previous(live, event)
         await engine.report_failure(live.run_id, event.node_id, event.payload.get("error"))
+        await boxes.on_node_failed(live, event)  # a task of its own: it never holds the run up
 
     manager.on_node_failed = on_node_failed
     engine.step_agents = steps = StepAgents(engine, profiles)

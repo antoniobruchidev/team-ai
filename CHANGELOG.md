@@ -24,6 +24,8 @@ Notable changes to TeamAI, in plain language. The format follows
   version and builds a versioned archive that runs without TeamAI.
 - A running package reports failures and heartbeats to TeamAI; a failure or
   silence wakes the workflow's Operator and sends you a Telegram message.
+- A package runs its agent steps and box agents itself, through the model API
+  set in the package's settings.
 
 ## [0.1.0] - 2026-11-22
 

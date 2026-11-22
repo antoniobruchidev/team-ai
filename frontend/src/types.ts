@@ -186,6 +186,7 @@ export type EventType =
   | 'service_started'
   | 'service_event'
   | 'service_stopped'
+  | 'box_agent_done'
 
 export interface RunEvent {
   seq: number

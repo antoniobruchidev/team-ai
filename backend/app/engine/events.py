@@ -29,6 +29,7 @@ EventType = Literal[
     "service_started",  # {addresses}
     "service_event",  # {port, value}
     "service_stopped",  # {reason}
+    "box_agent_done",  # {box, summary, reruns}: a package's box agent finished
 ]
 
 
