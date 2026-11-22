@@ -302,3 +302,35 @@ def test_a_deeply_nested_body_is_400(client):
     assert r.status_code == 400 and r.json()["detail"] == "the body is not JSON"
     assert _runs(client) == []
     assert _logged(client) == [(400, "the body is not JSON", None)]
+
+
+def test_a_repeated_post_id_starts_one_run(client):
+    secret = _setup(client)
+    raw = b'{"n": 1}'
+    now = int(time.time())
+    first = _post(client, "orders", raw, {**_signed(secret, raw, now), "X-TeamAI-Post-Id": "order-1"})
+    assert first.status_code == 202, first.text
+    run_id = first.json()["run_id"]
+    again = _post(client, "orders", raw, {**_signed(secret, raw, now + 1), "X-TeamAI-Post-Id": "order-1"})
+    assert again.status_code == 200, again.text
+    assert again.json() == {"run_id": run_id, "duplicate": True}
+    assert len(_runs(client)) == 1
+    assert [s for s, _, _ in _logged(client)] == [202]  # the duplicate is not logged as a refusal
+
+
+def test_a_bad_post_id_is_400(client):
+    secret = _setup(client)
+    raw = b'{"n": 1}'
+    r = _post(client, "orders", raw, {**_signed(secret, raw), "X-TeamAI-Post-Id": "a b"})
+    assert r.status_code == 400
+    assert r.json()["detail"] == "bad post id"
+    assert _runs(client) == []
+
+
+def test_no_post_id_works_as_before(client):
+    secret = _setup(client)
+    raw = b'{"n": 1}'
+    a = _post(client, "orders", raw, _signed(secret, raw, int(time.time())))
+    b = _post(client, "orders", raw, _signed(secret, raw, int(time.time()) + 1))
+    assert a.status_code == 202 and b.status_code == 202
+    assert a.json()["run_id"] != b.json()["run_id"]

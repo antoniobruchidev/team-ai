@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from app.agents.profiles import Profile
 from app.engine.events import RunEvent
 from app.engine.graph import Workflow
-from app.webhooks import WEBHOOK_LOG_KEEP
+from app.webhooks import WEBHOOK_LOG_KEEP, WEBHOOK_POST_IDS_KEEP
 
 RunStatus = Literal["running", "waiting", "paused", "serving", "completed", "failed", "stopped", "interrupted"]
 
@@ -138,6 +138,9 @@ CREATE TABLE IF NOT EXISTS webhook_posts (
     outcome TEXT NOT NULL, run_id TEXT, count INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS webhook_posts_name ON webhook_posts (name, id);
+CREATE TABLE IF NOT EXISTS webhook_post_ids(
+    name TEXT, post_id TEXT, run_id TEXT, at REAL, PRIMARY KEY(name, post_id)
+);
 """
 
 
@@ -1189,6 +1192,26 @@ class RunStore:
             "DELETE FROM webhook_posts WHERE name = ? AND id NOT IN"
             " (SELECT id FROM webhook_posts WHERE name = ? ORDER BY at DESC, id DESC LIMIT ?)",
             (name, name, WEBHOOK_LOG_KEEP),
+        )
+        await self.db.commit()
+
+    @_serialized
+    async def webhook_post_id_get(self, name: str, post_id: str) -> str | None:
+        """The run a post id started, or None when the id is new."""
+        async with self.db.execute("SELECT run_id FROM webhook_post_ids WHERE name = ? AND post_id = ?",
+                                   (name, post_id)) as cur:
+            row = await cur.fetchone()
+        return None if row is None else row["run_id"]
+
+    @_serialized
+    async def webhook_post_id_add(self, name: str, post_id: str, run_id: str) -> None:
+        """Remember that post_id started run_id; the newest WEBHOOK_POST_IDS_KEEP ids per name are kept."""
+        await self.db.execute("INSERT OR REPLACE INTO webhook_post_ids (name, post_id, run_id, at) VALUES (?, ?, ?, ?)",
+                              (name, post_id, run_id, time.time()))
+        await self.db.execute(
+            "DELETE FROM webhook_post_ids WHERE name = ? AND post_id NOT IN"
+            " (SELECT post_id FROM webhook_post_ids WHERE name = ? ORDER BY at DESC, rowid DESC LIMIT ?)",
+            (name, name, WEBHOOK_POST_IDS_KEEP),
         )
         await self.db.commit()
 

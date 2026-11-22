@@ -7,6 +7,7 @@ from app.nodes.builtin.webhook_input import webhook_inputs
 WEBHOOK_SKEW_S = 300  # how far a signed timestamp may be from now
 WEBHOOK_MAX_BYTES = 262144  # largest body a webhook accepts
 WEBHOOK_LOG_KEEP = 20  # recent posts kept per webhook
+WEBHOOK_POST_IDS_KEEP = 1000  # post ids remembered per webhook
 
 
 def sign(secret: str, timestamp: str, raw: bytes) -> str:

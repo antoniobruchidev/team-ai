@@ -1,0 +1,85 @@
+"""What a webhook receiver shares: the capped body read, the strict JSON parse, the signature
+check, the replay memory and the post id. TeamAI's /hooks route and a package's own webhook use it."""
+
+import hmac
+import json
+import re
+import time
+from typing import Any
+
+from fastapi import Request
+
+from app.webhooks import WEBHOOK_MAX_BYTES, WEBHOOK_SKEW_S, sign
+
+TAKEN_MAX = 4096  # signed posts remembered at most; the oldest is forgotten first
+POST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+
+
+async def read_capped(request: Request, cap: int = WEBHOOK_MAX_BYTES) -> bytes | None:
+    """The raw body, or None once it passes the cap; never reads more than one byte past."""
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw += chunk[: cap + 1 - len(raw)]
+        if len(raw) > cap:
+            return None
+    return bytes(raw)
+
+
+def _not_json(constant: str):
+    raise ValueError(f"{constant} is not JSON")
+
+
+def parse_body(raw: bytes) -> Any:
+    """The JSON in the body. Raises ValueError or RecursionError for bad UTF-8, non-JSON, NaN,
+    Infinity and too-deep nesting."""
+    return json.loads(raw, parse_constant=_not_json)
+
+
+def signed(secret: str | None, request: Request, raw: bytes) -> bool:
+    """True when the headers carry a fresh timestamp and the signature of raw under secret. The
+    caller looks the secret up, so it does so only for a post that passed the cheap checks: this
+    takes the value, and a missing or empty one fails closed."""
+    timestamp = request.headers.get("x-teamai-timestamp")
+    signature = request.headers.get("x-teamai-signature")
+    if timestamp is None or signature is None:
+        return False
+    if not (timestamp.isascii() and timestamp.isdigit()) or len(timestamp) > 12:
+        return False
+    if abs(time.time() - int(timestamp)) > WEBHOOK_SKEW_S:
+        return False
+    if not secret:
+        return False
+    prefix, _, hexpart = signature.partition("=")
+    given = f"{prefix}={hexpart.lower()}"  # upper-case hex is the same signature
+    # header values arrive latin-1 decoded: compare bytes, so any value compares without raising
+    return hmac.compare_digest(sign(secret, timestamp, raw).encode(), given.encode("latin-1"))
+
+
+def take(taken: dict, name: str, request: Request) -> bool:
+    """Mark this signed post taken; False when it already was. A post is remembered until its
+    timestamp leaves the skew window, after which the signature check refuses it anyway."""
+    now = time.time()
+    for key in [k for k, expiry in taken.items() if expiry < now]:
+        del taken[key]
+    key = (name, request.headers["x-teamai-signature"].lower())
+    if key in taken:
+        return False
+    while len(taken) >= TAKEN_MAX:
+        del taken[next(iter(taken))]
+    taken[key] = int(request.headers["x-teamai-timestamp"]) + WEBHOOK_SKEW_S
+    return True
+
+
+def release(taken: dict, name: str, request: Request) -> None:
+    """A post whose run was refused is not taken: the sender may retry it."""
+    taken.pop((name, request.headers["x-teamai-signature"].lower()), None)
+
+
+def post_id(request: Request) -> str | None:
+    """The X-TeamAI-Post-Id, None when absent; ValueError when present but not a valid id."""
+    value = request.headers.get("x-teamai-post-id")
+    if value is None:
+        return None
+    if not POST_ID_RE.fullmatch(value):
+        raise ValueError("bad post id")
+    return value

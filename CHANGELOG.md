@@ -16,6 +16,8 @@ Notable changes to TeamAI, in plain language. The format follows
   recent posts, rotate or delete its secret.
 - The Operator can list its workflow's webhooks and their recent posts (never
   their secrets).
+- A webhook post may carry an `X-TeamAI-Post-Id`: a retried post with the same
+  id starts nothing new and gets the first run's id.
 
 ## [0.1.0] - 2026-11-22
 
