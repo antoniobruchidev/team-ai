@@ -4,7 +4,7 @@ Date: 2026-11-16. Status: design, awaiting the owner's approval.
 
 ## Intent
 
-team-ai is MIT-licensed, and the owner wants anyone to be able to run it freely. Today the only part that
+team-ai is open source (MIT when this was written, AGPL-3.0-only since 2026-11-19), and the owner wants anyone to be able to run it freely. Today the only part that
 needs Claude is the **Operator**, the resident agent that builds and watches a workflow. It is a Claude
 Code session, launched with Claude Code's flags and settings, and woken through a notification only
 Claude Code understands. Someone without a Claude subscription can run workflows but has no Operator.
