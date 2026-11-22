@@ -7,15 +7,29 @@ import asyncio
 import logging
 import secrets
 import time
+from contextvars import ContextVar
 from typing import Any
 
 from app.nodes.builtin.webhook_input import TYPE, given_body
+from app.store.runs import _TERMINAL, RunStore
 
 log = logging.getLogger(__name__)
 
 RUNS_KEEP = 200  # runs kept in runs.sqlite; older ended ones are pruned after each run
 INTERRUPTED = "the package stopped while this run was going"
-NOT_STARTED = "the package stopped before this job's run started"
+
+
+# The job whose run is being created: PackageRunStore writes the run's id on it in the same commit.
+CURRENT_JOB: ContextVar[str | None] = ContextVar("package_current_job", default=None)
+
+
+class PackageRunStore(RunStore):
+    """A run created for a job is on that job from its first commit: a crash right after it still
+    knows which run the job had."""
+
+    async def _run_created(self, run_id: str) -> None:
+        if (job_id := CURRENT_JOB.get()) is not None:
+            await self.db.execute("UPDATE package_jobs SET run_id = ? WHERE id = ?", (run_id, job_id))
 
 
 class QueueFull(Exception):
@@ -36,12 +50,20 @@ class JobQueue:
         self._workers: list[asyncio.Task] = []
 
     async def start(self) -> None:
-        """Requeue the jobs still queued, end the ones a stop left running (reporting their runs),
-        then start the workers."""
+        """End the jobs a stop left running: one whose run had not ended is reported, one that never got
+        a run is queued again. Then requeue the queued jobs and start the workers."""
         store = self.engine.run_store
         for job in await store.package_jobs("running"):
+            if job["run_id"] is None:  # its run was never created (the id is written with the run)
+                await store.package_job_set(job["id"], "queued")
+                continue
             await store.package_job_set(job["id"], "done")
-            await self.engine.report_failure(job["run_id"], None, INTERRUPTED if job["run_id"] else NOT_STARTED)
+            try:
+                status = (await store.get_run(job["run_id"])).status
+            except KeyError:  # pruned: it had ended
+                continue
+            if status == "interrupted" or status not in _TERMINAL:
+                await self.engine.report_failure(job["run_id"], None, INTERRUPTED)
         for job in await store.package_jobs("queued"):
             self._queue.put_nowait(job["id"])
         self._workers = [asyncio.create_task(self._work(), name=f"package-worker-{i}")
@@ -80,15 +102,17 @@ class JobQueue:
         if job is None or job["state"] != "queued":
             return
         await store.package_job_set(job_id, "running")
+        token = CURRENT_JOB.set(job_id)  # the run's id lands on the job as the run is created
         try:
             record = await engine.manager.start(engine.workflow, types={TYPE: given_body(job["body"])})
         except Exception as exc:  # noqa: BLE001 - a run that cannot start ends its job, reported
             await store.package_job_set(job_id, "done")
             await engine.report_failure(None, None, f"the run did not start: {exc}")
             return
+        finally:
+            CURRENT_JOB.reset(token)
         events = engine.manager.subscribe(record.id)  # no await since start: no event is missed
         try:
-            await store.package_job_set(job_id, "running", record.id)
             while await events.get() is not None:
                 pass
         finally:

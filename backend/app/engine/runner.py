@@ -448,6 +448,8 @@ Hook = Callable[[_LiveRun, RunEvent], Awaitable[None]]
 
 
 class RunManager:
+    SHUTDOWN_REASON = "TeamAI shut down"  # why shutdown() stops the live runs
+
     def __init__(
         self, registry: Registry, run_store: RunStore, catalog: Catalog, keys: KeySource,
         services: ServiceCatalog | None = None,
@@ -729,7 +731,7 @@ class RunManager:
     async def shutdown(self) -> None:
         """Stop every live run and wait for its driver to persist the final status."""
         for run_id in list(self._live):
-            await self.stop(run_id, "TeamAI shut down")
+            await self.stop(run_id, self.SHUTDOWN_REASON)
         if self._drivers:
             await asyncio.gather(*self._drivers, return_exceptions=True)
 

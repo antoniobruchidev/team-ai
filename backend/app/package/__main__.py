@@ -2,19 +2,35 @@
 
 from __future__ import annotations
 
-import argparse
-import asyncio
-import json
-import logging
-import signal
 import sys
-from datetime import datetime, timezone
-from pathlib import Path
 
-from app.package.engine import EngineError, missing_setup, open_engine
-from app.package.home import PackageHome
-from app.package.jobs import JobQueue
-from app.store.runs import RunStore
+# Checked before any other import: on an older Python the engine's modules may not even import.
+MIN_PYTHON = (3, 12)
+PYTHON_REFUSAL = "a package needs Python 3.12 or newer"
+
+
+def python_refusal(version: tuple | None = None) -> str | None:
+    """Why this Python cannot run a package, or None. Standard library only."""
+    version = sys.version_info if version is None else version
+    return PYTHON_REFUSAL if tuple(version[:2]) < MIN_PYTHON else None
+
+
+if (_why := python_refusal()) is not None:
+    print(f"teamai-package: {_why} (this is {sys.version.split()[0]})", file=sys.stderr)
+    sys.exit(2)
+
+import argparse  # noqa: E402 - every import below comes after the version check
+import asyncio  # noqa: E402
+import json  # noqa: E402
+import logging  # noqa: E402
+import signal  # noqa: E402
+from datetime import datetime, timezone  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from app.package.engine import EngineError, missing_setup, open_engine  # noqa: E402
+from app.package.home import PackageHome  # noqa: E402
+from app.package.jobs import JobQueue  # noqa: E402
+from app.store.runs import RunStore  # noqa: E402
 
 RUNS_SHOWN = 50
 

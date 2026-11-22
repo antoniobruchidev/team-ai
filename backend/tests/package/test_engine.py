@@ -314,6 +314,10 @@ def _rows_for(db: Path, run_ids: set[str]) -> dict[str, int]:
         out = {}
         marks = ",".join("?" * len(run_ids))
         for table in tables:
+            if table == "webhook_post_ids":
+                # Not pruned with runs: it keeps its own newest ids, so a post id outlives its run and a
+                # repeat of an old post is still known as one.
+                continue
             cols = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
             col = "run_id" if "run_id" in cols else ("id" if table == "runs" else None)
             if col is not None:
@@ -329,12 +333,17 @@ async def test_runs_are_pruned_to_keep(make_package, home, monkeypatch):
     archive = make_package("Pruned", [HOOK, _code("result = inputs['input']", effect="write")], HOOK_TO_CODE)
     big = "x" * 6000  # over the blob threshold: the body and the result are stored as blobs
     async with engine_and_jobs(archive, home, max_runs=1) as (engine, jobs):
+        store = engine.run_store
+        for i in range(4):  # ended jobs that never got a run (theirs could not start), older than every run
+            await store.package_job_add(f"j-norun{i:06d}", {"i": i}, time.time() - 100 + i)
+            await store.package_job_set(f"j-norun{i:06d}", "done")
         run_ids = []
         for i in range(5):
             job = await _done(engine, await jobs.submit({"i": i, "big": big}))
             run_ids.append(job["run_id"])
         kept = [r.id for r in await engine.run_store.list_runs()]
         assert kept == run_ids[:1:-1]
+        assert [j["run_id"] for j in await store.package_jobs("done")] == run_ids[2:]  # no job without a run is left
         db = engine.settings.data_dir / "runs.sqlite"
     gone = _rows_for(db, set(run_ids[:2]))
     assert gone and all(n == 0 for n in gone.values()), gone
@@ -362,7 +371,8 @@ async def test_runs_cli_lists_runs(make_package, home):
     text = cli("runs", "--home", str(home))
     assert ids[0] in text and "completed" in text
     events = [json.loads(line) for line in cli("run", "--home", str(home), ids[0]).splitlines()]
-    assert events[0]["type"] == "run_started" or events[0]["seq"] == 0
+    assert [e["seq"] for e in events] == list(range(len(events)))
+    assert events[0]["type"] == "run_started" and events[0]["run_id"] == ids[0]
     assert events[-1]["type"] == "run_finished"
 
 
@@ -388,3 +398,96 @@ def test_engine_never_imports_app_main(make_package, home):
                          capture_output=True, text=True, timeout=120)
     assert out.returncode == 0, out.stderr
     assert out.stdout.split() == ["False", "False"]
+
+
+class _Crash(BaseException):
+    """The process dying: nothing in the engine catches it."""
+
+
+async def test_a_crash_right_after_the_run_is_made_still_reports_it(make_package, home, monkeypatch):
+    archive = make_package("Made", [HOOK, _code("result = inputs['input']")], HOOK_TO_CODE)
+    made = []
+    async with engine_and_jobs(archive, home) as (engine, jobs):
+        create = engine.run_store.create_run
+
+        async def create_then_crash(*a, **kw):
+            record = await create(*a, **kw)
+            made.append(record.id)
+            raise _Crash()
+
+        monkeypatch.setattr(engine.run_store, "create_run", create_then_crash)
+        job_id = await jobs.submit({"a": 1})
+
+        async def crashed():
+            return made and (await engine.run_store.package_job_get(job_id))["run_id"] == made[0]
+
+        await _until(crashed)
+        assert (await engine.run_store.package_job_get(job_id))["state"] == "running"
+    reported = []
+
+    async def record(failure):
+        reported.append(failure)
+
+    async with engine_and_jobs(archive, home, on_failure=record) as (engine, jobs):
+        assert (await engine.run_store.package_job_get(job_id))["state"] == "done"
+        assert (await engine.run_store.get_run(made[0])).status == "interrupted"
+    assert [f["run_id"] for f in reported] == made
+
+
+async def test_a_restart_requeues_a_job_with_no_run_and_spares_ended_runs(make_package, home):
+    archive = make_package("Restart", [HOOK, _code("result = inputs['input']")], HOOK_TO_CODE)
+    async with engine_and_jobs(archive, home) as (engine, jobs):
+        store = engine.run_store
+        ended = await _done(engine, await jobs.submit({"n": 1}))
+        await store.package_job_set(ended["id"], "running")  # stopped after its run ended, before "done"
+        await store.package_job_add("j-000000000001", {"n": 2}, time.time())
+        await store.package_job_set("j-000000000001", "running")  # stopped before its run was made
+    reported = []
+
+    async def record(failure):
+        reported.append(failure)
+
+    async with engine_and_jobs(archive, home, on_failure=record) as (engine, jobs):
+        again = await _done(engine, "j-000000000001")
+        run = await engine.run_store.get_run(again["run_id"])
+        assert run.status == "completed"
+        events = await engine.run_store.events(run.id)
+        assert _finished_outputs(events, "code") == {"result": {"n": 2}}
+        assert (await engine.run_store.package_job_get(ended["id"]))["state"] == "done"
+        assert (await engine.run_store.get_run(ended["run_id"])).status == "completed"
+    assert reported == []
+
+
+async def test_shutdown_stops_runs_as_the_package(make_package, home, tmp_path):
+    archive = make_package("Stopped", [HOOK, _code(_slow_code(tmp_path / "never"))], HOOK_TO_CODE)
+    async with engine_and_jobs(archive, home) as (engine, jobs):
+        job_id = await jobs.submit({"n": 1})
+
+        async def live():
+            return engine.manager._live
+
+        await _until(live)
+        await engine.manager.shutdown()
+        run = await engine.run_store.get_run((await engine.run_store.package_job_get(job_id))["run_id"])
+        assert run.status == "stopped" and run.stop_reason == "the package shut down"
+
+
+def test_the_python_check_comes_before_any_engine_import(tmp_path):
+    from app.package.__main__ import PYTHON_REFUSAL, python_refusal
+
+    assert python_refusal((3, 11, 9)) == PYTHON_REFUSAL
+    assert python_refusal((3, 12, 0)) is None and python_refusal((4, 0)) is None
+    script = (
+        "import runpy, sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "sys.version_info = (3, 11, 9, 'final', 0)\n"
+        "sys.argv = ['app.package', 'runs', '--home', sys.argv[2]]\n"
+        "try:\n"
+        "    runpy.run_module('app.package', run_name='__main__', alter_sys=True)\n"
+        "except SystemExit as exc:\n"
+        "    print(exc.code, 'app.engine' in sys.modules, 'app.package.engine' in sys.modules)\n"
+    )
+    out = subprocess.run([sys.executable, "-I", "-c", script, str(BACKEND), str(tmp_path / "home")],
+                         capture_output=True, text=True, timeout=60)
+    assert out.stdout.split() == ["2", "False", "False"], out.stderr
+    assert PYTHON_REFUSAL in out.stderr

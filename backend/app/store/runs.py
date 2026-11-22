@@ -24,8 +24,9 @@ _TERMINAL = ("completed", "failed", "stopped", "interrupted")
 _LIVE = ("running", "waiting", "paused", "serving")
 # Every table with a run_id column: what pruning a run deletes with it (`runs` itself goes last).
 _RUN_TABLES = ("events", "blobs", "node_io", "wake_queue", "telegram_messages", "escalations",
-               "write_approvals", "budget_pings", "pods", "node_tests", "webhook_posts", "webhook_post_ids",
-               "package_jobs")
+               "write_approvals", "budget_pings", "pods", "node_tests", "webhook_posts", "package_jobs")
+# Not webhook_post_ids: it keeps its own newest WEBHOOK_POST_IDS_KEEP, so a post id outlives its run and a
+# repeated post stays a duplicate.
 # Every table with a workflow_slug column: what a rename moves.
 _SLUG_TABLES = ("runs", "memory", "workflow_settings", "operator_sessions", "wake_queue",
                 "telegram_messages", "escalations", "write_approvals", "proposals", "pods", "node_tests")
@@ -303,8 +304,13 @@ class RunStore:
             " VALUES (?, ?, ?, 'running', ?, ?, ?, ?)",
             (run_id, workflow.slug, parent_run_id, started, json.dumps(snapshot), kind, json.dumps(boxes or {})),
         )
+        await self._run_created(run_id)
         await self.db.commit()
         return await self._get_run(run_id)
+
+    async def _run_created(self, run_id: str) -> None:
+        """Called inside create_run's transaction, before its commit: what a subclass writes with the
+        new run is committed with it. Nothing here."""
 
     @_serialized
     async def update_snapshot(self, run_id: str, workflow: Workflow, boxes: dict[str, dict] | None = None) -> None:
@@ -1540,8 +1546,8 @@ class RunStore:
     @_serialized
     async def runs_prune(self, keep: int) -> int:
         """Delete every ended run older than the newest `keep` runs, with every row keyed by its id
-        (events, blobs, steps and their usage, approvals, jobs); returns how many runs went. A live
-        run is never pruned."""
+        (events, blobs, steps and their usage, approvals, jobs), and the ended jobs with no run past
+        the newest `keep`; returns how many runs went. A live run is never pruned."""
         ended = ",".join("?" * len(_TERMINAL))
         old = (f"SELECT id FROM runs WHERE status IN ({ended}) AND id NOT IN"
                " (SELECT id FROM runs ORDER BY started_at DESC, rowid DESC LIMIT ?)")
@@ -1550,6 +1556,13 @@ class RunStore:
             for table in _RUN_TABLES:  # every child first: the subquery reads runs, deleted last
                 await self.db.execute(f"DELETE FROM {table} WHERE run_id IN ({old})", args)
             cur = await self.db.execute(f"DELETE FROM runs WHERE id IN ({old})", args)
+            # A job that never got a run (it could not start) has no run to go with: it stays while it
+            # is among the newest `keep` jobs (the one running now counts, as its run does).
+            await self.db.execute(
+                "DELETE FROM package_jobs WHERE state = 'done' AND run_id IS NULL AND id NOT IN"
+                " (SELECT id FROM package_jobs ORDER BY received_at DESC, rowid DESC LIMIT ?)",
+                (max(keep, 0),),
+            )
             await self.db.commit()
         except BaseException:
             await self.db.rollback()

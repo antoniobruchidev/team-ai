@@ -22,15 +22,15 @@ from app.nodes.builtin import register_builtin
 from app.nodes.base import Quote
 from app.nodes.registry import Registry
 from app.package.home import TEAMAI_HEALTH, PackageHome, PackageSettings
+from app.package.jobs import PackageRunStore
 from app.posting import DirectPoster
 from app.providers.catalog import Catalog
 from app.providers.keys import KeySource
 from app.services.catalog import ServiceCatalog
-from app.store.runs import RunStore
 
 log = logging.getLogger(__name__)
 
-MIN_PYTHON = (3, 12)
+MIN_PYTHON = (3, 12)  # a backstop: `python -m app.package` checks first, before any app import
 APPROVED = "approved with the package"
 SANDBOX_SLICE = "teamai-package.slice"
 # Not TeamAI's `teamai-sbx-`: a package started on TeamAI's machine never sweeps TeamAI's sandboxed runs.
@@ -61,6 +61,8 @@ class PackageRunManager(RunManager):
     """Writes are approved by the package: it has no one to ask, and deploying it was the owner's
     approval (the manifest lists every write node)."""
 
+    SHUTDOWN_REASON = "the package shut down"
+
     async def write_gate(
         self, live, node_id: str, iteration: int | None, inputs: dict,
         *, called_by: str | None = None, config: dict | None = None,
@@ -88,7 +90,7 @@ class Engine:
     workflow: Workflow  # validated for a run, as every job runs it
     settings: Settings
     registry: Registry
-    run_store: RunStore
+    run_store: PackageRunStore
     keys: KeySource
     manager: PackageRunManager
     # Told of a run that failed outside a node ({run_id, node, error}): an interrupted one. Task 8
@@ -165,7 +167,7 @@ async def open_engine(archive: Path, home: Path, *, sandbox=None) -> Engine:
     sandbox_mod.set_sandbox(box)
     if not box.available:
         log.warning("code sandbox unavailable: %s", box.reason)
-    run_store = RunStore(place.runs_db)
+    run_store = PackageRunStore(place.runs_db)
     await run_store.open()
     try:
         await run_store.mark_interrupted()
