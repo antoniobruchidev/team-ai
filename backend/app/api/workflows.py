@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ValidationError
 
 from app.api.identity import Principal, principal, require_owner, require_same_slug, require_write
-from app.engine.boxes import box_agents
+from app.engine.boxes import agent_steps, box_agents
 from app.engine.codegate import canvas_id
 from app.engine.graph import ValidationIssue, Workflow, slugify, validate
 
@@ -160,15 +160,28 @@ async def put_workflow(
 AGENT_IS_THE_OWNERS = "a box's agent is the owner's: propose it with propose_box_agent"
 
 
+STEP_PROFILE_IS_THE_OWNERS = "an agent step's profile is the owner's: leave it empty and ask the owner to set it"
+
+
 async def _check_agents(request: Request, stored: Workflow, wf: Workflow, p: Principal) -> None:
     """Box agents, by path, are the owner's to set: an Operator edit that adds, changes, removes or
-    moves one is refused. Every agent the edit sets names a profile that exists."""
+    moves one is refused, and so is one that sets or changes an agent step's profile. Every profile
+    the edit sets names one that exists."""
     before, after = box_agents(stored), box_agents(wf)
     if p.kind != "owner" and before != after:
         raise HTTPException(403, AGENT_IS_THE_OWNERS)
     for agent in {a.profile for path, a in after.items() if before.get(path) != a}:
         if await request.app.state.profiles.get(agent) is None:
             raise HTTPException(400, f"unknown profile: {agent}")
+    registry = request.app.state.registry
+    was = {path: n.config.get("profile", "") for path, n in agent_steps(stored, registry).items()}
+    now = {path: n.config.get("profile", "") for path, n in agent_steps(wf, registry).items()}
+    set_now = {path: name for path, name in now.items() if name and name != was.get(path, "")}
+    if p.kind != "owner" and set_now:
+        raise HTTPException(403, STEP_PROFILE_IS_THE_OWNERS)
+    for name in set(set_now.values()):
+        if await request.app.state.profiles.get(name) is None:
+            raise HTTPException(400, f"unknown profile: {name}")
 
 
 async def save_edit(request: Request, stored: Workflow, wf: Workflow, p: Principal) -> Workflow:
