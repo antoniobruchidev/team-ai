@@ -9,7 +9,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agent, agent_profiles, agent_steps, boxes, build, codespaces, github, hooks, library, limits, login, models, nodes, operator, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
+from app.api import agent, agent_profiles, agent_steps, boxes, build, codespaces, destinations, github, hooks, library, limits, login, models, nodes, operator, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
 from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate, node_texts
@@ -58,6 +58,7 @@ from app.store.bus import Bus
 from app.store.runs import RunStore
 from app.store.tickets import TicketStore
 from app.store.secrets import SecretStore
+from app.store.destinations import DestinationStore
 from app.store.webhook_secrets import WebhookSecrets
 from app.store.workflows import WorkflowStore
 from app.tokens import TokenStore
@@ -393,6 +394,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.tokens = TokenStore(app.state.settings.tokens_dir)
     app.state.secrets = SecretStore(app.state.settings.tokens_dir / "secrets.json")
     app.state.webhook_secrets = WebhookSecrets(app.state.settings.tokens_dir / "webhook-secrets.json")
+    app.state.destinations = DestinationStore(app.state.settings.tokens_dir / "destinations.json")
     app.state.library = LibraryStore(settings.data_dir / "library")
     app.state.registry_index = RegistryIndex(settings.data_dir / "library" / "registry.json")
     app.state.library_envs = LibraryEnvs(settings.data_dir / "library-envs")
@@ -403,7 +405,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.voice_busy = set()
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)
     app.state.preview_tasks = {}
-    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, build, codespaces, storage, settings_models, settings_services, webhooks):
+    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, build, codespaces, storage, settings_models, settings_services, webhooks, destinations):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(ws.router)
     app.include_router(operator.ws_router)
