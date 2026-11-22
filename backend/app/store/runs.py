@@ -479,6 +479,17 @@ class RunStore:
         return cur.rowcount
 
     @_serialized
+    async def wakes_close_step(self, run_id: str, port: str, step: str, by: str) -> int:
+        """Close the run's open wakes on `port` whose value names `step` (an agent step's path)."""
+        cur = await self.db.execute(
+            "UPDATE wake_queue SET closed = ?, closed_by = ? WHERE run_id = ? AND port = ? AND closed IS NULL"
+            " AND json_extract(value_json, '$.step') = ?",
+            (time.time(), by, run_id, port, step),
+        )
+        await self.db.commit()
+        return cur.rowcount
+
+    @_serialized
     async def wakes_pending_count(self, slug: str) -> int:
         async with self.db.execute(
             "SELECT COUNT(*) AS n FROM wake_queue WHERE workflow_slug = ? AND closed IS NULL", (slug,)

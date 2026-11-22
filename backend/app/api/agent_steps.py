@@ -12,11 +12,11 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ValidationError
 
-from app.agents.definitions import step_scratch
+from app.agents.definitions import step_scratch, step_title
 from app.agents.profiles import Profile
 from app.api.agent import _own_run
 from app.api.identity import Principal, principal
-from app.engine.boxes import SEP, agent_steps
+from app.engine.boxes import agent_steps
 from app.engine.graph import Node
 from app.engine.runner import RunNotLive
 from app.nodes.builtin.agent_step import AgentStepConfig, check_answer
@@ -84,7 +84,7 @@ async def get_step(run_id: str, request: Request, step: StepAgent = Depends(step
     scratch = None
     if "files" in step.profile.tools:
         scratch = str(step_scratch(request.app.state.operator.work_dir(step.p.slug), run_id, step.p.box))
-    return {"run_id": run_id, "step": step.p.box, "title": step.node.title or step.p.box.rsplit(SEP, 1)[-1],
+    return {"run_id": run_id, "step": step.p.box, "title": step_title(step.node, step.p.box),
             "instructions": req["instructions"], "inputs": inputs, "output": req["output"],
             "schema": req["schema"], "scratch": scratch}
 
@@ -118,5 +118,5 @@ async def answer_step(run_id: str, body: AnswerRequest, request: Request,
         if await _was_answered(request, run_id, path):
             raise HTTPException(409, "already answered")
         raise _not_waiting(step, run_id)
-    # The step's wake is closed here (next task).
+    await request.app.state.wake.close_step(run_id, path, "answered")
     return {}

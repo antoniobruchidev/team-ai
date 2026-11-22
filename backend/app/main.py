@@ -23,7 +23,9 @@ from app.github.watch import Watcher, live_check, startup_head
 from app.library.envs import LibraryEnvs
 from app.library.node import library_node_type
 from app.agents.profiles import ProfileStore
+from app.agents.definitions import make_step_scratch, remove_run_scratch, step_title
 from app.agents.wakes import BoxWakes
+from app.engine.boxes import agent_steps as step_nodes  # app.api.agent_steps is the routes
 from app.api.workflows import sync_box_files
 from app.library.proposals import ProposalService
 from app.library.registry_index import RegistryIndex
@@ -143,6 +145,17 @@ async def lifespan(app: FastAPI):
             await box_wakes.node_failed(live.slug, live.run_id, event.node_id, event.payload.get("error"))
 
         manager.on_node_failed = on_node_failed
+        wake.step_agent = app.state.operator.box_files.name  # a replayed step wake names its agent as now
+
+        async def on_agent_step_waiting(live, event):
+            path = event.node_id
+            profile = await app.state.profiles.get(event.payload.get("profile"))
+            if profile is not None and "files" in profile.tools:
+                await asyncio.to_thread(make_step_scratch, app.state.operator.work_dir(live.slug), live.run_id, path)
+            node = step_nodes(live.packed, live.registry).get(path)
+            await box_wakes.step(live.slug, live.run_id, path, step_title(node, path))
+
+        manager.on_agent_step_waiting = on_agent_step_waiting
         (settings.tokens_dir / "voice").mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(settings.tokens_dir / "voice", 0o700)  # mkdir leaves an existing directory's mode alone
         app.state.transcriber = Transcriber(settings)
@@ -191,7 +204,11 @@ async def lifespan(app: FastAPI):
                     try:
                         await app.state.services.on_run_finished(live, event)  # nor does a service
                     finally:
-                        await run_limits.run_finished(live)
+                        try:
+                            await run_limits.run_finished(live)
+                        finally:  # nor do its steps' scratch folders
+                            await asyncio.to_thread(remove_run_scratch, app.state.operator.work_dir(live.slug),
+                                                    live.run_id)
 
         manager.on_run_finished = on_run_finished
 

@@ -87,6 +87,28 @@ def step_scratch(work_dir: Path, run_id: str, path: str) -> Path:
     return work_dir / "steps" / run_id / path
 
 
+SCRATCH_MODE = 0o2770  # shared with the Operator's OS user through the group; new files keep it
+
+
+def make_step_scratch(work_dir: Path, run_id: str, path: str) -> Path:
+    """Make the step's scratch folder, and the steps and run folders above it, with SCRATCH_MODE."""
+    folder = step_scratch(work_dir, run_id, path)
+    for d in (work_dir / "steps", work_dir / "steps" / run_id, folder):
+        d.mkdir(parents=True, exist_ok=True)
+        os.chmod(d, SCRATCH_MODE)  # mkdir's mode is cut by the umask
+    return folder
+
+
+def remove_run_scratch(work_dir: Path, run_id: str) -> None:
+    """The run ended: its steps' scratch folders go."""
+    shutil.rmtree(work_dir / "steps" / run_id, ignore_errors=True)
+
+
+def step_title(node: Node | None, path: str) -> str:
+    """An agent step's title: its node's, else the last segment of its path."""
+    return (node.title if node is not None else None) or path.rsplit(SEP, 1)[-1]
+
+
 def render_step(slug: str, path: str, title: str, profile, *, api_url: str, python: Path,
                 token_file: Path, version: str = "") -> str:
     """An agent step's file, as `render` writes a box agent's. No instructions in it: the agent reads
@@ -230,7 +252,7 @@ class BoxAgentFiles:
                 config = AgentStepConfig.model_validate(node.config)
             except ValidationError:
                 continue  # validate reports it; no agent for a step that does not parse
-            wanted.append(("step", path, node.title or path.rsplit(SEP, 1)[-1], None, config.profile))
+            wanted.append(("step", path, step_title(node, path), None, config.profile))
         for kind, path, title, agent, profile_name in wanted:
             profile = await self.profiles.get(profile_name)
             if profile is None:

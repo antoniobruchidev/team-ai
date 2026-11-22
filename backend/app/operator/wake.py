@@ -8,7 +8,9 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
-from app.nodes.builtin.operator import BOX, GUARD, INFO_PORTS, PROPOSAL, RUN_END, TELEGRAM, TEST_END, TICKET, WAITING_INPUT  # noqa: F401
+from app.nodes.builtin.operator import (  # noqa: F401
+    AGENT_STEP, BOX, GUARD, INFO_PORTS, PROPOSAL, RUN_END, STEP_PORTS, TELEGRAM, TEST_END, TICKET, WAITING_INPUT,
+)
 from app.store.bus import Bus
 from app.store.runs import RunStore
 
@@ -109,6 +111,15 @@ def _message(row: dict, mode: str, more: int) -> dict:
             f"Value: {row['value_json']}\n"
             "Informational: there is nothing to emit or mark done for it."
         )
+    elif port == AGENT_STEP:
+        value = json.loads(row["value_json"])
+        content = (
+            f'Agent step "{value["title"]}" ({value["step"]}) of workflow {slug} waits in run {run_id}. '
+            f'Hand it to its agent: Agent(subagent_type="{value["agent"]}", prompt="run_id {run_id}"). '
+            "It reads its inputs with get_step and answers with answer_step; do not answer it yourself. "
+            "Several steps may wait at once: run their agents in parallel. "
+            f"Mode: {mode}. {more} more queued."
+        )
     else:
         content = (
             f"Wake: workflow {slug}, run {run_id}, port {port}, iteration {n}. Mode: {mode}. {more} more queued.\n"
@@ -137,6 +148,9 @@ class WakeService:
         self.clock = clock
         self._delivered_at: dict[int, float] = {}  # wake id -> clock() of the last delivery
         self._run_call_at: dict[str, float] = {}  # run id -> clock() of the last tool call
+        # (slug, step path) -> the agent type to hand a step to now. A step wake waits in the queue
+        # until an Operator replays it, by when its agent's name may have moved on.
+        self.step_agent: Callable[[str, str], str] | None = None
 
     async def mode(self, slug: str) -> str:
         return (await self.run_store.get_workflow_settings(slug))["operator_mode"]
@@ -157,7 +171,15 @@ class WakeService:
             return []
         mode = await self.mode(slug)
         rows.sort(key=lambda r: (r["delivered"] is not None, r["id"]))
-        return [_message(r, mode, len(rows) - 1) for r in rows]
+        return [_message(self._current(r), mode, len(rows) - 1) for r in rows]
+
+    def _current(self, row: dict) -> dict:
+        """A step wake's row naming the step's agent as current now."""
+        if row["port"] != AGENT_STEP or self.step_agent is None:
+            return row
+        value = json.loads(row["value_json"])
+        value["agent"] = self.step_agent(row["workflow_slug"], value["step"])
+        return {**row, "value_json": json.dumps(value)}
 
     async def mark_delivered(self, id: int, slug: str | None = None) -> bool:
         """The channel delivered wake id. With slug, a wake of another workflow is ignored.
@@ -186,8 +208,15 @@ class WakeService:
         self.note_run_call(slug, run_id)
         return True
 
-    async def close_run(self, run_id: str, by: str, iteration: int | None = None) -> None:
-        await self.run_store.wakes_close(run_id, by, iteration, keep_ports=tuple(INFO_PORTS))
+    async def close_run(self, run_id: str, by: str, iteration: int | None = None, *, steps: bool = False) -> None:
+        """Close the run's open wakes but informational ones; step wakes too only with `steps`
+        (the run's end): an operator answer never closes a waiting step's wake."""
+        keep = INFO_PORTS if steps else INFO_PORTS | STEP_PORTS
+        await self.run_store.wakes_close(run_id, by, iteration, keep_ports=tuple(sorted(keep)))
+
+    async def close_step(self, run_id: str, node_id: str, by: str) -> None:
+        """The agent step at node_id was answered: close its wake, and only its."""
+        await self.run_store.wakes_close_step(run_id, AGENT_STEP, node_id, by)
 
     async def resend_pass(self) -> None:
         """Re-publish each open wake delivered more than resend_s ago whose run has seen no
@@ -201,7 +230,8 @@ class WakeService:
             open_runs.update(r["run_id"] for r in rows)
             mode = None
             for row in rows:
-                if row["delivered"] is None:
+                # A step's subagent works for minutes: a re-send would start a duplicate.
+                if row["delivered"] is None or row["port"] in STEP_PORTS:
                     continue
                 # Delivered before this process started: count from the first pass.
                 at = self._delivered_at.setdefault(row["id"], now)
@@ -243,7 +273,7 @@ class WakeService:
                                await self.mode(live.slug))
 
     async def on_run_finished(self, live: _LiveRun, event: RunEvent) -> None:
-        await self.close_run(live.run_id, "run_finished")
+        await self.close_run(live.run_id, "run_finished", steps=True)
         if await self._wake_on_run_end(live):
             await self.enqueue(live.slug, live.run_id, RUN_END, None,
                                {"status": event.payload.get("status")}, await self.mode(live.slug))

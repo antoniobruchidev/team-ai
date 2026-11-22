@@ -6,7 +6,11 @@ Only the nearest enclosing box with an agent is woken, and only while the slug's
 with the Claude Code agent (box agents exist only then). Failures always wake. Errors and
 connections wake at once the first time, then at most once per gap per box: what arrives within
 the gap is counted (connections keep a few sample peers) and summed up by the next event after
-the gap, or by `flush()`."""
+the gap, or by `flush()`.
+
+A waiting agent step wakes the Operator on the `agent_step` port (`step`), whether or not it runs:
+the wake stays queued until an Operator replays it. Both kinds are held while the agent's file
+settles, and name the agent when sent."""
 
 from __future__ import annotations
 
@@ -14,13 +18,14 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from functools import partial
 
 from app.agents.definitions import agent_name
 from app.engine.boxes import SEP, box_agents
 from app.engine.graph import BoxAgent, Workflow
-from app.nodes.builtin.operator import BOX
+from app.nodes.builtin.operator import AGENT_STEP, BOX
 
 log = logging.getLogger(__name__)
 
@@ -63,7 +68,8 @@ class BoxWakes:
         # (slug, box) -> seconds until the session can start that type: Claude Code sees a new agent
         # file "within a few seconds", and a wake before then names a type it does not list yet.
         self.settle_in = settle_in
-        self._held: list[tuple[float, str, str, tuple, dict]] = []  # (due, slug, box, args, extra)
+        # (due, slug, what, whether it needs the Operator running, the send): sent by flush
+        self._held: list[tuple[float, str, str, bool, Callable[[], Awaitable[None]]]] = []
         self.load = load  # slug -> its saved Workflow
         self.running = running  # slug -> whether its Operator runs with the Claude Code agent
         self.clock = clock
@@ -94,11 +100,15 @@ class BoxWakes:
         return None
 
     async def _enqueue(self, slug: str, box: str, reason: str, run_id: str, node_id: str, **extra) -> None:
-        wait = self.settle_in(slug, box)
-        if wait > 0:  # flush sends it once the box's definition has settled
-            self._held.append((self.clock() + wait, slug, box, (reason, run_id, node_id), extra))
+        await self._hold_or_send(slug, box, True, partial(self._send, slug, box, reason, run_id, node_id, **extra))
+
+    async def _hold_or_send(self, slug: str, path: str, needs_running: bool,
+                            send: Callable[[], Awaitable[None]]) -> None:
+        wait = self.settle_in(slug, path)
+        if wait > 0:  # flush sends it once the definition at path has settled
+            self._held.append((self.clock() + wait, slug, path, needs_running, send))
             return
-        await self._send(slug, box, reason, run_id, node_id, **extra)
+        await send()
 
     async def _send(self, slug: str, box: str, reason: str, run_id: str, node_id: str, **extra) -> None:
         """The agent is named now, at sending: a held wake names the type current then."""
@@ -106,7 +116,16 @@ class BoxWakes:
                  "node_id": node_id, **extra}
         await self.wake.enqueue(slug, run_id, BOX, None, value, await self.wake.mode(slug))
 
+    async def _send_step(self, slug: str, run_id: str, path: str, title: str) -> None:
+        value = {"step": path, "title": title, "agent": self.name(slug, path)}
+        await self.wake.enqueue(slug, run_id, AGENT_STEP, None, value, await self.wake.mode(slug))
+
     # --- events ----------------------------------------------------------------
+
+    async def step(self, slug: str, run_id: str, node_id: str, title: str) -> None:
+        """An agent step waits. Sent whether or not an Operator runs (the queue keeps it, and an
+        Operator started later replays it), but held, as a box wake is, while its file settles."""
+        await self._hold_or_send(slug, node_id, False, partial(self._send_step, slug, run_id, node_id, title))
 
     async def node_failed(self, slug: str, run_id: str, node_id: str, error) -> None:
         box = await self._box(slug, node_id)
@@ -173,17 +192,18 @@ class BoxWakes:
         await self._enqueue(slug, box, reason, limit.run_id, limit.node_id, count=count, **extra)
 
     async def flush(self, now: float | None = None) -> None:
-        """Sends each held wake whose box has settled (dropped if the Operator stopped meanwhile),
-        then each pending summary whose gap has elapsed, so a quiet tail is not lost."""
+        """Sends each held wake whose box has settled (dropped if the Operator stopped meanwhile)
+        and each held step wake whose file has settled (never dropped), then each pending summary
+        whose gap has elapsed, so a quiet tail is not lost."""
         now = self.clock() if now is None else now
         due, self._held = [h for h in self._held if h[0] <= now], [h for h in self._held if h[0] > now]
-        for _, slug, box, args, extra in due:
-            if not self.running(slug):
+        for _, slug, path, needs_running, send in due:
+            if needs_running and not self.running(slug):
                 continue
             try:
-                await self._send(slug, box, *args, **extra)
+                await send()  # names the agent now
             except Exception:  # noqa: BLE001 - one failing wake must not hold up the others
-                log.exception("held box wake for %s of %s failed", box, slug)
+                log.exception("held wake for %s of %s failed", path, slug)
         for key, limit in list(self._limits.items()):
             if now - limit.woke_at >= self._gap(key[2]):
                 if not limit.pending:

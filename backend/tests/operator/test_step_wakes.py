@@ -1,0 +1,233 @@
+"""The `agent_step` wake: a waiting agent step wakes the Operator, who hands it to the step's
+subagent. Not informational: it stays open until the step is answered or its run ends."""
+
+import asyncio
+import json
+import stat
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from app.agents.definitions import step_scratch
+from app.agents.wakes import BoxWakes
+from app.nodes.builtin.operator import AGENT_STEP, INFO_PORTS, STEP_PORTS, OperatorConfig
+from app.operator.wake import WakeService
+from app.store.bus import Bus
+from app.store.runs import RunStore
+
+sys.path.insert(0, str(Path(__file__).parents[1] / "api"))
+from runs_helpers import edge, save, start, wait_event, wait_status  # noqa: E402
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+async def store(tmp_path):
+    s = RunStore(tmp_path / "runs.sqlite")
+    await s.open()
+    yield s
+    await s.close()
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def bus():
+    return Bus()
+
+
+@pytest.fixture
+def wake(store, bus, clock):
+    return WakeService(store, bus, resend_s=60.0, clock=clock)
+
+
+def _drain(q: asyncio.Queue) -> list[dict]:
+    out = []
+    while not q.empty():
+        out.append(q.get_nowait())
+    return out
+
+
+def _content(title, path, run_id, agent, mode="edit", more=0, slug="flow"):
+    return (
+        f'Agent step "{title}" ({path}) of workflow {slug} waits in run {run_id}. Hand it to its agent: '
+        f'Agent(subagent_type="{agent}", prompt="run_id {run_id}"). It reads its inputs with get_step and '
+        "answers with answer_step; do not answer it yourself. Several steps may wait at once: run their "
+        f"agents in parallel. Mode: {mode}. {more} more queued."
+    )
+
+
+def test_agent_step_is_a_reserved_port_but_not_informational():
+    assert AGENT_STEP == "agent_step" and STEP_PORTS == frozenset({AGENT_STEP})
+    assert AGENT_STEP not in INFO_PORTS
+    with pytest.raises(ValueError, match="reserved"):
+        OperatorConfig(inputs=["agent_step"])
+
+
+async def test_a_step_wake_has_its_content_and_value(store, bus, wake):
+    q = bus.subscribe("wake:flow")
+    box_wakes = BoxWakes(wake, load=None, running=lambda slug: False, name=lambda slug, path: f"step-{path}-v1")
+    await box_wakes.step("flow", "r1", "b1.judge", "Judge")
+    [msg] = _drain(q)
+    assert msg["content"] == _content("Judge", "b1.judge", "r1", "step-b1.judge-v1")
+    assert msg["meta"]["port"] == AGENT_STEP and msg["meta"]["run_id"] == "r1"
+    [row] = await store.wakes_open("flow")
+    assert row["port"] == AGENT_STEP
+    assert json.loads(row["value_json"]) == {"step": "b1.judge", "title": "Judge", "agent": "step-b1.judge-v1"}
+
+
+async def test_delivery_and_operator_answers_leave_it_open(store, wake):
+    box_wakes = BoxWakes(wake, load=None, running=lambda slug: False)
+    await box_wakes.step("flow", "r1", "judge", "Judge")
+    other = await wake.enqueue("flow", "r1", "brief", 1, "x", "edit")
+    [step_row] = [r for r in await store.wakes_open("flow") if r["port"] == AGENT_STEP]
+    await wake.mark_delivered(step_row["id"], "flow")
+    await wake.close_run("r1", "operator_emitted", iteration=1)
+    await wake.close_run("r1", "operator_done")
+    assert [r["id"] for r in await store.wakes_open("flow")] == [step_row["id"]]
+    assert other not in [r["id"] for r in await store.wakes_open("flow")]
+    await wake.close_run("r1", "run_finished", steps=True)
+    assert await store.wakes_open("flow") == []
+
+
+async def test_close_step_closes_only_that_steps_wake(store, wake):
+    box_wakes = BoxWakes(wake, load=None, running=lambda slug: False)
+    await box_wakes.step("flow", "r1", "a", "A")
+    await box_wakes.step("flow", "r1", "b", "B")
+    await box_wakes.step("flow", "r2", "a", "A")
+    await wake.close_step("r1", "a", "answered")
+    left = [(r["run_id"], json.loads(r["value_json"])["step"]) for r in await store.wakes_open("flow")]
+    assert left == [("r1", "b"), ("r2", "a")]
+
+
+async def test_the_resend_pass_skips_it_and_replay_sends_it(store, bus, wake, clock):
+    names = {"judge": "v1"}
+    box_wakes = BoxWakes(wake, load=None, running=lambda slug: False, name=lambda slug, path: names[path])
+    await box_wakes.step("flow", "r1", "judge", "Judge")
+    [row] = await store.wakes_open("flow")
+    await wake.mark_delivered(row["id"], "flow")
+    q = bus.subscribe("wake:flow")
+    clock.now += 61
+    await wake.resend_pass()
+    clock.now += 61
+    await wake.resend_pass()
+    assert _drain(q) == []
+    # replay after a reconnect: the Operator started later gets it, naming the agent current now
+    names["judge"] = "v2"
+    wake.step_agent = lambda slug, path: names[path]
+    [msg] = await wake.replay("flow")
+    assert msg["content"] == _content("Judge", "judge", "r1", "v2")
+
+
+async def test_a_step_is_held_while_its_file_settles(store, bus, wake, clock):
+    q = bus.subscribe("wake:flow")
+    names = {"judge": "v1"}
+    box_wakes = BoxWakes(wake, load=None, running=lambda slug: False, clock=clock,
+                         name=lambda slug, path: names[path], settle_in=lambda slug, path: 10.0 - (clock.now - 1000.0))
+    await box_wakes.step("flow", "r1", "judge", "Judge")
+    assert _drain(q) == []
+    clock.now += 5
+    await box_wakes.flush()
+    assert _drain(q) == []
+    clock.now += 5
+    names["judge"] = "v2"
+    await box_wakes.flush()  # sent although no Operator runs: the queue keeps it for replay
+    [msg] = _drain(q)
+    assert msg["content"] == _content("Judge", "judge", "r1", "v2")
+    await box_wakes.flush()
+    assert _drain(q) == []
+
+
+# --- through the app -------------------------------------------------------------
+
+
+def _profile(client, name="think", tools=()):
+    r = client.put(f"/api/agent-profiles/{name}", json={"actions": [], "tools": list(tools)})
+    assert r.status_code == 200, r.text
+
+
+def _step(id, title=None, profile="think"):
+    return {"id": id, "type": "agent_step", **({"title": title} if title else {}),
+            "config": {"profile": profile, "instructions": "Judge it."}}
+
+
+def _two_steps(client, profile="think"):
+    nodes = [{"id": "t", "type": "text", "config": {"text": "hi"}},
+             _step("judge", "Judge", profile), _step("critic", profile=profile),
+             {"id": "py", "type": "python_code",
+              "config": {"code": "result = inputs['a'] + inputs['b']"}}]
+    save(client, "flow", nodes, [edge(1, "t", "text", "judge", "input"), edge(2, "t", "text", "critic", "input"),
+                                 edge(3, "judge", "answer", "py", "a"), edge(4, "critic", "answer", "py", "b"),
+                                 edge(5, "py", "result", "goal", "result")])
+
+
+def _both_waiting(client) -> str:
+    run_id = start(client, "flow")["id"]
+    body = wait_event(client, run_id, "agent_step_waiting")
+    deadline = time.monotonic() + 10
+    while (waits := {e["node_id"] for e in body["events"] if e["type"] == "agent_step_waiting"}) != {"judge", "critic"}:
+        assert time.monotonic() < deadline, f"waiting: {waits}"
+        time.sleep(0.02)
+        body = client.get(f"/api/runs/{run_id}").json()
+    return run_id
+
+
+def _open_steps(client, run_id):
+    rows = client.portal.call(client.app.state.run_store.wakes_open, "flow")
+    return {json.loads(r["value_json"])["step"]: r for r in rows if r["port"] == AGENT_STEP and r["run_id"] == run_id}
+
+
+def _h(client, path):
+    return {"Authorization": f"Bearer {client.app.state.tokens.issue_box('flow', path)}"}
+
+
+def test_a_waiting_step_wakes_and_its_answer_closes_only_its_wake(client):
+    _profile(client)
+    _two_steps(client)
+    run_id = _both_waiting(client)
+    steps = _open_steps(client, run_id)
+    assert set(steps) == {"judge", "critic"}
+    assert json.loads(steps["judge"]["value_json"]) == {
+        "step": "judge", "title": "Judge", "agent": client.app.state.operator.box_files.name("flow", "judge")}
+    assert json.loads(steps["critic"]["value_json"])["title"] == "critic"  # no title: the last path segment
+    r = client.post(f"/api/agent/step/{run_id}/answer", headers=_h(client, "judge"), json={"answer": "a"})
+    assert r.status_code == 200, r.text
+    assert set(_open_steps(client, run_id)) == {"critic"}
+    client.post(f"/api/runs/{run_id}/stop")
+    wait_status(client, run_id, "stopped", "failed", "completed")
+    assert _open_steps(client, run_id) == {}
+
+
+def test_a_files_step_has_its_scratch_folder_while_waiting(client):
+    _profile(client, "files", ["files"])
+    _two_steps(client, profile="files")
+    run_id = _both_waiting(client)
+    work = client.app.state.operator.work_dir("flow")
+    for path in ("judge", "critic"):
+        folder = step_scratch(work, run_id, path)
+        assert folder.is_dir()
+        assert stat.S_IMODE(folder.stat().st_mode) == 0o2770
+    client.post(f"/api/agent/step/{run_id}/answer", headers=_h(client, "judge"), json={"answer": "a"})
+    client.post(f"/api/agent/step/{run_id}/answer", headers=_h(client, "critic"), json={"answer": "b"})
+    wait_status(client, run_id, "completed", "failed")
+    assert not (work / "steps" / run_id).exists()
+
+
+def test_a_step_without_files_has_no_scratch_folder(client):
+    _profile(client)
+    _two_steps(client)
+    run_id = _both_waiting(client)
+    assert not (client.app.state.operator.work_dir("flow") / "steps" / run_id).exists()
+    client.post(f"/api/runs/{run_id}/stop")
+    wait_status(client, run_id, "stopped", "failed", "completed")
