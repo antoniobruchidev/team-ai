@@ -160,6 +160,7 @@ CREATE INDEX IF NOT EXISTS package_jobs_state ON package_jobs (state, received_a
 CREATE TABLE IF NOT EXISTS package_post_ids (
     post_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS outbox_state (key TEXT PRIMARY KEY, value REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS outbox (
     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, destination TEXT NOT NULL, post_id TEXT NOT NULL,
     body TEXT NOT NULL, created_at REAL NOT NULL, next_at REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
@@ -1599,6 +1600,17 @@ class RunStore:
         """Every row, oldest first."""
         async with self.db.execute("SELECT * FROM outbox ORDER BY created_at, id") as cur:
             return [{**dict(r), "body": json.loads(r["body"])} for r in await cur.fetchall()]
+
+    @_serialized
+    async def outbox_state_get(self, key: str) -> float | None:
+        async with self.db.execute("SELECT value FROM outbox_state WHERE key = ?", (key,)) as cur:
+            row = await cur.fetchone()
+        return None if row is None else row["value"]
+
+    @_serialized
+    async def outbox_state_set(self, key: str, value: float) -> None:
+        await self.db.execute("INSERT OR REPLACE INTO outbox_state (key, value) VALUES (?, ?)", (key, value))
+        await self.db.commit()
 
     @_serialized
     async def outbox_delete(self, id: int) -> None:

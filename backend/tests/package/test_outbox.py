@@ -1,15 +1,23 @@
+import asyncio
 import json
 import logging
+import os
+import signal
+import sys
 
 import httpx
 import pytest
 import respx
 
 from app.package.engine import open_engine
-from app.package.outbox import BACKOFF_CAP_S, HEALTH, OUTBOX_KEEP_S, heartbeat_once
+from app.nodes.base import NodeError
+from app.package import outbox as outbox_mod
+from app.package.outbox import (
+    BACKOFF_CAP_S, HEALTH, HEALTH_OK, OUTBOX_KEEP_S, OutboxPoster, heartbeat_forever, heartbeat_once,
+)
 from app.webhooks import sign
-from test_engine import (  # noqa: F401 - the fixtures and helpers of the engine tests
-    HOOK, HOOK_TO_CODE, _code, _done, _edge, _set_up, engine_and_jobs, home, make_package,
+from tests.package.test_engine import (  # the helpers of the engine tests (their fixtures are in conftest.py)
+    BACKEND, CRASH, HOOK, HOOK_TO_CODE, TESTS, _code, _done, _edge, _set_up, _slow_code, engine_and_jobs,
 )
 
 HEALTH_URL = "https://teamai.example.com/package-health/box-one"
@@ -84,6 +92,7 @@ async def test_heartbeats_coalesce_and_failures_keep_order(make_package, home):
             [b["id"] for b in sent]
         assert sent[3]["package"]["slug"] and sent[3]["interval_s"] == 300
         assert await engine.run_store.outbox_rows() == []
+        assert await engine.run_store.outbox_state_get(HEALTH_OK) == clock.now  # kept in the store
         await heartbeat_once(engine)
         assert (await engine.run_store.outbox_rows())[0]["body"]["last_ok_at"] == clock.now
     finally:
@@ -157,3 +166,154 @@ async def test_a_failed_node_posts_a_failure(make_package, home):
         body = rows[0]["body"]
         assert body["run_id"] == job["run_id"] and body["node"] == "code" and "boom" in body["error"]
         assert body["id"] == rows[0]["post_id"] and rows[0]["destination"] == HEALTH
+
+
+async def test_a_row_waiting_out_its_backoff_holds_back_the_rows_behind_it(make_package, home):
+    engine = await _engine(make_package, home)
+    clock = Clock()
+    engine.outbox.clock = clock
+    try:
+        with respx.mock(assert_all_mocked=True) as m:
+            route = m.post(HEALTH_URL).respond(503)
+            await engine.outbox.add("failure", HEALTH, {"n": 1}, "f1")
+            await engine.outbox.drain_once()
+            clock.now += 1
+            await engine.outbox.add("failure", HEALTH, {"n": 2}, "f2")
+            for _ in range(5):  # N rows queued for a down destination: one try per backoff period
+                await engine.outbox.add("failure", HEALTH, {"n": 3}, "f3")
+            assert await engine.outbox.drain_once() == 0
+            assert route.call_count == 1
+            route.respond(200)
+            clock.now += 10
+            assert await engine.outbox.drain_once() == 7
+        ids = [c.request.headers["X-TeamAI-Post-Id"] for c in route.calls][1:]
+        assert ids[:2] == ["f1", "f2"]
+    finally:
+        await engine.close()
+
+
+async def test_a_stuck_destination_does_not_block_another(make_package, home):
+    engine = await _engine(make_package, home)
+    try:
+        with respx.mock(assert_all_mocked=True) as m:
+            m.post(HEALTH_URL).respond(503)
+            crm = m.post(CRM_URL).respond(200)
+            await engine.outbox.add("failure", HEALTH, {"n": 1}, "f1")
+            await engine.outbox.add("post", "crm", {"n": 2}, "p1")
+            assert await engine.outbox.drain_once() == 1
+            assert crm.called
+        assert [r["post_id"] for r in await engine.run_store.outbox_rows()] == ["f1"]
+    finally:
+        await engine.close()
+
+
+async def test_a_body_that_can_never_be_sent_fails_the_node_at_enqueue(make_package, home):
+    engine = await _engine(make_package, home)
+    try:
+        poster = OutboxPoster(engine.outbox)
+        with pytest.raises(NodeError, match="not JSON"):
+            await poster.post("crm", {"x": float("nan")}, "p1")
+        with pytest.raises(NodeError, match="256 KB"):
+            await poster.post("crm", {"x": "a" * 300_000}, "p2")
+        assert await engine.run_store.outbox_rows() == []
+    finally:
+        await engine.close()
+
+
+@pytest.mark.parametrize("status,kept", [(400, False), (413, False), (415, False), (422, False),
+                                         (401, True), (403, True), (404, True), (500, True)])
+async def test_refused_bodies_are_dropped_and_setup_problems_retried(make_package, home, caplog, status, kept):
+    engine = await _engine(make_package, home)
+    try:
+        await engine.outbox.add("post", "crm", {"n": 1}, "p-x")
+        await engine.outbox.add("post", "crm", {"n": 2}, "p-y")
+        with caplog.at_level(logging.WARNING), respx.mock(assert_all_mocked=True) as m:
+            route = m.post(CRM_URL).respond(status)
+            await engine.outbox.drain_once()
+        left = [r["post_id"] for r in await engine.run_store.outbox_rows()]
+        if kept:
+            assert left == ["p-x", "p-y"] and route.call_count == 1
+        else:
+            assert left == [] and route.call_count == 2  # it did not block the row behind it
+            assert "p-x" in caplog.text and "crm" in caplog.text and str(status) in caplog.text
+    finally:
+        await engine.close()
+
+
+async def test_a_row_build_post_refuses_is_dropped(make_package, home, monkeypatch, caplog):
+    engine = await _engine(make_package, home)
+    try:
+        def refuse(*_a):
+            raise NodeError("the body is not JSON")
+
+        monkeypatch.setattr(outbox_mod, "build_post", refuse)
+        await engine.outbox.add("post", "crm", {"n": 1}, "p-bad")
+        with caplog.at_level(logging.WARNING):
+            await engine.outbox.drain_once()
+        assert await engine.run_store.outbox_rows() == []
+        assert "p-bad" in caplog.text
+    finally:
+        await engine.close()
+
+
+async def test_a_huge_or_missing_error_is_bounded_in_the_failure(make_package, home):
+    engine = await _engine(make_package, home)
+    try:
+        await engine.report_failure("r1", "code", "x" * 100_000)
+        await engine.report_failure("r2", "code", None)
+        first, second = [r["body"] for r in await engine.run_store.outbox_rows()]
+        assert len(first["error"]) == 8000 and first["error"].endswith("… (cut)")
+        assert second["error"] == "the node failed"
+    finally:
+        await engine.close()
+
+
+async def test_a_heartbeat_that_fails_is_logged_and_the_next_one_tried(make_package, home, monkeypatch, caplog):
+    engine = await _engine(make_package, home)
+    engine.package.heartbeat_s = 0.01
+    calls = []
+    real = outbox_mod.heartbeat_once
+
+    async def flaky(e):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("disk")
+        await real(e)
+
+    monkeypatch.setattr(outbox_mod, "heartbeat_once", flaky)
+    try:
+        with caplog.at_level(logging.ERROR):
+            task = asyncio.create_task(heartbeat_forever(engine))
+            for _ in range(200):
+                if await engine.run_store.outbox_rows():
+                    break
+                await asyncio.sleep(0.02)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        assert [r["kind"] for r in await engine.run_store.outbox_rows()] == ["heartbeat"]
+        assert "could not be queued" in caplog.text
+    finally:
+        await engine.close()
+
+
+async def test_an_interrupted_run_at_restart_makes_a_failure_row(make_package, home, tmp_path):
+    flag = tmp_path / "go"
+    archive = make_package("Crash2", [HOOK, _code(_slow_code(flag))], HOOK_TO_CODE)
+    _set_up(home, webhook="intake")
+    script = tmp_path / "scripts" / "crash.py"
+    script.parent.mkdir()
+    script.write_text(CRASH)
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-I", str(script), str(BACKEND), str(TESTS), str(archive), str(home),
+        stdout=asyncio.subprocess.PIPE, start_new_session=True)
+    try:
+        line = await asyncio.wait_for(proc.stdout.readline(), 120)
+    finally:
+        os.killpg(proc.pid, signal.SIGKILL)
+        await proc.wait()
+    run_id = line.decode().split()[2]
+    flag.touch()
+    async with engine_and_jobs(archive, home) as (engine, jobs):
+        rows = [r for r in await engine.run_store.outbox_rows() if r["kind"] == "failure"]
+        assert [r["body"]["run_id"] for r in rows] == [run_id]
+        assert rows[0]["body"]["error"]

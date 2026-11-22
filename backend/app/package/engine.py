@@ -23,7 +23,7 @@ from app.nodes.base import Quote
 from app.nodes.registry import Registry
 from app.package.home import TEAMAI_HEALTH, PackageHome, PackageSettings
 from app.package.jobs import PackageRunStore
-from app.package.outbox import HEALTH, Outbox, OutboxPoster, make_sender, new_post_id
+from app.package.outbox import ERROR_MAX, HEALTH, Outbox, OutboxPoster, make_sender, new_post_id
 from app.providers.catalog import Catalog
 from app.providers.keys import KeySource
 from app.services.catalog import ServiceCatalog
@@ -35,6 +35,7 @@ APPROVED = "approved with the package"
 SANDBOX_SLICE = "teamai-package.slice"
 # Not TeamAI's `teamai-sbx-`: a package started on TeamAI's machine never sweeps TeamAI's sandboxed runs.
 SANDBOX_UNIT_PREFIX = "teamai-pkg-sbx-"
+CUT = "… (cut)"
 NONE = "none"  # the name, under the home, of the files a package never has (local catalogs)
 
 
@@ -98,7 +99,7 @@ class Engine:
     on_failure: Callable[[dict], Awaitable[None]] = field(default=_no_failure)
     outbox: Outbox | None = None
 
-    async def report_failure(self, run_id: str | None, node: str | None, error: str) -> None:
+    async def report_failure(self, run_id: str | None, node: str | None, error: str | None) -> None:
         try:
             await self.on_failure({"run_id": run_id, "node": node, "error": error})
         except Exception:  # noqa: BLE001 - a report must not stop the engine
@@ -200,7 +201,7 @@ async def open_engine(archive: Path, home: Path, *, sandbox=None, transport=None
     async def on_node_failed(live, event):
         if previous is not None:
             await previous(live, event)
-        await engine.report_failure(live.run_id, event.node_id, str(event.payload.get("error")))
+        await engine.report_failure(live.run_id, event.node_id, event.payload.get("error"))
 
     manager.on_node_failed = on_node_failed
     return engine
@@ -212,10 +213,13 @@ async def _queue_failure(engine: Engine, failure: dict) -> None:
         log.warning("run %s failed (%s) and teamai is not set, so it is not reported", failure["run_id"],
                     failure["error"])
         return
+    error = str(failure.get("error") or "the node failed")
+    if len(error) > ERROR_MAX:
+        error = error[:ERROR_MAX - len(CUT)] + CUT
     post_id = new_post_id("f")
     await engine.outbox.add("failure", HEALTH, {
         "kind": "failure", "id": post_id, "at": engine.outbox.clock(), "run_id": failure["run_id"],
-        "node": failure["node"], "error": failure["error"],
+        "node": failure["node"], "error": error,
     }, post_id)
 
 

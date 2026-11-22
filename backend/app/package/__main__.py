@@ -35,6 +35,7 @@ from app.package.server import parse_listen, serve  # noqa: E402
 from app.store.runs import RunStore  # noqa: E402
 
 RUNS_SHOWN = 50
+log = logging.getLogger(__name__)
 
 
 async def _serve(archive: Path, home: Path) -> int:
@@ -55,8 +56,11 @@ async def _serve(archive: Path, home: Path) -> int:
         except ValueError as exc:
             print(f"teamai-package: {exc}", file=sys.stderr)
             return 2
-        background = [asyncio.create_task(engine.outbox.run_forever(), name="package-outbox"),
-                      asyncio.create_task(heartbeat_forever(engine), name="package-heartbeat")]
+        background = [asyncio.create_task(engine.outbox.run_forever(), name="package-outbox")]
+        if engine.package.teamai is not None:
+            background.append(asyncio.create_task(heartbeat_forever(engine), name="package-heartbeat"))
+        else:
+            log.warning("teamai is not set in settings.json: no heartbeats are sent")
         jobs = JobQueue(engine, engine.package.max_runs, engine.package.max_queued)
         await jobs.start()
         stop = asyncio.Event()

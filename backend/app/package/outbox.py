@@ -4,6 +4,7 @@ sent from there, so a package keeps reporting through an outage of its destinati
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import secrets
 import time
@@ -14,6 +15,7 @@ import httpx
 from app.nodes.base import NodeError
 from app.package.home import TEAMAI_HEALTH
 from app.posting import TIMEOUT_S, build_post
+from app.webhooks import WEBHOOK_MAX_BYTES
 
 log = logging.getLogger(__name__)
 
@@ -23,12 +25,19 @@ BACKOFF_CAP_S = 600
 POLL_S = 1.0
 HEALTH = "teamai-health"  # the destination name health rows carry; it is not in destinations.json
 UNKNOWN_DESTINATION = "unknown destination"
+HEALTH_OK = "health_ok_at"  # outbox_state: the last time TeamAI took a health post
+PERMANENT_STATUSES = frozenset({400, 413, 415, 422})  # the receiver refused this body: sending it again cannot help
+ERROR_MAX = 8000
 
 Sender = Callable[[dict], Awaitable[int]]
 
 
 class SendError(Exception):
-    """A row that cannot be sent; the text is kept as its last_error."""
+    """A row that cannot be sent now; the text is kept as its last_error and the row retried."""
+
+
+class PermanentError(SendError):
+    """A row that can never be sent: it is dropped."""
 
 
 def new_post_id(prefix: str) -> str:
@@ -40,7 +49,6 @@ class Outbox:
         self.store = store
         self._send = send
         self.clock = clock
-        self.last_ok_at: float | None = None  # the last time any row was taken by its receiver
         self._wake = asyncio.Event()
 
     async def add(self, kind: str, destination: str, body: Any, post_id: str) -> None:
@@ -60,11 +68,18 @@ class Outbox:
                             row["kind"], row["post_id"], row["destination"], OUTBOX_KEEP_S // 86400,
                             row["last_error"])
                 continue
-            if row["destination"] in blocked or row["next_at"] > now:
+            if row["destination"] in blocked:
                 continue
+            if row["next_at"] > now:  # waiting out its backoff: the rows behind it wait too
+                blocked.add(row["destination"])
+                continue
+            permanent = False
             try:
                 status = await self._send(row)
                 error = None if 200 <= status < 300 else f"answered {status}"
+                permanent = status in PERMANENT_STATUSES
+            except PermanentError as exc:
+                error, permanent = str(exc), True
             except SendError as exc:
                 error = str(exc)
             except httpx.HTTPError as exc:  # its text can carry the URL: name only the kind
@@ -73,8 +88,13 @@ class Outbox:
                 error = type(exc).__name__
             if error is None:
                 await self.store.outbox_delete(row["id"])
-                self.last_ok_at = self.clock()
+                if row["destination"] == HEALTH:
+                    await self.store.outbox_state_set(HEALTH_OK, self.clock())
                 sent += 1
+            elif permanent:
+                await self.store.outbox_delete(row["id"])
+                log.warning("outbox: dropped %s %s for %s, which can never be sent (%s)",
+                            row["kind"], row["post_id"], row["destination"], error)
             else:
                 delay = min(BACKOFF_FIRST_S * 2 ** min(row["tries"], 10), BACKOFF_CAP_S)
                 await self.store.outbox_failed(row["id"], now + delay, error)
@@ -116,7 +136,7 @@ def make_sender(home, package, transport: httpx.AsyncBaseTransport | None = None
         try:
             raw, headers = build_post(dest, row["body"], row["post_id"], time.time())
         except NodeError as exc:
-            raise SendError(str(exc)) from None
+            raise PermanentError(str(exc)) from None
         async with httpx.AsyncClient(timeout=TIMEOUT_S, transport=transport) as client:
             return (await client.post(dest["url"], content=raw, headers=headers)).status_code
 
@@ -130,6 +150,12 @@ class OutboxPoster:
         self._outbox = outbox
 
     async def post(self, destination: str, body: Any, post_id: str) -> dict:
+        try:  # a body that can never be sent fails the node now, as a direct post would
+            raw = json.dumps(body, separators=(",", ":"), allow_nan=False).encode()
+        except (TypeError, ValueError):
+            raise NodeError("the body is not JSON") from None
+        if len(raw) > WEBHOOK_MAX_BYTES:
+            raise NodeError("a webhook body is at most 256 KB")
         await self._outbox.add("post", destination, body, post_id)
         return {"queued": post_id}
 
@@ -141,12 +167,17 @@ async def heartbeat_once(engine) -> None:
     await outbox.add("heartbeat", HEALTH, {
         "kind": "heartbeat", "id": post_id, "at": outbox.clock(),
         "package": {"slug": engine.manifest.get("slug"), "version": engine.manifest.get("package_version")},
-        "interval_s": engine.package.heartbeat_s, "last_ok_at": outbox.last_ok_at,
+        "interval_s": engine.package.heartbeat_s, "last_ok_at": await engine.run_store.outbox_state_get(HEALTH_OK),
     }, post_id)
 
 
 async def heartbeat_forever(engine) -> None:
-    """One heartbeat now and one every `heartbeat_s`."""
+    """One heartbeat now and one every `heartbeat_s`; a beat that fails is logged and the next one tried."""
     while True:
-        await heartbeat_once(engine)
+        try:
+            await heartbeat_once(engine)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - one bad beat must not end the heartbeats
+            log.exception("outbox: a heartbeat could not be queued")
         await asyncio.sleep(engine.package.heartbeat_s)
