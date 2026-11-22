@@ -73,6 +73,14 @@ def _schema(props: dict | None = None, required: tuple[str, ...] = ()) -> dict:
     return {"type": "object", "properties": props or {}, "required": list(required)}
 
 
+# A service the catalog lacks, as a proposal (and a draft's test) defines it.
+_NEW_SERVICE = _schema(
+    {"title": _STR, "charge": {"type": "string", "enum": ["hour", "unit"]},
+     "unit": _STR, "per": _INT, "price": {"type": "number"}, "key": _STR,
+     "provider": _STR, "gpu": _schema({"type": _STR, "count": _INT}, ("type",)),
+     "sites": {"type": "array", "items": _STR}},
+    ("charge",))
+
 # name -> (description, input schema, is a write tool)
 TOOLS: dict[str, tuple[str, dict, bool]] = {
     "get_workflow": ("The workflow graph, its revision and validation issues.", _schema(), False),
@@ -279,6 +287,8 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
         "to check the shape of what a service answered). sites: the sites you expect it to reach; "
         "reaching any other fails the test. Free tests start at once; a test that needs a key or calls "
         "a paid service waits for the owner. The result arrives as a test wake; read it with get_test. "
+        "new_services: services draft code lists that the catalog lacks, as propose_node takes them; such a "
+        "test always waits for the owner, and once approved the draft reaches their sites (no key, no price). "
         "storage: {port: Storage node id}. Storage ports you name read that Storage node of this "
         "workflow, read-only, after the owner approves; every other Storage port gets an empty scratch "
         "folder, listed in `written` and then deleted.",
@@ -287,7 +297,8 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                  "library": _schema({"name": _STR, "version": _INT}, ("name", "version")),
                  "master": {"type": "object"},
                  "config": {"type": "object"}, "sites": {"type": "array", "items": _STR},
-                 "storage": {"type": "object", "additionalProperties": _STR}},
+                 "storage": {"type": "object", "additionalProperties": _STR},
+                 "new_services": {"type": "object", "additionalProperties": _NEW_SERVICE}},
                 ("inputs", "expected")),
         True,
     ),
@@ -307,7 +318,7 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
         "name is a slug (lower-case, digits, hyphens); secrets are UPPER_CASE names, never values; "
         "packages pinned as name==version. services: ids of the paid services the node calls; "
         "call spend(service, quantity) in its code for what was used. A service missing from the "
-        "catalog goes in new_services as {id: {title, charge: hour|unit, unit, per, price, key}}, "
+        "catalog goes in new_services as {id: {title, charge: hour|unit, unit, per, price, key, sites}}, "
         "with the price taken from the service's public pricing and the source named in why; if the "
         "service charges in a way neither kind fits, file a ticket instead of proposing. "
         "A service under a provider names it with provider and has no key of its own; a provider the "
@@ -327,11 +338,7 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                  "network": {"type": "boolean"}, "lan": {"type": "boolean"},
                  "host_ports": {"type": "array", "items": _INT}, "limits": {"type": "object"},
                  "services": {"type": "array", "items": _STR},
-                 "new_services": {"type": "object", "additionalProperties": _schema(
-                     {"title": _STR, "charge": {"type": "string", "enum": ["hour", "unit"]},
-                      "unit": _STR, "per": _INT, "price": {"type": "number"}, "key": _STR,
-                      "provider": _STR, "gpu": _schema({"type": _STR, "count": _INT}, ("type",))},
-                     ("charge",))},
+                 "new_services": {"type": "object", "additionalProperties": _NEW_SERVICE},
                  "new_providers": {"type": "object", "additionalProperties": _schema(
                      {"title": _STR, "kind": {"type": "string", "enum": ["plain", "runpod"]}, "key": _STR})},
                  "timeout_minutes": {"type": "integer", "minimum": 1, "maximum": 1440},
@@ -821,7 +828,7 @@ class HarnessMcp:
     async def tool_run_test(
         self, inputs: dict, expected: dict, spec: dict | None = None, library: dict | None = None,
         config: dict | None = None, sites: list | None = None, storage: dict | None = None,
-        master: dict | None = None,
+        master: dict | None = None, new_services: dict | None = None,
     ) -> dict:
         target = {k: v for k, v in (("spec", spec), ("library", library), ("master", master)) if v is not None}
         body: dict = {"target": target, "inputs": inputs, "expected": expected}
@@ -831,6 +838,8 @@ class HarnessMcp:
             body["sites"] = sites
         if storage is not None:
             body["storage"] = storage
+        if new_services is not None:
+            body["new_services"] = new_services
         return await self._req("POST", f"{self._wf_path}/tests", json=body)
 
     async def tool_get_box(self, node: str) -> dict:

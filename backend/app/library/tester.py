@@ -29,6 +29,7 @@ from app.library.spec import DRAFT_PREFIX, LibrarySpec, LibraryVersion, MasterSp
 from app.nodes.builtin.operator import TEST_END
 from app.operator.escalation import MAX_TEXT, clip
 from app.services.local import test_problem, where
+from app.services.names import SERVICE_ID
 from app.store.runs import deref
 
 if TYPE_CHECKING:
@@ -277,13 +278,15 @@ class Tester:
         finally:
             _remove_scratch(root)
 
-    def approval_needed_box(self, spec: MasterSpec, *, reads: Sequence[StorageRead] = ()) -> dict | None:
+    def approval_needed_box(self, spec: MasterSpec, *, reads: Sequence[StorageRead] = (),
+                            new: dict | None = None) -> dict | None:
         """What makes the owner decide first on a box test: what each node inside, at any depth,
         would need tested on its own (by its path), and the real Storage folders the box reads.
         None for a free test."""
         nodes = {}
         for inner in self._inside(spec):
-            if (need := self.approval_needed(inner.spec, draft=inner.draft)) is not None:
+            if (need := self.approval_needed(inner.spec, draft=inner.draft,
+                                             new=new if inner.draft else None)) is not None:
                 nodes[inner.path] = need
         if not nodes and not reads:
             return None
@@ -312,7 +315,7 @@ class Tester:
 
     def _need_text(self, spec: LibrarySpec, need: dict) -> str:
         """What one node inside a box asks for, whole: its asks of this machine, keys and services."""
-        services = "; ".join(self._service_text(s) for s in need["services"])
+        services = "; ".join(self._service_text(s, need.get("new")) for s in need["services"])
         return (self._asks_text(spec, need) + f"Keys: {', '.join(need['keys']) or 'none'}. "
                 + (f"Services: {services}. " if services else ""))
 
@@ -425,15 +428,19 @@ class Tester:
                         "kind": kind if kind in ("managed", "folder") else "", "problem": problem})
         return out
 
-    def approval_needed(self, spec: LibrarySpec, *, draft: bool = False, reads: Sequence[StorageRead] = ()) -> dict | None:
+    def approval_needed(self, spec: LibrarySpec, *, draft: bool = False, reads: Sequence[StorageRead] = (),
+                        new: dict | None = None) -> dict | None:
         """What makes the owner decide first: keys the node would be handed, a service with a key,
         a price above 0 or a RunPod provider, a real Storage folder it reads (`reads`), and for a
         draft the home network or this machine's ports (a library version was approved with its
-        own). None for a free test."""
+        own) and the sites of a service its test brings (`new`: id to ServiceFields). None for a
+        free test."""
         cat = self.services
         keys = list(spec.secrets)
         needs = bool(spec.secrets)
         local = draft and _asks_local(spec)
+        brought = {sid: {"title": f.title, "sites": list(f.sites)}
+                   for sid, f in (new or {}).items() if draft and sid in spec.services}
         for sid in spec.services:
             info = cat.find(sid) if cat is not None else None
             if info is None:
@@ -448,16 +455,22 @@ class Tester:
                 keys.append(key)
             if info.price is not None and info.price > 0:
                 needs = True
-        if not needs and not local and not reads:
+        if not needs and not local and not reads and not brought:
             return None
         need: dict = {"keys": list(dict.fromkeys(keys)), "services": list(spec.services)}
+        if brought:
+            need["new"] = brought
         if local:
             need.update(lan=spec.lan, host_ports=sorted(spec.host_ports))
         if reads:
             need["storage"] = [asdict(r) for r in reads]
         return need
 
-    def _service_text(self, sid: str) -> str:
+    def _service_text(self, sid: str, new: dict | None = None) -> str:
+        if new and sid in new:
+            sites = ", ".join(new[sid]["sites"]) or "none"
+            return (f"{_flat(new[sid]['title'] or sid, TITLE_MAX)}, new: not in the catalog, sites: {sites}, "
+                    "reached in this test only, no key")
         cat = self.services
         local = cat.find_local(sid) if cat is not None else None
         if local is not None:
@@ -505,7 +518,7 @@ class Tester:
         if free < 0:
             raise TestError(f"{TOO_MUCH}: declare fewer or shorter secret names, or fewer host_ports")
         room = min(SERVICES_MAX, free - len("Services: . "))
-        parts = [self._service_text(s) for s in need["services"]]
+        parts = [self._service_text(s, need.get("new")) for s in need["services"]]
         services = ""
         for kept in range(len(parts), -1, -1):  # whole entries only; the rest are counted
             services = "; ".join(parts[:kept])
@@ -523,20 +536,47 @@ class Tester:
         """The spec under test, what it needs approved (None: nothing), and the owner's page for it.
         TestError, before anything is stored, when it cannot be tested as asked."""
         spec, type_key = self._target(request)
+        self._check_new_services(request, spec, type_key)
+        new = request.new_services
         if isinstance(spec, MasterSpec):
             inside = self._inside(spec)
             self._check_box(request, spec, inside, self._box_storage(spec, inside))
             for inner in inside:
                 if (problem := self._local_problem(inner.spec)) is not None:
                     raise TestError(problem)
-            need = self.approval_needed_box(spec, reads=self._check_box_storage(slug, spec, request))
+            need = self.approval_needed_box(spec, reads=self._check_box_storage(slug, spec, request), new=new)
             return spec, need, self._box_approval_text(slug, spec, need) if need else ""
         self._check_node(request, spec)
         if (problem := self._local_problem(spec)) is not None:
             raise TestError(problem)
         reads = self._check_storage(slug, spec, request)
-        need = self.approval_needed(spec, draft=type_key is None, reads=reads)
+        need = self.approval_needed(spec, draft=type_key is None, reads=reads, new=new)
         return spec, need, self._approval_text(slug, spec, need) if need else ""
+
+    def _check_new_services(self, request: TestRequest, spec: LibrarySpec | MasterSpec, type_key: str | None) -> None:
+        """A test's new services are for draft code, each one a service the catalog lacks that the
+        draft (a box: a draft inside it) lists."""
+        if not request.new_services:
+            return
+        if type_key is not None:
+            raise TestError("a library version's services are in the catalog: new_services is for draft code")
+        listed = ({s for i in self._inside(spec) if i.draft for s in i.spec.services}
+                  if isinstance(spec, MasterSpec) else set(spec.services))
+        cat = self.services
+        for sid in request.new_services:
+            if not SERVICE_ID.match(sid):
+                raise TestError(f"service ids are lower-case letters, digits and hyphens: {sid!r}")
+            if cat is not None and (cat.find(sid) is not None or cat.find_local(sid) is not None):
+                raise TestError(f"{sid} is in the catalog already: leave it out of new_services")
+            if sid not in listed:
+                raise TestError(f"new service {sid} is not listed in the spec's services")
+
+    def _new_sites(self, request: TestRequest, spec: LibrarySpec, keys: bool) -> list[str]:
+        """The sites a draft reaches through the services its test brought: none before the owner
+        approved the test (such a test always waits for that)."""
+        if not keys:
+            return []
+        return sorted({site for sid, f in request.new_services.items() if sid in spec.services for site in f.sites})
 
     async def submit(self, slug: str, request: TestRequest) -> dict:
         spec, need, text = self._asked(slug, request)  # refused before anything is stored
@@ -571,7 +611,8 @@ class Tester:
             if target.get("library") != ref:
                 if published is None or self._draft_hash(body) != published:
                     continue
-                body = {**body, "target": {"library": ref}}
+                # Published, its services are in the catalog: the ones the draft's test brought are not.
+                body = {k: v for k, v in body.items() if k != "new_services"} | {"target": {"library": ref}}
             latest.setdefault(json.dumps(body, sort_keys=True), (row, body))
         passed = [body for row, body in sorted(latest.values(), key=lambda rb: rb[0]["id"])
                   if row["status"] == "passed"]
@@ -690,7 +731,8 @@ class Tester:
                 if type_key is None:
                     # keys=True only after the owner's approval, which also granted what the draft asked of
                     # this machine (a draft asking for it always waits for that approval).
-                    draft = DraftNodeType(spec, id, self.envs, self.secrets, self.services, keys=keys, grants=keys)
+                    draft = DraftNodeType(spec, id, self.envs, self.secrets, self.services, keys=keys, grants=keys,
+                                          new_sites=self._new_sites(request, spec, keys))
                     draft.storage_override = mounts
                     drafts.append(draft)
                     type_key, types = draft.name, {draft.name: draft}
@@ -737,7 +779,7 @@ class Tester:
                 continue
             if inner.draft:
                 node_type = DraftNodeType(inner.spec, id, self.envs, self.secrets, self.services,
-                                          keys=keys, grants=keys)
+                                          keys=keys, grants=keys, new_sites=self._new_sites(request, inner.spec, keys))
                 node_type.name = inner.type
                 drafts.append(node_type)
             else:

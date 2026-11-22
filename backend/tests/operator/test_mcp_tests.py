@@ -48,6 +48,18 @@ async def test_run_test_passes_the_storage_ports_it_reads():
             "then deleted.") in desc
 
 
+async def test_run_test_passes_the_new_services_it_brings():
+    rec = _Recorder()
+    mcp = HarnessMcp(rec, "flow", None)
+    hub = {"title": "Hub", "charge": "unit", "sites": ["hub.example.org"]}
+    await mcp.tool_run_test({}, {"out": {"present": True}}, spec=SPEC, new_services={"hub": hub})
+    assert rec.calls[0][2]["new_services"] == {"hub": hub}
+    desc, schema, _ = TOOLS["run_test"]
+    assert schema["properties"]["new_services"] == TOOLS["propose_node"][1]["properties"]["new_services"]
+    assert "sites" in schema["properties"]["new_services"]["additionalProperties"]["properties"]
+    assert "such a test always waits for the owner, and once approved the draft reaches their sites" in desc
+
+
 async def test_get_test_reads_it():
     rec = _Recorder(200, {"id": 7, "status": "passed"})
     mcp = HarnessMcp(rec, "flow", None)
