@@ -5,6 +5,8 @@ here. Every call reloads the workflow and the profile, so an agent the owner rem
 profile the owner narrowed, takes effect on the next call. An action (rerun a step, run the
 box's tests, restart or stop one of its services) needs its entry in that profile."""
 
+import json
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
@@ -160,9 +162,40 @@ async def rerun(run_id: str, body: RerunRequest, request: Request, who=Depends(a
     return run_view(record.model_dump(), p.box)
 
 
+# --- box tests: compact answers, an agent's context is what a big box's full records would fill
+
+ACTUAL_MAX = 300  # characters of an expected or actual value in a failure
+LOG_LINES = 20  # the last lines of a failed test's log
+ERROR_MAX = 300
+
+
+def _batches(request: Request) -> dict[tuple[str, str], dict]:
+    """(slug, box) -> the latest run_box_tests batch: its test ids and how many did not start.
+    In memory: a restart ends every running test anyway (as an error)."""
+    state = request.app.state
+    if not hasattr(state, "box_test_batches"):
+        state.box_test_batches = {}
+    return state.box_test_batches
+
+
+def _short(value, limit: int = ACTUAL_MAX):
+    """A value as it is when short; else its first characters and its length."""
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+    if len(text) <= limit:
+        return value
+    return f"{text[:limit]}… ({len(text)} characters)"
+
+
+def _last_line(text: str | None) -> str:
+    """The line that says what went wrong: a traceback's last, cut to ERROR_MAX."""
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    return _short(lines[-1] if lines else "unknown error", ERROR_MAX)
+
+
 @router.post("/agent/tests")
 async def tests(request: Request, who=Depends(agent_of)) -> dict:
-    """Run again each test of the box's published version that passed last time."""
+    """Run again each test of the box's published version that passed last time. Answers a count;
+    test_summary, list_failures and get_test_failure read how the batch went."""
     p, _, profile = who
     await _allowed(request, p, profile, "run_tests")
     view = box_view(_load(request, p.slug), p.box, request.app.state.registry)
@@ -170,14 +203,58 @@ async def tests(request: Request, who=Depends(agent_of)) -> dict:
         raise HTTPException(409, "this box is not published: it has no tests")
     lib = request.app.state.registry.get(view["type"]).library()
     try:
-        return {"tests": await request.app.state.tester.rerun_passed(p.slug, lib["name"], lib["version"])}
+        results = await request.app.state.tester.rerun_passed(p.slug, lib["name"], lib["version"])
     except TestError as exc:
         raise HTTPException(409, str(exc))
+    ids = [r["id"] for r in results if "id" in r]
+    refused = [r["error"] for r in results if "id" not in r]
+    _batches(request)[(p.slug, p.box)] = {"ids": ids, "not_run": len(refused)}
+    answer: dict = {"started": len(ids)}
+    if refused:
+        answer.update(not_run=len(refused), why=_short(refused[0], ERROR_MAX))
+    return answer
 
 
-@router.get("/agent/tests/{id}")
-async def get_test(id: int, request: Request, who=Depends(agent_of)) -> dict:
-    """One test of the box's published version, as run_box_tests started it: how it ended."""
+async def _batch_rows(request: Request, p) -> tuple[list[dict], int]:
+    batch = _batches(request).get((p.slug, p.box))
+    if batch is None:
+        raise HTTPException(404, "no box tests started since TeamAI started: run_box_tests first")
+    rows = [await request.app.state.run_store.test_get(i) for i in batch["ids"]]
+    return [r for r in rows if r is not None], batch["not_run"]
+
+
+@router.get("/agent/tests/summary")
+async def test_summary(request: Request, who=Depends(agent_of)) -> dict:
+    """How the latest batch stands: passed, failed, error and running, then waiting (for the
+    owner) and not_run (refused or rejected) when there are any."""
+    rows, not_run = await _batch_rows(request, who[0])
+    count = {s: sum(r["status"] == s for r in rows) for s in ("passed", "failed", "error", "running", "waiting")}
+    not_run += sum(r["status"] == "rejected" for r in rows)
+    out = {k: count[k] for k in ("passed", "failed", "error", "running")}
+    if count["waiting"]:
+        out["waiting"] = count["waiting"]
+    if not_run:
+        out["not_run"] = not_run
+    return out
+
+
+@router.get("/agent/tests/failures")
+async def test_failures(request: Request, who=Depends(agent_of)) -> dict:
+    """The latest batch's failed tests, by which outputs failed, and its errors, by their last line."""
+    rows, _ = await _batch_rows(request, who[0])
+    out = []
+    for r in rows:
+        if r["status"] == "failed":
+            out.append({"id": r["id"], "failed": [c.get("output") for c in r.get("checks") or [] if not c.get("ok")]})
+        elif r["status"] == "error":
+            out.append({"id": r["id"], "error": _last_line(r.get("error"))})
+    return {"failures": out}
+
+
+@router.get("/agent/tests/{id}/failure")
+async def test_failure(id: int, request: Request, who=Depends(agent_of)) -> dict:
+    """One test of the box's published version: its failing checks (values cut to ACTUAL_MAX), its
+    error, the last LOG_LINES of its log. Never the spec, the passing checks or the sites."""
     p = who[0]
     try:
         row = await request.app.state.tester.get(id)
@@ -191,7 +268,17 @@ async def get_test(id: int, request: Request, who=Depends(agent_of)) -> dict:
     if lib is None or not isinstance(target, dict) or target.get("library") != {
             "name": lib["name"], "version": lib["version"]}:
         raise HTTPException(403, f"test {id} is not a test of box {p.box}")
-    return row
+    out: dict = {"id": id, "status": row["status"]}
+    failing = [{"output": c.get("output"), "expected": _short(c.get("expected")), "actual": _short(c.get("actual")),
+                **({"note": _short(c["note"])} if c.get("note") else {})}
+               for c in row.get("checks") or [] if not c.get("ok")]
+    if failing:
+        out["checks"] = failing
+    if row.get("error"):
+        out["error"] = _short(row["error"], ERROR_MAX * 4)
+    if row.get("log"):
+        out["log"] = "\n".join(_short(ln, ACTUAL_MAX) for ln in row["log"].splitlines()[-LOG_LINES:])
+    return out
 
 
 @router.post("/agent/runs/{run_id}/services/{node}/restart", status_code=202)

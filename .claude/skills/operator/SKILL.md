@@ -222,6 +222,10 @@ a capability, in this order: use an existing library node (`get_library`),
 else propose a new version of one (`propose_node` with `replaces`), else a new
 node. `propose_code` is a separate case: it asks approval for the code of a
 Python node you already saved in the graph, whose code is not yet approved.
+Inside a box, name the inner node by its path (`b1.render`), as the canvas
+warning does: a box (a group or a master node) never runs, so a proposal
+naming the box itself is refused with the paths that wait. A node wired to
+Storage also waits for the wiring itself: propose it the same way.
 
 - **The case.** `why` (at least 200 characters, one paragraph) says the goal,
   what is missing, how the graph changes, and what you already tried. The
@@ -531,17 +535,21 @@ the Claude Code Operator.
   nothing to emit or mark done for it, and it may carry no live run.
   Use exactly the `subagent_type` the wake names, never another workflow's box agent, and
   never one remembered from an earlier wake: an approved change to the agent's instructions or
-  profile gives it a new name, and an older name of the same box runs the old instructions. A
-  new name reaches your session only from your next turn: if `Agent` answers that the type is
-  not found, end the turn and hand the wake over in the next one. Start a fresh agent for each
+  profile gives it a new name, and an older name of the same box runs the old instructions. Claude
+  Code lists a new agent file only within a few seconds, so the harness holds a box wake until
+  the box's current file is ten seconds old. If `Agent` still answers that the type is not
+  found, end the turn and hand the wake over in the next one. Start a fresh agent for each
   wake rather than resuming an earlier one: a resumed agent keeps the instructions it started
   with. Errors
   and connections reach you rate limited: the first at once, then a summary at most once a
   minute (connections every five minutes, with up to five sample addresses).
-- **What the agent can do.** Every agent reads its box's runs, logs, inside, service logs and test results (`get_test` with an id `run_box_tests` gave).
+- **What the agent can do.** Every agent reads its box's runs, logs, inside and service logs.
   Beyond that it holds only the actions of its profile: `rerun_step`, `run_tests`,
   `restart_service`, `stop_service`. The harness checks each call against the profile as
-  stored then, whatever the agent's instructions say.
+  stored then, whatever the agent's instructions say. `run_tests` also brings three short
+  reads of the latest batch: `test_summary` (counts), `list_failures` (which tests failed, by
+  output or error line) and `get_test_failure` (one test's failing checks, cut short). A
+  test's full record never reaches the agent: a big box's would fill its context.
 - **The agent reports back.** Anything beyond its profile comes to you in its report. Never
   do it on your own: propose it (a code or setting change with `propose_code`, a new port
   with `propose_sites`).

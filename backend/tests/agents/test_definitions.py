@@ -177,6 +177,22 @@ async def test_a_box_agent_added_back_gets_a_fresh_token_in_the_same_file(svc):
     assert tok.read_text() != first and svc.tokens.resolve(tok.read_text()).box == "a"
 
 
+async def test_a_new_definition_settles_after_a_few_seconds(svc):
+    _running(svc, "claude_code")
+    now = [100.0]
+    svc.box_files.clock = lambda: now[0]
+    assert svc.box_files.settle_in("orders", "a") == 0  # never written: nothing to wait for
+    await svc.box_files.sync("orders", _wf(a=BoxAgent(profile="watch")))
+    assert svc.box_files.settle_in("orders", "a") == definitions.SETTLE_S
+    now[0] += 4
+    await svc.box_files.sync("orders", _wf(a=BoxAgent(profile="watch")))  # unchanged: not rewritten
+    assert svc.box_files.settle_in("orders", "a") == definitions.SETTLE_S - 4
+    now[0] += definitions.SETTLE_S
+    assert svc.box_files.settle_in("orders", "a") == 0
+    await svc.box_files.sync("orders", _wf(a=BoxAgent(profile="watch", instructions="new")))
+    assert svc.box_files.settle_in("orders", "a") == definitions.SETTLE_S
+
+
 def test_a_long_versioned_name_keeps_both_hashes_within_the_limit():
     name = agent_name("s" * 70, "a", "abc123")
     assert len(name) <= definitions.NAME_MAX

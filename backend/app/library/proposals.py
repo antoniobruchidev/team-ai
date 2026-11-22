@@ -1658,10 +1658,19 @@ class ProposalService:
             wf = self.workflow_store.load(slug)
         except (FileNotFoundError, ValueError):
             raise ProposalError(f"no workflow {slug}")
+        saved = wf
         inside = not any(n.id == proposal.node_id for n in wf.nodes)
         wf, node = self._code_node(wf, proposal.node_id)
         if node is None:
             raise ProposalError(f"no node {proposal.node_id} in the saved workflow")
+        if graph_of(node, self.registry) is not None:
+            # A box never runs: a run unpacks it, and the gate reads its inner nodes' texts. An
+            # approval of the box's own wiring would let nothing through (ticket 38).
+            waiting = sorted(p for p in self.code_gate.unapproved_paths(saved, self.registry)
+                             if p.startswith(node.id + SEP))
+            raise ProposalError(f"node {node.id} is a box: it never runs, its inner nodes do. "
+                                + (f"Propose the code of each that waits: {', '.join(waiting)}" if waiting
+                                   else "None of them waits for approval"))
         try:
             node_type = self.registry.get(node.type)
             config = self.registry.parse_config(node.type, node.config)

@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import shutil
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -23,6 +24,9 @@ AGENTS_DIR = REPO / ".claude" / "agents" / "teamai"
 SERVER = "harness_box"
 TOOLS = f"mcp__{SERVER}__*"  # the spike: only the wildcard is accepted in tools:
 NAME_MAX = 64
+# Claude Code sees a new agent file "within a few seconds" (docs, sub-agents): a box wake waits
+# this long after its box's definition was written, or it names a type the session lacks yet.
+SETTLE_S = 10.0
 
 
 def agent_name(slug: str, box: str, version: str = "") -> str:
@@ -120,6 +124,13 @@ class BoxAgentFiles:
         self.lock = lock
         self._agents_dir = agents_dir
         self._names: dict[tuple[str, str], str] = {}  # (slug, box) -> the name its file was written under
+        self._written: dict[tuple[str, str], float] = {}  # (slug, box) -> when its current file was written
+        self.clock: Callable[[], float] = time.monotonic
+
+    def settle_in(self, slug: str, box: str) -> float:
+        """Seconds until the session lists the box's current agent type (0: it does, or none)."""
+        at = self._written.get((slug, box))
+        return 0.0 if at is None else max(0.0, SETTLE_S - (self.clock() - at))
 
     def name(self, slug: str, box: str) -> str:
         """The agent type a wake hands work to: the versioned name of the file written last."""
@@ -204,12 +215,15 @@ class BoxAgentFiles:
                 tmp = folder / f".{versioned}.tmp"
                 files.write_private_text(tmp, render(*args, **kw, version=version), 0o644)  # no secret in it
                 os.replace(tmp, target)  # whole, for the session's hot reload
+                self._written[(slug, box)] = self.clock()
             self._names[(slug, box)] = versioned
 
     def remove(self, slug: str) -> None:
         self.tokens.revoke_boxes(slug)
         for key in [k for k in self._names if k[0] == slug]:
             del self._names[key]
+        for key in [k for k in self._written if k[0] == slug]:
+            del self._written[key]
         for d in (self.agents_dir / slug, self._tokens_dir(slug)):
             if d.is_dir() and not d.is_symlink():
                 shutil.rmtree(d, ignore_errors=True)
@@ -218,6 +232,7 @@ class BoxAgentFiles:
         """At boot: no box agent outlives the backend."""
         self.tokens.revoke_all_boxes()
         self._names.clear()
+        self._written.clear()
         if self.agents_dir.is_dir():
             shutil.rmtree(self.agents_dir, ignore_errors=True)
         for d in self.operator_root.glob("*/agents"):
