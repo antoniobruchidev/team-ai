@@ -23,7 +23,7 @@ from app.nodes.base import Quote
 from app.nodes.registry import Registry
 from app.package.home import TEAMAI_HEALTH, PackageHome, PackageSettings
 from app.package.jobs import PackageRunStore
-from app.posting import DirectPoster
+from app.package.outbox import HEALTH, Outbox, OutboxPoster, make_sender, new_post_id
 from app.providers.catalog import Catalog
 from app.providers.keys import KeySource
 from app.services.catalog import ServiceCatalog
@@ -93,9 +93,10 @@ class Engine:
     run_store: PackageRunStore
     keys: KeySource
     manager: PackageRunManager
-    # Told of a run that failed outside a node ({run_id, node, error}): an interrupted one. Task 8
-    # points it at the outbox; a failing one is logged.
+    # Told of a run that failed outside a node ({run_id, node, error}): an interrupted one. open_engine
+    # points it at the outbox.
     on_failure: Callable[[dict], Awaitable[None]] = field(default=_no_failure)
+    outbox: Outbox | None = None
 
     async def report_failure(self, run_id: str | None, node: str | None, error: str) -> None:
         try:
@@ -140,9 +141,9 @@ def _read_json(path: Path) -> Any:
         raise EngineError(f"{path.name} cannot be read: {exc}") from None
 
 
-async def open_engine(archive: Path, home: Path, *, sandbox=None) -> Engine:
+async def open_engine(archive: Path, home: Path, *, sandbox=None, transport=None) -> Engine:
     """Open the extracted archive (the `teamai-package` folder) with its home. `sandbox`: one already
-    started (tests); otherwise it is started here. Raises EngineError when it cannot run."""
+    started (tests); otherwise it is started here; `transport`: for the outbox's sends (tests). Raises EngineError when it cannot run."""
     if sys.version_info < MIN_PYTHON:
         raise EngineError(f"a package needs Python {'.'.join(map(str, MIN_PYTHON))} or newer")
     archive = Path(archive).resolve()
@@ -180,7 +181,8 @@ async def open_engine(archive: Path, home: Path, *, sandbox=None) -> Engine:
         manager = PackageRunManager(registry, run_store, catalog, keys, services)
         manager.code_gate = FrozenGate(manifest.get("code_hashes", []))
         manager.settings = settings
-        manager.poster = DirectPoster(place.destinations)  # Task 8 puts the outbox here
+        outbox = Outbox(run_store, make_sender(place, package, transport))
+        manager.poster = OutboxPoster(outbox)
         wf, issues = validate(wf, registry, for_run=True)
         errors = [i for i in issues if i.level == "error"]
         if errors:
@@ -189,8 +191,32 @@ async def open_engine(archive: Path, home: Path, *, sandbox=None) -> Engine:
     except BaseException:
         await run_store.close()
         raise
-    return Engine(archive=archive, home=place, package=package, manifest=manifest, workflow=wf,
-                  settings=settings, registry=registry, run_store=run_store, keys=keys, manager=manager)
+    engine = Engine(archive=archive, home=place, package=package, manifest=manifest, workflow=wf,
+                    settings=settings, registry=registry, run_store=run_store, keys=keys, manager=manager,
+                    outbox=outbox)
+    engine.on_failure = lambda failure: _queue_failure(engine, failure)
+    previous = manager.on_node_failed
+
+    async def on_node_failed(live, event):
+        if previous is not None:
+            await previous(live, event)
+        await engine.report_failure(live.run_id, event.node_id, str(event.payload.get("error")))
+
+    manager.on_node_failed = on_node_failed
+    return engine
+
+
+async def _queue_failure(engine: Engine, failure: dict) -> None:
+    """A failure goes to TeamAI through the outbox, its row's id the post id."""
+    if engine.package.teamai is None:
+        log.warning("run %s failed (%s) and teamai is not set, so it is not reported", failure["run_id"],
+                    failure["error"])
+        return
+    post_id = new_post_id("f")
+    await engine.outbox.add("failure", HEALTH, {
+        "kind": "failure", "id": post_id, "at": engine.outbox.clock(), "run_id": failure["run_id"],
+        "node": failure["node"], "error": failure["error"],
+    }, post_id)
 
 
 def missing_setup(engine: Engine) -> list[str]:

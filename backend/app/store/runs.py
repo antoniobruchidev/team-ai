@@ -160,6 +160,11 @@ CREATE INDEX IF NOT EXISTS package_jobs_state ON package_jobs (state, received_a
 CREATE TABLE IF NOT EXISTS package_post_ids (
     post_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, destination TEXT NOT NULL, post_id TEXT NOT NULL,
+    body TEXT NOT NULL, created_at REAL NOT NULL, next_at REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT
+);
 """
 
 
@@ -1573,6 +1578,38 @@ class RunStore:
             await self.db.rollback()
             raise
         return cur.rowcount
+
+    @_serialized
+    async def outbox_add(self, kind: str, destination: str, body: Any, post_id: str, now: float) -> int:
+        """A new row to send at once. A heartbeat replaces any pending heartbeat, in the same commit."""
+        try:
+            if kind == "heartbeat":
+                await self.db.execute("DELETE FROM outbox WHERE kind = 'heartbeat'")
+            cur = await self.db.execute(
+                "INSERT INTO outbox (kind, destination, post_id, body, created_at, next_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (kind, destination, post_id, json.dumps(body), now, now))
+            await self.db.commit()
+        except BaseException:
+            await self.db.rollback()
+            raise
+        return cur.lastrowid
+
+    @_serialized
+    async def outbox_rows(self) -> list[dict]:
+        """Every row, oldest first."""
+        async with self.db.execute("SELECT * FROM outbox ORDER BY created_at, id") as cur:
+            return [{**dict(r), "body": json.loads(r["body"])} for r in await cur.fetchall()]
+
+    @_serialized
+    async def outbox_delete(self, id: int) -> None:
+        await self.db.execute("DELETE FROM outbox WHERE id = ?", (id,))
+        await self.db.commit()
+
+    @_serialized
+    async def outbox_failed(self, id: int, next_at: float, error: str) -> None:
+        await self.db.execute("UPDATE outbox SET tries = tries + 1, next_at = ?, last_error = ? WHERE id = ?",
+                              (next_at, error, id))
+        await self.db.commit()
 
     @staticmethod
     def _job(row) -> dict:

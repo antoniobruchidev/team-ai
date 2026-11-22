@@ -30,6 +30,7 @@ from pathlib import Path  # noqa: E402
 from app.package.engine import EngineError, missing_setup, open_engine  # noqa: E402
 from app.package.home import PackageHome  # noqa: E402
 from app.package.jobs import JobQueue  # noqa: E402
+from app.package.outbox import heartbeat_forever  # noqa: E402
 from app.package.server import parse_listen, serve  # noqa: E402
 from app.store.runs import RunStore  # noqa: E402
 
@@ -54,6 +55,8 @@ async def _serve(archive: Path, home: Path) -> int:
         except ValueError as exc:
             print(f"teamai-package: {exc}", file=sys.stderr)
             return 2
+        background = [asyncio.create_task(engine.outbox.run_forever(), name="package-outbox"),
+                      asyncio.create_task(heartbeat_forever(engine), name="package-heartbeat")]
         jobs = JobQueue(engine, engine.package.max_runs, engine.package.max_queued)
         await jobs.start()
         stop = asyncio.Event()
@@ -73,6 +76,9 @@ async def _serve(archive: Path, home: Path) -> int:
             server.cancel()
             await asyncio.gather(server, return_exceptions=True)
             await jobs.close()
+            for task in background:
+                task.cancel()
+            await asyncio.gather(*background, return_exceptions=True)
         return 0
     finally:
         await engine.close()
