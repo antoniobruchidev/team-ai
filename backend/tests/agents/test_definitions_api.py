@@ -69,3 +69,25 @@ def test_an_approved_group_proposal_moves_the_files_and_tokens(flow, operator):
     assert sorted(_md(flow)) == sorted([before, moved])  # b1's old file stays, its token revoked (ticket 36)
     assert tokens.resolve(old) is None
     assert tokens.box_paths("flow") == [f"{outer}.b1"]
+
+
+def test_narrowing_a_profile_only_a_step_uses_rewrites_its_file_at_once(flow):
+    import yaml
+
+    assert flow.put("/api/agent-profiles/seer", json={"actions": [], "tools": ["web", "files"]}).status_code == 200
+    wf = flow.get("/api/workflows/flow").json()["workflow"]
+    wf["nodes"].append({"id": "judge", "type": "agent_step", "config": {"profile": "seer", "instructions": "x"}})
+    assert flow.put("/api/workflows/flow", json=wf).status_code == 200
+    box_files = flow.app.state.operator.box_files
+    before = box_files.name("flow", "judge")
+    assert before.startswith(definitions.agent_name("flow", "judge", kind="step") + "-")
+
+    def tools(name):
+        head = _md(flow)[name][4:].partition("\n---\n")[0]
+        return yaml.safe_load(head)["tools"]
+
+    assert "WebFetch" in tools(before) and "Read" in tools(before)
+    assert flow.put("/api/agent-profiles/seer", json={"actions": [], "tools": ["files"]}).status_code == 200
+    after = box_files.name("flow", "judge")
+    assert after != before
+    assert tools(after) == "mcp__harness_step__*, Edit, Glob, Grep, Read, Write"

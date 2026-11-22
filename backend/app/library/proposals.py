@@ -12,7 +12,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
 
-from app.agents.profiles import Profile, ProfileStore, box_agent_uses, sync_profile_users
+from app.agents.profiles import Profile, ProfileStore, agent_step_uses, box_agent_uses, sync_profile_users
 from app.api.limits import LimitsRequest, ceiling_problem
 from app.engine.boxes import GROUP_TYPE, LIBRARY_PREFIX, SEP, InnerGraph, UnpackError, graph_of, group, unpack
 from app.engine.graph import BoxAgent, Node, Workflow, slugify, validate
@@ -1278,8 +1278,8 @@ class ProposalService:
         return self.profiles.lock
 
     async def _profile_saved(self, name: str) -> None:
-        """The files of every box agent using profile `name` follow its change."""
-        await sync_profile_users(self.workflow_store, name, self._saved)
+        """The files of every box agent and agent step using profile `name` follow its change."""
+        await sync_profile_users(self.workflow_store, name, self._saved, self.registry)
 
     async def _submit_profile(self, slug: str, proposal: ProfileProposal) -> dict:
         if self.profiles is None:
@@ -1307,10 +1307,13 @@ class ProposalService:
             await self._profile_saved(new.name)
             return {"id": id, "status": "approved"}
         uses = box_agent_uses(self.workflow_store, new.name)
-        slugs = sorted({s for s, _ in uses})
+        steps = agent_step_uses(self.workflow_store, new.name, self.registry)
+        slugs = sorted({s for s, _ in uses + steps})
         was = "a new profile" if old is None else ", ".join(old.actions) or "read only"
-        used = (f"Used by {len(uses)} box agent{'' if len(uses) == 1 else 's'}, in: "
-                f"{clip(', '.join(slugs), FOLDER_MAX)}. " if uses else "Used by no box agent. ")
+        counts = [f"{len(found)} {what}{'' if len(found) == 1 else 's'}"
+                  for found, what in ((uses, "box agent"), (steps, "agent step")) if found]
+        used = (f"Used by {' and '.join(counts)}, in: {clip(', '.join(slugs), FOLDER_MAX)}. "
+                if counts else "Used by no box agent. ")
         head = (f"wants profile {new.name} to allow: {', '.join(new.actions) or 'read only'} (was: {was}). "
                 f"{used}Why: ")
         # the escalation puts `[slug] ` before the text; the Why is cut, never an action

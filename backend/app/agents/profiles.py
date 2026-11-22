@@ -57,10 +57,29 @@ def box_agent_uses(store, name: str) -> list[tuple[str, str]]:
     return uses
 
 
-async def sync_profile_users(store, name: str, sync) -> None:
+def agent_step_uses(store, name: str, registry) -> list[tuple[str, str]]:
+    """(slug, step path) of every agent step whose configured profile is `name` in the stored
+    workflows, inside groups and published masters (whose inner steps run too)."""
+    from app.engine.boxes import agent_steps
+
+    uses = []
+    for row in store.list():
+        try:
+            wf = store.load(row["slug"])
+        except (OSError, ValueError):
+            continue
+        uses.extend((row["slug"], path) for path, node in agent_steps(wf, registry).items()
+                    if isinstance(node.config, dict) and node.config.get("profile") == name)
+    return uses
+
+
+async def sync_profile_users(store, name: str, sync, registry=None) -> None:
     """After a change to profile `name`, `sync(slug, wf)` (async) for every stored workflow whose
-    box agents use it, so their files follow the profile."""
-    for slug in sorted({slug for slug, _ in box_agent_uses(store, name)}):
+    box agents, or (with a `registry`) agent steps, use it, so their files follow the profile."""
+    slugs = {slug for slug, _ in box_agent_uses(store, name)}
+    if registry is not None:
+        slugs |= {slug for slug, _ in agent_step_uses(store, name, registry)}
+    for slug in sorted(slugs):
         try:
             wf = store.load(slug)
         except (OSError, ValueError):

@@ -147,7 +147,10 @@ def test_a_deleted_profile_is_403_and_the_step_keeps_waiting(client):
     _profile(client)
     _flow(client)
     run_id = _waiting(client)
-    assert client.delete("/api/agent-profiles/think").status_code in (200, 204)
+    # the API refuses to delete a profile a step uses; the store's own delete stands for a lost one
+    r = client.delete("/api/agent-profiles/think")
+    assert (r.status_code, r.json()["detail"]) == (409, "profile think is used by agent step judge of flow")
+    client.portal.call(client.app.state.profiles.delete, "think")
     for r in (client.get(f"/api/agent/step/{run_id}", headers=_h(client)),
               client.post(f"/api/agent/step/{run_id}/answer", headers=_h(client), json={"answer": "x"})):
         assert (r.status_code, r.json()["detail"]) == (403, "profile think does not exist")
@@ -182,3 +185,32 @@ def test_a_step_inside_a_group_is_reached_by_its_path(client):
     assert client.get(f"/api/agent/step/{run_id}", headers=_h(client, "g")).status_code == 403
     r = client.post(f"/api/agent/step/{run_id}/answer", headers=_h(client, "g.judge"), json={"answer": "ok"})
     assert r.status_code == 200
+
+
+def test_a_step_inside_a_published_master_waits_under_its_path(client, monkeypatch):
+    from app.engine import boxes
+    from app.engine.boxes import agent_steps
+    from tests.library.test_master_nodes import _NoEnvs, master, publish
+
+    # Publishing refuses an agent step inside a master today (IN_TESTED_BOX); the run's path is
+    # what is checked here, so the refusal is lifted for this test.
+    monkeypatch.setattr(boxes, "IN_TESTED_BOX", (*boxes.IN_TESTED_BOX, "agent_step"))
+    _profile(client)
+    client.app.state.library_envs = client.app.state.proposals.envs = _NoEnvs()
+    graph = {"nodes": [{**_step(), "position": {"x": 0, "y": 0}}], "edges": [],
+             "inputs": [{"name": "text", "type": "text", "targets": [["judge", "input"]]}],
+             "outputs": [{"name": "out", "type": "text", "node": "judge", "port": "answer"}]}
+    key = publish(client, master("judged", graph)).type_key
+    save(client, "flow", [{"id": "t", "type": "text", "config": {"text": "hi"}}, {"id": "m", "type": key}],
+         [edge(1, "t", "text", "m", "text"), edge(2, "m", "out", "goal", "result")])
+    wf = client.app.state.workflow_store.load("flow")
+    assert list(agent_steps(wf, client.app.state.registry)) == ["m.judge"]
+    run_id = _waiting(client)
+    body = client.get(f"/api/runs/{run_id}").json()
+    assert [e["node_id"] for e in body["events"] if e["type"] == "agent_step_waiting"] == ["m.judge"]
+    got = client.get(f"/api/agent/step/{run_id}", headers=_h(client, "m.judge"))
+    assert got.status_code == 200, got.text
+    assert got.json()["inputs"] == {"input": "hi"} and got.json()["step"] == "m.judge"
+    r = client.post(f"/api/agent/step/{run_id}/answer", headers=_h(client, "m.judge"), json={"answer": "ok"})
+    assert r.status_code == 200
+    assert wait_status(client, run_id, "completed", "failed")["run"]["status"] == "completed"
