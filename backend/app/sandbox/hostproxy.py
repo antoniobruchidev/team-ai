@@ -73,6 +73,35 @@ def _barred(address, blocked: set) -> bool:
             or any(address in net for net in _NETS if net.version == address.version))
 
 
+class NotPublic(Exception):
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+async def public_address(host: str, *, resolve: Callable[[str], Awaitable[list[str]]],
+                         blocked: Callable[[], Awaitable[list[str]]]) -> str:
+    """The first address `host` resolves to, once every one of them is out on the internet: none on
+    this machine (`blocked`), its networks, loopback, multicast or unspecified. NotPublic says why not."""
+    try:
+        barred = {a for a in map(_address, await asyncio.wait_for(blocked(), RESOLVE_TIMEOUT_S)) if a is not None}
+    except Exception:
+        raise NotPublic("this machine's addresses are not known") from None
+    try:
+        resolved = list(await asyncio.wait_for(resolve(host), RESOLVE_TIMEOUT_S))
+    except TimeoutError:
+        raise NotPublic(f"cannot resolve {host}") from None
+    except Exception:
+        raise NotPublic(f"{host} does not resolve") from None
+    if not resolved:
+        raise NotPublic(f"{host} does not resolve")
+    for text in resolved:
+        address = _address(text)
+        if address is None or _barred(address, barred):
+            raise NotPublic(f"{host} resolves to an address on this machine or network")
+    return resolved[0]
+
+
 def _parse_head(head: bytes) -> tuple[str, str]:
     """The method and target of the request line; _Refused 400 when the head is not a well-formed request."""
     try:
@@ -262,22 +291,9 @@ class HostProxy:
     async def _check_addresses(self, host: str) -> str:
         """The first resolved address of the host, once every one of them is out on the internet."""
         try:
-            blocked = {a for a in map(_address, await asyncio.wait_for(self._blocked(), RESOLVE_TIMEOUT_S)) if a is not None}
-        except Exception:
-            raise _Refused("403 Forbidden", "this machine's addresses are not known") from None
-        try:
-            resolved = list(await asyncio.wait_for(self._resolve(host), RESOLVE_TIMEOUT_S))
-        except TimeoutError:
-            raise _Refused("403 Forbidden", f"cannot resolve {host}") from None
-        except Exception:
-            raise _Refused("403 Forbidden", f"{host} does not resolve") from None
-        if not resolved:
-            raise _Refused("403 Forbidden", f"{host} does not resolve")
-        for text in resolved:
-            address = _address(text)
-            if address is None or _barred(address, blocked):
-                raise _Refused("403 Forbidden", f"{host} resolves to an address on this machine or network")
-        return resolved[0]
+            return await public_address(host, resolve=self._resolve, blocked=self._blocked)
+        except NotPublic as refused:
+            raise _Refused("403 Forbidden", refused.reason) from None
 
     @staticmethod
     async def _answer(writer: StreamWriter, status: str, reason: str) -> None:

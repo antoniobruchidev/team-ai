@@ -24,6 +24,7 @@ from app.nodes.registry import Registry
 from app.package.home import TEAMAI_HEALTH, PackageHome, PackageSettings
 from app.package.jobs import PackageRunStore
 from app.package.outbox import ERROR_MAX, HEALTH, RUN_OK, Outbox, OutboxPoster, make_sender, new_post_id
+from app.package.steps import StepAgents, read_profiles
 from app.providers.catalog import Catalog
 from app.providers.keys import KeySource
 from app.services.catalog import ServiceCatalog
@@ -98,6 +99,7 @@ class Engine:
     # points it at the outbox.
     on_failure: Callable[[dict], Awaitable[None]] = field(default=_no_failure)
     outbox: Outbox | None = None
+    step_agents: StepAgents | None = None  # answers the agent steps; open_engine sets it
 
     async def report_failure(self, run_id: str | None, node: str | None, error: str | None) -> None:
         try:
@@ -107,6 +109,8 @@ class Engine:
 
     async def close(self) -> None:
         try:
+            if self.step_agents is not None:
+                await self.step_agents.close()
             await self.manager.shutdown()
         finally:
             await self.run_store.close()
@@ -184,6 +188,10 @@ async def open_engine(archive: Path, home: Path, *, sandbox=None, transport=None
         manager.settings = settings
         outbox = Outbox(run_store, make_sender(place, package, transport))
         manager.poster = OutboxPoster(outbox)
+        try:
+            profiles = read_profiles(archive)
+        except ValueError as exc:
+            raise EngineError(f"profiles.json cannot be read: {exc}") from None
         wf, issues = validate(wf, registry, for_run=True)
         errors = [i for i in issues if i.level == "error"]
         if errors:
@@ -204,11 +212,21 @@ async def open_engine(archive: Path, home: Path, *, sandbox=None, transport=None
         await engine.report_failure(live.run_id, event.node_id, event.payload.get("error"))
 
     manager.on_node_failed = on_node_failed
+    engine.step_agents = steps = StepAgents(engine, profiles)
+    previous_waiting = manager.on_agent_step_waiting
+
+    async def on_agent_step_waiting(live, event):
+        if previous_waiting is not None:
+            await previous_waiting(live, event)
+        await steps.on_agent_step_waiting(live, event)
+
+    manager.on_agent_step_waiting = on_agent_step_waiting
     previous_finished = manager.on_run_finished
 
     async def on_run_finished(live, event):
         if previous_finished is not None:
             await previous_finished(live, event)
+        steps.run_finished(live.run_id)
         if event.payload.get("status") == "completed":  # the heartbeat's last_ok_at
             await run_store.outbox_state_set(RUN_OK, event.ts)
 

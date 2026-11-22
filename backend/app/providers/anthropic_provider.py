@@ -7,6 +7,9 @@ import anthropic
 from app.providers.base import Done, ProviderError, ProviderEvent, ProviderRequest, TextDelta, ToolCall, Usage
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+SERVER_TOOLS = {"web_search": {"type": "web_search_20260209", "name": "web_search"}}
+# A turn the API paused in its own server-tool loop is sent back as it stands, at most this many times.
+MAX_CONTINUATIONS = 5
 
 
 def _messages(req: ProviderRequest) -> list[dict]:
@@ -57,10 +60,11 @@ class AnthropicProvider:
             messages=_messages(req),
             output_config=output_config,
         )
-        if req.tools:
-            kwargs["tools"] = [
-                {"name": t.name, "description": t.description, "input_schema": t.input_schema} for t in req.tools
-            ]
+        tools = [{"name": t.name, "description": t.description, "input_schema": t.input_schema}
+                 for t in req.tools or []]
+        tools += [SERVER_TOOLS[name] for name in dict.fromkeys(req.server_tools)]
+        if tools:
+            kwargs["tools"] = tools
         if system:
             kwargs["system"] = system
         if self._fallbacks:
@@ -69,30 +73,41 @@ class AnthropicProvider:
         return kwargs
 
     async def stream(self, req: ProviderRequest) -> AsyncIterator[ProviderEvent]:
-        try:
-            async with self._client.beta.messages.stream(**self._kwargs(req)) as stream:
-                async for text in stream.text_stream:
-                    yield TextDelta(text=text)
-                final = await stream.get_final_message()
-        except anthropic.APIStatusError as e:
-            raise ProviderError(str(e), status=e.status_code) from e
-        except anthropic.APIConnectionError as e:
-            raise ProviderError(str(e), status=None) from e
-        except ValueError as e:  # the SDK could not parse a tool call's streamed input_json
-            raise ProviderError(f"malformed tool call input: {e}") from e
-        if final.stop_reason == "refusal":
-            raise ProviderError(f"refused: {getattr(final.stop_details, 'category', None)}")
+        kwargs = self._kwargs(req)
+        content: list = []  # the blocks of every paused turn, then of the last one
+        usage = Usage()
+        for continuation in range(MAX_CONTINUATIONS + 1):
+            try:
+                async with self._client.beta.messages.stream(**kwargs) as stream:
+                    async for text in stream.text_stream:
+                        yield TextDelta(text=text)
+                    final = await stream.get_final_message()
+            except anthropic.APIStatusError as e:
+                raise ProviderError(str(e), status=e.status_code) from e
+            except anthropic.APIConnectionError as e:
+                raise ProviderError(str(e), status=None) from e
+            except ValueError as e:  # the SDK could not parse a tool call's streamed input_json
+                raise ProviderError(f"malformed tool call input: {e}") from e
+            if final.stop_reason == "refusal":
+                raise ProviderError(f"refused: {getattr(final.stop_details, 'category', None)}")
+            content += final.content
+            usage = Usage(
+                input_tokens=usage.input_tokens + final.usage.input_tokens,
+                output_tokens=usage.output_tokens + final.usage.output_tokens,
+                cache_write_tokens=usage.cache_write_tokens
+                + (getattr(final.usage, "cache_creation_input_tokens", None) or 0),
+                cache_read_tokens=usage.cache_read_tokens + (getattr(final.usage, "cache_read_input_tokens", None) or 0),
+            )
+            if final.stop_reason != "pause_turn" or continuation == MAX_CONTINUATIONS:
+                break
+            # A server tool's loop paused: the paused turn goes back as it is, and the API resumes it.
+            kwargs = {**kwargs, "messages": [*kwargs["messages"], {"role": "assistant", "content": final.content}]}
         yield Done(
-            text="".join(b.text for b in final.content if b.type == "text"),
-            usage=Usage(
-                input_tokens=final.usage.input_tokens,
-                output_tokens=final.usage.output_tokens,
-                cache_write_tokens=getattr(final.usage, "cache_creation_input_tokens", None) or 0,
-                cache_read_tokens=getattr(final.usage, "cache_read_input_tokens", None) or 0,
-            ),
+            text="".join(b.text for b in content if b.type == "text"),
+            usage=usage,
             stop_reason=final.stop_reason,
             model=final.model,
             tool_calls=[
-                ToolCall(id=b.id, name=b.name, arguments=b.input) for b in final.content if b.type == "tool_use"
+                ToolCall(id=b.id, name=b.name, arguments=b.input) for b in content if b.type == "tool_use"
             ],
         )
