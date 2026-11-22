@@ -18,6 +18,7 @@ from app.engine.graph import Node, Workflow, _is_back_edge, slugify
 from app.engine.scheduler import Scheduler
 from app.engine.wiring import MIN_FREE_BYTES, storage_wiring, texts_for_node, wire_mount  # noqa: F401 - MIN_FREE_BYTES: app.api.storage imports it here
 from app.nodes.base import network_text, NodeError, NodeType, Port, Quote, StorageMount, ToolRefused, cut_text, tool_error
+from app.posting import Poster
 from app.nodes.registry import Registry
 from app.operator.escalation import clip, visible
 from app.providers.base import ToolSpec, Usage
@@ -222,6 +223,12 @@ class NodeContext:
         await self._m.run_store.add_usage(self.run_id, tokens_in, tokens_out, cost)
         payload = {"tokens_in": tokens_in, "tokens_out": tokens_out, "model": model, "cost": cost}
         await self._m._emit(self._live, "usage", payload, self.node_id, self.iteration)
+
+    async def post_webhook(self, destination: str, body: Any) -> dict:
+        if self._m.poster is None:
+            raise NodeError("webhook posts are not set up here")
+        post_id = f"{self.run_id}.{self.node_id}.{self.iteration or 0}"
+        return await self._m.poster.post(destination, body, post_id)
 
     def warn(self, message: str) -> None:
         warnings = self._usage_acc().setdefault("warnings", [])
@@ -456,6 +463,7 @@ class RunManager:
         self.pods: PodManager | None = None  # starts and stops RunPod pods for nodes; set by the app
         # Owns service nodes' services; set by the app. (`services` is the service price catalog.)
         self.service_manager: ServiceManager | None = None
+        self.poster: Poster | None = None  # sends Webhook posts; set by the app (a package sets an outbox)
         self._live: dict[str, _LiveRun] = {}
         self._subs: dict[str, set[asyncio.Queue]] = {}
         self._drivers: set[asyncio.Task] = set()

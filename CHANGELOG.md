@@ -18,6 +18,8 @@ Notable changes to TeamAI, in plain language. The format follows
   their secrets).
 - A webhook post may carry an `X-TeamAI-Post-Id`: a retried post with the same
   id starts nothing new and gets the first run's id.
+- A Webhook post node sends its input, signed, to a destination set in
+  Settings → Webhooks.
 
 ## [0.1.0] - 2026-11-22
 

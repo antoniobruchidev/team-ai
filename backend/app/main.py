@@ -49,6 +49,7 @@ from app.operator.replies import ReplyService
 from app.operator.telegram import NotPaired, TelegramError, TelegramService
 from app.operator.wake import WakeService
 from app.pods.manager import PodManager
+from app.posting import DirectPoster
 from app.serving.manager import ServiceManager
 from app.providers.catalog_store import CatalogStore
 from app.services.catalog import ServiceCatalog
@@ -102,6 +103,7 @@ async def lifespan(app: FastAPI):
         await app.state.proxy_server.start(settings.operator_proxy_port)
         manager = RunManager(app.state.registry, run_store, app.state.catalog, app.state.keys, app.state.service_catalog)
         manager.settings = settings
+        manager.poster = DirectPoster(app.state.destinations)
         wake = WakeService(run_store, Bus())
         manager.on_operator_woken = wake.on_operator_woken
         manager.on_operator_answered = wake.on_operator_answered
