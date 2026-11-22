@@ -79,6 +79,8 @@ def parse_listen(entry: str) -> tuple[str, int]:
     host, sep, port = entry.rpartition(":")
     if not sep or not host or (":" in host and not (host.startswith("[") and host.endswith("]"))):
         raise ValueError(f'listen entry "{entry}" is not host:port')
+    if not host.strip("[]").strip() or any(c.isspace() for c in host):
+        raise ValueError(f'listen entry "{entry}" is not host:port')
     if not (port.isascii() and port.isdigit()):
         raise ValueError(f'listen entry "{entry}" is not host:port')
     if not (1 <= int(port) <= 65535 or entry.endswith(":0")):  # port 0 picks a free port: trial runs, tests

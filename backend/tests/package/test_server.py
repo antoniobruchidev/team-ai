@@ -204,7 +204,7 @@ async def test_serve_listens_on_every_socket_and_stops(package, home):
             await task
 
 
-@pytest.mark.parametrize("entry", ["7450", ":7450", "127.0.0.1:abc", "127.0.0.1:99999", "[::1]", "::1:80", ":", "h:-1"])
+@pytest.mark.parametrize("entry", ["7450", ":7450", "127.0.0.1:abc", "127.0.0.1:99999", "[::1]", "::1:80", ":", "h:-1", "[]:7450", " :7450"])
 def test_bad_listen_entries_are_refused(entry):
     with pytest.raises(ValueError, match="listen entry"):
         parse_listen(entry)
