@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from app.agents.profiles import Profile
 from app.engine.runner import RunNotLive
 from app.library.tester import MAX_INPUT_BYTES
+from app.nodes.base import NodeError
 from app.nodes.builtin.agent_step import AgentStepConfig, check_answer
 from app.package.agent_loop import AgentDone, AgentTool, ToolFailed, run_agent
 from app.package.agent_tools import profile_tools
@@ -31,17 +32,34 @@ NO_ANSWER = "the package's agent gave no valid answer for {path}"
 STEP_TIMEOUT_S = 30 * 60  # one step's whole agent run
 
 
+def _single_name(name: str) -> bool:
+    return isinstance(name, str) and name not in ("", ".", "..") and ".." not in name \
+        and "/" not in name and "\0" not in name
+
+
 def scratch_folder(data_dir: Path, run_id: str, path: str) -> Path:
-    return data_dir / "scratch" / run_id / path
+    """`data/scratch/<run_id>/<step path>`. NodeError unless both are single safe names and the folder
+    lands inside data/scratch (links resolved)."""
+    if not (_single_name(run_id) and _single_name(path)):
+        raise NodeError(f"no scratch folder for run {run_id!r}, step {path!r}: not a plain name")
+    root = (data_dir / "scratch").resolve()
+    folder = root / run_id / path
+    if not folder.resolve().is_relative_to(root):
+        raise NodeError(f"the scratch folder of step {path} would be outside {root}")
+    return folder
 
 
 async def prune_scratch(data_dir: Path, store) -> None:
     """Remove the scratch folder of every run runs.sqlite no longer holds. The folders are listed before
-    the runs are read, so a run started meanwhile, folder and all, is among those read."""
+    the runs are read, so a run started meanwhile, folder and all, is among those read. Never raises for
+    the files: a folder that cannot be listed or removed is logged."""
     root = data_dir / "scratch"
     try:
         names = await asyncio.to_thread(lambda: [e.name for e in os.scandir(root)])
     except FileNotFoundError:
+        return
+    except OSError:
+        log.exception("the scratch folders in %s cannot be listed", root)
         return
     gone = set(names) - await store.run_ids()
     if gone:
@@ -56,6 +74,8 @@ def _remove(root: Path, names: list[str]) -> None:
                 shutil.rmtree(path)  # never follows a link out
             else:
                 path.unlink()
+        except FileNotFoundError:
+            log.debug("the scratch of run %s was already gone", name)
         except OSError:
             log.exception("the scratch of run %s was not removed", name)
 

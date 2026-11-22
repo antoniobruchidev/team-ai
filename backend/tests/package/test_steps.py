@@ -13,6 +13,7 @@ from app.agents.profiles import Profile
 from app.package import agent_tools, jobs as jobs_mod, steps as steps_mod
 from app.package.agent_loop import AgentTool, ToolFailed, run_agent
 from app.package.agent_tools import _PublicOnly, checked_address, fetch_url, file_tools, profile_tools
+from app.nodes.base import NodeError
 from app.package.home import PackageHome
 from app.providers.anthropic_provider import AnthropicProvider
 from app.providers.base import Done, Message, ProviderRequest, ToolCall, ToolSpec, Usage
@@ -369,3 +370,46 @@ async def test_a_pruned_run_takes_its_scratch_with_it(step_package, home, monkey
         scratch = engine.home.data_dir / "scratch"
         assert os.listdir(scratch) == [run_ids[-1]]
         assert (scratch / run_ids[-1] / "step" / "notes.txt").read_text() == "n"
+
+
+# ---- fix round 2
+
+def test_scratch_folder_takes_plain_names_inside_scratch(tmp_path):
+    expected = tmp_path.resolve() / "scratch" / "r-1" / "group.step"
+    assert steps_mod.scratch_folder(tmp_path, "r-1", "group.step") == expected
+    for run_id, path in (("..", "step"), ("r/x", "step"), ("", "step"), ("r", ""), ("r", "../x"), ("r", "a/b"),
+                         ("r", "a..b"), ("r", ".")):
+        with pytest.raises(NodeError, match="not a plain name"):
+            steps_mod.scratch_folder(tmp_path, run_id, path)
+    (tmp_path / "scratch").mkdir()
+    (tmp_path / "elsewhere").mkdir()
+    os.symlink(tmp_path / "elsewhere", tmp_path / "scratch" / "r-link")
+    with pytest.raises(NodeError, match="outside"):
+        steps_mod.scratch_folder(tmp_path, "r-link", "step")
+
+
+async def test_prune_scratch_logs_and_goes_on(tmp_path, monkeypatch, caplog):
+    class Store:
+        async def run_ids(self):
+            return {"kept"}
+
+    scratch = tmp_path / "scratch"
+    for name in ("kept", "gone", "stuck"):
+        (scratch / name).mkdir(parents=True)
+    real = steps_mod.shutil.rmtree
+
+    def rmtree(path, *args, **kwargs):
+        if path.name == "stuck":
+            raise PermissionError("no")
+        real(path, *args, **kwargs)
+
+    monkeypatch.setattr(steps_mod.shutil, "rmtree", rmtree)
+    await steps_mod.prune_scratch(tmp_path, Store())
+    assert sorted(os.listdir(scratch)) == ["kept", "stuck"]
+    assert "the scratch of run stuck was not removed" in caplog.text
+    scratch.chmod(0)
+    try:
+        await steps_mod.prune_scratch(tmp_path, Store())  # an unlistable folder is logged, not raised
+    finally:
+        scratch.chmod(0o700)
+    assert "cannot be listed" in caplog.text

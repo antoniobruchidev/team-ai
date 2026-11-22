@@ -40,12 +40,12 @@ HALF_CLOSED_S = 60.0  # how long the other direction may still flow once one sid
 _NETS = [ipaddress.ip_network(n) for n in [
     *LAN_V4, *LAN_V6, "127.0.0.0/8", "::1/128", "0.0.0.0/8",
     "240.0.0.0/4", "255.255.255.255/32", "198.18.0.0/15", "192.0.0.0/24",  # reserved, broadcast, benchmarking
+    "64:ff9b:1::/48",  # local-use NAT64: never globally reachable, whatever prefix length it embeds with
 ]]
-# IPv6 ranges that carry an IPv4 address, judged as that address too: NAT64 and IPv4-compatible (the
-# last 32 bits), and the local-use NAT64 /48 (RFC 6052: bits 48-63 and 72-87). 6to4 and mapped are read
-# by ipaddress itself; Teredo is refused outright (its IPv4 is obfuscated and it tunnels anywhere).
+# IPv6 ranges that carry an IPv4 address in their last 32 bits, judged as that address too: NAT64 and
+# IPv4-compatible. 6to4 and mapped are read by ipaddress itself; Teredo is refused outright (its IPv4 is
+# obfuscated and it tunnels anywhere).
 _LAST_32 = [ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("::/96")]
-_NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
 _TOKEN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 _HOST = re.compile(r"^[A-Za-z0-9_.-]{1,254}$")
 
@@ -79,9 +79,6 @@ def _embedded_v4(address: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None
         return address.sixtofour
     if any(address in net for net in _LAST_32):
         return ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
-    if address in _NAT64_LOCAL:
-        packed = address.packed
-        return ipaddress.IPv4Address(packed[6:8] + packed[9:11])
     return None
 
 

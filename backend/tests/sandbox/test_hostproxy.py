@@ -191,7 +191,8 @@ async def test_allowed_host_resolving_to_private_address_is_refused(tmp_path, up
                                      "fe80::1", "::ffff:10.0.0.1", "::", "not-an-address",
                                      "240.0.0.1", "255.255.255.255", "198.18.0.1", "192.0.0.8",
                                      "2002:7f00:1::", "2002:a00:1::1", "64:ff9b::a00:1", "64:ff9b::7f00:1",
-                                     "64:ff9b:1:a00:1:100::", "::10.0.0.1", "::127.0.0.1", "2001:0:4136:e378::1"])
+                                     "64:ff9b:1:a00:1:100::", "64:ff9b:1:cb00:71:300:a00:1", "::10.0.0.1",
+                                     "::127.0.0.1", "2001:0:4136:e378::1"])
 async def test_every_blocked_category_is_refused(tmp_path, upstream, address):
     proxy, sock = await _proxy(tmp_path, upstream, table={"example.com": [address]})
     try:
@@ -204,7 +205,7 @@ async def test_every_blocked_category_is_refused(tmp_path, upstream, address):
 
 async def test_documentation_addresses_count_as_public(tmp_path, upstream):
     table = {"example.com": ["192.0.2.1", "198.51.100.2", "203.0.113.3", "2001:db8::4",
-                             "2002:cb00:7103::", "64:ff9b::cb00:7103", "64:ff9b:1:cb00:71:300::"]}
+                             "2002:cb00:7103::", "64:ff9b::cb00:7103"]}
     proxy, sock = await _proxy(tmp_path, upstream, table=table)
     try:
         reader, writer, status = await _ask(sock, _connect("example.com:443"))
