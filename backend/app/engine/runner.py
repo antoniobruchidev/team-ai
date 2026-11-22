@@ -18,7 +18,7 @@ from app.engine.graph import Node, Workflow, _is_back_edge, slugify
 from app.engine.scheduler import Scheduler
 from app.engine.wiring import MIN_FREE_BYTES, storage_wiring, texts_for_node, wire_mount  # noqa: F401 - MIN_FREE_BYTES: app.api.storage imports it here
 from app.nodes.base import network_text, NodeError, NodeType, Port, Quote, StorageMount, ToolRefused, cut_text, tool_error
-from app.posting import Poster
+from app.posting import Poster, make_post_id
 from app.nodes.registry import Registry
 from app.operator.escalation import clip, visible
 from app.providers.base import ToolSpec, Usage
@@ -227,7 +227,7 @@ class NodeContext:
     async def post_webhook(self, destination: str, body: Any) -> dict:
         if self._m.poster is None:
             raise NodeError("webhook posts are not set up here")
-        post_id = f"{self.run_id}.{self.node_id}.{self.iteration or 0}"
+        post_id = make_post_id(self.run_id, self.node_id, self.iteration or 0)
         return await self._m.poster.post(destination, body, post_id)
 
     def warn(self, message: str) -> None:

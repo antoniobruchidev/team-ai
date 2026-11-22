@@ -10,7 +10,8 @@ import app.posting
 from app.engine.runner import NodeContext
 from app.nodes.base import NodeError
 from app.nodes.builtin.webhook_post import WebhookPost
-from app.posting import DirectPoster
+from app.hooks_common import POST_ID_RE
+from app.posting import DirectPoster, make_post_id
 from app.webhooks import sign
 
 URL = "https://hooks.example.test/orders"
@@ -153,3 +154,45 @@ def test_end_to_end_into_teamai_webhook(client):
     assert target_run["run"]["status"] == "completed"
     got = next(e for e in target_run["events"] if e["type"] == "node_finished" and e["node_id"] == "hook")
     assert got["payload"]["outputs"]["body"] == {"hello": "world"}
+
+
+@pytest.mark.parametrize("node_id", ["has space", "caf\u00e9-\u2603", "n" * 200, "a" * 120])
+def test_post_ids_always_fit(node_id):
+    assert POST_ID_RE.fullmatch(make_post_id("run7", node_id, 3))
+
+
+def test_post_id_is_plain_for_a_plain_node_and_distinct_for_cleaned_ones():
+    assert make_post_id("run7", "n1", 0) == "run7.n1.0"
+    a, b = make_post_id("run7", "a b", 0), make_post_id("run7", "a?b", 0)
+    assert a != b and a == make_post_id("run7", "a b", 0)
+
+
+@respx.mock
+@pytest.mark.parametrize("status", [408, 429])
+async def test_408_and_429_retry(status):
+    route = respx.post(URL).respond(status, text="slow down")
+    with pytest.raises(NodeError, match=str(status)):
+        await _run(_ctx(DirectPoster(Store())))
+    assert route.call_count == 3
+
+
+@respx.mock
+@pytest.mark.parametrize("body", [float("nan"), {"x": object()}])
+async def test_a_body_that_is_not_json_fails_the_node(body):
+    route = respx.post(URL).respond(202, json={})
+    with pytest.raises(NodeError, match="^the body is not JSON$"):
+        await _run(_ctx(DirectPoster(Store())), body=body)
+    assert route.call_count == 0
+
+
+@respx.mock
+async def test_a_retry_keeps_the_id_and_re_signs(monkeypatch):
+    route = respx.post(URL).mock(side_effect=[httpx.Response(500), httpx.Response(202, json={})])
+    clock = iter([1_000_000.0, 1_000_005.0])
+    monkeypatch.setattr(app.posting, "time", SimpleNamespace(time=lambda: next(clock)))
+    await _run(_ctx(DirectPoster(Store())))
+    first, second = (c.request for c in route.calls)
+    assert first.headers["X-TeamAI-Post-Id"] == second.headers["X-TeamAI-Post-Id"]
+    assert first.headers["X-TeamAI-Timestamp"] != second.headers["X-TeamAI-Timestamp"]
+    for req in (first, second):
+        assert req.headers["X-TeamAI-Signature"] == sign(SECRET, req.headers["X-TeamAI-Timestamp"], req.content)

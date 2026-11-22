@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import re
 import time
 from typing import Any, Protocol
 
@@ -13,11 +15,24 @@ from app.webhooks import sign
 
 TIMEOUT_S = 30
 TRIES = 3
-RETRY_WAITS_S = (1, 2, 4)
+RETRY_WAITS_S = (1, 2)  # between the tries
+RETRY_STATUSES = frozenset({408, 429})
+_UNSAFE = re.compile(r"[^A-Za-z0-9._:-]")
+POST_ID_MAX = 128
 
 
 async def _wait(seconds: float) -> None:
     await asyncio.sleep(seconds)
+
+
+def make_post_id(run_id: str, node_id: str, iteration: int) -> str:
+    """`<run>.<node>.<iteration>`, always a valid post id: an odd or long node id is cleaned and hashed."""
+    part = _UNSAFE.sub("_", node_id)
+    post_id = f"{run_id}.{part}.{iteration}"
+    if part != node_id or len(post_id) > POST_ID_MAX:
+        part = f"{part[:40]}-h{hashlib.sha256(node_id.encode()).hexdigest()[:10]}"
+        post_id = f"{run_id}.{part}.{iteration}"
+    return post_id
 
 
 class Poster(Protocol):
@@ -26,7 +41,10 @@ class Poster(Protocol):
 
 def build_post(destination: dict, body: Any, post_id: str, now: float) -> tuple[bytes, dict[str, str]]:
     """The raw body and the headers of one post, signed with the destination's secret."""
-    raw = json.dumps(body, separators=(",", ":")).encode()
+    try:
+        raw = json.dumps(body, separators=(",", ":"), allow_nan=False).encode()
+    except (TypeError, ValueError):
+        raise NodeError("the body is not JSON") from None
     timestamp = str(int(now))
     headers = {
         "Content-Type": "application/json",
@@ -66,6 +84,6 @@ class DirectPoster:
                         return {}
                     return reply if isinstance(reply, dict) else {}
                 problem = f"{destination} answered {r.status_code}: {r.text[:200]}"
-                if r.status_code < 500:  # the receiver refused it; sending again will not change that
+                if r.status_code < 500 and r.status_code not in RETRY_STATUSES:  # refused: sending again will not change that
                     break
         raise NodeError(problem)
