@@ -12,6 +12,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
 
+from app.nodes.builtin.agent_step import AgentStepConfig
 from app.agents.profiles import Profile, ProfileStore, agent_step_uses, box_agent_uses, sync_profile_users
 from app.api.limits import LimitsRequest, ceiling_problem
 from app.engine.boxes import GROUP_TYPE, LIBRARY_PREFIX, SEP, InnerGraph, UnpackError, graph_of, group, unpack
@@ -870,6 +871,11 @@ class ProposalService:
                                     spec=inner.spec, test_id=proposal.test_id)
             inner_lines += (f"Inside: {_flat(inner.path, TITLE_MAX)} ({_flat(inner.label, TITLE_MAX)}): "
                             + self._node_facts(node, folders.get(inner.path, ""), draft=inner.draft))
+        for path, step in self.tester.agent_steps(spec).items():
+            profile = await self._profile(AgentStepConfig.model_validate(step.config).profile)
+            inner_lines += (f"Inside: {_flat(path, TITLE_MAX)} (agent step \"{_flat(step.title, TITLE_MAX)}\"): "
+                            f"profile {profile.name} ({', '.join(profile.tools) or 'no tools'}), "
+                            f"{len(profile.actions)} actions. ")
         moves = ""
         if proposal.box is not None:
             moves = (f"In this workflow: box {_flat(box, TITLE_MAX)} moves to {plan['pair']} v{plan['version']}; "

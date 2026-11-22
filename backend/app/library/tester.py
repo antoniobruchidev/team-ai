@@ -233,15 +233,15 @@ class Tester:
         walk(spec.graph, "")
         return found
 
-    def _agent_steps(self, spec: MasterSpec) -> dict[str, AgentStepConfig]:
-        """Path inside the box -> config of every agent step in it, through groups and boxes."""
-        found: dict[str, AgentStepConfig] = {}
+    def agent_steps(self, spec: MasterSpec) -> dict[str, Node]:
+        """Path inside the box -> node of every agent step in it, through groups and boxes."""
+        found: dict[str, Node] = {}
 
         def walk(graph: InnerGraph, prefix: str) -> None:
             for node in graph.nodes:
                 path = f"{prefix}{node.id}"
                 if node.type == "agent_step":
-                    found[path] = AgentStepConfig.model_validate(node.config)
+                    found[path] = node
                 elif node.type == GROUP_TYPE:
                     walk(InnerGraph.model_validate(node.config), path + SEP)
                 elif node.type.startswith(LIBRARY_PREFIX):
@@ -254,7 +254,7 @@ class Tester:
 
     def _check_agent_answers(self, request: TestRequest, spec: MasterSpec) -> None:
         """A box test names each agent step's answer, and each one fits what the step outputs."""
-        steps = self._agent_steps(spec)
+        steps = {p: AgentStepConfig.model_validate(n.config) for p, n in self.agent_steps(spec).items()}
         for path in request.agent_answers:
             if path not in steps:
                 raise TestError(f"{path} is not an agent step of this box")

@@ -678,3 +678,38 @@ def test_a_draft_row_carries_its_grants(lib, operator):
     [row] = lib.get(f"/api/proposals/{r.json()['id']}").json()["drafts"]
     assert row["limits"].startswith("limits: memory") and row["time_limit"] == "Time limit: 9 min"
     assert row["services"] == []
+
+
+def _keeper(client):
+    r = client.put("/api/agent-profiles/keeper", json={"actions": ["run_tests", "stop_service"], "tools": ["web"]})
+    assert r.status_code == 200, r.text
+
+
+def _step(id_="judge"):
+    return n(id_, "agent_step", title="Judge", config={"profile": "keeper", "instructions": "judge"})
+
+
+def _step_graph(box_node):
+    return {"nodes": [n("up", "lib:shout@1", title="Up"), box_node], "edges": [],
+            "inputs": [{"name": "text", "type": "text", "targets": [["up", "text"], [box_node["id"], "input"]]}],
+            "outputs": [{"name": "out", "type": "text", "node": "up", "port": "out"}]}
+
+
+def test_a_master_page_lists_each_inner_agent_step(lib, operator):
+    _keeper(lib)
+    flow_with_box(lib, n("b", "group", title="Loud", config=one("lib:shout@1")))
+    r = propose(operator, lib, master(_step_graph(_step())), box="b")
+    assert r.status_code == 201, r.text
+    assert ('Inside: judge (agent step "Judge"): profile keeper (web), 2 actions. ') in _page(lib)
+
+
+def test_an_agent_step_in_a_nested_published_box_shows_its_full_path(lib, operator):
+    _keeper(lib)
+    inner = publish(lib, master(_step_graph(_step()), name="inner"))
+    outer = {"nodes": [n("m", inner.type_key, title="M"), n("up", "lib:shout@1", title="Up")], "edges": [],
+             "inputs": [{"name": "text", "type": "text", "targets": [["up", "text"], ["m", "text"]]}],
+             "outputs": [{"name": "out", "type": "text", "node": "up", "port": "out"}]}
+    flow_with_box(lib, n("b", "group", title="Loud", config=one("lib:shout@1")))
+    r = propose(operator, lib, master(outer), box="b")
+    assert r.status_code == 201, r.text
+    assert 'Inside: m.judge (agent step "Judge"): profile keeper (web), 2 actions. ' in _page(lib)
