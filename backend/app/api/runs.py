@@ -68,9 +68,9 @@ async def start_run(slug: str, body: StartRequest, request: Request) -> dict:
     return (await launch_run(request, slug, body)).model_dump()
 
 
-async def launch_run(request: Request, slug: str, body: StartRequest):
+async def launch_run(request: Request, slug: str, body: StartRequest, types: dict | None = None):
     """Start a run of the stored workflow as POST /workflows/{slug}/runs does, refusals included; the
-    new run's record."""
+    new run's record. types: node types this run alone sees (a webhook's given body)."""
     try:
         wf = request.app.state.workflow_store.load(slug)
     except FileNotFoundError:
@@ -89,7 +89,7 @@ async def launch_run(request: Request, slug: str, body: StartRequest):
     if services is not None and any(services.has_services(live.run_id) for live in _manager(request).live_runs(slug)):
         raise HTTPException(409, "a run of this workflow is serving: stop it first")
     try:
-        return await _manager(request).start(wf, **body.model_dump())
+        return await _manager(request).start(wf, **body.model_dump(), types=types)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 

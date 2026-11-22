@@ -9,7 +9,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agent, agent_profiles, agent_steps, boxes, build, codespaces, github, library, limits, login, models, nodes, operator, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
+from app.api import agent, agent_profiles, agent_steps, boxes, build, codespaces, github, hooks, library, limits, login, models, nodes, operator, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
 from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate, node_texts
@@ -406,6 +406,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(ws.router)
     app.include_router(operator.ws_router)
     app.include_router(login.router)
+    app.include_router(hooks.router)  # no token: the signature is a post's identity
     login.hide_url_tokens()
 
     @app.get("/api/sandbox", dependencies=[Depends(principal)])

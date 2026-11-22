@@ -1,0 +1,191 @@
+"""POST /hooks/<name>: a signed post starts the webhook's workflow with the posted body."""
+
+import json
+import time
+
+import pytest
+
+from app.webhooks import WEBHOOK_MAX_BYTES, sign
+from runs_helpers import save, start, wait_status
+from serving_fake import Serve
+
+HOOK = {"id": "hook", "type": "webhook_input", "config": {}}
+
+
+def _hook(client, name="orders", slug="flow", enabled=True):
+    r = client.put(f"/api/webhooks/{name}", json={"slug": slug, "enabled": enabled})
+    assert r.status_code == 200, r.text
+    return r.json()["secret"]
+
+
+def _setup(client, name="orders", nodes=(HOOK,)):
+    save(client, "Flow", list(nodes), [])
+    return _hook(client, name)
+
+
+def _signed(secret, raw, ts=None):
+    ts = str(int(time.time())) if ts is None else str(ts)
+    return {"X-TeamAI-Timestamp": ts, "X-TeamAI-Signature": sign(secret, ts, raw),
+            "Content-Type": "application/json"}
+
+
+def _post(client, name, raw, headers):
+    """Posted without the owner token the test client carries: the route needs none."""
+    saved = client.headers.pop("Authorization")
+    try:
+        return client.post(f"/hooks/{name}", content=raw, headers=headers)
+    finally:
+        client.headers["Authorization"] = saved
+
+
+def _logged(client, name="orders"):
+    for w in client.get("/api/webhooks").json()["webhooks"]:
+        if w["name"] == name:
+            return [(p["status"], p["outcome"], p["run_id"]) for p in w["posts"]]
+    raise AssertionError(f"no webhook {name}")
+
+
+def _body_of_run(client, run_id):
+    body = wait_status(client, run_id, "completed", "failed", "stopped")
+    assert body["run"]["status"] == "completed", body["run"]
+    done = next(e for e in body["events"] if e["type"] == "node_finished" and e["node_id"] == "hook")
+    return done["payload"]["outputs"]["body"]
+
+
+def _runs(client):
+    return client.get("/api/runs").json()
+
+
+def test_a_signed_post_starts_a_run_whose_input_is_the_body(client):
+    secret = _setup(client)
+    raw = json.dumps({"order": 7, "items": ["a", "b"]}).encode()
+    r = _post(client, "orders", raw, _signed(secret, raw))
+    assert r.status_code == 202, r.text
+    run_id = r.json()["run_id"]
+    assert _body_of_run(client, run_id) == {"order": 7, "items": ["a", "b"]}
+    assert _logged(client) == [(202, "started", run_id)]
+
+
+def test_the_raw_bytes_are_signed(client):
+    secret = _setup(client)
+    raw = b'{ "b":1,  "a":[2] }'
+    r = _post(client, "orders", raw, _signed(secret, raw))
+    assert r.status_code == 202, r.text
+    assert _body_of_run(client, r.json()["run_id"]) == {"b": 1, "a": [2]}
+
+
+def test_a_non_object_json_body_is_passed_as_is(client):
+    secret = _setup(client)
+    raw = b"[1, 2]"
+    r = _post(client, "orders", raw, _signed(secret, raw))
+    assert r.status_code == 202, r.text
+    assert _body_of_run(client, r.json()["run_id"]) == [1, 2]
+
+
+RAW = b'{"x": 1}'
+
+
+def _no_headers(secret, other):
+    return {}
+
+
+def _malformed_hex(secret, other):
+    return {**_signed(secret, RAW), "X-TeamAI-Signature": "sha256=zz" + "0" * 62}
+
+
+def _other_secret(secret, other):
+    return _signed(other, RAW)
+
+
+def _old(secret, other):
+    return _signed(secret, RAW, int(time.time()) - 301)
+
+
+def _future(secret, other):
+    return _signed(secret, RAW, int(time.time()) + 301)
+
+
+@pytest.mark.parametrize("headers", [_no_headers, _malformed_hex, _other_secret, _old, _future])
+def test_each_bad_signature_is_401_and_starts_nothing(client, headers):
+    secret = _setup(client)
+    other = _hook(client, "other")
+    r = _post(client, "orders", RAW, headers(secret, other))
+    assert r.status_code == 401 and r.json()["detail"] == "bad signature"
+    assert _runs(client) == []
+    assert _logged(client) == [(401, "bad signature", None)]
+
+
+def test_an_oversized_body_is_413(client):
+    secret = _setup(client)
+    raw = b'"' + b"x" * WEBHOOK_MAX_BYTES + b'"'
+    r = _post(client, "orders", raw, _signed(secret, raw))
+    assert r.status_code == 413 and r.json()["detail"] == "a webhook body is at most 256 KB"
+    assert _runs(client) == []
+    assert _logged(client) == [(413, "a webhook body is at most 256 KB", None)]
+
+
+def test_a_body_of_exactly_the_cap_is_accepted(client):
+    secret = _setup(client)
+    raw = b'"' + b"x" * (WEBHOOK_MAX_BYTES - 2) + b'"'
+    r = _post(client, "orders", raw, _signed(secret, raw))
+    assert r.status_code == 202, r.text
+
+
+def test_an_off_webhook_is_403_after_the_signature(client):
+    secret = _setup(client)
+    client.put("/api/webhooks/orders", json={"slug": "flow", "enabled": False})
+    r = _post(client, "orders", RAW, {})
+    assert r.status_code == 401
+    r = _post(client, "orders", RAW, _signed(secret, RAW))
+    assert r.status_code == 403 and r.json()["detail"] == "webhook is off"
+    assert _runs(client) == []
+    assert _logged(client) == [(403, "webhook is off", None), (401, "bad signature", None)]
+
+
+@pytest.mark.parametrize("raw", [b"not json {", b"NaN", b"\xff"])
+def test_a_body_that_is_not_json_is_400(client, raw):
+    secret = _setup(client)
+    r = _post(client, "orders", raw, _signed(secret, raw))
+    assert r.status_code == 400 and r.json()["detail"] == "the body is not JSON"
+    assert _runs(client) == []
+    assert _logged(client) == [(400, "the body is not JSON", None)]
+
+
+def test_an_unknown_webhook_is_404_and_not_logged(client):
+    _setup(client)
+    r = _post(client, "nope", RAW, {})
+    assert r.status_code == 404 and r.json()["detail"] == "no such webhook"
+    assert _logged(client) == []
+
+
+def test_a_serving_run_gives_409_and_is_logged(client):
+    client.app.state.registry.register(Serve())
+    secret = _setup(client, nodes=(HOOK, {"id": "srv", "type": "serve", "config": {}}))
+    run = start(client, "flow")
+    wait_status(client, run["id"], "serving")
+    r = _post(client, "orders", RAW, _signed(secret, RAW))
+    assert r.status_code == 409 and r.json()["detail"] == "a run of this workflow is serving: stop it first"
+    assert _logged(client) == [(409, "a run of this workflow is serving: stop it first", None)]
+    assert client.post(f"/api/runs/{run['id']}/services/srv/stop").status_code == 202
+    wait_status(client, run["id"], "completed", "failed", "stopped")
+
+
+def test_a_workflow_that_lost_its_webhook_input_gives_409(client):
+    secret = _setup(client)
+    wf = client.get("/api/workflows/flow").json()
+    wf = wf.get("workflow", wf)
+    wf["nodes"] = [n for n in wf["nodes"] if n["type"] != "webhook_input"]
+    assert client.put("/api/workflows/flow", json=wf).status_code == 200
+    r = _post(client, "orders", RAW, _signed(secret, RAW))
+    assert r.status_code == 409 and r.json()["detail"] == "workflow flow has no Webhook input"
+    assert _runs(client) == []
+    assert _logged(client) == [(409, "workflow flow has no Webhook input", None)]
+
+
+def test_no_token_is_needed_and_a_token_does_not_help(client):
+    secret = _setup(client)
+    owner = {"Authorization": client.headers["Authorization"]}
+    r = client.post("/hooks/orders", content=RAW, headers={**owner, **_signed("wrong", RAW)})
+    assert r.status_code == 401 and r.json()["detail"] == "bad signature"
+    r = _post(client, "orders", RAW, _signed(secret, RAW))  # no token at all
+    assert r.status_code == 202, r.text
