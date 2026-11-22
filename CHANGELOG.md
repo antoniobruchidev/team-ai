@@ -6,6 +6,11 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A Webhook input node gives a run the body posted to its webhook; started any
+  other way, it gives its sample.
+
 ## [0.1.0] - 2026-11-22
 
 The first release. What TeamAI does today:
