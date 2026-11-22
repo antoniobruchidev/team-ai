@@ -22,6 +22,21 @@ class AgentStepConfig(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+def check_answer(config: AgentStepConfig, value: Any) -> str | None:
+    """None when `value` fits the step's output, else why not: text needs a string; json needs a
+    JSON value, matching the schema when one is set (its first error)."""
+    if config.output == "text":
+        return None if isinstance(value, str) else "a text output needs a string answer"
+    if config.schema_ is None:
+        return None
+    try:
+        Draft202012Validator.check_schema(config.schema_)
+    except SchemaError as e:  # validate reports a broken schema; nothing can fit it
+        return f"schema is not a valid JSON Schema: {e.message}"
+    error = next(iter(Draft202012Validator(config.schema_).iter_errors(value)), None)
+    return None if error is None else error.message
+
+
 class AgentStep(NodeType):
     family = "agent"
     name = "agent_step"

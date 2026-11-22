@@ -55,7 +55,7 @@ class _Session:
 class OperatorService:
     def __init__(self, settings: Settings, tokens: TokenStore, run_store: RunStore, launcher: Launcher,
                  agents: Callable[[str], OperatorAgent] | None = None, wake=None, replies=None,
-                 proxy=None, workflows=None):
+                 proxy=None, workflows=None, registry=None):
         self.settings = settings
         self.workflows = workflows  # the WorkflowStore a Start reads its box agents from; None: none
         self.wake = wake  # WakeService; None: no wakes are pushed
@@ -71,8 +71,9 @@ class OperatorService:
         self._sessions: dict[str, _Session] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         # Each box agent of a running Claude Code Operator as a subagent file with its own token.
+        # So is each agent step (`registry` opens published masters to find theirs).
         self.box_files = BoxAgentFiles(settings, tokens, ProfileStore(run_store), self._operator_root(),
-                                       running=self._runs_claude_code, lock=self._lock)
+                                       running=self._runs_claude_code, lock=self._lock, registry=registry)
 
     def _operator_root(self) -> Path:
         return self.settings.operator_dir or self.settings.tokens_dir / "operator"
@@ -131,15 +132,16 @@ class OperatorService:
         s = self.session_for(slug)
         return s is not None and s.agent.name == "claude_code"
 
-    async def _write_box_files(self, slug: str) -> None:
-        """At a Claude Code launch, before the CLI starts: the box agents of the stored workflow."""
+    async def _write_box_files(self, slug: str) -> set[str]:
+        """At a Claude Code launch, before the CLI starts: the box agents and agent steps of the
+        stored workflow. Answers the tools (`web`, `files`) its agent steps' profiles hold."""
         wf = None
         if self.workflows is not None:
             try:
                 wf = self.workflows.load(slug)
             except (OSError, ValueError):
                 log.warning("operator %s: workflow not loaded; no box agents", slug)
-        await self.box_files.write(slug, wf)
+        return await self.box_files.write(slug, wf)
 
     def process(self, slug: str) -> PtyProcess | None:
         s = self._live(slug)

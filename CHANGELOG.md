@@ -28,6 +28,8 @@ The first release. What TeamAI does today:
 - An Agent step node hands its inputs to an agent of the Operator and outputs its answer.
 - A permission profile can also list the Claude Code tools its agent may use: web
   search and fetch, and files in its scratch folder.
+- Each agent step gets its own agent, which reaches only its own step and has
+  only the tools its profile allows.
 - A draft node's test can bring a service the catalog lacks. It waits for the
   owner's approval, its page lists the new sites, and once approved the draft
   reaches them.

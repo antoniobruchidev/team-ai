@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agent, agent_profiles, boxes, build, codespaces, github, library, limits, login, models, nodes, operator, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tests, tickets, voice, workflows, ws
+from app.api import agent, agent_profiles, agent_steps, boxes, build, codespaces, github, library, limits, login, models, nodes, operator, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tests, tickets, voice, workflows, ws
 from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate, node_texts
@@ -131,7 +131,7 @@ async def lifespan(app: FastAPI):
         app.state.operator = OperatorService(settings, app.state.tokens, run_store, Launcher(),
                                              wake=wake, replies=app.state.replies,
                                              proxy=(app.state.proxy_grants, app.state.proxy_server),
-                                             workflows=app.state.workflow_store)
+                                             workflows=app.state.workflow_store, registry=app.state.registry)
         await app.state.operator.clear_leftovers()
         box_wakes = BoxWakes(wake, load=app.state.workflow_store.load,
                              running=app.state.operator.box_files.running,
@@ -372,7 +372,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.voice_busy = set()
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)
     app.state.preview_tasks = {}
-    for module in (workflows, agent, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, build, codespaces, storage, settings_models, settings_services):
+    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, build, codespaces, storage, settings_models, settings_services):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(ws.router)
     app.include_router(operator.ws_router)

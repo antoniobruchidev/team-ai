@@ -24,6 +24,7 @@ _ALLOW = [
     "mcp__harness__get_workflow", "mcp__harness__get_node_types", "mcp__harness__get_run",
     "mcp__harness__list_runs", "mcp__harness__node_history", "mcp__harness__get_mode",
     "mcp__harness_box__*",  # a box agent's own server: the harness checks each call against its profile
+    "mcp__harness_step__*",  # an agent step's own server: it reaches only its own step
 ]
 
 
@@ -90,7 +91,10 @@ async def sudo_kill(settings: Settings, os_user: str, pid: int, sig: str = "KILL
 
 
 def write_settings(dir: Path, mode: str, tokens_dir: Path, tickets_dir: Path, perm: int = 0o600, *,
-                   mcp_config: Path, python: Path) -> Path:
+                   mcp_config: Path, python: Path, steps_dir: Path | None = None, web: bool = False,
+                   files: bool = False) -> Path:
+    """`web` and `files`: whether an agent step of the workflow has a profile with that tool, as
+    read at Start. `files` opens only `steps_dir`, which holds each waiting step's scratch folder."""
     # Claude Code reads `//path` as absolute; `/path` would be relative to the settings file.
     abs_tokens = tokens_dir.resolve()
     abs_tickets = tickets_dir.resolve()  # other workflows' tickets: closed to the operator the same way
@@ -107,8 +111,14 @@ def write_settings(dir: Path, mode: str, tokens_dir: Path, tickets_dir: Path, pe
     # -P keeps the session's cwd off sys.path: a cwd holding an `operator` package shadows the stdlib.
     hook = (f"PYTHONPATH={shlex.quote(str(BACKEND))} {shlex.quote(str(python))} "
             f"-P -m app.operator.reply_hook {shlex.quote(str(mcp_config))}")
+    allow = list(_ALLOW)
+    if web:
+        allow += ["WebSearch", "WebFetch"]
+    if files and steps_dir is not None:
+        abs_steps = steps_dir.resolve()
+        allow += [f"Read(/{abs_steps}/**)", f"Edit(/{abs_steps}/**)"]
     data = {
-        "permissions": {"allow": list(_ALLOW), "deny": deny},
+        "permissions": {"allow": allow, "deny": deny},
         "hooks": {"Stop": [{"hooks": [{"type": "command", "command": hook, "timeout": 10}]}]},
     }
     return _write_private(dir / f"settings-{mode}.json", data, perm)
