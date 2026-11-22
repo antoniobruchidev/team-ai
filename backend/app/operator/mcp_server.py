@@ -315,6 +315,10 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                  "(connections and bytes), the node's log tail, its cost and status.",
                  _schema({"id": _INT}, ("id",)), False),
     "list_tests": ("This workflow's recent tests, newest first.", _schema(), False),
+    "list_webhooks": (
+        "This workflow's webhooks: name, slug, enabled, created_at and recent posts (at, status, "
+        "outcome, run_id, count), never a secret. Read-only: only the owner makes, rotates or "
+        "deletes webhooks, in Settings.", _schema(), False),
     "propose_node": (
         "Ask the owner to approve a new library node (or a new version with replaces=<version>). "
         "Nothing runs until approved; the answer arrives as a proposal wake. test_id: a test of this "
@@ -854,6 +858,10 @@ class HarnessMcp:
 
     async def tool_get_test(self, id: int) -> dict:
         return await self._req("GET", f"/api/tests/{int(id)}")
+
+    async def tool_list_webhooks(self) -> list:
+        rows = (await self._req("GET", "/api/webhooks")).get("webhooks", [])
+        return [{k: v for k, v in row.items() if k != "secret"} for row in rows]
 
     async def tool_list_tests(self) -> list:
         return await self._req("GET", f"{self._wf_path}/tests")

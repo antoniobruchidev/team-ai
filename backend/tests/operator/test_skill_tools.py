@@ -21,3 +21,10 @@ def test_skill_has_an_agent_steps_section():
     section = text.split("## Agent steps", 1)[1].split("\n## ", 1)[0]
     for word in ("agent_step", "agent_answers", "harness_step", "get_step", "answer_step", "profile"):
         assert word in section
+
+
+def test_skill_has_a_webhooks_section():
+    text = SKILL.read_text()
+    section = text.split("## Webhooks", 1)[1].split("\n## ", 1)[0]
+    for word in ("webhook_input", "sample", "list_webhooks", "Settings"):
+        assert word in section
