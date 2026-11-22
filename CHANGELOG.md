@@ -6,6 +6,8 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-11-22
+
 The first release. What TeamAI does today:
 
 - A canvas for agentic workflows: wire goal, text, LLM, Python, loop, Storage
@@ -25,6 +27,8 @@ The first release. What TeamAI does today:
 
 ### Added
 
+- TeamAI is licensed under AGPL-3.0-only, with one added term: the interface
+  keeps a small "Built on TeamAI by Antonio Bruchi" line, on desktop and phone.
 - An Agent step node hands its inputs to an agent of the Operator and outputs its answer.
 - The canvas shows an Agent step waiting for its agent, and its Inspector picks the profile and the output (text or JSON with a schema).
 - A permission profile can also list the Claude Code tools its agent may use: web
@@ -45,3 +49,6 @@ The first release. What TeamAI does today:
 
 - A box whose inputs are not wired yet can be added to the canvas; a run still
   refuses it until it is wired.
+
+[Unreleased]: https://github.com/antoniobruchidev/team-ai/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/antoniobruchidev/team-ai/releases/tag/v0.1.0
