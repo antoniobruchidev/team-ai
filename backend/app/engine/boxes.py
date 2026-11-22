@@ -120,6 +120,28 @@ def box_agents(wf: Workflow) -> dict[str, BoxAgent]:
     return found
 
 
+def agent_steps(wf: Workflow, registry: Registry) -> dict[str, Node]:
+    """Path id -> node of every `agent_step`, at any depth. Groups and published masters are opened;
+    a box that does not parse is skipped (validate reports it)."""
+    found: dict[str, Node] = {}
+
+    def walk(nodes: list[Node], prefix: str) -> None:
+        for n in nodes:
+            path = prefix + n.id
+            if n.type == "agent_step":
+                found[path] = n
+                continue
+            try:
+                inner = graph_of(n, registry)
+            except (ValueError, ValidationError):
+                continue
+            if inner is not None:
+                walk(inner.nodes, path + SEP)
+
+    walk(wf.nodes, "")
+    return found
+
+
 def contains_itself(name: str, graph: InnerGraph, registry: Registry) -> bool:
     """Whether the box type `name` holding `graph` would hold itself, at any depth."""
     def walk(g: InnerGraph, stack: tuple[str, ...]) -> bool:
