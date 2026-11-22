@@ -19,6 +19,8 @@ VALUES = {
     "secret": "sk-secret-7f3a91c2d4e85b60",
     "destination": "dest-secret-b1e94d07a2c35f88",
     "provider": "prov-key-0c8d2e6a91f4b375",
+    "env_key": "env-key-5e2a8b13c70d94f6",
+    "webhook_secret": "hook-secret-9a4c61e0d3b72f85",
 }
 
 
@@ -41,9 +43,9 @@ def _approve(client, slug):
     client.portal.call(state.code_gate.approve, [t for _, ts in node_texts(wf, state.registry) for t in ts], "test")
 
 
-def _add_library(client, spec):
+def _add_library(client, spec, proposal=None, by="o"):
     state = client.app.state
-    version = state.library.add(spec, proposal=None, proposed_by="o", proposed_at=1, approved_by="o")
+    version = state.library.add(spec, proposal=proposal, proposed_by=by, proposed_at=1, approved_by=by)
     state.registry.register_library(library_node_type(
         version, state.library_envs, state.registry, state.secrets, state.service_catalog))
     return version
@@ -53,6 +55,9 @@ def _lib_spec(name="pdf-tool", **over):
     return LibrarySpec(**{
         "name": name, "title": "T", "description": "d", "inputs": [{"name": "inp", "description": "i"}],
         "outputs": [{"name": "out"}], "effect": "read", "code": "out = 1", **over})
+
+
+HOOK = {"id": "hook", "type": "webhook_input", "config": {}}
 
 
 def _simple(client, name="Plain"):
@@ -78,6 +83,13 @@ def _extract(client, record):
     return out
 
 
+def _write(client, files, name):
+    path = client.app.state.settings.data_dir / "x" / name.replace("/", "_")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(files[ROOT + name])
+    return path
+
+
 def test_archive_has_the_layout(client):
     wf = _simple(client)
     files = _extract(client, _build(client, wf["slug"]))
@@ -91,7 +103,8 @@ def test_archive_has_the_layout(client):
     assert "{python}" in files[ROOT + "teamai-package.service"].decode()
     saved = json.loads(files[ROOT + "workflow.json"])
     assert {n["id"] for n in saved["nodes"]} >= {"operator", "hook", "t"}
-    assert files[ROOT + "config/models.yaml"] == client.app.state.settings.models_yaml.read_bytes()
+    from app.providers.catalog import Catalog
+    assert Catalog(_write(client, files, "config/models.yaml")).errors == {}
 
 
 def test_no_secret_value_in_the_archive(client):
@@ -102,6 +115,10 @@ def test_no_secret_value_in_the_archive(client):
     keys = state.settings.tokens_dir / "provider-keys"
     keys.mkdir(parents=True, exist_ok=True)
     (keys / "anthropic").write_text(VALUES["provider"])
+    state.settings.env_file.write_text(f"OPENAI_API_KEY={VALUES['env_key']}\n")
+    (state.settings.tokens_dir / "webhook-secrets.json").write_text(json.dumps({"intake": VALUES["webhook_secret"]}))
+    VALUES_ALL = [*VALUES.values(), state.tokens.owner_token(), state.tokens.remote_token(),
+                  state.tokens.issue_operator("leaky")]
     wf = _save(client, "Leaky", [
         {"id": "hook", "type": "webhook_input", "config": {}},
         {"id": "lib", "type": "lib:pdf-tool@1", "config": {}},
@@ -113,7 +130,8 @@ def test_no_secret_value_in_the_archive(client):
     assert record.manifest["secrets"] == ["LIB_SECRET"]
     files = _extract(client, record)
     assert len(files) > 20
-    for value in VALUES.values():
+    for value in VALUES_ALL:
+        assert len(value) > 16
         for name, data in files.items():
             assert value.encode() not in data, f"{name} holds a secret value"
     raw = (state.settings.data_dir / "packages" / "leaky" / "v1.tar.gz").read_bytes()
@@ -171,6 +189,107 @@ def test_masters_are_resolved_recursively(client):
     assert record.manifest["library"] == ["lib:inner@1", "lib:outer@1"]
     assert ROOT + "library/inner/v1.json" in files and ROOT + "library/outer/v1.json" in files
     assert record.manifest["secrets"] == ["INNER_KEY"]
+
+
+def test_library_files_hold_no_proposal(client):
+    from app.library.spec import LibraryVersion
+    _add_library(client, _lib_spec(), proposal={"talk": "private words"}, by="someone")
+    wf = _save(client, "Lib", [HOOK, {"id": "lib", "type": "lib:pdf-tool@1", "config": {}}])
+    _approve(client, wf["slug"])
+    raw = _extract(client, _build(client, wf["slug"]))[ROOT + "library/pdf-tool/v1.json"]
+    assert "proposal" not in json.loads(raw) and b"private words" not in raw and b"someone" not in raw
+    assert LibraryVersion.model_validate_json(raw).version == 1
+
+
+def test_models_yaml_holds_every_remote_provider_and_no_local_one(client):
+    from app.providers.catalog import Catalog
+    state = client.app.state
+    state.settings.local_models_yaml.write_text(
+        "providers:\n  mine:\n    kind: openai_compat\n    base_url: https://llm.example.com/v1\n"
+        "    api_key_env: MINE_KEY\n  home:\n    kind: openai_compat\n    base_url: http://127.0.0.1:9999/v1\n"
+        "models:\n  - {id: big, provider: mine, input_per_m: 1.5, output_per_m: 2}\n"
+        "  - {id: small, provider: home}\n")
+    state.catalog_store.reload() if hasattr(state.catalog_store, "reload") else state.catalog.replace_with(
+        Catalog(state.settings.models_yaml, state.settings.local_models_yaml))
+    wf = _simple(client)
+    raw = _extract(client, _build(client, wf["slug"]))[ROOT + "config/models.yaml"]
+    path = state.settings.data_dir / "pkg-models.yaml"
+    path.write_bytes(raw)
+    loaded = Catalog(path)
+    assert loaded.errors == {}
+    assert loaded.providers["mine"].api_key_env == "MINE_KEY" and loaded.find("mine", "big").input_per_m == 1.5
+    assert "anthropic" in loaded.providers
+    assert "home" not in loaded.providers and not any(p.local for p in loaded.providers.values())
+    assert not any(m.provider == "home" for m in loaded.models) and b"127.0.0.1" not in raw
+
+
+def test_engine_files_are_tracked_files_only(tmp_path):
+    import subprocess
+    from app.packager.build import _engine_files
+    app_dir = tmp_path / "backend" / "app"
+    app_dir.mkdir(parents=True)
+    (app_dir / "good.py").write_text("x = 1")
+    (app_dir / "tracked.env").write_text("T=1")
+    outside = tmp_path / "outside.py"
+    outside.write_text("secret = 1")
+    (app_dir / "link.py").symlink_to(outside)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "backend/app/good.py", "backend/app/tracked.env"], cwd=tmp_path, check=True)
+    (app_dir / "x.env").write_text("K=secret")
+    (app_dir / "y.py.bak").write_text("old")
+    (app_dir / "late.py").write_text("untracked")
+    names = {n for n, _ in _engine_files(app_dir)}
+    assert names == {"engine/app/good.py", "engine/app/tracked.env"}
+
+
+def test_engine_files_fall_back_to_python_suffixes_without_git(tmp_path):
+    from app.packager.build import _engine_files
+    app_dir = tmp_path / "backend" / "app"
+    (app_dir / "__pycache__").mkdir(parents=True)
+    (app_dir / "sub").mkdir()
+    (app_dir / "good.py").write_text("x = 1")
+    (app_dir / "sub" / "deep.py").write_text("x = 2")
+    (app_dir / "__pycache__" / "good.cpython-313.pyc").write_text("b")
+    (app_dir / "__pycache__" / "mod.py").write_text("c")
+    (app_dir / "x.env").write_text("K=secret")
+    (app_dir / "y.py.bak").write_text("old")
+    outside = tmp_path / "outside.py"
+    outside.write_text("secret = 1")
+    (app_dir / "link.py").symlink_to(outside)
+    assert {n for n, _ in _engine_files(app_dir)} == {"engine/app/good.py", "engine/app/sub/deep.py"}
+
+
+def test_boxed_nodes_reach_the_manifest(client):
+    state = client.app.state
+    state.destinations.put("crm", "https://hooks.example.com/in", "s")
+    assert client.put("/api/agent-profiles/watch", json={"actions": []}).status_code == 200
+    _add_library(client, _lib_spec("writer", effect="write"))
+    inner = [
+        {"id": "llm", "type": "llm_call", "config": {"provider": "anthropic", "model": "m"}},
+        {"id": "post", "type": "webhook_post", "config": {"destination": "crm"}},
+        {"id": "store", "type": "storage", "config": {"kind": "managed"}},
+        {"id": "w", "type": "lib:writer@1", "config": {}},
+    ]
+    group = {"id": "box", "type": "group", "config": {"nodes": inner, "edges": [], "inputs": [], "outputs": []},
+             "agent": {"profile": "watch", "instructions": "mind it"}}
+    wf = _save(client, "Boxed", [HOOK, group])
+    _approve(client, wf["slug"])
+    m = _build(client, wf["slug"]).manifest
+    assert m["providers"] == ["anthropic"] and m["destinations"] == ["crm"]
+    assert m["storage"] == ["box.store"] and m["writes"] == ["box.w"]
+    assert m["agents"]["boxes"] == ["box"] and m["agents"]["profiles"] == ["watch"]
+
+
+def test_a_failed_record_leaves_no_file(client, monkeypatch):
+    wf = _simple(client)
+
+    async def boom(record):
+        raise RuntimeError("db")
+
+    monkeypatch.setattr(client.app.state.run_store, "package_add", boom)
+    with pytest.raises(RuntimeError):
+        _build(client, wf["slug"])
+    assert not list((client.app.state.settings.data_dir / "packages").rglob("*.tar.gz"))
 
 
 def test_version_counts_up_and_freezes(client):

@@ -3,9 +3,11 @@ run without TeamAI. It holds names of secrets, never their values."""
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import re
+import subprocess
 import tarfile
 import time
 import tomllib
@@ -19,14 +21,18 @@ import app as app_package
 from app.agents.profiles import NAME_RE, Profile
 from app.engine.boxes import GROUP_TYPE, InnerGraph, agent_steps, box_agents, unpack
 from app.engine.codegate import code_hash, node_texts
-from app.engine.graph import Node, Workflow
+from app.engine.graph import Node, Workflow, slugify
 from app.library.spec import LibraryVersion, MasterSpec
+from app.providers.catalog import Catalog
 from app.packager.check import package_problems
 from app.packager.unit import UNIT_TEMPLATE
 
 ROOT = "teamai-package"
 FORMAT = 1
 ACTIONS_OFFERED = ["rerun_step"]
+# What the engine ships when git cannot say which files are tracked: every suffix tracked under
+# backend/app today (only Python).
+ENGINE_SUFFIXES = frozenset({".py"})
 _LIB = re.compile(r"^lib:([a-z0-9-]+)@(\d+)$")
 _REQUIREMENT = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[A-Za-z0-9,._-]+\])?")
 
@@ -47,6 +53,8 @@ class PackageRecord(BaseModel):
 
 
 def archive_path(data_dir: Path, slug: str, version: int) -> Path:
+    assert slug == slugify(slug) and slug, "a package slug is a slug"
+    assert isinstance(version, int) and version >= 1, "a package version is a positive number"
     return Path(data_dir) / "packages" / slug / f"v{version}.tar.gz"
 
 
@@ -76,6 +84,22 @@ def _library_versions(wf: Workflow, state) -> list[LibraryVersion]:
     return [found[k] for k in sorted(found)]
 
 
+def _frozen_version(v: LibraryVersion) -> dict:
+    """The spec and number; who proposed and approved it, and the proposal's talk, stay in TeamAI.
+    LibraryVersion still requires the four who/when fields, so they are blank."""
+    blank = v.model_copy(update={"proposed_by": "", "approved_by": "", "proposed_at": 0, "approved_at": 0})
+    return blank.model_dump(mode="json", exclude={"proposal"})
+
+
+def _models_yaml(catalog: Catalog) -> str:
+    """Every provider that is not on the owner's machine, with its models and prices, as Catalog
+    loads it. Key names (`api_key_env`) only: values never leave their stores."""
+    providers = {n: c.model_dump(mode="json", exclude={"name"}, exclude_none=True)
+                 for n, c in sorted(catalog.providers.items()) if not c.local}
+    models = [m.model_dump(mode="json", exclude_none=True) for m in catalog.models if m.provider in providers]
+    return yaml.safe_dump({"providers": providers, "models": models}, sort_keys=False)
+
+
 def _requirements() -> str:
     pyproject = Path(app_package.__file__).resolve().parent.parent / "pyproject.toml"
     deps = tomllib.loads(pyproject.read_text())["project"]["dependencies"]
@@ -86,12 +110,23 @@ def _requirements() -> str:
     return "\n".join(lines) + "\n"
 
 
-def _engine_files() -> list[tuple[str, Path]]:
-    app_dir = Path(app_package.__file__).resolve().parent
+def _engine_files(app_dir: Path | None = None) -> list[tuple[str, Path]]:
+    """The files of backend/app that git tracks (a stray file in the tree never ships); when git
+    cannot say, the files with a suffix in ENGINE_SUFFIXES. Symlinks and bytecode never ship."""
+    app_dir = Path(app_package.__file__).resolve().parent if app_dir is None else Path(app_dir).resolve()
+    names: list[Path] = []
+    try:
+        out = subprocess.run(["git", "-C", str(app_dir), "ls-files", "-z"], capture_output=True, timeout=30)
+        if out.returncode == 0 and out.stdout:
+            names = [app_dir / n.decode() for n in out.stdout.split(b"\0") if n]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if not names:
+        names = [p for p in app_dir.rglob("*") if p.suffix in ENGINE_SUFFIXES]
     return [
         (f"engine/app/{p.relative_to(app_dir).as_posix()}", p)
-        for p in sorted(app_dir.rglob("*"))
-        if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"
+        for p in sorted(names)
+        if p.is_file() and not p.is_symlink() and "__pycache__" not in p.parts and p.suffix != ".pyc"
     ]
 
 
@@ -158,8 +193,8 @@ async def build_package(state, slug: str, *, webhook: str | None = None) -> Pack
             "python": ">=3.12",
             "nodes": [{"path": n.id, "type": n.type} for n in flat.nodes if n.type != "operator"],
             "library": [v.type_key for v in versions],
-            "services": [{"id": sid, "sites": sorted(service_catalog.find(sid).sites)}
-                         for sid in service_ids if service_catalog.find(sid) is not None],
+            "services": [{"id": sid, "sites": sorted(info.sites)}
+                         for sid in service_ids if (info := service_catalog.find(sid)) is not None],
             "secrets": sorted(secrets),
             "providers": sorted(providers),
             "destinations": sorted(destinations),
@@ -180,17 +215,21 @@ async def build_package(state, slug: str, *, webhook: str | None = None) -> Pack
             "workflow.json": _json(wf.model_dump(mode="json")),
             "profiles.json": _json({k: p.model_dump(mode="json") for k, p in used.items()}),
             "services.yaml": _services_yaml(state, service_ids).encode(),
-            "config/models.yaml": Path(state.settings.models_yaml).read_bytes(),
+            "config/models.yaml": _models_yaml(state.catalog).encode(),
             "engine/requirements.txt": _requirements().encode(),
             "teamai-package.service": UNIT_TEMPLATE.encode(),
         }
         for v in versions:
-            files[f"library/{v.spec.name}/v{v.version}.json"] = _json(v.model_dump(mode="json"))
+            files[f"library/{v.spec.name}/v{v.version}.json"] = _json(_frozen_version(v))
         target = archive_path(state.settings.data_dir, slug, number)
-        _write_archive(target, files, _engine_files(), built_at)
+        await asyncio.to_thread(_write_archive, target, files, built_at)
         record = PackageRecord(slug=slug, version=number, revision=wf.revision, built_at=built_at,
                                size=target.stat().st_size, manifest=manifest)
-        await state.run_store.package_add(record)
+        try:
+            await state.run_store.package_add(record)
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
     return record
 
 
@@ -198,7 +237,8 @@ def _json(data) -> bytes:
     return json.dumps(data, indent=2, sort_keys=True).encode()
 
 
-def _write_archive(target: Path, files: dict[str, bytes], engine: list[tuple[str, Path]], at: float) -> None:
+def _write_archive(target: Path, files: dict[str, bytes], at: float) -> None:
+    engine = _engine_files()
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".tmp")
     try:
