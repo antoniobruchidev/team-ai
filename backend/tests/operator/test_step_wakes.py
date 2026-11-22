@@ -164,22 +164,24 @@ def _step(id, title=None, profile="think"):
 
 def _two_steps(client, profile="think"):
     nodes = [{"id": "t", "type": "text", "config": {"text": "hi"}},
-             _step("judge", "Judge", profile), _step("critic", profile=profile),
-             {"id": "py", "type": "python_code",
-              "config": {"code": "result = inputs['a'] + inputs['b']"}}]
+             _step("judge", "Judge", profile), _step("critic", profile=profile)]
     save(client, "flow", nodes, [edge(1, "t", "text", "judge", "input"), edge(2, "t", "text", "critic", "input"),
-                                 edge(3, "judge", "answer", "py", "a"), edge(4, "critic", "answer", "py", "b"),
-                                 edge(5, "py", "result", "goal", "result")])
+                                 edge(3, "judge", "answer", "goal", "result")])
+
+
+def _until(check, what, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while not check():
+        assert time.monotonic() < deadline, f"no {what}"
+        time.sleep(0.02)
 
 
 def _both_waiting(client) -> str:
+    """Both steps wait and their hooks have run: the event is stored a moment before its hook's
+    wake (and scratch folder) exist."""
     run_id = start(client, "flow")["id"]
-    body = wait_event(client, run_id, "agent_step_waiting")
-    deadline = time.monotonic() + 10
-    while (waits := {e["node_id"] for e in body["events"] if e["type"] == "agent_step_waiting"}) != {"judge", "critic"}:
-        assert time.monotonic() < deadline, f"waiting: {waits}"
-        time.sleep(0.02)
-        body = client.get(f"/api/runs/{run_id}").json()
+    wait_event(client, run_id, "agent_step_waiting")
+    _until(lambda: set(_open_steps(client, run_id)) == {"judge", "critic"}, "wake for both steps")
     return run_id
 
 
@@ -197,7 +199,6 @@ def test_a_waiting_step_wakes_and_its_answer_closes_only_its_wake(client):
     _two_steps(client)
     run_id = _both_waiting(client)
     steps = _open_steps(client, run_id)
-    assert set(steps) == {"judge", "critic"}
     assert json.loads(steps["judge"]["value_json"]) == {
         "step": "judge", "title": "Judge", "agent": client.app.state.operator.box_files.name("flow", "judge")}
     assert json.loads(steps["critic"]["value_json"])["title"] == "critic"  # no title: the last path segment
@@ -206,7 +207,7 @@ def test_a_waiting_step_wakes_and_its_answer_closes_only_its_wake(client):
     assert set(_open_steps(client, run_id)) == {"critic"}
     client.post(f"/api/runs/{run_id}/stop")
     wait_status(client, run_id, "stopped", "failed", "completed")
-    assert _open_steps(client, run_id) == {}
+    _until(lambda: _open_steps(client, run_id) == {}, "close at run end")
 
 
 def test_a_files_step_has_its_scratch_folder_while_waiting(client):
@@ -221,7 +222,7 @@ def test_a_files_step_has_its_scratch_folder_while_waiting(client):
     client.post(f"/api/agent/step/{run_id}/answer", headers=_h(client, "judge"), json={"answer": "a"})
     client.post(f"/api/agent/step/{run_id}/answer", headers=_h(client, "critic"), json={"answer": "b"})
     wait_status(client, run_id, "completed", "failed")
-    assert not (work / "steps" / run_id).exists()
+    _until(lambda: not (work / "steps" / run_id).exists(), "removal at run end")
 
 
 def test_a_step_without_files_has_no_scratch_folder(client):
@@ -231,3 +232,18 @@ def test_a_step_without_files_has_no_scratch_folder(client):
     assert not (client.app.state.operator.work_dir("flow") / "steps" / run_id).exists()
     client.post(f"/api/runs/{run_id}/stop")
     wait_status(client, run_id, "stopped", "failed", "completed")
+
+
+async def test_a_held_step_wake_of_an_ended_run_is_never_sent(store, bus, wake, clock):
+    """Nothing would close it: delivery leaves a step wake open and the re-send pass skips it."""
+    q = bus.subscribe("wake:flow")
+    box_wakes = BoxWakes(wake, load=None, running=lambda slug: True, clock=clock,
+                         settle_in=lambda slug, path: 10.0 - (clock.now - 1000.0))
+    await box_wakes.step("flow", "r1", "judge", "Judge")
+    await box_wakes.step("flow", "r2", "judge", "Judge")
+    box_wakes.drop_run("r1")  # what on_run_finished does, before the run's wakes close
+    await wake.close_run("r1", "run_finished", steps=True)
+    clock.now += 10
+    await box_wakes.flush()
+    assert [r["run_id"] for r in await store.wakes_open("flow")] == ["r2"]
+    assert [m["meta"]["run_id"] for m in _drain(q)] == ["r2"]

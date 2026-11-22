@@ -195,6 +195,7 @@ async def lifespan(app: FastAPI):
         await app.state.services.sweep()  # before any run can start a container; never raises
 
         async def on_run_finished(live, event):
+            box_wakes.drop_run(live.run_id)  # before its wakes close: a held step wake sent later stays open
             try:
                 await wake.on_run_finished(live, event)
             finally:
