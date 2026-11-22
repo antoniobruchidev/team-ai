@@ -58,6 +58,7 @@ from app.store.bus import Bus
 from app.store.runs import RunStore
 from app.store.tickets import TicketStore
 from app.store.secrets import SecretStore
+from app.store.webhook_secrets import WebhookSecrets
 from app.store.workflows import WorkflowStore
 from app.tokens import TokenStore
 from app.voice.transcriber import Transcriber
@@ -391,6 +392,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.service_store = ServiceStore(settings.services_yaml, settings.local_services_yaml, app.state.service_catalog)
     app.state.tokens = TokenStore(app.state.settings.tokens_dir)
     app.state.secrets = SecretStore(app.state.settings.tokens_dir / "secrets.json")
+    app.state.webhook_secrets = WebhookSecrets(app.state.settings.tokens_dir / "webhook-secrets.json")
     app.state.library = LibraryStore(settings.data_dir / "library")
     app.state.registry_index = RegistryIndex(settings.data_dir / "library" / "registry.json")
     app.state.library_envs = LibraryEnvs(settings.data_dir / "library-envs")
