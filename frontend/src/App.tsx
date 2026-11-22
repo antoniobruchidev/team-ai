@@ -30,8 +30,14 @@ const FILES_AFTER_MS = 8000
 async function restoreRuns(slug: string): Promise<void> {
   const run = useRun.getState()
   await run.loadRuns(slug)
-  const wanted = new URLSearchParams(window.location.search).get('run')
-  if (wanted) return run.attach(wanted)
+  const params = new URLSearchParams(window.location.search)
+  const wanted = params.get('run')
+  if (wanted !== null) {
+    // a one-time link (a webhook post's run): drop it so a reload follows the newest live run again
+    params.delete('run')
+    window.history.replaceState(null, '', `${window.location.pathname}?${params}`)
+    if (useRun.getState().runs.some((r) => r.id === wanted)) return run.attach(wanted)
+  }
   const latest = useRun.getState().runs[0]
   if (latest && isLive(latest.status)) await run.attach(latest.id)
 }
