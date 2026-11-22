@@ -9,7 +9,8 @@ import pytest
 from app.package import server as server_mod
 from app.package.engine import open_engine
 from app.package.jobs import JobQueue
-from app.package.server import make_app, serve
+from app.package.__main__ import _serve as serve_command
+from app.package.server import _bind, make_app, parse_listen, serve
 from app.webhooks import sign
 from tests.package.test_engine import (HOOK, HOOK_TO_CODE, _code, _done, _set_up, engine_and_jobs,  # noqa: F401
                                        home, make_package)
@@ -201,3 +202,58 @@ async def test_serve_listens_on_every_socket_and_stops(package, home):
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+
+
+@pytest.mark.parametrize("entry", ["7450", ":7450", "127.0.0.1:abc", "127.0.0.1:99999", "[::1]", "::1:80", ":", "h:-1"])
+def test_bad_listen_entries_are_refused(entry):
+    with pytest.raises(ValueError, match="listen entry"):
+        parse_listen(entry)
+
+
+def test_good_listen_entries():
+    assert parse_listen("127.0.0.1:7450") == ("127.0.0.1", 7450)
+    assert parse_listen("[::]:80") == ("::", 80)
+    assert parse_listen("0.0.0.0:65535") == ("0.0.0.0", 65535)
+
+
+def test_ipv6_binds_v6_only():
+    try:
+        sock = _bind("[::1]:0")
+    except OSError:
+        pytest.skip("no IPv6")
+    with sock:
+        assert sock.getsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY) == 1
+
+
+def test_a_failed_bind_closes_the_earlier_sockets(monkeypatch):
+    from app.package import server as mod
+    made = []
+    real = mod._bind
+
+    def bind(address):
+        if address.endswith(":99999"):
+            raise ValueError("bad")
+        sock = real(address)
+        made.append(sock)
+        return sock
+
+    monkeypatch.setattr(mod, "_bind", bind)
+    with pytest.raises(ValueError):
+        mod._bind_all(["127.0.0.1:0", "127.0.0.1:99999"])
+    assert len(made) == 1 and made[0].fileno() == -1
+
+
+async def test_serve_command_refuses_a_bad_listen_entry(package, home, capsys):
+    settings = json.loads(home.joinpath("settings.json").read_text())
+    settings["listen"] = ["127.0.0.1:abc"]
+    home.joinpath("settings.json").write_text(json.dumps(settings))
+    assert await serve_command(package, home) == 2
+    assert 'listen entry "127.0.0.1:abc" is not host:port' in capsys.readouterr().err
+
+
+async def test_a_bad_signature_with_a_known_post_id_is_401(package, home):
+    async with engine_and_jobs(package, home) as (engine, jobs):
+        async with await _client(engine, jobs) as c:
+            assert (await _post(c, post_id="p-9")).status_code == 202
+            assert (await _post(c, post_id="p-9", secret="wrong")).status_code == 401
+            assert (await c.post("/hooks/intake", content=b"{}", headers={"X-TeamAI-Post-Id": "p-9"})).status_code == 401

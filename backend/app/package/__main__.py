@@ -30,7 +30,7 @@ from pathlib import Path  # noqa: E402
 from app.package.engine import EngineError, missing_setup, open_engine  # noqa: E402
 from app.package.home import PackageHome  # noqa: E402
 from app.package.jobs import JobQueue  # noqa: E402
-from app.package.server import serve  # noqa: E402
+from app.package.server import parse_listen, serve  # noqa: E402
 from app.store.runs import RunStore  # noqa: E402
 
 RUNS_SHOWN = 50
@@ -48,6 +48,12 @@ async def _serve(archive: Path, home: Path) -> int:
             for line in lines:
                 print(line, file=sys.stderr)
             return 2
+        try:
+            for entry in engine.package.listen:
+                parse_listen(entry)
+        except ValueError as exc:
+            print(f"teamai-package: {exc}", file=sys.stderr)
+            return 2
         jobs = JobQueue(engine, engine.package.max_runs, engine.package.max_queued)
         await jobs.start()
         stop = asyncio.Event()
@@ -60,7 +66,7 @@ async def _serve(archive: Path, home: Path) -> int:
             if server.done() and not stop.is_set():
                 try:
                     server.result()
-                except OSError as exc:  # a port in use
+                except (OSError, ValueError, OverflowError) as exc:  # a port in use
                     print(f"teamai-package: the webhook could not listen: {exc}", file=sys.stderr)
                     return 2
         finally:

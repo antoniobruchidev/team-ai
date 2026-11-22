@@ -73,12 +73,27 @@ def make_app(engine: Engine, jobs: JobQueue) -> FastAPI:
     return app
 
 
+def parse_listen(entry: str) -> tuple[str, int]:
+    """(host, port) of a `host:port` entry; ValueError says what is wrong. An IPv6 host is bracketed, and
+    every interface is named outright (`0.0.0.0:port`, `[::]:port`): an empty host is refused."""
+    host, sep, port = entry.rpartition(":")
+    if not sep or not host or (":" in host and not (host.startswith("[") and host.endswith("]"))):
+        raise ValueError(f'listen entry "{entry}" is not host:port')
+    if not (port.isascii() and port.isdigit()):
+        raise ValueError(f'listen entry "{entry}" is not host:port')
+    if not (1 <= int(port) <= 65535 or entry.endswith(":0")):  # port 0 picks a free port: trial runs, tests
+        raise ValueError(f'listen entry "{entry}": the port is not 1-65535')
+    return host.strip("[]"), int(port)
+
+
 def _bind(address: str) -> socket.socket:
-    host, _, port = address.rpartition(":")
+    host, port = parse_listen(address)
     sock = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_STREAM)
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind((host.strip("[]"), int(port)))
+        if sock.family == socket.AF_INET6:
+            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        sock.bind((host, port))
         sock.set_inheritable(True)
     except BaseException:
         sock.close()
@@ -86,14 +101,27 @@ def _bind(address: str) -> socket.socket:
     return sock
 
 
+def _bind_all(listen: list[str]) -> list[socket.socket]:
+    socks: list[socket.socket] = []
+    try:
+        for address in listen:
+            socks.append(_bind(address))
+    except BaseException:
+        for s in socks:
+            s.close()
+        raise
+    return socks
+
+
 async def serve(engine: Engine, jobs: JobQueue, listen: list[str],
                 sockets: list[socket.socket] | None = None) -> None:
     """Serve the webhook on every `host:port` until cancelled. One uvicorn server over sockets bound
     here (or the `sockets` given, which a test binds to port 0)."""
-    socks = sockets if sockets is not None else [_bind(a) for a in listen]
+    socks = sockets if sockets is not None else _bind_all(listen)
     server = uvicorn.Server(uvicorn.Config(make_app(engine, jobs), log_level="warning"))
-    server.install_signal_handlers = lambda: None  # the package's own handlers stop it
-    task = asyncio.create_task(server.serve(socks))
+    # Server._serve is Server.serve without its signal capture: the package's own SIGTERM handler is
+    # what stops this (it cancels this task). Checked against uvicorn 0.54.
+    task = asyncio.create_task(server._serve(socks))
     try:
         await asyncio.shield(task)
     except asyncio.CancelledError:
