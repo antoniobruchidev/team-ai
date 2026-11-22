@@ -205,3 +205,49 @@ async def test_a_tick_racing_a_heartbeat_keeps_the_notices_in_order(health, stor
     assert events in ([], ["silent", "back"])  # the beat first, or the silence then its end: never "back" first
     assert (await store.package_instance_get("box-1"))["state"] == "ok"
     assert len(notify.said) == len(events)
+
+
+async def test_an_instance_table_without_incident_event_at_migrates(tmp_path, wake, notify, clock):
+    import aiosqlite
+
+    path = tmp_path / "old.sqlite"
+    async with aiosqlite.connect(path) as db:  # the table as 15cbc38 made it
+        await db.execute(
+            "CREATE TABLE package_instances (name TEXT PRIMARY KEY, slug TEXT NOT NULL, version INTEGER NOT NULL,"
+            " interval_s REAL NOT NULL, created_at REAL NOT NULL, last_beat_at REAL, last_ok_at REAL,"
+            " state TEXT NOT NULL DEFAULT 'ok', incident_at REAL, failures INTEGER NOT NULL DEFAULT 0)")
+        await db.execute("INSERT INTO package_instances (name, slug, version, interval_s, created_at)"
+                         " VALUES ('box-1', 'flow', 3, 300, ?)", (START,))
+        await db.commit()
+    store = RunStore(path)
+    await store.open()
+    try:
+        assert (await store.package_instance_get("box-1"))["incident_event_at"] is None
+        health = PackageHealth(store, wake, notify, clock, started_at=clock())
+        await health.failure("box-1", {**_failure(), "at": START - 7})
+        row = await store.package_instance_get("box-1")
+        assert row["state"] == "failing" and row["incident_event_at"] == START - 7
+        assert len(notify.said) == 1
+    finally:
+        await store.close()
+
+
+async def test_a_slow_notice_for_one_instance_does_not_hold_up_another(store, wake, clock):
+    await store.package_instance_add("box-1", "flow", 3, clock())
+    await store.package_instance_add("box-2", "flow", 3, clock())
+    held = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def notify(slug, text):
+        if "box-1" in text:
+            entered.set()
+            await held.wait()  # a bot send that hangs
+
+    health = PackageHealth(store, wake, notify, clock, started_at=clock())
+    slow = asyncio.create_task(health.failure("box-1", _failure()))
+    await asyncio.wait_for(entered.wait(), 1)
+    await asyncio.wait_for(health.heartbeat("box-2", _beat()), 1)  # not behind box-1's lock
+    assert (await store.package_instance_get("box-2"))["last_beat_at"] == clock()
+    assert not slow.done()
+    held.set()
+    await slow

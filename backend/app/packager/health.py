@@ -76,7 +76,12 @@ class PackageHealth:
         self.notify = notify
         self.clock = clock  # wall-clock epoch seconds, like last_beat_at
         self.started_at = clock() if started_at is None else started_at
-        self._lock = asyncio.Lock()  # one state change at a time: a check and its write are separate awaits
+        # One state change per instance at a time (a check and its write are separate awaits), and its
+        # notices in order; per instance, so one hanging bot send never holds up another instance.
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    def _lock(self, name: str) -> asyncio.Lock:
+        return self._locks.setdefault(name, asyncio.Lock())
 
     async def heartbeat(self, name: str, body: dict) -> None:
         """Raises HealthRefused for a heartbeat this instance cannot take; nothing is recorded then.
@@ -91,7 +96,7 @@ class PackageHealth:
             raise HealthRefused("a heartbeat's interval_s is a number of seconds")
         if last_ok is not None and not _number(last_ok):
             raise HealthRefused("a heartbeat's last_ok_at is a time or null")
-        async with self._lock:
+        async with self._lock(name):
             row = await self.store.package_instance_get(name)
             if row is None:
                 return
@@ -116,7 +121,7 @@ class PackageHealth:
     async def failure(self, name: str, body: dict) -> None:
         error = str(body.get("error") or "the node failed")[:ERROR_MAX]
         run_id, node = _field(body.get("run_id")), _field(body.get("node"))
-        async with self._lock:
+        async with self._lock(name):
             now = self.clock()
             row = await self.store.package_instance_get(name)
             if row is None:
@@ -137,10 +142,12 @@ class PackageHealth:
     async def tick(self) -> None:
         """Mark silent every instance with no heartbeat for SILENT_BEATS intervals while TeamAI was up.
         Silence is timed on TeamAI's clock: receipt times only."""
-        async with self._lock:
-            now = self.clock()
-            for row in await self.store.package_instances_list():
-                if row["state"] == "silent":
+        for listed in await self.store.package_instances_list():
+            name = listed["name"]
+            async with self._lock(name):  # each instance in turn, read again under its lock
+                now = self.clock()
+                row = await self.store.package_instance_get(name)
+                if row is None or row["state"] == "silent":
                     continue
                 last = row["last_beat_at"] if row["last_beat_at"] is not None else row["created_at"]
                 if now - max(last, self.started_at) <= SILENT_BEATS * row["interval_s"]:
@@ -148,8 +155,8 @@ class PackageHealth:
                 fields: dict[str, Any] = {"state": "silent", "incident_at": now}
                 if row["state"] == "ok":
                     fields["incident_event_at"] = None  # no failure open under this silence
-                await self.store.package_instance_update(row["name"], **fields)
-                name, minutes = row["name"], int((now - last) // 60)
+                await self.store.package_instance_update(name, **fields)
+                minutes = int((now - last) // 60)
                 await self._tell(row, {"instance": name, "event": "silent"},
                                  f"package {name} (v{row['version']}) is silent: no heartbeat for {minutes} min")
 

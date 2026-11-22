@@ -294,6 +294,10 @@ class RunStore:
         for column, ddl in (("bill_amount", "REAL"), ("bill_read_at", "REAL")):
             if column not in have:
                 await self._db.execute(f"ALTER TABLE pods ADD COLUMN {column} {ddl}")
+        async with self._db.execute("PRAGMA table_info(package_instances)") as cur:
+            have = {row["name"] for row in await cur.fetchall()}
+        if "incident_event_at" not in have:  # a package's own time of the failure that opened an incident
+            await self._db.execute("ALTER TABLE package_instances ADD COLUMN incident_event_at REAL")
         async with self._db.execute("PRAGMA table_info(node_tests)") as cur:
             have = {row["name"] for row in await cur.fetchall()}
         if "granted" not in have:  # a draft run with the home network or this machine's ports
