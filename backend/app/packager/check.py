@@ -4,10 +4,11 @@ that needs a person, the owner's machine or code the owner has not approved."""
 from __future__ import annotations
 
 from app.agents.profiles import Profile
-from app.engine.boxes import GROUP_TYPE, SEP, InnerGraph, UnpackError, agent_steps, box_agents, unpack
+from app.engine.boxes import GROUP_TYPE, SEP, UnpackError, agent_steps, box_agents, graph_of, unpack
 from app.engine.codegate import CodeGate
 from app.engine.graph import Node, Workflow
 from app.nodes.registry import Registry
+from app.providers.catalog import Catalog
 from app.services.catalog import ServiceCatalog
 from app.webhooks import webhook_input_problem
 
@@ -26,12 +27,14 @@ REFUSED_TYPES: dict[str, str] = {
 
 NOT_PACKAGEABLE = "not packageable"
 OWNER_MACHINE = "reaches the owner's machine or pods"
+UNPARSED = "its config does not parse"
+DEAD = "never runs (fed by an unwired box input): remove it or wire the input"
 WAITING = "code waits for the owner's approval"
 
 
 def package_problems(
     wf: Workflow, registry: Registry, *, gate: CodeGate, services: ServiceCatalog,
-    profiles: dict[str, Profile],
+    profiles: dict[str, Profile], catalog: Catalog,
 ) -> list[str]:
     """One line per reason a node keeps the workflow from being packaged, `<path> (<type>): <reason>`
     with `box.inner` paths; empty when it can be packaged."""
@@ -39,54 +42,72 @@ def package_problems(
     if (why := webhook_input_problem(wf)) is not None:
         problems.append(f"workflow: {why}")
     try:
-        flat = unpack(wf, registry).workflow
+        unpacked = unpack(wf, registry)
+        flat = unpacked.workflow
     except (UnpackError, ValueError) as exc:
         return [*problems, f"workflow: {exc}"]
 
     wired = {e.source for e in flat.edges} | {e.target for e in flat.edges}
+    unparsed: set[str] = set()
     for node in flat.nodes:
-        reasons = _type_reasons(node, registry, services, wired)
+        reasons = _type_reasons(node, registry, services, catalog, wired)
+        if reasons == [UNPARSED]:
+            unparsed.add(node.id)
         problems += [f"{node.id} ({node.type}): {r}" for r in reasons]
 
-    waiting = gate.unapproved_paths(wf, registry)
     types = {n.id: n.type for n in flat.nodes}
-    for path, _texts in waiting.items():
-        if path in types and not types[path].startswith("draft:"):
+    for path in gate.unapproved_paths(wf, registry):
+        if path in types and not types[path].startswith("draft:") and path not in unparsed:
             problems.append(f"{path} ({types[path]}): {WAITING}")
 
+    everything = _all_nodes(wf, registry)
+    for path in sorted(unpacked.skipped):
+        kind = everything[path].type if path in everything else "?"
+        problems.append(f"{path} ({kind}): {DEAD}")
+
     for path, node in agent_steps(wf, registry).items():
-        name = node.config.get("profile") if isinstance(node.config, dict) else None
-        if name not in profiles:
-            problems.append(f"{path} (agent_step): profile {name} does not exist")
-    boxes = _group_nodes(wf)
+        if path not in unparsed:
+            problems += _profile_problem(path, "agent_step", str(node.config.get("profile") or ""), profiles)
     for path, agent in box_agents(wf).items():
-        if agent.profile not in profiles:
-            problems.append(f"{path} ({boxes[path].type}): profile {agent.profile} does not exist")
+        problems += _profile_problem(path, everything[path].type, agent.profile, profiles)
     return problems
 
 
-def _type_reasons(node: Node, registry: Registry, services: ServiceCatalog, wired: set[str]) -> list[str]:
+def _profile_problem(path: str, kind: str, name: str, profiles: dict[str, Profile]) -> list[str]:
+    if not name:
+        return [f"{path} ({kind}): needs a profile"]
+    if name not in profiles:
+        return [f"{path} ({kind}): profile {name} does not exist"]
+    return []
+
+
+def _type_reasons(node: Node, registry: Registry, services: ServiceCatalog, catalog: Catalog,
+                  wired: set[str]) -> list[str]:
     kind = node.type
     if kind.startswith("draft:"):
         return ["draft code cannot ship"]
     if kind in REFUSED_TYPES:
         return [REFUSED_TYPES[kind]]
+    try:
+        config = registry.parse_config(kind, node.config)
+    except KeyError:
+        return [NOT_PACKAGEABLE]
+    except ValueError:  # a config that does not parse (pydantic's ValidationError is one)
+        return [UNPARSED]
     if kind == "operator":
         return ["a package has no Operator: unwire it"] if node.id in wired else []
     if kind == "storage":
-        if node.config.get("kind", "managed") == "folder":
+        if config.kind == "folder":
             return ["folder storage is on the owner's machine: use managed"]
         return []
     if kind == "llm_call":
-        if node.config.get("provider", "anthropic") == "local":
-            return ["the local model is on the owner's machine"]
-        return []
+        provider = catalog.providers.get(config.provider)
+        if provider is None:
+            return [f"provider {config.provider} does not exist"]
+        return ["the local model is on the owner's machine"] if provider.local else []
     if kind in ALLOWED_TYPES:
         return []
-    try:
-        node_type = registry.get(kind)
-    except KeyError:
-        return [NOT_PACKAGEABLE]
+    node_type = registry.get(kind)
     if node_type.family == "library":
         spec = node_type.version.spec
         if spec.lan or spec.host_ports or any(_on_owner_side(s, services) for s in spec.services):
@@ -102,18 +123,19 @@ def _on_owner_side(service_id: str, services: ServiceCatalog) -> bool:
     return provider is not None and provider.kind == "runpod"
 
 
-def _group_nodes(wf: Workflow) -> dict[str, Node]:
-    """Path id -> node for every node of the workflow, opening groups only (as `box_agents` does)."""
+def _all_nodes(wf: Workflow, registry: Registry) -> dict[str, Node]:
+    """Path id -> node for every node of the workflow, opening groups and published masters."""
     found: dict[str, Node] = {}
 
     def walk(nodes: list[Node], prefix: str) -> None:
         for n in nodes:
             found[prefix + n.id] = n
-            if n.type == GROUP_TYPE:
-                try:
-                    walk(InnerGraph.model_validate(n.config).nodes, prefix + n.id + SEP)
-                except ValueError:
-                    continue
+            try:
+                inner = graph_of(n, registry)
+            except ValueError:
+                continue
+            if inner is not None:
+                walk(inner.nodes, prefix + n.id + SEP)
 
     walk(wf.nodes, "")
     return found
