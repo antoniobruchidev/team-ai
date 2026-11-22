@@ -105,7 +105,20 @@ def _future(secret, other):
     return _signed(secret, RAW, int(time.time()) + 301)
 
 
-@pytest.mark.parametrize("headers", [_no_headers, _malformed_hex, _other_secret, _old, _future])
+def _non_digit_timestamp(secret, other):
+    return _signed(secret, RAW, f"{int(time.time())}a")
+
+
+def _signed_timestamp(secret, other):  # int() would take "+<now>": the header must be plain digits
+    return _signed(secret, RAW, f"+{int(time.time())}")
+
+
+def _long_timestamp(secret, other):  # 13 characters, though its value is now
+    return _signed(secret, RAW, f"000{int(time.time())}")
+
+
+@pytest.mark.parametrize("headers", [_no_headers, _malformed_hex, _other_secret, _old, _future,
+                                     _non_digit_timestamp, _signed_timestamp, _long_timestamp])
 def test_each_bad_signature_is_401_and_starts_nothing(client, headers):
     secret = _setup(client)
     other = _hook(client, "other")
@@ -113,6 +126,72 @@ def test_each_bad_signature_is_401_and_starts_nothing(client, headers):
     assert r.status_code == 401 and r.json()["detail"] == "bad signature"
     assert _runs(client) == []
     assert _logged(client) == [(401, "bad signature", None)]
+
+
+def _logged_counts(client, name="orders"):
+    for w in client.get("/api/webhooks").json()["webhooks"]:
+        if w["name"] == name:
+            return [(p["status"], p["outcome"], p["count"]) for p in w["posts"]]
+    raise AssertionError(f"no webhook {name}")
+
+
+def test_repeated_bad_posts_coalesce_and_keep_the_started_row(client):
+    secret = _setup(client)
+    assert _post(client, "orders", RAW, _signed(secret, RAW)).status_code == 202
+    for _ in range(30):
+        assert _post(client, "orders", RAW, {}).status_code == 401
+    assert _logged_counts(client) == [(401, "bad signature", 30), (202, "started", 1)]
+
+
+def test_the_same_signed_post_twice_starts_one_run(client):
+    secret = _setup(client)
+    headers = _signed(secret, RAW)
+    first = _post(client, "orders", RAW, headers)
+    assert first.status_code == 202
+    again = _post(client, "orders", RAW, headers)
+    assert again.status_code == 409 and again.json()["detail"] == "this post was already taken"
+    assert [r["id"] for r in _runs(client)] == [first.json()["run_id"]]
+    assert _logged(client) == [(409, "this post was already taken", None),
+                               (202, "started", first.json()["run_id"])]
+
+
+def test_a_refused_launch_does_not_take_the_post(client):
+    client.app.state.registry.register(Serve())
+    secret = _setup(client, nodes=(HOOK, {"id": "srv", "type": "serve", "config": {}}))
+    run = start(client, "flow")
+    wait_status(client, run["id"], "serving")
+    headers = _signed(secret, RAW)
+    assert _post(client, "orders", RAW, headers).status_code == 409
+    assert client.post(f"/api/runs/{run['id']}/services/srv/stop").status_code == 202
+    wait_status(client, run["id"], "completed", "failed", "stopped")
+    retry = _post(client, "orders", RAW, headers)  # the sender retries the very same post
+    assert retry.status_code == 202, retry.text
+    wait_status(client, retry.json()["run_id"], "serving")
+    assert client.post(f"/api/runs/{retry.json()['run_id']}/services/srv/stop").status_code == 202
+    wait_status(client, retry.json()["run_id"], "completed", "failed", "stopped")
+
+
+def test_upper_case_hex_is_accepted(client):
+    secret = _setup(client)
+    headers = _signed(secret, RAW)
+    hexpart = headers["X-TeamAI-Signature"].removeprefix("sha256=")
+    headers["X-TeamAI-Signature"] = "sha256=" + hexpart.upper()
+    r = _post(client, "orders", RAW, headers)
+    assert r.status_code == 202, r.text
+
+
+def test_a_missing_secret_entry_is_401(client):
+    secret = _setup(client)
+    client.app.state.webhook_secrets.delete("orders")
+    r = _post(client, "orders", RAW, _signed(secret, RAW))
+    assert r.status_code == 401 and _runs(client) == []
+
+
+def test_an_empty_secret_fails_closed(client):
+    _setup(client)
+    client.app.state.webhook_secrets.set("orders", "")
+    r = _post(client, "orders", RAW, _signed("", RAW))
+    assert r.status_code == 401 and _runs(client) == []
 
 
 def test_an_oversized_body_is_413(client):

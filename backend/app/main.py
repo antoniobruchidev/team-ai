@@ -397,6 +397,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.registry_index = RegistryIndex(settings.data_dir / "library" / "registry.json")
     app.state.library_envs = LibraryEnvs(settings.data_dir / "library-envs")
     app.state.library_lock = asyncio.Lock()
+    app.state.webhook_taken = {}  # signed posts already taken, against replay (api/hooks.py)
     app.state.webhooks_lock = asyncio.Lock()  # every webhook change: the secrets file is an unlocked read-modify-write
     app.state.voice_busy = set()
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)

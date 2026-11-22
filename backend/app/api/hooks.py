@@ -31,17 +31,46 @@ def _not_json(constant: str):
     raise ValueError(f"{constant} is not JSON")
 
 
-def _signed(secret: str | None, request: Request, raw: bytes) -> bool:
+def _signed(secrets, name: str, request: Request, raw: bytes) -> bool:
     timestamp = request.headers.get("x-teamai-timestamp")
     signature = request.headers.get("x-teamai-signature")
-    if secret is None or timestamp is None or signature is None:
+    if timestamp is None or signature is None:
         return False
     if not (timestamp.isascii() and timestamp.isdigit()) or len(timestamp) > 12:
         return False
     if abs(time.time() - int(timestamp)) > WEBHOOK_SKEW_S:
         return False
+    secret = secrets.get(name)  # the file is read only for a post that passed the cheap checks
+    if not secret:  # a missing or empty secret fails closed
+        return False
+    prefix, _, hexpart = signature.partition("=")
+    given = f"{prefix}={hexpart.lower()}"  # upper-case hex is the same signature
     # header values arrive latin-1 decoded: compare bytes, so any value compares without raising
-    return hmac.compare_digest(sign(secret, timestamp, raw).encode(), signature.encode("latin-1"))
+    return hmac.compare_digest(sign(secret, timestamp, raw).encode(), given.encode("latin-1"))
+
+
+TAKEN_MAX = 4096  # signed posts remembered at most; the oldest is forgotten first
+
+
+def _take(state, name: str, request: Request) -> bool:
+    """Mark this signed post taken; False when it already was. A post is remembered until its
+    timestamp leaves the skew window, after which the signature check refuses it anyway."""
+    taken = state.webhook_taken  # (name, signature) -> expiry
+    now = time.time()
+    for key in [k for k, expiry in taken.items() if expiry < now]:
+        del taken[key]
+    key = (name, request.headers["x-teamai-signature"].lower())
+    if key in taken:
+        return False
+    while len(taken) >= TAKEN_MAX:
+        del taken[next(iter(taken))]
+    taken[key] = int(request.headers["x-teamai-timestamp"]) + WEBHOOK_SKEW_S
+    return True
+
+
+def _release(state, name: str, request: Request) -> None:
+    """A post whose run was refused is not taken: the sender may retry it."""
+    state.webhook_taken.pop((name, request.headers["x-teamai-signature"].lower()), None)
 
 
 @router.post("/hooks/{name}", status_code=202)
@@ -59,7 +88,7 @@ async def post_hook(name: str, request: Request) -> dict:
     raw = await _read_capped(request)
     if raw is None:
         await refuse(413, TOO_BIG)
-    if not _signed(state.webhook_secrets.get(name), request, raw):
+    if not _signed(state.webhook_secrets, name, request, raw):
         await refuse(401, BAD_SIGNATURE)
     if not hook["enabled"]:
         await refuse(403, "webhook is off")
@@ -75,10 +104,13 @@ async def post_hook(name: str, request: Request) -> dict:
     problem = webhook_input_problem(wf)
     if problem is not None:
         await refuse(409, problem)
+    if not _take(state, name, request):  # no await between this check and the mark
+        await refuse(409, "this post was already taken")
     try:
         record = await launch_run(request, slug, StartRequest(), types={TYPE: given_body(value)})
     except HTTPException as exc:  # launch_run's own refusals: issues, serving, a vanished workflow
         detail = exc.detail if isinstance(exc.detail, str) else "the workflow does not validate"
+        _release(state, name, request)
         await store.webhook_post_add(name, exc.status_code, detail, None)
         raise
     await store.webhook_post_add(name, 202, "started", record.id)

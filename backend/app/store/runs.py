@@ -135,7 +135,7 @@ CREATE TABLE IF NOT EXISTS webhooks (
 );
 CREATE TABLE IF NOT EXISTS webhook_posts (
     id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, at REAL NOT NULL, status INTEGER NOT NULL,
-    outcome TEXT NOT NULL, run_id TEXT
+    outcome TEXT NOT NULL, run_id TEXT, count INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS webhook_posts_name ON webhook_posts (name, id);
 """
@@ -266,6 +266,10 @@ class RunStore:
             have = {row["name"] for row in await cur.fetchall()}
         if "tools" not in have:  # the Claude Code tools a profile lists
             await self._db.execute("ALTER TABLE agent_profiles ADD COLUMN tools TEXT NOT NULL DEFAULT '[]'")
+        async with self._db.execute("PRAGMA table_info(webhook_posts)") as cur:
+            have = {row["name"] for row in await cur.fetchall()}
+        if "count" not in have:  # repeats of the same refusal, coalesced into one row
+            await self._db.execute("ALTER TABLE webhook_posts ADD COLUMN count INTEGER NOT NULL DEFAULT 1")
 
     async def close(self) -> None:
         if self._db is not None:
@@ -1160,6 +1164,18 @@ class RunStore:
 
     @_serialized
     async def webhook_post_add(self, name: str, status: int, outcome: str, run_id: str | None) -> None:
+        """Log a post. A refusal (status 400 and up) that repeats the newest row's status and outcome
+        bumps that row's count and time instead, so a flood of bad posts cannot push out the log."""
+        if status >= 400:
+            async with self.db.execute(
+                "SELECT id, status, outcome FROM webhook_posts WHERE name = ? ORDER BY id DESC LIMIT 1", (name,)
+            ) as cur:
+                newest = await cur.fetchone()
+            if newest is not None and newest["status"] == status and newest["outcome"] == outcome:
+                await self.db.execute("UPDATE webhook_posts SET at = ?, count = count + 1 WHERE id = ?",
+                                      (time.time(), newest["id"]))
+                await self.db.commit()
+                return
         await self.db.execute(
             "INSERT INTO webhook_posts (name, at, status, outcome, run_id) VALUES (?, ?, ?, ?, ?)",
             (name, time.time(), status, outcome, run_id),
@@ -1174,7 +1190,8 @@ class RunStore:
     @_serialized
     async def webhook_posts(self, name: str) -> list[dict]:
         async with self.db.execute("SELECT * FROM webhook_posts WHERE name = ? ORDER BY id DESC", (name,)) as cur:
-            return [{"at": r["at"], "status": r["status"], "outcome": r["outcome"], "run_id": r["run_id"]}
+            return [{"at": r["at"], "status": r["status"], "outcome": r["outcome"], "run_id": r["run_id"],
+                     "count": r["count"]}
                     for r in await cur.fetchall()]
 
     _TEST_JSON = ("body", "outputs", "checks", "reached", "granted", "written")

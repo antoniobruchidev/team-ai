@@ -97,6 +97,43 @@ async def test_opening_a_database_made_without_the_tables_adds_them(tmp_path):
         await s.close()
 
 
+async def test_a_repeated_refusal_coalesces_into_one_row(store):
+    await store.webhook_post_add("alpha", 202, "started", "r1")
+    for _ in range(30):
+        await store.webhook_post_add("alpha", 401, "bad signature", None)
+    await store.webhook_post_add("alpha", 403, "webhook is off", None)
+    await store.webhook_post_add("alpha", 401, "bad signature", None)
+    posts = await store.webhook_posts("alpha")
+    assert [(p["status"], p["count"]) for p in posts] == [(401, 1), (403, 1), (401, 30), (202, 1)]
+
+
+async def test_successes_never_coalesce(store):
+    await store.webhook_post_add("alpha", 202, "started", "r1")
+    await store.webhook_post_add("alpha", 202, "started", "r2")
+    assert [p["run_id"] for p in await store.webhook_posts("alpha")] == ["r2", "r1"]
+
+
+async def test_opening_a_posts_table_without_count_adds_it(tmp_path):
+    path = tmp_path / "old.sqlite"
+    first = RunStore(path)
+    await first.open()
+    await first.close()
+    db = sqlite3.connect(path)  # webhook_posts as Task 2 first made it
+    db.executescript("DROP TABLE webhook_posts; CREATE TABLE webhook_posts (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                     " name TEXT NOT NULL, at REAL NOT NULL, status INTEGER NOT NULL, outcome TEXT NOT NULL,"
+                     " run_id TEXT); INSERT INTO webhook_posts (name, at, status, outcome) VALUES"
+                     " ('alpha', 1.0, 401, 'bad signature');")
+    db.commit()
+    db.close()
+    s = RunStore(path)
+    await s.open()
+    try:
+        await s.webhook_post_add("alpha", 401, "bad signature", None)
+        assert [p["count"] for p in await s.webhook_posts("alpha")] == [2]
+    finally:
+        await s.close()
+
+
 def test_secrets_round_trip_and_delete(tmp_path):
     ws = WebhookSecrets(tmp_path / "t" / "webhook-secrets.json")
     assert ws.get("alpha") is None
