@@ -109,7 +109,8 @@ CREATE TABLE IF NOT EXISTS budget_pings (
     created REAL NOT NULL, answered REAL
 );
 CREATE TABLE IF NOT EXISTS agent_profiles (
-    name TEXT PRIMARY KEY, actions TEXT NOT NULL, updated REAL NOT NULL
+    name TEXT PRIMARY KEY, actions TEXT NOT NULL, updated REAL NOT NULL,
+    tools TEXT NOT NULL DEFAULT '[]'
 );
 CREATE TABLE IF NOT EXISTS pods (
     id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, workflow_slug TEXT NOT NULL,
@@ -252,6 +253,10 @@ class RunStore:
             await self._db.execute("ALTER TABLE node_tests ADD COLUMN granted TEXT")
         if "written" not in have:  # what a test's node wrote into its scratch folders
             await self._db.execute("ALTER TABLE node_tests ADD COLUMN written TEXT")
+        async with self._db.execute("PRAGMA table_info(agent_profiles)") as cur:
+            have = {row["name"] for row in await cur.fetchall()}
+        if "tools" not in have:  # the Claude Code tools a profile lists
+            await self._db.execute("ALTER TABLE agent_profiles ADD COLUMN tools TEXT NOT NULL DEFAULT '[]'")
 
     async def close(self) -> None:
         if self._db is not None:
@@ -1055,19 +1060,20 @@ class RunStore:
     async def agent_profile_get(self, name: str):
         async with self.db.execute("SELECT * FROM agent_profiles WHERE name = ?", (name,)) as cur:
             row = await cur.fetchone()
-        return Profile(name=row["name"], actions=json.loads(row["actions"])) if row is not None else None
+        return Profile(name=row["name"], actions=json.loads(row["actions"]), tools=json.loads(row["tools"])) if row is not None else None
 
     @_serialized
     async def agent_profiles_list(self) -> list:
         async with self.db.execute("SELECT * FROM agent_profiles ORDER BY name") as cur:
-            return [Profile(name=r["name"], actions=json.loads(r["actions"])) for r in await cur.fetchall()]
+            return [Profile(name=r["name"], actions=json.loads(r["actions"]), tools=json.loads(r["tools"])) for r in await cur.fetchall()]
 
     @_serialized
     async def agent_profile_put(self, profile) -> None:
         await self.db.execute(
-            "INSERT INTO agent_profiles (name, actions, updated) VALUES (?, ?, ?)"
-            " ON CONFLICT(name) DO UPDATE SET actions = excluded.actions, updated = excluded.updated",
-            (profile.name, json.dumps(profile.actions), time.time()),
+            "INSERT INTO agent_profiles (name, actions, tools, updated) VALUES (?, ?, ?, ?)"
+            " ON CONFLICT(name) DO UPDATE SET actions = excluded.actions, tools = excluded.tools,"
+            " updated = excluded.updated",
+            (profile.name, json.dumps(profile.actions), json.dumps(profile.tools), time.time()),
         )
         await self.db.commit()
 

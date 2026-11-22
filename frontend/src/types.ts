@@ -49,6 +49,8 @@ export interface BoxAgent {
 export interface AgentProfile {
   name: string
   actions: string[]
+  /** Claude Code tool groups: 'web', 'files'. */
+  tools: string[]
 }
 
 /** A box's inside: a `group` node's config, or the graph a master node's version pins. */

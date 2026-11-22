@@ -25,6 +25,8 @@ The first release. What TeamAI does today:
 
 ### Added
 
+- A permission profile can also list the Claude Code tools its agent may use: web
+  search and fetch, and files in its scratch folder.
 - A draft node's test can bring a service the catalog lacks. It waits for the
   owner's approval, its page lists the new sites, and once approved the draft
   reaches them.

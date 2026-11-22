@@ -15,6 +15,7 @@ from pathlib import Path
 
 from app.config import REPO, Settings
 from app.engine.boxes import GROUP_TYPE, SEP, InnerGraph, box_agents
+from app.agents.profiles import CLAUDE_TOOLS
 from app.engine.graph import BoxAgent, Node, Workflow
 from app.operator import files
 
@@ -22,7 +23,6 @@ log = logging.getLogger(__name__)
 
 AGENTS_DIR = REPO / ".claude" / "agents" / "teamai"
 SERVER = "harness_box"
-TOOLS = f"mcp__{SERVER}__*"  # the spike: only the wildcard is accepted in tools:
 NAME_MAX = 64
 # Claude Code sees a new agent file "within a few seconds" (docs, sub-agents): a box wake waits
 # this long after its box's definition was written, or it names a type the session lacks yet.
@@ -48,6 +48,13 @@ def version_of(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:6]
 
 
+def tool_line(server: str, profile) -> str:
+    """The `tools:` value: the server's MCP wildcard (the spike: only the wildcard is accepted for
+    MCP tools), then the profile's Claude Code built-ins, sorted."""
+    builtin = sorted({t for name in profile.tools for t in CLAUDE_TOOLS[name]})
+    return ", ".join([f"mcp__{server}__*", *builtin])
+
+
 def _line(text: str) -> str:
     """One line: a title's newlines never reach the prompt as structure."""
     return " ".join(text.split())
@@ -71,7 +78,7 @@ def render(slug: str, box: str, title: str, agent: BoxAgent, profile, *, api_url
         "name": agent_name(slug, box, version),
         "description": f"Looks after box {title} ({box}) of workflow {slug}. "
                        "The Operator hands it wakes about this box.",
-        "tools": TOOLS,
+        "tools": tool_line(SERVER, profile),
         "model": "inherit",
         "mcpServers": [{SERVER: server}],
     }

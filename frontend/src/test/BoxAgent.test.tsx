@@ -67,8 +67,8 @@ beforeEach(() => {
   vi.mocked(api.secrets).mockResolvedValue({ secrets: [] } as never)
   vi.mocked(api.library).mockResolvedValue([])
   vi.mocked(api.agentProfiles).mockResolvedValue([
-    { name: 'watch', actions: [] },
-    { name: 'ops', actions: ['restart_service'] },
+    { name: 'watch', actions: [], tools: [] },
+    { name: 'ops', actions: ['restart_service'], tools: [] },
   ])
   vi.mocked(api.box).mockResolvedValue({
     node: 'g1', type: 'group', title: 'Checks', published: false, registry_name: null, agent: null, optional: [], graph: inner,

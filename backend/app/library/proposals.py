@@ -1292,6 +1292,8 @@ class ProposalService:
         # narrowing is judged against and its write.
         async with self._profiles_lock():
             old = await self.profiles.get(new.name)
+            if old is not None:  # a proposal speaks of actions only: the tools stay as they are
+                new = new.model_copy(update={"tools": old.tools})
             if old is not None and old.actions == new.actions:
                 raise ProposalError(f"profile {new.name} already allows exactly these actions")
             stored = {**proposal.model_dump(mode="json"), "was": None if old is None else old.actions}
@@ -1325,7 +1327,8 @@ class ProposalService:
             now = await self.profiles.get(proposal.name)
             if (None if now is None else now.actions) != row["body"].get("was"):
                 raise ProposalError("the profile changed since this was proposed")
-            await self.profiles.put(Profile(name=proposal.name, actions=proposal.actions))
+            await self.profiles.put(Profile(name=proposal.name, actions=proposal.actions,
+                                            tools=[] if now is None else now.tools))
         await self._profile_saved(proposal.name)
 
     async def _submit_sites(self, slug: str, proposal: SitesProposal) -> dict:

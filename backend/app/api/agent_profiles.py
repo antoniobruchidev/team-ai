@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ValidationError
 
-from app.agents.profiles import ACTIONS, Profile, box_agent_uses, sync_profile_users
+from app.agents.profiles import ACTIONS, TOOLS, Profile, box_agent_uses, sync_profile_users
 from app.api.identity import Principal, require_owner
 from app.api.workflows import sync_box_files
 
@@ -10,18 +10,19 @@ router = APIRouter()
 
 class ProfileBody(BaseModel):
     actions: list[str]
+    tools: list[str] = []
 
 
 @router.get("/agent-profiles")
 async def list_profiles(request: Request):
     profiles = await request.app.state.profiles.list()
-    return {"profiles": [p.model_dump() for p in profiles], "actions": list(ACTIONS)}
+    return {"profiles": [p.model_dump() for p in profiles], "actions": list(ACTIONS), "tools": list(TOOLS)}
 
 
 @router.put("/agent-profiles/{name}")
 async def put_profile(name: str, body: ProfileBody, request: Request, _: Principal = Depends(require_owner)):
     try:
-        profile = Profile(name=name, actions=body.actions)
+        profile = Profile(name=name, actions=body.actions, tools=body.tools)
     except ValidationError as e:
         raise HTTPException(422, "; ".join(err["msg"] for err in e.errors()))
     async with request.app.state.profiles.lock:

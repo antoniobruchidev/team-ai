@@ -4,12 +4,19 @@ import re
 from pydantic import BaseModel, field_validator
 
 ACTIONS: tuple[str, ...] = ("rerun_step", "run_tests", "restart_service", "stop_service")
+# The Claude Code built-in tools a profile may give its agent, by the name the owner ticks.
+TOOLS: tuple[str, ...] = ("web", "files")
+CLAUDE_TOOLS: dict[str, tuple[str, ...]] = {
+    "web": ("WebSearch", "WebFetch"),
+    "files": ("Read", "Write", "Edit", "Glob", "Grep"),
+}
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,23}$")
 
 
 class Profile(BaseModel):
     name: str
     actions: list[str]
+    tools: list[str] = []
 
     @field_validator("name")
     @classmethod
@@ -24,6 +31,14 @@ class Profile(BaseModel):
         unknown = sorted(set(v) - set(ACTIONS))
         if unknown:
             raise ValueError(f"unknown actions: {', '.join(unknown)}")
+        return sorted(set(v))
+
+    @field_validator("tools")
+    @classmethod
+    def _tools(cls, v: list[str]) -> list[str]:
+        unknown = sorted(set(v) - set(TOOLS))
+        if unknown:
+            raise ValueError(f"unknown tools: {', '.join(unknown)}")
         return sorted(set(v))
 
 
@@ -74,5 +89,6 @@ class ProfileStore:
 
     @staticmethod
     def widens(old: Profile | None, new: Profile) -> bool:
-        """True when this save needs the owner's approval: a new profile, or one with an action it lacked."""
-        return old is None or bool(set(new.actions) - set(old.actions))
+        """True when this save needs the owner's approval: a new profile, or one with an action or a tool it lacked."""
+        return (old is None or bool(set(new.actions) - set(old.actions))
+                or bool(set(new.tools) - set(old.tools)))
