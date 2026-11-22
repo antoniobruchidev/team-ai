@@ -135,6 +135,12 @@ describe('PhoneView', () => {
     expect(screen.queryByRole('button', { name: 'Canvas' })).toBeNull()
   })
 
+  it('shows the attribution link on the phone', () => {
+    render(<PhoneView />)
+    const link = screen.getByRole('link', { name: 'Built on TeamAI by Antonio Bruchi' })
+    expect(link.getAttribute('href')).toBe('https://antoniobruchi.dev')
+  })
+
   it('test_readonly_pane_sends_no_input', () => {
     render(<PhoneView />)
     expect(term.onData).not.toHaveBeenCalled()

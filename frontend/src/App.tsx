@@ -2,6 +2,7 @@ import { ReactFlowProvider } from '@xyflow/react'
 import { useEffect, useRef, useState } from 'react'
 import { ApiError, api } from './api/client'
 import { openFileGate } from './api/fileQueue'
+import Attribution from './components/Attribution'
 import Canvas from './components/Canvas'
 import DisplayWindows from './components/DisplayWindow'
 import LimitBanner from './components/LimitBanner'
@@ -114,6 +115,7 @@ export default function App() {
         <Toasts />
       </div>
       <RunPanel />
+      <Attribution />
       <HumanInputDialog />
       <WriteApprovalDialog />
       <DisplayWindows />
