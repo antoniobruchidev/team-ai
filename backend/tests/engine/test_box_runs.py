@@ -221,9 +221,14 @@ async def test_validate_reports_an_unpack_error_on_the_box(manager):
     wf = Workflow(name="Flow", slug="flow", nodes=[
         Node(id="goal", type="goal", config={"objective": "o"}), box("b1", "Box", graph)],
         edges=[edge("b1", "result", "goal", "result")])  # the box's input is wired nowhere
+    # Saved as a warning: a box is added first and wired after (ticket 39). A run refuses it.
     _, issues = validate(wf, manager.registry)
-    assert [(i.node_id, i.message) for i in issues if i.node_id == "b1"] == [
-        ("b1", "Box: input input is needed for output result")]
+    assert [(i.level, i.node_id, i.message) for i in issues if i.node_id == "b1"] == [
+        ("warning", "b1", "Box: input input is needed for output result")]
+    _, issues = validate(wf, manager.registry, for_run=True)
+    assert [(i.level, i.node_id, i.message) for i in issues if i.node_id == "b1"] == [
+        ("error", "b1", "Box: input input is needed for output result")]
+
 
 
 async def test_a_live_edit_of_a_running_workflow_with_a_box_is_unpacked(manager):
