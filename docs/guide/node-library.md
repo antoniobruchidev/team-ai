@@ -80,6 +80,18 @@ A group or master node (a box) can have an agent: a Claude Code subagent that lo
 - **Turning a box into a master node** keeps the box's own agent. Agents of boxes inside it are not kept in the version, so a workflow that uses the master node, or ungroups it, gets none of them.
 - **Monitor mode.** While the Operator is in monitor mode, box agents only read: each of the four actions is refused with `monitor_mode`.
 
+## Agent steps
+
+An agent step is a node for judgment work: judging research, rewriting a translation so it reads naturally. It hands its instructions and its wired inputs to a Claude Code subagent of the Operator and outputs the subagent's answer. Unlike the LLM call node, which makes one model call billed per token, an agent step takes many turns and bills to your Claude subscription. It needs the Claude Code Operator: while that is not running, the step waits.
+
+- **Settings.** Instructions, the input names (up to eight), the output and a Profile. The output is text, or JSON with an optional JSON Schema. An answer that does not fit is refused back to the agent, which tries again.
+- **Profile.** Only you set a step's profile. It lists the tools the agent may use: `web` (WebSearch, WebFetch) and `files` (Read, Write, Edit, Glob, Grep). With neither, the agent only thinks over its inputs. A step with no profile does not run. The Operator adds a step with an empty profile and asks you to set it. A box agent's profile never applies to a step.
+- **Files.** A step with `files` gets a scratch folder, `steps/<run id>/<step path>/` in the Operator's work folder. It is removed when the run ends.
+- **A limit.** Claude Code's permission rules apply to the whole Operator session, not to each subagent. A `files` step can read what the Operator can read, and writes without a prompt only under `steps/`, so a files step can read and write other steps' scratch folders. A workflow whose steps have `web` gives its Operator web search and fetch too, without asking, in monitor mode too. The rules are written when the Operator starts, so a profile widened while it runs takes effect at the next Start.
+- **Several at once.** Steps in the same run, or in several runs, wait together and the Operator runs their agents in parallel.
+- **In a test.** An agent step gives back the answer the test supplies, so a test never wakes the Operator or bills the subscription. A box test is given an answer for each step by its path inside the box.
+- **Boxes.** A step can sit inside a group or a master node. A master node keeps each inner step's settings, profile included, because you approve it when you publish. The proposal page lists each inner agent step with its profile.
+
 ## Tools for LLM nodes
 
 Any node can be a tool. Wire its `as tool` handle to an LLM node's `tools` handle.

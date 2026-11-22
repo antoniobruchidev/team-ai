@@ -11,6 +11,8 @@ EventType = Literal[
     "node_failed",
     "node_waiting_input",
     "node_input_received",
+    "agent_step_waiting",
+    "agent_step_answered",
     "log",
     "usage",
     "operator_woken",

@@ -11,6 +11,16 @@ export const ACTION_LABELS: Record<string, string> = {
 }
 const ACTIONS = Object.keys(ACTION_LABELS)
 
+/** The Claude Code tool groups a profile may give its agent (`TOOLS` in app/agents/profiles.py). */
+export const TOOL_LABELS: Record<string, string> = {
+  web: 'Web: search and fetch',
+  files: 'Files: read what the Operator can read; write without asking only in step scratch folders',
+}
+const TOOLS = Object.keys(TOOL_LABELS)
+export const TOOLS_REACH_AT_START = "A change to a profile's tools reaches a running Operator at its next Start."
+export const TOOLS_WHOLE_SESSION =
+  'Tools apply to the whole Operator session: web lets the Operator itself search and fetch without asking, in monitor mode too.'
+
 export const EVERY_PROFILE_READS = "Every profile can read its box's runs, logs, inside and service logs."
 
 /** The backend's NAME_RE; its own message is shown when it refuses a name anyway. */
@@ -20,18 +30,23 @@ const NAME_RULE = 'A profile name is a lowercase letter then up to 23 lowercase 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const sameActions = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x))
 
-const allows = (n: number) => (n === 0 ? 'read only' : n === 1 ? '1 action' : `${n} actions`)
+const allows = (n: number) => (n === 0 ? 'read only' : `${n} allowed`)
 
 function ProfileRow({ profile, onChanged, startOpen }: { profile: AgentProfile; onChanged: () => Promise<void>; startOpen: boolean }) {
   const [open, setOpen] = useState(startOpen) // collapsed by default: a long list would not fit the window
   const [draft, setDraft] = useState<string[]>(profile.actions)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [tools, setTools] = useState<string[]>(profile.tools)
   const saved = profile.actions.join(',') // a reload with the same actions keeps unsaved ticks
   useEffect(() => setDraft(saved ? saved.split(',') : []), [saved])
+  const savedTools = profile.tools.join(',')
+  useEffect(() => setTools(savedTools ? savedTools.split(',') : []), [savedTools])
 
   const toggle = (action: string) =>
     setDraft((d) => (d.includes(action) ? d.filter((x) => x !== action) : [...d, action]))
+  const toggleTool = (tool: string) =>
+    setTools((d) => (d.includes(tool) ? d.filter((x) => x !== tool) : [...d, tool]))
   const act = async (call: () => Promise<unknown>) => {
     setBusy(true)
     setError(null)
@@ -44,7 +59,7 @@ function ProfileRow({ profile, onChanged, startOpen }: { profile: AgentProfile; 
       setBusy(false)
     }
   }
-  const save = () => act(() => api.putAgentProfile(profile.name, ACTIONS.filter((a) => draft.includes(a))))
+  const save = () => act(() => api.putAgentProfile(profile.name, ACTIONS.filter((a) => draft.includes(a)), TOOLS.filter((t) => tools.includes(t))))
   const remove = () => act(() => api.deleteAgentProfile(profile.name))
 
   return (
@@ -60,11 +75,11 @@ function ProfileRow({ profile, onChanged, startOpen }: { profile: AgentProfile; 
           {open ? '▾' : '▸'}
         </button>
         <span className="settings-prov-name">{profile.name}</span>
-        <span className="settings-chip">{allows(profile.actions.length)}</span>
+        <span className="settings-chip">{allows(profile.actions.length + profile.tools.length)}</span>
         <button
           type="button"
           className="settings-pri"
-          disabled={busy || sameActions(draft, profile.actions)}
+          disabled={busy || (sameActions(draft, profile.actions) && sameActions(tools, profile.tools))}
           onClick={() => void save()}
         >
           Save
@@ -81,6 +96,14 @@ function ProfileRow({ profile, onChanged, startOpen }: { profile: AgentProfile; 
               {ACTION_LABELS[a]}
             </label>
           ))}
+          {TOOLS.map((t) => (
+            <label key={t} className="settings-switch">
+              <input type="checkbox" checked={tools.includes(t)} disabled={busy} onChange={() => toggleTool(t)} />
+              {TOOL_LABELS[t]}
+            </label>
+          ))}
+          <div className="settings-hint">{TOOLS_REACH_AT_START}</div>
+          <div className="settings-hint">{TOOLS_WHOLE_SESSION}</div>
         </div>
       )}
       {error && (

@@ -96,6 +96,7 @@ class Scheduler:
         self._paused = False
         self._resume = asyncio.Event()  # step credit; also set by stop/failure to wake
         self._waiting: dict[str, asyncio.Future] = {}
+        self._agent_waits: dict[str, tuple[dict, asyncio.Future]] = {}  # node id -> (request, future) of an agent wait
         self._schemas: dict[str, dict | None] = {}  # node id -> the schema its open wait asked for
         self._answered_by: dict[str, dict] = {}  # node id -> by / message_id of its pending answer
         self._approvals: dict[int, asyncio.Future] = {}  # approval id -> its pending write decision
@@ -211,7 +212,7 @@ class Scheduler:
                 self._failing.add(t)
             else:
                 t.cancel()
-        for fut in (*self._waiting.values(), *self._approvals.values()):
+        for fut in (*self._waiting.values(), *self._approvals.values(), *(f for _, f in self._agent_waits.values())):
             fut.cancel()
         self._open_wakes.clear()
         self._holds.clear()
@@ -339,6 +340,32 @@ class Scheduler:
         await self._emit("node_input_received", {"value": value, **self._answered_by.pop(node_id, {"by": "owner"})},
                          node_id, iteration)
         return value
+
+    async def wait_agent(self, node_id: str, request: dict) -> Any:
+        """Block a node until answer_agent(node_id, value). Not a human input: it emits
+        agent_step_waiting / agent_step_answered, never node_waiting_input."""
+        iteration = self._iterations.get(node_id)
+        fut = asyncio.get_running_loop().create_future()
+        self._agent_waits[node_id] = (request, fut)
+        try:
+            await self._emit("agent_step_waiting", {"profile": request["profile"]}, node_id, iteration)
+            value = await fut
+        finally:
+            if self._agent_waits.get(node_id, (None, None))[1] is fut:
+                del self._agent_waits[node_id]
+        await self._emit("agent_step_answered", {"by": "agent"}, node_id, iteration)
+        return value
+
+    def agent_request(self, node_id: str) -> dict:
+        """The request node_id's open agent wait carries; KeyError if nothing waits on it."""
+        return self._agent_waits[node_id][0]
+
+    def answer_agent(self, node_id: str, value: Any) -> None:
+        """KeyError when nothing waits on node_id, or the wait was already answered."""
+        _, fut = self._agent_waits[node_id]
+        if fut.done():
+            raise KeyError(node_id)
+        fut.set_result(value)
 
     def waiting_schema(self, node_id: str) -> dict | None:
         """The schema node_id's open wait asked for; KeyError if nothing is waiting on it."""

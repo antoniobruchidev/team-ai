@@ -54,6 +54,18 @@ def test_title_opens_groups_only():
     assert definitions._title(wf, "nope.s") == "s"
 
 
+def test_a_box_agent_file_lists_its_profile_tools(tmp_path):
+    def tools(profile):
+        text = render("orders", "g1.svc", "Svc", BoxAgent(profile="watch", instructions=""), profile,
+                      api_url="http://127.0.0.1:7440", python=tmp_path / "py", token_file=tmp_path / "t")
+        return _front(text)[0]["tools"]
+
+    assert tools(Profile(name="watch", actions=[], tools=["web"])) == "mcp__harness_box__*, WebFetch, WebSearch"
+    assert tools(Profile(name="watch", actions=[])) == "mcp__harness_box__*"
+    assert definitions.tool_line("harness_box", Profile(name="w", actions=[], tools=["files", "web"])) == (
+        "mcp__harness_box__*, Edit, Glob, Grep, Read, WebFetch, WebSearch, Write")
+
+
 def test_render_has_inline_server_and_wildcard_tools_and_no_token(tmp_path):
     token_file = tmp_path / "agents" / "x.token"
     secret = "0123abcd" * 8

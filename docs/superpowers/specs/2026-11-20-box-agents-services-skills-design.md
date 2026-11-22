@@ -315,4 +315,17 @@ Each part is its own plan and PR, in this order:
   (`definitions.py` `agent_name`, `version_of`): the version hashes the definition, because a
   running Claude Code session keeps an agent it loaded even after its file is rewritten, while it
   picks up a new file; per-box tools are `BOX_TOOLS` in `backend/app/operator/mcp_server.py`.
+- Agent steps (Part 3). *Settled:* the step's definition file is
+  `step-<slug>-<path>-<hash>-<ver>.md` under `.claude/agents/teamai/` (`agent_name` with kind
+  `step`); its MCP server is `harness_step` with `get_step` and `answer_step`; its instructions
+  are read per call, not stored in the file; its token reaches only its own step. Profiles list
+  Claude Code tools: `web` = WebSearch, WebFetch; `files` = Read, Write, Edit, Glob, Grep. The
+  scratch folder is `<operator work dir>/steps/<run id>/<path>/`, made only for a profile with
+  `files` and removed at run end. The wake port `agent_step` is not informational: it stays open
+  until the step is answered or its run ends, is replayed on reconnect and is never re-sent.
+  Output is text, or JSON with an optional schema; a misfit answer gets a 422. Only the owner
+  sets a step's profile. `run_test` takes `agent_answers` keyed by the step's path in the box.
+  *Known limit:* Claude Code's permission rules apply to the whole Operator session, not per
+  subagent, so a `files` step can read what the Operator can read and a workflow with `web`
+  steps gives its Operator web search and fetch too.
 - How the Skills tab caches search results and respects directory rate limits.

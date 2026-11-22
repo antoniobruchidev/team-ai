@@ -12,7 +12,8 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
 
-from app.agents.profiles import Profile, ProfileStore, box_agent_uses, sync_profile_users
+from app.nodes.builtin.agent_step import AgentStepConfig
+from app.agents.profiles import Profile, ProfileStore, agent_step_uses, box_agent_uses, sync_profile_users
 from app.api.limits import LimitsRequest, ceiling_problem
 from app.engine.boxes import GROUP_TYPE, LIBRARY_PREFIX, SEP, InnerGraph, UnpackError, graph_of, group, unpack
 from app.engine.graph import BoxAgent, Node, Workflow, slugify, validate
@@ -870,6 +871,17 @@ class ProposalService:
                                     spec=inner.spec, test_id=proposal.test_id)
             inner_lines += (f"Inside: {_flat(inner.path, TITLE_MAX)} ({_flat(inner.label, TITLE_MAX)}): "
                             + self._node_facts(node, folders.get(inner.path, ""), draft=inner.draft))
+        for path, step in self.tester.agent_steps(spec).items():
+            name = AgentStepConfig.model_validate(step.config).profile
+            if not name:
+                raise ProposalError(f"agent step {_flat(path, TITLE_MAX)} needs a profile: "
+                                    "ask the owner to set one before proposing")
+            profile = await self.profiles.get(name) if self.profiles is not None else None
+            if profile is None:
+                raise ProposalError(f"agent step {_flat(path, TITLE_MAX)}: unknown profile {_flat(name, TITLE_MAX)}")
+            inner_lines += (f"Inside: {_flat(path, TITLE_MAX)} (agent step \"{_flat(step.title, TITLE_MAX)}\"): "
+                            f"profile {profile.name} ({', '.join(profile.tools) or 'no tools'}), "
+                            f"{len(profile.actions)} actions. ")
         moves = ""
         if proposal.box is not None:
             moves = (f"In this workflow: box {_flat(box, TITLE_MAX)} moves to {plan['pair']} v{plan['version']}; "
@@ -1278,8 +1290,8 @@ class ProposalService:
         return self.profiles.lock
 
     async def _profile_saved(self, name: str) -> None:
-        """The files of every box agent using profile `name` follow its change."""
-        await sync_profile_users(self.workflow_store, name, self._saved)
+        """The files of every box agent and agent step using profile `name` follow its change."""
+        await sync_profile_users(self.workflow_store, name, self._saved, self.registry)
 
     async def _submit_profile(self, slug: str, proposal: ProfileProposal) -> dict:
         if self.profiles is None:
@@ -1292,6 +1304,8 @@ class ProposalService:
         # narrowing is judged against and its write.
         async with self._profiles_lock():
             old = await self.profiles.get(new.name)
+            if old is not None:  # a proposal speaks of actions only: the tools stay as they are
+                new = new.model_copy(update={"tools": old.tools})
             if old is not None and old.actions == new.actions:
                 raise ProposalError(f"profile {new.name} already allows exactly these actions")
             stored = {**proposal.model_dump(mode="json"), "was": None if old is None else old.actions}
@@ -1305,10 +1319,13 @@ class ProposalService:
             await self._profile_saved(new.name)
             return {"id": id, "status": "approved"}
         uses = box_agent_uses(self.workflow_store, new.name)
-        slugs = sorted({s for s, _ in uses})
+        steps = agent_step_uses(self.workflow_store, new.name, self.registry)
+        slugs = sorted({s for s, _ in uses + steps})
         was = "a new profile" if old is None else ", ".join(old.actions) or "read only"
-        used = (f"Used by {len(uses)} box agent{'' if len(uses) == 1 else 's'}, in: "
-                f"{clip(', '.join(slugs), FOLDER_MAX)}. " if uses else "Used by no box agent. ")
+        counts = [f"{len(found)} {what}{'' if len(found) == 1 else 's'}"
+                  for found, what in ((uses, "box agent"), (steps, "agent step")) if found]
+        used = (f"Used by {' and '.join(counts)}, in: {clip(', '.join(slugs), FOLDER_MAX)}. "
+                if counts else "Used by no box agent. ")
         head = (f"wants profile {new.name} to allow: {', '.join(new.actions) or 'read only'} (was: {was}). "
                 f"{used}Why: ")
         # the escalation puts `[slug] ` before the text; the Why is cut, never an action
@@ -1325,7 +1342,8 @@ class ProposalService:
             now = await self.profiles.get(proposal.name)
             if (None if now is None else now.actions) != row["body"].get("was"):
                 raise ProposalError("the profile changed since this was proposed")
-            await self.profiles.put(Profile(name=proposal.name, actions=proposal.actions))
+            await self.profiles.put(Profile(name=proposal.name, actions=proposal.actions,
+                                            tools=[] if now is None else now.tools))
         await self._profile_saved(proposal.name)
 
     async def _submit_sites(self, slug: str, proposal: SitesProposal) -> dict:

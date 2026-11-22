@@ -25,10 +25,21 @@ The first release. What TeamAI does today:
 
 ### Added
 
+- An Agent step node hands its inputs to an agent of the Operator and outputs its answer.
+- The canvas shows an Agent step waiting for its agent, and its Inspector picks the profile and the output (text or JSON with a schema).
+- A permission profile can also list the Claude Code tools its agent may use: web
+  search and fetch, and files (it reads what the Operator can read and writes
+  without asking only in step scratch folders). These tools reach the whole
+  Operator session: with web, the Operator itself searches and fetches without
+  asking, in monitor mode too.
+- Each agent step gets its own agent, which reaches only its own step and has
+  only the tools its profile allows.
 - A draft node's test can bring a service the catalog lacks. It waits for the
   owner's approval, its page lists the new sites, and once approved the draft
   reaches them.
 - The Operator can give a new service's sites when it proposes a node.
+- A box test gives each agent step inside it its answer, so tests never wake the
+  Operator.
 
 ### Fixed
 

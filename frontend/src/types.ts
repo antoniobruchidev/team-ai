@@ -49,6 +49,8 @@ export interface BoxAgent {
 export interface AgentProfile {
   name: string
   actions: string[]
+  /** Claude Code tool groups: 'web', 'files'. */
+  tools: string[]
 }
 
 /** A box's inside: a `group` node's config, or the graph a master node's version pins. */
@@ -146,6 +148,8 @@ export type EventType =
   | 'node_failed'
   | 'node_waiting_input'
   | 'node_input_received'
+  | 'agent_step_waiting'
+  | 'agent_step_answered'
   | 'write_approval_requested'
   | 'write_approval_decided'
   | 'log'

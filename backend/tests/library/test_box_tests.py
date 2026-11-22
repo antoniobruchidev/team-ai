@@ -178,7 +178,7 @@ async def test_a_box_with_an_llm_call_inside_is_refused(w):
     graph["nodes"].append(node("g", "group", config=inner))
     with pytest.raises(TestError) as refused:
         await w.tester.submit(SLUG, box_request(master(graph)))
-    assert str(refused.value) == "llm_call cannot be in a tested box: only library nodes, boxes, text, condition and guard"
+    assert str(refused.value) == "llm_call cannot be in a tested box: only library nodes, boxes, text, condition, guard and agent_step"
     assert await w.store.test_list(SLUG) == [] and w.escalations.opened == []
 
 

@@ -22,14 +22,14 @@ SEP = "."
 GROUP_TYPE = "group"
 NEVER_INSIDE = {"operator", "goal", "storage", "loop"}
 LIBRARY_PREFIX = "lib:"  # single library nodes and master nodes
-IN_TESTED_BOX = ("text", "condition", "guard")  # the built-ins a tested or published box may hold
+IN_TESTED_BOX = ("text", "condition", "guard", "agent_step")  # the built-ins a tested or published box may hold
 
 
 def tested_box_refusal(type_name: str) -> str | None:
     """Why a tested or published box may not hold a node of this type, else None."""
     if type_name.startswith(LIBRARY_PREFIX) or type_name == GROUP_TYPE or type_name in IN_TESTED_BOX:
         return None
-    return f"{type_name} cannot be in a tested box: only library nodes, boxes, text, condition and guard"
+    return f"{type_name} cannot be in a tested box: only library nodes, boxes, text, condition, guard and agent_step"
 
 Target = tuple[str, str]  # (node id, port)
 
@@ -114,6 +114,31 @@ def box_agents(wf: Workflow) -> dict[str, BoxAgent]:
                     inner = InnerGraph.model_validate(n.config)
                 except ValidationError:
                     continue  # a group whose config does not parse; validate reports it
+                walk(inner.nodes, path + SEP)
+
+    walk(wf.nodes, "")
+    return found
+
+
+def agent_steps(wf: Workflow, registry: Registry, *, open_masters: bool = True) -> dict[str, Node]:
+    """Path id -> node of every `agent_step`, at any depth. Groups and published masters are opened;
+    a box that does not parse is skipped (validate reports it). With `open_masters=False` only groups
+    are opened, as `box_agents` does."""
+    found: dict[str, Node] = {}
+
+    def walk(nodes: list[Node], prefix: str) -> None:
+        for n in nodes:
+            path = prefix + n.id
+            if n.type == "agent_step":
+                found[path] = n
+                continue
+            if n.type != GROUP_TYPE and not open_masters:
+                continue
+            try:
+                inner = graph_of(n, registry)
+            except (ValueError, ValidationError):
+                continue
+            if inner is not None:
                 walk(inner.nodes, path + SEP)
 
     walk(wf.nodes, "")

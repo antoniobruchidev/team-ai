@@ -203,8 +203,8 @@ export const api = {
   agentProfiles: () =>
     request<{ profiles: AgentProfile[] }>('GET', '/api/agent-profiles').then((r) => r.profiles),
   /** Creates or replaces a profile; a refused name or action comes back as the server's message. */
-  putAgentProfile: (name: string, actions: string[]) =>
-    request<AgentProfile>('PUT', `/api/agent-profiles/${enc(name)}`, { actions }),
+  putAgentProfile: (name: string, actions: string[], tools: string[] = []) =>
+    request<AgentProfile>('PUT', `/api/agent-profiles/${enc(name)}`, { actions, tools }),
   /** Refused (409) while a box's agent uses the profile. */
   deleteAgentProfile: (name: string) => request<{ deleted: string }>('DELETE', `/api/agent-profiles/${enc(name)}`),
   startRun: (slug: string, opts: StartRunOptions = {}) =>

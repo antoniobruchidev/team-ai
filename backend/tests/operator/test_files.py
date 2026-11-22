@@ -32,7 +32,7 @@ DENY_BOTH = [
 ALLOW = [
     "mcp__harness__get_workflow", "mcp__harness__get_node_types", "mcp__harness__get_run",
     "mcp__harness__list_runs", "mcp__harness__node_history", "mcp__harness__get_mode",
-    "mcp__harness_box__*",
+    "mcp__harness_box__*", "mcp__harness_step__*",
 ]
 
 
@@ -54,6 +54,20 @@ def test_settings_per_mode(tmp_path):
     assert "Bash" in monitor["deny"]
     assert "Bash" not in edit["deny"]
     assert len(monitor["deny"]) == len(edit["deny"]) + 1
+
+
+def test_settings_for_agent_steps(tmp_path):
+    def allow(**kw):
+        path = files.write_settings(tmp_path / "op", "edit", tmp_path / "tokens", tmp_path / "tickets",
+                                    mcp_config=tmp_path / "mcp.json", python=Path("/py"),
+                                    steps_dir=tmp_path / "op" / "steps", **kw)
+        return json.loads(path.read_text())["permissions"]["allow"]
+
+    steps = tmp_path / "op" / "steps"
+    assert allow(web=True, files=True) == [*ALLOW, "WebSearch", "WebFetch",
+                                           f"Read(/{steps}/**)", f"Edit(/{steps}/**)"]
+    assert allow(web=False, files=False) == ALLOW
+    assert "mcp__harness_step__*" in ALLOW
 
 
 def test_mcp_config(tmp_path):

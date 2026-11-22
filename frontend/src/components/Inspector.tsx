@@ -5,6 +5,7 @@ import { isLive, lastNodeRow, useRun } from '../store/run'
 import { GROUP_TYPE, insideCount, isBox } from '../store/flow'
 import { BOX_SEP, boxKey, boxName, useWorkflow, withoutAgents } from '../store/workflow'
 import type { AgentProfile, LastRun, NodeHistoryEntry, NodeTypeInfo, PortInfo, WfNode } from '../types'
+import { JsonField } from './fields'
 import OutputView from './OutputView'
 import { fmtClock, fmtCost, fmtDuration, shortId } from './runpanel/format'
 import SaveToLibrary from './SaveToLibrary'
@@ -181,6 +182,14 @@ function FootStats({ nodeId }: { nodeId: string }) {
 
 const portList = (ports: PortInfo[] | undefined) => (ports ?? []).map((p) => `${p.name} (${p.type})`).join(', ') || 'none'
 
+const AGENT_STEP_OWN = ['profile', 'output', 'schema']
+const withoutProps = (schema: Record<string, unknown>, names: string[]) => ({
+  ...schema,
+  properties: Object.fromEntries(
+    Object.entries((schema.properties ?? {}) as Record<string, unknown>).filter(([k]) => !names.includes(k)),
+  ),
+})
+
 const AGENT_NEEDS_CLAUDE = 'Box agents need a Claude Code Operator.'
 const INSTRUCTIONS_MAX = 4000 // the backend's BoxAgent limit
 
@@ -248,6 +257,73 @@ function AgentSection({ node }: { node: WfNode }) {
       <div className="insp-muted">{`${agent?.instructions.length ?? 0}/${INSTRUCTIONS_MAX}`}</div>
       {operatorAgent && operatorAgent !== 'claude_code' && <div className="insp-muted">{AGENT_NEEDS_CLAUDE}</div>}
       {error && <div className="sf-error">{error}</div>}
+    </div>
+  )
+}
+
+/** An agent step's own fields: the profile it runs under (a step names its own, inside a box or
+ * not), the output kind, and the JSON Schema for a json output. The rest is the generic form. */
+function AgentStepFields({ node }: { node: WfNode }) {
+  const id = useId()
+  const updateConfig = useWorkflow((s) => s.updateConfig)
+  const [profiles, setProfiles] = useState<AgentProfile[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    api.agentProfiles().then(
+      (p) => !cancelled && setProfiles(p),
+      (err: unknown) => !cancelled && setError(err instanceof Error ? err.message : String(err)),
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [])
+  const profile = typeof node.config.profile === 'string' ? node.config.profile : ''
+  const output = node.config.output === 'json' ? 'json' : 'text'
+  const names = (profiles ?? []).map((p) => p.name)
+  if (profile && !names.includes(profile)) names.push(profile) // a profile gone since: still shown
+  return (
+    <div className="sf" role="group" aria-label="Agent step">
+      <div className="sf-field">
+        <label className="sf-label" htmlFor={`${id}-profile`}>
+          Profile
+        </label>
+        <select
+          id={`${id}-profile`}
+          className="sf-input"
+          value={profile}
+          onChange={(e) => updateConfig(node.id, { profile: e.target.value })}
+        >
+          <option value="">none</option>
+          {names.map((n) => (
+            <option key={n} value={n}>
+              {n}
+            </option>
+          ))}
+        </select>
+        {error && <div className="sf-error">{error}</div>}
+      </div>
+      <div className="sf-field">
+        <label className="sf-label" htmlFor={`${id}-output`}>
+          Output
+        </label>
+        <select
+          id={`${id}-output`}
+          className="sf-input"
+          value={output}
+          onChange={(e) => updateConfig(node.id, { output: e.target.value })}
+        >
+          <option value="text">text</option>
+          <option value="json">json</option>
+        </select>
+      </div>
+      {output === 'json' && (
+        <div className="sf-field">
+          <div className="sf-label">Schema</div>
+          <JsonField id={`${id}-schema`} value={node.config.schema ?? null} nullable editor={false}
+            onChange={(v) => updateConfig(node.id, { schema: v })} />
+        </div>
+      )}
     </div>
   )
 }
@@ -477,9 +553,10 @@ function CanvasInspector() {
             <BoxSummary key={node.id} node={node} info={info} ports={livePorts ?? info} />
           ) : info ? (
             <>
+              {node.type === 'agent_step' && <AgentStepFields key={`${node.id}-agent`} node={node} />}
               <SchemaForm
                 key={node.id}
-                schema={info.config_schema}
+                schema={node.type === 'agent_step' ? withoutProps(info.config_schema, AGENT_STEP_OWN) : info.config_schema}
                 value={node.config}
                 widgets={widgets}
                 variables={variables}

@@ -14,3 +14,10 @@ def test_skill_names_the_new_tools():
     for action in ("rerun_step", "run_tests", "restart_service", "stop_service"):
         assert action in section
     assert {a for *_, a in BOX_TOOLS.values() if a} == {"rerun_step", "run_tests", "restart_service", "stop_service"}
+
+
+def test_skill_has_an_agent_steps_section():
+    text = SKILL.read_text()
+    section = text.split("## Agent steps", 1)[1].split("\n## ", 1)[0]
+    for word in ("agent_step", "agent_answers", "harness_step", "get_step", "answer_step", "profile"):
+        assert word in section

@@ -2,13 +2,14 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
+from functools import partial
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agent, agent_profiles, boxes, build, codespaces, github, library, limits, login, models, nodes, operator, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tests, tickets, voice, workflows, ws
+from app.api import agent, agent_profiles, agent_steps, boxes, build, codespaces, github, library, limits, login, models, nodes, operator, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tests, tickets, voice, workflows, ws
 from app.api.identity import principal
 from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate, node_texts
@@ -23,7 +24,9 @@ from app.github.watch import Watcher, live_check, startup_head
 from app.library.envs import LibraryEnvs
 from app.library.node import library_node_type
 from app.agents.profiles import ProfileStore
+from app.agents.definitions import make_step_scratch, remove_run_scratch, step_title
 from app.agents.wakes import BoxWakes
+from app.engine.boxes import agent_steps as step_nodes  # app.api.agent_steps is the routes
 from app.api.workflows import sync_box_files
 from app.library.proposals import ProposalService
 from app.library.registry_index import RegistryIndex
@@ -131,18 +134,36 @@ async def lifespan(app: FastAPI):
         app.state.operator = OperatorService(settings, app.state.tokens, run_store, Launcher(),
                                              wake=wake, replies=app.state.replies,
                                              proxy=(app.state.proxy_grants, app.state.proxy_server),
-                                             workflows=app.state.workflow_store)
+                                             workflows=app.state.workflow_store, registry=app.state.registry)
         await app.state.operator.clear_leftovers()
+        step_name = partial(app.state.operator.box_files.name, kind="step")
         box_wakes = BoxWakes(wake, load=app.state.workflow_store.load,
                              running=app.state.operator.box_files.running,
                              name=app.state.operator.box_files.name,
-                             settle_in=app.state.operator.box_files.settle_in)
+                             settle_in=app.state.operator.box_files.settle_in,
+                             step_name=step_name, live=manager.is_live)
         app.state.box_wakes = box_wakes
 
         async def on_node_failed(live, event):
             await box_wakes.node_failed(live.slug, live.run_id, event.node_id, event.payload.get("error"))
 
         manager.on_node_failed = on_node_failed
+        wake.step_agent = step_name  # a replayed step wake names its agent as now
+        wake.run_live = manager.is_live  # and is not replayed once its run has ended
+
+        async def on_agent_step_waiting(live, event):
+            path = event.node_id
+            profile = await app.state.profiles.get(event.payload.get("profile"))
+            if profile is not None and "files" in profile.tools:
+                try:
+                    await asyncio.to_thread(make_step_scratch, app.state.operator.work_dir(live.slug),
+                                            live.run_id, path)
+                except Exception:  # noqa: BLE001 - the wake still goes: get_step makes the folder when it can
+                    log.exception("run %s: scratch folder of step %s not made", live.run_id, path)
+            node = step_nodes(live.packed, live.registry).get(path)
+            await box_wakes.step(live.slug, live.run_id, path, step_title(node, path))
+
+        manager.on_agent_step_waiting = on_agent_step_waiting
         (settings.tokens_dir / "voice").mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(settings.tokens_dir / "voice", 0o700)  # mkdir leaves an existing directory's mode alone
         app.state.transcriber = Transcriber(settings)
@@ -182,6 +203,7 @@ async def lifespan(app: FastAPI):
         await app.state.services.sweep()  # before any run can start a container; never raises
 
         async def on_run_finished(live, event):
+            box_wakes.drop_run(live.run_id)  # before its wakes close: a held step wake sent later stays open
             try:
                 await wake.on_run_finished(live, event)
             finally:
@@ -191,7 +213,11 @@ async def lifespan(app: FastAPI):
                     try:
                         await app.state.services.on_run_finished(live, event)  # nor does a service
                     finally:
-                        await run_limits.run_finished(live)
+                        try:
+                            await run_limits.run_finished(live)
+                        finally:  # nor do its steps' scratch folders
+                            await asyncio.to_thread(remove_run_scratch, app.state.operator.work_dir(live.slug),
+                                                    live.run_id)
 
         manager.on_run_finished = on_run_finished
 
@@ -372,7 +398,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.voice_busy = set()
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)
     app.state.preview_tasks = {}
-    for module in (workflows, agent, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, build, codespaces, storage, settings_models, settings_services):
+    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, build, codespaces, storage, settings_models, settings_services):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(ws.router)
     app.include_router(operator.ws_router)

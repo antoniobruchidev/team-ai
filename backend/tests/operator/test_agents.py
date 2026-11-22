@@ -138,3 +138,56 @@ async def test_claude_start_writes_box_agent_files_and_stop_removes_them(tmp_set
     assert md.is_file() and tok.is_file() and tokens.box_paths("wf") == ["a"]
     await svc.stop("wf")
     assert not md.exists() and not tok.exists() and tokens.box_paths("wf") == []
+
+
+async def test_claude_start_opens_the_tools_of_its_agent_steps(tmp_settings, run_store, tokens, tmp_path,
+                                                               monkeypatch):
+    import json
+
+    from app.agents import definitions
+    from app.agents.profiles import Profile, ProfileStore
+    from app.engine.graph import Node, Workflow
+    from app.store.workflows import WorkflowStore
+
+    monkeypatch.setattr(definitions, "AGENTS_DIR", tmp_path / "agents")
+    await ProfileStore(run_store).put(Profile(name="web", actions=[], tools=["web"]))
+    await ProfileStore(run_store).put(Profile(name="files", actions=[], tools=["files"]))
+    store = WorkflowStore(tmp_path / "user-wf")
+
+    async def allow(*profiles):
+        nodes = [Node(id=f"s{i}", type="agent_step", config={"profile": p, "instructions": "x"})
+                 for i, p in enumerate(profiles)]
+        store.save(Workflow(name="wf", slug="wf", edges=[], nodes=nodes))
+        svc = OperatorService(tmp_settings, tokens, run_store, Launcher(), workflows=store)
+        await svc.start("wf", "owner")
+        try:
+            settings = json.loads((svc.work_dir("wf") / "settings-edit.json").read_text())
+            return settings["permissions"]["allow"], svc.work_dir("wf") / "steps"
+        finally:
+            await svc.stop("wf")
+
+    got, _ = await allow("web")
+    assert "WebSearch" in got and "WebFetch" in got and not any(r.startswith("Read(") for r in got)
+    got, steps = await allow("files", "nope")
+    assert "WebSearch" not in got and f"Read(/{steps.resolve()}/**)" in got and f"Edit(/{steps.resolve()}/**)" in got
+    got, _ = await allow()
+    assert "mcp__harness_step__*" in got and "WebSearch" not in got and not any(r.startswith("Read(") for r in got)
+
+
+async def test_claude_runs_with_a_group_writable_umask(tmp_settings, run_store, tokens):
+    """What the Operator's OS user creates (in a step's scratch folder) stays writable by the group,
+    so the backend can remove it at the run's end."""
+    specs = []
+
+    class Recording(Launcher):
+        def spawn(self, spec):
+            specs.append(spec)
+            return super().spawn(spec)
+
+    svc = OperatorService(tmp_settings, tokens, run_store, Recording(),
+                          agents=lambda n: ClaudeCodeAgent(tmp_settings, Recording()))
+    await svc.start("wf", "owner")
+    try:
+        assert [s.umask for s in specs] == [0o007]
+    finally:
+        await svc.stop("wf")

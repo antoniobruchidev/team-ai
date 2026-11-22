@@ -311,3 +311,13 @@ async def test_the_operator_tools():
         ("POST", "/api/workflows/flow/proposals", {"kind": "profile", "name": "ops",
                                                    "actions": ["stop_service"], "why": "the box needs it"}),
     ]
+
+
+def test_the_widening_page_counts_agent_steps_too(flow, operator):
+    _set_agent(flow, "b1", {"profile": "keeper"})
+    wf = _wf(flow)
+    wf["nodes"].append({"id": "judge", "type": "agent_step", "config": {"profile": "keeper", "instructions": "x"}})
+    assert flow.put("/api/workflows/flow", json=wf).status_code == 200
+    assert propose_profile(operator, "keeper", ["rerun_step"]).json()["status"] == "pending"
+    assert _page(flow) == ("wants profile keeper to allow: rerun_step (was: run_tests, stop_service). "
+                           "Used by 1 box agent and 1 agent step, in: flow. Why: the box needs it")

@@ -380,6 +380,14 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
       }
     }
 
+    case 'agent_step_waiting':
+      // The step waits for the Operator's subagent, not for the owner: no pending input, and the
+      // run itself keeps its status.
+      return id ? putNode({ status: 'waiting' }) : state
+
+    case 'agent_step_answered':
+      return id ? putNode({ status: 'running' }) : state
+
     case 'write_approval_requested': {
       if (!id || typeof p.approval_id !== 'number') return state
       const inputs = p.inputs && typeof p.inputs === 'object' ? (p.inputs as Record<string, unknown>) : {}
