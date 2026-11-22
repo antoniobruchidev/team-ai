@@ -1,0 +1,212 @@
+"""Building a package: a versioned `tar.gz` of one saved workflow, frozen with everything it needs to
+run without TeamAI. It holds names of secrets, never their values."""
+
+from __future__ import annotations
+
+import io
+import json
+import re
+import tarfile
+import time
+import tomllib
+from importlib import metadata
+from pathlib import Path
+
+import yaml
+from pydantic import BaseModel
+
+import app as app_package
+from app.agents.profiles import NAME_RE, Profile
+from app.engine.boxes import GROUP_TYPE, InnerGraph, agent_steps, box_agents, unpack
+from app.engine.codegate import code_hash, node_texts
+from app.engine.graph import Node, Workflow
+from app.library.spec import LibraryVersion, MasterSpec
+from app.packager.check import package_problems
+from app.packager.unit import UNIT_TEMPLATE
+
+ROOT = "teamai-package"
+FORMAT = 1
+ACTIONS_OFFERED = ["rerun_step"]
+_LIB = re.compile(r"^lib:([a-z0-9-]+)@(\d+)$")
+_REQUIREMENT = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[A-Za-z0-9,._-]+\])?")
+
+
+class PackageRefused(Exception):
+    def __init__(self, problems: list[str]) -> None:
+        super().__init__("; ".join(problems))
+        self.problems = problems
+
+
+class PackageRecord(BaseModel):
+    slug: str
+    version: int
+    revision: int
+    built_at: float
+    size: int
+    manifest: dict
+
+
+def archive_path(data_dir: Path, slug: str, version: int) -> Path:
+    return Path(data_dir) / "packages" / slug / f"v{version}.tar.gz"
+
+
+def default_webhook(slug: str) -> str:
+    """The slug cut to a name `NAME_RE` accepts: a letter first, at most 24 characters."""
+    name = re.sub(r"^[^a-z]+", "", slug)[:24].rstrip("-")
+    return name or "workflow"
+
+
+def _library_versions(wf: Workflow, state) -> list[LibraryVersion]:
+    """Every pinned library version the workflow uses, masters opened recursively; in key order."""
+    found: dict[str, LibraryVersion] = {}
+
+    def walk(nodes: list[Node]) -> None:
+        for n in nodes:
+            if n.type == GROUP_TYPE:
+                walk(InnerGraph.model_validate(n.config).nodes)
+            elif m := _LIB.match(n.type):
+                if n.type in found:
+                    continue
+                version = state.library.get(m.group(1), int(m.group(2)))
+                found[n.type] = version
+                if isinstance(version.spec, MasterSpec):
+                    walk(version.spec.graph.nodes)
+
+    walk(wf.nodes)
+    return [found[k] for k in sorted(found)]
+
+
+def _requirements() -> str:
+    pyproject = Path(app_package.__file__).resolve().parent.parent / "pyproject.toml"
+    deps = tomllib.loads(pyproject.read_text())["project"]["dependencies"]
+    lines = []
+    for dep in deps:
+        m = _REQUIREMENT.match(dep)
+        lines.append(f"{m.group(1)}{m.group(2) or ''}=={metadata.version(m.group(1))}")
+    return "\n".join(lines) + "\n"
+
+
+def _engine_files() -> list[tuple[str, Path]]:
+    app_dir = Path(app_package.__file__).resolve().parent
+    return [
+        (f"engine/app/{p.relative_to(app_dir).as_posix()}", p)
+        for p in sorted(app_dir.rglob("*"))
+        if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"
+    ]
+
+
+def _services_yaml(state, ids: list[str]) -> str:
+    catalog = state.service_catalog
+    services = {sid: catalog.find(sid).model_dump(mode="json", exclude={"id"}, exclude_none=True)
+                for sid in ids if catalog.find(sid) is not None}
+    providers = {}
+    for sid in services:
+        provider = catalog.provider_of(sid)
+        if provider is not None:
+            providers[provider.id] = provider.model_dump(mode="json", exclude={"id"}, exclude_none=True)
+    data = {k: v for k, v in (("providers", providers), ("services", services)) if v}
+    return yaml.safe_dump(data, sort_keys=True) if data else "services: {}\n"
+
+
+async def build_package(state, slug: str, *, webhook: str | None = None) -> PackageRecord:
+    if webhook is not None and not NAME_RE.fullmatch(webhook):
+        raise ValueError("a webhook name is a lowercase letter then up to 23 lowercase letters, digits or dashes")
+    registry = state.registry
+    wf = state.workflow_store.load(slug)  # loaded once: what is checked is what is frozen
+    used: dict[str, Profile] = {}
+    steps = agent_steps(wf, registry)
+    boxes = box_agents(wf)
+    names = {str(n.config.get("profile") or "") for n in steps.values()} | {a.profile for a in boxes.values()}
+    for name in sorted(names - {""}):
+        if (profile := await state.profiles.get(name)) is not None:
+            used[name] = profile
+    problems = package_problems(
+        wf, registry, gate=state.code_gate, services=state.service_catalog, profiles=used,
+        catalog=state.catalog,
+    )
+    if problems:
+        raise PackageRefused(problems)
+
+    flat = unpack(wf, registry).workflow
+    versions = _library_versions(wf, state)
+    secrets = {s for v in versions if v.spec.kind == "node" for s in v.spec.secrets}
+    service_ids = sorted({s for v in versions if v.spec.kind == "node" for s in v.spec.services})
+    service_catalog = state.service_catalog
+    secrets |= {k for sid in service_ids if (k := service_catalog.key_of(sid))}
+    providers, destinations, writes, storage = set(), set(), [], []
+    for n in flat.nodes:
+        config = registry.parse_config(n.type, n.config)
+        if n.type == "llm_call":
+            providers.add(config.provider)
+        elif n.type == "webhook_post" and config.destination.strip():
+            destinations.add(config.destination)
+        elif n.type == "storage":
+            storage.append(n.id)
+        if n.type != "operator" and registry.get(n.type).effect(config) == "write":
+            writes.append(n.id)
+    built_at = time.time()
+
+    async with state.packages_lock:
+        number = await state.run_store.package_next_version(slug)
+        manifest = {
+            "format": FORMAT,
+            "slug": wf.slug,
+            "name": wf.name,
+            "package_version": number,
+            "workflow_revision": wf.revision,
+            "teamai_version": metadata.version("harness-canvas-backend"),
+            "python": ">=3.12",
+            "nodes": [{"path": n.id, "type": n.type} for n in flat.nodes if n.type != "operator"],
+            "library": [v.type_key for v in versions],
+            "services": [{"id": sid, "sites": sorted(service_catalog.find(sid).sites)}
+                         for sid in service_ids if service_catalog.find(sid) is not None],
+            "secrets": sorted(secrets),
+            "providers": sorted(providers),
+            "destinations": sorted(destinations),
+            "webhook": webhook or default_webhook(wf.slug),
+            "writes": writes,
+            "agents": {
+                "steps": sorted(steps),
+                "boxes": sorted(boxes),
+                "profiles": sorted(used),
+                "actions_offered": ACTIONS_OFFERED,
+            },
+            "storage": storage,
+            "code_hashes": sorted({code_hash(t) for _, texts in node_texts(wf, registry) for t in texts}),
+            "built_at": built_at,
+        }
+        files: dict[str, bytes] = {
+            "manifest.json": _json(manifest),
+            "workflow.json": _json(wf.model_dump(mode="json")),
+            "profiles.json": _json({k: p.model_dump(mode="json") for k, p in used.items()}),
+            "services.yaml": _services_yaml(state, service_ids).encode(),
+            "config/models.yaml": Path(state.settings.models_yaml).read_bytes(),
+            "engine/requirements.txt": _requirements().encode(),
+            "teamai-package.service": UNIT_TEMPLATE.encode(),
+        }
+        for v in versions:
+            files[f"library/{v.spec.name}/v{v.version}.json"] = _json(v.model_dump(mode="json"))
+        target = archive_path(state.settings.data_dir, slug, number)
+        _write_archive(target, files, _engine_files(), built_at)
+        record = PackageRecord(slug=slug, version=number, revision=wf.revision, built_at=built_at,
+                               size=target.stat().st_size, manifest=manifest)
+        await state.run_store.package_add(record)
+    return record
+
+
+def _json(data) -> bytes:
+    return json.dumps(data, indent=2, sort_keys=True).encode()
+
+
+def _write_archive(target: Path, files: dict[str, bytes], engine: list[tuple[str, Path]], at: float) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + ".tmp")
+    try:
+        with tarfile.open(tmp, "w:gz") as tar:
+            for name, data in [*files.items(), *((n, p.read_bytes()) for n, p in engine)]:
+                info = tarfile.TarInfo(f"{ROOT}/{name}")
+                info.size, info.mtime, info.mode = len(data), int(at), 0o644
+                tar.addfile(info, io.BytesIO(data))
+        tmp.replace(target)
+    finally:
+        tmp.unlink(missing_ok=True)

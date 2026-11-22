@@ -20,6 +20,8 @@ Notable changes to TeamAI, in plain language. The format follows
   id starts nothing new and gets the first run's id.
 - A Webhook post node sends its input, signed, to a destination set in
   Settings → Webhooks.
+- A workflow can be packaged: TeamAI checks its nodes, freezes the saved
+  version and builds a versioned archive that runs without TeamAI.
 
 ## [0.1.0] - 2026-11-22
 

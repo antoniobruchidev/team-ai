@@ -141,6 +141,10 @@ CREATE INDEX IF NOT EXISTS webhook_posts_name ON webhook_posts (name, id);
 CREATE TABLE IF NOT EXISTS webhook_post_ids(
     name TEXT, post_id TEXT, run_id TEXT, at REAL, PRIMARY KEY(name, post_id)
 );
+CREATE TABLE IF NOT EXISTS packages (
+    slug TEXT NOT NULL, version INTEGER NOT NULL, revision INTEGER NOT NULL, built_at REAL NOT NULL,
+    size INTEGER NOT NULL, manifest TEXT NOT NULL, PRIMARY KEY(slug, version)
+);
 """
 
 
@@ -1115,6 +1119,41 @@ class RunStore:
     async def agent_profile_delete(self, name: str) -> None:
         await self.db.execute("DELETE FROM agent_profiles WHERE name = ?", (name,))
         await self.db.commit()
+
+    @_serialized
+    async def package_add(self, record) -> None:
+        await self.db.execute(
+            "INSERT INTO packages (slug, version, revision, built_at, size, manifest) VALUES (?, ?, ?, ?, ?, ?)",
+            (record.slug, record.version, record.revision, record.built_at, record.size,
+             json.dumps(record.manifest, sort_keys=True)),
+        )
+        await self.db.commit()
+
+    @staticmethod
+    def _package(row) -> dict:
+        return {"slug": row["slug"], "version": row["version"], "revision": row["revision"],
+                "built_at": row["built_at"], "size": row["size"], "manifest": json.loads(row["manifest"])}
+
+    @_serialized
+    async def packages_list(self, slug: str | None = None) -> list[dict]:
+        """Newest first; one workflow's when `slug` is given."""
+        sql, args = "SELECT * FROM packages", ()
+        if slug is not None:
+            sql, args = sql + " WHERE slug = ?", (slug,)
+        async with self.db.execute(sql + " ORDER BY built_at DESC, version DESC", args) as cur:
+            return [self._package(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def package_get(self, slug: str, version: int) -> dict | None:
+        async with self.db.execute("SELECT * FROM packages WHERE slug = ? AND version = ?", (slug, version)) as cur:
+            row = await cur.fetchone()
+        return self._package(row) if row is not None else None
+
+    @_serialized
+    async def package_next_version(self, slug: str) -> int:
+        async with self.db.execute("SELECT MAX(version) AS v FROM packages WHERE slug = ?", (slug,)) as cur:
+            row = await cur.fetchone()
+        return (row["v"] or 0) + 1
 
     @staticmethod
     def _webhook(row) -> dict:

@@ -1,0 +1,221 @@
+import io
+import json
+import tarfile
+import time
+
+import pytest
+
+from app.engine.codegate import code_hash
+from app.library.node import library_node_type
+from app.library.spec import LibrarySpec, MasterSpec
+from app.packager.build import PackageRefused, build_package, default_webhook
+from app.packager.unit import UNIT_TEMPLATE, render_unit
+from app.services.catalog import ServiceInfo
+
+ROOT = "teamai-package/"
+GOAL = {"id": "goal", "type": "goal", "config": {"objective": "x", "criteria": ["y"]}}
+OPERATOR = {"id": "operator", "type": "operator"}
+VALUES = {
+    "secret": "sk-secret-7f3a91c2d4e85b60",
+    "destination": "dest-secret-b1e94d07a2c35f88",
+    "provider": "prov-key-0c8d2e6a91f4b375",
+}
+
+
+def _edge(i, s, sp, t, tp):
+    return {"id": f"e{i}", "source": s, "source_port": sp, "target": t, "target_port": tp}
+
+
+def _save(client, name, nodes, edges=()):
+    wf = client.post("/api/workflows", json={"name": name}).json()
+    wf["nodes"], wf["edges"] = [GOAL, OPERATOR, *nodes], list(edges)
+    r = client.put(f"/api/workflows/{wf['slug']}", json=wf)
+    assert r.status_code == 200, r.text
+    return r.json()["workflow"]
+
+
+def _approve(client, slug):
+    state = client.app.state
+    wf = state.workflow_store.load(slug)
+    from app.engine.codegate import node_texts
+    client.portal.call(state.code_gate.approve, [t for _, ts in node_texts(wf, state.registry) for t in ts], "test")
+
+
+def _add_library(client, spec):
+    state = client.app.state
+    version = state.library.add(spec, proposal=None, proposed_by="o", proposed_at=1, approved_by="o")
+    state.registry.register_library(library_node_type(
+        version, state.library_envs, state.registry, state.secrets, state.service_catalog))
+    return version
+
+
+def _lib_spec(name="pdf-tool", **over):
+    return LibrarySpec(**{
+        "name": name, "title": "T", "description": "d", "inputs": [{"name": "inp", "description": "i"}],
+        "outputs": [{"name": "out"}], "effect": "read", "code": "out = 1", **over})
+
+
+def _simple(client, name="Plain"):
+    wf = _save(client, name, [
+        {"id": "hook", "type": "webhook_input", "config": {}},
+        {"id": "t", "type": "text", "config": {"text": "hi"}},
+    ])
+    _approve(client, wf["slug"])
+    return wf
+
+
+def _build(client, slug, **kw):
+    return client.portal.call(lambda: build_package(client.app.state, slug, **kw))
+
+
+def _extract(client, record):
+    path = client.app.state.settings.data_dir / "packages" / record.slug / f"v{record.version}.tar.gz"
+    out = {}
+    with tarfile.open(path) as tar:
+        for m in tar.getmembers():
+            if m.isfile():
+                out[m.name] = tar.extractfile(m).read()
+    return out
+
+
+def test_archive_has_the_layout(client):
+    wf = _simple(client)
+    files = _extract(client, _build(client, wf["slug"]))
+    for name in ("manifest.json", "workflow.json", "profiles.json", "services.yaml", "config/models.yaml",
+                 "engine/requirements.txt", "teamai-package.service", "engine/app/main.py",
+                 "engine/app/packager/build.py"):
+        assert ROOT + name in files, name
+    assert not any("__pycache__" in n or n.endswith(".pyc") for n in files)
+    reqs = files[ROOT + "engine/requirements.txt"].decode().splitlines()
+    assert any(line.startswith("fastapi==") for line in reqs) and any(line.startswith("uvicorn[standard]==") for line in reqs)
+    assert "{python}" in files[ROOT + "teamai-package.service"].decode()
+    saved = json.loads(files[ROOT + "workflow.json"])
+    assert {n["id"] for n in saved["nodes"]} >= {"operator", "hook", "t"}
+    assert files[ROOT + "config/models.yaml"] == client.app.state.settings.models_yaml.read_bytes()
+
+
+def test_no_secret_value_in_the_archive(client):
+    state = client.app.state
+    _add_library(client, _lib_spec(secrets=["LIB_SECRET"]))
+    state.secrets.set("LIB_SECRET", VALUES["secret"])
+    state.destinations.put("crm", "https://hooks.example.com/in", VALUES["destination"])
+    keys = state.settings.tokens_dir / "provider-keys"
+    keys.mkdir(parents=True, exist_ok=True)
+    (keys / "anthropic").write_text(VALUES["provider"])
+    wf = _save(client, "Leaky", [
+        {"id": "hook", "type": "webhook_input", "config": {}},
+        {"id": "lib", "type": "lib:pdf-tool@1", "config": {}},
+        {"id": "post", "type": "webhook_post", "config": {"destination": "crm"}},
+        {"id": "llm", "type": "llm_call", "config": {"provider": "anthropic", "model": "m"}},
+    ])
+    _approve(client, wf["slug"])
+    record = _build(client, wf["slug"])
+    assert record.manifest["secrets"] == ["LIB_SECRET"]
+    files = _extract(client, record)
+    assert len(files) > 20
+    for value in VALUES.values():
+        for name, data in files.items():
+            assert value.encode() not in data, f"{name} holds a secret value"
+    raw = (state.settings.data_dir / "packages" / "leaky" / "v1.tar.gz").read_bytes()
+    assert len(raw) == record.size
+
+
+def test_manifest_lists_names_and_hashes(client):
+    state = client.app.state
+    state.service_catalog.services["pdf-parse"] = ServiceInfo(
+        id="pdf-parse", charge="unit", unit="page", price=1, key="PDF_KEY", sites=["api.example.com"])
+    _add_library(client, _lib_spec(secrets=["LIB_SECRET"], services=["pdf-parse"], effect="write", network=True))
+    state.destinations.put("crm", "https://hooks.example.com/in", "s")
+    assert client.put("/api/agent-profiles/watch", json={"actions": []}).status_code == 200
+    code = "result = 'x'"
+    wf = _save(client, "Many Things", [
+        {"id": "hook", "type": "webhook_input", "config": {}},
+        {"id": "py", "type": "python_code", "config": {"code": code}},
+        {"id": "lib", "type": "lib:pdf-tool@1", "config": {}},
+        {"id": "post", "type": "webhook_post", "config": {"destination": "crm"}},
+        {"id": "step", "type": "agent_step", "config": {"profile": "watch", "instructions": "do"}},
+        {"id": "store", "type": "storage", "config": {"kind": "managed"}},
+        {"id": "llm", "type": "llm_call", "config": {"provider": "anthropic", "model": "m"}},
+    ])
+    _approve(client, wf["slug"])
+    m = _build(client, wf["slug"], webhook="intake").manifest
+    assert m["format"] == 1 and m["slug"] == "many-things" and m["name"] == "Many Things"
+    assert m["package_version"] == 1 and m["workflow_revision"] == wf["revision"]
+    assert m["python"] == ">=3.12" and m["webhook"] == "intake"
+    assert {"path": "py", "type": "python_code"} in m["nodes"]
+    assert m["library"] == ["lib:pdf-tool@1"]
+    assert m["services"] == [{"id": "pdf-parse", "sites": ["api.example.com"]}]
+    assert m["secrets"] == ["LIB_SECRET", "PDF_KEY"]
+    assert m["providers"] == ["anthropic"] and m["destinations"] == ["crm"]
+    assert m["writes"] == ["lib"] and m["storage"] == ["store"]
+    assert m["agents"] == {"steps": ["step"], "boxes": [], "profiles": ["watch"], "actions_offered": ["rerun_step"]}
+    from app.engine.codegate import node_texts
+    texts = [t for _, ts in node_texts(state.workflow_store.load(wf["slug"]), state.registry) for t in ts]
+    assert any(code in t for t in texts)
+    assert m["code_hashes"] == sorted({code_hash(t) for t in texts})
+    assert isinstance(m["built_at"], float)
+    assert _build(client, wf["slug"]).manifest["webhook"] == default_webhook("many-things") == "many-things"
+
+
+def test_masters_are_resolved_recursively(client):
+    state = client.app.state
+    _add_library(client, _lib_spec("inner", secrets=["INNER_KEY"]))
+    master = MasterSpec(name="outer", title="O", description="d", graph={
+        "nodes": [{"id": "a", "type": "lib:inner@1"}], "edges": [], "inputs": [], "outputs": []})
+    _add_library(client, master)
+    wf = _save(client, "Nested", [
+        {"id": "hook", "type": "webhook_input", "config": {}}, {"id": "m", "type": "lib:outer@1", "config": {}}])
+    _approve(client, wf["slug"])
+    record = _build(client, wf["slug"])
+    files = _extract(client, record)
+    assert record.manifest["library"] == ["lib:inner@1", "lib:outer@1"]
+    assert ROOT + "library/inner/v1.json" in files and ROOT + "library/outer/v1.json" in files
+    assert record.manifest["secrets"] == ["INNER_KEY"]
+
+
+def test_version_counts_up_and_freezes(client):
+    wf = _simple(client)
+    first = _build(client, wf["slug"])
+    wf["nodes"] = [n for n in wf["nodes"] if n["id"] != "t"]
+    assert client.put(f"/api/workflows/{wf['slug']}", json=wf).status_code == 200
+    second = _build(client, wf["slug"])
+    assert (first.version, second.version) == (1, 2) and second.revision > first.revision
+    old = json.loads(_extract(client, first)[ROOT + "workflow.json"])
+    assert old["revision"] == first.revision and "t" in {n["id"] for n in old["nodes"]}
+    new = json.loads(_extract(client, second)[ROOT + "workflow.json"])
+    assert "t" not in {n["id"] for n in new["nodes"]}
+    rows = client.portal.call(client.app.state.run_store.packages_list, wf["slug"])
+    assert [r["version"] for r in rows] == [2, 1]
+    assert client.portal.call(client.app.state.run_store.package_get, wf["slug"], 1)["manifest"] == first.manifest
+
+
+def test_refusal_names_every_problem_including_workflow_lines(client):
+    wf = _save(client, "Ask", [{"id": "ask", "type": "human_input", "config": {"prompt": "?"}}])
+    with pytest.raises(PackageRefused) as err:
+        _build(client, wf["slug"])
+    assert any(p.startswith("workflow:") for p in err.value.problems)  # no Webhook input
+    assert any(p.startswith("ask (human_input)") for p in err.value.problems)
+    assert client.portal.call(client.app.state.run_store.packages_list, wf["slug"]) == []
+
+
+def test_bad_webhook_name_is_refused(client):
+    wf = _simple(client)
+    with pytest.raises(ValueError):
+        _build(client, wf["slug"], webhook="Bad Name")
+
+
+def test_default_webhook_fits_the_name_rule():
+    from app.agents.profiles import NAME_RE
+    for slug in ("flow", "9lives", "a" * 40, "x-" + "y" * 22 + "-z", "123"):
+        assert NAME_RE.fullmatch(default_webhook(slug)), slug
+
+
+def test_render_unit():
+    text = render_unit("/usr/bin/python3", "/srv/pkg", "/srv/home")
+    assert "ExecStart=/usr/bin/python3 -m app.package serve --archive /srv/pkg --home /srv/home\n" in text
+    for line in ("WorkingDirectory=/srv/pkg/engine", "Restart=on-failure", "RestartSec=5",
+                 "[Install]", "WantedBy=default.target"):
+        assert line in text
+    assert "{python}" in UNIT_TEMPLATE and "{archive}" in UNIT_TEMPLATE and "{home}" in UNIT_TEMPLATE
+    with pytest.raises(ValueError):
+        render_unit("py", "/a\nExecStart=evil", "/h")
