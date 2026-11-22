@@ -260,6 +260,8 @@ A crash between GitHub creating the issue and the backend recording it can leave
 
 To build a whole feature (design, plan, then a cloud build that ends in a pull request), see "Building a feature with the Operator" in `docs/guide/tickets.md`. It covers the statuses, `launch unknown`, the Routine setup and the Actions fallback. The Routine's prompt is in `docs/guide/routine-prompt.md`.
 
+To let another program start a workflow with a signed post, see `docs/guide/webhooks.md`.
+
 To run commands or a preview of a pull request in a GitHub Codespace, or to build in one, see `docs/guide/codespaces.md`.
 
 ## Licence

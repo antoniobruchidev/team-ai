@@ -621,7 +621,8 @@ one, ask the owner to make it there.
 
 The `webhook_input` node outputs the body that was posted. In a run not started by a webhook
 (by hand, or a test) it outputs its `sample` config instead, so set `sample` to a realistic
-body to run and test the flow. Posts are signed, accepted once each, and capped at 256 KB.
+body to run and test the flow. The node must sit at the top level of the workflow, not inside
+a box or group, and only one is allowed. Posts are signed, accepted once each, and capped at 256 KB.
 
 Read how recent posts went with `list_webhooks`: each webhook's name, whether it is enabled,
 and its recent posts with status, outcome and `run_id`. Open that run with `get_run`.

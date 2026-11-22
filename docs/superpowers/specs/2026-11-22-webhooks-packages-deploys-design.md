@@ -81,7 +81,13 @@ one per sender), each with its own secret.
 of the raw body in a header, plus a timestamp header that is part of the signed text. TeamAI refuses
 a bad signature, a timestamp more than 5 minutes off, or a body over a size cap, with 401, 401 and
 413. *(my call: HMAC rather than a bearer secret, so a captured request cannot be replayed later or
-altered; the 5 minutes and the cap are the builder's to tune.)*
+altered.)*
+
+*Settled in the build:* the headers are `X-TeamAI-Timestamp: <unix seconds>` and
+`X-TeamAI-Signature: sha256=<hex>` (HMAC-SHA256 over `"<timestamp>."` plus the raw body; hex in
+either case). The skew window is 5 minutes and the body cap is 256 KB. Each signed post is accepted
+once. Refused posts with the same status and outcome coalesce into one log row with a count, and the
+log keeps 20 rows per webhook.
 
 A good post starts a run of the webhook's workflow and answers 202 with the run id. A workflow that
 fails validation answers 409 with the issues, and the post is logged as refused.
