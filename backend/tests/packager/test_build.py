@@ -266,6 +266,34 @@ def test_a_workflow_on_an_owner_network_or_userinfo_provider_is_refused(client, 
     assert err.value.problems == [f"llm (llm_call): {reason}"]
 
 
+def test_engine_git_records_head_and_dirty(tmp_path):
+    import subprocess
+    from app.packager.build import _engine_git
+    app_dir = tmp_path / "backend" / "app"
+    app_dir.mkdir(parents=True)
+    assert _engine_git(app_dir) is None  # no git here
+    (app_dir / "a.py").write_text("x = 1")
+    (tmp_path / "README").write_text("outside backend/app")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run([*git, "add", "."], cwd=tmp_path, check=True)
+    subprocess.run([*git, "commit", "-qm", "one"], cwd=tmp_path, check=True)
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, capture_output=True, text=True).stdout.strip()
+    assert _engine_git(app_dir) == {"head": head, "dirty": False}
+    (tmp_path / "README").write_text("changed, but not the engine")
+    assert _engine_git(app_dir) == {"head": head, "dirty": False}
+    (app_dir / "a.py").write_text("x = 2")
+    assert _engine_git(app_dir) == {"head": head, "dirty": True}
+
+
+def test_the_manifest_records_engine_git(client):
+    import re
+    wf = _simple(client, "Git Head")
+    manifest = _build(client, wf["slug"]).manifest
+    git = manifest["engine_git"]
+    assert git is None or (re.fullmatch(r"[0-9a-f]{40,64}", git["head"]) and isinstance(git["dirty"], bool))
+
+
 def test_engine_files_are_tracked_files_only(tmp_path):
     import subprocess
     from app.packager.build import _engine_files

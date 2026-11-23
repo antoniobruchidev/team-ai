@@ -34,7 +34,7 @@ Each build gets the next package version number and is stored as `data/packages/
 
 Everything is under a folder named `teamai-package/`:
 
-- `manifest.json`: the workflow slug and revision, the package version, the TeamAI version, `python: ">=3.12"`, the node list, the library nodes, the services and their sites, the names of the secrets, providers and destinations it needs, the webhook name, the write nodes (`writes`), the agent steps, box agents and profiles, the storage nodes and the hashes of the approved code.
+- `manifest.json`: the workflow slug and revision, the package version, the TeamAI version, `engine_git` (the commit the engine was built from and whether `backend/app` had changes on top of it, or null without git), `python: ">=3.12"`, the node list, the library nodes, the services and their sites, the names of the secrets, providers and destinations it needs, the webhook name, the write nodes (`writes`), the agent steps, box agents and profiles, the storage nodes and the hashes of the approved code.
 - `workflow.json`: the saved workflow.
 - `profiles.json`: the agent profiles it uses.
 - `library/<name>/v<N>.json`: every library node it uses, at the pinned version, frozen.

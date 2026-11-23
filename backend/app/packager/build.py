@@ -139,6 +139,22 @@ def _engine_files(app_dir: Path | None = None) -> list[tuple[str, Path]]:
     ]
 
 
+def _engine_git(app_dir: Path | None = None) -> dict | None:
+    """{head, dirty} of the engine's code: the commit and whether backend/app has changes on top of it;
+    None when git cannot say."""
+    app_dir = Path(app_package.__file__).resolve().parent if app_dir is None else Path(app_dir).resolve()
+    try:
+        head = subprocess.run(["git", "-C", str(app_dir), "rev-parse", "HEAD"], capture_output=True, text=True,
+                              timeout=30)
+        status = subprocess.run(["git", "-C", str(app_dir), "status", "--porcelain", "--", "."],
+                                capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if head.returncode != 0 or status.returncode != 0 or not head.stdout.strip():
+        return None
+    return {"head": head.stdout.strip(), "dirty": bool(status.stdout.strip())}
+
+
 def _services_yaml(state, ids: list[str]) -> str:
     catalog = state.service_catalog
     services = {sid: catalog.find(sid).model_dump(mode="json", exclude={"id"}, exclude_none=True)
@@ -189,6 +205,7 @@ async def build_package(state, slug: str, *, webhook: str | None = None) -> Pack
         if n.type != "operator" and registry.get(n.type).effect(config) == "write":
             writes.append(n.id)
     built_at = time.time()
+    engine_git = await asyncio.to_thread(_engine_git)
 
     async with state.packages_lock:
         number = await state.run_store.package_next_version(slug)
@@ -199,6 +216,7 @@ async def build_package(state, slug: str, *, webhook: str | None = None) -> Pack
             "package_version": number,
             "workflow_revision": wf.revision,
             "teamai_version": metadata.version("harness-canvas-backend"),
+            "engine_git": engine_git,
             "python": ">=3.12",
             "nodes": [{"path": n.id, "type": n.type} for n in flat.nodes if n.type != "operator"],
             "library": [v.type_key for v in versions],
