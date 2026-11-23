@@ -164,6 +164,14 @@ async def test_missing_teamai_url_refused(state):
         "server box: set TeamAI's address for this server first"]
 
 
+async def test_remote_deploy_needs_teamai_url(state):
+    await state.run_store.deploy_server_update("box", teamai_url=None)
+    await _build(state, _manifest())  # no destination: the health posts still need the address
+    assert await _refused(deploy_inputs(state, "box", "app", 1)) == [
+        "server box: set TeamAI's address for this server first"]
+    assert (await deploy_inputs(state, "local", "app", 1)).server == "local"  # loopback
+
+
 async def test_unknown_server_refused(state):
     await _build(state, _manifest())
     assert await _refused(deploy_inputs(state, "nobox", "app", 1)) == ["server nobox: no such server"]
@@ -232,7 +240,7 @@ async def test_no_free_port_refused(state):
 async def test_instance_names_never_clash(state):
     for name in ("box-a", "box"):
         await state.run_store.deploy_server_put({"name": name, "address": "192.0.2.12", "port": 22,
-                                                 "state": "connected", "teamai_url": None, "helper": 1,
+                                                 "state": "connected", "teamai_url": "http://teamai.example:7440", "helper": 1,
                                                  "created_at": 1.0})
     await _build(state, _manifest(slug="pp"))
     await _build(state, _manifest(slug="a-pp"))
@@ -255,7 +263,7 @@ async def test_instance_name_and_hook_secret(state):
 
 async def test_long_instance_name_hashed(state):
     await state.run_store.deploy_server_put({"name": "a-long-server-nm", "address": "192.0.2.11", "port": 22,
-                                             "state": "connected", "teamai_url": None, "helper": 1,
+                                             "state": "connected", "teamai_url": "http://teamai.example:7440", "helper": 1,
                                              "created_at": 1.0})
     await _build(state, _manifest(slug="a-rather-long-package-slug"))
     inp = await deploy_inputs(state, "a-long-server-nm", "a-rather-long-package-slug", 1)

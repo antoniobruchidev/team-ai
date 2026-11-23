@@ -77,11 +77,12 @@ async def test_server_with_deployments_cannot_be_deleted(store):
 
 
 async def test_interrupted_operations_fail_on_start(store):
-    for i, state in enumerate(("deploying", "updating", "pushing", "removing", "deployed", "stopped", "failed")):
+    for i, state in enumerate(("deploying", "updating", "pushing", "removing", "deployed", "stopped", "failed",
+                               "stopping", "starting")):
         await store.deployment_put(_dep(slug=f"s{i}", state=state, error="old" if state == "failed" else None))
-    assert await store.deployments_interrupted() == 4
+    assert await store.deployments_interrupted() == 6
     rows = {d["slug"]: d for d in await store.deployments_list()}
-    for i in range(4):
+    for i in (0, 1, 2, 3, 7, 8):
         assert rows[f"s{i}"]["state"] == "failed"
         assert rows[f"s{i}"]["error"] == "TeamAI stopped during the operation"
     assert (rows["s4"]["state"], rows["s5"]["state"]) == ("deployed", "stopped")

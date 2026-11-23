@@ -1363,7 +1363,7 @@ class RunStore:
         """Whatever was in flight when TeamAI stopped did not finish: it failed."""
         cur = await self.db.execute(
             "UPDATE deployments SET state = 'failed', error = 'TeamAI stopped during the operation', updated_at = ?"
-            " WHERE state IN ('deploying', 'updating', 'pushing', 'removing')", (time.time(),))
+            " WHERE state IN ('deploying', 'updating', 'pushing', 'removing', 'stopping', 'starting')", (time.time(),))
         await self.db.commit()
         return cur.rowcount
 

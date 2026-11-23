@@ -6,6 +6,10 @@ and the write of its `*ing` state are one step, so two calls never both proceed.
 writes its row, with its port and instance, in that step. The rest runs in a tracked background
 task that writes `step` as it goes and ends with one wake to the package's workflow and one bot line.
 
+Every operation can be retried after it stopped half-way (a failure, or TeamAI stopping): before
+installing, the host is asked which version is current, and a version already current is not
+installed again. A rollback switches to the version the row says ran before, by number.
+
 Keys pasted at deploy are an argument of the call only: they go to the host in the `settings`
 verb's stdin and nowhere else. Every text stored, logged or raised is scrubbed of every secret the
 operation holds, so a host error that quotes its stdin cannot carry one."""
@@ -23,7 +27,7 @@ from app.deployer import servers
 from app.deployer.inputs import (
     FIRST_PORT, LAST_PORT, DeployInputs, DeployRefused, deploy_inputs, running_keys, summary,
 )
-from app.deployer.transport import TransportError, parse
+from app.deployer.transport import HostKeyChanged, TransportError, parse
 from app.nodes.builtin.operator import DEPLOY
 from app.packager.build import archive_path
 from app.packager.health import delete_instance, make_instance
@@ -34,11 +38,14 @@ FIRST_BEAT_S = 120
 POLL_S = 2.0
 MIN_DISK_MB = 500
 MIN_PYTHON = (3, 12)
+MIN_KEY_CHARS = 8
 INSTALL_TIMEOUT_S = 1800  # copies the archive and makes the venv
 VERB_TIMEOUT_S = 120
-RUNNING = ("deploying", "updating", "pushing", "removing")
+BACKGROUND = ("deploying", "updating", "pushing", "removing")
+RUNNING = (*BACKGROUND, "stopping", "starting")
 SETUP_HINT = "run the setup script on the server again"
 _REDACTED = "[redacted]"
+_STARTED = ("starting", "waiting for the first heartbeat")  # the service may run: a failure stops it
 
 
 class OperationRunning(Exception):
@@ -55,16 +62,24 @@ class _Failed(Exception):
     """A step failed; the message is already scrubbed."""
 
 
+class _HostRefused(_Failed):
+    """The deploy command answered {"error"}: the host was reached and said no."""
+
+
 class _Scrub:
-    """Replaces every secret value the operation holds; never shown in a repr."""
+    """Replaces every secret value the operation holds, raw and as JSON escapes it; never shown in a
+    repr."""
 
     def __init__(self, values=()) -> None:
         self._values: list[str] = []
         self.add(*values)
 
     def add(self, *values: str | None) -> None:
-        self._values = sorted({*self._values, *(v for v in values if isinstance(v, str) and v)},
-                              key=len, reverse=True)
+        forms = set(self._values)
+        for v in values:
+            if isinstance(v, str) and v:
+                forms |= {v, json.dumps(v)[1:-1]}
+        self._values = sorted(forms, key=len, reverse=True)
 
     def __call__(self, text: str) -> str:
         for v in self._values:
@@ -82,6 +97,8 @@ def _split_keys(keys: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
     for name, value in keys.items():
         if not isinstance(name, str) or not isinstance(value, str) or not value:
             raise DeployRefused([f"key {name!s}: a value is needed"])
+        if len(value) < MIN_KEY_CHARS:  # a short value would scrub common words out of every text
+            raise DeployRefused([f"key {name} is too short"])
         kind, _, short = name.partition(":")
         if kind == "provider" and short:
             provider_map[short] = value
@@ -120,6 +137,15 @@ def _agents_provider(row: dict | None) -> str | None:
     return agents.get("provider") if isinstance(agents, dict) else None
 
 
+def _one_line(text: str) -> str:
+    return " ".join(str(text).split())
+
+
+def keys_to_ask(inp: DeployInputs, running: dict, running_agents_provider: str | None) -> list[str]:
+    """The keys an update needs that the running version did not have on its server."""
+    return sorted(set(inp.keys_needed) - running_keys(running, running_agents_provider))
+
+
 async def update_plan(state, server: str, slug: str, version: int) -> tuple[DeployInputs, str, list[str]]:
     """An update's inputs, approval text and the keys to ask for: those the running version did not
     have, counting its agents' provider (the deployments.agents column)."""
@@ -129,7 +155,7 @@ async def update_plan(state, server: str, slug: str, version: int) -> tuple[Depl
     provider = _agents_provider(row)
     inp = await deploy_inputs(state, server, slug, version, agents_provider=provider)
     running = await _manifest(state, slug, row["version"])
-    return inp, summary(inp, running, provider), sorted(set(inp.keys_needed) - running_keys(running, provider))
+    return inp, summary(inp, running, provider), keys_to_ask(inp, running, provider)
 
 
 async def _manifest(state, slug: str, version: int) -> dict:
@@ -189,31 +215,74 @@ class Deployer:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
+    def _held_secrets(self, server: str, slug: str, instance: str | None) -> list[str | None]:
+        """The health secret and the package's webhook secret this deployment has."""
+        return [self.state.package_secrets.get(instance) if instance else None,
+                self.state.deploy_secrets.get(f"{server}/{slug}")]
+
     async def _transport(self, server: str):
         try:
             return await servers.transport_for(self.state, server)
         except TransportError as exc:
             raise _Failed(str(exc)) from None
 
-    async def _verb(self, t, verb: list[str], scrub: _Scrub, stdin: bytes = b"",
+    async def _call(self, t, server: str, verb: list[str], scrub: _Scrub, stdin: bytes = b"",
                     timeout: float = VERB_TIMEOUT_S) -> dict:
+        """One verb's answer. A changed host key also marks the server, as Test connection does."""
         try:
-            return parse(await t.run(verb, stdin=stdin, timeout=timeout))
+            res = await t.run(verb, stdin=stdin, timeout=timeout)
+        except HostKeyChanged as exc:
+            if server != servers.LOCAL:
+                await self.state.run_store.deploy_server_update(server, state="host_key_changed")
+            raise _Failed(scrub(str(exc))) from None
         except (TransportError, ValueError) as exc:
             raise _Failed(scrub(str(exc))) from None
+        try:
+            return parse(res)
+        except TransportError as exc:
+            raise _HostRefused(scrub(str(exc))) from None
+
+    async def _current(self, t, server: str, slug: str, scrub: _Scrub) -> int | None:
+        """The version the host runs for `slug`; None when it has none (or no such package)."""
+        try:
+            answer = await self._call(t, server, ["status", slug], scrub)
+        except _HostRefused:
+            return None
+        current = answer.get("current")
+        return current if isinstance(current, int) and not isinstance(current, bool) else None
+
+    async def _install(self, t, server: str, slug: str, n: int, scrub: _Scrub) -> None:
+        """Install v`n` unless the host already runs it (a retry after the switch)."""
+        if await self._current(t, server, slug, scrub) == n:
+            return
+        path = archive_path(self.state.settings.data_dir, slug, n)
+        try:
+            archive = await asyncio.to_thread(path.read_bytes)
+        except OSError as exc:
+            raise _Failed(f"the build file cannot be read: {exc.strerror or exc}") from None
+        await self._step(server, slug, "installing")
+        await self._call(t, server, ["install", slug, str(n)], scrub, stdin=archive, timeout=INSTALL_TIMEOUT_S)
 
     async def _step(self, server: str, slug: str, step: str) -> None:
         await self.state.run_store.deployment_update(server, slug, step=step)
 
-    async def _logs(self, t, slug: str, scrub: _Scrub) -> list[str]:
+    async def _logs(self, t, server: str, slug: str, scrub: _Scrub) -> list[str]:
+        if t is None:
+            return []
         try:
-            answer = await self._verb(t, ["logs", slug], scrub)
+            answer = await self._call(t, server, ["logs", slug], scrub)
         except _Failed:
             return []
         return [scrub(str(line)) for line in answer.get("lines") or []]
 
-    async def _settings(self, t, slug: str, body: dict, scrub: _Scrub) -> None:
-        await self._verb(t, ["settings", slug], scrub, stdin=json.dumps(body).encode())
+    async def _stop_quietly(self, t, server: str, slug: str, scrub: _Scrub) -> None:
+        try:
+            await self._call(t, server, ["stop", slug], scrub)
+        except _Failed:
+            pass
+
+    async def _settings(self, t, server: str, slug: str, body: dict, scrub: _Scrub) -> None:
+        await self._call(t, server, ["settings", slug], scrub, stdin=json.dumps(body).encode())
 
     async def _wait_beat(self, instance: str) -> bool:
         deadline = self.clock() + self.first_beat_s
@@ -226,7 +295,7 @@ class Deployer:
             await self.sleep(self.poll_s)
 
     async def _end(self, server: str, slug: str, version: int, op: str, ok: bool, error: str | None) -> None:
-        """One wake to the package's workflow and one bot line."""
+        """One wake to the package's workflow and one bot line; neither failing stops the other."""
         value = {"server": server, "slug": slug, "version": version, "op": op, "ok": ok, "error": error}
         wake = getattr(self.state, "wake", None)
         if wake is not None:
@@ -238,10 +307,34 @@ class Deployer:
                 log.exception("deploy %s/%s: the wake was not queued", server, slug)
         bot = getattr(self.state, "escalations", None)
         if bot is not None:
-            await bot.say(slug, f"deploy {server}/{slug} v{version}: " + ("done" if ok else f"failed: {error}"))
+            if ok:
+                text = "done" + (f" ({error})" if error else "")
+            else:
+                text = f"failed: {error}"
+            try:
+                await bot.say(slug, _one_line(f"deploy {server}/{slug} v{version}: {text}"))
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                log.exception("deploy %s/%s: the bot line was not sent", server, slug)
+
+    async def _record_failed(self, server: str, slug: str, error: str) -> None:
+        """The row ends failed; one retry of the write, then a log line, never a silent `*ing` row."""
+        store = self.state.run_store
+        for attempt in (1, 2):
+            try:
+                if await store.deployment_get(server, slug) is not None:
+                    await store.deployment_update(server, slug, state="failed", error=error)
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                if attempt == 2:
+                    log.error("deploy %s/%s: could not record the failure (%s): %s",
+                              server, slug, type(exc).__name__, error)
 
     async def _guard(self, server: str, slug: str, op: str, version: int, body, scrub: _Scrub) -> None:
-        """Run `body`; it returns (ok, error, version). A bug ends the row failed, scrubbed."""
+        """Run `body`; it returns (ok, error, version). Anything else ends the row failed, scrubbed."""
         try:
             ok, error, version = await body()
         except asyncio.CancelledError:
@@ -250,8 +343,7 @@ class Deployer:
             error = scrub(f"{type(exc).__name__}: {exc}")
             log.error("deploy %s/%s %s: %s", server, slug, op, error)
             ok = False
-            if await self.state.run_store.deployment_get(server, slug) is not None:
-                await self.state.run_store.deployment_update(server, slug, state="failed", error=error)
+            await self._record_failed(server, slug, error)
         await self._end(server, slug, version, op, ok, error)
 
     # ------------------------------------------------------------------------------------- deploy
@@ -267,6 +359,8 @@ class Deployer:
             existing = await store.deployment_get(server, slug)
             if existing is not None and existing["state"] in RUNNING:
                 raise OperationRunning(server, slug)
+            if existing is not None and existing["state"] in ("deployed", "stopped"):
+                raise DeployRefused([f"{slug} is already deployed on {server}: use update"])
             ours = existing is not None and existing.get("instance") == inp.instance
             if not ours and await store.package_instance_get(inp.instance) is not None:
                 raise DeployRefused([f"instance {inp.instance} already exists for something else: "
@@ -283,7 +377,8 @@ class Deployer:
                 "listen_tailnet": listen_tailnet, "instance": inp.instance, "agents": agents,
                 "state": "deploying", "step": "checking", "error": None, "log": [],
             })
-        scrub = _Scrub([*keys.values(), *(d.get("secret") for d in inp.destinations.values())])
+        scrub = _Scrub([*keys.values(), *(d.get("secret") for d in inp.destinations.values()),
+                        *self._held_secrets(server, slug, inp.instance)])
 
         async def body():
             return await self._deploy(inp, secret_map, provider_map, agents, listen_tailnet, port,
@@ -305,25 +400,15 @@ class Deployer:
         step = "checking"
         try:
             t = await self._transport(server)
-            try:
-                info = await servers.info(t)
-            except (TransportError, ValueError) as exc:
-                raise _Failed(scrub(str(exc))) from None
+            info = await self._call(t, server, ["info"], scrub)
             self._check_host(info, listen_tailnet)
             if fresh_port:
                 port = await self._recheck_port(server, slug, port, info)
+            teamai_url = await self._teamai_url(server)
 
             step = "copying"
             await self._step(server, slug, step)
-            path = archive_path(self.state.settings.data_dir, slug, n)
-            try:
-                archive = await asyncio.to_thread(path.read_bytes)
-            except OSError as exc:
-                raise _Failed(f"the build file cannot be read: {exc.strerror or exc}") from None
-
-            step = "installing"
-            await self._step(server, slug, step)
-            await self._verb(t, ["install", slug, str(n)], scrub, stdin=archive, timeout=INSTALL_TIMEOUT_S)
+            await self._install(t, server, slug, n, scrub)
 
             step = "writing settings"
             await self._step(server, slug, step)
@@ -341,10 +426,9 @@ class Deployer:
             listen = [f"127.0.0.1:{port}"]
             if listen_tailnet:
                 listen.append(_hostport(info["tailnet_ip"], port))
-            await self._settings(t, slug, {
+            await self._settings(t, server, slug, {
                 "settings": {"listen": listen, "heartbeat_s": 300,
-                             "teamai": {"url": await self._teamai_url(server), "instance": inp.instance},
-                             "agents": agents},
+                             "teamai": {"url": teamai_url, "instance": inp.instance}, "agents": agents},
                 "secrets": {**secret_map, "TEAMAI_HEALTH": health},
                 "hook_secrets": {inp.manifest.get("webhook") or slug: hook},
                 "destinations": inp.destinations,
@@ -353,22 +437,17 @@ class Deployer:
 
             step = "starting"
             await self._step(server, slug, step)
-            await self._verb(t, ["switch", slug, str(n)], scrub)
+            await self._call(t, server, ["switch", slug, str(n)], scrub)
 
             step = "waiting for the first heartbeat"
             await self._step(server, slug, step)
             if not await self._wait_beat(inp.instance):
-                error = f"no heartbeat within {self.first_beat_s:g} s"
-                try:
-                    await self._verb(t, ["stop", slug], scrub)
-                except _Failed:
-                    pass
-                await store.deployment_update(server, slug, state="failed", error=error,
-                                              log=await self._logs(t, slug, scrub))
-                return False, error, n
+                raise _Failed(f"no heartbeat within {self.first_beat_s:g} s")
         except (_Failed, DeployRefused) as exc:
             error = scrub(str(exc))
-            lines = await self._logs(t, slug, scrub) if t is not None and step != "checking" else []
+            if step in _STARTED:
+                await self._stop_quietly(t, server, slug, scrub)  # a failed deploy is left stopped
+            lines = await self._logs(t, server, slug, scrub) if step != "checking" else []
             await store.deployment_update(server, slug, state="failed", error=error, log=lines)
             return False, error, n
         await store.deployment_update(server, slug, state="deployed", step="done", error=None, log=[])
@@ -402,14 +481,18 @@ class Deployer:
         return port
 
     async def _teamai_url(self, server: str) -> str:
-        row = None if server == servers.LOCAL else await self.state.run_store.deploy_server_get(server)
+        if server == servers.LOCAL:
+            return f"http://127.0.0.1:{self.state.settings.port}"
+        row = await self.state.run_store.deploy_server_get(server)
         url = (row or {}).get("teamai_url")
-        return url or f"http://127.0.0.1:{self.state.settings.port}"
+        if not url:
+            raise _Failed(f"server {server}: set TeamAI's address for this server first")
+        return url
 
     # ------------------------------------------------------------------------------------- update
 
     async def update(self, inp: DeployInputs, keys: dict[str, str]) -> None:
-        """`keys` only for names the running version did not need (see update_plan)."""
+        """`keys` only for names the running version did not need (see keys_to_ask)."""
         server, slug = inp.server, inp.slug
         store = self.state.run_store
         async with self._lock(server):
@@ -420,11 +503,14 @@ class Deployer:
             if row["state"] in RUNNING:
                 raise OperationRunning(server, slug)
             running = await _manifest(self.state, slug, row["version"])
-            new = set(inp.keys_needed) - running_keys(running, _agents_provider(row))
+            new = keys_to_ask(inp, running, _agents_provider(row))
             _missing(keys, new)
             secret_map, provider_map = _split_keys(_only(keys, new))
-            await self._claim(server, slug, "updating", allowed=("deployed", "stopped"))
-        scrub = _Scrub([*keys.values(), *(d.get("secret") for d in inp.destinations.values())])
+            if row["state"] == "failed" and not row.get("version"):
+                raise DeployRefused([f"{server}/{slug} has no version to update from"])
+            await self._claim(server, slug, "updating", allowed=("deployed", "stopped", "failed"))
+        scrub = _Scrub([*keys.values(), *(d.get("secret") for d in inp.destinations.values()),
+                        *self._held_secrets(server, slug, row.get("instance"))])
 
         async def body():
             return await self._update(inp, row, running, secret_map, provider_map, scrub)
@@ -441,14 +527,7 @@ class Deployer:
         try:
             t = await self._transport(server)
             await self._step(server, slug, step)
-            path = archive_path(self.state.settings.data_dir, slug, new)
-            try:
-                archive = await asyncio.to_thread(path.read_bytes)
-            except OSError as exc:
-                raise _Failed(f"the build file cannot be read: {exc.strerror or exc}") from None
-            step = "installing"
-            await self._step(server, slug, step)
-            await self._verb(t, ["install", slug, str(new)], scrub, stdin=archive, timeout=INSTALL_TIMEOUT_S)
+            await self._install(t, server, slug, new, scrub)
 
             step = "writing settings"
             await self._step(server, slug, step)
@@ -459,40 +538,54 @@ class Deployer:
                 body["provider_keys"] = provider_map
             if set(inp.manifest.get("destinations") or []) != set(running.get("destinations") or []):
                 body["destinations"] = inp.destinations
+            old_hook = running.get("webhook") or slug
+            new_hook = inp.manifest.get("webhook") or slug
+            hook = self.state.deploy_secrets.get(f"{server}/{slug}")
+            if new_hook != old_hook and hook:  # a renamed webhook keeps the package's one secret
+                body["hook_secrets"] = {new_hook: hook}
             if body:
-                await self._settings(t, slug, body, scrub)
+                await self._settings(t, server, slug, body, scrub)
 
             step = "starting"
             await self._step(server, slug, step)
             moved = True
             await store.package_instance_update(instance, version=new, last_beat_at=None)
-            await self._verb(t, ["switch", slug, str(new)], scrub)
+            await self._call(t, server, ["switch", slug, str(new)], scrub)
 
             step = "waiting for the first heartbeat"
             await self._step(server, slug, step)
-            if await self._wait_beat(instance):
-                await self._verb(t, ["prune", slug, str(new)], scrub)
-                await store.deployment_update(server, slug, state="deployed", step="done", version=new,
-                                              previous=old, error=None, log=[])
-                return True, None, new
-            return await self._roll_back(t, server, slug, instance, new, old,
-                                         f"v{new} sent no heartbeat; rolled back to v{old}", scrub)
+            beat = await self._wait_beat(instance)
         except (_Failed, DeployRefused) as exc:
             error = scrub(str(exc))
             if moved:
                 return await self._roll_back(t, server, slug, instance, new, old,
                                              f"v{new} failed at {step}: {error}; rolled back to v{old}", scrub)
-            await store.deployment_update(server, slug, state=row["state"], error=f"update to v{new}: {error}",
-                                          log=await self._logs(t, slug, scrub) if t is not None else [])
-            return False, f"update to v{new}: {error}", new
+            error = f"update to v{new}: {error}"
+            await store.deployment_update(server, slug, state=row["state"], error=error,
+                                          log=await self._logs(t, server, slug, scrub))
+            return False, error, new
+        if not beat:
+            return await self._roll_back(t, server, slug, instance, new, old,
+                                         f"v{new} sent no heartbeat; rolled back to v{old}", scrub)
+        # The beat came: the update has succeeded, whatever the clean-up says.
+        error = None
+        try:
+            await self._call(t, server, ["prune", slug, str(new)], scrub)
+        except _Failed as exc:
+            error = f"v{old} was not removed: {exc}"
+        await store.deployment_update(server, slug, state="deployed", step="done", version=new,
+                                      previous=old, error=error, log=[])
+        return True, error, new
 
     async def _roll_back(self, t, server, slug, instance, new, old, error, scrub):
+        """Switch back to v`old` by number: the host's `previous` may name another version."""
         store = self.state.run_store
-        lines = await self._logs(t, slug, scrub)
+        lines = await self._logs(t, server, slug, scrub)
         try:
-            await self._verb(t, ["rollback", slug], scrub)
+            await self._call(t, server, ["switch", slug, str(old)], scrub)
         except _Failed as exc:
             error = f"v{new} did not start and the rollback to v{old} failed: {exc}"
+            await self._stop_quietly(t, server, slug, scrub)
             await store.deployment_update(server, slug, state="failed", error=error, log=lines)
             return False, error, new
         await store.package_instance_update(instance, version=old, last_beat_at=None)
@@ -508,7 +601,7 @@ class Deployer:
         async with self._lock(server):
             await self._server_exists(server)
             row = await self._claim(server, slug, "pushing", allowed=("deployed", "stopped"))
-        scrub = _Scrub(keys.values())
+        scrub = _Scrub([*keys.values(), *self._held_secrets(server, slug, row.get("instance"))])
 
         async def body():
             return await self._push(row, secret_map, provider_map, destinations, rotate_hook, scrub)
@@ -538,15 +631,24 @@ class Deployer:
                 manifest = await _manifest(self.state, slug, n)
                 body["hook_secrets"] = {manifest.get("webhook") or slug: hook}
             if body:
-                await self._settings(t, slug, body, scrub)
+                await self._settings(t, server, slug, body, scrub)
             if hook is not None:
                 self.state.deploy_secrets.set(f"{server}/{slug}", hook)
-            await self._step(server, slug, "starting")
-            await self._verb(t, ["restart", slug], scrub)
         except (_Failed, DeployRefused) as exc:
             error = scrub(str(exc))
             await store.deployment_update(server, slug, state=row["state"], error=error,
-                                          log=await self._logs(t, slug, scrub) if t is not None else [])
+                                          log=await self._logs(t, server, slug, scrub))
+            return False, error, n
+        if row["state"] == "stopped":  # the new settings are read when it is started
+            await store.deployment_update(server, slug, state="stopped", step="done", error=None, log=[])
+            return True, None, n
+        try:
+            await self._step(server, slug, "starting")
+            await self._call(t, server, ["restart", slug], scrub)
+        except _Failed as exc:
+            error = scrub(str(exc))
+            await store.deployment_update(server, slug, state="failed", error=error,
+                                          log=await self._logs(t, server, slug, scrub))
             return False, error, n
         await store.deployment_update(server, slug, state="deployed", step="done", error=None, log=[])
         return True, None, n
@@ -556,7 +658,7 @@ class Deployer:
     async def remove(self, server: str, slug: str) -> None:
         async with self._lock(server):
             row = await self._claim(server, slug, "removing")
-        scrub = _Scrub()
+        scrub = _Scrub(self._held_secrets(server, slug, row.get("instance")))
 
         async def body():
             return await self._remove(row, scrub)
@@ -569,7 +671,7 @@ class Deployer:
         try:
             t = await self._transport(server)
             await self._step(server, slug, "removing")
-            await self._verb(t, ["remove", slug], scrub)
+            await self._call(t, server, ["remove", slug], scrub)
         except _Failed as exc:
             await store.deployment_update(server, slug, state="failed", error=str(exc))
             return False, str(exc), n
@@ -581,29 +683,46 @@ class Deployer:
 
     # --------------------------------------------------------------------- stop, start and reads
 
-    async def _service(self, server: str, slug: str, verb: str, end_state: str) -> dict:
+    async def _service(self, server: str, slug: str, verb: str, busy: str, end_state: str) -> dict:
+        """Claim `busy` under the lock, run the verb without it, then the end state. A failure puts
+        the row back and raises TransportError."""
+        store = self.state.run_store
         async with self._lock(server):
-            row = await self.state.run_store.deployment_get(server, slug)
+            row = await store.deployment_get(server, slug)
             if row is None:
                 raise NotDeployed(server, slug)
             if row["state"] in RUNNING:
                 raise OperationRunning(server, slug)
-            t = await servers.transport_for(self.state, server)
-            answer = parse(await t.run([verb, slug], timeout=VERB_TIMEOUT_S))
-            await self.state.run_store.deployment_update(server, slug, state=end_state)
-            return answer
+            if verb == "start" and row["state"] == "failed":
+                raise DeployRefused([f"{slug} failed: deploy or update it again"])
+            await store.deployment_update(server, slug, state=busy)
+        scrub = _Scrub(self._held_secrets(server, slug, row.get("instance")))
+        try:
+            t = await self._transport(server)
+            answer = await self._call(t, server, [verb, slug], scrub)
+        except _Failed as exc:
+            await store.deployment_update(server, slug, state=row["state"])
+            raise TransportError(str(exc)) from None
+        except BaseException:
+            await asyncio.shield(store.deployment_update(server, slug, state=row["state"]))
+            raise
+        await store.deployment_update(server, slug, state=end_state)
+        return answer
 
     async def stop(self, server: str, slug: str) -> dict:
-        return await self._service(server, slug, "stop", "stopped")
+        return await self._service(server, slug, "stop", "stopping", "stopped")
 
     async def start(self, server: str, slug: str) -> dict:
-        return await self._service(server, slug, "start", "deployed")
+        return await self._service(server, slug, "start", "starting", "deployed")
 
     async def _read(self, server: str, slug: str, verb: list[str]) -> dict:
         if await self.state.run_store.deployment_get(server, slug) is None:
             raise NotDeployed(server, slug)
         t = await servers.transport_for(self.state, server)
-        return parse(await t.run(verb, timeout=VERB_TIMEOUT_S))
+        try:
+            return await self._call(t, server, verb, _Scrub())
+        except _Failed as exc:
+            raise TransportError(str(exc)) from None
 
     async def runs(self, server: str, slug: str) -> list[dict]:
         return list((await self._read(server, slug, ["runs", slug])).get("runs") or [])

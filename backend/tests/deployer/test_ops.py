@@ -1,5 +1,6 @@
-"""The Deployer's operations against a fake host: the verbs in order, their stdin, the deployment
-row's steps and end states, one wake and one bot line per end, and no pasted key kept anywhere."""
+"""The Deployer's operations against a fake host that keeps versions as the deploy command does: the
+verbs in order, their stdin, the deployment row's steps and end states, one wake and one bot line per
+end, retries and rollbacks landing where they should, and no pasted key kept anywhere."""
 
 import asyncio
 import io
@@ -17,36 +18,43 @@ from app.deployer import servers
 from app.deployer.inputs import DeployRefused, deploy_inputs
 from app.deployer.ops import Deployer, OperationRunning
 from app.deployer.settings import DeploySecrets
-from app.deployer.transport import Result, TransportError
+from app.deployer.transport import HostKeyChanged, Result, TransportError
 from app.packager.build import ROOT, archive_path
 from app.store.destinations import DestinationStore
 from app.store.runs import RunStore
 from app.store.webhook_secrets import WebhookSecrets
 
 KEY = "sk-test-123"
+OTHER_KEY = "mk-test-4567"
 WEATHER = "weather-key-9d2a"
 DEST_SECRET = "dest-secret-77a1"
+TAILNET_IP = "100.64.0.9"
 INFO = {"helper": 1, "distro": "debian", "python": "3.12.3", "bwrap": True, "passt": True, "linger": True,
-        "disk_free_mb": 5000, "tailnet_ip": "100.64.0.9", "ports_in_use": [22]}
+        "disk_free_mb": 5000, "tailnet_ip": "192.0.2.9", "ports_in_use": [22]}
+
+
+class Pkg:
+    def __init__(self):
+        self.installed: set[int] = set()
+        self.current: int | None = None
+        self.previous: int | None = None
+        self.active = False
 
 
 class Host:
-    """A deploy command: records each verb and its stdin, answers from a script."""
+    """A deploy command that keeps each package's versions as teamai_deploy.py does: install refuses
+    the current version, switch needs an installed one and moves `previous`, rollback follows
+    `previous`, prune keeps only the current one. Records each verb and its stdin."""
 
     def __init__(self, store):
         self.store = store
         self.calls: list[tuple[list[str], bytes]] = []
-        self.answers = {
-            "info": dict(INFO), "install": {"installed": 1}, "settings": {"written": []},
-            "switch": {"current": 1, "previous": None}, "rollback": {"current": 1, "previous": None},
-            "stop": {"active": False, "current": 1}, "start": {"active": True, "current": 1},
-            "restart": {"active": True, "current": 1}, "prune": {"kept": 2, "removed": [1]},
-            "remove": {"removed": True, "data_bytes": 0}, "size": {"data_bytes": 4096},
-            "runs": {"runs": [{"id": "abc"}]}, "run": {"events": [{"type": "run_started"}]},
-            "logs": {"lines": ["log line one", "log line two"]},
-        }
-        self.beat = True
-        self.on: dict = {}
+        self.pkgs: dict[str, Pkg] = {}
+        self.answers = {"info": dict(INFO), "logs": {"lines": ["log line one", "log line two"]},
+                        "runs": {"runs": [{"id": "abc"}]}, "run": {"events": [{"type": "run_started"}]}}
+        self.beat = True  # a switch, start or restart brings a heartbeat to every instance
+        self.on: dict = {}  # verb -> async (verb, stdin) -> an answer or exception instead, or None
+        self.hold_after: set[str] = set()  # verbs that never answer once done (TeamAI stops meanwhile)
 
     def verbs(self) -> list[str]:
         return [v[0] for v, _ in self.calls]
@@ -54,19 +62,72 @@ class Host:
     def stdin(self, verb: str) -> list[bytes]:
         return [s for v, s in self.calls if v[0] == verb]
 
+    def _switch(self, p: Pkg, n: int) -> dict:
+        if n not in p.installed:
+            return {"error": f"v{n} is not installed"}
+        old = p.current
+        p.current = n
+        if old is not None and old != n:
+            p.previous = old
+        p.active = True
+        return {"current": n, "previous": p.previous}
+
+    def _do(self, verb: list[str]) -> dict:
+        name, args = verb[0], verb[1:]
+        if name in ("info", "logs"):
+            return self.answers[name]
+        slug = args[0]
+        if name == "install":
+            n = int(args[1])
+            p = self.pkgs.setdefault(slug, Pkg())
+            if p.current == n:
+                return {"error": f"v{n} is the current version and cannot be installed over"}
+            p.installed.add(n)
+            return {"installed": n}
+        if name == "remove":
+            self.pkgs.pop(slug, None)
+            return {"removed": True, "data_bytes": 0}
+        p = self.pkgs.get(slug)
+        if p is None:
+            return {"error": f"no package {slug}"}
+        if name == "settings":
+            return {"written": ["settings.json"]}
+        if name == "switch":
+            return self._switch(p, int(args[1]))
+        if name == "rollback":
+            if p.previous is None:
+                return {"error": "there is no previous version to roll back to"}
+            return self._switch(p, p.previous)
+        if name in ("start", "stop", "restart", "status"):
+            if name != "status":
+                p.active = name != "stop"
+            return {"active": p.active, "current": p.current}
+        if name == "prune":
+            n = int(args[1])
+            if p.current != n:
+                return {"error": f"v{n} is not the current version; prune keeps only the current one"}
+            removed = sorted(p.installed - {n})
+            p.installed = {n}
+            if p.previous in removed:
+                p.previous = None
+            return {"kept": n, "removed": removed}
+        if name == "size":
+            return {"data_bytes": 4096}
+        return self.answers[name]
+
     async def run(self, verb, stdin=b"", timeout=600):
         self.calls.append((list(verb), stdin))
-        if verb[0] in self.on:
-            answer = await self.on[verb[0]](verb, stdin)
-        else:
-            answer = self.answers[verb[0]]
-        if verb[0] == "switch" and self.beat:
-            for row in await self.store.package_instances_list():
-                await self.store.package_instance_update(row["name"], last_beat_at=time.time())
+        answer = await self.on[verb[0]](verb, stdin) if verb[0] in self.on else None
+        if answer is None:
+            answer = self._do(list(verb))
+            if verb[0] in ("switch", "rollback", "start", "restart") and "error" not in answer and self.beat:
+                for row in await self.store.package_instances_list():
+                    await self.store.package_instance_update(row["name"], last_beat_at=time.time())
+            if verb[0] in self.hold_after:
+                await asyncio.Event().wait()
         if isinstance(answer, Exception):
             raise answer
-        code = 2 if "error" in answer else 0
-        return Result(code, json.dumps(answer).encode(), b"")
+        return Result(2 if "error" in answer else 0, json.dumps(answer).encode(), b"")
 
 
 class Clock:
@@ -96,8 +157,11 @@ class Wake:
 class Bot:
     def __init__(self):
         self.lines: list[tuple[str, str]] = []
+        self.fail = False
 
     async def say(self, slug, text):
+        if self.fail:
+            raise RuntimeError("the bot is down")
         self.lines.append((slug, text))
 
 
@@ -164,22 +228,35 @@ async def _deploy(env, version=1, keys=None, agents=None, slug="app", **kw):
     return await env.store.deployment_get("box", slug)
 
 
+async def _update(env, version, keys=None):
+    inp, _, _ = await O.update_plan(env.state, "box", "app", version)
+    await env.deployer.update(inp, keys or {})
+    await env.deployer.settle()
+    return await env.store.deployment_get("box", "app")
+
+
 def _settings_body(env, n=0) -> dict:
     return json.loads(env.host.stdin("settings")[n])
+
+
+def _forget(env):
+    env.host.calls.clear()
+    env.state.wake.sent.clear()
+    env.state.escalations.lines.clear()
 
 
 # ------------------------------------------------------------------------------------------ deploy
 
 async def test_deploy_happy_path_order(env):
     archive = await _build(env, _manifest())
-    row = await _deploy(env, listen_tailnet=True)
-    assert env.host.verbs()[1:] == ["info", "install", "settings", "switch"]  # [0]: deploy_inputs' info
-    assert env.host.calls[2] == (["install", "app", "1"], archive)
+    row = await _deploy(env)
+    assert env.host.verbs()[1:] == ["info", "status", "install", "settings", "switch"]  # [0]: deploy_inputs'
+    assert env.host.calls[3] == (["install", "app", "1"], archive)
     body = _settings_body(env)
     instance = await env.store.package_instance_get("box-app")
     assert instance is not None and instance["version"] == 1
     assert body["settings"] == {
-        "listen": [f"127.0.0.1:{row['port']}", f"100.64.0.9:{row['port']}"], "heartbeat_s": 300,
+        "listen": [f"127.0.0.1:{row['port']}"], "heartbeat_s": 300,
         "teamai": {"url": "http://teamai.example:7440", "instance": "box-app"}, "agents": None,
     }
     assert body["secrets"] == {"TEAMAI_HEALTH": env.state.package_secrets.get("box-app")}
@@ -191,6 +268,14 @@ async def test_deploy_happy_path_order(env):
     assert env.state.wake.sent == [("app", "deploy", {"server": "box", "slug": "app", "version": 1,
                                                       "op": "deploy", "ok": True, "error": None})]
     assert env.state.escalations.lines == [("app", "deploy box/app v1: done")]
+
+
+async def test_deploy_listens_on_the_tailnet_when_asked(env):
+    env.host.answers["info"]["tailnet_ip"] = TAILNET_IP
+    await _build(env, _manifest())
+    row = await _deploy(env, listen_tailnet=True)
+    assert _settings_body(env)["settings"]["listen"] == [f"127.0.0.1:{row['port']}", f"{TAILNET_IP}:{row['port']}"]
+    assert row["listen_tailnet"]
 
 
 async def test_local_deploy_reaches_teamai_on_loopback(env):
@@ -211,8 +296,35 @@ async def test_deploy_without_heartbeat_fails_and_stops(env):
     assert row["step"] == "waiting for the first heartbeat"
     assert row["log"] == ["log line one", "log line two"]
     assert "remove" not in env.host.verbs()  # files kept
+    assert env.host.pkgs["app"].active is False
     assert env.state.wake.sent[0][2]["ok"] is False
     assert env.state.escalations.lines == [("app", "deploy box/app v1: failed: no heartbeat within 120 s")]
+
+
+async def test_retry_after_a_no_heartbeat_deploy(env):
+    await _build(env, _manifest())
+    env.host.beat = False
+    assert (await _deploy(env))["state"] == "failed"
+    env.host.beat = True
+    _forget(env)
+    row = await _deploy(env)  # v1 is current on the host: not installed over
+    assert row["state"] == "deployed"
+    assert "install" not in env.host.verbs() and env.host.verbs()[-1] == "switch"
+
+
+async def test_retry_after_teamai_stopped_after_the_switch(env):
+    await _build(env, _manifest())
+    env.host.hold_after.add("switch")
+    inp = await deploy_inputs(env.state, "box", "app", 1)
+    await env.deployer.deploy(inp, {"provider:openai": KEY}, None)
+    while env.host.verbs().count("switch") == 0:
+        await asyncio.sleep(0.01)
+    await env.deployer.close()  # TeamAI stops
+    assert (await env.store.deployment_get("box", "app"))["state"] == "deploying"
+    await env.store.deployments_interrupted()  # the startup sweep
+    env.host.hold_after.clear()
+    row = await _deploy(env)
+    assert row["state"] == "deployed" and env.host.verbs().count("install") == 1
 
 
 async def test_connection_drop_mid_deploy_fails_with_step(env):
@@ -227,6 +339,33 @@ async def test_connection_drop_mid_deploy_fails_with_step(env):
     assert row["error"] == "could not reach 192.0.2.10:22: Connection reset by peer"
     assert "settings" not in env.host.verbs()
     assert len(env.state.wake.sent) == 1 and len(env.state.escalations.lines) == 1
+
+
+async def test_drop_after_the_switch_stops_and_can_be_retried(env):
+    await _build(env, _manifest())
+
+    async def drop_after(verb, stdin):  # the switch lands, the answer is lost
+        env.host._do(list(verb))
+        return TransportError("could not reach 192.0.2.10:22: Connection reset by peer")
+
+    env.host.on["switch"] = drop_after
+    row = await _deploy(env)
+    assert row["state"] == "failed" and row["step"] == "starting"
+    assert "stop" in env.host.verbs() and env.host.pkgs["app"].active is False  # left stopped
+    del env.host.on["switch"]
+    assert (await _deploy(env))["state"] == "deployed"
+
+
+async def test_host_key_change_mid_operation_marks_the_server(env):
+    await _build(env, _manifest())
+
+    async def changed(verb, stdin):
+        return HostKeyChanged("the host key of 192.0.2.10:22 is not the one pinned")
+
+    env.host.on["install"] = changed
+    row = await _deploy(env)
+    assert row["state"] == "failed" and "not the one pinned" in row["error"]
+    assert (await env.store.deploy_server_get("box"))["state"] == "host_key_changed"
 
 
 @pytest.mark.parametrize("change, words", [
@@ -265,6 +404,17 @@ async def test_second_operation_refused(env):
     await env.deployer.settle()
     assert env.host.verbs().count("install") == 1
     assert (await env.store.deployment_get("box", "app"))["state"] == "deployed"
+
+
+async def test_deploy_over_a_deployed_one_is_refused(env):
+    await _build(env, _manifest())
+    await _deploy(env)
+    inp = await deploy_inputs(env.state, "box", "app", 1)
+    for state in ("deployed", "stopped"):
+        await env.store.deployment_update("box", "app", state=state)
+        with pytest.raises(DeployRefused) as exc:
+            await env.deployer.deploy(inp, {"provider:openai": KEY}, None)
+        assert exc.value.problems == ["app is already deployed on box: use update"]
 
 
 async def test_two_slugs_prepared_at_once_get_different_ports(env):
@@ -321,12 +471,15 @@ async def test_deploy_to_a_deleted_server_writes_no_row(env):
     assert await env.store.deployment_get("box", "app") is None
 
 
-async def test_deploy_needs_every_key(env):
+async def test_deploy_needs_every_key_and_long_ones(env):
     await _build(env, _manifest(secrets=["WEATHER_KEY"]))
     inp = await deploy_inputs(env.state, "box", "app", 1)
     with pytest.raises(DeployRefused) as exc:
         await env.deployer.deploy(inp, {"provider:openai": KEY}, None)
     assert exc.value.problems == ["missing keys: secret:WEATHER_KEY"]
+    with pytest.raises(DeployRefused) as exc:
+        await env.deployer.deploy(inp, {"provider:openai": KEY, "secret:WEATHER_KEY": "short"}, None)
+    assert exc.value.problems == ["key secret:WEATHER_KEY is too short"]
     assert await env.store.deployment_get("box", "app") is None
 
 
@@ -336,10 +489,10 @@ async def test_deploy_sends_secrets_destinations_and_agents(env):
                                 agents={"steps": ["s"], "boxes": [], "profiles": [], "actions_offered": []}),
                  models=("openai", "mistral"))
     agents = {"provider": "mistral", "model": "mistral-large"}
-    row = await _deploy(env, keys={"provider:openai": KEY, "provider:mistral": "mk-1", "secret:WEATHER_KEY": WEATHER},
-                        agents=agents)
+    row = await _deploy(env, keys={"provider:openai": KEY, "provider:mistral": OTHER_KEY,
+                                   "secret:WEATHER_KEY": WEATHER}, agents=agents)
     body = _settings_body(env)
-    assert body["provider_keys"] == {"openai": KEY, "mistral": "mk-1"}
+    assert body["provider_keys"] == {"openai": KEY, "mistral": OTHER_KEY}
     assert body["secrets"]["WEATHER_KEY"] == WEATHER
     assert body["destinations"] == {"out": {"url": "https://hooks.example/in", "secret": DEST_SECRET}}
     assert body["settings"]["agents"] == agents
@@ -349,18 +502,19 @@ async def test_deploy_sends_secrets_destinations_and_agents(env):
 @pytest.mark.parametrize("fail", [False, True])
 async def test_pasted_keys_are_kept_nowhere(env, caplog, fail):
     caplog.set_level(logging.DEBUG)
-    await _build(env, _manifest(secrets=["WEATHER_KEY"]))
+    weird = 'we"ird\\key-0042'  # JSON escapes it in stdin: an echo quotes the escaped form
+    await _build(env, _manifest(secrets=["WEATHER_KEY", "WEIRD"]))
     if fail:
         async def echo(verb, stdin):  # a host error that quotes what it was sent
             return {"error": f"bad settings: {stdin.decode()}"}
 
         env.host.on["settings"] = echo
         env.host.answers["logs"] = {"lines": [f"started with {KEY}"]}
-    row = await _deploy(env, keys={"provider:openai": KEY, "secret:WEATHER_KEY": WEATHER})
+    row = await _deploy(env, keys={"provider:openai": KEY, "secret:WEATHER_KEY": WEATHER, "secret:WEIRD": weird})
     assert row["state"] == ("failed" if fail else "deployed")
     assert KEY.encode() in env.host.stdin("settings")[0]  # the host gets it, through stdin only
-    for value in (KEY, WEATHER):
-        assert value not in json.dumps(row)
+    for value in (KEY, WEATHER, weird, json.dumps(weird)[1:-1]):
+        assert value not in json.dumps(row) and value not in str(row)
         assert value not in json.dumps(await env.store.deployments_list())
         assert value not in caplog.text
         assert value not in repr(env.state.wake.sent) and value not in repr(env.state.escalations.lines)
@@ -372,15 +526,48 @@ async def test_pasted_keys_are_kept_nowhere(env, caplog, fail):
             assert value not in " ".join(verb)
 
 
+async def test_bot_down_and_multiline_errors(env):
+    await _build(env, _manifest())
+
+    async def fail(verb, stdin):
+        return {"error": "line one\nline two"}
+
+    env.host.on["settings"] = fail
+    env.state.escalations.fail = True
+    row = await _deploy(env)  # the bot failing does not stop the wake
+    assert row["state"] == "failed" and len(env.state.wake.sent) == 1
+    env.state.escalations.fail = False
+    await _deploy(env)
+    assert env.state.escalations.lines == [("app", "deploy box/app v1: failed: line one line two")]
+
+
+@pytest.mark.parametrize("fails, end", [(2, "failed"), (3, "deploying")])
+async def test_a_failed_row_write_is_retried_then_logged(env, monkeypatch, caplog, fails, end):
+    await _build(env, _manifest())
+    real = env.store.deployment_update
+    left = {"n": fails}
+
+    async def flaky(server, slug, **fields):
+        if fields.get("state") in ("deployed", "failed") and left["n"] > 0:
+            left["n"] -= 1
+            raise OSError("database is locked")
+        return await real(server, slug, **fields)
+
+    monkeypatch.setattr(env.store, "deployment_update", flaky)
+    row = await _deploy(env)
+    assert row["state"] == end
+    if end == "deploying":
+        assert "could not record the failure" in caplog.text
+    assert len(env.state.wake.sent) == 1 and env.state.wake.sent[0][2]["ok"] is False
+
+
 # ------------------------------------------------------------------------------------------ update
 
 async def _deployed(env, **kw):
     await _build(env, _manifest(**kw.pop("v1", {})))
     row = await _deploy(env, **kw)
     assert row["state"] == "deployed"
-    env.host.calls.clear()
-    env.state.wake.sent.clear()
-    env.state.escalations.lines.clear()
+    _forget(env)
     return row
 
 
@@ -389,15 +576,16 @@ async def test_update_moves_instance_and_prunes(env):
     await _build(env, _manifest(2, providers=["openai", "anthropic"]))
     inp, _, ask = await O.update_plan(env.state, "box", "app", 2)
     assert ask == ["provider:anthropic"]
-    await env.deployer.update(inp, {"provider:anthropic": "ak-1", "provider:openai": "not-sent"})
+    await env.deployer.update(inp, {"provider:anthropic": "ak-test-1", "provider:openai": "not-sent-1"})
     await env.deployer.settle()
-    assert env.host.verbs() == ["info", "install", "settings", "switch", "prune"]  # info: update_plan's
-    assert env.host.calls[1][0] == ["install", "app", "2"] and env.host.calls[4][0] == ["prune", "app", "2"]
-    assert _settings_body(env) == {"provider_keys": {"anthropic": "ak-1"}}
+    assert env.host.verbs() == ["info", "status", "install", "settings", "switch", "prune"]  # info: update_plan's
+    assert env.host.calls[2][0] == ["install", "app", "2"] and env.host.calls[5][0] == ["prune", "app", "2"]
+    assert _settings_body(env) == {"provider_keys": {"anthropic": "ak-test-1"}}
     instance = await env.store.package_instance_get("box-app")
     assert instance["version"] == 2
     row = await env.store.deployment_get("box", "app")
     assert (row["state"], row["version"], row["previous"], row["error"]) == ("deployed", 2, 1, None)
+    assert env.host.pkgs["app"].installed == {2}
     assert env.state.wake.sent[0][2] == {"server": "box", "slug": "app", "version": 2, "op": "update",
                                          "ok": True, "error": None}
     assert env.state.escalations.lines == [("app", "deploy box/app v2: done")]
@@ -411,7 +599,8 @@ async def test_update_rolls_back_without_heartbeat(env):
     env.host.beat = False
     await env.deployer.update(inp, {})
     await env.deployer.settle()
-    assert env.host.verbs() == ["info", "install", "switch", "logs", "rollback"]
+    assert env.host.verbs() == ["info", "status", "install", "switch", "logs", "switch"]
+    assert env.host.calls[-1][0] == ["switch", "app", "1"] and env.host.pkgs["app"].current == 1
     instance = await env.store.package_instance_get("box-app")
     assert instance["version"] == 1
     row = await env.store.deployment_get("box", "app")
@@ -421,12 +610,109 @@ async def test_update_rolls_back_without_heartbeat(env):
     assert env.state.escalations.lines == [("app", f"deploy box/app v2: failed: {error}")]
 
 
+async def test_rollback_lands_on_old_when_the_switch_never_reached_the_host(env):
+    await _deployed(env)  # the host has no `previous`: `rollback` would be refused
+    await _build(env, _manifest(2))
+
+    async def drop(verb, stdin):
+        return TransportError("could not reach 192.0.2.10:22: Connection reset by peer")
+
+    env.host.on["switch"] = drop
+    inp, _, _ = await O.update_plan(env.state, "box", "app", 2)
+    await env.deployer.update(inp, {})
+    await env.deployer.settle()
+    del env.host.on["switch"]
+    row = await env.store.deployment_get("box", "app")
+    # the rollback's own switch dropped too: nothing ran, so the row says so
+    assert row["state"] == "failed" and "rollback to v1 failed" in row["error"]
+    calls = 0
+
+    async def drop_once(verb, stdin):
+        nonlocal calls
+        calls += 1
+        return TransportError("could not reach 192.0.2.10:22: reset") if calls == 1 else None
+
+    env.host.on["switch"] = drop_once
+    row = await _update(env, 2)
+    assert (row["state"], row["version"]) == ("deployed", 1) and "rolled back to v1" in row["error"]
+    assert env.host.pkgs["app"].current == 1
+
+
+@pytest.mark.parametrize("before", ["updated", "rolled back"])
+async def test_rollback_lands_on_old_after_an_earlier_update(env, before):
+    await _deployed(env)
+    await _build(env, _manifest(2))
+    await _build(env, _manifest(3))
+    if before == "updated":
+        assert (await _update(env, 2))["version"] == 2  # pruned: the host has no previous
+        old = 2
+    else:
+        env.host.beat = False
+        assert (await _update(env, 2))["version"] == 1  # the host's previous is now v2
+        old = 1
+    env.host.beat = False
+    row = await _update(env, 3)
+    assert (row["state"], row["version"]) == ("deployed", old)
+    assert env.host.pkgs["app"].current == old
+    assert (await env.store.package_instance_get("box-app"))["version"] == old
+
+
+async def test_a_rollback_that_fails_ends_failed_and_stopped(env):
+    await _deployed(env)
+    await _build(env, _manifest(2))
+    env.host.beat = False
+    switches = 0
+
+    async def second_fails(verb, stdin):
+        nonlocal switches
+        switches += 1
+        return {"error": "the unit file cannot be written"} if switches == 2 else None
+
+    env.host.on["switch"] = second_fails
+    row = await _update(env, 2)
+    assert row["state"] == "failed"
+    assert row["error"] == "v2 did not start and the rollback to v1 failed: the unit file cannot be written"
+    assert env.host.verbs()[-1] == "stop"
+
+
+async def test_prune_failure_after_the_beat_keeps_the_update(env):
+    await _deployed(env)
+    await _build(env, _manifest(2))
+
+    async def fail(verb, stdin):
+        return {"error": "permission denied"}
+
+    env.host.on["prune"] = fail
+    row = await _update(env, 2)
+    assert (row["state"], row["version"], row["error"]) == ("deployed", 2, "v1 was not removed: permission denied")
+    assert env.host.pkgs["app"].current == 2 and "rollback" not in env.host.verbs()
+    assert env.state.wake.sent[0][2]["ok"] is True
+
+
+async def test_retry_of_an_interrupted_update(env):
+    await _deployed(env)
+    await _build(env, _manifest(2))
+    env.host.hold_after.add("switch")
+    inp, _, _ = await O.update_plan(env.state, "box", "app", 2)
+    await env.deployer.update(inp, {})
+    while env.host.verbs().count("switch") == 0:
+        await asyncio.sleep(0.01)
+    await env.deployer.close()
+    await env.store.deployments_interrupted()
+    row = await env.store.deployment_get("box", "app")
+    assert (row["state"], row["version"]) == ("failed", 1)
+    env.host.hold_after.clear()
+    row = await _update(env, 2)  # v2 is current on the host: not installed over
+    assert (row["state"], row["version"], row["previous"]) == ("deployed", 2, 1)
+    assert env.host.verbs().count("install") == 1
+
+
 async def test_update_asks_only_for_keys_the_running_one_lacks(env):
     agents = {"provider": "mistral", "model": "m"}
     shipped = ("openai", "mistral")
     a = {"steps": ["s"], "boxes": [], "profiles": [], "actions_offered": []}
     await _build(env, _manifest(agents=a), models=shipped)
-    await _deploy(env, keys={"provider:openai": KEY, "provider:mistral": "mk"}, agents=agents)
+    await _deploy(env, keys={"provider:openai": KEY, "provider:mistral": OTHER_KEY}, agents=agents)
     await _build(env, _manifest(2, agents=a, secrets=["NEW"]), models=shipped)
     inp, text, ask = await O.update_plan(env.state, "box", "app", 2)
     assert "provider:mistral" in inp.keys_needed  # the running agents' provider is passed through
@@ -437,20 +723,52 @@ async def test_update_asks_only_for_keys_the_running_one_lacks(env):
     assert exc.value.problems == ["missing keys: secret:NEW"]
 
 
+async def test_update_sends_a_renamed_webhook_its_secret(env):
+    await _deployed(env)
+    await _build(env, _manifest(2, webhook="app-renamed"))
+    await _update(env, 2)
+    assert _settings_body(env) == {"hook_secrets": {"app-renamed": env.state.deploy_secrets.get("box/app")}}
+
+
 # ---------------------------------------------------------------------------------- push, remove
 
 async def test_push_sends_only_given_keys(env):
     await _deployed(env, v1={"secrets": ["WEATHER_KEY"]}, keys={"provider:openai": KEY, "secret:WEATHER_KEY": WEATHER})
     old_hook = env.state.deploy_secrets.get("box/app")
-    await env.deployer.push("box", "app", keys={"secret:WEATHER_KEY": "new-weather"}, destinations=False,
+    await env.deployer.push("box", "app", keys={"secret:WEATHER_KEY": "new-weather-1"}, destinations=False,
                             rotate_hook=False)
     await env.deployer.settle()
     assert env.host.verbs() == ["settings", "restart"]
-    assert _settings_body(env) == {"secrets": {"WEATHER_KEY": "new-weather"}}
+    assert _settings_body(env) == {"secrets": {"WEATHER_KEY": "new-weather-1"}}
     assert env.state.deploy_secrets.get("box/app") == old_hook
     assert (await env.store.deployment_get("box", "app"))["state"] == "deployed"
     assert env.state.escalations.lines == [("app", "deploy box/app v1: done")]
     assert env.state.wake.sent[0][2]["op"] == "push"
+
+
+async def test_push_keeps_a_stopped_package_stopped(env):
+    await _deployed(env)
+    await env.deployer.stop("box", "app")
+    _forget(env)
+    await env.deployer.push("box", "app", keys={"provider:openai": "sk-new-key-1"}, destinations=False,
+                            rotate_hook=False)
+    await env.deployer.settle()
+    assert env.host.verbs() == ["settings"]
+    assert (await env.store.deployment_get("box", "app"))["state"] == "stopped"
+
+
+async def test_push_restart_failure_ends_failed(env):
+    await _deployed(env)
+
+    async def fail(verb, stdin):
+        return {"error": "the unit failed to start"}
+
+    env.host.on["restart"] = fail
+    await env.deployer.push("box", "app", keys={"provider:openai": "sk-new-key-1"}, destinations=False,
+                            rotate_hook=False)
+    await env.deployer.settle()
+    row = await env.store.deployment_get("box", "app")
+    assert (row["state"], row["error"]) == ("failed", "the unit failed to start")
 
 
 async def test_push_rotates_hook_and_sends_destinations(env):
@@ -465,6 +783,22 @@ async def test_push_rotates_hook_and_sends_destinations(env):
     assert new_hook != old_hook and body["hook_secrets"] == {"app-in": new_hook}
     assert body["destinations"] == {"out": {"url": "https://hooks.example/moved", "secret": DEST_SECRET}}
     assert "secrets" not in body and "provider_keys" not in body
+
+
+async def test_held_secrets_are_scrubbed_from_push_errors(env):
+    await _deployed(env)
+    health = env.state.package_secrets.get("box-app")
+    hook = env.state.deploy_secrets.get("box/app")
+
+    async def echo(verb, stdin):
+        return {"error": f"refused {health} and {hook}"}
+
+    env.host.on["settings"] = echo
+    await env.deployer.push("box", "app", keys={"provider:openai": "sk-new-key-1"}, destinations=False,
+                            rotate_hook=False)
+    await env.deployer.settle()
+    error = (await env.store.deployment_get("box", "app"))["error"]
+    assert health not in error and hook not in error and "[redacted]" in error
 
 
 async def test_remove_deletes_instance_and_row(env):
@@ -489,6 +823,37 @@ async def test_stop_start_no_background(env):
     assert (await env.store.deployment_get("box", "app"))["state"] == "deployed"
     assert env.host.verbs() == ["stop", "start"]
     assert env.state.wake.sent == [] and env.state.escalations.lines == []
+
+
+async def test_stop_claims_and_releases_the_lock_for_the_call(env):
+    await _deployed(env)
+    seen = {}
+
+    async def look(verb, stdin):
+        seen["state"] = (await env.store.deployment_get("box", "app"))["state"]
+        seen["locked"] = servers.lock(env.state, "box").locked()
+        return None
+
+    env.host.on["stop"] = look
+    await env.deployer.stop("box", "app")
+    assert seen == {"state": "stopping", "locked": False}
+
+    async def fail(verb, stdin):
+        return {"error": "systemctl failed"}
+
+    env.host.on["start"] = fail
+    with pytest.raises(TransportError):
+        await env.deployer.start("box", "app")
+    assert (await env.store.deployment_get("box", "app"))["state"] == "stopped"  # put back
+
+
+async def test_start_refused_on_a_failed_row(env):
+    await _build(env, _manifest())
+    env.host.beat = False
+    await _deploy(env)
+    with pytest.raises(DeployRefused) as exc:
+        await env.deployer.start("box", "app")
+    assert exc.value.problems == ["app failed: deploy or update it again"]
 
 
 async def test_reads(env):

@@ -152,6 +152,9 @@ async def deploy_inputs(state, server: str, slug: str, version: int, *,
     problems: list[str] = []
     destinations: dict[str, dict] = {}
     asked_teamai_url = False
+    if not local and not teamai_url:  # the health posts reach TeamAI there; only local uses loopback
+        problems.append(f"server {server}: set TeamAI's address for this server first")
+        asked_teamai_url = True
     for name in manifest.get("destinations") or []:
         dest = state.destinations.get(name)
         if dest is None:
