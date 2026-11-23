@@ -47,7 +47,7 @@ async def test_ssh_argv_is_exact(bindir, tmp_path):
         "-F", "/dev/null", "-i", str(k.private_path), "-p", "2222",
         "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=yes",
         "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={kh}",
-        "-o", "GlobalKnownHostsFile=/dev/null",
+        "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UpdateHostKeys=no",
         "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15",
         "team-ai@server.example", "--", "runs", "abc-1"]
     assert (bindir / "ssh.stdin").read_bytes() == b"in"

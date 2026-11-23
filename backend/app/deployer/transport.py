@@ -173,7 +173,7 @@ class SshTransport:
             "ssh", "-F", "/dev/null", "-i", str(self.key.private_path), "-p", str(self.port),
             "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=yes",
             "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={self.known_hosts}",
-            "-o", "GlobalKnownHostsFile=/dev/null",
+            "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UpdateHostKeys=no",  # the pin never changes
             "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15",
             f"team-ai@{self.address}", "--", *verb,
         ]

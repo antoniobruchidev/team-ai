@@ -27,6 +27,10 @@ class NotFound(Exception):
     pass
 
 
+class Busy(Exception):
+    pass
+
+
 class Conflict(Exception):
     pass
 
@@ -48,10 +52,19 @@ def pin_path(state, name: str) -> Path:
 
 
 def lock(state, name: str) -> asyncio.Lock:
-    """One wizard step at a time per server: a scan cannot land between a confirm's read and write."""
+    """One wizard step at a time per server: a scan cannot land between a confirm's read and write.
+    `local` has its own, for this machine's setup. Any other name must be a valid server name (else
+    NotFound), so a path string never adds an entry."""
+    if name != LOCAL and not valid_name(name):
+        raise NotFound(name)
     if not hasattr(state, "deploy_server_locks"):
         state.deploy_server_locks = {}
     return state.deploy_server_locks.setdefault(name, asyncio.Lock())
+
+
+def _server_name(name: str) -> None:
+    if not valid_name(name):
+        raise NotFound(name)
 
 
 async def _row(state, name: str) -> dict:
@@ -90,6 +103,7 @@ async def script_for(state, name: str) -> str:
 
 
 async def scan(state, name: str) -> str:
+    _server_name(name)  # before the lock: `local` and bad names add no entry
     async with lock(state, name):
         row = await _row(state, name)
         line, fingerprint = await scan_host_key(row["address"], row["port"])
@@ -100,6 +114,7 @@ async def scan(state, name: str) -> str:
 async def confirm(state, name: str, fingerprint: str) -> tuple[dict, dict]:
     """Pin the scanned line when `fingerprint` is the one shown, then run `info` through that pin.
     The pin goes live only once `info` answered through it; a refused one leaves no file."""
+    _server_name(name)  # before the lock: `local` and bad names add no entry
     async with lock(state, name):
         row = await _row(state, name)
         if not row.get("host_key") or not row.get("fingerprint"):
@@ -124,6 +139,7 @@ async def confirm(state, name: str, fingerprint: str) -> tuple[dict, dict]:
 
 async def test(state, name: str) -> dict:
     """Run `info` through the pin; the server's state follows the answer."""
+    _server_name(name)  # before the lock: `local` and bad names add no entry
     async with lock(state, name):
         row = await _row(state, name)
         if row["state"] in ("new", "scanned") or not pin_path(state, name).exists():
@@ -154,7 +170,8 @@ async def _info_local() -> dict:
 
 async def transport_for(state, name: str) -> SshTransport | LocalTransport:
     """The way to reach `name`: sudo for this machine, else SSH through its pin, only once the
-    server is connected (or connected with an old setup)."""
+    server is connected (or connected with an old setup). `local` checks no state: sudo's NOPASSWD
+    rule is the gate, and LocalTransport says "not set up" when sudo asks for a password."""
     if name == LOCAL:
         return LocalTransport()
     row = await state.run_store.deploy_server_get(name) if valid_name(name) else None
@@ -168,7 +185,16 @@ class NoPolkitAgent(Exception):
 
 
 async def setup_local(state) -> dict:
-    """Run this machine's setup script as root through pkexec (the desktop password prompt)."""
+    """Run this machine's setup script as root through pkexec (the desktop password prompt).
+    One at a time: a second call while one runs raises Busy, never a second root script."""
+    guard = lock(state, LOCAL)
+    if guard.locked():  # no await between this check and the acquire: nothing can slip in
+        raise Busy("the setup is already running")
+    async with guard:
+        return await _setup_local(state)
+
+
+async def _setup_local(state) -> dict:
     script = await script_for(state, LOCAL)
     fd, path = tempfile.mkstemp(prefix="teamai-setup-", suffix=".sh")
     try:
@@ -193,6 +219,6 @@ async def setup_local(state) -> dict:
     finally:
         Path(path).unlink(missing_ok=True)
     if proc.returncode in (126, 127):
-        raise NoPolkitAgent("no password prompt answered: is a polkit agent running on this desktop?")
+        raise NoPolkitAgent("the password prompt was dismissed or no polkit agent answered")
     lines = out.decode(errors="replace").splitlines()[-20:]
     return {"ok": proc.returncode == 0, "output": "\n".join(lines)}

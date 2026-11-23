@@ -2,6 +2,8 @@
 Every host-side binary (ssh, ssh-keyscan, ssh-keygen, sudo, pkexec) is a fake first on PATH."""
 
 import json
+import threading
+import time
 import os
 import pwd
 
@@ -68,6 +70,10 @@ exit 1
 printf '%s\\n' "$@" > "{d}/pkexec.argv"
 cp "$2" "{d}/pkexec.script"
 code=$(cat "{d}/pkexec.code" 2>/dev/null || echo 0)
+if [ -f "{d}/pkexec.hold" ]; then
+  touch "{d}/pkexec.started"
+  n=0; while [ ! -f "{d}/pkexec.release" ] && [ $n -lt 100 ]; do sleep 0.05; n=$((n+1)); done
+fi
 i=0; while [ $i -lt 30 ]; do echo "line $i"; i=$((i+1)); done
 echo "teamai setup: done" >&2
 exit $code
@@ -296,7 +302,40 @@ def test_local_row_and_setup_via_pkexec(client, host):
     assert client.post("/api/deployer/local/setup").json()["ok"] is False
     for code in ("126", "127"):
         (host / "pkexec.code").write_text(code)
-        assert client.post("/api/deployer/local/setup").status_code == 409, code
+        r = client.post("/api/deployer/local/setup")
+        assert r.status_code == 409, code
+        assert r.json()["detail"] == "the password prompt was dismissed or no polkit agent answered"
 
     (host / "sudo_ok").write_text("")
     assert _row(client, "local") == {"name": "local", "state": "connected"}
+
+
+def test_one_local_setup_at_a_time(client, host):
+    """A second click while the first setup runs gets 409, not a second root script."""
+    (host / "pkexec.hold").write_text("")
+    first = {}
+    t = threading.Thread(target=lambda: first.update(r=client.post("/api/deployer/local/setup")))
+    t.start()
+    try:
+        deadline = time.monotonic() + 10
+        while not (host / "pkexec.started").exists():
+            assert time.monotonic() < deadline, "the first setup never reached pkexec"
+            time.sleep(0.02)
+        r = client.post("/api/deployer/local/setup")
+        assert r.status_code == 409 and r.json()["detail"] == "the setup is already running"
+    finally:
+        (host / "pkexec.release").write_text("")
+        t.join(15)
+    assert first["r"].status_code == 200 and first["r"].json()["ok"] is True
+    (host / "pkexec.hold").unlink()
+    assert client.post("/api/deployer/local/setup").status_code == 200  # free again after
+
+
+def test_bad_names_make_no_lock(client, host):
+    for bad in ["Bad", "a_b", "x" * 40, "local"]:
+        for method, suffix, body in [("POST", "/scan", None), ("POST", "/confirm", {"fingerprint": "SHA256:X"}),
+                                     ("POST", "/test", None), ("PUT", "", {"teamai_url": "https://x.example"}),
+                                     ("DELETE", "", None)]:
+            kw = {"json": body} if body is not None else {}
+            assert client.request(method, f"/api/deployer/servers/{bad}{suffix}", **kw).status_code == 404
+    assert set(client.app.state.deploy_server_locks) == set()

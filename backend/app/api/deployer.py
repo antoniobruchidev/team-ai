@@ -152,7 +152,7 @@ async def delete_server(name: str, request: Request, p: Principal = Depends(requ
 async def setup_local(request: Request, p: Principal = Depends(require_owner)) -> dict:
     try:
         return await S.setup_local(request.app.state)
-    except S.NoPolkitAgent as exc:
+    except (S.NoPolkitAgent, S.Busy) as exc:
         raise HTTPException(409, str(exc)) from None
     except TransportError as exc:
         raise HTTPException(500, str(exc)) from None
