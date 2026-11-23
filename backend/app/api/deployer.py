@@ -8,11 +8,11 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from app.api.identity import Principal, principal, require_owner
+from app.api.identity import Principal, principal, require_owner, require_same_slug
 from app.deployer import servers as S
 from app.deployer.inputs import DeployRefused, deploy_inputs, summary
 from app.deployer.listener import PORT_MAX, PORT_MIN, PortInUse
-from app.deployer.ops import NotDeployed, OperationRunning, update_plan
+from app.deployer.ops import NotDeployed, NotReachable, OperationRunning, update_plan
 from app.deployer.proposals import AgentsChoice, needs_approval
 from app.deployer.transport import TransportError, check_address
 from app.library.proposals import ApprovalRefused, ProposalDecided, ProposalError
@@ -288,6 +288,35 @@ async def stop(server: str, slug: str, request: Request, p: Principal = Depends(
 @router.post("/{server}/{slug}/start")
 async def start(server: str, slug: str, request: Request, p: Principal = Depends(require_owner)) -> dict:
     return await _service(request, server, slug, "start")  # resumes only what was approved
+
+
+async def _read_runs(request: Request, server: str, slug: str, run_id: str | None) -> dict:
+    state = request.app.state
+    try:
+        answer = await state.deployer.operator_read(server, slug, run_id)
+    except NotDeployed as exc:
+        raise HTTPException(404, str(exc)) from None
+    except NotReachable as exc:
+        raise HTTPException(409, str(exc)) from None
+    except DeployRefused as exc:
+        raise HTTPException(422, {"problems": exc.problems}) from None
+    except TransportError as exc:
+        raise HTTPException(502, str(exc)) from None
+    row = await state.run_store.deploy_server_get(server) if S.valid_name(server) else None
+    return _hide(answer, row["address"], server) if row and row.get("address") else answer
+
+
+@router.get("/{server}/{slug}/runs")
+async def runs(server: str, slug: str, request: Request, p: Principal = Depends(require_same_slug())) -> dict:
+    """A deployed package's recent runs, read from its server: the Operator's too, for its own slug."""
+    return await _read_runs(request, server, slug, None)
+
+
+@router.get("/{server}/{slug}/runs/{run_id}")
+async def run_events(server: str, slug: str, run_id: str, request: Request,
+                     p: Principal = Depends(require_same_slug())) -> dict:
+    """One run's events, read from its server."""
+    return await _read_runs(request, server, slug, run_id)
 
 
 @router.get("/deployments")

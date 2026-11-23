@@ -29,6 +29,7 @@ from app.deployer import servers
 from app.deployer.inputs import (
     FIRST_PORT, LAST_PORT, DeployInputs, DeployRefused, deploy_inputs, running_keys, summary,
 )
+from app.deployer.remote.teamai_deploy import RUN_ID, SLUG
 from app.deployer.transport import HostKeyChanged, TransportError, parse
 from app.nodes.builtin.operator import DEPLOY
 from app.packager.build import archive_path
@@ -73,6 +74,11 @@ class OperationRunning(Exception):
 class NotDeployed(Exception):
     def __init__(self, server: str, slug: str) -> None:
         super().__init__(f"{slug} is not deployed on {server}")
+
+
+class NotReachable(Exception):
+    """An Operator's read refused before anything runs: the server is not connected, or this
+    machine's setup did not answer a fresh check."""
 
 
 class _Failed(Exception):
@@ -780,6 +786,34 @@ class Deployer:
 
     async def run(self, server: str, slug: str, run_id: str) -> list[dict]:
         return list((await self._read(server, slug, ["run", slug, run_id])).get("events") or [])
+
+    async def operator_read(self, server: str, slug: str, run_id: str | None = None) -> dict:
+        """The Operator's one way to a server: `runs` of a deployed package, or one run's events
+        (`run`). The verb is fixed here, never the caller's. A remote server must be stored as
+        `connected`; this machine must first answer a fresh `info`, else nothing more runs."""
+        if SLUG.fullmatch(slug) is None or (run_id is not None and RUN_ID.fullmatch(run_id) is None):
+            raise DeployRefused(["not a package slug or a run id"])
+        if await self.state.run_store.deployment_get(server, slug) is None:
+            raise NotDeployed(server, slug)
+        if server == servers.LOCAL:
+            t = servers.LocalTransport()
+            try:
+                await servers.info(t)
+            except (TransportError, ValueError):
+                raise NotReachable("local is not set up") from None
+        else:
+            row = await self.state.run_store.deploy_server_get(server) if servers.valid_name(server) else None
+            if row is None or row["state"] != "connected":
+                raise NotReachable(f"{server} is not connected")
+            t = await servers.transport_for(self.state, server)
+        verb = ["runs", slug] if run_id is None else ["run", slug, run_id]
+        try:
+            answer = await self._call(t, server, verb, _Scrub())
+        except _Failed as exc:
+            raise TransportError(str(exc)) from None
+        if run_id is None:
+            return {"runs": list(answer.get("runs") or [])}
+        return {"events": list(answer.get("events") or [])}
 
     async def size(self, server: str, slug: str) -> int:
         return int((await self._read(server, slug, ["size", slug])).get("data_bytes") or 0)

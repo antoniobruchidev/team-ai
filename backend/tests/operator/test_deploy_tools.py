@@ -11,11 +11,13 @@ import pytest
 from app.deployer import servers
 from app.deployer.transport import LocalTransport
 from app.operator.mcp_server import BOX_TOOLS, STEP_TOOLS, TOOLS, HarnessMcp
+from tests.deployer.test_ops import Pkg
 from tests.deployer.test_deploy_proposals import SLUG, _deployed, env, rec  # noqa: F401 - fixtures
 
-READS = ("list_servers", "list_deployments")
+READS = ("list_servers", "list_deployments", "deployment_runs", "deployment_run")
 WRITES = ("propose_deploy", "propose_update", "propose_settings_push", "propose_remove")
-OPERATOR_READS = {("GET", "/api/deployer/servers"), ("GET", "/api/deployer/deployments")}
+OPERATOR_READS = {("GET", "/api/deployer/servers"), ("GET", "/api/deployer/deployments"),
+                  ("GET", "/api/deployer/{server}/{slug}/runs"), ("GET", "/api/deployer/{server}/{slug}/runs/{run_id}")}
 
 
 class _Api:
@@ -265,3 +267,74 @@ def test_an_operators_deployments_never_show_the_servers_address(client, operato
     assert row["error"] == "ssh: connect to host box port 22: refused" and row["log"][0] == "reaching box"
     [owner_row] = client.get("/api/deployer/deployments").json()
     assert "192.0.2.10" in owner_row["error"]
+
+
+# ------------------------------------------------------------------------- runs (read-only verbs)
+
+RUN_ID = "0123456789ab"
+
+
+@pytest.fixture
+def host(env, monkeypatch):  # noqa: F811
+    """The fake deploy command answers for `box` and for this machine alike."""
+    async def transport_for(st, name):
+        return env.host
+
+    monkeypatch.setattr(servers, "transport_for", transport_for)
+    monkeypatch.setattr(servers, "LocalTransport", lambda: env.host)
+    env.host.pkgs.setdefault(SLUG, Pkg())
+    return env.host
+
+
+def test_an_operator_reads_runs_of_a_deployed_package(client, operator, env, host):  # noqa: F811
+    _deployed(env)
+    host.answers["runs"] = {"runs": [{"id": RUN_ID, "error": "posting to 192.0.2.10 failed"}]}
+    host.answers["run"] = {"events": [{"type": "run_started", "at": "192.0.2.10"}]}
+    mcp = _mcp(operator)
+    runs = _run(mcp.tool_deployment_runs(server="box"))
+    assert runs == {"runs": [{"id": RUN_ID, "error": "posting to box failed"}]}
+    events = _run(mcp.tool_deployment_run(server="box", run_id=RUN_ID))
+    assert events == {"events": [{"type": "run_started", "at": "box"}]}
+    assert [v for v, _ in host.calls] == [["runs", SLUG], ["run", SLUG, RUN_ID]]
+
+
+def test_runs_are_refused_unless_connected_and_deployed(client, operator, env, host):  # noqa: F811
+    mcp = _mcp(operator)
+    out = _run(mcp._call_tool("deployment_runs", {"server": "box"}))  # no deployments row
+    assert out["isError"] is True and "not deployed" in out["content"][0]["text"]
+    _deployed(env)
+    for state in ("setup_old", "scanned", "host_key_changed"):
+        env.call(functools.partial(env.state.run_store.deploy_server_update, "box", state=state))
+        out = _run(mcp._call_tool("deployment_runs", {"server": "box"}))
+        assert out["isError"] is True and "box is not connected" in out["content"][0]["text"], state
+    out = _run(mcp._call_tool("deployment_runs", {"server": "nope"}))
+    assert out["isError"] is True
+    assert host.calls == []
+
+
+def test_runs_on_local_need_a_fresh_check_first(client, operator, env, host):  # noqa: F811
+    env.call(env.state.run_store.deployment_put, {
+        "server": "local", "slug": SLUG, "version": 1, "previous": None, "port": 7450,
+        "listen_tailnet": False, "instance": f"local-{SLUG}", "agents": None, "state": "deployed",
+        "step": "done", "error": None, "log": [], "healthy_version": 1})
+    host.answers["info"] = {"error": "not set up"}
+    out = _run(_mcp(operator)._call_tool("deployment_runs", {"server": "local"}))
+    assert out["isError"] is True and "local is not set up" in out["content"][0]["text"]
+    assert [v for v, _ in host.calls] == [["info"]]  # the check only, never `runs`
+
+
+def test_the_verb_and_ids_never_come_from_the_operator(client, operator, env, host):  # noqa: F811
+    _deployed(env)
+    schema = TOOLS["deployment_run"][1]
+    assert set(schema["properties"]) == {"server", "run_id"} and set(TOOLS["deployment_runs"][1]["properties"]) == {"server"}
+    assert TOOLS["deployment_runs"][2] is False and TOOLS["deployment_run"][2] is False
+    mcp = _mcp(operator)
+    for bad in ("../x", "stop", "0123456789AB", "x" * 13, "--help"):
+        out = _run(mcp._call_tool("deployment_run", {"server": "box", "run_id": bad}))
+        assert out["isError"] is True, bad
+    out = _run(mcp._call_tool("deployment_run", {"server": "box", "run_id": RUN_ID, "verb": "stop"}))
+    assert out["isError"] is True  # no such argument
+    # The route takes no verb either, and another slug is refused.
+    assert operator.get(f"/api/deployer/box/{SLUG}/runs?verb=stop").status_code == 200
+    assert operator.get("/api/deployer/box/other/runs").status_code == 403
+    assert [v[0] for v, _ in host.calls] == ["runs"]

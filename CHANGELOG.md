@@ -30,8 +30,9 @@ Notable changes to TeamAI, in plain language. The format follows
 - Settings has a Packages section (build, download, instances and their health)
   and Webhooks has Destinations for Webhook post.
 - The Operator can see your servers (by name and state) and its workflow's
-  deployments, and ask to deploy, update, push settings to or remove its
-  package; each waits for your approval, where you paste the keys.
+  deployments and their recent runs, and ask to deploy, update, push settings
+  to or remove its package; each waits for your approval, where you paste the
+  keys.
 
 ### Changed
 
