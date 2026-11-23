@@ -201,26 +201,69 @@ def test_library_files_hold_no_proposal(client):
     assert LibraryVersion.model_validate_json(raw).version == 1
 
 
-def test_models_yaml_holds_every_remote_provider_and_no_local_one(client):
-    from app.providers.catalog import Catalog
+OWNER_MODELS = (
+    "providers:\n"
+    "  mine:\n    kind: openai_compat\n    base_url: https://llm.example.com/v1\n    api_key_env: MINE_KEY\n"
+    "  spare:\n    kind: openai_compat\n    base_url: https://spare.example.com/v1\n"
+    "  home:\n    kind: openai_compat\n    base_url: http://127.0.0.1:9999/v1\n"
+    "  tail:\n    kind: openai_compat\n    base_url: https://machine.tailnet-name.ts.net/v1\n"
+    "  cgnat:\n    kind: openai_compat\n    base_url: http://100.100.1.2:8080/v1\n"
+    "  creds:\n    kind: openai_compat\n    base_url: https://user:pass@creds.example.com/v1\n"
+    "models:\n  - {id: big, provider: mine, input_per_m: 1.5, output_per_m: 2}\n"
+    "  - {id: small, provider: home}\n  - {id: s, provider: spare}\n  - {id: t, provider: tail}\n"
+    "  - {id: c, provider: creds}\n  - {id: g, provider: cgnat}\n")
+
+
+def _owner_models(client):
     state = client.app.state
-    state.settings.local_models_yaml.write_text(
-        "providers:\n  mine:\n    kind: openai_compat\n    base_url: https://llm.example.com/v1\n"
-        "    api_key_env: MINE_KEY\n  home:\n    kind: openai_compat\n    base_url: http://127.0.0.1:9999/v1\n"
-        "models:\n  - {id: big, provider: mine, input_per_m: 1.5, output_per_m: 2}\n"
-        "  - {id: small, provider: home}\n")
-    state.catalog_store.reload() if hasattr(state.catalog_store, "reload") else state.catalog.replace_with(
-        Catalog(state.settings.models_yaml, state.settings.local_models_yaml))
-    wf = _simple(client)
-    raw = _extract(client, _build(client, wf["slug"]))[ROOT + "config/models.yaml"]
-    path = state.settings.data_dir / "pkg-models.yaml"
+    state.settings.local_models_yaml.write_text(OWNER_MODELS)
+    state.catalog_store.reload()
+
+
+def _llm(provider, model):
+    return {"id": "llm", "type": "llm_call", "config": {"provider": provider, "model": model}}
+
+
+def _shipped_catalog(client, raw):
+    from app.providers.catalog import Catalog
+    path = client.app.state.settings.data_dir / "pkg-models.yaml"
     path.write_bytes(raw)
     loaded = Catalog(path)
     assert loaded.errors == {}
+    return loaded
+
+
+def test_models_yaml_holds_the_shared_providers_and_the_owner_ones_used(client):
+    from app.providers.catalog import Catalog
+    _owner_models(client)
+    wf = _save(client, "Uses Mine", [HOOK, _llm("mine", "big")], [_edge(1, "hook", "body", "llm", "input")])
+    _approve(client, wf["slug"])
+    raw = _extract(client, _build(client, wf["slug"]))[ROOT + "config/models.yaml"]
+    loaded = _shipped_catalog(client, raw)
+    shared = Catalog(client.app.state.settings.models_yaml)
+    for name, cfg in shared.providers.items():  # the shared ones ship, as the public file has them
+        if not cfg.local:
+            assert loaded.providers[name] == cfg, name
+    assert "local" not in loaded.providers  # the shared catalog's localhost one stays home
     assert loaded.providers["mine"].api_key_env == "MINE_KEY" and loaded.find("mine", "big").input_per_m == 1.5
-    assert "anthropic" in loaded.providers
-    assert "home" not in loaded.providers and not any(p.local for p in loaded.providers.values())
-    assert not any(m.provider == "home" for m in loaded.models) and b"127.0.0.1" not in raw
+    for gone in ("spare", "home", "tail", "cgnat", "creds"):  # the owner's, unused or on the owner's network
+        assert gone not in loaded.providers and not any(m.provider == gone for m in loaded.models), gone
+    for text in (b"127.0.0.1", b"ts.net", b"100.100", b"user:pass", b"spare"):
+        assert text not in raw, text
+
+
+@pytest.mark.parametrize("provider, reason", [
+    ("tail", "the local model is on the owner's machine"),
+    ("cgnat", "the local model is on the owner's machine"),
+    ("creds", "provider creds's address carries a user name or password: it cannot ship"),
+])
+def test_a_workflow_on_an_owner_network_or_userinfo_provider_is_refused(client, provider, reason):
+    _owner_models(client)
+    wf = _save(client, f"Uses {provider}", [HOOK, _llm(provider, "x")], [_edge(1, "hook", "body", "llm", "input")])
+    _approve(client, wf["slug"])
+    with pytest.raises(PackageRefused) as err:
+        _build(client, wf["slug"])
+    assert err.value.problems == [f"llm (llm_call): {reason}"]
 
 
 def test_engine_files_are_tracked_files_only(tmp_path):

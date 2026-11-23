@@ -3,12 +3,16 @@ that needs a person, the owner's machine or code the owner has not approved."""
 
 from __future__ import annotations
 
+import ipaddress
+from urllib.parse import urlsplit
+
 from app.agents.profiles import Profile
 from app.engine.boxes import GROUP_TYPE, SEP, UnpackError, agent_steps, box_agents, graph_of, unpack
 from app.engine.codegate import CodeGate
 from app.engine.graph import Node, Workflow
 from app.nodes.registry import Registry
 from app.providers.catalog import Catalog
+from app.providers.hosts import is_local_url
 from app.services.catalog import ServiceCatalog
 from app.webhooks import webhook_input_problem
 
@@ -24,6 +28,10 @@ REFUSED_TYPES: dict[str, str] = {
         "needs the owner's machine",
     ),
 }
+
+# Beyond what is_local_url calls local: a tailnet (CGNAT range or MagicDNS name) and link-local addresses.
+_OWNER_NETWORKS = [ipaddress.ip_network(n) for n in ("100.64.0.0/10", "169.254.0.0/16", "fe80::/10")]
+_OWNER_SUFFIXES = (".ts.net",)
 
 NOT_PACKAGEABLE = "not packageable"
 OWNER_MACHINE = "reaches the owner's machine or pods"
@@ -104,7 +112,12 @@ def _type_reasons(node: Node, registry: Registry, services: ServiceCatalog, cata
         provider = catalog.providers.get(config.provider)
         if provider is None:
             return [f"provider {config.provider} does not exist"]
-        return ["the local model is on the owner's machine"] if provider.local else []
+        reasons = []
+        if has_userinfo(provider.base_url):
+            reasons.append(f"provider {config.provider}'s address carries a user name or password: it cannot ship")
+        if on_owner_machine(provider.base_url):
+            reasons.append("the local model is on the owner's machine")
+        return reasons
     if kind in ALLOWED_TYPES:
         return []
     node_type = registry.get(kind)
@@ -139,3 +152,33 @@ def _all_nodes(wf: Workflow, registry: Registry) -> dict[str, Node]:
 
     walk(wf.nodes, "")
     return found
+
+
+def on_owner_machine(url: str | None) -> bool:
+    """True when a provider at this URL is on the owner's machine or network: what is_local_url says,
+    plus the tailnet and link-local addresses."""
+    if is_local_url(url):
+        return True
+    try:
+        host = urlsplit(url or "").hostname
+    except ValueError:
+        return False
+    if not host:
+        return False
+    host = host.lower().rstrip(".")
+    if host.endswith(_OWNER_SUFFIXES):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return any(ip.version == n.version and ip in n for n in _OWNER_NETWORKS)
+
+
+def has_userinfo(url: str | None) -> bool:
+    """True when the URL carries a user name or password (`https://user:pass@host`)."""
+    try:
+        parts = urlsplit(url or "")
+    except ValueError:
+        return "@" in (url or "")
+    return "@" in parts.netloc

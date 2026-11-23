@@ -24,7 +24,7 @@ from app.engine.codegate import code_hash, node_texts
 from app.engine.graph import Node, Workflow, slugify
 from app.library.spec import LibraryVersion, MasterSpec
 from app.providers.catalog import Catalog
-from app.packager.check import package_problems
+from app.packager.check import has_userinfo, on_owner_machine, package_problems
 from app.packager.unit import UNIT_TEMPLATE
 
 ROOT = "teamai-package"
@@ -91,12 +91,21 @@ def _frozen_version(v: LibraryVersion) -> dict:
     return blank.model_dump(mode="json", exclude={"proposal"})
 
 
-def _models_yaml(catalog: Catalog) -> str:
-    """Every provider that is not on the owner's machine, with its models and prices, as Catalog
-    loads it. Key names (`api_key_env`) only: values never leave their stores."""
+def _models_yaml(catalog: Catalog, shared: Catalog, used: set[str]) -> str:
+    """The providers a package may call, with their models and prices: every one of the shared (public)
+    catalog, as that file has it, and of the owner's own ones only those the workflow's llm_call nodes
+    use. Never one on the owner's machine, nor one whose address carries a user name or password.
+    Key names (`api_key_env`) only: values never leave their stores."""
+    def shippable(c) -> bool:
+        return not on_owner_machine(c.base_url) and not has_userinfo(c.base_url)
+
+    chosen = {n: (c, shared) for n, c in shared.providers.items() if shippable(c)}
+    chosen.update({n: (catalog.providers[n], catalog) for n in used
+                   if n in catalog.providers and shippable(catalog.providers[n])})
     providers = {n: c.model_dump(mode="json", exclude={"name"}, exclude_none=True)
-                 for n, c in sorted(catalog.providers.items()) if not c.local}
-    models = [m.model_dump(mode="json", exclude_none=True) for m in catalog.models if m.provider in providers]
+                 for n, (c, _) in sorted(chosen.items())}
+    models = [m.model_dump(mode="json", exclude_none=True)
+              for n, (_, source) in sorted(chosen.items()) for m in source.models if m.provider == n]
     return yaml.safe_dump({"providers": providers, "models": models}, sort_keys=False)
 
 
@@ -215,7 +224,8 @@ async def build_package(state, slug: str, *, webhook: str | None = None) -> Pack
             "workflow.json": _json(wf.model_dump(mode="json")),
             "profiles.json": _json({k: p.model_dump(mode="json") for k, p in used.items()}),
             "services.yaml": _services_yaml(state, service_ids).encode(),
-            "config/models.yaml": _models_yaml(state.catalog).encode(),
+            "config/models.yaml": _models_yaml(
+                state.catalog, Catalog(state.catalog_store.paths["shared"]), providers).encode(),
             "engine/requirements.txt": _requirements().encode(),
             "teamai-package.service": UNIT_TEMPLATE.encode(),
         }

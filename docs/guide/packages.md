@@ -38,11 +38,11 @@ Everything is under a folder named `teamai-package/`:
 - `workflow.json`: the saved workflow.
 - `profiles.json`: the agent profiles it uses.
 - `library/<name>/v<N>.json`: every library node it uses, at the pinned version, frozen.
-- `services.yaml` and `config/models.yaml`: the service and model catalogs it needs. Providers that run on the owner's machine are left out of `models.yaml`.
+- `services.yaml` and `config/models.yaml`: the service and model catalogs it needs. `models.yaml` holds every provider of the shared catalog (TeamAI's own `config/models.yaml`, which is public), and of the providers you added yourself only those the workflow's LLM nodes use. A provider on your machine or network (localhost, a private, link-local or tailnet address, a `.local`, `.lan` or `.ts.net` name) never ships, nor one whose address carries a user name or password: a workflow that uses one is refused.
 - `engine/`: the files of `backend/app` that git tracks (never a stray file, bytecode or a symlink), and `engine/requirements.txt` with the backend's dependencies pinned to the versions TeamAI runs.
 - `teamai-package.service`: a systemd user unit template.
 
-**No secret value is ever in the archive.** The manifest carries secret names only. Provider keys, the secrets library nodes use, destination secrets and webhook secrets stay in TeamAI's stores.
+**No secret value is ever in the archive.** The manifest carries secret names only, and `models.yaml` names the environment variable of a provider's key, never the key. Provider keys, the secrets library nodes use, destination secrets and webhook secrets stay in TeamAI's stores.
 
 **What you typed into the workflow does travel with it.** `workflow.json` holds every node's config, text and code as saved. A URL with a password in it, an API key pasted into a Text node or into code, or a token in a Webhook input's sample body goes into the archive. Move such values into Secrets before you build, and keep the archive as private as the workflow.
 
@@ -81,7 +81,7 @@ Both JSON secret files are one object. `secrets.json` maps secret names to value
 | `max_queued` | `20` | posts waiting; one more gets 429 |
 | `heartbeat_s` | `300` | seconds between heartbeats |
 | `teamai` | none | `{"url": "https://<machine>.<tailnet>.ts.net", "instance": "<instance>"}`, where health goes |
-| `agents` | none | `{"provider": "<provider>", "model": "<model>", "max_tokens": 8000, "max_rounds": 20}`, needed when the workflow has an agent step or a box agent |
+| `agents` | none | `{"provider": "<provider>", "model": "<model>", "max_tokens": 8000, "max_rounds": 20}`, needed when the workflow has an agent step or a box agent. The provider must be one the package's `config/models.yaml` ships |
 
 A `listen` entry is `host:port`, with an IPv6 host in brackets (`[::1]:7450`). To listen on every interface, say so outright with `0.0.0.0:7450` or `[::]:7450`; an empty host is refused. The port is 1 to 65535.
 

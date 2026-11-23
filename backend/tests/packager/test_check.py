@@ -154,6 +154,26 @@ async def test_local_llm(registry, gate, services, catalog):
                  catalog=catalog) == []
 
 
+def test_owner_machine_addresses():
+    from app.packager.check import has_userinfo, on_owner_machine
+    for url in ("http://localhost:1/v1", "http://192.168.1.5/v1", "http://box.local/v1", "http://box.lan/v1",
+                "https://machine.tailnet-name.ts.net/v1", "http://100.64.0.1/v1", "http://100.127.255.254/v1",
+                "http://169.254.169.254/latest", "http://[fe80::1]:8080/v1"):
+        assert on_owner_machine(url), url
+    for url in ("https://api.example.com/v1", "http://100.128.0.1/v1", "http://203.0.113.7/v1", None):
+        assert not on_owner_machine(url), url
+    assert has_userinfo("https://user:pass@api.example.com/v1") and has_userinfo("https://token@api.example.com")
+    assert not has_userinfo("https://api.example.com/v1?a=b@c") and not has_userinfo(None)
+
+
+async def test_a_userinfo_provider_is_refused(registry, gate, services, tmp_path):
+    f = tmp_path / "models.yaml"
+    f.write_text("providers:\n  creds: {kind: openai_compat, base_url: 'https://u:p@api.example.com/v1'}\n")
+    w = wf(node("m", "llm_call", {"provider": "creds"}))
+    assert check(w, registry, gate, services, catalog=Catalog(f)) == [
+        "m (llm_call): provider creds's address carries a user name or password: it cannot ship"]
+
+
 async def test_unknown_provider(registry, gate, services, catalog):
     w = wf(node("m", "llm_call", {"provider": "nope"}))
     assert check(w, registry, gate, services, catalog=catalog) == ["m (llm_call): provider nope does not exist"]
