@@ -174,9 +174,12 @@ export function PackageRow({
   builds,
   onChanged,
   onUpdate,
+  connected = false,
 }: {
   d: Deployment
   builds: PackageBuild[]
+  /** Its server answers (connected): only then is its last run read. */
+  connected?: boolean
   onChanged: () => Promise<void> | void
   onUpdate: (d: Deployment, version: number) => void
 }) {
@@ -187,6 +190,21 @@ export function PackageRow({
   const [secret, setSecret] = useState<string | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
   const [lastRun, setLastRun] = useState<DeployRun | null>(null)
+  const [runsTick, setRunsTick] = useState(0) // bumped after an action: read the last run again
+  const settled = !isRunning(d.state)
+  // The last run, read once from the server when the row shows (never on the 2 s poll), again when an
+  // operation ends, after an action, and whenever Runs is opened.
+  useEffect(() => {
+    if (!connected || !settled) return
+    let live = true
+    deployOpsApi
+      .runs(d.server, d.slug)
+      .then((r) => live && setLastRun(r.runs[0] ?? null))
+      .catch(() => {}) // Runs shows the reason; the row just shows no last run
+    return () => {
+      live = false
+    }
+  }, [connected, settled, d.server, d.slug, runsTick])
   // Any change to the row (a push, a poll, an operation) may have made a new secret: never show an old one.
   useEffect(() => {
     setSecret(null)
@@ -209,6 +227,7 @@ export function PackageRow({
       await call()
       forgetSecret()
       await onChanged()
+      setRunsTick((n) => n + 1)
     } catch (e) {
       setError(problemsOf(e).join('; '))
     } finally {
@@ -348,7 +367,7 @@ export function PackageRow({
           onDone={() => {
             setPanel(null)
             forgetSecret()
-            void onChanged()
+            void Promise.resolve(onChanged()).then(() => setRunsTick((n) => n + 1))
           }}
         />
       )}

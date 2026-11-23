@@ -65,6 +65,7 @@ beforeEach(() => {
   vi.mocked(deployerApi.setupScript).mockResolvedValue(SCRIPT)
   for (const f of Object.values(deployOpsApi)) vi.mocked(f).mockReset()
   vi.mocked(deployOpsApi.deployments).mockResolvedValue([])
+  vi.mocked(deployOpsApi.runs).mockResolvedValue({ runs: [] })
   vi.mocked(api.packages).mockResolvedValue([])
   vi.mocked(api.models).mockResolvedValue({ providers: [], models: [] })
 })
@@ -605,14 +606,47 @@ describe('Deployed packages', () => {
     expect(clipboard.writeText).toHaveBeenCalledWith('127.0.0.1:7450')
   })
 
-  it('shows the last run once the runs have loaded', async () => {
+  it('every deployed row shows its last run at rest, read once, not on each poll', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      vi.mocked(deployOpsApi.deployments).mockResolvedValue([
+        DEP,
+        { ...DEP, slug: 'busy', instance: 'box-busy', state: 'updating', step: 'copying' },
+      ] as never)
+      vi.mocked(deployOpsApi.runs).mockResolvedValue({ runs: [{ id: 'run-new', start: 1763800000, end: 1763800010, status: 'completed', error: null }] })
+      render(<DeployedTab />)
+      const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+      expect(await pkg.findByText(/last run .* completed/)).toBeInTheDocument() // Runs never opened
+      expect(deployOpsApi.runs).toHaveBeenCalledTimes(1) // the updating row is not read
+      expect(deployOpsApi.runs).toHaveBeenCalledWith('box', 'flow')
+      await vi.advanceTimersByTimeAsync(6_000) // polls run (a row is updating), the runs are not read again
+      expect(vi.mocked(deployOpsApi.deployments).mock.calls.length).toBeGreaterThan(1)
+      expect(deployOpsApi.runs).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a row on a server that is not connected reads no runs', async () => {
+    vi.mocked(deployerApi.servers).mockResolvedValue([{ ...BOX, state: 'unreachable' }, LOCAL] as never)
     vi.mocked(deployOpsApi.deployments).mockResolvedValue([DEP] as never)
-    vi.mocked(deployOpsApi.runs).mockResolvedValue({ runs: [{ id: 'run-new', start: 1763800000, end: 1763800010, status: 'completed', error: null }] })
     render(<DeployedTab />)
     const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
     expect(pkg.queryByText(/last run/)).toBeNull()
-    await userEvent.click(pkg.getByRole('button', { name: 'Runs' }))
+    expect(deployOpsApi.runs).not.toHaveBeenCalled()
+  })
+
+  it('an action reads the last run again', async () => {
+    vi.mocked(deployOpsApi.deployments).mockResolvedValue([DEP] as never)
+    vi.mocked(deployOpsApi.stop).mockResolvedValue({ active: false })
+    vi.mocked(deployOpsApi.runs)
+      .mockResolvedValueOnce({ runs: [{ id: 'r1', start: 1763800000, end: 1, status: 'completed', error: null }] })
+      .mockResolvedValue({ runs: [{ id: 'r2', start: 1763800500, end: 2, status: 'stopped', error: null }] })
+    render(<DeployedTab />)
+    const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
     expect(await pkg.findByText(/last run .* completed/)).toBeInTheDocument()
+    await userEvent.click(pkg.getByRole('button', { name: 'Stop' }))
+    expect(await pkg.findByText(/last run .* stopped/)).toBeInTheDocument()
   })
 
   it('Remove package waits for the size, and an unknown size says so', async () => {

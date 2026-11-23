@@ -365,6 +365,7 @@ export function DeployedTab() {
   }, [busy, loadDeployments])
 
   const onDeploy = (server: string) => setDialog({ server, mode: 'deploy' })
+  const connected = (server: string) => (servers ?? []).some((s) => s.name === server && s.state === 'connected')
   const packagesOn = (server: string) =>
     deployments
       .filter((d) => d.server === server)
@@ -373,6 +374,7 @@ export function DeployedTab() {
           key={`${d.server}/${d.slug}`}
           d={d}
           builds={builds}
+          connected={connected(server)}
           onChanged={loadDeployments}
           onUpdate={(row, version) => setDialog({ server: row.server, mode: 'update', slug: row.slug, version })}
         />
