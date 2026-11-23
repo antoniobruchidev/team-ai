@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.packager.health import INTERVAL_MAX_S
 
 from app.store.destinations import DestinationStore
 from app.store.secrets import SecretStore
 from app.store.webhook_secrets import WebhookSecrets
 
 TEAMAI_HEALTH = "TEAMAI_HEALTH"  # the secrets.json name of the secret health posts are signed with
+HEARTBEAT_MIN_S = 30  # a beat more often than this is noise; TeamAI takes at most INTERVAL_MAX_S
 
 
 class TeamAILink(BaseModel):
@@ -34,9 +38,9 @@ class PackageSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     listen: list[str] = ["127.0.0.1:7450"]
-    max_runs: int = 2
-    max_queued: int = 20
-    heartbeat_s: int = 300
+    max_runs: int = Field(2, ge=1)
+    max_queued: int = Field(20, ge=1)
+    heartbeat_s: int = Field(300, ge=HEARTBEAT_MIN_S, le=INTERVAL_MAX_S)
     teamai: TeamAILink | None = None  # where health goes; its secret is secrets.json TEAMAI_HEALTH
     agents: AgentSettings | None = None
 
@@ -74,4 +78,29 @@ class PackageHome:
         """settings.json, or the defaults when there is none. Raises ValueError when it does not parse."""
         if not self.settings_path.is_file():
             return PackageSettings()
-        return PackageSettings.model_validate_json(self.settings_path.read_text())
+        return PackageSettings.model_validate(_json_file(self.settings_path))
+
+    def check_files(self) -> None:
+        """Raises ValueError naming the first secrets file that is not what it should be: secrets.json and
+        hook-secrets.json map names to strings, destinations.json maps names to objects (what each one
+        holds is missing_setup's to say)."""
+        for store, values in ((self.secrets, str), (self.hook_secrets, str), (self.destinations, dict)):
+            if not store.path.is_file():
+                continue
+            data = _json_file(store.path)
+            if not isinstance(data, dict) or not all(isinstance(v, values) for v in data.values()):
+                kind = "strings" if values is str else "objects"
+                raise ValueError(f"{store.path.name} is not a JSON object of names to {kind}")
+
+
+def _json_file(path: Path):
+    try:
+        text = path.read_text()
+    except OSError as exc:
+        raise ValueError(f"{path.name} cannot be read: {exc.strerror}") from None
+    except ValueError:  # not UTF-8
+        raise ValueError(f"{path.name} is not valid JSON") from None
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise ValueError(f"{path.name} is not valid JSON") from None

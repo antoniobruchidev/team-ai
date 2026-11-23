@@ -180,6 +180,10 @@ async def open_engine(archive: Path, home: Path, *, sandbox=None, transport=None
         package = place.settings()
     except ValueError as exc:
         raise EngineError(f"settings.json does not parse: {exc}") from None
+    try:
+        place.check_files()
+    except ValueError as exc:
+        raise EngineError(str(exc)) from None
     settings = package_settings(archive, place, manifest.get("slug"))
     catalog = Catalog(settings.models_yaml)
     services = ServiceCatalog(settings.services_yaml, settings.local_services_yaml)
@@ -285,7 +289,8 @@ def missing_setup(engine: Engine) -> list[str]:
             keyless.append(provider)
     lines += [f"provider key {p}: write it to {place.provider_keys / p}" for p in keyless]
     for name in m.get("destinations", []):
-        if place.destinations.get(name) is None:
+        entry = place.destinations.get(name)
+        if not (isinstance(entry, dict) and entry.get("url") and entry.get("secret")):
             lines.append(f"destination {name}: add its url and secret to {place.destinations.path}")
     if (hook := m.get("webhook")) and not place.hook_secrets.get(hook):
         lines.append(f"hook secret {hook}: add the webhook's signing secret to {place.hook_secrets.path}")

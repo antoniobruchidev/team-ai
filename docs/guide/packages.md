@@ -77,9 +77,9 @@ Both JSON secret files are one object. `secrets.json` maps secret names to value
 | Field | Default | Meaning |
 |---|---|---|
 | `listen` | `["127.0.0.1:7450"]` | `host:port` entries the webhook listens on |
-| `max_runs` | `2` | runs at once |
-| `max_queued` | `20` | posts waiting; one more gets 429 |
-| `heartbeat_s` | `300` | seconds between heartbeats |
+| `max_runs` | `2` | runs at once, at least 1 |
+| `max_queued` | `20` | posts waiting, at least 1; one more gets 429 |
+| `heartbeat_s` | `300` | seconds between heartbeats, from 30 to 604800 (7 days) |
 | `teamai` | none | `{"url": "https://<machine>.<tailnet>.ts.net", "instance": "<instance>"}`, where health goes |
 | `agents` | none | `{"provider": "<provider>", "model": "<model>", "max_tokens": 8000, "max_rounds": 20}`, needed when the workflow has an agent step or a box agent. The provider must be one the package's `config/models.yaml` ships |
 
@@ -94,7 +94,8 @@ cd engine
 
 `serve` refuses to start, with exit code 2, when:
 
-- `settings.json` does not parse;
+- `settings.json` does not parse, or a value is out of its bounds;
+- `secrets.json`, `hook-secrets.json` or `destinations.json` is not valid JSON (`<file> is not valid JSON`), or is not a JSON object of names to values;
 - the home lacks something the package needs. It names every missing secret, provider key, destination, webhook signing secret, `agents` setting, `teamai` setting and `TEAMAI_HEALTH`;
 - a `listen` entry is not valid, or the webhook cannot listen (a port in use);
 - the workflow no longer validates, or the archive cannot be read.

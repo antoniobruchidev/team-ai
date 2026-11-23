@@ -161,6 +161,49 @@ async def test_missing_setup_checks_the_agents_provider(client, make_package, ho
     assert await lines_for("openai") == [f"provider key openai: write it to {h.provider_keys / 'openai'}"]
 
 
+@pytest.mark.parametrize("field, value", [
+    ("heartbeat_s", 29), ("heartbeat_s", 7 * 86400 + 1), ("max_runs", 0), ("max_queued", 0)])
+async def test_a_setting_out_of_bounds_stops_serve(make_package, home, capsys, field, value):
+    archive = make_package("Bounds", [HOOK, _code("result = 1")], HOOK_TO_CODE, webhook="bounds")
+    _set_up(home, webhook="bounds")
+    h = PackageHome(home)
+    settings = json.loads(h.settings_path.read_text())
+    h.settings_path.write_text(json.dumps({**settings, field: value}))
+    assert await serve_command(archive, home) == 2
+    err = capsys.readouterr().err
+    assert "settings.json does not parse" in err and field in err and "Traceback" not in err
+
+
+@pytest.mark.parametrize("name", ["settings.json", "secrets/secrets.json", "secrets/hook-secrets.json",
+                                  "secrets/destinations.json"])
+async def test_a_malformed_home_file_stops_serve_with_its_name(make_package, home, capsys, name):
+    archive = make_package("Malformed", [HOOK, _code("result = 1")], HOOK_TO_CODE, webhook="malformed")
+    _set_up(home, webhook="malformed")
+    (home / name).write_text("{not json")
+    assert await serve_command(archive, home) == 2
+    err = capsys.readouterr().err
+    assert f"{Path(name).name} is not valid JSON" in err and "Traceback" not in err
+    (home / name).write_text("[1]" if name != "settings.json" else "{}")
+    if name != "settings.json":
+        assert await serve_command(archive, home) == 2
+        assert f"{Path(name).name} is not a JSON object of names to" in capsys.readouterr().err
+
+
+async def test_a_destination_without_url_or_secret_is_missing_setup(client, make_package, home):
+    client.app.state.destinations.put("crm", "https://hooks.example.com/in", "s")
+    archive = make_package("Dest", [HOOK, {"id": "post", "type": "webhook_post", "config": {"destination": "crm"}}],
+                           [_edge(1, "hook", "body", "post", "body")], webhook="dest")
+    _set_up(home, webhook="dest")
+    h = PackageHome(home)
+    for entry in ({"url": "https://hooks.example.com/in"}, {"secret": "s"}, {"url": "", "secret": "s"}):
+        h.destinations.path.write_text(json.dumps({"crm": entry}))
+        engine = await open_engine(archive, home)
+        try:
+            assert missing_setup(engine) == [f"destination crm: add its url and secret to {h.destinations.path}"]
+        finally:
+            await engine.close()
+
+
 async def test_a_job_runs_the_frozen_workflow_with_the_body(make_package, home):
     archive = make_package("Echo", [HOOK, _code("result = inputs['input']")], HOOK_TO_CODE)
     async with engine_and_jobs(archive, home) as (engine, jobs):
