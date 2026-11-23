@@ -126,6 +126,7 @@ def test_local_form_has_sudoers_rule_and_no_key():
         "ssh-ed25519 AAAA Team_AI",
         "ssh-ed25519 AAAA",
         "",
+        KEY + "\n",
     ],
 )
 def test_bad_key_rejected(key):
@@ -133,7 +134,7 @@ def test_bad_key_rejected(key):
         setup_script(key)
 
 
-@pytest.mark.parametrize("user", ["", "Alice", "1alice", "alice;id", "a" * 33, "al ice", "../x"])
+@pytest.mark.parametrize("user", ["", "Alice", "1alice", "alice;id", "a" * 33, "al ice", "../x", "alice\n"])
 def test_bad_key_or_user_rejected(user):
     with pytest.raises(ValueError):
         setup_script(KEY, local_owner=user)

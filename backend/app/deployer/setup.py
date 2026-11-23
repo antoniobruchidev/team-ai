@@ -175,9 +175,9 @@ def _helper_text() -> str:
 def setup_script(public_key: str, *, local_owner: str | None = None) -> str:
     """The bash script a host's root runs once. Remote when `local_owner` is None, else the form
     for this machine with a sudoers rule for `local_owner`."""
-    if not _KEY_RE.match(public_key):
+    if not _KEY_RE.fullmatch(public_key):
         raise ValueError("public_key must be one ssh-ed25519 key with a plain comment")
-    if local_owner is not None and not _USER_RE.match(local_owner):
+    if local_owner is not None and not _USER_RE.fullmatch(local_owner):
         raise ValueError("local_owner must be a plain user name")
     # Plain replace, not str.format: the embedded helper holds braces of its own.
     common = (
