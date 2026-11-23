@@ -1208,7 +1208,7 @@ class RunStore:
             row = await cur.fetchone()
         return (row["v"] or 0) + 1
 
-    _INSTANCE_FIELDS = frozenset({"interval_s", "last_beat_at", "last_ok_at", "state", "incident_at",
+    _INSTANCE_FIELDS = frozenset({"version", "interval_s", "last_beat_at", "last_ok_at", "state", "incident_at",
                                   "incident_event_at", "failures"})
 
     @_serialized

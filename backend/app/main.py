@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api import agent, agent_profiles, agent_steps, boxes, build, codespaces, deployer, destinations, github, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
 from app.api.identity import principal
+from app.deployer.ops import Deployer
 from app.deployer.settings import DeployerSettings, DeploySecrets
 from app.deployer.transport import DeployKey
 from app.config import Settings, get_settings
@@ -364,6 +365,7 @@ async def lifespan(app: FastAPI):
             # The pager first (its timer and in-flight first sends use the bot), then the bot.
             await _cancel(reaper)
             await _cancel(health_watch)  # before the pager and the bot it messages through
+            await app.state.deployer.close()  # its operations end with a wake and a bot line
             await watcher.stop()
             await app.state.transcriber.aclose()
             await _cancel(timer)
@@ -411,6 +413,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.deployer_settings = DeployerSettings(app.state.settings.tokens_dir / "deployer.json")
     app.state.deploy_secrets = DeploySecrets(app.state.settings.tokens_dir / "deploy-hook-secrets.json")
     app.state.deploy_server_locks = {}  # one wizard step at a time per server (deployer/servers.py)
+    app.state.deployer = Deployer(app.state)  # deploy operations; wake and escalations are read when one ends
     app.state.destinations = DestinationStore(app.state.settings.tokens_dir / "destinations.json")
     app.state.library = LibraryStore(settings.data_dir / "library")
     app.state.registry_index = RegistryIndex(settings.data_dir / "library" / "registry.json")
