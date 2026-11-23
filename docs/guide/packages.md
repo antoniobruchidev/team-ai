@@ -117,7 +117,7 @@ The unit template `teamai-package.service` runs the same command as a systemd us
 
 Code nodes in a package run in the same sandbox as in TeamAI, and the server needs the same pieces: bubblewrap, `passt` (with `nft` and `ip`) for nodes with network, and a systemd user session. On a server there is usually no login, so also turn on lingering for the user that runs the package (`loginctl enable-linger <user>`, once, by someone allowed to), or the user session and the package stop when the last login ends. The details and the check are in [Setup and run](setup-and-run.md#sandbox-requirements). If the sandbox cannot start, the package still serves, and a code node fails with `sandbox unavailable: <reason>`.
 
-A package's sandbox units use their own prefix (`teamai-pkg-sbx-`) and slice, so a package started on the same machine as TeamAI never touches TeamAI's sandboxed runs.
+A package's sandbox units use their own prefix and slice, made from the package's slug and a short hash of its home (`teamai-pkg-sbx-<hash>-<slug>-` and `teamai-pkg-<hash>_<slug>.slice`). A package started on the same machine as TeamAI never touches TeamAI's sandboxed runs, and two packages on one server, or two homes of one package, never touch each other's.
 
 ## The package's webhook
 

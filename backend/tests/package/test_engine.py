@@ -548,6 +548,23 @@ async def test_a_graceful_stop_requeues_the_running_job(make_package, home, tmp_
     assert reported == []
 
 
+def test_two_homes_get_their_own_sandbox_names(tmp_path):
+    from app.package.engine import package_settings, sandbox_names
+
+    a, b = PackageHome(tmp_path / "a"), PackageHome(tmp_path / "b")
+    names = {sandbox_names("intake-flow", a), sandbox_names("intake-flow", b), sandbox_names("other", a)}
+    assert len(names) == 3
+    slices, prefixes = {n[0] for n in names}, {n[1] for n in names}
+    assert len(slices) == 3 and len(prefixes) == 3
+    for slice_name, prefix in names:
+        assert prefix.startswith("teamai-pkg-sbx-") and not prefix.startswith("teamai-sbx-")
+        assert slice_name.endswith(".slice") and slice_name.count("-") == 2  # the slug adds no parent slice
+        assert not any(p != prefix and p.startswith(prefix) for p in prefixes)
+    assert sandbox_names("intake-flow", a) == sandbox_names("intake-flow", PackageHome(tmp_path / "a"))
+    settings = package_settings(tmp_path / "archive", a, "intake-flow")
+    assert (settings.sandbox_slice, settings.sandbox_unit_prefix) == sandbox_names("intake-flow", a)
+
+
 def test_the_python_check_comes_before_any_engine_import(tmp_path):
     from app.package.__main__ import PYTHON_REFUSAL, python_refusal
 

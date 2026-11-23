@@ -3,8 +3,10 @@ workflow store. It is an entry point of the backend, not a fork: it never import
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,9 +36,9 @@ log = logging.getLogger(__name__)
 
 MIN_PYTHON = (3, 12)  # a backstop: `python -m app.package` checks first, before any app import
 APPROVED = "approved with the package"
-SANDBOX_SLICE = "teamai-package.slice"
 # Not TeamAI's `teamai-sbx-`: a package started on TeamAI's machine never sweeps TeamAI's sandboxed runs.
 SANDBOX_UNIT_PREFIX = "teamai-pkg-sbx-"
+SANDBOX_SLICE_PREFIX = "teamai-pkg-"
 CUT = "… (cut)"
 NONE = "none"  # the name, under the home, of the files a package never has (local catalogs)
 
@@ -120,10 +122,21 @@ class Engine:
             await self.run_store.close()
 
 
-def package_settings(archive: Path, home: PackageHome) -> Settings:
+def sandbox_names(slug: str | None, home: PackageHome) -> tuple[str, str]:
+    """(slice, unit prefix) of this package's sandbox: its slug and a short hash of its home, so two
+    packages on one host, even two homes of the same package, never sweep each other's units."""
+    digest = hashlib.sha256(str(home.root).encode()).hexdigest()[:8]
+    name = re.sub(r"[^a-z0-9]+", "_", (slug or "package").lower())[:24].strip("_") or "package"
+    # The hash comes first, so no prefix is the start of another's; a dash in a slice name means a
+    # parent slice, so the slug's dashes are underscores.
+    return f"{SANDBOX_SLICE_PREFIX}{digest}_{name}.slice", f"{SANDBOX_UNIT_PREFIX}{digest}-{name}-"
+
+
+def package_settings(archive: Path, home: PackageHome, slug: str | None = None) -> Settings:
     """TeamAI's Settings pointed at the archive and the home: nothing read from a .env, nothing under
     the code's folder."""
     none = home.root / NONE
+    sandbox_slice, sandbox_prefix = sandbox_names(slug, home)
     return Settings(
         _env_file=None,
         data_dir=home.data_dir,
@@ -133,8 +146,8 @@ def package_settings(archive: Path, home: PackageHome) -> Settings:
         services_yaml=archive / "services.yaml",  # Task 5 ships the ServiceCatalog YAML itself
         local_services_yaml=none / "local-services.yaml",
         env_file=None,
-        sandbox_slice=SANDBOX_SLICE,
-        sandbox_unit_prefix=SANDBOX_UNIT_PREFIX,
+        sandbox_slice=sandbox_slice,
+        sandbox_unit_prefix=sandbox_prefix,
         workflows_dir=none / "workflows",
         user_workflows_dir=none / "workflows",
         tickets_dir=none / "tickets",
@@ -167,7 +180,7 @@ async def open_engine(archive: Path, home: Path, *, sandbox=None, transport=None
         package = place.settings()
     except ValueError as exc:
         raise EngineError(f"settings.json does not parse: {exc}") from None
-    settings = package_settings(archive, place)
+    settings = package_settings(archive, place, manifest.get("slug"))
     catalog = Catalog(settings.models_yaml)
     services = ServiceCatalog(settings.services_yaml, settings.local_services_yaml)
     if catalog.errors or services.errors:
