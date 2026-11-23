@@ -1,0 +1,112 @@
+"""Servers and deployments in the store, and the deployer's settings files."""
+
+import stat
+
+import pytest
+
+from app.deployer.settings import DeployerSettings, DeploySecrets
+from app.store.runs import RunStore
+
+
+@pytest.fixture
+async def store(tmp_path):
+    s = RunStore(tmp_path / "runs.sqlite")
+    await s.open()
+    yield s
+    await s.close()
+
+
+def _server(name="box", **kw):
+    return {"name": name, "address": "192.0.2.10", "port": 22, "state": "new", "host_key": None,
+            "fingerprint": None, "teamai_url": None, "helper": 0, "created_at": 1.0, **kw}
+
+
+def _dep(server="box", slug="app", **kw):
+    return {"server": server, "slug": slug, "version": 1, "previous": None, "port": 9001, "listen_tailnet": False,
+            "instance": None, "agents": {"provider": "p", "model": "m"}, "state": "deployed", "step": None,
+            "error": None, "log": ["a"], "updated_at": 5.0, **kw}
+
+
+async def test_server_round_trip(store):
+    assert await store.deploy_server_get("box") is None
+    await store.deploy_server_put(_server())
+    await store.deploy_server_put(_server("alpha"))
+    assert (await store.deploy_server_get("box"))["address"] == "192.0.2.10"
+    assert [s["name"] for s in await store.deploy_servers_list()] == ["alpha", "box"]
+    await store.deploy_server_update("box", state="connected", fingerprint="SHA256:x")
+    got = await store.deploy_server_get("box")
+    assert (got["state"], got["fingerprint"]) == ("connected", "SHA256:x")
+    with pytest.raises(ValueError):
+        await store.deploy_server_update("box", bogus="x")
+    assert await store.deploy_server_delete("box") is True
+    assert await store.deploy_server_delete("box") is False
+
+
+async def test_deployment_round_trip(store):
+    await store.deployment_put(_dep(slug="b"))
+    await store.deployment_put(_dep(slug="a"))
+    await store.deployment_put(_dep(server="aaa", slug="z"))
+    got = await store.deployment_get("box", "a")
+    assert got["agents"] == {"provider": "p", "model": "m"} and got["log"] == ["a"]
+    assert got["listen_tailnet"] == 0
+    assert [(d["server"], d["slug"]) for d in await store.deployments_list()] == [("aaa", "z"), ("box", "a"), ("box", "b")]
+    assert [d["slug"] for d in await store.deployments_list("box")] == ["a", "b"]
+    await store.deployment_update("box", "a", state="updating", step="copy", log=["a", "b"], listen_tailnet=True)
+    got = await store.deployment_get("box", "a")
+    assert (got["state"], got["step"], got["log"], got["listen_tailnet"]) == ("updating", "copy", ["a", "b"], 1)
+    with pytest.raises(ValueError):
+        await store.deployment_update("box", "a", bogus="x")
+    assert await store.deployment_delete("box", "a") is True
+    assert await store.deployment_get("box", "a") is None
+    assert await store.deployment_delete("box", "a") is False
+
+
+async def test_server_with_deployments_cannot_be_deleted(store):
+    await store.deploy_server_put(_server())
+    await store.deployment_put(_dep())
+    with pytest.raises(ValueError):
+        await store.deploy_server_delete("box")
+    assert await store.deploy_server_get("box") is not None
+    await store.deployment_delete("box", "app")
+    assert await store.deploy_server_delete("box") is True
+
+
+async def test_interrupted_operations_fail_on_start(store):
+    for i, state in enumerate(("deploying", "updating", "pushing", "removing", "deployed", "stopped", "failed")):
+        await store.deployment_put(_dep(slug=f"s{i}", state=state, error="old" if state == "failed" else None))
+    assert await store.deployments_interrupted() == 4
+    rows = {d["slug"]: d for d in await store.deployments_list()}
+    for i in range(4):
+        assert rows[f"s{i}"]["state"] == "failed"
+        assert rows[f"s{i}"]["error"] == "TeamAI stopped during the operation"
+    assert (rows["s4"]["state"], rows["s5"]["state"]) == ("deployed", "stopped")
+    assert rows["s6"]["error"] == "old"
+    assert await store.deployments_interrupted() == 0
+
+
+async def test_ports_per_server(store):
+    await store.deployment_put(_dep(slug="a", port=9001))
+    await store.deployment_put(_dep(slug="b", port=9002))
+    await store.deployment_put(_dep(server="other", slug="a", port=9001))
+    await store.deployment_put(_dep(server="other", slug="c", port=None))
+    assert await store.deploy_ports("box") == {9001, 9002}
+    assert await store.deploy_ports("other") == {9001}
+    assert await store.deploy_ports("none") == set()
+
+
+def test_listener_settings_default_off(tmp_path):
+    s = DeployerSettings(tmp_path / "t" / "deployer.json")
+    assert s.listener() == {"enabled": False, "port": None}
+    s.set_listener(True, 7450)
+    assert DeployerSettings(s.path).listener() == {"enabled": True, "port": 7450}
+    assert stat.S_IMODE(s.path.stat().st_mode) == 0o600
+    s.set_listener(False, None)
+    assert s.listener() == {"enabled": False, "port": None}
+
+
+def test_deploy_secrets_keyed_by_server_and_slug(tmp_path):
+    secrets = DeploySecrets(tmp_path / "deploy-hook-secrets.json")
+    secrets.set("box/app", "s3")
+    assert secrets.get("box/app") == "s3" and secrets.get("box/other") is None
+    secrets.delete("box/app")
+    assert secrets.get("box/app") is None

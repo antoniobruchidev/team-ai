@@ -88,6 +88,7 @@ async def lifespan(app: FastAPI):
     await run_store.open()
     try:
         await run_store.mark_interrupted()
+        await run_store.deployments_interrupted()
         register_builtin(app.state.registry)
         for version in app.state.library.versions():
             try:
