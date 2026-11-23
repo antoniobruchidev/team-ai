@@ -16,6 +16,29 @@ from pathlib import Path
 _VERB_ITEM = re.compile(r"^[A-Za-z0-9._-]+$")
 SERVER_NAME = re.compile(r"[a-z][a-z0-9-]{0,15}")  # always fullmatch: `$` would let a newline through
 LOCAL_COMMAND = "/usr/local/lib/teamai/teamai-deploy"
+STDOUT_MAX = 2 * 1024 * 1024  # a server's answer; past it the child is killed
+STDERR_MAX = 64 * 1024
+TEXT_MAX = 4096  # an error or log text stored, sent or woken
+_CHUNK = 65536
+_CUT = " [cut]"
+
+
+def clip(text: str, limit: int = TEXT_MAX) -> str:
+    """`text` at most `limit` characters: a longer one is cut and says so."""
+    text = str(text)
+    return text if len(text) <= limit else text[: limit - len(_CUT)] + _CUT
+
+
+def clip_lines(lines, limit: int = TEXT_MAX) -> list[str]:
+    """The last lines that fit `limit` characters together, each clipped: the newest are kept."""
+    out: list[str] = []
+    total = 0
+    for line in reversed([clip(str(ln), limit) for ln in lines or []]):
+        if total + len(line) > limit:
+            break
+        out.append(line)
+        total += len(line)
+    return out[::-1]
 
 
 class TransportError(Exception):
@@ -23,6 +46,10 @@ class TransportError(Exception):
 
 
 class HostKeyChanged(TransportError):
+    pass
+
+
+class _TooMuch(Exception):
     pass
 
 
@@ -123,7 +150,46 @@ async def _stop(proc: asyncio.subprocess.Process) -> None:
         transport.close()
 
 
-async def _exec(argv: list[str], stdin: bytes = b"", timeout: float = 600) -> Result:
+async def _drain(stream, cap: int) -> bytes:
+    buf = bytearray()
+    while chunk := await stream.read(_CHUNK):
+        buf += chunk
+        if len(buf) > cap:
+            raise _TooMuch()
+    return bytes(buf)
+
+
+async def _feed(proc, stdin: bytes) -> None:
+    try:
+        if stdin:
+            proc.stdin.write(stdin)
+            await proc.stdin.drain()
+    except (BrokenPipeError, ConnectionResetError):  # the child stopped reading: its answer says why
+        pass
+    finally:
+        try:
+            proc.stdin.close()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+async def _talk(proc, stdin: bytes) -> tuple[bytes, bytes]:
+    """communicate(), with stdout read up to STDOUT_MAX and stderr up to STDERR_MAX."""
+    tasks = [asyncio.ensure_future(_drain(proc.stdout, STDOUT_MAX)),
+             asyncio.ensure_future(_drain(proc.stderr, STDERR_MAX)),
+             asyncio.ensure_future(_feed(proc, stdin))]
+    try:
+        out, err, _ = await asyncio.gather(*tasks)
+    finally:
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    await proc.wait()
+    return out, err
+
+
+async def _exec(argv: list[str], stdin: bytes = b"", timeout: float = 600, label: str | None = None) -> Result:
+    """Run `argv`; `label` names who answered in the "too much output" error (else the binary)."""
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv,
@@ -135,10 +201,13 @@ async def _exec(argv: list[str], stdin: bytes = b"", timeout: float = 600) -> Re
     except OSError as exc:
         raise TransportError(f"could not run {argv[0]}: {exc}") from exc
     try:
-        out, err = await asyncio.wait_for(proc.communicate(stdin), timeout)
+        out, err = await asyncio.wait_for(_talk(proc, stdin), timeout)
     except asyncio.TimeoutError:
         await asyncio.shield(_stop(proc))
         raise TransportError(f"timed out after {timeout:g} s") from None
+    except _TooMuch:
+        await asyncio.shield(_stop(proc))
+        raise TransportError(f"{label or argv[0]} sent too much output") from None
     except BaseException:
         await asyncio.shield(_stop(proc))
         raise
@@ -162,11 +231,12 @@ async def scan_host_key(address: str, port: int) -> tuple[str, str]:
 
 
 class SshTransport:
-    def __init__(self, key: DeployKey, address: str, port: int, known_hosts: Path):
+    def __init__(self, key: DeployKey, address: str, port: int, known_hosts: Path, name: str | None = None):
         self.key = key
         self.address = check_address(address)
         self.port = port
         self.known_hosts = known_hosts
+        self.name = name  # the server's: errors say who sent too much
 
     def argv(self, verb: list[str]) -> list[str]:
         return [
@@ -180,7 +250,7 @@ class SshTransport:
 
     async def run(self, verb: list[str], stdin: bytes = b"", timeout: float = 600) -> Result:
         _check_verb(verb)
-        res = await _exec(self.argv(verb), stdin, timeout)
+        res = await _exec(self.argv(verb), stdin, timeout, label=self.name or _hostport(self.address, self.port))
         if res.code == 255:
             err = res.err.decode(errors="replace")
             if ("Host key verification failed" in err
@@ -188,7 +258,7 @@ class SshTransport:
                 raise HostKeyChanged(
                     f"the host key of {_hostport(self.address, self.port)} is not the one pinned")
             last = next((ln for ln in reversed(err.splitlines()) if ln.strip()), "")
-            raise TransportError(f"could not reach {_hostport(self.address, self.port)}: {last.strip()}")
+            raise TransportError(clip(f"could not reach {_hostport(self.address, self.port)}: {last.strip()}"))
         return res
 
 
@@ -198,7 +268,7 @@ class LocalTransport:
 
     async def run(self, verb: list[str], stdin: bytes = b"", timeout: float = 600) -> Result:
         _check_verb(verb)
-        res = await _exec(self.argv(verb), stdin, timeout)
+        res = await _exec(self.argv(verb), stdin, timeout, label="local")
         if res.code == 1 and b"a password is required" in res.err:
             raise TransportError("this machine is not set up: run Set up this machine")
         return res
@@ -210,7 +280,7 @@ def parse(result: Result) -> dict:
     except (ValueError, UnicodeDecodeError):
         data = None
     if result.code == 2 and isinstance(data, dict) and "error" in data:
-        raise TransportError(str(data["error"]))
+        raise TransportError(clip(str(data["error"])))
     if result.code != 0 or not isinstance(data, dict):
         raise TransportError("the deploy command answered something else")
     return data

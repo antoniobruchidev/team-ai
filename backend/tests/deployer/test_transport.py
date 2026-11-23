@@ -156,3 +156,37 @@ def test_check_address():
             T.check_address(bad)
     with pytest.raises(ValueError):
         T.SshTransport(T.DeployKey(Path("/x")), "-oFoo", 22, Path("/kh"))
+
+
+# ------------------------------------------------------------------ output caps (stdout 2 MB, stderr 64 KB)
+
+@pytest.mark.parametrize("flood", ["exec yes", "exec yes >&2"])
+async def test_a_server_that_floods_is_killed(bindir, tmp_path, flood):
+    import time
+    fake(bindir, "ssh", f"cat >/dev/null\n{flood}\n")
+    t = T.SshTransport(key_in(tmp_path), "server.example", 22, tmp_path / "kh", name="box")
+    t0 = time.monotonic()
+    with pytest.raises(T.TransportError) as e:
+        await t.run(["status"], timeout=30)
+    assert str(e.value) == "box sent too much output"
+    assert time.monotonic() - t0 < 10
+
+
+async def test_output_under_the_caps_is_read_whole(bindir, tmp_path):
+    fake(bindir, "ssh", "cat >/dev/null\nhead -c 2000000 /dev/zero\nhead -c 60000 /dev/zero >&2\n")
+    res = await T.SshTransport(key_in(tmp_path), "server.example", 22, tmp_path / "kh").run(["status"], b"x" * 300000)
+    assert (res.code, len(res.out), len(res.err)) == (0, 2000000, 60000)
+
+
+async def test_this_machine_flooding_is_named_local(bindir):
+    fake(bindir, "sudo", "exec yes\n")
+    with pytest.raises(T.TransportError, match="^local sent too much output$"):
+        await T.LocalTransport().run(["status"], timeout=30)
+
+
+async def test_a_long_ssh_error_is_clipped(bindir, tmp_path):
+    recorder(bindir, "ssh", code=255, err="ssh: " + "x" * 20000 + "\n")
+    t = T.SshTransport(key_in(tmp_path), "server.example", 22, tmp_path / "kh")
+    with pytest.raises(T.TransportError) as e:
+        await t.run(["status"])
+    assert len(str(e.value)) <= T.TEXT_MAX

@@ -105,7 +105,7 @@ async def _row(state, name: str) -> dict:
 
 
 def _ssh(state, row: dict, known_hosts: Path) -> SshTransport:
-    return SshTransport(state.deploy_key, row["address"], row["port"], known_hosts)
+    return SshTransport(state.deploy_key, row["address"], row["port"], known_hosts, name=row["name"])
 
 
 async def info(transport) -> dict:

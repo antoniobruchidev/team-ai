@@ -30,7 +30,7 @@ from app.deployer.inputs import (
     FIRST_PORT, LAST_PORT, DeployInputs, DeployRefused, deploy_inputs, running_keys, summary,
 )
 from app.deployer.remote.teamai_deploy import RUN_ID, SLUG
-from app.deployer.transport import HostKeyChanged, TransportError, parse
+from app.deployer.transport import HostKeyChanged, TransportError, clip, clip_lines, parse
 from app.nodes.builtin.operator import DEPLOY
 from app.packager.build import archive_path
 from app.packager.health import delete_instance, make_instance
@@ -303,6 +303,14 @@ class Deployer:
         await self._step(server, slug, "installing")
         await self._call(t, server, ["install", slug, str(n)], scrub, stdin=archive, timeout=INSTALL_TIMEOUT_S)
 
+    async def _save(self, server: str, slug: str, **fields) -> None:
+        """deployment_update with its error and log clipped (TEXT_MAX each)."""
+        if fields.get("error") is not None:
+            fields["error"] = clip(fields["error"])
+        if fields.get("log") is not None:
+            fields["log"] = clip_lines(fields["log"])
+        await self.state.run_store.deployment_update(server, slug, **fields)
+
     async def _step(self, server: str, slug: str, step: str) -> None:
         await self.state.run_store.deployment_update(server, slug, step=step)
 
@@ -338,6 +346,7 @@ class Deployer:
 
     async def _end(self, server: str, slug: str, version: int, op: str, ok: bool, error: str | None) -> None:
         """One wake to the package's workflow and one bot line; neither failing stops the other."""
+        error = clip(error) if error is not None else None
         value = {"server": server, "slug": slug, "version": version, "op": op, "ok": ok, "error": error}
         wake = getattr(self.state, "wake", None)
         if wake is not None:
@@ -367,7 +376,7 @@ class Deployer:
         for attempt in (1, 2):
             try:
                 if await store.deployment_get(server, slug) is not None:
-                    await store.deployment_update(server, slug, state="failed", error=error)
+                    await self._save(server, slug, state="failed", error=error)
                 return
             except asyncio.CancelledError:
                 raise
@@ -493,7 +502,7 @@ class Deployer:
             if step in _STARTED:
                 await self._stop_quietly(t, server, slug, scrub)  # a failed deploy is left stopped
             lines = await self._logs(t, server, slug, scrub) if step != "checking" else []
-            await store.deployment_update(server, slug, state="failed", error=error, log=lines)
+            await self._save(server, slug, state="failed", error=error, log=lines)
             return False, error, n
         await store.deployment_update(server, slug, state="deployed", step="done", error=None, log=[],
                                       healthy_version=n)
@@ -612,7 +621,7 @@ class Deployer:
                 return await self._roll_back(t, server, slug, instance, new, old,
                                              f"v{new} failed at {step}: {error}; rolled back to v{old}", scrub)
             error = f"update to v{new}: {error}"
-            await store.deployment_update(server, slug, state=row["state"], error=error,
+            await self._save(server, slug, state=row["state"], error=error,
                                           log=await self._logs(t, server, slug, scrub))
             return False, error, new
         if not beat:
@@ -637,10 +646,10 @@ class Deployer:
         except _Failed as exc:
             error = f"v{new} did not start and the rollback to v{old} failed: {exc}"
             await self._stop_quietly(t, server, slug, scrub)
-            await store.deployment_update(server, slug, state="failed", error=error, log=lines)
+            await self._save(server, slug, state="failed", error=error, log=lines)
             return False, error, new
         await store.package_instance_update(instance, version=old, last_beat_at=None)
-        await store.deployment_update(server, slug, state="deployed", step="done", version=old, error=error,
+        await self._save(server, slug, state="deployed", step="done", version=old, error=error,
                                       log=lines)
         return False, error, new
 
@@ -688,7 +697,7 @@ class Deployer:
                 self.state.deploy_secrets.set(f"{server}/{slug}", hook)
         except (_Failed, DeployRefused, TransportError) as exc:  # unreachable: the row stays as it was
             error = scrub(str(exc))
-            await store.deployment_update(server, slug, state=row["state"], error=error,
+            await self._save(server, slug, state=row["state"], error=error,
                                           log=await self._logs(t, server, slug, scrub))
             return False, error, n
         if row["state"] == "stopped":  # the new settings are read when it is started
@@ -699,7 +708,7 @@ class Deployer:
             await self._call(t, server, ["restart", slug], scrub)
         except _Failed as exc:
             error = scrub(str(exc))
-            await store.deployment_update(server, slug, state="failed", error=error,
+            await self._save(server, slug, state="failed", error=error,
                                           log=await self._logs(t, server, slug, scrub))
             return False, error, n
         await store.deployment_update(server, slug, state="deployed", step="done", error=None, log=[])
@@ -725,7 +734,7 @@ class Deployer:
             await self._step(server, slug, "removing")
             await self._call(t, server, ["remove", slug], scrub)
         except _Failed as exc:
-            await store.deployment_update(server, slug, state="failed", error=str(exc))
+            await self._save(server, slug, state="failed", error=str(exc))
             return False, str(exc), n
         if row.get("instance"):
             await delete_instance(self.state, row["instance"])

@@ -1058,3 +1058,22 @@ async def test_an_update_to_an_unreachable_server_changes_nothing(env):
     await env.deployer.settle()
     row = await env.store.deployment_get("box", "app")
     assert (row["state"], row["version"]) == ("deployed", 1) and "could not reach" in row["error"]
+
+
+async def test_a_long_error_and_log_are_clipped_everywhere(env):
+    from app.deployer.transport import TEXT_MAX
+    await _build(env, _manifest())
+
+    async def long_refusal(verb, stdin):
+        return {"error": "refused " + "e" * 20000}
+
+    env.host.on["install"] = long_refusal
+    env.host.answers["logs"] = {"lines": ["l" * 3000 for _ in range(10)]}
+    row = await _deploy(env)
+    assert row["state"] == "failed" and len(row["error"]) <= TEXT_MAX
+    assert row["error"].endswith("[cut]") and "refused eee" in row["error"]
+    assert 0 < sum(map(len, row["log"])) <= TEXT_MAX
+    [(_, _, value)] = env.state.wake.sent
+    assert len(value["error"]) <= TEXT_MAX
+    [(_, line)] = env.state.escalations.lines
+    assert len(line) <= TEXT_MAX + 100
