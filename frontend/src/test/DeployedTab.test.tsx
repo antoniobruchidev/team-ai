@@ -467,7 +467,7 @@ describe('Deployed packages', () => {
 
   it('shows a failed row in words with its error and log lines, and Start refused verbatim', async () => {
     vi.mocked(deployOpsApi.deployments).mockResolvedValue([
-      { ...DEP, state: 'failed', error: 'v1 failed at starting: exit 1', log: ['Traceback', 'boom'] },
+      { ...DEP, state: 'failed', error: 'v1 failed at starting: exit 1', log: ['Traceback', 'boom'], can_start: true },
     ] as never)
     vi.mocked(deployOpsApi.start).mockRejectedValue(new ApiError(422, { problems: ['box/flow failed: deploy or update it instead'] }))
     render(<DeployedTab />)
@@ -527,6 +527,26 @@ describe('Deployed packages', () => {
     const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
     expect(pkg.getByText(/still accepts the old secret of webhook inbox from this package/)).toBeInTheDocument()
     expect(pkg.getByText(/Paste the new secret into Settings → Webhooks → Destinations for out, then push the destinations[.]/)).toBeInTheDocument()
+  })
+
+  it('shows Start on a failed row only when the backend allows it', async () => {
+    vi.mocked(deployOpsApi.deployments).mockResolvedValue([
+      { ...DEP, state: 'failed', error: 'at starting: exit 1', can_start: false, update_above: null, healthy_version: null },
+    ] as never)
+    render(<DeployedTab />)
+    const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+    expect(pkg.queryByRole('button', { name: 'Start' })).toBeNull()
+  })
+
+  it('offers Update to vN on a failed redeploy row the backend would update', async () => {
+    vi.mocked(api.packages).mockResolvedValue([BUILD(1), BUILD(2)] as never)
+    vi.mocked(deployOpsApi.deployments).mockResolvedValue([
+      { ...DEP, state: 'failed', version: 2, healthy_version: 1, error: 'at starting: exit 1', can_start: false, update_above: 1 },
+    ] as never)
+    render(<DeployedTab />)
+    const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+    expect(pkg.getByRole('button', { name: 'Update to v2' })).toBeInTheDocument()
+    expect(pkg.queryByRole('button', { name: 'Start' })).toBeNull()
   })
 
   it('stops a running package with no confirmation', async () => {

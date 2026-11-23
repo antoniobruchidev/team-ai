@@ -2,6 +2,7 @@
 its operations: the owner's deploy, update, push and remove clicks, each its own approval, and stop
 and start, which need none."""
 
+import asyncio
 import time
 from urllib.parse import urlsplit
 
@@ -12,7 +13,7 @@ from app.api.identity import Principal, principal, require_owner, require_same_s
 from app.deployer import servers as S
 from app.deployer.inputs import DeployRefused, deploy_inputs, summary
 from app.deployer.listener import PORT_MAX, PORT_MIN, PortInUse
-from app.deployer.ops import NotDeployed, NotReachable, OperationRunning, update_plan
+from app.deployer.ops import NotDeployed, NotReachable, OperationRunning, can_start, update_above, update_plan
 from app.deployer.proposals import AgentsChoice, hook_destinations, needs_approval
 from app.deployer.transport import TransportError, check_address
 from app.library.proposals import ApprovalRefused, ProposalDecided, ProposalError
@@ -236,6 +237,16 @@ async def _submit_and_approve(request: Request, slug: str, kind: str, body: dict
         raise HTTPException(exc.status, exc.detail) from None
     except ProposalDecided:
         raise HTTPException(409, "the proposal is already decided") from None
+    except BaseException as exc:  # anything else: the click still leaves no pending proposal
+        await asyncio.shield(_reject_quietly(svc, sub["id"], f"not applied: {type(exc).__name__}"))
+        raise
+
+
+async def _reject_quietly(svc, pid: int, reason: str) -> None:
+    try:
+        await svc.decide(pid, False, reason, "canvas", notify=False)
+    except Exception:  # noqa: BLE001 - decided meanwhile, or the store failed: the first error is the one to raise
+        pass
 
 
 @router.post("/deploy")
@@ -272,6 +283,8 @@ async def _service(request: Request, server: str, slug: str, verb: str) -> dict:
     deployer = request.app.state.deployer
     try:
         return await getattr(deployer, verb)(server, slug)
+    except S.NotFound:
+        raise HTTPException(404, f"{slug} is not deployed on {server}") from None
     except NotDeployed as exc:
         raise HTTPException(404, str(exc)) from None
     except OperationRunning as exc:
@@ -330,7 +343,7 @@ async def _read_runs(request: Request, p: Principal, server: str, slug: str, run
         return await S.hide_for_operator(state, value, ips)
 
     try:
-        answer = await state.deployer.operator_read(server, slug, run_id)
+        answer = await state.deployer.operator_read(server, slug, run_id, owner=not ips)
     except NotDeployed as exc:
         raise HTTPException(404, await hide(str(exc))) from None
     except NotReachable as exc:
@@ -370,7 +383,8 @@ async def deployments(request: Request, p: Principal = Depends(principal)) -> li
         if not operator:
             held = request.app.state.webhook_secrets.holding(f"{row['server']}/{row['slug']}")
             extra = {"held": held,
-                     "held_destinations": await hook_destinations(request.app.state, row, held) if held else []}
+                     "held_destinations": await hook_destinations(request.app.state, row, held) if held else [],
+                     "can_start": can_start(row), "update_above": update_above(row)}
         out.append({**row, "health": health, **extra})
     if operator:
         rows = await store.deploy_servers_list()

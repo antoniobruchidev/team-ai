@@ -587,3 +587,34 @@ def test_rotate_says_which_destination_needs_the_new_secret(client, env):
     assert env.state.destinations.get("out")["secret"] == "first-webhook-secret"  # not linked: left alone
     [row] = client.get("/api/deployer/deployments").json()
     assert row["held"] == ["inbox"] and row["held_destinations"] == ["out"]
+
+
+
+def test_an_unknown_server_on_an_owner_route_is_404(client, env):
+    for verb in ("stop", "start", "forget"):
+        r = client.post(f"/api/deployer/BAD/{SLUG}/{verb}")
+        assert r.status_code == 404, (verb, r.status_code, r.text)
+    assert client.get(f"/api/deployer/BAD/{SLUG}/runs").status_code == 404
+    for path, body in (("remove", {}), ("push", {}), ("update", {"version": 2}), ("deploy", {"version": 1})):
+        r = client.post(f"/api/deployer/{path}", json={"server": "BAD", "slug": SLUG, **body})
+        assert r.status_code < 500, (path, r.status_code, r.text)
+    assert client.get(f"/api/deployer/BAD/{SLUG}/size").status_code == 404
+    assert client.get(f"/api/deployer/BAD/{SLUG}/hook-secret").status_code == 404
+
+
+def test_a_click_that_fails_after_submit_leaves_no_pending_proposal(client, env, rec):
+    async def boom(inp, keys, agents, *, listen_tailnet=False):
+        raise RuntimeError("the deployer broke")
+
+    rec.deploy = boom
+    with pytest.raises(RuntimeError):
+        client.post("/api/deployer/deploy", json={"server": "box", "slug": SLUG, "version": 1,
+                                                  "keys": {"provider:openai": KEY}})
+    [row] = client.get("/api/proposals").json()
+    assert row["status"] == "rejected"
+
+
+def test_deployments_carry_the_actions_the_backend_allows(client, env):
+    _deployed(env, state="stopped")
+    [row] = client.get("/api/deployer/deployments").json()
+    assert row["can_start"] is True and row["update_above"] == 1

@@ -66,8 +66,11 @@ def test_sshd_dropin_is_checked_before_reload():
     include_check = next(i for i, ln in enumerate(lines) if "Include" in ln and "grep" in ln)
     assert r"/etc/ssh/sshd_config\.d/\*\.conf" in lines[include_check]
     check = next(i for i, ln in enumerate(lines) if "sshd -t" in ln)
-    reload = next(i for i, ln in enumerate(lines) if "systemctl reload ssh || systemctl reload sshd" in ln)
-    assert include_check < check < reload
+    reload = next(i for i, ln in enumerate(lines) if ln == (
+        "systemctl try-reload-or-restart ssh 2>/dev/null || systemctl try-reload-or-restart sshd 2>/dev/null || true"))
+    exists = next(i for i, ln in enumerate(lines) if "[ ! -f /etc/ssh/sshd_config.d/teamai.conf ]" in ln)
+    assert include_check < check < reload < exists
+    assert "systemctl reload ssh" not in script  # an inactive (socket-activated) ssh.service must not fail it
 
 
 def test_helper_is_embedded_verbatim():

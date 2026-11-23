@@ -1152,3 +1152,75 @@ async def test_rotate_then_push_keeps_the_grace_until_the_destination_has_the_ne
     await env.deployer.push("box", "app", keys={}, destinations=True, rotate_hook=False)
     await env.deployer.settle()
     assert env.state.webhook_secrets.holding("box/app") == []
+
+
+
+# ---------------------------------------------------------------------------------- final-wave minors
+
+@pytest.mark.parametrize("answer", [{"runs": "abc"}, {"runs": [1, 2]}, {"runs": [{"id": "a"}, "b"]}])
+async def test_runs_of_the_wrong_type_are_not_understood(env, answer):
+    await _deployed(env)
+    env.host.answers["runs"] = answer
+    with pytest.raises(TransportError, match="^box sent an answer TeamAI does not understand$"):
+        await env.deployer.runs("box", "app")
+    with pytest.raises(TransportError, match="does not understand"):
+        await env.deployer.operator_read("box", "app")
+
+
+async def test_events_of_the_wrong_type_are_not_understood(env):
+    await _deployed(env)
+    env.host.answers["run"] = {"events": [["x"]]}
+    with pytest.raises(TransportError, match="does not understand"):
+        await env.deployer.run("box", "app", "0123456789ab")
+    with pytest.raises(TransportError, match="does not understand"):
+        await env.deployer.operator_read("box", "app", "0123456789ab")
+
+
+async def test_ports_in_use_of_the_wrong_type_fails_the_deploy(env):
+    await _build(env, _manifest())
+    inp = await deploy_inputs(env.state, "box", "app", 1)
+    env.host.answers["info"] = {**INFO, "ports_in_use": ["22"]}
+    await env.deployer.deploy(inp, {"provider:openai": KEY}, None)
+    await env.deployer.settle()
+    row = await env.store.deployment_get("box", "app")
+    assert row["state"] == "failed" and row["error"] == "at checking: box sent an answer TeamAI does not understand"
+
+
+async def test_an_interrupted_push_can_be_started(env):
+    await _deployed(env)
+    await env.store.deployment_update("box", "app", state="pushing")
+    await env.store.deployments_interrupted()
+    row = await env.store.deployment_get("box", "app")
+    assert row["state"] == "failed" and row["version"] == row["healthy_version"]
+    assert O.can_start(row) is True
+    await env.deployer.start("box", "app")
+    row = await env.store.deployment_get("box", "app")
+    assert (row["state"], row["error"]) == ("deployed", None)
+
+
+async def test_an_interrupted_deploy_or_update_cannot_be_started(env):
+    await _deployed(env)
+    await env.store.deployment_update("box", "app", state="updating")
+    await env.store.deployments_interrupted()
+    assert O.can_start(await env.store.deployment_get("box", "app")) is False
+    with pytest.raises(DeployRefused):
+        await env.deployer.start("box", "app")
+
+
+async def test_the_owners_runs_read_allows_setup_old(env):
+    await _deployed(env)
+    await env.store.deploy_server_update("box", state="setup_old")
+    assert (await env.deployer.operator_read("box", "app", owner=True))["runs"] == [{"id": "abc"}]
+    with pytest.raises(O.NotReachable):
+        await env.deployer.operator_read("box", "app")
+
+
+async def test_the_actions_a_row_allows(env):
+    row = await _deployed(env)
+    assert (O.can_start(row), O.update_above(row)) == (False, 1)
+    assert O.can_start({**row, "state": "stopped"}) is True
+    redeploy = {**row, "state": "failed", "version": 2, "healthy_version": 1, "error": "at starting: x"}
+    assert (O.can_start(redeploy), O.update_above(redeploy)) == (False, 1)  # update to v2 is accepted
+    never = {**row, "state": "failed", "healthy_version": None}
+    assert (O.can_start(never), O.update_above(never)) == (False, None)
+    assert O.update_above({**row, "state": "updating"}) is None

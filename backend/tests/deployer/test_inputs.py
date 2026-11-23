@@ -133,14 +133,14 @@ async def test_teamai_own_destination_is_rewritten(state):
 
 
 async def test_other_local_destination_refused(state):
-    state.destinations.put("lan", "http://192.168.1.5:9000/in", SECRET)
+    state.destinations.put("lan", "http://10.0.0.5:9000/in", SECRET)
     state.destinations.put("otherport", "http://127.0.0.1:9999/in", SECRET)
     await _build(state, _manifest(destinations=["lan", "otherport"]))
     assert await _refused(deploy_inputs(state, "box", "app", 1)) == [
-        "destination lan: 192.168.1.5 is reachable only from this machine",
+        "destination lan: 10.0.0.5 is reachable only from this machine",
         "destination otherport: 127.0.0.1 is reachable only from this machine",
     ]
-    assert (await deploy_inputs(state, "local", "app", 1)).destinations["lan"]["url"] == "http://192.168.1.5:9000/in"
+    assert (await deploy_inputs(state, "local", "app", 1)).destinations["lan"]["url"] == "http://10.0.0.5:9000/in"
 
 
 async def test_tailnet_destination_kept_for_a_tailnet_server(state):
@@ -320,3 +320,13 @@ async def test_summary_asks_for_the_agents_new_key(state):
     assert running_keys(old, "mistral") == {"provider:mistral"}
     assert running_keys(old, None) == set()
     assert "provider:mistral" not in summary(inp, old, "mistral").split("Changes from v1:")[1]
+
+
+
+@pytest.mark.parametrize("bad", [[22, "x"], "22", [True], {"a": 1}, [1.5]])
+async def test_ports_in_use_of_the_wrong_type_is_not_understood(state, bad):
+    from app.deployer.transport import TransportError
+    await _build(state, _manifest())
+    state.info = {"ports_in_use": bad}
+    with pytest.raises(TransportError, match="^box sent an answer TeamAI does not understand$"):
+        await deploy_inputs(state, "box", "app", 1)

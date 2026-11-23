@@ -84,8 +84,9 @@ async def test_interrupted_operations_fail_on_start(store):
     rows = {d["slug"]: d for d in await store.deployments_list()}
     for i in (0, 1, 2, 3, 7, 8):
         assert rows[f"s{i}"]["state"] == "failed"
-    for i in (0, 1, 2, 3):
+    for i in (0, 1, 3):
         assert rows[f"s{i}"]["error"] == "TeamAI stopped during the operation"
+    assert rows["s2"]["error"] == "TeamAI stopped during the operation (a settings push): start it again"
     for i in (7, 8):
         assert rows[f"s{i}"]["error"] == "TeamAI stopped during the operation: stop or start it again"
     assert (rows["s4"]["state"], rows["s5"]["state"]) == ("deployed", "stopped")

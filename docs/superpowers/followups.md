@@ -272,3 +272,30 @@ Redo the form for adding a model to a provider. As it is:
 Give every field a visible label (stacked, like the destination form), say the unit of each price
 (per 1M tokens, per image, per second), and make "+ resolution" clearly switch per second from one
 price to one price per resolution.
+
+## Deployer
+
+Left from the deployer branch (2026-11-23): two Minors of the whole-branch review, then the Minors each task review deferred.
+
+- **Grace on a stuck failed row** (final review M9). A deployment left `failed` (a push whose restart failed, say) cannot take a settings push, so the old secret of a rotated TeamAI webhook it holds stays accepted until it is updated, removed or forgotten.
+- **Transport timeout test can flake** (final review M12). `test_unreachable_and_timeout_messages` allows 2.5 s for a 0.3 s timeout that takes about 2.3 s (SIGTERM, then a 2 s grace): close under load.
+- Task 1: tar member count unbounded before size check; stderr last-line from first 64 KB only; stale .v<N>.* staging dirs not pruned; .locks/<slug> left after remove; destinations values not shape-checked; current/previous written before restart; conditional-expression statement; logs skips installed(); tests: stale passthrough comment, no argv success test, no tests for 1 GB cap / missing unit template / held lock
+- Task 1: TEAMAI_DEPLOY_TIMEOUT_S can lengthen too (harmless: env not settable over restricted ssh/sudo); timeout kills only the direct child
+- Task 2: usermod -p '*' and shell only on a new user (existing nologin team-ai breaks forced command); failed sshd -t on a rerun deletes a working drop-in; no EXIT trap for temp drafts; local form doesn't check @includedir; AppArmor profile is unconfined+userns for all bwrap users (docs sentence) and no message when apparmor_parser missing; missing /etc/os-release raw error; tests don't cover AppArmor condition / Delegate line / daemon-reload order / python gate
+- Task 3: known_hosts_path uses the loose verb regex for server names; public() bare FileNotFoundError when .pub missing; ssh-keygen inherits stdin; ensure() synchronous; "Host key verification failed" also for a missing/empty pin (UI wording); test_transport.py:327 dead `or` branch; key_in helper adds nothing
+- Task 3: _stop signals only the direct child (no process group; SIGKILL not relayed by sudo); timeout test bound 2.5 s vs 2.31 s actual — flake risk under load; _stop uses private proc._transport; IPv6 scope ids accepted (harmless)
+- Task 4: update methods silent on missing row (return rowcount?); DeploySecrets test only re-tests base class
+- Task 4: updated_at > 5.0 check weak; WebhookSecrets._read still raises on a corrupt file (pre-existing)
+- Task 5: GET /servers spawns sudo -n every call (cache if the UI polls); 500s may carry OSError paths; servers.py imports private _stop / re-implements _exec; duplicate deploy_server_locks init; GET local/setup creates an unused SSH key; tests don't exercise [host]:port known_hosts, no-token request, draft cleanup on a non-HostKeyChanged failure
+- Task 5: a valid-but-unknown server name still adds one lock entry (uncapped count); import order nit in test_deployer_servers.py
+- Task 6: /hooks/../ paths appended verbatim; "<server> " prefix check is a string heuristic
+- Task 7: _install skips install when host current == N even on a fresh deploy (files from another install reused)
+- Task 7: pre-migration failed rows have NULL healthy_version (refused, conservative); no update-side test for unused-key scrubbing
+- Task 7: a push-restart-failed row (pushed settings never beat) can be started after an interrupted stop; test sets state=stopping directly
+- Task 8: needs_approval's skip branch is dead and passes an unvalidated pseudo-row; guard path-only match over-blocks; destination-delete check outside the deploy lock
+- Task 8: settings-changed-after-ask refusals (missing destination, address unset) reject as final instead of pending
+- Task 9: no duplicate-Content-Length test; servers behind one NAT share the 4-per-IP cap
+- Task 10: an extra kind's apply `result` merges into the wake value unscrubbed (no host text today); dead TransportError catch in the deploy step
+- Task 11: pydantic "Value error," prefix (clean once in message(), separate change); theme.css end-of-file appends may conflict with the library session
+- Task 11: failed Check-again scan leaves stale fingerprint and hides Check again; re-check 502 needs a "check the server is up" line
+- Task 12: update proposal on a failed row asks for the full deploy key set (backend ignores extras)

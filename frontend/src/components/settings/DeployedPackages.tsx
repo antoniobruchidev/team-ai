@@ -222,6 +222,10 @@ export function PackageRow({
   const mine = builds.filter((b) => b.slug === d.slug)
   const newest = mine.length ? Math.max(...mine.map((b) => b.version)) : null
   const newer = newest != null && newest > d.version ? newest : null
+  // The backend's rule (update_above); an older backend: above the row's version.
+  const floor = d.update_above === undefined ? d.version : d.update_above
+  const updatable = newest != null && floor != null && newest > floor ? newest : null
+  const startable = d.state === 'stopped' || (d.state === 'failed' && !!d.can_start)
   const running = isRunning(d.state)
   const [health, healthTone] = d.health ? (HEALTH[d.health.state] ?? [d.health.state, '']) : ['no heartbeat yet', '']
 
@@ -311,9 +315,9 @@ export function PackageRow({
         </div>
       )}
       <div className="settings-edit-actions">
-        {newer != null && (
-          <button type="button" disabled={busy || running} onClick={() => onUpdate(d, newer)}>
-            Update to v{newer}
+        {updatable != null && (
+          <button type="button" disabled={busy || running} onClick={() => onUpdate(d, updatable)}>
+            Update to v{updatable}
           </button>
         )}
         <button type="button" className="settings-ghost" aria-pressed={panel === 'runs'} onClick={() => toggle('runs')}>
@@ -324,7 +328,7 @@ export function PackageRow({
             Stop
           </button>
         )}
-        {(d.state === 'stopped' || d.state === 'failed') && (
+        {startable && (
           <button type="button" className="settings-ghost" disabled={busy} onClick={() => void act(() => deployOpsApi.start(d.server, d.slug))}>
             Start
           </button>

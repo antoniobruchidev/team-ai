@@ -191,6 +191,7 @@ CREATE TABLE IF NOT EXISTS outbox (
 
 INTERRUPTED = "TeamAI stopped during the operation"
 INTERRUPTED_SERVICE = INTERRUPTED + ": stop or start it again"  # a stop or start: starting it again is safe
+INTERRUPTED_PUSH = INTERRUPTED + " (a settings push): start it again"  # on the version that ran
 
 
 class RunRecord(BaseModel):
@@ -1373,8 +1374,12 @@ class RunStore:
         now = time.time()
         cur = await self.db.execute(
             "UPDATE deployments SET state = 'failed', error = ?, updated_at = ?"
-            " WHERE state IN ('deploying', 'updating', 'pushing', 'removing')", (INTERRUPTED, now))
+            " WHERE state IN ('deploying', 'updating', 'removing')", (INTERRUPTED, now))
         n = cur.rowcount
+        cur = await self.db.execute(
+            "UPDATE deployments SET state = 'failed', error = ?, updated_at = ?"
+            " WHERE state = 'pushing'", (INTERRUPTED_PUSH, now))
+        n += cur.rowcount
         cur = await self.db.execute(
             "UPDATE deployments SET state = 'failed', error = ?, updated_at = ?"
             " WHERE state IN ('stopping', 'starting')", (INTERRUPTED_SERVICE, now))

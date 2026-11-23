@@ -34,7 +34,7 @@ from app.deployer.transport import HostKeyChanged, TransportError, clip, clip_li
 from app.nodes.builtin.operator import DEPLOY
 from app.packager.build import archive_path
 from app.packager.health import delete_instance, make_instance
-from app.store.runs import INTERRUPTED_SERVICE
+from app.store.runs import INTERRUPTED_PUSH, INTERRUPTED_SERVICE
 
 log = logging.getLogger(__name__)
 
@@ -170,6 +170,51 @@ def _ran(row: dict) -> int:
 
 def _one_line(text: str) -> str:
     return " ".join(str(text).split())
+
+
+_RESTARTABLE = (INTERRUPTED_SERVICE, INTERRUPTED_PUSH)
+
+
+def can_start(row: dict) -> bool:
+    """Start is allowed on a stopped row, and on a failed one only after a stop, start or settings
+    push that TeamAI's stopping cut short, on the version that ran: a failed redeploy keeps the older
+    healthy_version while the host's current is the version that never ran."""
+    if row["state"] == "stopped":
+        return True
+    return (row["state"] == "failed" and row.get("error") in _RESTARTABLE
+            and bool(row.get("healthy_version")) and row["version"] == row["healthy_version"])
+
+
+def update_above(row: dict) -> int | None:
+    """An update is accepted to any version above this one; None when no update is (an operation
+    runs, or a failed row never ran)."""
+    if row["state"] not in ("deployed", "stopped", "failed"):
+        return None
+    if row["state"] == "failed" and not row.get("healthy_version"):
+        return None
+    return _ran(row)
+
+
+def _not_understood(server: str) -> TransportError:
+    return TransportError(f"{server} sent an answer TeamAI does not understand")
+
+
+def _dicts(value, server: str) -> list[dict]:
+    """A server's list of objects (runs, events); anything else is not understood."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(v, dict) for v in value):
+        raise _not_understood(server)
+    return value
+
+
+def ports(value, server: str) -> set[int]:
+    """A server's `ports_in_use`: a list of ints, or it is not understood."""
+    if value is None:
+        return set()
+    if not isinstance(value, list) or not all(isinstance(p, int) and not isinstance(p, bool) for p in value):
+        raise _not_understood(server)
+    return set(value)
 
 
 def _not_older(version: int, row: dict) -> None:
@@ -530,7 +575,7 @@ class Deployer:
         free one, under the server's lock, written before the lock goes."""
         async with self._lock(server):
             others = (await self.state.run_store.deploy_ports(server)) - {port}
-            taken = others | set(info.get("ports_in_use") or [])
+            taken = others | ports(info.get("ports_in_use"), server)
             if port in taken:
                 port = self._free(taken | {port})
                 await self.state.run_store.deployment_update(server, slug, port=port)
@@ -780,11 +825,7 @@ class Deployer:
                 raise NotDeployed(server, slug)
             if row["state"] in RUNNING:
                 raise OperationRunning(server, slug)
-            # Only a crash during a stop or start of the version that ran: a failed redeploy keeps
-            # the older healthy_version while the host's current is the version that never ran.
-            interrupted = (row.get("error") == INTERRUPTED_SERVICE and bool(row.get("healthy_version"))
-                           and row["version"] == row["healthy_version"])
-            if verb == "start" and row["state"] == "failed" and not interrupted:
+            if verb == "start" and row["state"] == "failed" and not can_start(row):
                 raise DeployRefused([f"{slug} failed: deploy or update it again"])
             if verb == "stop" and row["state"] == "failed":
                 end_state = "failed"  # stopped (a crash loop ends), but still failed, with its error
@@ -799,7 +840,7 @@ class Deployer:
         except BaseException:
             await asyncio.shield(store.deployment_update(server, slug, state=row["state"]))
             raise
-        if end_state != "failed" and row.get("error") == INTERRUPTED_SERVICE:  # done again: the note is moot
+        if end_state != "failed" and row.get("error") in _RESTARTABLE:  # done again: the note is moot
             await store.deployment_update(server, slug, state=end_state, error=None)
         else:  # a prune or rollback note stays
             await store.deployment_update(server, slug, state=end_state)
@@ -821,15 +862,17 @@ class Deployer:
             raise TransportError(str(exc)) from None
 
     async def runs(self, server: str, slug: str) -> list[dict]:
-        return list((await self._read(server, slug, ["runs", slug])).get("runs") or [])
+        return list(_dicts((await self._read(server, slug, ["runs", slug])).get("runs"), server))
 
     async def run(self, server: str, slug: str, run_id: str) -> list[dict]:
-        return list((await self._read(server, slug, ["run", slug, run_id])).get("events") or [])
+        return list(_dicts((await self._read(server, slug, ["run", slug, run_id])).get("events"), server))
 
-    async def operator_read(self, server: str, slug: str, run_id: str | None = None) -> dict:
+    async def operator_read(self, server: str, slug: str, run_id: str | None = None, *,
+                            owner: bool = False) -> dict:
         """The Operator's one way to a server: `runs` of a deployed package, or one run's events
         (`run`). The verb is fixed here, never the caller's. A remote server must be stored as
-        `connected`; this machine must first answer a fresh `info`, else nothing more runs."""
+        `connected` (for the `owner`, also `setup_old`, as every owner path); this machine must
+        first answer a fresh `info`, else nothing more runs."""
         if SLUG.fullmatch(slug) is None or (run_id is not None and RUN_ID.fullmatch(run_id) is None):
             raise DeployRefused(["not a package slug or a run id"])
         if await self.state.run_store.deployment_get(server, slug) is None:
@@ -846,7 +889,7 @@ class Deployer:
                 self._local_ok_at = self.clock()
         else:
             row = await self.state.run_store.deploy_server_get(server) if servers.valid_name(server) else None
-            if row is None or row["state"] != "connected":
+            if row is None or row["state"] not in (servers.USABLE if owner else ("connected",)):
                 raise NotReachable(f"{server} is not connected")
             t = await servers.transport_for(self.state, server)
         verb = ["runs", slug] if run_id is None else ["run", slug, run_id]
@@ -855,9 +898,9 @@ class Deployer:
         except _Failed as exc:
             raise TransportError(str(exc)) from None
         if run_id is None:  # newest first: keep the head
-            runs = list(answer.get("runs") or [])
+            runs = _dicts(answer.get("runs"), server)
             return {"runs": runs[:MAX_RUNS], "truncated": len(runs) > MAX_RUNS}
-        events = list(answer.get("events") or [])  # oldest first: keep the tail
+        events = _dicts(answer.get("events"), server)  # oldest first: keep the tail
         return {"events": events[-MAX_EVENTS:], "truncated": len(events) > MAX_EVENTS}
 
     async def size(self, server: str, slug: str) -> int:

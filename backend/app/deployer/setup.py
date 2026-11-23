@@ -139,7 +139,12 @@ if ! /usr/sbin/sshd -t; then
   echo "teamai setup: sshd rejected its configuration; nothing was reloaded" >&2
   exit 1
 fi
-systemctl reload ssh || systemctl reload sshd
+# A socket-activated ssh.service is inactive: each login starts an sshd that reads the drop-in then.
+systemctl try-reload-or-restart ssh 2>/dev/null || systemctl try-reload-or-restart sshd 2>/dev/null || true
+if [ ! -f /etc/ssh/sshd_config.d/teamai.conf ]; then
+  echo "teamai setup: the sshd drop-in /etc/ssh/sshd_config.d/teamai.conf is missing" >&2
+  exit 1
+fi
 
 """
 

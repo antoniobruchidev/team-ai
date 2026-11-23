@@ -225,7 +225,11 @@ async def deploy_inputs(state, server: str, slug: str, version: int, *,
     if existing is not None and existing.get("port"):
         port = existing["port"]
     else:
-        taken = set(await state.run_store.deploy_ports(server)) | set(info.get("ports_in_use") or [])
+        in_use = info.get("ports_in_use")
+        if in_use is not None and (not isinstance(in_use, list) or not all(
+                isinstance(p, int) and not isinstance(p, bool) for p in in_use)):
+            raise TransportError(f"{server} sent an answer TeamAI does not understand")
+        taken = set(await state.run_store.deploy_ports(server)) | set(in_use or [])
         port = next((p for p in range(FIRST_PORT, LAST_PORT + 1) if p not in taken), None)
         if port is None:
             raise DeployRefused([f"server {server}: no free port from {FIRST_PORT}"])

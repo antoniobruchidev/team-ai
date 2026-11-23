@@ -1022,6 +1022,10 @@ export interface Deployment {
   held?: string[]
   /** The owner's: the destinations through which it posts to those webhooks (where the new secret goes). */
   held_destinations?: string[]
+  /** The owner's: whether the backend would start it (a stopped row, or a failed one cut short on the version that ran). */
+  can_start?: boolean
+  /** The owner's: an update is accepted to any version above this one; null when none is. */
+  update_above?: number | null
 }
 
 /** What the deploy dialog shows before a deploy or an update. */
