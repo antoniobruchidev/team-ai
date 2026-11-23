@@ -2,8 +2,8 @@
 """teamai-deploy: the only thing TeamAI can run on a host, as the user `team-ai`.
 
 Installed root-owned (the setup script puts it at /usr/local/lib/teamai/teamai-deploy) and named in
-`~team-ai/.ssh/authorized_keys` as `restrict,command="..."`, so TeamAI's key runs this and nothing
-else. The verb TeamAI asked for arrives in SSH_ORIGINAL_COMMAND (locally, through `sudo -u team-ai`,
+the root-owned /etc/ssh/teamai/authorized_keys as `restrict,command="..."`, so TeamAI's key runs
+this and nothing else. The verb TeamAI asked for arrives in SSH_ORIGINAL_COMMAND (locally, through `sudo -u team-ai`,
 in argv). It is split with shlex and checked strictly: a fixed set of verbs, each with a fixed
 number of arguments of a fixed shape, and never a path from the caller. Anything else is refused.
 
