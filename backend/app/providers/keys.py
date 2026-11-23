@@ -18,11 +18,11 @@ KeyState = Literal["saved", "env", "none", "not_needed"]
 
 
 class KeySource:
-    def __init__(self, catalog: Catalog, keys_dir: Path, env_file: Path,
+    def __init__(self, catalog: Catalog, keys_dir: Path, env_file: Path | None,
                  environ: Mapping[str, str] | None = None) -> None:
         self._catalog = catalog
         self._dir = Path(keys_dir)
-        self._env_file = Path(env_file)
+        self._env_file = None if env_file is None else Path(env_file)  # None: no .env (a package)
         self._environ = os.environ if environ is None else environ
 
     def __repr__(self) -> str:
@@ -48,7 +48,7 @@ class KeySource:
         cfg = self._catalog.providers.get(provider)
         if cfg is None or not cfg.api_key_env:
             return None
-        if self._env_file.is_file():
+        if self._env_file is not None and self._env_file.is_file():
             value = (dotenv_values(self._env_file).get(cfg.api_key_env) or "").strip()
             if value:
                 return value

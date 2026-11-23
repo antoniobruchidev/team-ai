@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     local_models_yaml: Path = REPO / "config" / "local-models.yaml"  # this machine's own models; gitignored
     services_yaml: Path = REPO / "config" / "external-resources.yaml"
     local_services_yaml: Path = REPO / "config" / "local-external-resources.yaml"  # this machine's own services; gitignored
-    env_file: Path = REPO / ".env"
+    env_file: Path | None = REPO / ".env"  # None: no settings file (a package reads none)
     frontend_dist: Path = REPO / "frontend" / "dist"
     # Origins whose pages may use the owner cookie for writes and WebSockets.
     allowed_origins: list[str] = [

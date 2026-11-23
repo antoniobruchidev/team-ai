@@ -18,6 +18,7 @@ from app.engine.graph import Node, Workflow, _is_back_edge, slugify
 from app.engine.scheduler import Scheduler
 from app.engine.wiring import MIN_FREE_BYTES, storage_wiring, texts_for_node, wire_mount  # noqa: F401 - MIN_FREE_BYTES: app.api.storage imports it here
 from app.nodes.base import network_text, NodeError, NodeType, Port, Quote, StorageMount, ToolRefused, cut_text, tool_error
+from app.posting import Poster, make_post_id
 from app.nodes.registry import Registry
 from app.operator.escalation import clip, visible
 from app.providers.base import ToolSpec, Usage
@@ -222,6 +223,12 @@ class NodeContext:
         await self._m.run_store.add_usage(self.run_id, tokens_in, tokens_out, cost)
         payload = {"tokens_in": tokens_in, "tokens_out": tokens_out, "model": model, "cost": cost}
         await self._m._emit(self._live, "usage", payload, self.node_id, self.iteration)
+
+    async def post_webhook(self, destination: str, body: Any) -> dict:
+        if self._m.poster is None:
+            raise NodeError("webhook posts are not set up here")
+        post_id = make_post_id(self.run_id, self.node_id, self.iteration or 0)
+        return await self._m.poster.post(destination, body, post_id)
 
     def warn(self, message: str) -> None:
         warnings = self._usage_acc().setdefault("warnings", [])
@@ -441,6 +448,8 @@ Hook = Callable[[_LiveRun, RunEvent], Awaitable[None]]
 
 
 class RunManager:
+    SHUTDOWN_REASON = "TeamAI shut down"  # why shutdown() stops the live runs
+
     def __init__(
         self, registry: Registry, run_store: RunStore, catalog: Catalog, keys: KeySource,
         services: ServiceCatalog | None = None,
@@ -456,6 +465,7 @@ class RunManager:
         self.pods: PodManager | None = None  # starts and stops RunPod pods for nodes; set by the app
         # Owns service nodes' services; set by the app. (`services` is the service price catalog.)
         self.service_manager: ServiceManager | None = None
+        self.poster: Poster | None = None  # sends Webhook posts; set by the app (a package sets an outbox)
         self._live: dict[str, _LiveRun] = {}
         self._subs: dict[str, set[asyncio.Queue]] = {}
         self._drivers: set[asyncio.Task] = set()
@@ -721,7 +731,7 @@ class RunManager:
     async def shutdown(self) -> None:
         """Stop every live run and wait for its driver to persist the final status."""
         for run_id in list(self._live):
-            await self.stop(run_id, "TeamAI shut down")
+            await self.stop(run_id, self.SHUTDOWN_REASON)
         if self._drivers:
             await asyncio.gather(*self._drivers, return_exceptions=True)
 
@@ -836,11 +846,8 @@ class RunManager:
             "node_failed": self.on_node_failed,
             "agent_step_waiting": self.on_agent_step_waiting,
         }.get(type_)
-        if hook is not None:
-            try:
-                await hook(live, event)
-            except Exception:  # noqa: BLE001 - a hook must not break the run
-                log.exception("run %s: %s hook failed", live.run_id, type_)
+        if type_ != "node_failed":  # that hook runs once the step is stored (below)
+            await self._hook(live, hook, event)
         key = (node_id, iteration)
         if type_ == "run_finished":
             live.stop_reason = payload.get("reason")
@@ -857,6 +864,15 @@ class RunManager:
                 "completed" if type_ == "node_finished" else "failed", payload.get("error"),
                 io.get("started_at"), event.ts, live.usage.get(key),
             )
+        if type_ == "node_failed":  # its step is stored: a hook can read the node's inputs
+            await self._hook(live, hook, event)
+
+    async def _hook(self, live: _LiveRun, hook, event: RunEvent) -> None:
+        if hook is not None:
+            try:
+                await hook(live, event)
+            except Exception:  # noqa: BLE001 - a hook must not break the run
+                log.exception("run %s: %s hook failed", live.run_id, event.type)
 
     def subscribe(self, run_id: str) -> asyncio.Queue[RunEvent | None]:
         q: asyncio.Queue[RunEvent | None] = asyncio.Queue()

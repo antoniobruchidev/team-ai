@@ -37,7 +37,15 @@ TOO_MANY = "(too many connections)"
 CHUNK = 65536
 HALF_CLOSED_S = 60.0  # how long the other direction may still flow once one side has finished sending
 
-_NETS = [ipaddress.ip_network(n) for n in [*LAN_V4, *LAN_V6, "127.0.0.0/8", "::1/128", "0.0.0.0/8"]]
+_NETS = [ipaddress.ip_network(n) for n in [
+    *LAN_V4, *LAN_V6, "127.0.0.0/8", "::1/128", "0.0.0.0/8",
+    "240.0.0.0/4", "255.255.255.255/32", "198.18.0.0/15", "192.0.0.0/24",  # reserved, broadcast, benchmarking
+    "64:ff9b:1::/48",  # local-use NAT64: never globally reachable, whatever prefix length it embeds with
+]]
+# IPv6 ranges that carry an IPv4 address in their last 32 bits, judged as that address too: NAT64 and
+# IPv4-compatible. 6to4 and mapped are read by ipaddress itself; Teredo is refused outright (its IPv4 is
+# obfuscated and it tunnels anywhere).
+_LAST_32 = [ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("::/96")]
 _TOKEN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 _HOST = re.compile(r"^[A-Za-z0-9_.-]{1,254}$")
 
@@ -64,13 +72,56 @@ def _address(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     return None
 
 
+def _embedded_v4(address: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    if address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    if address.sixtofour is not None:
+        return address.sixtofour
+    if any(address in net for net in _LAST_32):
+        return ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
+    return None
+
+
 def _barred(address, blocked: set) -> bool:
-    """Whether the address is one the tunnel may never reach (an IPv4-mapped one is judged as its IPv4)."""
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-        if _barred(address.ipv4_mapped, blocked):
+    """Whether the address is one the tunnel may never reach. An IPv6 address that carries an IPv4 one
+    (mapped, 6to4, NAT64, IPv4-compatible) is judged as that IPv4 too; Teredo never passes."""
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.teredo is not None:
+            return True
+        inner = _embedded_v4(address)
+        if inner is not None and _barred(inner, blocked):
             return True
     return (address in blocked or address.is_multicast or address.is_unspecified
             or any(address in net for net in _NETS if net.version == address.version))
+
+
+class NotPublic(Exception):
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+async def public_address(host: str, *, resolve: Callable[[str], Awaitable[list[str]]],
+                         blocked: Callable[[], Awaitable[list[str]]]) -> str:
+    """The first address `host` resolves to, once every one of them is out on the internet: none on
+    this machine (`blocked`), its networks, loopback, multicast or unspecified. NotPublic says why not."""
+    try:
+        barred = {a for a in map(_address, await asyncio.wait_for(blocked(), RESOLVE_TIMEOUT_S)) if a is not None}
+    except Exception:
+        raise NotPublic("this machine's addresses are not known") from None
+    try:
+        resolved = list(await asyncio.wait_for(resolve(host), RESOLVE_TIMEOUT_S))
+    except TimeoutError:
+        raise NotPublic(f"cannot resolve {host}") from None
+    except Exception:
+        raise NotPublic(f"{host} does not resolve") from None
+    if not resolved:
+        raise NotPublic(f"{host} does not resolve")
+    for text in resolved:
+        address = _address(text)
+        if address is None or _barred(address, barred):
+            raise NotPublic(f"{host} resolves to an address on this machine or network")
+    return resolved[0]
 
 
 def _parse_head(head: bytes) -> tuple[str, str]:
@@ -262,22 +313,9 @@ class HostProxy:
     async def _check_addresses(self, host: str) -> str:
         """The first resolved address of the host, once every one of them is out on the internet."""
         try:
-            blocked = {a for a in map(_address, await asyncio.wait_for(self._blocked(), RESOLVE_TIMEOUT_S)) if a is not None}
-        except Exception:
-            raise _Refused("403 Forbidden", "this machine's addresses are not known") from None
-        try:
-            resolved = list(await asyncio.wait_for(self._resolve(host), RESOLVE_TIMEOUT_S))
-        except TimeoutError:
-            raise _Refused("403 Forbidden", f"cannot resolve {host}") from None
-        except Exception:
-            raise _Refused("403 Forbidden", f"{host} does not resolve") from None
-        if not resolved:
-            raise _Refused("403 Forbidden", f"{host} does not resolve")
-        for text in resolved:
-            address = _address(text)
-            if address is None or _barred(address, blocked):
-                raise _Refused("403 Forbidden", f"{host} resolves to an address on this machine or network")
-        return resolved[0]
+            return await public_address(host, resolve=self._resolve, blocked=self._blocked)
+        except NotPublic as refused:
+            raise _Refused("403 Forbidden", refused.reason) from None
 
     @staticmethod
     async def _answer(writer: StreamWriter, status: str, reason: str) -> None:

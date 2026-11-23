@@ -16,6 +16,32 @@ Notable changes to TeamAI, in plain language. The format follows
   recent posts, rotate or delete its secret.
 - The Operator can list its workflow's webhooks and their recent posts (never
   their secrets).
+- A webhook post may carry an `X-TeamAI-Post-Id`: a retried post with the same
+  id starts nothing new and gets the first run's id.
+- A Webhook post node sends its input, signed, to a destination set in
+  Settings → Webhooks.
+- A workflow can be packaged: TeamAI checks its nodes, freezes the saved
+  version and builds a versioned archive that runs without TeamAI.
+- A running package reports failures and heartbeats to TeamAI; a failure or
+  silence wakes the workflow's Operator and sends you a Telegram message.
+- A package runs its agent steps and box agents itself, through the model API
+  set in the package's settings.
+- The Operator can package its workflow and see its packages.
+- Settings has a Packages section (build, download, instances and their health)
+  and Webhooks has Destinations for Webhook post.
+
+### Changed
+
+- A webhook can move to another workflow from its row in Settings → Webhooks;
+  its address and secret stay the same.
+- The Settings window uses most of the screen, and a destination's name,
+  address and secret sit on their own labelled lines, with Show to check the
+  secret you pasted.
+
+### Security
+
+- Sandboxed code can no longer reach reserved, benchmarking or broadcast
+  addresses, or private addresses hidden inside IPv6 (NAT64, 6to4, Teredo).
 
 ## [0.1.0] - 2026-11-22
 

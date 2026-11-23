@@ -20,11 +20,12 @@ from app.nodes.builtin.text import Text
 from app.nodes.builtin.unhost import Unhost
 from app.nodes.builtin.video_render import VideoRender
 from app.nodes.builtin.webhook_input import WebhookInput
+from app.nodes.builtin.webhook_post import WebhookPost
 from app.nodes.group import GroupNodeType
 from app.nodes.registry import Registry
 
 # Later tasks append their node classes here.
-BUILTIN_NODES: list[type] = [Goal, Text, Condition, Loop, HumanInput, WebhookInput, PythonCode, LlmCall, Operator, Guard, Display, Picker, CodespaceNode, Storage, VideoRender, ImageEdit, Unhost, AppService, DockerService, AgentStep]
+BUILTIN_NODES: list[type] = [Goal, Text, Condition, Loop, HumanInput, WebhookInput, WebhookPost, PythonCode, LlmCall, Operator, Guard, Display, Picker, CodespaceNode, Storage, VideoRender, ImageEdit, Unhost, AppService, DockerService, AgentStep]
 
 
 def register_builtin(registry: Registry) -> None:

@@ -33,6 +33,8 @@ class ProviderRequest(BaseModel):
     effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
     json_schema: dict | None = None
     tools: list[ToolSpec] | None = None
+    # The provider's own tools, run on its side: Anthropic's web search. Every other provider ignores them.
+    server_tools: list[Literal["web_search"]] = []
 
 
 class Usage(BaseModel):

@@ -12,16 +12,25 @@ from pydantic import BaseModel
 from app.agents.profiles import Profile
 from app.engine.events import RunEvent
 from app.engine.graph import Workflow
-from app.webhooks import WEBHOOK_LOG_KEEP
+from app.webhooks import WEBHOOK_LOG_KEEP, WEBHOOK_POST_IDS_KEEP
 
 RunStatus = Literal["running", "waiting", "paused", "serving", "completed", "failed", "stopped", "interrupted"]
 
+PACKAGE_POST_IDS_KEEP = 1000  # post ids a package remembers
+PACKAGE_HEALTH_IDS_KEEP = 1000  # health post ids TeamAI remembers per package instance
 BLOB_THRESHOLD = 4096
 PREVIEW_CHARS = 200
 LAST_RUN_LOGS = 500
 AGENTS = ("claude_code", "opencode", "codex")
 _TERMINAL = ("completed", "failed", "stopped", "interrupted")
 _LIVE = ("running", "waiting", "paused", "serving")
+# Every table with a run_id column: what pruning a run deletes with it (`runs` itself goes last).
+_RUN_TABLES = ("events", "blobs", "node_io", "wake_queue", "telegram_messages", "escalations",
+               "write_approvals", "budget_pings", "pods", "node_tests", "webhook_posts", "package_jobs")
+# Not webhook_post_ids: it keeps its own newest WEBHOOK_POST_IDS_KEEP, so a post id outlives its run and a
+# repeated post stays a duplicate.
+# Nor package_post_ids: not run-keyed, it keeps its own newest PACKAGE_POST_IDS_KEEP.
+# Nor package_health_ids: its run_id is a package's, and it keeps its own newest PACKAGE_HEALTH_IDS_KEEP.
 # Every table with a workflow_slug column: what a rename moves.
 _SLUG_TABLES = ("runs", "memory", "workflow_settings", "operator_sessions", "wake_queue",
                 "telegram_messages", "escalations", "write_approvals", "proposals", "pods", "node_tests")
@@ -138,6 +147,35 @@ CREATE TABLE IF NOT EXISTS webhook_posts (
     outcome TEXT NOT NULL, run_id TEXT, count INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS webhook_posts_name ON webhook_posts (name, id);
+CREATE TABLE IF NOT EXISTS webhook_post_ids(
+    name TEXT, post_id TEXT, run_id TEXT, at REAL, PRIMARY KEY(name, post_id)
+);
+CREATE TABLE IF NOT EXISTS packages (
+    slug TEXT NOT NULL, version INTEGER NOT NULL, revision INTEGER NOT NULL, built_at REAL NOT NULL,
+    size INTEGER NOT NULL, manifest TEXT NOT NULL, PRIMARY KEY(slug, version)
+);
+CREATE TABLE IF NOT EXISTS package_jobs (
+    id TEXT PRIMARY KEY, body TEXT NOT NULL, received_at REAL NOT NULL,
+    state TEXT NOT NULL DEFAULT 'queued', run_id TEXT, requeues INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS package_jobs_state ON package_jobs (state, received_at);
+CREATE TABLE IF NOT EXISTS package_post_ids (
+    post_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS package_instances (
+    name TEXT PRIMARY KEY, slug TEXT NOT NULL, version INTEGER NOT NULL, interval_s REAL NOT NULL,
+    created_at REAL NOT NULL, last_beat_at REAL, last_ok_at REAL, state TEXT NOT NULL DEFAULT 'ok',
+    incident_at REAL, incident_event_at REAL, failures INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS package_health_ids (
+    name TEXT NOT NULL, id TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(name, id)
+);
+CREATE TABLE IF NOT EXISTS outbox_state (key TEXT PRIMARY KEY, value REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, destination TEXT NOT NULL, post_id TEXT NOT NULL,
+    body TEXT NOT NULL, created_at REAL NOT NULL, next_at REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT
+);
 """
 
 
@@ -256,6 +294,14 @@ class RunStore:
         for column, ddl in (("bill_amount", "REAL"), ("bill_read_at", "REAL")):
             if column not in have:
                 await self._db.execute(f"ALTER TABLE pods ADD COLUMN {column} {ddl}")
+        async with self._db.execute("PRAGMA table_info(package_instances)") as cur:
+            have = {row["name"] for row in await cur.fetchall()}
+        if "incident_event_at" not in have:  # a package's own time of the failure that opened an incident
+            await self._db.execute("ALTER TABLE package_instances ADD COLUMN incident_event_at REAL")
+        async with self._db.execute("PRAGMA table_info(package_jobs)") as cur:
+            have = {row["name"] for row in await cur.fetchall()}
+        if "requeues" not in have:  # how often a graceful stop has queued the job again
+            await self._db.execute("ALTER TABLE package_jobs ADD COLUMN requeues INTEGER NOT NULL DEFAULT 0")
         async with self._db.execute("PRAGMA table_info(node_tests)") as cur:
             have = {row["name"] for row in await cur.fetchall()}
         if "granted" not in have:  # a draft run with the home network or this machine's ports
@@ -287,8 +333,13 @@ class RunStore:
             " VALUES (?, ?, ?, 'running', ?, ?, ?, ?)",
             (run_id, workflow.slug, parent_run_id, started, json.dumps(snapshot), kind, json.dumps(boxes or {})),
         )
+        await self._run_created(run_id)
         await self.db.commit()
         return await self._get_run(run_id)
+
+    async def _run_created(self, run_id: str) -> None:
+        """Called inside create_run's transaction, before its commit: what a subclass writes with the
+        new run is committed with it. Nothing here."""
 
     @_serialized
     async def update_snapshot(self, run_id: str, workflow: Workflow, boxes: dict[str, dict] | None = None) -> None:
@@ -1113,6 +1164,107 @@ class RunStore:
         await self.db.execute("DELETE FROM agent_profiles WHERE name = ?", (name,))
         await self.db.commit()
 
+    @_serialized
+    async def package_add(self, record) -> None:
+        await self.db.execute(
+            "INSERT INTO packages (slug, version, revision, built_at, size, manifest) VALUES (?, ?, ?, ?, ?, ?)",
+            (record.slug, record.version, record.revision, record.built_at, record.size,
+             json.dumps(record.manifest, sort_keys=True)),
+        )
+        await self.db.commit()
+
+    @staticmethod
+    def _package(row) -> dict:
+        return {"slug": row["slug"], "version": row["version"], "revision": row["revision"],
+                "built_at": row["built_at"], "size": row["size"], "manifest": json.loads(row["manifest"])}
+
+    @_serialized
+    async def packages_list(self, slug: str | None = None) -> list[dict]:
+        """Newest first; one workflow's when `slug` is given."""
+        sql, args = "SELECT * FROM packages", ()
+        if slug is not None:
+            sql, args = sql + " WHERE slug = ?", (slug,)
+        async with self.db.execute(sql + " ORDER BY built_at DESC, version DESC", args) as cur:
+            return [self._package(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def package_get(self, slug: str, version: int) -> dict | None:
+        async with self.db.execute("SELECT * FROM packages WHERE slug = ? AND version = ?", (slug, version)) as cur:
+            row = await cur.fetchone()
+        return self._package(row) if row is not None else None
+
+    @_serialized
+    async def package_next_version(self, slug: str) -> int:
+        async with self.db.execute("SELECT MAX(version) AS v FROM packages WHERE slug = ?", (slug,)) as cur:
+            row = await cur.fetchone()
+        return (row["v"] or 0) + 1
+
+    _INSTANCE_FIELDS = frozenset({"interval_s", "last_beat_at", "last_ok_at", "state", "incident_at",
+                                  "incident_event_at", "failures"})
+
+    @_serialized
+    async def package_instance_add(self, name: str, slug: str, version: int, created_at: float,
+                                   interval_s: float = 300) -> bool:
+        """False when the name is taken."""
+        cur = await self.db.execute(
+            "INSERT OR IGNORE INTO package_instances (name, slug, version, interval_s, created_at)"
+            " VALUES (?, ?, ?, ?, ?)", (name, slug, version, interval_s, created_at),
+        )
+        await self.db.commit()
+        return cur.rowcount == 1
+
+    @_serialized
+    async def package_instance_get(self, name: str) -> dict | None:
+        async with self.db.execute("SELECT * FROM package_instances WHERE name = ?", (name,)) as cur:
+            row = await cur.fetchone()
+        return dict(row) if row is not None else None
+
+    @_serialized
+    async def package_instances_list(self) -> list[dict]:
+        async with self.db.execute("SELECT * FROM package_instances ORDER BY name") as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def package_instance_update(self, name: str, **fields: Any) -> None:
+        unknown = set(fields) - self._INSTANCE_FIELDS
+        if unknown:
+            raise ValueError(f"unknown package instance fields: {sorted(unknown)}")
+        if not fields:
+            return
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        await self.db.execute(f"UPDATE package_instances SET {sets} WHERE name = ?", (*fields.values(), name))
+        await self.db.commit()
+
+    @_serialized
+    async def package_instance_delete(self, name: str) -> bool:
+        """False when there was no such instance."""
+        await self.db.execute("DELETE FROM package_health_ids WHERE name = ?", (name,))
+        cur = await self.db.execute("DELETE FROM package_instances WHERE name = ?", (name,))
+        await self.db.commit()
+        return cur.rowcount == 1
+
+    @_serialized
+    async def package_health_id_take(self, name: str, id: str) -> bool:
+        """Remember a health post id; False when it was already taken. The newest
+        PACKAGE_HEALTH_IDS_KEEP ids per instance are kept."""
+        cur = await self.db.execute("INSERT OR IGNORE INTO package_health_ids (name, id, at) VALUES (?, ?, ?)",
+                                    (name, id, time.time()))
+        if cur.rowcount != 1:
+            return False
+        await self.db.execute(
+            "DELETE FROM package_health_ids WHERE name = ? AND id NOT IN"
+            " (SELECT id FROM package_health_ids WHERE name = ? ORDER BY at DESC, rowid DESC LIMIT ?)",
+            (name, name, PACKAGE_HEALTH_IDS_KEEP),
+        )
+        await self.db.commit()
+        return True
+
+    @_serialized
+    async def package_health_id_release(self, name: str, id: str) -> None:
+        """A post that could not be handled is not taken: the package may send it again."""
+        await self.db.execute("DELETE FROM package_health_ids WHERE name = ? AND id = ?", (name, id))
+        await self.db.commit()
+
     @staticmethod
     def _webhook(row) -> dict:
         return {"name": row["name"], "slug": row["slug"], "enabled": bool(row["enabled"]),
@@ -1189,6 +1341,26 @@ class RunStore:
             "DELETE FROM webhook_posts WHERE name = ? AND id NOT IN"
             " (SELECT id FROM webhook_posts WHERE name = ? ORDER BY at DESC, id DESC LIMIT ?)",
             (name, name, WEBHOOK_LOG_KEEP),
+        )
+        await self.db.commit()
+
+    @_serialized
+    async def webhook_post_id_get(self, name: str, post_id: str) -> str | None:
+        """The run a post id started, or None when the id is new."""
+        async with self.db.execute("SELECT run_id FROM webhook_post_ids WHERE name = ? AND post_id = ?",
+                                   (name, post_id)) as cur:
+            row = await cur.fetchone()
+        return None if row is None else row["run_id"]
+
+    @_serialized
+    async def webhook_post_id_add(self, name: str, post_id: str, run_id: str) -> None:
+        """Remember that post_id started run_id; the newest WEBHOOK_POST_IDS_KEEP ids per name are kept."""
+        await self.db.execute("INSERT OR REPLACE INTO webhook_post_ids (name, post_id, run_id, at) VALUES (?, ?, ?, ?)",
+                              (name, post_id, run_id, time.time()))
+        await self.db.execute(
+            "DELETE FROM webhook_post_ids WHERE name = ? AND post_id NOT IN"
+            " (SELECT post_id FROM webhook_post_ids WHERE name = ? ORDER BY at DESC, rowid DESC LIMIT ?)",
+            (name, name, WEBHOOK_POST_IDS_KEEP),
         )
         await self.db.commit()
 
@@ -1465,3 +1637,135 @@ class RunStore:
         for key in ("body", "code", "result"):
             out[key] = None if out[key] is None else json.loads(out[key])
         return out
+
+    @_serialized
+    async def runs_prune(self, keep: int) -> int:
+        """Delete every ended run older than the newest `keep` runs, with every row keyed by its id
+        (events, blobs, steps and their usage, approvals, jobs), and the ended jobs with no run past
+        the newest `keep`; returns how many runs went. A live run is never pruned."""
+        ended = ",".join("?" * len(_TERMINAL))
+        old = (f"SELECT id FROM runs WHERE status IN ({ended}) AND id NOT IN"
+               " (SELECT id FROM runs ORDER BY started_at DESC, rowid DESC LIMIT ?)")
+        args = (*_TERMINAL, max(keep, 0))
+        try:
+            for table in _RUN_TABLES:  # every child first: the subquery reads runs, deleted last
+                await self.db.execute(f"DELETE FROM {table} WHERE run_id IN ({old})", args)
+            cur = await self.db.execute(f"DELETE FROM runs WHERE id IN ({old})", args)
+            # A job that never got a run (it could not start) has no run to go with: it stays while it
+            # is among the newest `keep` jobs (the one running now counts, as its run does).
+            await self.db.execute(
+                "DELETE FROM package_jobs WHERE state = 'done' AND run_id IS NULL AND id NOT IN"
+                " (SELECT id FROM package_jobs ORDER BY received_at DESC, rowid DESC LIMIT ?)",
+                (max(keep, 0),),
+            )
+            await self.db.commit()
+        except BaseException:
+            await self.db.rollback()
+            raise
+        return cur.rowcount
+
+    @_serialized
+    async def outbox_add(self, kind: str, destination: str, body: Any, post_id: str, now: float) -> int:
+        """A new row to send at once. A heartbeat replaces any pending heartbeat, in the same commit."""
+        try:
+            if kind == "heartbeat":
+                await self.db.execute("DELETE FROM outbox WHERE kind = 'heartbeat'")
+            cur = await self.db.execute(
+                "INSERT INTO outbox (kind, destination, post_id, body, created_at, next_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (kind, destination, post_id, json.dumps(body), now, now))
+            await self.db.commit()
+        except BaseException:
+            await self.db.rollback()
+            raise
+        return cur.lastrowid
+
+    @_serialized
+    async def outbox_rows(self) -> list[dict]:
+        """Every row, oldest first."""
+        async with self.db.execute("SELECT * FROM outbox ORDER BY created_at, id") as cur:
+            return [{**dict(r), "body": json.loads(r["body"])} for r in await cur.fetchall()]
+
+    @_serialized
+    async def outbox_state_get(self, key: str) -> float | None:
+        async with self.db.execute("SELECT value FROM outbox_state WHERE key = ?", (key,)) as cur:
+            row = await cur.fetchone()
+        return None if row is None else row["value"]
+
+    @_serialized
+    async def outbox_state_set(self, key: str, value: float) -> None:
+        await self.db.execute("INSERT OR REPLACE INTO outbox_state (key, value) VALUES (?, ?)", (key, value))
+        await self.db.commit()
+
+    @_serialized
+    async def outbox_delete(self, id: int) -> None:
+        await self.db.execute("DELETE FROM outbox WHERE id = ?", (id,))
+        await self.db.commit()
+
+    @_serialized
+    async def outbox_failed(self, id: int, next_at: float, error: str) -> None:
+        await self.db.execute("UPDATE outbox SET tries = tries + 1, next_at = ?, last_error = ? WHERE id = ?",
+                              (next_at, error, id))
+        await self.db.commit()
+
+    @staticmethod
+    def _job(row) -> dict:
+        return {"id": row["id"], "body": json.loads(row["body"]), "received_at": row["received_at"],
+                "state": row["state"], "run_id": row["run_id"], "requeues": row["requeues"]}
+
+    @_serialized
+    async def package_job_add(self, id: str, body: Any, received_at: float, post_id: str | None = None) -> None:
+        """A new queued job; with a post id, the id is remembered in the same commit."""
+        try:
+            await self.db.execute("INSERT INTO package_jobs (id, body, received_at) VALUES (?, ?, ?)",
+                                  (id, json.dumps(body), received_at))
+            if post_id is not None:
+                await self.db.execute("INSERT OR REPLACE INTO package_post_ids (post_id, job_id, at) VALUES (?, ?, ?)",
+                                      (post_id, id, received_at))
+                await self.db.execute(
+                    "DELETE FROM package_post_ids WHERE post_id NOT IN"
+                    " (SELECT post_id FROM package_post_ids ORDER BY at DESC, rowid DESC LIMIT ?)",
+                    (PACKAGE_POST_IDS_KEEP,))
+            await self.db.commit()
+        except BaseException:
+            await self.db.rollback()
+            raise
+
+    @_serialized
+    async def package_post_id_get(self, post_id: str) -> str | None:
+        """The job a post id queued, or None when the id is new."""
+        async with self.db.execute("SELECT job_id FROM package_post_ids WHERE post_id = ?", (post_id,)) as cur:
+            row = await cur.fetchone()
+        return None if row is None else row["job_id"]
+
+    @_serialized
+    async def package_job_get(self, id: str) -> dict | None:
+        async with self.db.execute("SELECT * FROM package_jobs WHERE id = ?", (id,)) as cur:
+            row = await cur.fetchone()
+        return None if row is None else self._job(row)
+
+    @_serialized
+    async def package_jobs(self, state: str) -> list[dict]:
+        """The jobs in this state, oldest first."""
+        async with self.db.execute("SELECT * FROM package_jobs WHERE state = ? ORDER BY received_at, rowid",
+                                   (state,)) as cur:
+            return [self._job(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def package_jobs_count(self, state: str) -> int:
+        async with self.db.execute("SELECT COUNT(*) AS n FROM package_jobs WHERE state = ?", (state,)) as cur:
+            return (await cur.fetchone())["n"]
+
+    @_serialized
+    async def package_job_set(self, id: str, state: str, run_id: str | None = None) -> None:
+        """A new state; a run id given is kept, one left out keeps the job's own."""
+        await self.db.execute("UPDATE package_jobs SET state = ?, run_id = COALESCE(?, run_id) WHERE id = ?",
+                              (state, run_id, id))
+        await self.db.commit()
+
+    @_serialized
+    async def package_job_requeue(self, id: str) -> None:
+        """Queued again with no run: its next run is a new one. Its body and post id stay; the requeue
+        is counted."""
+        await self.db.execute("UPDATE package_jobs SET state = 'queued', run_id = NULL, requeues = requeues + 1"
+                              " WHERE id = ?", (id,))
+        await self.db.commit()

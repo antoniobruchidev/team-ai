@@ -203,6 +203,20 @@ The packager is a TeamAI action: "package this workflow". It checks the node lis
 current saved version, builds the archive and stores it with a version number. The Operator may ask
 for a package. Building one changes nothing outside TeamAI, so it needs no approval.
 
+*Settled in the build of Part 2:* the archive is a `tar.gz` under a `teamai-package/` folder, and
+needs Python 3.12 or newer. The package's webhook listens on `127.0.0.1:7450` by default
+(`listen` in `settings.json`). Its post answers `202 {"job_id"}`, and a repeated
+`X-TeamAI-Post-Id` answers 200 with the first job and starts nothing. At most 2 runs go at once
+(`max_runs`), 20 wait (`max_queued`; one more gets 429), and the newest 200 runs are kept. The
+heartbeat is every 300 s, and an instance is silent after 3 missed intervals counted only while
+TeamAI was up. The outbox retries from 5 s doubling to 600 s, keeps a row 7 days, and drops a row the
+receiver refuses with 400, 413, 415 or 422. Health posts are at most 64 KB, to
+`/package-health/<instance>`, signed with the instance's secret (shown once). Writes in a package are
+approved by the package and listed in the manifest under `writes`. A box agent's only action is
+`rerun_step` (at most 3 reruns, 30 minutes); an agent step is limited to 30 minutes; a turn runs at
+most 20 tool calls; `web` gives `fetch_url` (public https only) and, on Anthropic, `web_search` (at
+most 5 uses). `webhook_post` replies `{"queued": <post id>}` in a package. See `docs/guide/packages.md`.
+
 ## Part 3: the deployer
 
 ### Servers
