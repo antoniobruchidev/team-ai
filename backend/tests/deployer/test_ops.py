@@ -939,3 +939,59 @@ def test_app_has_a_deployer(settings):
 
     with TestClient(create_app(settings)) as c:
         assert isinstance(c.app.state.deployer, Deployer) and c.app.state.deployer.state is c.app.state
+
+
+async def test_a_crash_during_a_stop_of_a_never_run_version_does_not_start_it(env):
+    await _build(env, _manifest())
+    env.host.beat = False
+    await _deploy(env)  # failed, healthy_version unset
+    await env.store.deployment_update("box", "app", state="stopping")  # stop claimed, then TeamAI crashed
+    await env.store.deployments_interrupted()
+    row = await env.store.deployment_get("box", "app")
+    assert row["error"] == "TeamAI stopped during the operation: stop or start it again"
+    with pytest.raises(DeployRefused) as exc:
+        await env.deployer.start("box", "app")
+    assert exc.value.problems == ["app failed: deploy or update it again"]
+
+
+async def test_stop_and_start_keep_a_prune_note(env):
+    await _deployed(env)
+    await _build(env, _manifest(2))
+
+    async def fail(verb, stdin):
+        return {"error": "permission denied"}
+
+    env.host.on["prune"] = fail
+    note = (await _update(env, 2))["error"]
+    assert note == "v1 was not removed: permission denied"
+    await env.deployer.stop("box", "app")
+    await env.deployer.start("box", "app")
+    row = await env.store.deployment_get("box", "app")
+    assert (row["state"], row["error"]) == ("deployed", note)
+
+
+async def test_push_scrubs_only_what_it_sends(env):
+    await _deployed(env)
+
+    async def fail(verb, stdin):
+        return {"error": "the disk is full"}
+
+    env.host.on["settings"] = fail
+    await env.deployer.push("box", "app", keys={"provider:openai": "sk-new-key-1"}, destinations=False,
+                            rotate_hook=False)
+    await env.deployer.settle()
+    assert (await env.store.deployment_get("box", "app"))["error"] == "the disk is full"
+    assert repr(O._Scrub(["sk-new-key-1"])) == "_Scrub(...)"
+
+
+async def test_update_counts_keys_from_the_version_that_ran(env):
+    await _deployed(env)  # v1 ran: providers openai, no secrets
+    await _build(env, _manifest(2, secrets=["NEW"]))
+    await _build(env, _manifest(3, secrets=["NEW"]))
+    await env.store.deployment_update("box", "app", state="failed", version=2)  # v2 never ran
+    _, text, ask = await O.update_plan(env.state, "box", "app", 3)
+    assert ask == ["secret:NEW"] and "Changes from v1" in text
+    inp, _, _ = await O.update_plan(env.state, "box", "app", 3)
+    with pytest.raises(DeployRefused) as exc:
+        await env.deployer.update(inp, {})
+    assert exc.value.problems == ["missing keys: secret:NEW"]

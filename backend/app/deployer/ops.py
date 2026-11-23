@@ -138,6 +138,11 @@ def _agents_provider(row: dict | None) -> str | None:
     return agents.get("provider") if isinstance(agents, dict) else None
 
 
+def _ran(row: dict) -> int:
+    """The version whose manifest counts as running: the last that sent a heartbeat, else the row's."""
+    return row.get("healthy_version") or row["version"]
+
+
 def _one_line(text: str) -> str:
     return " ".join(str(text).split())
 
@@ -155,7 +160,7 @@ async def update_plan(state, server: str, slug: str, version: int) -> tuple[Depl
         raise NotDeployed(server, slug)
     provider = _agents_provider(row)
     inp = await deploy_inputs(state, server, slug, version, agents_provider=provider)
-    running = await _manifest(state, slug, row["version"])
+    running = await _manifest(state, slug, _ran(row))
     return inp, summary(inp, running, provider), keys_to_ask(inp, running, provider)
 
 
@@ -506,7 +511,7 @@ class Deployer:
                 raise NotDeployed(server, slug)
             if row["state"] in RUNNING:
                 raise OperationRunning(server, slug)
-            running = await _manifest(self.state, slug, row["version"])
+            running = await _manifest(self.state, slug, _ran(row))
             new = keys_to_ask(inp, running, _agents_provider(row))
             _missing(keys, new)
             used = _only(keys, new)
@@ -609,7 +614,8 @@ class Deployer:
         async with self._lock(server):
             await self._server_exists(server)
             row = await self._claim(server, slug, "pushing", allowed=("deployed", "stopped"))
-        scrub = _Scrub([*keys.values(), *self._held_secrets(server, slug, row.get("instance"))])
+        scrub = _Scrub([*secret_map.values(), *provider_map.values(),  # what it sends, as deploy does
+                        *self._held_secrets(server, slug, row.get("instance"))])
 
         async def body():
             return await self._push(row, secret_map, provider_map, destinations, rotate_hook, scrub)
@@ -701,7 +707,8 @@ class Deployer:
                 raise NotDeployed(server, slug)
             if row["state"] in RUNNING:
                 raise OperationRunning(server, slug)
-            if verb == "start" and row["state"] == "failed" and row.get("error") != INTERRUPTED_SERVICE:
+            interrupted = row.get("error") == INTERRUPTED_SERVICE and bool(row.get("healthy_version"))
+            if verb == "start" and row["state"] == "failed" and not interrupted:
                 raise DeployRefused([f"{slug} failed: deploy or update it again"])
             if verb == "stop" and row["state"] == "failed":
                 end_state = "failed"  # stopped (a crash loop ends), but still failed, with its error
@@ -716,10 +723,10 @@ class Deployer:
         except BaseException:
             await asyncio.shield(store.deployment_update(server, slug, state=row["state"]))
             raise
-        if end_state == "failed":
-            await store.deployment_update(server, slug, state=end_state)
-        else:
+        if end_state != "failed" and row.get("error") == INTERRUPTED_SERVICE:  # done again: the note is moot
             await store.deployment_update(server, slug, state=end_state, error=None)
+        else:  # a prune or rollback note stays
+            await store.deployment_update(server, slug, state=end_state)
         return answer
 
     async def stop(self, server: str, slug: str) -> dict:
