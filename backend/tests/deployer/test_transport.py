@@ -190,3 +190,17 @@ async def test_a_long_ssh_error_is_clipped(bindir, tmp_path):
     with pytest.raises(T.TransportError) as e:
         await t.run(["status"])
     assert len(str(e.value)) <= T.TEXT_MAX
+
+
+async def test_tailscale_ssh_answering_port_22_says_so(bindir, tmp_path):
+    recorder(bindir, "ssh", code=255, err=(
+        'tailscale: tailnet policy does not permit you to SSH as user "team-ai"\n'
+        "Connection closed by 100.64.0.7 port 22\n"))
+    t = T.SshTransport(key_in(tmp_path), "box.example.ts.net", 22, tmp_path / "kh")
+    with pytest.raises(T.TransportError) as e:
+        await t.run(["info"])
+    assert str(e.value) == (
+        "could not reach box.example.ts.net:22: Tailscale SSH answered instead of the server's own sshd "
+        '(tailscale: tailnet policy does not permit you to SSH as user "team-ai"). '
+        "TeamAI logs in with its key through sshd: on the server run `tailscale set --ssh=false`, "
+        "or use an address where port 22 is the server's sshd")

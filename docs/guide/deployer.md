@@ -126,6 +126,8 @@ It never gets TeamAI's SSH key, the keys you paste or the connection, and it can
 | `setup is out of date` | The deploy command on the server is older than TeamAI's. | `Deploy…` stays off until you run the setup script again (`Continue setup`): `team-ai` cannot upgrade the deploy command itself. |
 | `This machine`: `not set up` | The local preparation has not run or failed. | Press `Set up this machine` and enter your password when asked. The error text shows under the row. |
 
+**Tailscale SSH.** If the server runs Tailscale SSH and you add it by its tailnet name or address, Tailscale answers port 22 on that address instead of the server's own sshd. TeamAI's key and the setup script's sshd rule are then never used, so `It matches` fails with "Tailscale SSH answered instead of the server's own sshd". Do not allow `team-ai` in your tailnet SSH policy: Tailscale SSH would give it a full shell instead of the deploy command alone. Either run `tailscale set --ssh=false` on the server (you then log in through sshd, as before), or add the server by an address where port 22 is its own sshd, then scan again.
+
 `Deploy…` is available only on a `connected` server. For a package that is `failed`, read the error and log lines on its row. `Runs` and `Remove` still work.
 
 A deploy is refused before approval if a model in the agents list was not shipped in the package, a destination that only works from this machine is used, or the server has no TeamAI address set. The dialog lists every problem, one line each. The server's Python (3.12 or newer), free disk and sandbox tools are checked when the operation runs, after you approve: a server that falls short fails the deploy at `checking`, and the row says why.

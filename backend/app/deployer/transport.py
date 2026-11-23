@@ -257,8 +257,15 @@ class SshTransport:
                     or "REMOTE HOST IDENTIFICATION HAS CHANGED" in err):
                 raise HostKeyChanged(
                     f"the host key of {_hostport(self.address, self.port)} is not the one pinned")
+            where = _hostport(self.address, self.port)
+            tailscale = next((ln.strip() for ln in err.splitlines() if ln.startswith("tailscale:")), None)
+            if tailscale:  # Tailscale SSH takes port 22 on the tailnet address: it never reaches sshd or our key
+                raise TransportError(clip(
+                    f"could not reach {where}: Tailscale SSH answered instead of the server's own sshd "
+                    f"({tailscale}). TeamAI logs in with its key through sshd: on the server run "
+                    "`tailscale set --ssh=false`, or use an address where port 22 is the server's sshd"))
             last = next((ln for ln in reversed(err.splitlines()) if ln.strip()), "")
-            raise TransportError(clip(f"could not reach {_hostport(self.address, self.port)}: {last.strip()}"))
+            raise TransportError(clip(f"could not reach {where}: {last.strip()}"))
         return res
 
 
