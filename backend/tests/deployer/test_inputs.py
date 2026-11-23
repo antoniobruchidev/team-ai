@@ -1,0 +1,234 @@
+"""What a deploy needs: the keys to paste, the destinations rewritten for the server, the port and
+instance name, and the approval text. No value of any secret ever shows in a summary or a repr."""
+
+import hashlib
+import io
+import socket
+import tarfile
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from app.deployer import inputs as I
+from app.deployer.inputs import DeployInputs, DeployRefused, deploy_inputs, summary
+from app.deployer.settings import DeploySecrets
+from app.packager.build import ROOT, archive_path
+from app.store.destinations import DestinationStore
+from app.store.runs import RunStore
+
+SECRET = "dest-secret-6f1c0e9a"
+KEY_VALUES = {"provider:openai": "sk-live-key-0d8e", "secret:WEATHER_KEY": "wk-value-77aa"}
+
+
+@pytest.fixture
+async def state(tmp_path, monkeypatch):
+    store = RunStore(tmp_path / "runs.sqlite")
+    await store.open()
+    s = SimpleNamespace(
+        run_store=store,
+        settings=SimpleNamespace(port=7440, data_dir=tmp_path / "data", tokens_dir=tmp_path / "tokens"),
+        destinations=DestinationStore(tmp_path / "tokens" / "destinations.json"),
+        deploy_secrets=DeploySecrets(tmp_path / "tokens" / "deploy-hook-secrets.json"),
+    )
+    s.info = {"ports_in_use": [22]}
+
+    async def fake_info(state, server):
+        return state.info
+
+    monkeypatch.setattr(I, "server_info", fake_info)
+    await store.deploy_server_put({"name": "box", "address": "192.0.2.10", "port": 22, "state": "connected",
+                                   "teamai_url": "http://teamai.example:7440", "helper": 1, "created_at": 1.0})
+    yield s
+    await store.close()
+
+
+def _manifest(**kw):
+    m = {
+        "slug": "app", "package_version": 1, "webhook": "app",
+        "nodes": [{"path": "a", "type": "llm_call"}, {"path": "b", "type": "webhook_post"}],
+        "services": [{"id": "weather", "sites": ["api.weather.example"]}],
+        "secrets": [], "providers": [], "destinations": [],
+        "agents": {"steps": [], "boxes": [], "profiles": [], "actions_offered": []},
+    }
+    m.update(kw)
+    return m
+
+
+async def _build(state, manifest, models=("openai",)):
+    slug, version = manifest["slug"], manifest["package_version"]
+    target = archive_path(state.settings.data_dir, slug, version)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    data = yaml.safe_dump({"providers": {p: {"kind": "openai"} for p in models}, "models": []}).encode()
+    with tarfile.open(target, "w:gz") as tar:
+        info = tarfile.TarInfo(f"{ROOT}/config/models.yaml")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    await state.run_store.package_add(SimpleNamespace(slug=slug, version=version, revision=1, built_at=1.0,
+                                                      size=target.stat().st_size, manifest=manifest))
+
+
+async def _refused(coro) -> list[str]:
+    with pytest.raises(DeployRefused) as exc:
+        await coro
+    return exc.value.problems
+
+
+async def test_keys_list(state):
+    await _build(state, _manifest(providers=["openai", "anthropic"], secrets=["WEATHER_KEY"],
+                                  agents={"steps": ["s"], "boxes": [], "profiles": [], "actions_offered": []}),
+                 models=("openai", "mistral"))
+    inp = await deploy_inputs(state, "box", "app", 1, agents_provider="mistral")
+    assert inp.keys_needed == ["provider:anthropic", "provider:mistral", "provider:openai", "secret:WEATHER_KEY"]
+    assert inp.agent_providers == ["mistral", "openai"]
+    inp = await deploy_inputs(state, "box", "app", 1, agents_provider="openai")  # de-duplicated
+    assert inp.keys_needed == ["provider:anthropic", "provider:openai", "secret:WEATHER_KEY"]
+
+
+async def test_no_agents_no_agent_providers(state):
+    await _build(state, _manifest(providers=["openai"]))
+    inp = await deploy_inputs(state, "box", "app", 1, agents_provider="openai")
+    assert inp.agent_providers == []
+    assert inp.keys_needed == ["provider:openai"]
+
+
+async def test_agents_need_a_shipped_provider(state):
+    await _build(state, _manifest(agents={"steps": [], "boxes": ["x"], "profiles": [], "actions_offered": []}))
+    assert len(await _refused(deploy_inputs(state, "box", "app", 1))) == 1
+    problems = await _refused(deploy_inputs(state, "box", "app", 1, agents_provider="ghost"))
+    assert len(problems) == 1 and "ghost" in problems[0]
+
+
+async def test_no_such_build(state):
+    problems = await _refused(deploy_inputs(state, "box", "app", 3))
+    assert len(problems) == 1 and "v3" in problems[0]
+
+
+async def test_missing_destination_refused(state):
+    await _build(state, _manifest(destinations=["ghost"]))
+    assert await _refused(deploy_inputs(state, "box", "app", 1)) == [
+        "destination ghost: not in Settings → Webhooks → Destinations"]
+
+
+async def test_teamai_own_destination_is_rewritten(state):
+    state.destinations.put("me", "http://127.0.0.1:7440/hooks/inbox?x=1", SECRET)
+    state.destinations.put("host", f"http://{socket.gethostname()}:7440/hooks/two", SECRET)
+    state.destinations.put("far", "https://hooks.example/in", SECRET)
+    await _build(state, _manifest(destinations=["far", "host", "me"]))
+    inp = await deploy_inputs(state, "box", "app", 1)
+    assert inp.destinations == {
+        "me": {"url": "http://teamai.example:7440/hooks/inbox?x=1", "secret": SECRET},
+        "host": {"url": "http://teamai.example:7440/hooks/two", "secret": SECRET},
+        "far": {"url": "https://hooks.example/in", "secret": SECRET},
+    }
+    local = await deploy_inputs(state, "local", "app", 1)
+    assert local.destinations["me"]["url"] == "http://127.0.0.1:7440/hooks/inbox?x=1"
+
+
+async def test_other_local_destination_refused(state):
+    state.destinations.put("lan", "http://192.168.1.5:9000/in", SECRET)
+    state.destinations.put("otherport", "http://127.0.0.1:9999/in", SECRET)
+    await _build(state, _manifest(destinations=["lan", "otherport"]))
+    assert await _refused(deploy_inputs(state, "box", "app", 1)) == [
+        "destination lan: 192.168.1.5 is reachable only from this machine",
+        "destination otherport: 127.0.0.1 is reachable only from this machine",
+    ]
+    assert (await deploy_inputs(state, "local", "app", 1)).destinations["lan"]["url"] == "http://192.168.1.5:9000/in"
+
+
+async def test_tailnet_destination_kept_for_a_tailnet_server(state):
+    state.destinations.put("tn", "https://sink.example.ts.net/in", SECRET)
+    state.destinations.put("cg", "http://100.100.1.2:8080/in", SECRET)
+    await _build(state, _manifest(destinations=["cg", "tn"]))
+    assert len(await _refused(deploy_inputs(state, "box", "app", 1))) == 2
+    await state.run_store.deploy_server_update("box", address="box.example.ts.net")
+    inp = await deploy_inputs(state, "box", "app", 1)
+    assert inp.destinations["tn"]["url"] == "https://sink.example.ts.net/in"
+    await state.run_store.deploy_server_update("box", address="100.64.0.7")
+    inp = await deploy_inputs(state, "box", "app", 1)
+    assert inp.destinations["cg"]["url"] == "http://100.100.1.2:8080/in"
+
+
+async def test_missing_teamai_url_refused(state):
+    await state.run_store.deploy_server_update("box", teamai_url=None)
+    state.destinations.put("me", "http://localhost:7440/hooks/inbox", SECRET)
+    await _build(state, _manifest(destinations=["me"]))
+    assert await _refused(deploy_inputs(state, "box", "app", 1)) == [
+        "server box: set TeamAI's address for this server first"]
+
+
+async def test_unknown_server_refused(state):
+    await _build(state, _manifest())
+    assert len(await _refused(deploy_inputs(state, "nobox", "app", 1))) == 1
+
+
+async def test_port_skips_used_ones(state):
+    await _build(state, _manifest())
+    await state.run_store.deployment_put({"server": "box", "slug": "other", "version": 1, "port": 7450,
+                                          "state": "deployed"})
+    await state.run_store.deployment_put({"server": "elsewhere", "slug": "x", "version": 1, "port": 7452,
+                                          "state": "deployed"})
+    state.info = {"ports_in_use": [22, 7451]}
+    inp = await deploy_inputs(state, "box", "app", 1)
+    assert inp.port == 7452
+    await state.run_store.deployment_put({"server": "box", "slug": "app", "version": 1, "port": 7460,
+                                          "state": "deployed"})
+    state.info = {"ports_in_use": [7460]}  # its own running service listens there
+    assert (await deploy_inputs(state, "box", "app", 1)).port == 7460
+
+
+async def test_instance_name_and_hook_secret(state):
+    await _build(state, _manifest())
+    inp = await deploy_inputs(state, "box", "app", 1)
+    assert inp.instance == "box-app"
+    assert inp.hook_secret_new is True
+    state.deploy_secrets.set("box/app", "s")
+    assert (await deploy_inputs(state, "box", "app", 1)).hook_secret_new is False
+
+
+async def test_long_instance_name_hashed(state):
+    await state.run_store.deploy_server_put({"name": "a-long-server-nm", "address": "192.0.2.11", "port": 22,
+                                             "state": "connected", "teamai_url": None, "helper": 1,
+                                             "created_at": 1.0})
+    await _build(state, _manifest(slug="a-rather-long-package-slug"))
+    inp = await deploy_inputs(state, "a-long-server-nm", "a-rather-long-package-slug", 1)
+    digest = hashlib.sha256(b"a-long-server-nm/a-rather-long-package-slug").hexdigest()[:8]
+    assert inp.instance == f"a-long-ser-{digest}"
+    assert len(inp.instance) <= 24
+
+
+async def test_summary_lists_changes(state):
+    old = _manifest(nodes=[{"path": "a", "type": "llm_call"}, {"path": "gone", "type": "text"}],
+                    services=[{"id": "weather", "sites": ["api.weather.example", "old.example"]}],
+                    providers=["openai"], secrets=["OLD_KEY"])
+    state.destinations.put("far", "https://hooks.example/in", SECRET)
+    await _build(state, _manifest(package_version=2, providers=["openai"], secrets=["WEATHER_KEY"],
+                                  destinations=["far"],
+                                  services=[{"id": "weather", "sites": ["api.weather.example", "new.example"]}]))
+    inp = await deploy_inputs(state, "box", "app", 2)
+    text = summary(inp, old)
+    lines = text.splitlines()
+    assert "server: box (192.0.2.10)" in lines
+    assert "package: app v2" in lines
+    assert "sites: api.weather.example, new.example" in lines
+    assert "keys: provider:openai, secret:WEATHER_KEY" in lines
+    assert "destinations: far (hooks.example)" in lines
+    changes = lines[lines.index("Changes from v1:"):]
+    assert "nodes added: b (webhook_post)" in " | ".join(changes)
+    assert any(line.strip() == "nodes removed: gone (text)" for line in changes)
+    assert any(line.strip() == "sites added: new.example" for line in changes)
+    assert any(line.strip() == "sites removed: old.example" for line in changes)
+    assert any(line.strip() == "keys added: secret:WEATHER_KEY" for line in changes)
+    assert any(line.strip() == "keys removed: secret:OLD_KEY" for line in changes)
+    assert "Changes from" not in summary(inp, None)
+
+
+async def test_summary_has_no_secret_values(state):
+    state.destinations.put("far", "https://hooks.example/in", SECRET)
+    await _build(state, _manifest(providers=["openai"], secrets=["WEATHER_KEY"], destinations=["far"]))
+    inp = await deploy_inputs(state, "box", "app", 1)
+    inp.keys.update(KEY_VALUES)
+    for text in (str(inp), repr(inp), summary(inp, None), summary(inp, _manifest())):
+        for value in (SECRET, *KEY_VALUES.values()):
+            assert value not in text
+    assert "far" in repr(inp) and "provider:openai" in repr(inp)
