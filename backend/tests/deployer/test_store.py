@@ -1,11 +1,15 @@
 """Servers and deployments in the store, and the deployer's settings files."""
 
+import asyncio
 import stat
 
 import pytest
 
 from app.deployer.settings import DeployerSettings, DeploySecrets
+from app.main import create_app
 from app.store.runs import RunStore
+from app.store.webhook_secrets import WebhookSecrets
+from fastapi.testclient import TestClient
 
 
 @pytest.fixture
@@ -31,11 +35,10 @@ async def test_server_round_trip(store):
     assert await store.deploy_server_get("box") is None
     await store.deploy_server_put(_server())
     await store.deploy_server_put(_server("alpha"))
-    assert (await store.deploy_server_get("box"))["address"] == "192.0.2.10"
+    assert await store.deploy_server_get("box") == _server()
     assert [s["name"] for s in await store.deploy_servers_list()] == ["alpha", "box"]
     await store.deploy_server_update("box", state="connected", fingerprint="SHA256:x")
-    got = await store.deploy_server_get("box")
-    assert (got["state"], got["fingerprint"]) == ("connected", "SHA256:x")
+    assert await store.deploy_server_get("box") == _server(state="connected", fingerprint="SHA256:x")
     with pytest.raises(ValueError):
         await store.deploy_server_update("box", bogus="x")
     assert await store.deploy_server_delete("box") is True
@@ -46,14 +49,16 @@ async def test_deployment_round_trip(store):
     await store.deployment_put(_dep(slug="b"))
     await store.deployment_put(_dep(slug="a"))
     await store.deployment_put(_dep(server="aaa", slug="z"))
-    got = await store.deployment_get("box", "a")
-    assert got["agents"] == {"provider": "p", "model": "m"} and got["log"] == ["a"]
-    assert got["listen_tailnet"] == 0
+    assert await store.deployment_get("box", "a") == _dep(slug="a", listen_tailnet=0)
     assert [(d["server"], d["slug"]) for d in await store.deployments_list()] == [("aaa", "z"), ("box", "a"), ("box", "b")]
     assert [d["slug"] for d in await store.deployments_list("box")] == ["a", "b"]
     await store.deployment_update("box", "a", state="updating", step="copy", log=["a", "b"], listen_tailnet=True)
     got = await store.deployment_get("box", "a")
-    assert (got["state"], got["step"], got["log"], got["listen_tailnet"]) == ("updating", "copy", ["a", "b"], 1)
+    assert got["updated_at"] > 5.0  # refreshed when not given
+    got["updated_at"] = 5.0
+    assert got == _dep(slug="a", state="updating", step="copy", log=["a", "b"], listen_tailnet=1)
+    await store.deployment_update("box", "a", updated_at=7.0)
+    assert (await store.deployment_get("box", "a"))["updated_at"] == 7.0
     with pytest.raises(ValueError):
         await store.deployment_update("box", "a", bogus="x")
     assert await store.deployment_delete("box", "a") is True
@@ -110,3 +115,35 @@ def test_deploy_secrets_keyed_by_server_and_slug(tmp_path):
     assert secrets.get("box/app") == "s3" and secrets.get("box/other") is None
     secrets.delete("box/app")
     assert secrets.get("box/app") is None
+
+
+def test_corrupt_settings_file_reads_as_off(tmp_path):
+    path = tmp_path / "deployer.json"
+    path.write_text("{not json")
+    assert DeployerSettings(path).listener() == {"enabled": False, "port": None}
+    path.write_text("[1]")
+    assert DeployerSettings(path).listener() == {"enabled": False, "port": None}
+
+
+def test_one_private_writer(tmp_path):
+    from app.store.private_file import write_private_json
+    path = tmp_path / "d" / "x.json"
+    write_private_json(path, {"a": 1})
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    WebhookSecrets(tmp_path / "w.json").set("n", "v")
+    assert stat.S_IMODE((tmp_path / "w.json").stat().st_mode) == 0o600
+
+
+def test_start_fails_deployments_left_in_flight(settings):
+    async def seed():
+        s = RunStore(settings.data_dir / "runs.sqlite")
+        await s.open()
+        await s.deployment_put(_dep(slug="mid", state="deploying"))
+        await s.deployment_put(_dep(slug="ok", state="deployed"))
+        await s.close()
+    asyncio.run(seed())
+    with TestClient(create_app(settings)) as c:
+        got = c.portal.call(c.app.state.run_store.deployment_get, "box", "mid")
+        ok = c.portal.call(c.app.state.run_store.deployment_get, "box", "ok")
+    assert (got["state"], got["error"]) == ("failed", "TeamAI stopped during the operation")
+    assert ok["state"] == "deployed"

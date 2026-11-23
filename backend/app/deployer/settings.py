@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from pathlib import Path
 
+from app.store.private_file import write_private_json
 from app.store.webhook_secrets import WebhookSecrets
 
 
@@ -17,9 +16,11 @@ class DeployerSettings:
         self.path = path
 
     def _read(self) -> dict:
-        if not self.path.is_file():
+        try:
+            data = json.loads(self.path.read_text())
+        except (OSError, ValueError):  # missing or corrupt: read at startup, so it must not raise
             return {}
-        return json.loads(self.path.read_text())
+        return data if isinstance(data, dict) else {}
 
     def listener(self) -> dict:
         data = self._read().get("listener") or {}
@@ -28,15 +29,7 @@ class DeployerSettings:
     def set_listener(self, enabled: bool, port: int | None) -> None:
         data = self._read()
         data["listener"] = {"enabled": bool(enabled), "port": port}
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")  # mkstemp makes it 600
-        try:
-            with os.fdopen(fd, "w") as f:
-                f.write(json.dumps(data, indent=2, sort_keys=True))
-            os.replace(tmp, self.path)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        write_private_json(self.path, data)
 
 
 class DeploySecrets(WebhookSecrets):

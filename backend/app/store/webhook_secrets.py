@@ -1,7 +1,7 @@
 import json
-import os
-import tempfile
 from pathlib import Path
+
+from app.store.private_file import write_private_json
 
 
 class WebhookSecrets:
@@ -16,15 +16,7 @@ class WebhookSecrets:
         return json.loads(self.path.read_text())
 
     def _write(self, data: dict[str, str]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")  # mkstemp makes it 600
-        try:
-            with os.fdopen(fd, "w") as f:
-                f.write(json.dumps(data, indent=2, sort_keys=True))
-            os.replace(tmp, self.path)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        write_private_json(self.path, data)
 
     def get(self, name: str) -> str | None:
         return self._read().get(name)
