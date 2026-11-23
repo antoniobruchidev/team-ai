@@ -176,6 +176,7 @@ async def env(tmp_path, monkeypatch):
         destinations=DestinationStore(tokens / "destinations.json"),
         deploy_secrets=DeploySecrets(tokens / "deploy-hook-secrets.json"),
         package_secrets=WebhookSecrets(tokens / "package-secrets.json"),
+        webhook_secrets=WebhookSecrets(tokens / "webhook-secrets.json"),
         package_instances_lock=asyncio.Lock(),
         deploy_server_locks={},
         wake=Wake(), escalations=Bot(),

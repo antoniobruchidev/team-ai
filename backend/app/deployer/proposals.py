@@ -277,13 +277,22 @@ def kinds(state) -> dict:
 async def used_by(state, *, destination: str | None = None, webhook: str | None = None) -> str | None:
     """`<server>/<slug>` of a deployment whose package posts to `destination`, or to TeamAI's
     webhook `webhook` through one of its destinations; None when none does."""
+    found = await users(state, destination=destination, webhook=webhook)
+    return found[0] if found else None
+
+
+async def users(state, *, destination: str | None = None, webhook: str | None = None) -> list[str]:
+    """`<server>/<slug>` of every deployment that posts to `destination`, or to `webhook`."""
+    out: list[str] = []
     for row in await state.run_store.deployments_list():
         names: set[str] = set()
         for n in {row["version"], row.get("healthy_version")} - {None}:
             record = await state.run_store.package_get(row["slug"], n)
             names |= set((record or {}).get("manifest", {}).get("destinations") or [])
+        who = f"{row['server']}/{row['slug']}"
         if destination is not None and destination in names:
-            return f"{row['server']}/{row['slug']}"
+            out.append(who)
+            continue
         if webhook is not None:
             for name in names:
                 dest = state.destinations.get(name)
@@ -292,5 +301,6 @@ async def used_by(state, *, destination: str | None = None, webhook: str | None 
                 except ValueError:
                     path = ""
                 if path.rstrip("/") == f"/hooks/{webhook}":
-                    return f"{row['server']}/{row['slug']}"
-    return None
+                    out.append(who)
+                    break
+    return out

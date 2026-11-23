@@ -36,8 +36,9 @@ def parse_body(raw: bytes) -> Any:
     return json.loads(raw, parse_constant=_not_json)
 
 
-def signed(get_secret: Callable[[], str | None], request: Request, raw: bytes) -> bool:
-    """True when the headers carry a fresh timestamp and the signature of raw under the secret.
+def signed(get_secret: Callable[[], str | list[str] | None], request: Request, raw: bytes) -> bool:
+    """True when the headers carry a fresh timestamp and the signature of raw under the secret, or
+    under one of the secrets when get_secret gives a list (a rotated webhook's grace).
     get_secret is called only once the header and timestamp checks pass, so a junk post never reads
     the secret store; a missing or empty secret fails closed."""
     timestamp = request.headers.get("x-teamai-timestamp")
@@ -48,13 +49,15 @@ def signed(get_secret: Callable[[], str | None], request: Request, raw: bytes) -
         return False
     if abs(time.time() - int(timestamp)) > WEBHOOK_SKEW_S:
         return False
-    secret = get_secret()
-    if not secret:
+    got = get_secret()
+    candidates = [s for s in ([got] if got is None or isinstance(got, str) else got) if s]
+    if not candidates:
         return False
     prefix, _, hexpart = signature.partition("=")
-    given = f"{prefix}={hexpart.lower()}"  # upper-case hex is the same signature
+    given = f"{prefix}={hexpart.lower()}".encode("latin-1")  # upper-case hex is the same signature
     # header values arrive latin-1 decoded: compare bytes, so any value compares without raising
-    return hmac.compare_digest(sign(secret, timestamp, raw).encode(), given.encode("latin-1"))
+    matches = [hmac.compare_digest(sign(s, timestamp, raw).encode(), given) for s in candidates]
+    return any(matches)
 
 
 def take(taken: dict, name: str, request: Request) -> bool:

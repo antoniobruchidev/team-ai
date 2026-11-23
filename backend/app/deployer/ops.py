@@ -654,6 +654,8 @@ class Deployer:
                 body["hook_secrets"] = {manifest.get("webhook") or slug: hook}
             if body:
                 await self._settings(t, server, slug, body, scrub)
+            if destinations:  # it holds every destination's current secret: a rotated webhook's grace ends for it
+                self.state.webhook_secrets.pushed(f"{server}/{slug}")
             if hook is not None:
                 self.state.deploy_secrets.set(f"{server}/{slug}", hook)
         except (_Failed, DeployRefused) as exc:
@@ -700,6 +702,7 @@ class Deployer:
         if row.get("instance"):
             await delete_instance(self.state, row["instance"])
         self.state.deploy_secrets.delete(f"{server}/{slug}")
+        self.state.webhook_secrets.pushed(f"{server}/{slug}")  # it posts nothing any more
         await store.deployment_delete(server, slug)
         return True, None, n
 

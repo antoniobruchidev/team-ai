@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 from app.api.identity import Principal, require_owner
 from app.deployer import servers as S
 from app.deployer.inputs import DeployRefused, deploy_inputs, summary
+from app.deployer.listener import PORT_MAX, PORT_MIN, PortInUse
 from app.deployer.ops import NotDeployed, OperationRunning, update_plan
 from app.deployer.proposals import AgentsChoice, needs_approval
 from app.deployer.transport import TransportError, check_address
@@ -293,6 +294,44 @@ async def deployments(request: Request, p: Principal = Depends(require_owner)) -
         health = await store.package_instance_get(row["instance"]) if row.get("instance") else None
         out.append({**row, "health": health})
     return out
+
+
+class ListenerBody(BaseModel):
+    enabled: bool
+    port: int | None = Field(default=None, ge=PORT_MIN, le=PORT_MAX)
+
+
+def _listener(state) -> dict:
+    wanted = state.deployer_settings.listener()
+    return {**wanted, "running": state.server_listener.running}
+
+
+@router.get("/listener")
+async def get_listener(request: Request, p: Principal = Depends(require_owner)) -> dict:
+    """The listener for servers: whether it is on, its port, and whether it is bound right now."""
+    return _listener(request.app.state)
+
+
+@router.put("/listener")
+async def put_listener(body: ListenerBody, request: Request, p: Principal = Depends(require_owner)) -> dict:
+    """On binds 0.0.0.0:<port> (or moves there) at once; off closes the socket. Kept for the next start."""
+    state = request.app.state
+    listener = state.server_listener
+    if body.enabled:
+        if body.port is None:
+            raise HTTPException(422, "the listener needs a port")
+        if body.port == state.settings.port:
+            raise HTTPException(422, f"port {body.port} is TeamAI's own")
+        try:
+            await listener.start(body.port)
+        except PortInUse as exc:
+            raise HTTPException(409, str(exc)) from None
+        state.deployer_settings.set_listener(True, body.port)
+    else:
+        await listener.stop()
+        port = body.port if body.port is not None else state.deployer_settings.listener()["port"]
+        state.deployer_settings.set_listener(False, port)
+    return _listener(state)
 
 
 @router.get("/preview")

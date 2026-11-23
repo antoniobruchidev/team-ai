@@ -14,6 +14,7 @@ from app.api import agent, agent_profiles, agent_steps, boxes, build, codespaces
 from app.api.identity import principal
 from app.deployer.ops import Deployer
 from app.deployer.proposals import kinds as deploy_kinds
+from app.deployer.listener import ServerListener
 from app.deployer.settings import DeployerSettings, DeploySecrets
 from app.deployer.transport import DeployKey
 from app.config import Settings, get_settings
@@ -358,7 +359,9 @@ async def lifespan(app: FastAPI):
             reaper = asyncio.create_task(
                 codespace_lifecycle.run_loop(app.state.codespaces, app.state.tickets, since=process_start))
             watcher.start()
+            await app.state.server_listener.restore(app.state.deployer_settings)  # a busy port only logs
             yield
+            await app.state.server_listener.stop()  # no post from a server while the rest shuts down
             await app.state.operator.shutdown()
             app.state.workflow_bus.publish_all({"type": "eof"})
             await app.state.run_manager.shutdown()
@@ -382,6 +385,7 @@ async def lifespan(app: FastAPI):
             await _cancel(resend)
             await _cancel(box_flush)
     finally:
+        await app.state.server_listener.stop()  # again on a failed start: idempotent
         proxy_server = getattr(app.state, "proxy_server", None)
         if proxy_server is not None:
             await proxy_server.stop()
@@ -414,6 +418,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.deploy_key = DeployKey(app.state.settings.tokens_dir / "deploy")
     app.state.deployer_settings = DeployerSettings(app.state.settings.tokens_dir / "deployer.json")
     app.state.deploy_secrets = DeploySecrets(app.state.settings.tokens_dir / "deploy-hook-secrets.json")
+    app.state.server_listener = ServerListener(app.state)  # off until the owner turns it on (deployer/listener.py)
     app.state.deploy_server_locks = {}  # one wizard step at a time per server (deployer/servers.py)
     app.state.deployer = Deployer(app.state)  # deploy operations; wake and escalations are read when one ends
     app.state.destinations = DestinationStore(app.state.settings.tokens_dir / "destinations.json")

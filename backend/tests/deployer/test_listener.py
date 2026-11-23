@@ -1,0 +1,367 @@
+"""The listener for servers: a second HTTP server on 0.0.0.0:<port> that serves only the two signed
+routes, off by default, bound and unbound from the Deployed tab without a restart; and the rotation
+grace that keeps a rotated TeamAI webhook secret valid until every deployment posting to it is pushed."""
+
+import json
+import socket
+import time
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from app.config import Settings
+from app.deployer.listener import ServerListener, sub_app
+from app.deployer.settings import DeployerSettings
+from app.hooks_common import signed
+from app.main import create_app
+from app.store.webhook_secrets import WebhookSecrets
+from app.webhooks import WEBHOOK_MAX_BYTES, sign
+from fastapi.testclient import TestClient
+from tests.api.runs_helpers import save
+from tests.deployer.test_ops import _build, _deploy, _forget, _manifest, env  # noqa: F401 - env is a fixture
+
+HOOK = {"id": "hook", "type": "webhook_input", "config": {}}
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("0.0.0.0", 0))
+        return s.getsockname()[1]
+
+
+def _signed(secret: str, raw: bytes) -> dict:
+    ts = str(int(time.time()))
+    return {"X-TeamAI-Timestamp": ts, "X-TeamAI-Signature": sign(secret, ts, raw),
+            "Content-Type": "application/json"}
+
+
+def _hook(client, name="orders") -> str:
+    save(client, "Flow", [HOOK], [])
+    r = client.put(f"/api/webhooks/{name}", json={"slug": "flow", "enabled": True})
+    assert r.status_code == 200, r.text
+    return r.json()["secret"]
+
+
+def _on(client, port: int, enabled: bool = True):
+    return client.put("/api/deployer/listener", json={"enabled": enabled, "port": port})
+
+
+def _refused(port: int) -> bool:
+    try:
+        httpx.get(f"http://127.0.0.1:{port}/", timeout=2)
+    except httpx.ConnectError:
+        return True
+    return False
+
+
+# --------------------------------------------------------------------------------------- the sub-app
+
+def test_only_two_routes():
+    app = sub_app(SimpleNamespace())
+    from app.api import hooks, package_health
+
+    assert [r.original_router for r in app.routes] == [hooks.router, package_health.router]
+    paths = {(r.path, tuple(sorted(r.methods))) for inc in app.routes for r in inc.original_router.routes}
+    assert paths == {("/hooks/{name}", ("POST",)), ("/package-health/{name}", ("POST",))}
+    assert app.openapi_url is None and app.docs_url is None and app.redoc_url is None
+
+
+def test_off_by_default(client):
+    assert client.get("/api/deployer/listener").json() == {"enabled": False, "port": None, "running": False}
+    assert client.app.state.server_listener.running is False
+
+
+# ---------------------------------------------------------------------------------- a real listener
+
+def test_listener_takes_a_signed_hook_post(client):
+    secret = _hook(client)
+    port = _free_port()
+    r = _on(client, port)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"enabled": True, "port": port, "running": True}
+    base = f"http://127.0.0.1:{port}"
+    raw = json.dumps({"order": 7}).encode()
+    r = httpx.post(f"{base}/hooks/orders", content=raw, headers=_signed(secret, raw))
+    assert r.status_code == 202, r.text
+    assert "run_id" in r.json()
+    assert "server" not in r.headers
+    gone = httpx.get(f"{base}/")
+    assert gone.status_code == 404
+    assert httpx.get(f"{base}/api/workflows").status_code == 404
+    _on(client, port, False)
+
+
+def test_every_other_path_is_the_same_tiny_404(client):
+    _hook(client)
+    port = _free_port()
+    assert _on(client, port).status_code == 200
+    base = f"http://127.0.0.1:{port}"
+    owner = {"Authorization": client.headers["Authorization"]}
+    first = httpx.get(f"{base}/")
+    assert first.status_code == 404 and len(first.content) < 40
+    for method, path in [("GET", "/"), ("GET", "/api/workflows"), ("GET", "/api/deployer/listener"),
+                         ("PUT", "/api/deployer/listener"), ("GET", "/docs"), ("GET", "/openapi.json"),
+                         ("GET", "/redoc"), ("GET", "/healthz"), ("GET", "/assets/index.js"),
+                         ("GET", "/index.html"), ("GET", "/login"), ("POST", "/login"), ("GET", "/ws"),
+                         ("GET", "/hooks/orders"), ("PUT", "/hooks/orders"), ("DELETE", "/hooks/orders"),
+                         ("OPTIONS", "/hooks/orders"), ("HEAD", "/package-health/x"),
+                         ("POST", "/hooks/orders/extra"), ("POST", "/hooks/"), ("POST", "/hooks"),
+                         ("POST", "/api/webhooks/orders/rotate"), ("POST", "//hooks/orders"),
+                         ("POST", "/package-health"), ("POST", "/HOOKS/orders")]:
+        r = httpx.request(method, base + path, headers=owner, cookies={"harness_session": "x"})
+        assert r.status_code == 404, (method, path, r.status_code)
+        if method != "HEAD":
+            assert r.content == first.content, (method, path)
+        assert "set-cookie" not in r.headers
+    _on(client, port, False)
+
+
+def test_owner_token_and_cookies_do_not_sign_a_post(client):
+    _hook(client)
+    port = _free_port()
+    assert _on(client, port).status_code == 200
+    r = httpx.post(f"http://127.0.0.1:{port}/hooks/orders", content=b"{}",
+                   headers={"Authorization": client.headers["Authorization"], "Content-Type": "application/json"},
+                   cookies={"harness_session": "x"})
+    assert r.status_code == 401
+    r = httpx.post(f"http://127.0.0.1:{port}/package-health/nobody", content=b"{}",
+                   headers={"Authorization": client.headers["Authorization"]})
+    assert r.status_code == 404  # no such instance: the route's own answer, no token makes it one
+    _on(client, port, False)
+
+
+def test_a_body_past_the_cap_is_refused_before_it_is_read(client):
+    secret = _hook(client)
+    port = _free_port()
+    assert _on(client, port).status_code == 200
+    base = f"http://127.0.0.1:{port}"
+    raw = b"[" + b"1," * (WEBHOOK_MAX_BYTES // 2) + b"1]"
+    r = httpx.post(f"{base}/hooks/orders", content=raw, headers=_signed(secret, raw))
+    assert r.status_code == 413
+    # a claimed length past the cap is answered from the header alone
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        s.sendall(b"POST /package-health/x HTTP/1.1\r\nHost: a\r\nContent-Length: 999999999\r\n\r\n")
+        head = s.recv(200)
+    assert head.startswith(b"HTTP/1.1 413")
+    # a chunked body with no length is cut at the route's cap as on the main app
+    def chunks():
+        for _ in range(WEBHOOK_MAX_BYTES // 1024 + 2):
+            yield b"x" * 1024
+
+    r = httpx.post(f"{base}/hooks/orders", content=chunks(), headers=_signed(secret, b""))
+    assert r.status_code == 413
+    _on(client, port, False)
+
+
+def test_off_closes_the_socket_and_a_new_port_rebinds(client):
+    secret = _hook(client)
+    port, other = _free_port(), _free_port()
+    assert _on(client, port).status_code == 200
+    assert not _refused(port)
+    r = _on(client, port, False)
+    assert r.status_code == 200 and r.json() == {"enabled": False, "port": port, "running": False}
+    assert _refused(port)
+    assert _on(client, port).status_code == 200
+    r = _on(client, other)
+    assert r.status_code == 200 and r.json()["port"] == other
+    assert _refused(port)
+    raw = b"{}"
+    assert httpx.post(f"http://127.0.0.1:{other}/hooks/orders", content=raw,
+                      headers=_signed(secret, raw)).status_code == 202
+    assert DeployerSettings(client.app.state.settings.tokens_dir / "deployer.json").listener() == {
+        "enabled": True, "port": other}
+    _on(client, other, False)
+
+
+def test_port_in_use_409(client):
+    port = _free_port()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as holder:
+        holder.bind(("0.0.0.0", port))
+        holder.listen()
+        r = _on(client, port)
+        assert r.status_code == 409
+        assert r.json()["detail"] == f"port {port} is in use"
+        assert client.get("/healthz").status_code == 200  # TeamAI keeps running
+        assert client.get("/api/deployer/listener").json() == {"enabled": False, "port": None, "running": False}
+
+
+def test_a_busy_new_port_keeps_the_old_one(client):
+    port, busy = _free_port(), _free_port()
+    assert _on(client, port).status_code == 200
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as holder:
+        holder.bind(("0.0.0.0", busy))
+        holder.listen()
+        assert _on(client, busy).status_code == 409
+    assert not _refused(port)
+    assert client.get("/api/deployer/listener").json() == {"enabled": True, "port": port, "running": True}
+    _on(client, port, False)
+
+
+@pytest.mark.parametrize("body", [{"enabled": True, "port": 80}, {"enabled": True, "port": 70000},
+                                  {"enabled": True, "port": None}, {"enabled": True, "port": 7440}])
+def test_bad_ports_are_refused(client, body):
+    client.app.state.settings.port = 7440
+    r = client.put("/api/deployer/listener", json=body)
+    assert r.status_code == 422, r.text
+    assert client.app.state.server_listener.running is False
+
+
+def test_only_the_owner_sets_it(client, operator):
+    assert operator.put("/api/deployer/listener", json={"enabled": True, "port": _free_port()}).status_code == 403
+    assert client.app.state.server_listener.running is False
+
+
+def test_setting_restored_on_start(settings):
+    port = _free_port()
+    DeployerSettings(settings.tokens_dir / "deployer.json").set_listener(True, port)
+    with TestClient(create_app(settings)) as c:
+        assert c.app.state.server_listener.running is True
+        assert httpx.get(f"http://127.0.0.1:{port}/").status_code == 404
+    assert _refused(port)  # stopped with TeamAI
+
+
+def test_a_busy_port_at_start_does_not_stop_teamai(settings):
+    port = _free_port()
+    DeployerSettings(settings.tokens_dir / "deployer.json").set_listener(True, port)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as holder:
+        holder.bind(("0.0.0.0", port))
+        holder.listen()
+        with TestClient(create_app(settings)) as c:
+            c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+            assert c.get("/healthz").status_code == 200
+            assert c.get("/api/deployer/listener").json() == {"enabled": True, "port": port, "running": False}
+
+
+@pytest.mark.parametrize("text", ["not json", json.dumps({"listener": {"enabled": True, "port": "x"}}),
+                                  json.dumps({"listener": {"enabled": True, "port": 80}})])
+def test_a_corrupt_setting_starts_nothing(settings, text):
+    settings.tokens_dir.mkdir(parents=True, exist_ok=True)
+    (settings.tokens_dir / "deployer.json").write_text(text)
+    with TestClient(create_app(settings)) as c:
+        assert c.app.state.server_listener.running is False
+
+
+async def test_listener_stop_when_never_started_is_harmless():
+    listener = ServerListener(SimpleNamespace())
+    await listener.stop()
+    assert listener.running is False
+
+
+# ------------------------------------------------------------------------------------ rotation grace
+
+def _accepts(secrets: WebhookSecrets, name: str, secret: str) -> bool:
+    raw = b"{}"
+    request = SimpleNamespace(headers={k.lower(): v for k, v in _signed(secret, raw).items()})
+    return signed(lambda: secrets.accepted(name), request, raw)
+
+
+def test_rotation_without_deployments_has_no_grace(tmp_path):
+    secrets = WebhookSecrets(tmp_path / "webhook-secrets.json")
+    secrets.set("orders", "old-secret-1")
+    new = secrets.rotate("orders", [])
+    assert new != "old-secret-1"
+    assert _accepts(secrets, "orders", new) and not _accepts(secrets, "orders", "old-secret-1")
+
+
+def test_rotating_twice_keeps_what_each_deployment_holds(tmp_path):
+    secrets = WebhookSecrets(tmp_path / "webhook-secrets.json")
+    secrets.set("orders", "s1")
+    s2 = secrets.rotate("orders", ["box/a"])
+    secrets.pushed("box/a")
+    s3 = secrets.rotate("orders", ["box/a", "box/b"])  # both now hold s2
+    assert secrets.accepted("orders")[0] == s3
+    assert _accepts(secrets, "orders", s2)  # box/a was pushed s2, box/b holds s2
+    assert not _accepts(secrets, "orders", "s1")
+    secrets.pushed("box/a")
+    secrets.pushed("box/b")
+    assert secrets.accepted("orders") == [s3]
+
+
+def test_deleting_a_webhook_drops_its_grace(tmp_path):
+    secrets = WebhookSecrets(tmp_path / "webhook-secrets.json")
+    secrets.set("orders", "s1")
+    secrets.rotate("orders", ["box/a"])
+    secrets.delete("orders")
+    assert secrets.accepted("orders") == []
+    secrets.set("orders", "s9")
+    assert secrets.accepted("orders") == ["s9"]
+
+
+async def test_rotated_secret_valid_until_pushed(env):
+    hooks = env.state.webhook_secrets
+    hooks.set("orders", "old-orders-secret")
+    env.state.destinations.put("back", "http://127.0.0.1:7440/hooks/orders", "old-orders-secret")
+    await _build(env, _manifest(destinations=["back"]))
+    assert (await _deploy(env))["state"] == "deployed"
+    _forget(env)
+    from app.deployer.proposals import users
+
+    new = hooks.rotate("orders", await users(env.state, webhook="orders"))
+    assert _accepts(hooks, "orders", new) and _accepts(hooks, "orders", "old-orders-secret")
+    env.state.destinations.put("back", "http://127.0.0.1:7440/hooks/orders", new)
+    await env.deployer.push("box", "app", keys={"provider:openai": "sk-new-key-1"}, destinations=False,
+                            rotate_hook=False)
+    await env.deployer.settle()
+    assert _accepts(hooks, "orders", "old-orders-secret")  # a push without destinations sent nothing new
+    await env.deployer.push("box", "app", keys={}, destinations=True, rotate_hook=False)
+    await env.deployer.settle()
+    sent = json.loads(env.host.stdin("settings")[-1])["destinations"]["back"]["secret"]
+    assert sent == new
+    assert _accepts(hooks, "orders", new) and not _accepts(hooks, "orders", "old-orders-secret")
+
+
+async def test_a_failed_push_keeps_the_grace(env):
+    hooks = env.state.webhook_secrets
+    hooks.set("orders", "old-orders-secret")
+    env.state.destinations.put("back", "http://127.0.0.1:7440/hooks/orders", "old-orders-secret")
+    await _build(env, _manifest(destinations=["back"]))
+    await _deploy(env)
+    hooks.rotate("orders", ["box/app"])
+
+    async def fail(verb, stdin):
+        return {"error": "disk full"}
+
+    env.host.on["settings"] = fail
+    await env.deployer.push("box", "app", keys={}, destinations=True, rotate_hook=False)
+    await env.deployer.settle()
+    assert _accepts(hooks, "orders", "old-orders-secret")
+
+
+async def test_removing_the_deployment_ends_its_grace(env):
+    hooks = env.state.webhook_secrets
+    hooks.set("orders", "old-orders-secret")
+    env.state.destinations.put("back", "http://127.0.0.1:7440/hooks/orders", "old-orders-secret")
+    await _build(env, _manifest(destinations=["back"]))
+    await _deploy(env)
+    hooks.rotate("orders", ["box/app"])
+    await env.deployer.remove("box", "app")
+    await env.deployer.settle()
+    assert not _accepts(hooks, "orders", "old-orders-secret")
+
+
+def test_rotate_route_keeps_the_old_secret_for_a_deployment(client):
+    old = _hook(client)
+    state = client.app.state
+    # a deployment whose package posts to the webhook through a destination
+    async def seed():
+        await state.run_store.package_add(SimpleNamespace(
+            slug="app", version=1, revision=1, built_at=1.0, size=1,
+            manifest={"slug": "app", "package_version": 1, "destinations": ["back"]}))
+        await state.run_store.deploy_server_put({"name": "box", "address": "192.0.2.10", "port": 22,
+                                                 "state": "connected", "created_at": 1.0})
+        await state.run_store.deployment_put({"server": "box", "slug": "app", "version": 1, "state": "deployed"})
+
+    state.destinations.put("back", "http://127.0.0.1:7440/hooks/orders", old)
+    client.portal.call(seed)
+    r = client.post("/api/webhooks/orders/rotate")
+    assert r.status_code == 200, r.text
+    new = r.json()["secret"]
+    assert r.json()["held_by"] == ["box/app"]
+    saved = client.headers.pop("Authorization")
+    try:
+        for secret in (old, new):
+            raw = b"{}"
+            assert client.post("/hooks/orders", content=raw, headers=_signed(secret, raw)).status_code == 202
+    finally:
+        client.headers["Authorization"] = saved

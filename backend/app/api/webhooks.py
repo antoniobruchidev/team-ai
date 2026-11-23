@@ -5,7 +5,7 @@ from pydantic import BaseModel, ValidationError, field_validator
 
 from app.agents.profiles import NAME_RE
 from app.api.identity import Principal, principal, require_owner
-from app.deployer.proposals import used_by
+from app.deployer.proposals import used_by, users
 from app.webhooks import webhook_input_problem
 
 router = APIRouter()
@@ -73,9 +73,10 @@ async def rotate_webhook(name: str, request: Request, _: Principal = Depends(req
     async with state.webhooks_lock:
         if await state.run_store.webhook_get(name) is None:
             raise HTTPException(404, "webhook not found")
-        secret = secrets.token_urlsafe(32)
-        state.webhook_secrets.set(name, secret)
-    return {"secret": secret}
+        # a deployed package posting here keeps the old secret valid until a push sends it the new one
+        held_by = await users(state, webhook=name)
+        secret = state.webhook_secrets.rotate(name, held_by)
+    return {"secret": secret, "held_by": held_by}
 
 
 @router.delete("/webhooks/{name}")
