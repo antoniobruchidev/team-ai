@@ -32,8 +32,11 @@ if args[0] == "runs":
 elif args[-1] == "000000000000":
     print("teamai-package: no run 000000000000", file=sys.stderr)
     sys.exit(1)
+elif args[-1] == "ffffffffffff":
+    sys.stdout.write(("x" * 1023 + chr(10)) * 1100)
 else:
     print(json.dumps({"type": "run_started", "run": args[-1]}))
+    print(json.dumps({"type": "run_finished", "run": args[-1]}))
 """
 
 FAKE_SYSTEMCTL = """#!/bin/sh
@@ -313,14 +316,16 @@ def test_remove_reports_size_and_deletes(host):
     assert host.ok("remove demo") == {"removed": True, "data_bytes": 0}
 
 
-def test_runs_and_run_pass_the_package_output_through(host):
+def test_runs_and_run_answer_one_json_object(host):
     assert "no package demo" in host.error("runs demo")
     host.ok("install demo 1", archive())
     assert "not been switched" in host.error("runs demo")
     host.ok("switch demo 1")
-    rows = host.ok("runs demo")
-    assert rows == [{"id": "abcdef012345", "home": str(host.pkg("demo") / "home")}]
-    assert host.ok("run demo abcdef012345") == {"type": "run_started", "run": "abcdef012345"}
+    assert host.ok("runs demo") == {"runs": [{"id": "abcdef012345",
+                                              "home": str(host.pkg("demo") / "home")}]}
+    assert host.ok("run demo abcdef012345") == {"events": [
+        {"type": "run_started", "run": "abcdef012345"}, {"type": "run_finished", "run": "abcdef012345"}]}
+    assert host.error("run demo ffffffffffff") == "output too large"
     assert "no run 000000000000" in host.error("run demo 000000000000")
 
 

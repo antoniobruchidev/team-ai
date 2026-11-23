@@ -8,8 +8,9 @@ in argv). It is split with shlex and checked strictly: a fixed set of verbs, eac
 number of arguments of a fixed shape, and never a path from the caller. Anything else is refused.
 
 It prints one JSON object on stdout and exits 0, or prints {"error": "<text>"} and exits 2
-(`runs` and `run` pass the package's own output through instead). Standard library only: it runs on
-the host's own Python, and it must not import anything from TeamAI.
+(`runs` and `run` wrap the package's own output as {"runs": [...]} and {"events": [...]}).
+Standard library only: it runs on the host's own Python, and it must not import anything from
+TeamAI.
 
 Layout under $HOME:
     packages/<slug>/v<N>/teamai-package/   the unpacked archive of version N
@@ -532,17 +533,24 @@ def do_size(slug: str) -> dict:
 
 # -------------------------------------------------------------------------------- runs, run, logs
 
-def _capped(argv: list[str], cwd: Path | None, env: dict[str, str]) -> tuple[int, bytes, str]:
-    """Run `argv`; its stdout up to OUTPUT_CAP (cut at the last full line), its last stderr line."""
+def _capped(argv: list[str], cwd: Path | None, env: dict[str, str],
+            cut: bool = True) -> tuple[int, bytes, str]:
+    """Run `argv`; its stdout up to OUTPUT_CAP (cut at the last full line), its last stderr line.
+    With `cut=False` an output over the cap is Refused("output too large") instead."""
     with tempfile.TemporaryFile() as err:
         p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=err)
         out = p.stdout.read(OUTPUT_CAP + 1)
         if len(out) > OUTPUT_CAP:
             p.kill()
+            p.stdout.close()
+            p.wait()
+            if not cut:
+                raise Refused("output too large")
             out = out[:OUTPUT_CAP]
             out = out[: out.rfind(b"\n") + 1]
-        p.stdout.close()
+        if not p.stdout.closed:
+            p.stdout.close()
         try:
             code = p.wait(timeout=120)
         except subprocess.TimeoutExpired:
@@ -553,7 +561,9 @@ def _capped(argv: list[str], cwd: Path | None, env: dict[str, str]) -> tuple[int
     return code, out, (lines[-1] if lines else f"exit {code}")
 
 
-def do_package_command(slug: str, args: list[str]) -> bytes:
+def do_package_command(slug: str, args: list[str]) -> dict:
+    """`runs` -> {"runs": <the package's runs --json list>}; `run` -> {"events": [one object per
+    JSON line]}. Over OUTPUT_CAP of package output is Refused("output too large")."""
     root = installed(slug)
     n = read_version(root / "current")
     if n is None:
@@ -561,10 +571,19 @@ def do_package_command(slug: str, args: list[str]) -> bytes:
     python = root / f"venv-v{n}" / "bin" / "python"
     env = {"HOME": str(home_dir()), "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}
     code, out, last = _capped([str(python), "-m", "app.package", args[0], "--home",
-                               str(root / "home"), *args[1:]], root / f"v{n}" / TOP / "engine", env)
+                               str(root / "home"), *args[1:]], root / f"v{n}" / TOP / "engine", env,
+                              cut=False)
     if code != 0:
         raise Refused(last[:2000])
-    return out
+    try:
+        if args[0] == "runs":
+            rows = json.loads(out)
+            if not isinstance(rows, list):
+                raise ValueError
+            return {"runs": rows}
+        return {"events": [json.loads(line) for line in out.splitlines() if line.strip()]}
+    except ValueError:
+        raise Refused(f"the package's {args[0]} answered something that is not JSON") from None
 
 
 def do_logs(slug: str) -> dict:
@@ -577,7 +596,7 @@ def do_logs(slug: str) -> dict:
 
 # ------------------------------------------------------------------------------------------- main
 
-def dispatch(words: list[str]) -> dict | bytes:
+def dispatch(words: list[str]) -> dict:
     verb, args = words[0], words[1:]
     if verb == "info":
         return do_info()
@@ -616,11 +635,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # an answer, never a traceback, for TeamAI to show
         print(json.dumps({"error": f"{type(exc).__name__}: {exc}"}))
         return 2
-    if isinstance(result, bytes):
-        sys.stdout.flush()
-        sys.stdout.buffer.write(result)
-    else:
-        print(json.dumps(result))
+    print(json.dumps(result))
     return 0
 
 
