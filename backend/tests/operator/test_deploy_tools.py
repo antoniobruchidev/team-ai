@@ -456,3 +456,26 @@ def test_an_unreachable_server_at_approval_keeps_the_proposal_pending(client, op
     assert rec.calls == []
     r = client.get(f"/api/deployer/preview?server=box&slug={SLUG}&version=1")
     assert r.status_code == 200 and r.json()["problems"]
+
+
+def test_an_owners_click_stores_a_reason_the_operator_reads_without_the_address(client, operator, env, rec):  # noqa: F811
+    from tests.deployer.test_ops import KEY
+
+    async def down(verb, stdin):
+        return TransportError("could not reach 192.0.2.10:22: refused")
+
+    env.host.on["info"] = down
+    # The owner's submit asks the server too: let it answer, then fail at the approval's ask.
+    calls = {"n": 0}
+
+    async def flaky(verb, stdin):
+        calls["n"] += 1
+        return None if calls["n"] == 1 else TransportError("could not reach 192.0.2.10:22: refused")
+
+    env.host.on["info"] = flaky
+    r = client.post("/api/deployer/deploy", json={"server": "box", "slug": SLUG, "version": 1,
+                                                  "keys": {"provider:openai": KEY}})
+    assert r.status_code == 422, r.text
+    [row] = operator.get("/api/proposals").json()
+    assert row["status"] == "rejected" and "192.0.2.10" not in str(row) and "could not reach box" in row["reason"]
+    assert "192.0.2.10" not in str(operator.get(f"/api/proposals/{row['id']}").json())

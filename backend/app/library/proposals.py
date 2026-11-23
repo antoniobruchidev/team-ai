@@ -1838,9 +1838,6 @@ class ProposalService:
                 if not exc.final:
                     raise
                 status, reason, refusal = "rejected", _flat(f"not applied: {exc}"), exc
-                public = getattr(self.extra_kinds[row["kind"]], "public", None)
-                if public is not None:  # stored and woken as the Operator may read it
-                    reason = await public(reason)
         elif approved:
             status = "approved"
             try:
@@ -1854,6 +1851,9 @@ class ProposalService:
                 status, error = "failed", str(exc)
             except ProposalError as exc:  # cannot be applied any more: terminal
                 status, reason = "rejected", str(exc)
+        public = getattr(self.extra_kinds.get(row["kind"]), "public", None)
+        if public is not None and reason:  # every reason of such a kind, as the Operator may read it
+            reason = await public(reason)
         await self.run_store.proposal_decide(
             id, status, reason=reason, error=error, via=via, result=result
         )

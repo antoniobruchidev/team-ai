@@ -606,7 +606,7 @@ class Deployer:
             step = "waiting for the first heartbeat"
             await self._step(server, slug, step)
             beat = await self._wait_beat(instance)
-        except (_Failed, DeployRefused) as exc:
+        except (_Failed, DeployRefused, TransportError) as exc:
             error = scrub(str(exc))
             if moved:
                 return await self._roll_back(t, server, slug, instance, new, old,
@@ -686,7 +686,7 @@ class Deployer:
                 await self._settings(t, server, slug, body, scrub)
             if hook is not None:
                 self.state.deploy_secrets.set(f"{server}/{slug}", hook)
-        except (_Failed, DeployRefused) as exc:
+        except (_Failed, DeployRefused, TransportError) as exc:  # unreachable: the row stays as it was
             error = scrub(str(exc))
             await store.deployment_update(server, slug, state=row["state"], error=error,
                                           log=await self._logs(t, server, slug, scrub))

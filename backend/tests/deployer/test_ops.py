@@ -1025,3 +1025,34 @@ async def test_an_update_is_never_a_downgrade(env):
     with pytest.raises(DeployRefused) as exc:  # v2 went live meanwhile
         await env.deployer.update(inp, {})
     assert exc.value.problems == ["v2 is not newer than the running v2"]
+
+
+async def test_a_push_to_an_unreachable_server_changes_nothing(env):
+    await _deployed(env)
+    _forget(env)
+
+    async def down(verb, stdin):
+        return TransportError("could not reach 192.0.2.10:22: refused")
+
+    env.host.on["info"] = down  # the destinations' deploy_inputs asks the server
+    await env.deployer.push("box", "app", keys={}, destinations=True, rotate_hook=False)
+    await env.deployer.settle()
+    row = await env.store.deployment_get("box", "app")
+    assert row["state"] == "deployed" and "could not reach" in row["error"]
+    assert "settings" not in env.host.verbs() and "restart" not in env.host.verbs()
+
+
+async def test_an_update_to_an_unreachable_server_changes_nothing(env):
+    await _deployed(env)
+    await _build(env, _manifest(2))
+    inp, _, _ = await O.update_plan(env.state, "box", "app", 2)
+    _forget(env)
+
+    async def down(verb, stdin):
+        return TransportError("could not reach 192.0.2.10:22: refused")
+
+    env.host.on["install"] = down
+    await env.deployer.update(inp, {})
+    await env.deployer.settle()
+    row = await env.store.deployment_get("box", "app")
+    assert (row["state"], row["version"]) == ("deployed", 1) and "could not reach" in row["error"]
