@@ -56,6 +56,25 @@ describe('WebhooksTab', () => {
     expect(api.putWebhook).toHaveBeenCalledWith('deploy', 'build-site', false)
   })
 
+  it('moves a webhook to another workflow, keeping its name and secret', async () => {
+    vi.mocked(api.putWebhook).mockResolvedValue({ ...HOOKS[0], slug: 'other' })
+    render(<WebhooksTab />)
+    const card = within(await screen.findByRole('group', { name: 'deploy' }))
+    const picker = card.getByRole('combobox', { name: 'Workflow of deploy' })
+    expect(picker).toHaveValue('build-site')
+    await userEvent.selectOptions(picker, 'other')
+    expect(api.putWebhook).toHaveBeenCalledWith('deploy', 'other', true)
+    expect(api.rotateWebhook).not.toHaveBeenCalled()
+  })
+
+  it('shows why a webhook cannot move to a workflow', async () => {
+    vi.mocked(api.putWebhook).mockRejectedValue(new ApiError(400, 'Other has no Webhook input node'))
+    render(<WebhooksTab />)
+    const card = within(await screen.findByRole('group', { name: 'deploy' }))
+    await userEvent.selectOptions(card.getByRole('combobox', { name: 'Workflow of deploy' }), 'other')
+    expect(await card.findByRole('alert')).toHaveTextContent('Other has no Webhook input node')
+  })
+
   it('makes a webhook, shows the secret once and clears it on close', async () => {
     vi.mocked(api.putWebhook).mockResolvedValue({ ...HOOKS[0], name: 'new', secret: 's3cret-value' })
     render(<WebhooksTab />)

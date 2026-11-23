@@ -93,12 +93,14 @@ const postLine = (p: Webhook['posts'][number]) =>
 function WebhookRow({
   hook,
   workflowName,
+  workflows,
   onChanged,
   onSecret,
   onClose,
 }: {
   hook: Webhook
   workflowName: string
+  workflows: WorkflowListItem[]
   onChanged: () => Promise<void>
   onSecret: (secret: string) => void
   onClose?: () => void
@@ -122,7 +124,23 @@ function WebhookRow({
     <section className="settings-prov" role="group" aria-label={hook.name}>
       <div className="settings-prov-h">
         <span className="settings-prov-name">{hook.name}</span>
-        <span className="settings-chip">{workflowName}</span>
+        <select
+          aria-label={`Workflow of ${hook.name}`}
+          title="Move this webhook to another workflow: its address and secret stay"
+          value={hook.slug}
+          disabled={busy}
+          onChange={(e) => {
+            const slug = e.target.value
+            void act(async () => { await api.putWebhook(hook.name, slug, hook.enabled); await onChanged() })
+          }}
+        >
+          {!workflows.some((w) => w.slug === hook.slug) && <option value={hook.slug}>{workflowName}</option>}
+          {workflows.map((w) => (
+            <option key={w.slug} value={w.slug}>
+              {w.name}
+            </option>
+          ))}
+        </select>
         <label className="settings-switch">
           <input
             type="checkbox"
@@ -452,6 +470,7 @@ export function WebhooksTab({ onClose }: { onClose?: () => void } = {}) {
               key={h.name}
               hook={h}
               workflowName={workflows.find((w) => w.slug === h.slug)?.name ?? h.slug}
+              workflows={workflows}
               onChanged={load}
               onSecret={setSecret}
               onClose={onClose}

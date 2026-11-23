@@ -32,6 +32,8 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Changed
 
+- A webhook can move to another workflow from its row in Settings → Webhooks;
+  its address and secret stay the same.
 - The Settings window uses most of the screen, and a destination's name,
   address and secret sit on their own labelled lines, with Show to check the
   secret you pasted.
