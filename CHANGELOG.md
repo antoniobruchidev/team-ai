@@ -8,8 +8,6 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Added
 
-- Settings has a Packages section (build, download, instances and their health)
-  and Webhooks has Destinations for Webhook post.
 - A Webhook input node gives a run the body posted to its webhook; started any
   other way, it gives its sample.
 - A webhook can start a workflow: a signed post to it starts a run with the
@@ -29,6 +27,13 @@ Notable changes to TeamAI, in plain language. The format follows
 - A package runs its agent steps and box agents itself, through the model API
   set in the package's settings.
 - The Operator can package its workflow and see its packages.
+- Settings has a Packages section (build, download, instances and their health)
+  and Webhooks has Destinations for Webhook post.
+
+### Security
+
+- Sandboxed code can no longer reach reserved, benchmarking or broadcast
+  addresses, or private addresses hidden inside IPv6 (NAT64, 6to4, Teredo).
 
 ## [0.1.0] - 2026-11-22
 

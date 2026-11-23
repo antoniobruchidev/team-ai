@@ -96,7 +96,15 @@ cd engine
 
 - `settings.json` does not parse, or a value is out of its bounds;
 - `secrets.json`, `hook-secrets.json` or `destinations.json` is not valid JSON (`<file> is not valid JSON`), or is not a JSON object of names to values;
-- the home lacks something the package needs. It names every missing secret, provider key, destination, webhook signing secret, `agents` setting, `teamai` setting and `TEAMAI_HEALTH`;
+- the home lacks something the package needs. It prints one line for each, in this order (paths are under your home):
+  - `secret <NAME>: set it in <home>/secrets/secrets.json`, for a secret a library node or service needs;
+  - `provider key <provider>: write it to <home>/secrets/provider-keys/<provider>`, for a provider an LLM node uses, or the `agents` provider, with no key saved and none in its environment variable;
+  - `destination <name>: add its url and secret to <home>/secrets/destinations.json`, for a destination that is missing or lacks its `url` or `secret`;
+  - `hook secret <webhook>: add the webhook's signing secret to <home>/secrets/hook-secrets.json`;
+  - `agents: set agents {provider, model} in <home>/settings.json`, when the workflow has an agent step or a box agent;
+  - `agents provider <provider>: not in the package's config/models.yaml, pick one that is in <home>/settings.json`;
+  - `teamai: set teamai {url, instance} in <home>/settings.json`;
+  - `secret TEAMAI_HEALTH: set the health secret TeamAI showed in <home>/secrets/secrets.json`;
 - a `listen` entry is not valid, or the webhook cannot listen (a port in use);
 - the workflow no longer validates, or the archive cannot be read.
 
@@ -112,7 +120,21 @@ Read what it has run:
 
 The package keeps its newest 200 runs.
 
-The unit template `teamai-package.service` runs the same command as a systemd user service with `Restart=on-failure`. Its `{python}`, `{archive}` and `{home}` placeholders are for you to fill in, and the deployer (a later part) will fill them in itself.
+The unit template `teamai-package.service` runs the same command as a systemd user service with `Restart=on-failure`. Its `{python}`, `{archive}` and `{home}` placeholders are for you to fill in (the venv's python, the extracted `teamai-package` folder and the home, as absolute paths), and the deployer (a later part) will fill them in itself. To install it, as the user that runs the package:
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp teamai-package.service ~/.config/systemd/user/    # with the placeholders filled in
+systemctl --user daemon-reload
+systemctl --user enable --now teamai-package
+loginctl enable-linger <user>                        # once, so it runs with no one logged in
+```
+
+`systemctl --user stop teamai-package` stops it gracefully: a run under way is stopped and its post runs again at the next start.
+
+### Upgrading
+
+A new build is a new package version, and an instance belongs to one version: TeamAI refuses health posts from any other. To upgrade, make a new instance of the new version in `Settings → Packages` and copy its new health secret. On the server, unpack the new archive, set `TEAMAI_HEALTH` and `teamai.instance` to the new instance's, and restart. There is no way yet to point an existing instance at another version; delete the old instance once the new one reports.
 
 ### What the sandbox needs
 
