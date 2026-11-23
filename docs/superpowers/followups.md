@@ -299,3 +299,8 @@ Left from the deployer branch (2026-11-23): two Minors of the whole-branch revie
 - Task 11: pydantic "Value error," prefix (clean once in message(), separate change); theme.css end-of-file appends may conflict with the library session
 - Task 11: failed Check-again scan leaves stale fingerprint and hides Check again; re-check 502 needs a "check the server is up" line
 - Task 12: update proposal on a failed row asks for the full deploy key set (backend ignores extras)
+
+## Test runs (2026-11-23)
+
+- The full backend suite at `WORKERS=2` now reaches the 3 GB scope cap near the end (OOM-killed at 97%); `WORKERS=1` passes in about 12 minutes. Find what grows a worker to about 800 MB (likely a fixture or a module-level cache that is never released).
+- Each full run leaves about 850 MB under `/tmp/pytest-of-<user>/`. Killed runs are never cleaned, so `/tmp` filled up and the storage tests answered 507. Clean old `pytest-*` dirs in `scripts/test.sh` before a run, or point `--basetemp` at one directory that is reused.
