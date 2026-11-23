@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from app.config import Settings
+from app.deployer import listener as L
 from app.deployer.listener import ServerListener, sub_app
 from app.deployer.settings import DeployerSettings
 from app.hooks_common import signed
@@ -19,15 +19,37 @@ from app.store.webhook_secrets import WebhookSecrets
 from app.webhooks import WEBHOOK_MAX_BYTES, sign
 from fastapi.testclient import TestClient
 from tests.api.runs_helpers import save
+from tests.api.test_package_health_api import _beat, _instance
 from tests.deployer.test_ops import _build, _deploy, _forget, _manifest, env  # noqa: F401 - env is a fixture
 
 HOOK = {"id": "hook", "type": "webhook_input", "config": {}}
 
 
+@pytest.fixture(autouse=True)
+def _loopback(monkeypatch):
+    """Tests never open a public port: the listener binds loopback here."""
+    monkeypatch.setattr(L, "BIND_HOST", "127.0.0.1")
+
+
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("0.0.0.0", 0))
+        s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def _closed_within(sock: socket.socket, seconds: float) -> float | None:
+    """Seconds until the server closed `sock` (reading and dropping what it sent), None if it did not."""
+    start = time.monotonic()
+    sock.settimeout(0.1)
+    while time.monotonic() - start < seconds:
+        try:
+            if sock.recv(65536) == b"":
+                return time.monotonic() - start
+        except TimeoutError:
+            continue
+        except OSError:  # reset by the server
+            return time.monotonic() - start
+    return None
 
 
 def _signed(secret: str, raw: bytes) -> dict:
@@ -127,7 +149,111 @@ def test_owner_token_and_cookies_do_not_sign_a_post(client):
     assert r.status_code == 401
     r = httpx.post(f"http://127.0.0.1:{port}/package-health/nobody", content=b"{}",
                    headers={"Authorization": client.headers["Authorization"]})
-    assert r.status_code == 404  # no such instance: the route's own answer, no token makes it one
+    assert r.status_code == 401
+    _on(client, port, False)
+
+
+def test_an_unknown_name_answers_as_a_bad_signature_on_the_listener(client):
+    secret = _hook(client)
+    port = _free_port()
+    assert _on(client, port).status_code == 200
+    base = f"http://127.0.0.1:{port}"
+    raw = b"{}"
+    bad = httpx.post(f"{base}/hooks/orders", content=raw, headers=_signed("wrong", raw))
+    assert bad.status_code == 401
+    for path in ("/hooks/nobody", "/package-health/nobody", "/package-health/Bad_Name"):
+        r = httpx.post(base + path, content=raw, headers=_signed(secret, raw))
+        assert (r.status_code, r.content) == (401, bad.content), path
+    saved = client.headers.pop("Authorization")
+    try:  # the main app keeps its 404: only the listener faces the internet
+        assert client.post("/hooks/nobody", content=raw, headers=_signed(secret, raw)).status_code == 404
+    finally:
+        client.headers["Authorization"] = saved
+    _on(client, port, False)
+
+
+def test_oversized_headers_close_the_connection(client):
+    port = _free_port()
+    assert _on(client, port).status_code == 200
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        try:
+            s.sendall(b"POST /hooks/orders HTTP/1.1\r\nHost: a\r\nX-Big: " + b"a" * (200 * 1024))
+        except OSError:
+            pass  # closed while we were still sending
+        assert _closed_within(s, 5) is not None
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        try:
+            s.sendall(b"GET / HTTP/1.1\r\nHost: a\r\n" + b"X-H: y\r\n" * 4000)
+        except OSError:
+            pass
+        assert _closed_within(s, 5) is not None
+    assert httpx.get(f"http://127.0.0.1:{port}/").status_code == 404  # still serving
+    assert client.get("/healthz").status_code == 200  # and so is TeamAI
+    _on(client, port, False)
+
+
+def test_an_idle_connection_is_closed_at_the_deadline(client, monkeypatch):
+    monkeypatch.setattr(L, "REQUEST_DEADLINE_S", 0.5)
+    port = _free_port()
+    assert _on(client, port).status_code == 200
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        took = _closed_within(s, 5)
+    assert took is not None and took < 2
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:  # headers half sent
+        s.sendall(b"POST /hooks/orders HTTP/1.1\r\nHost: a\r\n")
+        took = _closed_within(s, 5)
+    assert took is not None and took < 2
+    _on(client, port, False)
+
+
+def test_a_trickled_body_is_cut_off(client, monkeypatch):
+    monkeypatch.setattr(L, "REQUEST_DEADLINE_S", 0.5)
+    secret = _hook(client)
+    port = _free_port()
+    assert _on(client, port).status_code == 200
+    raw = b"x" * 40
+    head = "".join(f"{k}: {v}\r\n" for k, v in _signed(secret, raw).items())
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        s.sendall(f"POST /hooks/orders HTTP/1.1\r\nHost: a\r\nContent-Length: {len(raw)}\r\n{head}\r\n".encode())
+        start = time.monotonic()
+        closed = False
+        for i in range(len(raw)):
+            try:
+                s.sendall(raw[i:i + 1])
+            except OSError:
+                closed = True
+                break
+            time.sleep(0.1)
+        took = time.monotonic() - start
+        assert closed or _closed_within(s, 1) is not None
+        assert took < 3  # cut long before the 4 s the body would take
+    assert client.get("/api/webhooks").json()["webhooks"][0]["posts"] == []  # nothing started
+    _on(client, port, False)
+
+
+def test_a_heartbeat_gets_through_past_the_connection_cap(client, monkeypatch):
+    monkeypatch.setattr(L, "REQUEST_DEADLINE_S", 1.0)
+    inst = _instance(client)
+    port = _free_port()
+    assert _on(client, port).status_code == 200
+    idle = [socket.create_connection(("127.0.0.1", port), timeout=5) for _ in range(L.MAX_CONNECTIONS + 6)]
+    try:
+        time.sleep(0.2)
+        # past the cap, a new connection is closed at once, not answered 503
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as extra:
+            took = _closed_within(extra, 0.5)
+        assert took is not None
+        # the idle ones are closed by the deadline: the bounded close frees the slots
+        assert all(_closed_within(s, 3) is not None for s in idle)
+        raw = _beat()
+        ts = str(int(time.time()))
+        r = httpx.post(f"http://127.0.0.1:{port}/package-health/{inst['name']}", content=raw,
+                       headers={"X-TeamAI-Timestamp": ts, "X-TeamAI-Signature": sign(inst["secret"], ts, raw),
+                                "Content-Type": "application/json"})
+        assert r.status_code == 202, r.text
+    finally:
+        for s in idle:
+            s.close()
     _on(client, port, False)
 
 
@@ -177,7 +303,7 @@ def test_off_closes_the_socket_and_a_new_port_rebinds(client):
 def test_port_in_use_409(client):
     port = _free_port()
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as holder:
-        holder.bind(("0.0.0.0", port))
+        holder.bind(("127.0.0.1", port))
         holder.listen()
         r = _on(client, port)
         assert r.status_code == 409
@@ -190,7 +316,7 @@ def test_a_busy_new_port_keeps_the_old_one(client):
     port, busy = _free_port(), _free_port()
     assert _on(client, port).status_code == 200
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as holder:
-        holder.bind(("0.0.0.0", busy))
+        holder.bind(("127.0.0.1", busy))
         holder.listen()
         assert _on(client, busy).status_code == 409
     assert not _refused(port)
@@ -225,7 +351,7 @@ def test_a_busy_port_at_start_does_not_stop_teamai(settings):
     port = _free_port()
     DeployerSettings(settings.tokens_dir / "deployer.json").set_listener(True, port)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as holder:
-        holder.bind(("0.0.0.0", port))
+        holder.bind(("127.0.0.1", port))
         holder.listen()
         with TestClient(create_app(settings)) as c:
             c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
@@ -267,15 +393,51 @@ def test_rotation_without_deployments_has_no_grace(tmp_path):
 def test_rotating_twice_keeps_what_each_deployment_holds(tmp_path):
     secrets = WebhookSecrets(tmp_path / "webhook-secrets.json")
     secrets.set("orders", "s1")
-    s2 = secrets.rotate("orders", ["box/a"])
-    secrets.pushed("box/a")
-    s3 = secrets.rotate("orders", ["box/a", "box/b"])  # both now hold s2
+    secrets.landed("box/a", [("orders", "s1")])
+    secrets.landed("box/b", [("orders", "s1")])
+    s2 = secrets.rotate("orders", ["box/a", "box/b"])
+    secrets.landed("box/a", [("orders", s2)])  # box/a got s2; box/b still holds s1
+    s3 = secrets.rotate("orders", ["box/a", "box/b"])
     assert secrets.accepted("orders")[0] == s3
-    assert _accepts(secrets, "orders", s2)  # box/a was pushed s2, box/b holds s2
-    assert not _accepts(secrets, "orders", "s1")
-    secrets.pushed("box/a")
-    secrets.pushed("box/b")
+    assert _accepts(secrets, "orders", s2) and _accepts(secrets, "orders", "s1")
+    secrets.landed("box/b", [("orders", s3)])
+    assert not _accepts(secrets, "orders", "s1") and _accepts(secrets, "orders", s2)
+    secrets.landed("box/a", [("orders", s3)])
     assert secrets.accepted("orders") == [s3]
+
+
+def test_rotate_records_the_secret_a_deployment_was_sent(tmp_path):
+    secrets = WebhookSecrets(tmp_path / "webhook-secrets.json")
+    secrets.set("orders", "s1")
+    secrets.landed("box/a", [("orders", "s1")])
+    s2 = secrets.rotate("orders", ["box/a"])
+    secrets.landed("box/a", [("orders", "s1")])  # pushed the stale secret: still held
+    s3 = secrets.rotate("orders", ["box/a"])
+    assert secrets.accepted("orders") == [s3, "s1"]  # what box/a holds, not s2
+    assert not _accepts(secrets, "orders", s2)
+    secrets.landed("box/b", [("orders", "never-this-webhooks")])  # a secret it never accepted is not held
+    secrets.rotate("orders", ["box/b"])
+    assert "never-this-webhooks" not in secrets.accepted("orders")
+
+
+def test_a_deployment_sent_the_stale_secret_during_the_grace_holds_it_too(tmp_path):
+    secrets = WebhookSecrets(tmp_path / "webhook-secrets.json")
+    secrets.set("orders", "s1")
+    s2 = secrets.rotate("orders", ["box/a"])
+    secrets.landed("box/b", [("orders", "s1")])  # deployed meanwhile, its destination not yet updated
+    secrets.landed("box/a", [("orders", s2)])
+    assert _accepts(secrets, "orders", "s1")  # box/b still posts with it
+    secrets.landed("box/b", [("orders", s2)])
+    assert secrets.accepted("orders") == [s2]
+
+
+def test_a_write_that_raced_a_rotation_keeps_its_grace(tmp_path):
+    secrets = WebhookSecrets(tmp_path / "webhook-secrets.json")
+    secrets.set("orders", "s1")
+    secrets.landed("box/a", [("orders", "s1")])
+    secrets.rotate("orders", ["box/a"])  # while the push carrying s1 was on its way
+    secrets.landed("box/a", [("orders", "s1")])
+    assert _accepts(secrets, "orders", "s1")
 
 
 def test_deleting_a_webhook_drops_its_grace(tmp_path):
@@ -299,6 +461,9 @@ async def test_rotated_secret_valid_until_pushed(env):
 
     new = hooks.rotate("orders", await users(env.state, webhook="orders"))
     assert _accepts(hooks, "orders", new) and _accepts(hooks, "orders", "old-orders-secret")
+    await env.deployer.push("box", "app", keys={}, destinations=True, rotate_hook=False)
+    await env.deployer.settle()
+    assert _accepts(hooks, "orders", "old-orders-secret")  # the push carried the stale destination secret
     env.state.destinations.put("back", "http://127.0.0.1:7440/hooks/orders", new)
     await env.deployer.push("box", "app", keys={"provider:openai": "sk-new-key-1"}, destinations=False,
                             rotate_hook=False)
@@ -323,6 +488,39 @@ async def test_a_failed_push_keeps_the_grace(env):
         return {"error": "disk full"}
 
     env.host.on["settings"] = fail
+    env.state.destinations.put("back", "http://127.0.0.1:7440/hooks/orders", hooks.get("orders"))
+    await env.deployer.push("box", "app", keys={}, destinations=True, rotate_hook=False)
+    await env.deployer.settle()
+    assert _accepts(hooks, "orders", "old-orders-secret")
+
+
+async def test_a_retried_deploy_sending_the_new_secret_ends_the_grace(env):
+    hooks = env.state.webhook_secrets
+    hooks.set("orders", "old-orders-secret")
+    env.state.destinations.put("back", "http://127.0.0.1:7440/hooks/orders", "old-orders-secret")
+    await _build(env, _manifest(destinations=["back"]))
+    env.host.beat = False
+    assert (await _deploy(env))["state"] == "failed"  # its settings went out with the old secret
+    new = hooks.rotate("orders", ["box/app"])
+    assert _accepts(hooks, "orders", "old-orders-secret")
+    env.state.destinations.put("back", "http://127.0.0.1:7440/hooks/orders", new)
+    env.host.beat = True
+    assert (await _deploy(env))["state"] == "deployed"
+    assert not _accepts(hooks, "orders", "old-orders-secret") and _accepts(hooks, "orders", new)
+
+
+async def test_a_push_racing_a_rotation_keeps_the_grace(env):
+    hooks = env.state.webhook_secrets
+    hooks.set("orders", "old-orders-secret")
+    env.state.destinations.put("back", "http://127.0.0.1:7440/hooks/orders", "old-orders-secret")
+    await _build(env, _manifest(destinations=["back"]))
+    await _deploy(env)
+
+    async def rotate_meanwhile(verb, stdin):
+        hooks.rotate("orders", ["box/app"])  # the owner rotates while the old secret is on its way
+        return None
+
+    env.host.on["settings"] = rotate_meanwhile
     await env.deployer.push("box", "app", keys={}, destinations=True, rotate_hook=False)
     await env.deployer.settle()
     assert _accepts(hooks, "orders", "old-orders-secret")

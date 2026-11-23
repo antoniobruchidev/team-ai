@@ -316,21 +316,18 @@ async def get_listener(request: Request, p: Principal = Depends(require_owner)) 
 async def put_listener(body: ListenerBody, request: Request, p: Principal = Depends(require_owner)) -> dict:
     """On binds 0.0.0.0:<port> (or moves there) at once; off closes the socket. Kept for the next start."""
     state = request.app.state
-    listener = state.server_listener
+    port = body.port
     if body.enabled:
-        if body.port is None:
+        if port is None:
             raise HTTPException(422, "the listener needs a port")
-        if body.port == state.settings.port:
-            raise HTTPException(422, f"port {body.port} is TeamAI's own")
-        try:
-            await listener.start(body.port)
-        except PortInUse as exc:
-            raise HTTPException(409, str(exc)) from None
-        state.deployer_settings.set_listener(True, body.port)
-    else:
-        await listener.stop()
-        port = body.port if body.port is not None else state.deployer_settings.listener()["port"]
-        state.deployer_settings.set_listener(False, port)
+        if port == state.settings.port:
+            raise HTTPException(422, f"port {port} is TeamAI's own")
+    elif port is None:
+        port = state.deployer_settings.listener()["port"]
+    try:
+        await state.server_listener.apply(body.enabled, port, state.deployer_settings)
+    except PortInUse as exc:
+        raise HTTPException(409, str(exc)) from None
     return _listener(state)
 
 

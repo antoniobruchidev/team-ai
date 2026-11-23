@@ -19,9 +19,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import secrets
 import time
 from collections.abc import Awaitable, Callable
+from urllib.parse import urlsplit
 
 from app.deployer import servers
 from app.deployer.inputs import (
@@ -47,7 +49,21 @@ RUNNING = (*BACKGROUND, "stopping", "starting")
 SETUP_HINT = "run the setup script on the server again"
 _REDACTED = "[redacted]"
 _STARTED = ("starting", "waiting for the first heartbeat")  # the service may run: a failure stops it
+_HOOK_PATH = re.compile(r"/hooks/([^/]+)/?$")
 
+
+def _hooks_sent(destinations: dict) -> list[tuple[str, str]]:
+    """(TeamAI webhook name, secret) for each destination sent that posts to a /hooks/<name> path."""
+    out = []
+    for dest in destinations.values():
+        try:
+            path = urlsplit(str(dest.get("url") or "")).path
+        except ValueError:
+            continue
+        m = _HOOK_PATH.search(path)
+        if m and dest.get("secret"):
+            out.append((m.group(1), dest["secret"]))
+    return out
 
 class OperationRunning(Exception):
     def __init__(self, server: str, slug: str) -> None:
@@ -296,6 +312,8 @@ class Deployer:
 
     async def _settings(self, t, server: str, slug: str, body: dict, scrub: _Scrub) -> None:
         await self._call(t, server, ["settings", slug], scrub, stdin=json.dumps(body).encode())
+        if "destinations" in body:  # landed: a rotated TeamAI webhook's grace ends where its new secret went
+            self.state.webhook_secrets.landed(f"{server}/{slug}", _hooks_sent(body["destinations"]))
 
     async def _wait_beat(self, instance: str) -> bool:
         deadline = self.clock() + self.first_beat_s
@@ -654,8 +672,6 @@ class Deployer:
                 body["hook_secrets"] = {manifest.get("webhook") or slug: hook}
             if body:
                 await self._settings(t, server, slug, body, scrub)
-            if destinations:  # it holds every destination's current secret: a rotated webhook's grace ends for it
-                self.state.webhook_secrets.pushed(f"{server}/{slug}")
             if hook is not None:
                 self.state.deploy_secrets.set(f"{server}/{slug}", hook)
         except (_Failed, DeployRefused) as exc:
@@ -702,7 +718,7 @@ class Deployer:
         if row.get("instance"):
             await delete_instance(self.state, row["instance"])
         self.state.deploy_secrets.delete(f"{server}/{slug}")
-        self.state.webhook_secrets.pushed(f"{server}/{slug}")  # it posts nothing any more
+        self.state.webhook_secrets.forget(f"{server}/{slug}")  # it posts nothing any more
         await store.deployment_delete(server, slug)
         return True, None, n
 

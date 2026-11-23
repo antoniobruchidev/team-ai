@@ -9,10 +9,11 @@ from app.store.private_file import write_private_json
 class WebhookSecrets:
     """One signing secret per webhook name, in a file only the owner can read.
 
-    Rotation grace: a deployed package posting to a webhook holds the secret it was last pushed.
-    `rotate` records, per webhook, each such deployment with the secret it holds (in a second file
-    beside this one); those secrets stay accepted until `pushed` says the deployment got the current
-    one, or it is removed."""
+    Rotation grace, in a second file beside this one: `sent` is the secret each deployment
+    ("<server>/<slug>") was last sent for each webhook it posts to, and `held` is, per webhook, each
+    deployment still holding an older secret after a rotation. A held secret stays accepted until a
+    write sends that deployment the webhook's current secret (`landed`), or the deployment is removed
+    (`forget`)."""
 
     def __init__(self, path: Path):
         self.path = path
@@ -26,18 +27,22 @@ class WebhookSecrets:
     def _write(self, data: dict[str, str]) -> None:
         write_private_json(self.path, data)
 
-    def _grace(self) -> dict[str, dict[str, str]]:
-        """webhook name -> {deployment "<server>/<slug>": the older secret it holds}"""
+    def _grace(self) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, str]]]:
+        """(held: webhook -> {deployment: older secret}, sent: deployment -> {webhook: secret})"""
         try:
             data = json.loads(self.grace_path.read_text())
         except (OSError, ValueError):
-            return {}
-        return data if isinstance(data, dict) else {}
+            return {}, {}
+        if not isinstance(data, dict):
+            return {}, {}
+        held, sent = data.get("held"), data.get("sent")
+        return (held if isinstance(held, dict) else {}), (sent if isinstance(sent, dict) else {})
 
-    def _write_grace(self, data: dict) -> None:
-        data = {name: held for name, held in data.items() if held}
-        if data or self.grace_path.exists():
-            write_private_json(self.grace_path, data)
+    def _write_grace(self, held: dict, sent: dict) -> None:
+        held = {k: v for k, v in held.items() if v}
+        sent = {k: v for k, v in sent.items() if v}
+        if held or sent or self.grace_path.exists():
+            write_private_json(self.grace_path, {"held": held, "sent": sent})
 
     def get(self, name: str) -> str | None:
         return self._read().get(name)
@@ -51,23 +56,26 @@ class WebhookSecrets:
         data = self._read()
         if data.pop(name, None) is not None:
             self._write(data)
-        grace = self._grace()
-        if grace.pop(name, None) is not None:
-            self._write_grace(grace)
+        held, sent = self._grace()
+        if held.pop(name, None) is not None or any(name in m for m in sent.values()):
+            for m in sent.values():
+                m.pop(name, None)
+            self._write_grace(held, sent)
 
     def rotate(self, name: str, held_by: Iterable[str]) -> str:
         """A new secret for `name`. Each deployment in `held_by` (those posting to this webhook)
-        keeps the secret it holds valid: the one before this rotation, or an older one it was never
-        pushed past."""
+        keeps valid the secret it was sent (the current one when nothing was recorded), or the
+        older one it was never sent past."""
         old = self.get(name)
         new = secrets.token_urlsafe(32)
-        grace = self._grace()
-        held = dict(grace.get(name) or {})
-        if old:
-            for who in held_by:
-                held.setdefault(who, old)
-        grace[name] = held
-        self._write_grace(grace)  # first: a crash before the next write leaves the old secret valid anyway
+        held_all, sent = self._grace()
+        held = dict(held_all.get(name) or {})
+        for who in held_by:
+            secret = (sent.get(who) or {}).get(name) or old
+            if secret:
+                held.setdefault(who, secret)
+        held_all[name] = held
+        self._write_grace(held_all, sent)  # first: a crash before the next write leaves the old secret valid anyway
         self.set(name, new)
         return new
 
@@ -77,17 +85,38 @@ class WebhookSecrets:
         if not current:
             return []
         out = [current]
-        for secret in (self._grace().get(name) or {}).values():
+        for secret in (self._grace()[0].get(name) or {}).values():
             if secret and secret not in out:
                 out.append(secret)
         return out
 
-    def pushed(self, holder: str) -> None:
-        """`holder` was pushed every destination's current secret, or removed: it holds no older one."""
-        grace = self._grace()
-        changed = False
-        for held in grace.values():
-            if held.pop(holder, None) is not None:
+    def landed(self, holder: str, sent_now: Iterable[tuple[str, str]]) -> None:
+        """A write to `holder` sent these (webhook, secret) pairs. A secret equal to the webhook's
+        current one ends that webhook's grace for it; an older one the webhook still accepts keeps it
+        held for this deployment too; one it does not accept is not recorded (it was never this webhook's). Compared with
+        the current secret here, with no await in between: a rotation that raced the write keeps
+        the grace it recorded."""
+        held, sent = self._grace()
+        mine = dict(sent.get(holder) or {})
+        for name, secret in sent_now:
+            accepted = self.accepted(name)
+            if secret and secret == (accepted[0] if accepted else None):
+                (held.get(name) or {}).pop(holder, None)
+            elif secret and secret in accepted:  # sent an older secret still in its grace: it holds it too
+                held.setdefault(name, {})[holder] = secret
+            if secret and secret in accepted:
+                mine[name] = secret
+            else:
+                mine.pop(name, None)
+        sent[holder] = mine
+        self._write_grace(held, sent)
+
+    def forget(self, holder: str) -> None:
+        """`holder` was removed: it holds no secret any more."""
+        held, sent = self._grace()
+        changed = sent.pop(holder, None) is not None
+        for m in held.values():
+            if m.pop(holder, None) is not None:
                 changed = True
         if changed:
-            self._write_grace(grace)
+            self._write_grace(held, sent)
