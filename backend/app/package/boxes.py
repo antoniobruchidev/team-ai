@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Any
 
 from app.engine.boxes import SEP, box_agents
 from app.engine.events import RunEvent
-from app.engine.runner import RunNotLive
 from app.package.agent_loop import AgentDone, AgentTool, ToolFailed, run_agent
 from app.package.agent_tools import profile_tools
 from app.package.steps import scratch_folder
@@ -29,6 +28,7 @@ RULE = "Look at the box with get_box and get_run. Finish with done, giving a sho
 BOX_TIMEOUT_S = 30 * 60  # one box agent's whole run
 VALUE_MAX = 300  # characters of any string value get_box shows
 SUMMARY_MAX = 2000
+MAX_RERUNS = 3  # reruns one agent may start
 NO_SUMMARY = "the agent ended without a summary"
 _OBJECT = {"type": "object", "properties": {}}
 
@@ -63,10 +63,19 @@ class BoxAgents:
         self.profiles = profiles
         self._tasks: dict[tuple[str, str], asyncio.Task] = {}
         self._mine: set[str] = set()  # runs the agents started: a failure in one is not given an agent
+        self._closed = False
+
+    def started(self, run_id: str) -> bool:
+        """True for a run a box agent started: its failure is reported in the agent's summary instead."""
+        return run_id in self._mine
+
+    def prune(self, kept: set[str]) -> None:
+        """Forget the agents' runs that the store no longer holds."""
+        self._mine &= kept
 
     async def on_node_failed(self, live, event) -> None:
         node = event.node_id
-        if node is None or live.run_id in self._mine:
+        if self._closed or node is None or live.run_id in self._mine:
             return
         agents = box_agents(self.engine.workflow)
         box = nearest_box(agents, node)
@@ -81,6 +90,7 @@ class BoxAgents:
         task.add_done_callback(lambda _: self._tasks.pop(key, None))
 
     async def close(self) -> None:
+        self._closed = True
         tasks = list(self._tasks.values())
         for task in tasks:
             task.cancel()
@@ -101,6 +111,9 @@ class BoxAgents:
             log.exception("run %s: the agent of box %s failed", run_id, box)
             summary = f"the agent failed: {exc}"
         try:
+            if reruns:
+                statuses = [f"{rid} ({(await self.engine.run_store.get_run(rid)).status})" for rid in reruns]
+                summary = f"{summary}\nreruns: {', '.join(statuses)}"
             await self._finish(run_id, box, summary, reruns)
         except Exception:  # noqa: BLE001
             log.exception("run %s: the summary of box %s was not recorded", run_id, box)
@@ -170,11 +183,15 @@ class BoxAgents:
             node = args.get("node")
             if not isinstance(node, str) or not _in_box(box, node):
                 raise ToolFailed(f"node {node} is not in box {box}")
+            if len(reruns) >= MAX_RERUNS:
+                raise ToolFailed(f"this agent has used its {MAX_RERUNS} reruns")
+            if reruns and manager.is_live(reruns[-1]):
+                raise ToolFailed(f"wait for run {reruns[-1]} to end (get_run)")
             try:
                 record = await manager.start(engine.workflow, from_node=node, parent_run_id=run_id,
                                              continue_downstream=False)
-            except RunNotLive as exc:
-                raise ToolFailed(str(exc)) from None
+            except ValueError as exc:
+                raise ToolFailed(f"the step cannot be run again: {exc}") from None
             self._mine.add(record.id)
             reruns.append(record.id)
             return record.id

@@ -227,3 +227,78 @@ async def test_close_cancels_a_running_box_agent(box_package, home, monkeypatch)
         assert len(engine.box_agents._tasks) == 1
         task = next(iter(engine.box_agents._tasks.values()))
     assert task.cancelled()
+
+
+async def test_reruns_are_bounded_one_live_at_a_time_and_their_failures_stay_out_of_the_outbox(
+        box_package, home, monkeypatch):
+    archive = box_package("Bounded")
+    _agents(home)
+    rerun = ("rerun_step", {"node": "b1.code"})
+
+    class Waits(Scripted):
+        async def stream(self, req):
+            if len(self.requests) in (1, 2, 3):  # let the previous rerun end before the next one
+                prev = [m for m in req.messages if m.role == "tool"][-1].content
+                async with asyncio.timeout(20):
+                    while engine_ref[0].manager.is_live(prev):
+                        await asyncio.sleep(0.02)
+            async for e in super().stream(req):
+                yield e
+
+    # turn 1 and an immediate second rerun (the first is live or just ended), then three more
+    waits = Waits([_turn(rerun), _turn(rerun), _turn(rerun), _turn(rerun), _turn(("done", {"summary": "s"}))])
+    monkeypatch.setattr(boxes_mod, "get_provider", lambda *a: waits)
+    engine_ref = []
+    posted = []
+
+    async def on_failure(failure):
+        posted.append(failure)
+
+    async with engine_and_jobs(archive, home, on_failure=on_failure) as (engine, jobs):
+        engine_ref.append(engine)
+        job = await _done(engine, await jobs.submit({}))
+        (done,) = await _box_done(engine, job["run_id"])
+        assert len(done.payload["reruns"]) == 3
+        assert all(f"{rid} (" in done.payload["summary"] for rid in done.payload["reruns"])
+        assert [f["run_id"] for f in posted] == [job["run_id"]]
+    replies = _tool_replies(waits)
+    assert [r.is_error for r in replies] == [False, False, False, True]
+    assert replies[3].content == "error: this agent has used its 3 reruns"
+
+
+async def test_a_rerun_waits_for_the_previous_one_to_end(box_package, home, monkeypatch):
+    archive = box_package("One Live")
+    _agents(home)
+    release = asyncio.Event()
+    rerun = ("rerun_step", {"node": "b1.code"})
+    provider = _script(monkeypatch, [_turn(rerun), _turn(rerun), _turn(("done", {"summary": "s"}))])
+    async with engine_and_jobs(archive, home) as (engine, jobs):
+        original = engine.manager.is_live
+        monkeypatch.setattr(engine.manager, "is_live", lambda rid: not release.is_set() or original(rid))
+        job = await _done(engine, await jobs.submit({}))
+        (done,) = await _box_done(engine, job["run_id"])
+        (first,) = done.payload["reruns"]
+    first_reply, second_reply = _tool_replies(provider)
+    assert second_reply.is_error and second_reply.content == f"error: wait for run {first} to end (get_run)"
+
+
+async def test_a_later_failure_in_the_same_run_and_box_gets_a_new_agent(box_package, home, monkeypatch):
+    archive = box_package("Again")
+    _agents(home)
+    provider = _script(monkeypatch, [_turn(("done", {"summary": "first"})), _turn(("done", {"summary": "second"}))])
+    async with engine_and_jobs(archive, home) as (engine, jobs):
+        job = await _done(engine, await jobs.submit({}))
+        await _box_done(engine, job["run_id"])
+        await _until(lambda: _no_tasks(engine))
+        await engine.box_agents.on_node_failed(SimpleNamespace(run_id=job["run_id"]),
+                                               SimpleNamespace(node_id="b1.code", payload={"error": "again"}))
+
+        async def two():
+            return len([e for e in await engine.run_store.events(job["run_id"]) if e.type == "box_agent_done"]) == 2
+
+        await _until(two)
+    assert len(provider.requests) == 2
+
+
+async def _no_tasks(engine):
+    return not engine.box_agents._tasks

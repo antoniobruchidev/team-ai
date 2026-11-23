@@ -126,6 +126,7 @@ class JobQueue:
             engine.manager.unsubscribe(record.id, events)
         try:
             await store.runs_prune(RUNS_KEEP)
+            engine.box_agents.prune(await store.run_ids())
             await prune_scratch(engine.home.data_dir, store)  # a pruned run's agent steps' folders go with it
         finally:
             await store.package_job_set(job_id, "done")

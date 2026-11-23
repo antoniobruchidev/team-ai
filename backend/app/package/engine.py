@@ -214,7 +214,8 @@ async def open_engine(archive: Path, home: Path, *, sandbox=None, transport=None
     async def on_node_failed(live, event):
         if previous is not None:
             await previous(live, event)
-        await engine.report_failure(live.run_id, event.node_id, event.payload.get("error"))
+        if not boxes.started(live.run_id):  # a rerun's failure reaches the owner in the agent's summary
+            await engine.report_failure(live.run_id, event.node_id, event.payload.get("error"))
         await boxes.on_node_failed(live, event)  # a task of its own: it never holds the run up
 
     manager.on_node_failed = on_node_failed

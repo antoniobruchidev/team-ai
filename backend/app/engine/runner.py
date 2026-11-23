@@ -846,11 +846,8 @@ class RunManager:
             "node_failed": self.on_node_failed,
             "agent_step_waiting": self.on_agent_step_waiting,
         }.get(type_)
-        if hook is not None:
-            try:
-                await hook(live, event)
-            except Exception:  # noqa: BLE001 - a hook must not break the run
-                log.exception("run %s: %s hook failed", live.run_id, type_)
+        if type_ != "node_failed":  # that hook runs once the step is stored (below)
+            await self._hook(live, hook, event)
         key = (node_id, iteration)
         if type_ == "run_finished":
             live.stop_reason = payload.get("reason")
@@ -867,6 +864,15 @@ class RunManager:
                 "completed" if type_ == "node_finished" else "failed", payload.get("error"),
                 io.get("started_at"), event.ts, live.usage.get(key),
             )
+        if type_ == "node_failed":  # its step is stored: a hook can read the node's inputs
+            await self._hook(live, hook, event)
+
+    async def _hook(self, live: _LiveRun, hook, event: RunEvent) -> None:
+        if hook is not None:
+            try:
+                await hook(live, event)
+            except Exception:  # noqa: BLE001 - a hook must not break the run
+                log.exception("run %s: %s hook failed", live.run_id, event.type)
 
     def subscribe(self, run_id: str) -> asyncio.Queue[RunEvent | None]:
         q: asyncio.Queue[RunEvent | None] = asyncio.Queue()
