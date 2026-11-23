@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from app.api.identity import Principal, require_owner
+from app.api.identity import Principal, principal, require_owner
 from app.deployer import servers as S
 from app.deployer.inputs import DeployRefused, deploy_inputs, summary
 from app.deployer.listener import PORT_MAX, PORT_MIN, PortInUse
@@ -79,9 +79,13 @@ async def add_server(body: ServerBody, request: Request, p: Principal = Depends(
 
 
 @router.get("/servers")
-async def list_servers(request: Request, p: Principal = Depends(require_owner)) -> list[dict]:
-    rows = [S.public_row(r) for r in await request.app.state.run_store.deploy_servers_list()]
-    return [*rows, {"name": S.LOCAL, "state": await S.local_state()}]
+async def list_servers(request: Request, p: Principal = Depends(principal)) -> list[dict]:
+    """An Operator sees names and states only, from the stored rows: no address, no key, and no
+    call to any server (this machine's state would need one, so it is "unknown" there)."""
+    stored = await request.app.state.run_store.deploy_servers_list()
+    if p.kind != "owner":
+        return [*({"name": r["name"], "state": r["state"]} for r in stored), {"name": S.LOCAL, "state": "unknown"}]
+    return [*(S.public_row(r) for r in stored), {"name": S.LOCAL, "state": await S.local_state()}]
 
 
 @router.get("/servers/{name}/setup")
@@ -287,13 +291,33 @@ async def start(server: str, slug: str, request: Request, p: Principal = Depends
 
 
 @router.get("/deployments")
-async def deployments(request: Request, p: Principal = Depends(require_owner)) -> list[dict]:
+async def deployments(request: Request, p: Principal = Depends(principal)) -> list[dict]:
+    """An Operator sees only its own workflow's deployments, with each server's address, should an
+    error or log line quote it, replaced by the server's name."""
     store = request.app.state.run_store
+    operator = p.kind != "owner"
+    addresses = {r["name"]: r["address"] for r in await store.deploy_servers_list()} if operator else {}
     out = []
     for row in await store.deployments_list():
+        if operator and row["slug"] != p.slug:
+            continue
         health = await store.package_instance_get(row["instance"]) if row.get("instance") else None
-        out.append({**row, "health": health})
+        row = {**row, "health": health}
+        address = addresses.get(row["server"])
+        if address:
+            row["error"], row["log"] = _hide(row["error"], address, row["server"]), _hide(row["log"], address, row["server"])
+        out.append(row)
     return out
+
+
+def _hide(value, address: str, name: str):
+    if isinstance(value, str):
+        return value.replace(address, name)
+    if isinstance(value, list):
+        return [_hide(v, address, name) for v in value]
+    if isinstance(value, dict):
+        return {k: _hide(v, address, name) for k, v in value.items()}
+    return value
 
 
 class ListenerBody(BaseModel):

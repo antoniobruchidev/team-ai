@@ -146,7 +146,7 @@ async def _check_push_names(state, server: str, slug: str, row: dict, names: lis
 
 
 async def deploy_plan(state, server: str, slug: str, version: int, agents_provider: str | None, *,
-                      agents_on_approval: bool = False):
+                      agents_on_approval: bool = False, reach: bool = True):
     """A deploy's inputs, refused ("use update") over a package that is deployed or stopped there:
     the Deployer would refuse it at approval, the owner hears it now. `agents_on_approval`: a
     proposal may leave the agents' provider to the approval page."""
@@ -154,7 +154,7 @@ async def deploy_plan(state, server: str, slug: str, version: int, agents_provid
     if existing is not None and existing["state"] in ("deployed", "stopped"):
         raise DeployRefused([f"{slug} is already deployed on {server}: use update"])
     return await deploy_inputs(state, server, slug, version, agents_provider=agents_provider,
-                               agents_on_approval=agents_on_approval)
+                               agents_on_approval=agents_on_approval, reach=reach)
 
 
 class _Kind:
@@ -163,9 +163,11 @@ class _Kind:
 
 
 class DeployKind(_Kind):
-    async def submit(self, slug: str, body: dict) -> tuple[dict, str]:
+    async def submit(self, slug: str, body: dict, *, operator: bool = False) -> tuple[dict, str]:
         b = DeployProposal.model_validate(body)
-        inp = await deploy_plan(self.state, b.server, slug, b.version, b.agents_provider, agents_on_approval=True)
+        # The Operator asking never reaches a server (`reach`); the approval asks it again.
+        inp = await deploy_plan(self.state, b.server, slug, b.version, b.agents_provider, agents_on_approval=True,
+                                reach=not operator)
         agents = (f"{b.agents_provider}/{b.agents_model or 'default'}" if b.agents_provider
                   else (f"chosen on approval from {', '.join(inp.agent_providers)}, with its key"
                         if inp.agent_providers else "none"))
@@ -193,11 +195,11 @@ class DeployKind(_Kind):
 
 
 class UpdateKind(_Kind):
-    async def submit(self, slug: str, body: dict) -> tuple[dict, str]:
+    async def submit(self, slug: str, body: dict, *, operator: bool = False) -> tuple[dict, str]:
         b = UpdateProposal.model_validate(body)
         row = await _deployment(self.state, b.server, slug)
         try:
-            _, text, ask = await update_plan(self.state, b.server, slug, b.version)
+            _, text, ask = await update_plan(self.state, b.server, slug, b.version, reach=not operator)
         except NotDeployed as exc:
             raise DeployRefused([str(exc)]) from None
         facts = (f"wants to update {slug} on {b.server} to v{b.version}.\n{text}\n"
@@ -217,7 +219,7 @@ class UpdateKind(_Kind):
 
 
 class PushKind(_Kind):
-    async def submit(self, slug: str, body: dict) -> tuple[dict, str]:
+    async def submit(self, slug: str, body: dict, *, operator: bool = False) -> tuple[dict, str]:
         b = PushProposal.model_validate(body)
         row = await _deployment(self.state, b.server, slug)
         if row["state"] not in _PUSH_STATES:
@@ -246,13 +248,16 @@ class PushKind(_Kind):
 
 
 class RemoveKind(_Kind):
-    async def submit(self, slug: str, body: dict) -> tuple[dict, str]:
+    async def submit(self, slug: str, body: dict, *, operator: bool = False) -> tuple[dict, str]:
         b = RemoveProposal.model_validate(body)
         row = await _deployment(self.state, b.server, slug)
-        try:
-            size = f"{await self.state.deployer.size(b.server, slug)} bytes"
-        except (TransportError, NotDeployed, ValueError):
-            size = "unknown (the server did not answer)"
+        if operator:  # no Operator path reaches a server: the size is the owner's to look up
+            size = "not read (the Operator asked, and it never reaches a server)"
+        else:
+            try:
+                size = f"{await self.state.deployer.size(b.server, slug)} bytes"
+            except (TransportError, NotDeployed, ValueError):
+                size = "unknown (the server did not answer)"
         facts = (f"wants to remove {slug} v{row['version']} from {b.server}: the service, the package and "
                  f"its stored data ({size}), and its health instance.")
         return {**b.model_dump(mode="json"), "from_version": _ran(row)}, facts

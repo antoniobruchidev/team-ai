@@ -262,7 +262,6 @@ def test_operator_token_is_refused(client, operator, host):
     _connect(client)
     calls = [
         ("POST", "/api/deployer/servers", {"name": "web2", "address": "server.example"}),
-        ("GET", "/api/deployer/servers", None),
         ("GET", "/api/deployer/servers/web1/setup", None),
         ("POST", "/api/deployer/servers/web1/scan", None),
         ("POST", "/api/deployer/servers/web1/confirm", {"fingerprint": "SHA256:AAAAKEYONE"}),
@@ -274,6 +273,9 @@ def test_operator_token_is_refused(client, operator, host):
     for method, url, body in calls:
         kw = {"json": body} if body is not None else {}
         assert operator.request(method, url, **kw).status_code == 403, (method, url)
+    # The list is the Operator's too, as names and states only (tests/operator/test_deploy_tools.py).
+    assert operator.get("/api/deployer/servers").json() == [
+        {"name": "web1", "state": "connected"}, {"name": "local", "state": "unknown"}]
     assert not (host / "pkexec.argv").exists()
     assert _row(client, "web1")["state"] == "connected"
 

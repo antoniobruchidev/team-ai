@@ -442,14 +442,15 @@ class ProposalService:
         self.library_lock = library_lock or asyncio.Lock()  # one version published at a time
         self._deciding: set[int] = set()  # a double tap decides once
         self._background: set[asyncio.Task] = set()
-        # Kinds handled elsewhere (the deployer's): `submit(slug, body) -> (stored, facts)` and
+        # Kinds handled elsewhere (the deployer's): `submit(slug, body, *, operator) -> (stored, facts)` and
         # `apply(row, *, keys, agents) -> dict`. Keys reach `apply` only, never the row.
         self.extra_kinds: dict = {}
 
-    async def submit(self, slug: str, kind: str, body: dict, *, page: bool = True) -> dict:
-        """`page=False`: the owner asked and approves at once (an extra kind only): no page opens."""
+    async def submit(self, slug: str, kind: str, body: dict, *, page: bool = True, operator: bool = False) -> dict:
+        """`page=False`: the owner asked and approves at once (an extra kind only): no page opens.
+        `operator`: the Operator asked; an extra kind then reaches no server while it checks."""
         if kind in self.extra_kinds:
-            return await self._submit_extra(slug, kind, body, page=page)
+            return await self._submit_extra(slug, kind, body, page=page, operator=operator)
         if kind == "code":
             proposal = CodeProposal.model_validate(body)
             title, texts, folders = self._code_target(slug, proposal)
@@ -539,8 +540,9 @@ class ProposalService:
         )
         return {"id": id, "status": "pending"}
 
-    async def _submit_extra(self, slug: str, kind: str, body: dict, *, page: bool = True) -> dict:
-        stored, facts = await self.extra_kinds[kind].submit(slug, body)
+    async def _submit_extra(self, slug: str, kind: str, body: dict, *, page: bool = True,
+                            operator: bool = False) -> dict:
+        stored, facts = await self.extra_kinds[kind].submit(slug, body, operator=operator)
         room = MAX_TEXT - PAGE_RESERVE - len(slug) - 3  # the escalation puts `[slug] ` first
         id = await self.run_store.proposal_add(slug, kind, stored, None)
         if page:

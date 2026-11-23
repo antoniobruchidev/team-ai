@@ -328,8 +328,40 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
         "packaged. Deploying a package is the owner's.",
         _schema({"webhook": _STR}), True),
     "list_packages": (
-        "This workflow's built packages (version, created_at) and the package instances: instances are "
-        "the owner's, so an Operator sees \"owner only\" there.", _schema(), False),
+        "This workflow's built packages (version, created_at) and its package instances (name, version, "
+        "last heartbeat, state). Instances are made by the owner or by a deploy.", _schema(), False),
+    "list_servers": (
+        "The deploy servers by name and state (new, scanned, connected, setup_old, host_key_changed, ...), "
+        "plus local, this machine, whose state shows as unknown: ask the owner. Never an address or a key: "
+        "adding and preparing servers is the owner's, in Settings → Deployed.", _schema(), False),
+    "list_deployments": (
+        "This workflow's packages deployed on servers: server, version, state (deploying, deployed, "
+        "stopped, failed, ...), step, error, log, and its health instance (last heartbeat).", _schema(), False),
+    "propose_deploy": (
+        "Ask the owner to deploy this workflow's package v<version> to a server (list_servers). Nothing "
+        "runs until the owner approves: they paste the keys the package needs on the approval page, never "
+        "you. listen_tailnet: also listen on the server's tailnet address. agents_provider and agents_model: "
+        "the model API for the package's agent steps and box agents; left out, the owner picks it. A "
+        "package already deployed or stopped there is refused (use propose_update). The answer arrives as "
+        "a proposal wake, the deploy's end as a deploy wake.",
+        _schema({"server": _STR, "version": _INT, "listen_tailnet": {"type": "boolean"},
+                 "agents_provider": _STR, "agents_model": _STR}, ("server", "version")), True),
+    "propose_update": (
+        "Ask the owner to update this workflow's package on a server to a newer v<version>. The owner "
+        "pastes only the keys the new version adds. It is bound to the version running now: if the "
+        "deployment changes before the approval, it is refused and you ask again.",
+        _schema({"server": _STR, "version": _INT}, ("server", "version")), True),
+    "propose_settings_push": (
+        "Ask the owner to push settings to this workflow's package on a server and restart it. keys: the "
+        "names (provider:<name> or secret:<NAME>) of keys the package uses to replace; the owner pastes "
+        "their values on the approval page. destinations: rewrite its webhook destinations from Settings. "
+        "rotate_hook: give it a new webhook secret. Refused, ask again, if the deployment changes first.",
+        _schema({"server": _STR, "keys": {"type": "array", "items": _STR},
+                 "destinations": {"type": "boolean"}, "rotate_hook": {"type": "boolean"}}, ("server",)), True),
+    "propose_remove": (
+        "Ask the owner to remove this workflow's package from a server: its service, files, stored data "
+        "and health instance. Refused, ask again, if the deployment changes before the approval.",
+        _schema({"server": _STR}, ("server",)), True),
     "propose_node": (
         "Ask the owner to approve a new library node (or a new version with replaces=<version>). "
         "Nothing runs until approved; the answer arrives as a proposal wake. test_id: a test of this "
@@ -894,6 +926,41 @@ class HarnessMcp:
                 raise
             instances = "owner only"
         return {"packages": packages, "instances": instances}
+
+    # -- the deployer: reads of stored rows, and proposals; no tool reaches a server -----------
+
+    async def tool_list_servers(self) -> list:
+        return await self._req("GET", "/api/deployer/servers")
+
+    async def tool_list_deployments(self) -> list:
+        return await self._req("GET", "/api/deployer/deployments")
+
+    async def _propose(self, kind: str, **body: Any) -> dict:
+        try:
+            return await self._req("POST", f"{self._wf_path}/proposals",
+                                   json={"kind": kind, **{k: v for k, v in body.items() if v is not None}})
+        except ApiError as exc:
+            detail = exc.body.get("detail") if isinstance(exc.body, dict) else None
+            if exc.status == 422 and isinstance(detail, dict) and detail.get("problems"):
+                problems = [str(x) for x in detail["problems"]]
+                raise ToolError("refused:\n" + "\n".join(problems), {"problems": problems}) from None
+            raise
+
+    async def tool_propose_deploy(self, server: str, version: int, listen_tailnet: bool | None = None,
+                                  agents_provider: str | None = None, agents_model: str | None = None) -> dict:
+        return await self._propose("deploy", server=server, version=version, listen_tailnet=listen_tailnet,
+                                   agents_provider=agents_provider, agents_model=agents_model)
+
+    async def tool_propose_update(self, server: str, version: int) -> dict:
+        return await self._propose("update", server=server, version=version)
+
+    async def tool_propose_settings_push(self, server: str, keys: list | None = None,
+                                         destinations: bool | None = None, rotate_hook: bool | None = None) -> dict:
+        return await self._propose("settings_push", server=server, keys=keys, destinations=destinations,
+                                   rotate_hook=rotate_hook)
+
+    async def tool_propose_remove(self, server: str) -> dict:
+        return await self._propose("remove", server=server)
 
     async def tool_list_tests(self) -> list:
         return await self._req("GET", f"{self._wf_path}/tests")

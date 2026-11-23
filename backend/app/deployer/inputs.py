@@ -127,10 +127,13 @@ def instance_name(server: str, slug: str) -> str:
 
 
 async def deploy_inputs(state, server: str, slug: str, version: int, *,
-                        agents_provider: str | None = None, agents_on_approval: bool = False) -> DeployInputs:
+                        agents_provider: str | None = None, agents_on_approval: bool = False,
+                        reach: bool = True) -> DeployInputs:
     """Everything a deploy of `slug` v`version` to `server` needs but the keys, or DeployRefused with
     one line per problem. The port is only a proposal: Task 7's operation reserves it under the
-    server's lock and writes the deployment row before anything else can pick it."""
+    server's lock and writes the deployment row before anything else can pick it.
+    `reach=False` (the Operator asked): the server is not asked for its `info`; the stored state
+    stands in and the port counts TeamAI's own rows only. The approval asks the server again."""
     record = await state.run_store.package_get(slug, version) if isinstance(version, int) and version >= 1 else None
     shipped = None
     if record is not None:
@@ -195,11 +198,16 @@ async def deploy_inputs(state, server: str, slug: str, version: int, *,
     if problems:
         raise DeployRefused(problems)
 
-    try:
-        info = await server_info(state, server)
-    except (TransportError, ValueError) as exc:
-        text = str(exc)
-        raise DeployRefused([text if text.startswith(f"{server} ") else f"server {server}: {text}"]) from None
+    if not reach:
+        if not local and row["state"] not in servers.USABLE:
+            raise DeployRefused([f"server {server}: not connected"])
+        info: dict = {}
+    else:
+        try:
+            info = await server_info(state, server)
+        except (TransportError, ValueError) as exc:
+            text = str(exc)
+            raise DeployRefused([text if text.startswith(f"{server} ") else f"server {server}: {text}"]) from None
 
     if existing is not None and existing.get("port"):
         port = existing["port"]

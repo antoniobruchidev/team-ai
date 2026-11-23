@@ -104,7 +104,8 @@ async def submit(
     request: Request, p: Principal = Depends(require_write()),
 ) -> dict:
     try:
-        return await request.app.state.proposals.submit(slug, body.kind, body.model_dump(mode="json", exclude={"kind"}))
+        return await request.app.state.proposals.submit(
+            slug, body.kind, body.model_dump(mode="json", exclude={"kind"}), operator=p.kind == "operator")
     except ProposalError as exc:
         raise HTTPException(422, str(exc))
     except DeployRefused as exc:

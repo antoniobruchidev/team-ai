@@ -1,0 +1,267 @@
+"""The Operator's deployer tools: it sees servers by name and state and its own workflow's deployments
+and instances, and asks for deploy, update, settings push and remove. It never reaches a server: no
+transport, no remote command, no key. Stop, start and every other deployer route are the owner's."""
+
+import asyncio
+import functools
+import re
+
+import pytest
+
+from app.deployer import servers
+from app.deployer.transport import LocalTransport
+from app.operator.mcp_server import BOX_TOOLS, STEP_TOOLS, TOOLS, HarnessMcp
+from tests.deployer.test_deploy_proposals import SLUG, _deployed, env, rec  # noqa: F401 - fixtures
+
+READS = ("list_servers", "list_deployments")
+WRITES = ("propose_deploy", "propose_update", "propose_settings_push", "propose_remove")
+OPERATOR_READS = {("GET", "/api/deployer/servers"), ("GET", "/api/deployer/deployments")}
+
+
+class _Api:
+    """HarnessMcp's api, answered by the app through the operator token."""
+
+    def __init__(self, operator):
+        self.operator = operator
+
+    async def request(self, method, path, **kw):
+        return self.operator.request(method, path, **kw)
+
+
+def _mcp(operator) -> HarnessMcp:
+    return HarnessMcp(_Api(operator), SLUG, None)
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+@pytest.fixture
+def no_host(env, monkeypatch):  # noqa: F811
+    """Any reach for a server fails the test."""
+    reached: list[str] = []
+
+    async def transport_for(st, name):
+        reached.append(name)
+        raise AssertionError(f"an Operator path reached the transport for {name}")
+
+    async def local_state():
+        reached.append("local_state")
+        raise AssertionError("an Operator path ran the local info")
+
+    async def run(self, *a, **kw):
+        reached.append("LocalTransport.run")
+        raise AssertionError("an Operator path ran a local command")
+
+    monkeypatch.setattr(servers, "transport_for", transport_for)
+    monkeypatch.setattr(servers, "local_state", local_state)
+    monkeypatch.setattr(LocalTransport, "run", run)
+    return reached
+
+
+# ------------------------------------------------------------------------------------- the tools
+
+def test_the_tools_and_their_schemas():
+    for name in READS:
+        assert TOOLS[name][2] is False, name
+    for name in WRITES:
+        assert TOOLS[name][2] is True, name
+    assert TOOLS["propose_deploy"][1]["required"] == ["server", "version"]
+    assert set(TOOLS["propose_deploy"][1]["properties"]) == {
+        "server", "version", "listen_tailnet", "agents_provider", "agents_model"}
+    assert TOOLS["propose_update"][1]["required"] == ["server", "version"]
+    assert set(TOOLS["propose_update"][1]["properties"]) == {"server", "version"}
+    assert TOOLS["propose_settings_push"][1]["required"] == ["server"]
+    assert set(TOOLS["propose_settings_push"][1]["properties"]) == {"server", "keys", "destinations", "rotate_hook"}
+    assert TOOLS["propose_remove"][1]["required"] == ["server"]
+    for name in (*READS, *WRITES):
+        assert name not in BOX_TOOLS and name not in STEP_TOOLS
+    # The owner's buttons and the server-reaching reads have no tool.
+    for name in TOOLS:
+        assert not re.search(r"(^|_)(stop|start)_(deploy|package|service)", name), name
+    assert not any("key" in name for name in TOOLS)
+    # A push names its keys; their values are pasted by the owner on the approval page.
+    assert TOOLS["propose_settings_push"][1]["properties"]["keys"]["items"] == {"type": "string"}
+
+
+def test_monitor_mode_hides_and_refuses_the_writes(client, operator, env, rec, no_host):  # noqa: F811
+    env.call(env.state.run_store.set_operator_mode, SLUG, "monitor", "owner")
+    mcp = _mcp(operator)
+    listed = {t["name"] for t in _run(mcp._tool_list())}
+    assert set(READS) <= listed and not set(WRITES) & listed
+    for name, args in (("propose_deploy", {"server": "box", "version": 1}),
+                       ("propose_update", {"server": "box", "version": 1}),
+                       ("propose_settings_push", {"server": "box", "destinations": True}),
+                       ("propose_remove", {"server": "box"})):
+        out = _run(mcp._call_tool(name, args))
+        assert out["isError"] is True, name
+        assert "monitor_mode" in out["content"][0]["text"], name
+    assert client.get("/api/proposals").json() == []
+    assert rec.calls == [] and no_host == []
+
+
+# ---------------------------------------------------------------------------------------- reads
+
+def test_an_operator_sees_servers_by_name_and_state_only(client, operator, env, no_host):  # noqa: F811
+    env.call(functools.partial(env.state.run_store.deploy_server_update, "box",
+                               host_key="box ssh-ed25519 AAAA", fingerprint="SHA256:x"))
+    r = operator.get("/api/deployer/servers")
+    assert r.status_code == 200, r.text
+    assert r.json() == [{"name": "box", "state": "connected"}, {"name": "local", "state": "unknown"}]
+    assert "192.0.2.10" not in r.text and "teamai.example" not in r.text and "SHA256" not in r.text
+    assert no_host == []
+    assert _run(_mcp(operator).tool_list_servers()) == r.json()
+    assert no_host == []
+
+
+def test_an_operator_sees_only_its_own_deployments(client, operator, env, no_host):  # noqa: F811
+    _deployed(env)
+    env.call(env.state.run_store.deployment_put, {
+        "server": "box", "slug": "other", "version": 3, "previous": None, "port": 7451,
+        "listen_tailnet": False, "instance": "box-other", "agents": None, "state": "deployed",
+        "step": "done", "error": None, "log": [], "healthy_version": 3})
+    assert len(client.get("/api/deployer/deployments").json()) == 2
+    r = operator.get("/api/deployer/deployments")
+    assert r.status_code == 200, r.text
+    rows = r.json()
+    assert [(x["server"], x["slug"]) for x in rows] == [("box", SLUG)]
+    assert "health" in rows[0]
+    assert _run(_mcp(operator).tool_list_deployments()) == rows
+    assert no_host == []
+
+
+def test_an_operator_lists_only_its_own_instances(client, operator, env):  # noqa: F811
+    store = env.state.run_store
+    env.call(store.package_instance_add, "box-flow", SLUG, 1, 1.0, 60.0)
+    env.call(store.package_instance_add, "box-other", "other", 1, 1.0, 60.0)
+    assert len(client.get("/api/packages/instances").json()) == 2
+    r = operator.get("/api/packages/instances")
+    assert r.status_code == 200, r.text
+    assert [x["name"] for x in r.json()] == ["box-flow"]
+    out = _run(_mcp(operator).tool_list_packages())
+    assert [x["name"] for x in out["instances"]] == ["box-flow"]
+    assert [p["version"] for p in out["packages"]] == [1]
+
+
+# ---------------------------------------------------------------------------------------- writes
+
+def _row(client, out):
+    assert out.get("isError") is not True, out
+    return client.get(f"/api/proposals/{out['id']}").json()
+
+
+def test_propose_deploy_opens_a_pending_proposal(client, operator, env, rec, no_host):  # noqa: F811
+    mcp = _mcp(operator)
+    row = _row(client, _run(mcp.tool_propose_deploy(server="box", version=1, listen_tailnet=True)))
+    assert row["kind"] == "deploy" and row["status"] == "pending" and row["workflow_slug"] == SLUG
+    assert row["body"] == {"server": "box", "version": 1, "listen_tailnet": True,
+                           "agents_provider": None, "agents_model": None}
+    row = _row(client, _run(mcp.tool_propose_deploy(server="box", version=1, agents_provider="openai",
+                                                    agents_model="m1")))
+    assert row["body"]["agents_provider"] == "openai" and row["body"]["agents_model"] == "m1"
+    assert rec.calls == [] and no_host == []
+
+
+def test_propose_deploy_over_a_deployed_package_says_use_update(client, operator, env, rec, no_host):  # noqa: F811
+    _deployed(env)
+    out = _run(_mcp(operator)._call_tool("propose_deploy", {"server": "box", "version": 1}))
+    assert out["isError"] is True and "use update" in out["content"][0]["text"]
+    assert client.get("/api/proposals").json() == []
+
+
+def test_propose_update_push_and_remove(client, operator, env, rec, no_host):  # noqa: F811
+    from tests.deployer.test_deploy_proposals import _build_version
+    _deployed(env)
+    _build_version(env, 2)
+    mcp = _mcp(operator)
+    row = _row(client, _run(mcp.tool_propose_update(server="box", version=2)))
+    assert row["kind"] == "update" and row["status"] == "pending"
+    assert row["body"] == {"server": "box", "version": 2, "from_version": 1}
+    row = _row(client, _run(mcp.tool_propose_settings_push(server="box", keys=["provider:openai"],
+                                                           destinations=True)))
+    assert row["kind"] == "settings_push" and row["status"] == "pending"
+    assert row["body"] == {"server": "box", "keys": ["provider:openai"], "destinations": True,
+                           "rotate_hook": False, "from_version": 1}
+    row = _row(client, _run(mcp.tool_propose_remove(server="box")))
+    assert row["kind"] == "remove" and row["status"] == "pending"
+    assert row["body"] == {"server": "box", "from_version": 1}
+    assert rec.calls == []
+    assert no_host == []  # the remove's page says no size rather than ask the server
+
+
+def test_an_operators_remove_never_asks_the_server_for_its_size(client, operator, env, rec):  # noqa: F811
+    _deployed(env)
+    asked: list = []
+
+    async def size(server, slug):
+        asked.append((server, slug))
+        return 4096
+
+    rec.size = size
+    r = operator.post(f"/api/workflows/{SLUG}/proposals", json={"kind": "remove", "server": "box"})
+    assert r.status_code == 201, r.text
+    assert asked == []
+    r = client.post("/api/deployer/remove", json={"server": "box", "slug": SLUG})
+    assert r.status_code == 200, r.text
+    assert asked == [("box", SLUG)]  # the owner's click still shows it
+
+
+def test_an_operator_cannot_approve_its_own_proposal(client, operator, env, rec, no_host):  # noqa: F811
+    out = _run(_mcp(operator).tool_propose_deploy(server="box", version=1))
+    assert operator.post(f"/api/proposals/{out['id']}/approve", json={}).status_code == 403
+    assert operator.post(f"/api/proposals/{out['id']}/reject", json={}).status_code == 403
+    assert rec.calls == []
+
+
+# ------------------------------------------------------------------------- every other route
+
+def _deployer_routes():
+    from app.api import deployer, packages
+    for route in [*deployer.router.routes, *packages.router.routes]:
+        path = "/api" + route.path
+        if path.startswith("/api/deployer") or path.startswith("/api/packages/instances") \
+                or path.endswith("/archive"):
+            for method in route.methods - {"HEAD", "OPTIONS"}:
+                yield method, path
+
+
+def test_the_operator_token_is_refused_on_every_owner_only_route(client, operator, env, rec, no_host):  # noqa: F811
+    _deployed(env)
+    fill = {"name": "box", "server": "box", "slug": SLUG, "version": "1"}
+    seen = 0
+    for method, path in _deployer_routes():
+        if (method, path) in OPERATOR_READS or (method, path) == ("GET", "/api/packages/instances"):
+            continue
+        url = re.sub(r"\{(\w+)\}", lambda m: fill.get(m.group(1), "x"), path)
+        if path.startswith("/api/deployer/preview"):
+            url += f"?server=box&slug={SLUG}&version=1"
+        r = operator.request(method, url, json={})
+        assert r.status_code == 403, (method, path, r.status_code, r.text)
+        seen += 1
+    assert seen >= 20  # servers, setup, scan, confirm, test, url, delete, local, ops, listener, ...
+    assert rec.calls == [] and no_host == []
+    assert client.get("/api/proposals").json() == []
+
+
+def test_an_operators_deploy_to_local_or_an_unconnected_server_reaches_nothing(client, operator, env, rec,  # noqa: F811
+                                                                              no_host):
+    mcp = _mcp(operator)
+    row = _row(client, _run(mcp.tool_propose_deploy(server="local", version=1)))
+    assert row["kind"] == "deploy" and row["body"]["server"] == "local"
+    env.call(functools.partial(env.state.run_store.deploy_server_update, "box", state="scanned"))
+    out = _run(mcp._call_tool("propose_deploy", {"server": "box", "version": 1}))
+    assert out["isError"] is True and "server box: not connected" in out["content"][0]["text"]
+    assert no_host == [] and rec.calls == []
+
+
+def test_an_operators_deployments_never_show_the_servers_address(client, operator, env, no_host):  # noqa: F811
+    env.call(env.state.run_store.deployment_put, {
+        "server": "box", "slug": SLUG, "version": 1, "previous": None, "port": 7450,
+        "listen_tailnet": False, "instance": f"box-{SLUG}", "agents": None, "state": "failed",
+        "step": "install", "error": "ssh: connect to host 192.0.2.10 port 22: refused",
+        "log": ["reaching 192.0.2.10", "failed"], "healthy_version": None})
+    [row] = operator.get("/api/deployer/deployments").json()
+    assert "192.0.2.10" not in str(row)
+    assert row["error"] == "ssh: connect to host box port 22: refused" and row["log"][0] == "reaching box"
+    [owner_row] = client.get("/api/deployer/deployments").json()
+    assert "192.0.2.10" in owner_row["error"]

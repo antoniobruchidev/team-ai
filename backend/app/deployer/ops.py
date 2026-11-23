@@ -174,15 +174,16 @@ def keys_to_ask(inp: DeployInputs, running: dict, running_agents_provider: str |
     return sorted(set(inp.keys_needed) - running_keys(running, running_agents_provider))
 
 
-async def update_plan(state, server: str, slug: str, version: int) -> tuple[DeployInputs, str, list[str]]:
+async def update_plan(state, server: str, slug: str, version: int, *,
+                      reach: bool = True) -> tuple[DeployInputs, str, list[str]]:
     """An update's inputs, approval text and the keys to ask for: those the running version did not
-    have, counting its agents' provider (the deployments.agents column)."""
+    have, counting its agents' provider (the deployments.agents column). `reach`: as deploy_inputs'."""
     row = await state.run_store.deployment_get(server, slug)
     if row is None:
         raise NotDeployed(server, slug)
     _not_older(version, row)
     provider = _agents_provider(row)
-    inp = await deploy_inputs(state, server, slug, version, agents_provider=provider)
+    inp = await deploy_inputs(state, server, slug, version, agents_provider=provider, reach=reach)
     running = await _manifest(state, slug, _ran(row))
     return inp, summary(inp, running, provider), keys_to_ask(inp, running, provider)
 
