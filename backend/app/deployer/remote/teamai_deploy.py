@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/python3 -I
 """teamai-deploy: the only thing TeamAI can run on a host, as the user `team-ai`.
 
 Installed root-owned (the setup script puts it at /usr/local/lib/teamai/teamai-deploy) and named in
@@ -20,8 +20,14 @@ Layout under $HOME:
     packages/<slug>/previous               the version the last switch left (for rollback)
     .config/systemd/user/teamai-pkg-<slug>.service
 
-Test hook: TEAMAI_DEPLOY_NO_PIP=1 makes `install` build the venv without pip and skip installing
-the engine's requirements. It exists for the tests only; a package installed with it cannot start.
+The shebang's -I (isolated mode) is load-bearing: without it Python would load the user site
+(~/.local/lib/python3.X/site-packages, usercustomize.py, .pth files) and PYTHON* variables, which
+anything running as team-ai could plant, and take over every later call of this command.
+
+Test hooks (for the tests only):
+    TEAMAI_DEPLOY_NO_PIP=1 makes `install` build the venv without pip and skip installing the
+    engine's requirements; a package installed with it cannot start.
+    TEAMAI_DEPLOY_TIMEOUT_S=<n> shortens the deadline of `runs`, `run` and `logs` (default 120 s).
 """
 
 from __future__ import annotations
@@ -32,12 +38,14 @@ import os
 import platform
 import pwd
 import re
+import selectors
 import shlex
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from pathlib import Path, PurePosixPath
 
 HELPER_VERSION = 1
@@ -46,6 +54,7 @@ ARCHIVE_CAP = 64 * 1024 * 1024
 UNPACKED_CAP = 1024 * 1024 * 1024  # a small gzip can claim a huge tree; the disk is not the caller's
 SETTINGS_CAP = 1024 * 1024
 OUTPUT_CAP = 1024 * 1024
+COMMAND_TIMEOUT_S = 120  # runs, run and logs
 LOG_LINES = 100
 TOP = "teamai-package"
 
@@ -533,29 +542,57 @@ def do_size(slug: str) -> dict:
 
 # -------------------------------------------------------------------------------- runs, run, logs
 
-def _capped(argv: list[str], cwd: Path | None, env: dict[str, str],
+def _command_timeout() -> int:
+    hook = os.environ.get("TEAMAI_DEPLOY_TIMEOUT_S", "")  # a test hook, see the module docstring
+    return int(hook) if VERSION.fullmatch(hook) else COMMAND_TIMEOUT_S
+
+
+def _capped(argv: list[str], cwd: Path | None, env: dict[str, str], what: str,
             cut: bool = True) -> tuple[int, bytes, str]:
     """Run `argv`; its stdout up to OUTPUT_CAP (cut at the last full line), its last stderr line.
-    With `cut=False` an output over the cap is Refused("output too large") instead."""
+    With `cut=False` an output over the cap is Refused("output too large") instead. The whole
+    command, reading included, has a deadline: past it the child is killed and Refused
+    ("<what> timed out after <n> s")."""
+    timeout = _command_timeout()
+    deadline = time.monotonic() + timeout
     with tempfile.TemporaryFile() as err:
         p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=err)
-        out = p.stdout.read(OUTPUT_CAP + 1)
-        if len(out) > OUTPUT_CAP:
-            p.kill()
-            p.stdout.close()
-            p.wait()
-            if not cut:
-                raise Refused("output too large")
-            out = out[:OUTPUT_CAP]
-            out = out[: out.rfind(b"\n") + 1]
-        if not p.stdout.closed:
-            p.stdout.close()
+        chunks: list[bytes] = []
+        size = 0
         try:
-            code = p.wait(timeout=120)
-        except subprocess.TimeoutExpired:
-            p.kill()
-            code = p.wait()
+            with selectors.DefaultSelector() as sel:
+                sel.register(p.stdout, selectors.EVENT_READ)
+                while size <= OUTPUT_CAP:
+                    left = deadline - time.monotonic()
+                    if left <= 0 or not sel.select(left):
+                        raise Refused(f"{what} timed out after {timeout} s")
+                    chunk = os.read(p.stdout.fileno(), 65536)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    size += len(chunk)
+            out = b"".join(chunks)
+            if size > OUTPUT_CAP:
+                if not cut:
+                    raise Refused("output too large")
+                out = out[:OUTPUT_CAP]
+                out = out[: out.rfind(b"\n") + 1]
+                p.kill()
+                p.wait()
+                code = 0  # we stopped it: what it gave so far is the answer
+            else:
+                code = None
+            try:
+                if code is None:
+                    code = p.wait(timeout=max(deadline - time.monotonic(), 0.1))
+            except subprocess.TimeoutExpired:
+                raise Refused(f"{what} timed out after {timeout} s") from None
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+            p.stdout.close()
         err.seek(0)
         lines = err.read(65536).decode(errors="replace").strip().splitlines()
     return code, out, (lines[-1] if lines else f"exit {code}")
@@ -572,7 +609,7 @@ def do_package_command(slug: str, args: list[str]) -> dict:
     env = {"HOME": str(home_dir()), "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}
     code, out, last = _capped([str(python), "-m", "app.package", args[0], "--home",
                                str(root / "home"), *args[1:]], root / f"v{n}" / TOP / "engine", env,
-                              cut=False)
+                              args[0], cut=False)
     if code != 0:
         raise Refused(last[:2000])
     try:
@@ -588,7 +625,7 @@ def do_package_command(slug: str, args: list[str]) -> dict:
 
 def do_logs(slug: str) -> dict:
     code, out, last = _capped(["journalctl", "--user", "-u", unit_name(slug), "-n", str(LOG_LINES),
-                               "--no-pager", "-o", "short-iso"], None, user_env())
+                               "--no-pager", "-o", "short-iso"], None, user_env(), "journalctl")
     if code != 0:
         raise Refused(f"journalctl failed: {last}")
     return {"lines": out.decode(errors="replace").splitlines()[-LOG_LINES:]}

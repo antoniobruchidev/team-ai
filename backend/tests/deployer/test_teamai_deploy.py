@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -32,6 +33,11 @@ if args[0] == "runs":
 elif args[-1] == "000000000000":
     print("teamai-package: no run 000000000000", file=sys.stderr)
     sys.exit(1)
+elif args[-1] == "eeeeeeeeeeee":
+    import time
+    sys.stdout.write("started" + chr(10))
+    sys.stdout.flush()
+    time.sleep(60)
 elif args[-1] == "ffffffffffff":
     sys.stdout.write(("x" * 1023 + chr(10)) * 1100)
 else:
@@ -361,3 +367,41 @@ def test_the_script_imports_only_the_standard_library():
                        capture_output=True, text=True)
     modules = p.stdout.split()
     assert modules and all(m in sys.stdlib_module_names or m == "__future__" for m in modules), modules
+
+
+def test_a_hung_package_command_times_out(host):
+    import time
+
+    host.ok("install demo 1", archive())
+    host.ok("switch demo 1")
+    start = time.monotonic()
+    assert host.error("run demo eeeeeeeeeeee", TEAMAI_DEPLOY_TIMEOUT_S="1") == "run timed out after 1 s"
+    assert time.monotonic() - start < 20
+
+
+SYSTEM_PYTHON = Path("/usr/bin/python3")
+
+
+@pytest.mark.skipif(not SYSTEM_PYTHON.exists(), reason="the shebang names /usr/bin/python3")
+def test_the_shebang_ignores_the_user_site_and_python_env(host, tmp_path):
+    marker = tmp_path / "planted"
+    plant = f"open({str(marker)!r}, 'a').write('x')\n"
+    user_site = Path(subprocess.run(
+        [str(SYSTEM_PYTHON), "-c", "import site; print(site.getusersitepackages())"],
+        env={"HOME": str(host.home)}, capture_output=True, text=True, check=True).stdout.strip())
+    assert str(user_site).startswith(str(host.home))
+    user_site.mkdir(parents=True)
+    (user_site / "usercustomize.py").write_text(plant)
+    (user_site / "planted.pth").write_text("import os; " + plant)
+    env_dir = tmp_path / "pythonpath"
+    env_dir.mkdir()
+    (env_dir / "sitecustomize.py").write_text(plant)
+    script = tmp_path / "teamai-deploy"
+    shutil.copyfile(SCRIPT, script)
+    script.chmod(0o755)
+    env = {"HOME": str(host.home), "PATH": "/usr/bin:/bin", "SSH_ORIGINAL_COMMAND": "info",
+           "PYTHONPATH": str(env_dir), "PYTHONSTARTUP": str(env_dir / "sitecustomize.py")}
+    p = subprocess.run([str(script)], env=env, capture_output=True, timeout=60)
+    assert p.returncode == 0, p
+    assert json.loads(p.stdout)["helper"] == 1
+    assert not marker.exists()
