@@ -200,8 +200,9 @@ async def _read(request: Request, model: type[BaseModel]):
 
 async def _submit_and_approve(request: Request, slug: str, kind: str, body: dict,
                               keys: dict[str, str] | None = None, agents: dict | None = None) -> dict:
-    """The owner's click is the approval: the proposal is submitted and approved in one request. One
-    the Deployer refuses is rejected with the reason, so no click leaves a pending proposal."""
+    """The owner's click is the approval: the proposal is submitted and approved in one request,
+    recorded for history but paging nobody and waking no Operator. One the Deployer refuses is
+    rejected with the reason, so no click leaves a pending proposal."""
     state = request.app.state
     if not needs_approval(kind):  # a later loosening: straight to the Deployer
         try:
@@ -212,15 +213,19 @@ async def _submit_and_approve(request: Request, slug: str, kind: str, body: dict
         return {"status": "applied", "result": result}
     svc = state.proposals
     try:
-        sub = await svc.submit(slug, kind, body)
+        sub = await svc.submit(slug, kind, body, page=False)
     except DeployRefused as exc:
         raise HTTPException(422, {"problems": exc.problems}) from None
     except (ProposalError, ValidationError) as exc:
         raise HTTPException(422, str(exc)) from None
     try:
-        return await svc.decide(sub["id"], True, None, "canvas", keys=keys, agents=agents)
+        return await svc.decide(sub["id"], True, None, "canvas", keys=keys, agents=agents, notify=False)
     except ApprovalRefused as exc:
-        await svc.decide(sub["id"], False, f"not applied: {exc}", "canvas")
+        if not exc.final:  # a final refusal was rejected by the decision itself
+            try:
+                await svc.decide(sub["id"], False, f"not applied: {exc}", "canvas", notify=False)
+            except ProposalDecided:  # decided meanwhile by someone else
+                raise HTTPException(409, "the proposal is already decided") from None
         raise HTTPException(exc.status, exc.detail) from None
     except ProposalDecided:
         raise HTTPException(409, "the proposal is already decided") from None

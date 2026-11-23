@@ -234,7 +234,7 @@ def test_update_asks_only_for_new_keys(client, operator, env, rec):
     m2 = _manifest(version=2, slug=SLUG, secrets=["WEATHER"])
     env.call(_build, SimpleNamespace(state=env.state, store=env.state.run_store), m2)
     pid = _propose(operator, "update", server="box", version=2).json()["id"]
-    assert client.get(f"/api/proposals/{pid}").json()["body"] == {"server": "box", "version": 2}
+    assert client.get(f"/api/proposals/{pid}").json()["body"] == {"server": "box", "version": 2, "from_version": 1}
     r = client.post(f"/api/proposals/{pid}/approve", json={"keys": {"provider:openai": KEY}})
     assert r.status_code == 422 and r.json()["detail"] == "missing keys: secret:WEATHER"
     r = client.post(f"/api/proposals/{pid}/approve", json={"keys": {"secret:WEATHER": "weather-key-9d2a"}})
@@ -249,7 +249,7 @@ def test_settings_push_and_remove(client, operator, env, rec):
     pid = _propose(operator, "settings_push", server="box", keys=["provider:openai"],
                    destinations=True, rotate_hook=False).json()["id"]
     assert client.get(f"/api/proposals/{pid}").json()["body"] == {
-        "server": "box", "keys": ["provider:openai"], "destinations": True, "rotate_hook": False}
+        "server": "box", "keys": ["provider:openai"], "destinations": True, "rotate_hook": False, "from_version": 1}
     assert client.post(f"/api/proposals/{pid}/approve", json={}).status_code == 422
     r = client.post(f"/api/proposals/{pid}/approve", json={"keys": {"provider:openai": KEY, "secret:X": OTHER_KEY}})
     assert r.status_code == 200, r.text
@@ -308,6 +308,9 @@ def test_used_destination_cannot_be_deleted(client, env):
     m = _manifest(version=1, slug=SLUG, destinations=["out", "loop"])
     env.call(_build, SimpleNamespace(state=env.state, store=env.state.run_store), {**m, "package_version": 2})
     _deployed(env, version=2)
+    assert client.put("/api/destinations/spare", json={"url": "https://other.server.example/in",
+                                                       "secret": "spare-secret-1c3d"}).status_code == 200
+    assert client.delete("/api/destinations/spare").status_code == 200  # not used: deletable
     r = client.delete("/api/destinations/out")
     assert r.status_code == 409 and r.json()["detail"] == f"used by the deployed package box/{SLUG}"
     r = client.delete("/api/webhooks/inbox")
@@ -322,3 +325,142 @@ def test_needs_approval_set():
         assert needs_approval(op)
     for op in ("stop", "start", "runs", "anything"):
         assert not needs_approval(op)
+
+
+# ------------------------------------------------------------------ an approval runs what was asked
+
+def _build_version(env, version, **kw):
+    env.call(_build, SimpleNamespace(state=env.state, store=env.state.run_store),
+             _manifest(version=version, slug=SLUG, **kw))
+
+
+def _status(client, pid):
+    return client.get(f"/api/proposals/{pid}").json()
+
+
+CHANGED = "the deployment changed since this was asked: ask again"
+
+
+def test_a_stale_update_is_refused_after_another_went_live(client, operator, env, rec):
+    _build_version(env, 2)
+    _build_version(env, 3)
+    _deployed(env)
+    pid = _propose(operator, "update", server="box", version=2).json()["id"]
+    _deployed(env, version=3)  # v3 went live meanwhile
+    r = client.post(f"/api/proposals/{pid}/approve", json={})
+    assert r.status_code == 409 and r.json()["detail"] == CHANGED
+    row = _status(client, pid)
+    assert row["status"] == "rejected" and row["reason"] == f"not applied: {CHANGED}"
+    assert rec.calls == []
+
+
+def test_a_stale_remove_and_push_are_refused(client, operator, env, rec):
+    _build_version(env, 2)
+    _deployed(env)
+    rid = _propose(operator, "remove", server="box").json()["id"]
+    pid = _propose(operator, "settings_push", server="box", destinations=True).json()["id"]
+    _deployed(env, version=2)
+    assert client.post(f"/api/proposals/{rid}/approve").status_code == 409
+    assert client.post(f"/api/proposals/{pid}/approve").status_code == 409
+    _deployed(env, version=2)
+    rid2 = _propose(operator, "remove", server="box").json()["id"]
+    env.call(env.state.run_store.deployment_delete, "box", SLUG)  # gone altogether
+    r = client.post(f"/api/proposals/{rid2}/approve")
+    assert r.status_code == 409 and r.json()["detail"] == CHANGED
+    assert rec.calls == []
+
+
+def test_push_rechecks_its_key_names_at_approval(client, operator, env, rec):
+    agents = {"steps": ["think"], "boxes": [], "profiles": [], "actions_offered": []}
+    _build_version(env, 2, providers=[], agents=agents)
+    _deployed(env, version=2)
+    env.call(lambda: env.state.run_store.deployment_update("box", SLUG, agents={"provider": "openai", "model": "m"}))
+    pid = _propose(operator, "settings_push", server="box", keys=["provider:openai"]).json()["id"]
+    # same version, but its agents now use another provider: the key is no longer the package's
+    env.call(lambda: env.state.run_store.deployment_update("box", SLUG, agents={"provider": "anthropic", "model": "m"}))
+    r = client.post(f"/api/proposals/{pid}/approve", json={"keys": {"provider:openai": KEY}})
+    assert r.status_code == 422
+    assert r.json()["detail"] == {"problems": ["key provider:openai: the package on box does not use it"]}
+    assert _status(client, pid)["status"] == "rejected"
+    assert rec.calls == []
+
+
+def test_an_update_to_an_older_version_is_refused(client, operator, env, rec):
+    _build_version(env, 2)
+    _deployed(env, version=2)
+    r = _propose(operator, "update", server="box", version=1)
+    assert r.status_code == 422
+    assert r.json()["detail"] == {"problems": ["v1 is not newer than the running v2"]}
+    r = _propose(operator, "update", server="box", version=2)
+    assert r.json()["detail"] == {"problems": ["v2 is not newer than the running v2"]}
+
+
+def test_a_permanent_refusal_rejects_and_missing_keys_keeps_pending(client, operator, env, rec):
+    pid = _propose(operator, "deploy", server="box", version=1).json()["id"]
+    assert client.post(f"/api/proposals/{pid}/approve", json={}).status_code == 422
+    assert _status(client, pid)["status"] == "pending"  # missing keys: the owner pastes them
+    _deployed(env)  # deployed meanwhile: a deploy can never run now
+    r = client.post(f"/api/proposals/{pid}/approve", json={"keys": {"provider:openai": KEY}})
+    assert r.status_code == 422
+    row = _status(client, pid)
+    assert row["status"] == "rejected"
+    assert row["reason"] == f"not applied: {SLUG} is already deployed on box: use update"
+    assert KEY not in str(row)
+    assert client.post(f"/api/proposals/{pid}/approve", json={"keys": {"provider:openai": KEY}}).status_code == 409
+    assert rec.calls == []
+
+
+def test_a_second_approve_is_409(client, operator, env, rec):
+    pid = _propose(operator, "deploy", server="box", version=1).json()["id"]
+    assert client.post(f"/api/proposals/{pid}/approve", json={"keys": {"provider:openai": KEY}}).status_code == 200
+    assert client.post(f"/api/proposals/{pid}/approve", json={"keys": {"provider:openai": KEY}}).status_code == 409
+    assert len(rec.calls) == 1
+
+
+def test_the_owners_click_pages_nobody(client, env, rec, monkeypatch):
+    svc = env.state.proposals
+    sent = []
+
+    def spy(name):
+        async def f(*a, **kw):
+            sent.append(name)
+        return f
+
+    for name in ("open", "say", "retext", "close_ref"):
+        monkeypatch.setattr(svc.escalations, name, spy(name))
+    monkeypatch.setattr(svc.wake, "enqueue", spy("wake"))
+    r = client.post("/api/deployer/deploy", json={"server": "box", "slug": SLUG, "version": 1,
+                                                  "keys": {"provider:openai": KEY}})
+    assert r.status_code == 200 and r.json()["status"] == "approved"
+    # refused: rejected for the record, still nobody paged
+    r = client.post("/api/deployer/remove", json={"server": "box", "slug": "nothing"})
+    assert r.status_code == 422
+    r = client.post("/api/deployer/deploy", json={"server": "box", "slug": SLUG, "version": 1, "keys": {}})
+    assert r.status_code == 422 and r.json()["detail"] == "missing keys: provider:openai"
+    assert sent == []
+    rows = client.get("/api/proposals").json()
+    assert sorted((x["kind"], x["status"]) for x in rows) == [("deploy", "approved"), ("deploy", "rejected")]
+    refused = next(x for x in rows if x["status"] == "rejected")
+    assert refused["reason"] == "not applied: missing keys: provider:openai"
+
+
+def test_a_click_refused_after_the_proposal_was_decided_is_409(client, env, rec, monkeypatch):
+    svc = env.state.proposals
+    real = svc.decide
+
+    async def decide(id, approved, reason, via, **kw):
+        if approved:  # decided elsewhere first, then this approval is refused for a passing reason
+            await real(id, False, "elsewhere", via, notify=False)
+            raise ApprovalRefused(409, "an operation is running on box/flow")
+        return await real(id, approved, reason, via, **kw)
+
+    monkeypatch.setattr(svc, "decide", decide)
+    _deployed(env)
+    r = client.post("/api/deployer/remove", json={"server": "box", "slug": SLUG})
+    assert r.status_code == 409 and r.json()["detail"] == "the proposal is already decided"
+
+
+def test_operator_submit_in_monitor_mode_is_403(client, operator, env, rec):
+    env.call(env.state.run_store.set_operator_mode, SLUG, "monitor", "owner")
+    r = _propose(operator, "deploy", server="box", version=1)
+    assert r.status_code == 403 and r.json()["detail"]["error"] == "monitor_mode"

@@ -1011,3 +1011,16 @@ async def test_update_counts_keys_from_the_version_that_ran(env):
     with pytest.raises(DeployRefused) as exc:
         await env.deployer.update(inp, {})
     assert exc.value.problems == ["missing keys: secret:NEW"]
+
+
+async def test_an_update_is_never_a_downgrade(env):
+    await _deployed(env)
+    await _build(env, _manifest(2))
+    with pytest.raises(DeployRefused) as exc:
+        await O.update_plan(env.state, "box", "app", 1)
+    assert exc.value.problems == ["v1 is not newer than the running v1"]
+    inp, _, _ = await O.update_plan(env.state, "box", "app", 2)  # planned while v1 ran
+    assert (await _update(env, 2))["version"] == 2
+    with pytest.raises(DeployRefused) as exc:  # v2 went live meanwhile
+        await env.deployer.update(inp, {})
+    assert exc.value.problems == ["v2 is not newer than the running v2"]

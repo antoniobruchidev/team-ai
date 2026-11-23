@@ -12,13 +12,14 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from app.deployer.inputs import DeployRefused, deploy_inputs, running_keys, summary
-from app.deployer.ops import NotDeployed, OperationRunning, update_plan
+from app.deployer.ops import MIN_KEY_CHARS, NotDeployed, OperationRunning, update_plan
 from app.deployer.transport import TransportError
 from app.library.proposals import ApprovalRefused, MissingKeys
 
 KINDS = ("deploy", "update", "settings_push", "remove")
 KEY_NAME = re.compile(r"^(provider|secret):[A-Za-z0-9_.-]{1,64}$")
 _PUSH_STATES = ("deployed", "stopped")
+CHANGED = "the deployment changed since this was asked: ask again"
 
 
 def needs_approval(op: str) -> bool:
@@ -39,12 +40,18 @@ class DeployProposal(BaseModel):
     agents_model: str | None = Field(default=None, max_length=200)
 
 
-class UpdateProposal(BaseModel):
+class _Bound(BaseModel):
+    # The version running when it was asked, set at submit (never the asker's): the approval runs
+    # only on that deployment, so a stale proposal cannot act on whatever runs later.
+    from_version: int | None = None
+
+
+class UpdateProposal(_Bound):
     server: str = Field(max_length=100)
     version: int = Field(ge=1)
 
 
-class PushProposal(BaseModel):
+class PushProposal(_Bound):
     server: str = Field(max_length=100)
     keys: list[str] = Field(default_factory=list, max_length=50)  # names only
     destinations: bool = False
@@ -59,19 +66,24 @@ class PushProposal(BaseModel):
         return sorted(set(v))
 
 
-class RemoveProposal(BaseModel):
+class RemoveProposal(_Bound):
     server: str = Field(max_length=100)
 
 
 def refused(exc: Exception) -> ApprovalRefused:
-    """The Deployer's refusals as the answer the owner or the Operator reads."""
+    """The Deployer's refusals as the answer the owner or the Operator reads. Final (the proposal
+    is rejected) unless the approver can fix it (the agents' choice) or it may pass (an operation
+    running, the server not answering)."""
     if isinstance(exc, ApprovalRefused):
         return exc
     if isinstance(exc, DeployRefused):
-        return ApprovalRefused(422, {"problems": exc.problems})
+        approvers = all(p.startswith("agents:") for p in exc.problems)
+        return ApprovalRefused(422, {"problems": exc.problems}, final=not approvers)
     if isinstance(exc, OperationRunning):
         return ApprovalRefused(409, str(exc))
-    if isinstance(exc, (NotDeployed, TransportError)):
+    if isinstance(exc, NotDeployed):
+        return ApprovalRefused(409, CHANGED, final=True)
+    if isinstance(exc, TransportError):
         return ApprovalRefused(422, {"problems": [str(exc)]})
     raise exc
 
@@ -82,7 +94,11 @@ def _check_keys(keys: dict[str, str] | None, needed) -> dict[str, str]:
     missing = sorted(set(needed) - set(keys))
     if missing:
         raise MissingKeys(missing)
-    return {k: v for k, v in keys.items() if k in set(needed)}
+    used = {k: v for k, v in keys.items() if k in set(needed)}
+    for name, value in used.items():  # the approver's to fix: the proposal stays pending
+        if not isinstance(value, str) or len(value) < MIN_KEY_CHARS:
+            raise ApprovalRefused(422, f"key {name} is too short")
+    return used
 
 
 def _agents(choice: dict | None, body: DeployProposal) -> dict | None:
@@ -108,6 +124,25 @@ async def _running(state, slug: str, row: dict) -> dict:
 def _agents_provider(row: dict) -> str | None:
     agents = row.get("agents")
     return agents.get("provider") if isinstance(agents, dict) else None
+
+
+def _ran(row: dict) -> int:
+    return row.get("healthy_version") or row["version"]
+
+
+async def _bound(state, server: str, slug: str, body: _Bound) -> dict:
+    """The deployment the proposal was asked about, or a final 409 when it changed or is gone."""
+    row = await state.run_store.deployment_get(server, slug)
+    if row is None or _ran(row) != body.from_version:
+        raise ApprovalRefused(409, CHANGED, final=True)
+    return row
+
+
+async def _check_push_names(state, server: str, slug: str, row: dict, names: list[str]) -> None:
+    uses = running_keys(await _running(state, slug, row), _agents_provider(row))
+    unknown = [k for k in names if k not in uses]
+    if unknown:
+        raise DeployRefused([f"key {k}: the package on {server} does not use it" for k in unknown])
 
 
 async def deploy_plan(state, server: str, slug: str, version: int, agents_provider: str | None, *,
@@ -160,18 +195,20 @@ class DeployKind(_Kind):
 class UpdateKind(_Kind):
     async def submit(self, slug: str, body: dict) -> tuple[dict, str]:
         b = UpdateProposal.model_validate(body)
+        row = await _deployment(self.state, b.server, slug)
         try:
             _, text, ask = await update_plan(self.state, b.server, slug, b.version)
         except NotDeployed as exc:
             raise DeployRefused([str(exc)]) from None
         facts = (f"wants to update {slug} on {b.server} to v{b.version}.\n{text}\n"
                  f"keys to paste in TeamAI: {', '.join(ask) or 'none'}")
-        return b.model_dump(mode="json"), facts
+        return {**b.model_dump(mode="json"), "from_version": _ran(row)}, facts
 
     async def apply(self, row: dict, *, keys: dict[str, str] | None, agents: dict | None) -> dict:
         b = UpdateProposal.model_validate(row["body"])
         slug = row["workflow_slug"]
         try:
+            await _bound(self.state, b.server, slug, b)
             inp, _, ask = await update_plan(self.state, b.server, slug, b.version)
             await self.state.deployer.update(inp, _check_keys(keys, ask))
         except (DeployRefused, OperationRunning, NotDeployed, TransportError) as exc:
@@ -185,22 +222,21 @@ class PushKind(_Kind):
         row = await _deployment(self.state, b.server, slug)
         if row["state"] not in _PUSH_STATES:
             raise DeployRefused([f"{b.server}/{slug} is {row['state']}"])
-        uses = running_keys(await _running(self.state, slug, row), _agents_provider(row))
-        unknown = [k for k in b.keys if k not in uses]
-        if unknown:
-            raise DeployRefused([f"key {k}: the package on {b.server} does not use it" for k in unknown])
+        await _check_push_names(self.state, b.server, slug, row, b.keys)
         if not (b.keys or b.destinations or b.rotate_hook):
             raise DeployRefused(["nothing to push: name a key, the destinations or the webhook secret"])
         facts = (f"wants to push settings to {slug} on {b.server} and restart it.\n"
                  f"keys to paste in TeamAI: {', '.join(b.keys) or 'none'}\n"
                  f"destinations rewritten: {'yes' if b.destinations else 'no'}\n"
                  f"new webhook secret: {'yes' if b.rotate_hook else 'no'}")
-        return b.model_dump(mode="json"), facts
+        return {**b.model_dump(mode="json"), "from_version": _ran(row)}, facts
 
     async def apply(self, row: dict, *, keys: dict[str, str] | None, agents: dict | None) -> dict:
         b = PushProposal.model_validate(row["body"])
         slug = row["workflow_slug"]
         try:
+            bound = await _bound(self.state, b.server, slug, b)
+            await _check_push_names(self.state, b.server, slug, bound, b.keys)
             used = _check_keys(keys, b.keys)
             await self.state.deployer.push(b.server, slug, keys=used, destinations=b.destinations,
                                            rotate_hook=b.rotate_hook)
@@ -219,12 +255,13 @@ class RemoveKind(_Kind):
             size = "unknown (the server did not answer)"
         facts = (f"wants to remove {slug} v{row['version']} from {b.server}: the service, the package and "
                  f"its stored data ({size}), and its health instance.")
-        return b.model_dump(mode="json"), facts
+        return {**b.model_dump(mode="json"), "from_version": _ran(row)}, facts
 
     async def apply(self, row: dict, *, keys: dict[str, str] | None, agents: dict | None) -> dict:
         b = RemoveProposal.model_validate(row["body"])
         slug = row["workflow_slug"]
         try:
+            await _bound(self.state, b.server, slug, b)
             await self.state.deployer.remove(b.server, slug)
         except (DeployRefused, OperationRunning, NotDeployed, TransportError) as exc:
             raise refused(exc) from None

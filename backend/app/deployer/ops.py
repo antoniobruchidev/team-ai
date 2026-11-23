@@ -147,6 +147,12 @@ def _one_line(text: str) -> str:
     return " ".join(str(text).split())
 
 
+def _not_older(version: int, row: dict) -> None:
+    """An update moves forward: a target at or below the version that ran is refused."""
+    if version <= _ran(row):
+        raise DeployRefused([f"v{version} is not newer than the running v{_ran(row)}"])
+
+
 def keys_to_ask(inp: DeployInputs, running: dict, running_agents_provider: str | None) -> list[str]:
     """The keys an update needs that the running version did not have on its server."""
     return sorted(set(inp.keys_needed) - running_keys(running, running_agents_provider))
@@ -158,6 +164,7 @@ async def update_plan(state, server: str, slug: str, version: int) -> tuple[Depl
     row = await state.run_store.deployment_get(server, slug)
     if row is None:
         raise NotDeployed(server, slug)
+    _not_older(version, row)
     provider = _agents_provider(row)
     inp = await deploy_inputs(state, server, slug, version, agents_provider=provider)
     running = await _manifest(state, slug, _ran(row))
@@ -511,6 +518,7 @@ class Deployer:
                 raise NotDeployed(server, slug)
             if row["state"] in RUNNING:
                 raise OperationRunning(server, slug)
+            _not_older(inp.version, row)
             running = await _manifest(self.state, slug, _ran(row))
             new = keys_to_ask(inp, running, _agents_provider(row))
             _missing(keys, new)
