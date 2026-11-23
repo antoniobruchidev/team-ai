@@ -21,7 +21,7 @@ DEFAULT_INTERVAL_S = 300  # a package's heartbeat_s default, until its first hea
 INTERVAL_MAX_S = 7 * 86400
 ERROR_MAX = 8000  # what a package sends at most
 NOTIFY_ERROR_CHARS = 200
-ANOTHER_PACKAGE = "this heartbeat is from another package"
+ANOTHER_PACKAGE = "this health post is from another package"
 
 Notify = Callable[[str, str], Awaitable[None]]
 
@@ -68,6 +68,13 @@ def _field(value: Any) -> str | None:
     return " ".join(str(value).split())[:FIELD_MAX] or None
 
 
+def _same_package(package: Any, row: dict) -> bool:
+    if not isinstance(package, dict):
+        return False
+    version = package.get("version")
+    return package.get("slug") == row["slug"] and type(version) is int and version == row["version"]
+
+
 class PackageHealth:
     def __init__(self, store, wake, notify: Notify, clock: Callable[[], float] = time.time,
                  started_at: float | None = None) -> None:
@@ -100,8 +107,7 @@ class PackageHealth:
             row = await self.store.package_instance_get(name)
             if row is None:
                 return
-            version = package.get("version")
-            if package.get("slug") != row["slug"] or type(version) is not int or version != row["version"]:
+            if not _same_package(package, row):
                 raise HealthRefused(ANOTHER_PACKAGE)
             fields: dict[str, Any] = {"last_beat_at": self.clock(), "interval_s": interval, "last_ok_at": last_ok}
             failure_open = row["incident_event_at"] is not None and not (
@@ -119,6 +125,8 @@ class PackageHealth:
                                  f"package {name} (v{row['version']}) is back")
 
     async def failure(self, name: str, body: dict) -> None:
+        """Raises HealthRefused, before anything is recorded, for a failure that names another package
+        than the instance's (one that names none is taken)."""
         error = str(body.get("error") or "the node failed")[:ERROR_MAX]
         run_id, node = _field(body.get("run_id")), _field(body.get("node"))
         async with self._lock(name):
@@ -126,6 +134,8 @@ class PackageHealth:
             row = await self.store.package_instance_get(name)
             if row is None:
                 return
+            if "package" in body and not _same_package(body["package"], row):
+                raise HealthRefused(ANOTHER_PACKAGE)
             if row["state"] == "failing":  # the open incident covers it
                 await self.store.package_instance_update(name, failures=row["failures"] + 1)
                 return
@@ -141,15 +151,16 @@ class PackageHealth:
 
     async def tick(self) -> None:
         """Mark silent every instance with no heartbeat for SILENT_BEATS intervals while TeamAI was up.
-        Silence is timed on TeamAI's clock: receipt times only."""
+        Silence is timed on TeamAI's clock, from the last post received: an instance never heard from is
+        never silent."""
         for listed in await self.store.package_instances_list():
             name = listed["name"]
             async with self._lock(name):  # each instance in turn, read again under its lock
                 now = self.clock()
                 row = await self.store.package_instance_get(name)
-                if row is None or row["state"] == "silent":
-                    continue
-                last = row["last_beat_at"] if row["last_beat_at"] is not None else row["created_at"]
+                if row is None or row["state"] == "silent" or row["last_beat_at"] is None:
+                    continue  # a new instance is not silent before it has been heard once
+                last = row["last_beat_at"]
                 if now - max(last, self.started_at) <= SILENT_BEATS * row["interval_s"]:
                     continue
                 fields: dict[str, Any] = {"state": "silent", "incident_at": now}

@@ -166,6 +166,8 @@ async def test_a_failed_node_posts_a_failure(make_package, home):
         body = rows[0]["body"]
         assert body["run_id"] == job["run_id"] and body["node"] == "code" and "boom" in body["error"]
         assert body["id"] == rows[0]["post_id"] and rows[0]["destination"] == HEALTH
+        manifest = engine.manifest
+        assert body["package"] == {"slug": manifest["slug"], "version": manifest["package_version"]}
 
 
 async def test_a_row_waiting_out_its_backoff_holds_back_the_rows_behind_it(make_package, home):

@@ -95,7 +95,11 @@ def test_route_statuses_in_order(client):
     assert _post(client, "box-1", json.dumps({"kind": "hello", "id": "x"}).encode(), secret).status_code == 400
     assert _post(client, "box-1", json.dumps([1]).encode(), secret).status_code == 400
     r = _post(client, "box-1", _beat(version=2), secret)
-    assert r.status_code == 400 and r.json()["detail"] == "this heartbeat is from another package"
+    assert r.status_code == 400 and r.json()["detail"] == "this health post is from another package"
+    other = json.loads(_failure("f-other"))
+    other["package"] = {"slug": "flow", "version": 2}
+    r = _post(client, "box-1", json.dumps(other).encode(), secret)
+    assert r.status_code == 400 and r.json()["detail"] == "this health post is from another package"
     assert _post(client, "box-1", _beat(), secret).status_code == 202
     assert client.get("/api/packages/instances").json()[0]["last_beat_at"] is not None
 

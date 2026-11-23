@@ -256,10 +256,6 @@ async def open_engine(archive: Path, home: Path, *, sandbox=None, transport=None
 
 async def _queue_failure(engine: Engine, failure: dict) -> None:
     """A failure goes to TeamAI through the outbox, its row's id the post id."""
-    if engine.package.teamai is None:
-        log.warning("run %s failed (%s) and teamai is not set, so it is not reported", failure["run_id"],
-                    failure["error"])
-        return
     error = str(failure.get("error") or "the node failed")
     if len(error) > ERROR_MAX:
         error = error[:ERROR_MAX - len(CUT)] + CUT
@@ -267,6 +263,7 @@ async def _queue_failure(engine: Engine, failure: dict) -> None:
     await engine.outbox.add("failure", HEALTH, {
         "kind": "failure", "id": post_id, "at": engine.outbox.clock(), "run_id": failure["run_id"],
         "node": failure["node"], "error": error,
+        "package": {"slug": engine.manifest.get("slug"), "version": engine.manifest.get("package_version")},
     }, post_id)
 
 

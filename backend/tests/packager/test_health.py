@@ -135,11 +135,32 @@ async def test_no_instance_is_silent_inside_the_start_grace(store, wake, notify,
 
 
 async def test_a_heartbeat_from_another_package_is_refused(health, store):
-    with pytest.raises(ValueError, match="this heartbeat is from another package"):
+    with pytest.raises(ValueError, match="this health post is from another package"):
         await health.heartbeat("box-1", _beat(version=4))
-    with pytest.raises(ValueError, match="this heartbeat is from another package"):
+    with pytest.raises(ValueError, match="this health post is from another package"):
         await health.heartbeat("box-1", _beat(slug="other"))
     assert (await store.package_instance_get("box-1"))["last_beat_at"] is None
+
+
+async def test_a_failure_from_another_package_is_refused(health, store, wake, notify):
+    for package in ({"slug": "flow", "version": 4}, {"slug": "other", "version": 3}, "flow", None):
+        with pytest.raises(ValueError, match="this health post is from another package"):
+            await health.failure("box-1", {**_failure(), "package": package})
+    row = await store.package_instance_get("box-1")
+    assert row["state"] == "ok" and row["last_beat_at"] is None and wake.sent == [] and notify.said == []
+    await health.failure("box-1", {**_failure(), "package": {"slug": "flow", "version": 3}})
+    assert (await store.package_instance_get("box-1"))["state"] == "failing"
+
+
+async def test_a_new_instance_is_not_silent_before_it_is_heard(health, store, wake, notify, clock):
+    clock.now += 10 * 86400
+    await health.tick()
+    assert wake.sent == [] and notify.said == []
+    assert (await store.package_instance_get("box-1"))["state"] == "ok"
+    await health.heartbeat("box-1", _beat(interval_s=60))
+    clock.now += 181
+    await health.tick()
+    assert notify.said == [("flow", "package box-1 (v3) is silent: no heartbeat for 3 min")]
 
 
 async def test_only_the_newest_health_ids_are_kept_per_instance(store, monkeypatch):

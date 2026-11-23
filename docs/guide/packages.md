@@ -153,14 +153,14 @@ The package posts, signed with that secret, to `<teamai url>/package-health/<ins
 
 Reports go through the outbox, so a failure that happens while TeamAI is off arrives, in order, once it is back.
 
-TeamAI marks an instance **silent** after three missed heartbeat intervals. Only the time TeamAI itself was up counts, so a TeamAI that was off does not call every package silent when it starts again. An instance is checked once a minute.
+TeamAI marks an instance **silent** after three missed heartbeat intervals. Silence counts from the last post TeamAI received from it, so a new instance is never silent before its first heartbeat. Only the time TeamAI itself was up counts, so a TeamAI that was off does not call every package silent when it starts again. An instance is checked once a minute.
 
 A failure, a silence, and a return after silence each make one incident:
 
 - one wake to the workflow's Operator, on the `package` port (informational: nothing to emit or mark done);
 - one Telegram message to the owner.
 
-More failures during an open incident are counted, not announced again. A failure closes when a run completes after it. A heartbeat that comes after silence says the package is back, once. A heartbeat from a different package or version than the instance's is refused.
+More failures during an open incident are counted, not announced again. A failure closes when a run completes after it. A heartbeat that comes after silence says the package is back, once. A heartbeat or failure from a different package or version than the instance's is refused with 400; each post carries its package's slug and version.
 
 Delete an instance in the same section; its secret goes with it.
 
