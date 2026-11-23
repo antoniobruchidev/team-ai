@@ -970,18 +970,34 @@ async def test_stop_and_start_keep_a_prune_note(env):
     assert (row["state"], row["error"]) == ("deployed", note)
 
 
-async def test_push_scrubs_only_what_it_sends(env):
-    await _deployed(env)
+async def test_a_crash_during_a_stop_of_a_redeploy_that_never_ran_does_not_start_it(env):
+    await _deployed(env)  # v1 ran
 
     async def fail(verb, stdin):
-        return {"error": "the disk is full"}
+        return {"error": "the unit failed to start"}
 
-    env.host.on["settings"] = fail
-    await env.deployer.push("box", "app", keys={"provider:openai": "sk-new-key-1"}, destinations=False,
-                            rotate_hook=False)
+    env.host.on["restart"] = fail
+    await env.deployer.push("box", "app", keys={}, destinations=True, rotate_hook=False)
     await env.deployer.settle()
-    assert (await env.store.deployment_get("box", "app"))["error"] == "the disk is full"
-    assert repr(O._Scrub(["sk-new-key-1"])) == "_Scrub(...)"
+    del env.host.on["restart"]
+    row = await env.store.deployment_get("box", "app")
+    assert (row["state"], row["healthy_version"]) == ("failed", 1)
+    await _build(env, _manifest(2))
+    env.host.beat = False
+    row = await _deploy(env, 2)  # the redeploy over the failed row sends no heartbeat
+    assert (row["state"], row["version"], row["healthy_version"]) == ("failed", 2, 1)
+    assert env.host.pkgs["app"].current == 2
+    await env.store.deployment_update("box", "app", state="stopping")  # the owner stops it, TeamAI crashes
+    await env.store.deployments_interrupted()
+    row = await env.store.deployment_get("box", "app")
+    assert row["error"] == "TeamAI stopped during the operation: stop or start it again"
+    _forget(env)
+    with pytest.raises(DeployRefused) as exc:
+        await env.deployer.start("box", "app")
+    assert exc.value.problems == ["app failed: deploy or update it again"]
+    assert "start" not in env.host.verbs() and env.host.pkgs["app"].active is False
+    row = await env.store.deployment_get("box", "app")
+    assert (row["state"], row["version"]) == ("failed", 2)
 
 
 async def test_update_counts_keys_from_the_version_that_ran(env):

@@ -707,7 +707,10 @@ class Deployer:
                 raise NotDeployed(server, slug)
             if row["state"] in RUNNING:
                 raise OperationRunning(server, slug)
-            interrupted = row.get("error") == INTERRUPTED_SERVICE and bool(row.get("healthy_version"))
+            # Only a crash during a stop or start of the version that ran: a failed redeploy keeps
+            # the older healthy_version while the host's current is the version that never ran.
+            interrupted = (row.get("error") == INTERRUPTED_SERVICE and bool(row.get("healthy_version"))
+                           and row["version"] == row["healthy_version"])
             if verb == "start" and row["state"] == "failed" and not interrupted:
                 raise DeployRefused([f"{slug} failed: deploy or update it again"])
             if verb == "stop" and row["state"] == "failed":
