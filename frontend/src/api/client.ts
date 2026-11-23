@@ -1,6 +1,9 @@
 import type {
   AgentProfile,
   Webhook,
+  Destination,
+  PackageBuild,
+  PackageInstance,
   BoxAgent,
   GitHubStatus,
   InnerGraph,
@@ -214,6 +217,20 @@ export const api = {
     request<Webhook & { secret?: string }>('PUT', `/api/webhooks/${enc(name)}`, { slug, enabled }),
   rotateWebhook: (name: string) => request<{ secret: string }>('POST', `/api/webhooks/${enc(name)}/rotate`),
   deleteWebhook: (name: string) => request<unknown>('DELETE', `/api/webhooks/${enc(name)}`),
+  destinations: () => request<{ destinations: Destination[] }>('GET', '/api/destinations').then((r) => r.destinations),
+  /** The secret is write-only; leave it out on an edit to keep the stored one. */
+  putDestination: (name: string, url: string, secret?: string) =>
+    request<Destination>('PUT', `/api/destinations/${enc(name)}`, secret ? { url, secret } : { url }),
+  deleteDestination: (name: string) => request<unknown>('DELETE', `/api/destinations/${enc(name)}`),
+  /** A refusal is an ApiError whose detail is `{ problems: string[] }`. */
+  buildPackage: (slug: string) => request<PackageBuild>('POST', `/api/packages/${enc(slug)}`),
+  packages: () => request<PackageBuild[]>('GET', '/api/packages'),
+  /** The archive is owner-only; the session cookie rides a plain link, so this is its address. */
+  packageArchiveUrl: (slug: string, version: number) => `/api/packages/${enc(slug)}/${version}/archive`,
+  packageInstances: () => request<PackageInstance[]>('GET', '/api/packages/instances'),
+  addPackageInstance: (name: string, slug: string, version: number) =>
+    request<PackageInstance & { secret: string }>('POST', '/api/packages/instances', { name, slug, version }),
+  deletePackageInstance: (name: string) => request<unknown>('DELETE', `/api/packages/instances/${enc(name)}`),
   startRun: (slug: string, opts: StartRunOptions = {}) =>
     request<RunRecord>('POST', `/api/workflows/${enc(slug)}/runs`, opts),
   run: (id: string) => request<RunDetail>('GET', `/api/runs/${enc(id)}`),

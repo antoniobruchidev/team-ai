@@ -907,3 +907,30 @@ export interface ServiceBody {
   file: ModelSource
   create?: boolean
 }
+
+/** A row of GET /api/destinations; the secret is write-only and never comes back. */
+export interface Destination {
+  name: string
+  url: string
+}
+
+/** A build of GET /api/packages; times are unix seconds. */
+export interface PackageBuild {
+  slug: string
+  version: number
+  revision: number
+  built_at: number
+  size: number
+  manifest: { nodes?: unknown[]; [key: string]: unknown }
+}
+
+/** A row of GET /api/packages/instances; times are unix seconds, null before the first beat. */
+export interface PackageInstance {
+  name: string
+  slug: string
+  version: number
+  state: 'ok' | 'failing' | 'silent'
+  created_at: number
+  last_beat_at: number | null
+  last_ok_at: number | null
+}

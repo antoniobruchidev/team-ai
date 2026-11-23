@@ -6,15 +6,17 @@ import { TelegramPanel } from '../TelegramDialog'
 import { AgentsTab } from './AgentsTab'
 import { ModelsTab } from './ModelsTab'
 import { ServicesTab } from './ServicesTab'
+import { PackagesTab } from './PackagesTab'
 import { WebhooksTab } from './WebhooksTab'
 
-export type SettingsTab = 'models' | 'services' | 'agents' | 'webhooks' | 'telegram' | 'github' | 'routine' | 'codespaces'
+export type SettingsTab = 'models' | 'services' | 'agents' | 'webhooks' | 'packages' | 'telegram' | 'github' | 'routine' | 'codespaces'
 
 const TABS: { id: SettingsTab; label: string }[] = [
   { id: 'models', label: 'Models' },
   { id: 'services', label: 'Services' },
   { id: 'agents', label: 'Agents' },
   { id: 'webhooks', label: 'Webhooks' },
+  { id: 'packages', label: 'Packages' },
   { id: 'telegram', label: 'Telegram' },
   { id: 'github', label: 'GitHub' },
   { id: 'routine', label: 'Routine' },
@@ -88,6 +90,7 @@ export function SettingsWindow({ onClose, initialTab }: { onClose: () => void; i
           {tab === 'services' && <ServicesTab />}
           {tab === 'agents' && <AgentsTab />}
           {tab === 'webhooks' && <WebhooksTab onClose={onClose} />}
+          {tab === 'packages' && <PackagesTab />}
           {tab === 'telegram' && <TelegramPanel onClose={onClose} />}
           {tab === 'github' && <GitHubPanel onClose={onClose} />}
           {tab === 'routine' && <RoutinePanel onClose={onClose} />}

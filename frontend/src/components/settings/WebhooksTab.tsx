@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../../api/client'
-import type { Webhook, WorkflowListItem } from '../../types'
+import type { Destination, Webhook, WorkflowListItem } from '../../types'
 import { shortId } from '../runpanel/format'
 import { openRun } from '../workflowActions'
 
@@ -17,9 +17,9 @@ X-TeamAI-Signature: sha256=<hex of HMAC-SHA256(<secret>, "<timestamp>." + raw bo
 The timestamp must be within 5 minutes of now. The body is at most 256 KB.
 Each signed post is accepted once.`
 
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+export const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
-function SecretBox({ secret, onClose }: { secret: string; onClose: () => void }) {
+export function SecretBox({ secret, onClose }: { secret: string; onClose: () => void }) {
   const [copied, setCopied] = useState(false)
   const copy = async () => {
     try {
@@ -155,6 +155,153 @@ function WebhookRow({
   )
 }
 
+const DESTINATION_DELETE_WARNING = 'Webhook post nodes that name this destination fail until it is added again.'
+
+function DestinationRow({ dest, onChanged }: { dest: Destination; onChanged: () => Promise<void> }) {
+  const [mode, setMode] = useState<'edit' | 'delete' | null>(null)
+  const [url, setUrl] = useState(dest.url)
+  const [secret, setSecret] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const act = async (call: () => Promise<unknown>) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await call()
+      setMode(null)
+      setSecret('')
+      await onChanged()
+    } catch (e) {
+      setError(message(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <section className="settings-prov" role="group" aria-label={`Destination ${dest.name}`}>
+      <div className="settings-prov-h">
+        <span className="settings-prov-name">{dest.name}</span>
+        <span className="settings-hint">{dest.url}</span>
+        <button type="button" className="settings-ghost" disabled={busy} onClick={() => { setUrl(dest.url); setMode('edit') }}>
+          Edit
+        </button>
+        <button type="button" className="settings-ghost settings-danger" disabled={busy} onClick={() => setMode('delete')}>
+          Delete
+        </button>
+      </div>
+      {mode === 'edit' && (
+        <div className="settings-toolbar">
+          <input aria-label="Destination URL" value={url} onChange={(e) => setUrl(e.target.value)} />
+          <input
+            aria-label="New secret (optional)"
+            type="password"
+            autoComplete="off"
+            value={secret}
+            placeholder="leave empty to keep the secret"
+            onChange={(e) => setSecret(e.target.value)}
+          />
+          <button type="button" disabled={busy} onClick={() => void act(() => api.putDestination(dest.name, url.trim(), secret || undefined))}>
+            Save destination
+          </button>
+          <button type="button" className="settings-ghost" onClick={() => { setMode(null); setSecret('') }}>
+            Cancel
+          </button>
+        </div>
+      )}
+      {mode === 'delete' && (
+        <div className="settings-hint">
+          {DESTINATION_DELETE_WARNING}{' '}
+          <button type="button" aria-label="Confirm delete destination" disabled={busy} onClick={() => void act(() => api.deleteDestination(dest.name))}>
+            Delete destination
+          </button>
+          <button type="button" className="settings-ghost" onClick={() => setMode(null)}>
+            Cancel
+          </button>
+        </div>
+      )}
+      {error && (
+        <div className="settings-err" role="alert">
+          {error}
+        </div>
+      )}
+    </section>
+  )
+}
+
+/** Where a Webhook post node sends: a name, an address and a write-only signing secret. */
+function DestinationsBlock() {
+  const [dests, setDests] = useState<Destination[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [name, setName] = useState('')
+  const [url, setUrl] = useState('')
+  const [secret, setSecret] = useState('')
+  const [addError, setAddError] = useState<string | null>(null)
+  const load = useCallback(async () => {
+    try {
+      setDests(await api.destinations())
+      setError(null)
+    } catch (e) {
+      setError(message(e))
+    }
+  }, [])
+  useEffect(() => {
+    void load()
+  }, [load])
+  const add = async () => {
+    const wanted = name.trim()
+    if (!wanted) return setAddError('Give the destination a name.')
+    if (!url.trim()) return setAddError('Give the destination an address.')
+    if (!secret) return setAddError('Give the destination a secret.')
+    if (dests?.some((d) => d.name === wanted)) return setAddError(`a destination named ${wanted} exists`)
+    setAddError(null)
+    try {
+      await api.putDestination(wanted, url.trim(), secret)
+      setName('')
+      setUrl('')
+      setSecret('')
+      await load()
+    } catch (e) {
+      setAddError(message(e))
+    }
+  }
+  return (
+    <section aria-label="Destinations">
+      <h3>Destinations</h3>
+      <div className="settings-toolbar">
+        <input aria-label="Destination name" value={name} placeholder="e.g. alerts" onChange={(e) => setName(e.target.value)} />
+        <input aria-label="New destination URL" value={url} placeholder="https://" onChange={(e) => setUrl(e.target.value)} />
+        <input
+          aria-label="New destination secret"
+          type="password"
+          autoComplete="off"
+          value={secret}
+          onChange={(e) => setSecret(e.target.value)}
+        />
+        <button type="button" onClick={() => void add()}>
+          Add destination
+        </button>
+      </div>
+      {addError && (
+        <div className="settings-err" role="alert">
+          {addError}
+        </div>
+      )}
+      {error && (
+        <div className="settings-err" role="alert">
+          {error}
+          <button type="button" onClick={() => void load()}>
+            Retry
+          </button>
+        </div>
+      )}
+      {dests && dests.length === 0 && <div className="settings-none">No destinations yet.</div>}
+      {dests?.map((d) => (
+        <DestinationRow key={d.name} dest={d} onChanged={load} />
+      ))}
+    </section>
+  )
+}
+
 /** Settings → Webhooks: the signed endpoints that start a workflow. */
 export function WebhooksTab({ onClose }: { onClose?: () => void } = {}) {
   const [hooks, setHooks] = useState<Webhook[] | null>(null)
@@ -256,6 +403,7 @@ export function WebhooksTab({ onClose }: { onClose?: () => void } = {}) {
           ))}
         </div>
       )}
+      <DestinationsBlock />
     </div>
   )
 }
