@@ -84,9 +84,30 @@ async def test_a_failure_wakes_and_notifies_once_per_incident(health, store, wak
     assert wake.sent == [("flow", "", "package", None,
                           {"instance": "box-1", "event": "failure", "run_id": "r1", "node": "fetch",
                            "error": "x" * 500}, "monitor")]
-    assert notify.said == [("flow", "package box-1 (v3): fetch failed: " + "x" * 200)]
+    assert notify.said == [("flow", "package box-1 (v3): fetch failed: " + "x" * 199 + "…")]
     row = await store.package_instance_get("box-1")
     assert row["state"] == "failing" and row["failures"] == 2 and row["incident_at"] == START
+
+
+TRACEBACK = """python_code-8cc43e: Traceback (most recent call last):
+  File "<string>", line 149, in <module>
+    exec(compile(payload["code"], "<node code>", "exec"), ns)
+  File "<node code>", line 2, in <module>
+RuntimeError: Mark seen: deliberate failure
+
+"""
+
+
+async def test_the_bot_message_carries_a_tracebacks_last_line(health, notify, wake):
+    await health.failure("box-1", _failure(TRACEBACK, node="python_code-8cc43e"))
+    assert notify.said == [("flow", "package box-1 (v3): python_code-8cc43e failed: "
+                                    "RuntimeError: Mark seen: deliberate failure")]
+    assert wake.sent[0][4]["error"] == TRACEBACK  # the Operator still gets all of it
+
+
+async def test_the_bot_message_puts_a_plain_error_on_one_line(health, notify):
+    await health.failure("box-1", _failure("the service\n  answered 503"))
+    assert notify.said == [("flow", "package box-1 (v3): fetch failed: the service answered 503")]
 
 
 async def test_recovery_closes_the_incident_silently(health, store, wake, notify, clock):

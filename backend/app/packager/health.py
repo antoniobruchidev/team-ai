@@ -54,6 +54,14 @@ async def delete_instance(state, name: str) -> bool:
     return True
 
 
+def _gist(error: str) -> str:
+    """A failure's error as one bot-message line: a traceback's last line (the exception), any other
+    error with its whitespace folded, cut at NOTIFY_ERROR_CHARS with an ellipsis."""
+    lines = [ln.strip() for ln in error.splitlines() if ln.strip()]
+    text = lines[-1] if "Traceback (most recent call last)" in error and lines else " ".join(error.split())
+    return text if len(text) <= NOTIFY_ERROR_CHARS else text[: NOTIFY_ERROR_CHARS - 1] + "…"
+
+
 def _number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
@@ -146,7 +154,7 @@ class PackageHealth:
             value = {"instance": name, "event": "failure"}
             value |= {k: v for k, v in (("run_id", run_id), ("node", node)) if v is not None}
             value["error"] = error
-            text = f"package {name} (v{row['version']}): {node or 'a node'} failed: {error[:NOTIFY_ERROR_CHARS]}"
+            text = f"package {name} (v{row['version']}): {node or 'a node'} failed: {_gist(error)}"
             await self._tell(row, value, text)
 
     async def tick(self) -> None:
