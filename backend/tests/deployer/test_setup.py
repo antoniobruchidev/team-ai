@@ -55,8 +55,13 @@ def test_authorized_keys_line_is_restricted():
 def test_sshd_dropin_is_checked_before_reload():
     script = _remote()
     lines = script.splitlines()
-    assert "Match User team-ai" in lines
-    assert "    AuthorizedKeysFile /etc/ssh/teamai/authorized_keys" in lines
+    dropin = re.search(
+        r"^cat > /etc/ssh/sshd_config\.d/teamai\.conf <<'EOF'\n(.*?)^EOF$", script, re.DOTALL | re.MULTILINE
+    )
+    assert dropin
+    assert dropin.group(1) == (
+        "Match User team-ai\n    AuthorizedKeysFile /etc/ssh/teamai/authorized_keys\nMatch all\n"
+    )
     assert "/etc/ssh/sshd_config.d/teamai.conf" in script
     include_check = next(i for i, ln in enumerate(lines) if "Include" in ln and "grep" in ln)
     assert r"/etc/ssh/sshd_config\.d/\*\.conf" in lines[include_check]

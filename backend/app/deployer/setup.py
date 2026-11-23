@@ -117,9 +117,11 @@ mv -f /etc/ssh/teamai/authorized_keys.new /etc/ssh/teamai/authorized_keys
 
 # Tell sshd to read team-ai's keys from that file only.
 install -d -o root -g root -m 0755 /etc/ssh/sshd_config.d
+# (The closing `Match all` keeps the block from reaching past this file, whatever the OpenSSH.)
 cat > /etc/ssh/sshd_config.d/teamai.conf <<'EOF'
 Match User team-ai
     AuthorizedKeysFile /etc/ssh/teamai/authorized_keys
+Match all
 EOF
 chown root:root /etc/ssh/sshd_config.d/teamai.conf
 chmod 0644 /etc/ssh/sshd_config.d/teamai.conf
