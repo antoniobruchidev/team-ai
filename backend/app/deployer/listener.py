@@ -5,9 +5,13 @@ tiny 404 before FastAPI sees it, and refuses a declared body past the route's ca
 No route of the main app, no cookie and no token reach it: a post's signature is its only identity.
 
 It faces the internet, inside TeamAI's process, so every connection is bounded: h11 with a 16 KB
-limit on an incomplete request line or header block, REQUEST_DEADLINE_S for the whole request (line,
-headers and body) on each connection, and at most MAX_CONNECTIONS open at once (one more is closed
-at once, not answered)."""
+limit on an incomplete request line or header block; HEAD_DEADLINE_S for the request line and headers
+and REQUEST_DEADLINE_S for the whole request; one request per connection (every answer carries
+`Connection: close`); at most MAX_PER_ADDRESS connections open from one source address and
+MAX_CONNECTIONS in all (one more is closed at once, not answered). A POST must declare its length.
+
+Known limit: many source addresses together can still fill MAX_CONNECTIONS and crowd the servers
+out. For Task 13's docs: "for a public listener, allow only your servers' addresses in the firewall"."""
 
 from __future__ import annotations
 
@@ -31,8 +35,11 @@ log = logging.getLogger(__name__)
 PORT_MIN, PORT_MAX = 1024, 65535
 BIND_HOST = "0.0.0.0"  # tests bind loopback
 MAX_HEADER_BYTES = 16 * 1024  # an incomplete request line or header block past this closes the connection
+HEAD_DEADLINE_S = 3.0  # the request line and headers must arrive within this
 REQUEST_DEADLINE_S = 10.0  # one request's line, headers and body must arrive within this
 MAX_CONNECTIONS = 64  # open at once; one more is closed straight away
+MAX_PER_ADDRESS = 4  # open at once from one source address; one more is closed straight away
+_CLOSE = (b"connection", b"close")
 _ROUTES = (
     (re.compile(r"/hooks/[^/]+"), WEBHOOK_MAX_BYTES, hooks.TOO_BIG),
     (re.compile(r"/package-health/[^/]+"), package_health.HEALTH_MAX_BYTES, package_health.TOO_BIG),
@@ -65,6 +72,12 @@ def _start(status: int, body: bytes) -> dict:
             "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]}
 
 
+def _closing(message: dict) -> dict:
+    """A response start that says the connection ends with it: posts are one-shot."""
+    headers = [(k, v) for k, v in message.get("headers") or [] if k.lower() != b"connection"]
+    return {**message, "headers": [*headers, _CLOSE]}
+
+
 async def _answer(send, status: int, body: bytes) -> None:
     await send(_start(status, body))
     await send({"type": "http.response.body", "body": body})
@@ -77,7 +90,10 @@ class _Guard:
     def __init__(self, app):
         self.app = app
 
-    async def __call__(self, scope, receive, send):
+    async def __call__(self, scope, receive, outer_send):
+        async def send(message):
+            await outer_send(_closing(message) if message["type"] == "http.response.start" else message)
+
         if scope["type"] != "http":  # no lifespan runs and websockets are off; refuse anything else
             if scope["type"] == "websocket":
                 await send({"type": "websocket.close", "code": 1008})
@@ -87,10 +103,12 @@ class _Guard:
             await _answer(send, 404, NOT_FOUND)
             return
         _, cap, too_big = route
-        for key, value in scope["headers"]:
-            if key == b"content-length" and (not value.isdigit() or int(value) > cap):
-                await _answer(send, 413, b'{"detail":"%s"}' % too_big.encode())
-                return
+        lengths = [v for k, v in scope["headers"] if k == b"content-length"]
+        # no length (a chunked body), a bad one or one past the cap: refused before routing, so a
+        # known and an unknown name answer alike
+        if len(lengths) != 1 or not lengths[0].isdigit() or int(lengths[0]) > cap:
+            await _answer(send, 413, b'{"detail":"%s"}' % too_big.encode())
+            return
         unknown = False
 
         async def guarded_send(message):
@@ -114,15 +132,21 @@ class _Protocol(H11Protocol):
     connection opens and after each response, disarmed once the whole request is in."""
 
     _refused = False
-    _deadline: asyncio.TimerHandle | None = None
+    _head: asyncio.TimerHandle | None = None
+    _whole: asyncio.TimerHandle | None = None
 
     def connection_made(self, transport) -> None:  # type: ignore[override]
-        if len(self.connections) >= MAX_CONNECTIONS:
+        peer = transport.get_extra_info("peername")
+        host = peer[0] if isinstance(peer, tuple) and peer else None
+        same = sum(1 for c in self.connections if getattr(c, "_host", None) == host)
+        if len(self.connections) >= MAX_CONNECTIONS or same >= MAX_PER_ADDRESS:
             self._refused = True
             transport.abort()
             return
+        self._host = host
         super().connection_made(transport)
-        self._arm()
+        self._head = self.loop.call_later(HEAD_DEADLINE_S, self._expire)
+        self._whole = self.loop.call_later(REQUEST_DEADLINE_S, self._expire)
 
     def connection_lost(self, exc) -> None:
         if self._refused:
@@ -132,29 +156,28 @@ class _Protocol(H11Protocol):
 
     def data_received(self, data: bytes) -> None:
         super().data_received(data)
-        self._settle()
-
-    def on_response_complete(self) -> None:
-        super().on_response_complete()
-        if not self.transport.is_closing():
-            self._arm()  # the next request on this connection gets its own deadline
-            self._settle()
-
-    def _settle(self) -> None:
-        if self.conn.their_state in (h11.DONE, h11.MUST_CLOSE, h11.CLOSED, h11.ERROR):
+        state = self.conn.their_state
+        if state is not h11.IDLE and self._head is not None:  # the request line and headers are in
+            self._head.cancel()
+            self._head = None
+        if state in (h11.DONE, h11.MUST_CLOSE, h11.CLOSED, h11.ERROR):
             self._disarm()  # the whole request is in: the route answers it
 
-    def _arm(self) -> None:
+    def on_response_complete(self) -> None:
+        """One request per connection: it closes once its answer is out, never kept alive."""
+        self.server_state.total_requests += 1
         self._disarm()
-        self._deadline = self.loop.call_later(REQUEST_DEADLINE_S, self._expire)
+        if not self.transport.is_closing():
+            self.transport.close()
 
     def _disarm(self) -> None:
-        if self._deadline is not None:
-            self._deadline.cancel()
-            self._deadline = None
+        for timer in (self._head, self._whole):
+            if timer is not None:
+                timer.cancel()
+        self._head = self._whole = None
 
     def _expire(self) -> None:
-        self._deadline = None
+        self._disarm()
         if not self.transport.is_closing():
             self.transport.abort()
 

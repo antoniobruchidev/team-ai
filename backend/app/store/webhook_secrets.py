@@ -70,8 +70,11 @@ class WebhookSecrets:
         new = secrets.token_urlsafe(32)
         held_all, sent = self._grace()
         held = dict(held_all.get(name) or {})
+        accepted = self.accepted(name)
         for who in held_by:
-            secret = (sent.get(who) or {}).get(name) or old
+            secret = (sent.get(who) or {}).get(name)
+            if secret not in accepted:  # what it was sent is no longer valid: it holds the current one at most
+                secret = old
             if secret:
                 held.setdefault(who, secret)
         held_all[name] = held
@@ -91,13 +94,19 @@ class WebhookSecrets:
         return out
 
     def landed(self, holder: str, sent_now: Iterable[tuple[str, str]]) -> None:
-        """A write to `holder` sent these (webhook, secret) pairs. A secret equal to the webhook's
+        """A write to `holder` sent these (webhook, secret) pairs, for the whole set of its
+        destinations: a webhook it no longer posts to keeps no grace or record for it. A secret equal to the webhook's
         current one ends that webhook's grace for it; an older one the webhook still accepts keeps it
         held for this deployment too; one it does not accept is not recorded (it was never this webhook's). Compared with
         the current secret here, with no await in between: a rotation that raced the write keeps
         the grace it recorded."""
         held, sent = self._grace()
-        mine = dict(sent.get(holder) or {})
+        sent_now = list(sent_now)
+        names = {name for name, _ in sent_now}
+        for name, by in held.items():  # the write carried every destination: one it left out is gone
+            if name not in names:
+                by.pop(holder, None)
+        mine = {name: s for name, s in (sent.get(holder) or {}).items() if name in names}
         for name, secret in sent_now:
             accepted = self.accepted(name)
             if secret and secret == (accepted[0] if accepted else None):

@@ -4,6 +4,7 @@ grace that keeps a rotated TeamAI webhook secret valid until every deployment po
 
 import json
 import socket
+import threading
 import time
 from types import SimpleNamespace
 
@@ -231,29 +232,125 @@ def test_a_trickled_body_is_cut_off(client, monkeypatch):
     _on(client, port, False)
 
 
+def _beat_from(port, inst, source="127.0.0.1"):
+    raw = _beat(id=f"hb-{time.monotonic_ns()}")
+    ts = str(int(time.time()))
+    with httpx.Client(transport=httpx.HTTPTransport(local_address=source), timeout=5) as c:
+        return c.post(f"http://127.0.0.1:{port}/package-health/{inst['name']}", content=raw,
+                      headers={"X-TeamAI-Timestamp": ts, "X-TeamAI-Signature": sign(inst["secret"], ts, raw),
+                               "Content-Type": "application/json"})
+
+
+def _connect(port, source):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.bind((source, 0))
+    s.settimeout(5)
+    s.connect(("127.0.0.1", port))
+    return s
+
+
 def test_a_heartbeat_gets_through_past_the_connection_cap(client, monkeypatch):
-    monkeypatch.setattr(L, "REQUEST_DEADLINE_S", 1.0)
+    monkeypatch.setattr(L, "HEAD_DEADLINE_S", 1.0)
     inst = _instance(client)
     port = _free_port()
     assert _on(client, port).status_code == 200
-    idle = [socket.create_connection(("127.0.0.1", port), timeout=5) for _ in range(L.MAX_CONNECTIONS + 6)]
+    # 16 addresses x 4 fill the global cap
+    idle = [_connect(port, f"127.0.0.{10 + i // 4}") for i in range(L.MAX_CONNECTIONS)]
     try:
         time.sleep(0.2)
         # past the cap, a new connection is closed at once, not answered 503
-        with socket.create_connection(("127.0.0.1", port), timeout=5) as extra:
-            took = _closed_within(extra, 0.5)
-        assert took is not None
+        with _connect(port, "127.0.0.3") as extra:
+            assert _closed_within(extra, 0.5) is not None
         # the idle ones are closed by the deadline: the bounded close frees the slots
         assert all(_closed_within(s, 3) is not None for s in idle)
-        raw = _beat()
-        ts = str(int(time.time()))
-        r = httpx.post(f"http://127.0.0.1:{port}/package-health/{inst['name']}", content=raw,
-                       headers={"X-TeamAI-Timestamp": ts, "X-TeamAI-Signature": sign(inst["secret"], ts, raw),
-                                "Content-Type": "application/json"})
+        r = _beat_from(port, inst, "127.0.0.2")
         assert r.status_code == 202, r.text
     finally:
         for s in idle:
             s.close()
+    _on(client, port, False)
+
+
+def test_one_address_reconnecting_cannot_crowd_out_a_heartbeat(client):
+    inst = _instance(client)
+    port = _free_port()
+    assert _on(client, port).status_code == 200
+    stop = threading.Event()
+
+    def flood():  # four idle sockets from 127.0.0.2, each replaced the moment it is closed
+        socks = []
+        while not stop.is_set():
+            socks = [s for s in socks if s.fileno() != -1]
+            while len(socks) < 6:
+                try:
+                    socks.append(_connect(port, "127.0.0.2"))
+                except OSError:
+                    break
+            for s in list(socks):
+                s.setblocking(False)
+                try:
+                    if s.recv(1) == b"":
+                        s.close()
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    s.close()
+            time.sleep(0.02)
+        for s in socks:
+            s.close()
+
+    t = threading.Thread(target=flood, daemon=True)
+    t.start()
+    try:
+        time.sleep(0.3)
+        # its fifth socket and on are closed at once
+        with _connect(port, "127.0.0.2") as extra:
+            assert _closed_within(extra, 0.5) is not None
+        ok = sum(_beat_from(port, inst).status_code == 202 for _ in range(10))
+        assert ok == 10
+    finally:
+        stop.set()
+        t.join(5)
+    _on(client, port, False)
+
+
+def test_a_keep_alive_client_is_closed_after_one_response(client):
+    port = _free_port()
+    assert _on(client, port).status_code == 200
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        s.sendall(b"GET / HTTP/1.1\r\nHost: a\r\nConnection: keep-alive\r\n\r\n"
+                  b"GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+        got = b""
+        s.settimeout(3)
+        while True:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            got += chunk
+    assert got.count(b"HTTP/1.1 404") == 1
+    assert b"connection: close" in got.lower()
+    r = httpx.get(f"http://127.0.0.1:{port}/")
+    assert r.headers["connection"] == "close"
+    _on(client, port, False)
+
+
+def test_headers_trickled_past_the_head_deadline_are_cut(client, monkeypatch):
+    monkeypatch.setattr(L, "HEAD_DEADLINE_S", 0.5)
+    port = _free_port()
+    assert _on(client, port).status_code == 200
+    head = b"POST /hooks/orders HTTP/1.1\r\nHost: a\r\nX-Slow: " + b"a" * 60
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        start = time.monotonic()
+        closed = False
+        for i in range(len(head)):
+            try:
+                s.sendall(head[i:i + 1])
+            except OSError:
+                closed = True
+                break
+            time.sleep(0.05)
+        assert closed or _closed_within(s, 1) is not None
+        assert time.monotonic() - start < 2.5  # cut long before the 3+ s the headers would take
     _on(client, port, False)
 
 
@@ -270,13 +367,15 @@ def test_a_body_past_the_cap_is_refused_before_it_is_read(client):
         s.sendall(b"POST /package-health/x HTTP/1.1\r\nHost: a\r\nContent-Length: 999999999\r\n\r\n")
         head = s.recv(200)
     assert head.startswith(b"HTTP/1.1 413")
-    # a chunked body with no length is cut at the route's cap as on the main app
+    # a POST with no length (a chunked body) is refused before routing: known and unknown names alike
     def chunks():
-        for _ in range(WEBHOOK_MAX_BYTES // 1024 + 2):
-            yield b"x" * 1024
+        yield b"{}"
 
-    r = httpx.post(f"{base}/hooks/orders", content=chunks(), headers=_signed(secret, b""))
-    assert r.status_code == 413
+    known = httpx.post(f"{base}/hooks/orders", content=chunks(), headers=_signed(secret, b"{}"))
+    unknown = httpx.post(f"{base}/hooks/nobody", content=chunks(), headers=_signed(secret, b"{}"))
+    assert known.status_code == 413
+    assert (unknown.status_code, unknown.content) == (413, known.content)
+    assert client.get("/api/webhooks").json()["webhooks"][0]["posts"] == []
     _on(client, port, False)
 
 
@@ -429,6 +528,28 @@ def test_a_deployment_sent_the_stale_secret_during_the_grace_holds_it_too(tmp_pa
     assert _accepts(secrets, "orders", "s1")  # box/b still posts with it
     secrets.landed("box/b", [("orders", s2)])
     assert secrets.accepted("orders") == [s2]
+
+
+def test_a_destination_left_out_of_a_write_ends_its_grace(tmp_path):
+    secrets = WebhookSecrets(tmp_path / "webhook-secrets.json")
+    secrets.set("orders", "s1")
+    secrets.set("other", "o1")
+    secrets.landed("box/a", [("orders", "s1"), ("other", "o1")])
+    secrets.rotate("orders", ["box/a"])
+    secrets.rotate("other", ["box/a"])
+    secrets.landed("box/a", [("other", "o1")])  # its destinations no longer post to orders
+    assert not _accepts(secrets, "orders", "s1") and _accepts(secrets, "other", "o1")
+    secrets.rotate("orders", ["box/a"])  # nothing recorded for orders: it holds the current one at most
+    assert len(secrets.accepted("orders")) == 2
+
+
+def test_rotate_ignores_a_recorded_secret_no_longer_accepted(tmp_path):
+    secrets = WebhookSecrets(tmp_path / "webhook-secrets.json")
+    secrets.set("orders", "s1")
+    secrets.landed("box/a", [("orders", "s1")])
+    secrets.set("orders", "s2")  # replaced outside a rotation: s1 is no longer this webhook's
+    s3 = secrets.rotate("orders", ["box/a"])
+    assert secrets.accepted("orders") == [s3, "s2"]
 
 
 def test_a_write_that_raced_a_rotation_keeps_its_grace(tmp_path):
