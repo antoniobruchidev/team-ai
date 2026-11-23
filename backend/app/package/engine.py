@@ -262,17 +262,27 @@ def missing_setup(engine: Engine) -> list[str]:
     m, place, package = engine.manifest, engine.home, engine.package
     have = place.secrets.names()
     lines = [f"secret {name}: set it in {place.secrets.path}" for name in m.get("secrets", []) if name not in have]
-    for provider in m.get("providers", []):
-        if engine.keys.state(provider) == "none":
-            lines.append(f"provider key {provider}: write it to {place.provider_keys / provider}")
+    keyless = [p for p in m.get("providers", []) if engine.keys.state(p) == "none"]
+    agents = m.get("agents") or {}
+    has_agents = bool(agents.get("steps") or agents.get("boxes"))
+    agent_line = None
+    if has_agents and package.agents is not None:
+        provider = package.agents.provider
+        if provider not in engine.manager.catalog.providers:
+            agent_line = (f"agents provider {provider}: not in the package's config/models.yaml, pick one that is"
+                          f" in {place.settings_path}")
+        elif engine.keys.state(provider) == "none" and provider not in keyless:
+            keyless.append(provider)
+    lines += [f"provider key {p}: write it to {place.provider_keys / p}" for p in keyless]
     for name in m.get("destinations", []):
         if place.destinations.get(name) is None:
             lines.append(f"destination {name}: add its url and secret to {place.destinations.path}")
     if (hook := m.get("webhook")) and not place.hook_secrets.get(hook):
         lines.append(f"hook secret {hook}: add the webhook's signing secret to {place.hook_secrets.path}")
-    agents = m.get("agents") or {}
-    if (agents.get("steps") or agents.get("boxes")) and package.agents is None:
+    if has_agents and package.agents is None:
         lines.append(f"agents: set agents {{provider, model}} in {place.settings_path}")
+    if agent_line is not None:
+        lines.append(agent_line)
     if package.teamai is None:
         lines.append(f"teamai: set teamai {{url, instance}} in {place.settings_path}")
     if TEAMAI_HEALTH not in have:

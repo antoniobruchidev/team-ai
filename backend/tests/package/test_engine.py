@@ -136,6 +136,31 @@ async def test_start_refuses_and_names_every_missing_secret(client, make_package
         await engine.close()
 
 
+async def test_missing_setup_checks_the_agents_provider(client, make_package, home, monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    assert client.put("/api/agent-profiles/watch", json={"actions": []}).status_code == 200
+    archive = make_package("Agent Provider", [
+        HOOK, {"id": "step", "type": "agent_step", "config": {"profile": "watch", "instructions": "do"}},
+    ], [_edge(1, "hook", "body", "step", "input")], webhook="agentp")
+    _set_up(home, webhook="agentp")
+    h = PackageHome(home)
+
+    async def lines_for(provider):
+        settings = json.loads(h.settings_path.read_text())
+        settings["agents"]["provider"] = provider
+        h.settings_path.write_text(json.dumps(settings))
+        engine = await open_engine(archive, home)
+        try:
+            return missing_setup(engine)
+        finally:
+            await engine.close()
+
+    assert await lines_for("anthropic") == []  # _set_up saved its key
+    assert await lines_for("nosuch") == [
+        f"agents provider nosuch: not in the package's config/models.yaml, pick one that is in {h.settings_path}"]
+    assert await lines_for("openai") == [f"provider key openai: write it to {h.provider_keys / 'openai'}"]
+
+
 async def test_a_job_runs_the_frozen_workflow_with_the_body(make_package, home):
     archive = make_package("Echo", [HOOK, _code("result = inputs['input']")], HOOK_TO_CODE)
     async with engine_and_jobs(archive, home) as (engine, jobs):
