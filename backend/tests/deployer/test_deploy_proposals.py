@@ -569,3 +569,21 @@ def test_forget_a_deployment_is_the_owners_and_only_off_a_gone_server(client, op
     assert client.post(url).status_code == 404
     assert client.post(f"/api/deployer/BAD/{SLUG}/forget").status_code == 404
     assert env.host.calls == []
+
+
+def test_rotate_says_which_destination_needs_the_new_secret(client, env):
+    env.call(_build, SimpleNamespace(state=env.state, store=env.state.run_store),
+             _manifest(version=2, slug=SLUG, destinations=["out"]))
+    _deployed(env, version=2)
+    env.call(env.state.run_store.webhook_put, "inbox", SLUG, True)
+    env.state.webhook_secrets.set("inbox", "first-webhook-secret")
+    env.state.destinations.put("out", "https://hooks.example/hooks/inbox", "first-webhook-secret")
+    r = client.post("/api/webhooks/inbox/rotate")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["held_by"] == [f"box/{SLUG}"] and body["destinations"] == ["out"]
+    assert body["hint"] == ("Paste the new secret into Settings → Webhooks → Destinations for out, "
+                            "then push the destinations.")
+    assert env.state.destinations.get("out")["secret"] == "first-webhook-secret"  # not linked: left alone
+    [row] = client.get("/api/deployer/deployments").json()
+    assert row["held"] == ["inbox"] and row["held_destinations"] == ["out"]

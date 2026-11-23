@@ -521,6 +521,14 @@ describe('Deployed packages', () => {
     expect(old.queryByRole('button', { name: 'Forget this deployment' })).toBeNull()
   })
 
+  it('a row holding an old webhook secret names the destination to paste the new one into', async () => {
+    vi.mocked(deployOpsApi.deployments).mockResolvedValue([{ ...DEP, held: ['inbox'], held_destinations: ['out'] }] as never)
+    render(<DeployedTab />)
+    const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+    expect(pkg.getByText(/still accepts the old secret of webhook inbox from this package/)).toBeInTheDocument()
+    expect(pkg.getByText(/Paste the new secret into Settings → Webhooks → Destinations for out, then push the destinations[.]/)).toBeInTheDocument()
+  })
+
   it('stops a running package with no confirmation', async () => {
     vi.mocked(deployOpsApi.deployments).mockResolvedValue([DEP] as never)
     vi.mocked(deployOpsApi.stop).mockResolvedValue({ active: false })

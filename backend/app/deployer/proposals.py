@@ -293,26 +293,51 @@ async def used_by(state, *, destination: str | None = None, webhook: str | None 
     return found[0] if found else None
 
 
+async def _destinations_of(state, row: dict) -> set[str]:
+    """The destination names the deployment's versions (the one it runs and the one that ran) post to."""
+    names: set[str] = set()
+    for n in {row["version"], row.get("healthy_version")} - {None}:
+        record = await state.run_store.package_get(row["slug"], n)
+        names |= set((record or {}).get("manifest", {}).get("destinations") or [])
+    return names
+
+
+def _posts_to_hook(state, destination: str, webhook: str) -> bool:
+    """A destination is tied to TeamAI's webhook only by its address's path, /hooks/<webhook>."""
+    dest = state.destinations.get(destination)
+    try:
+        path = urlsplit(dest["url"]).path if dest else ""
+    except ValueError:
+        path = ""
+    return path.rstrip("/") == f"/hooks/{webhook}"
+
+
 async def users(state, *, destination: str | None = None, webhook: str | None = None) -> list[str]:
     """`<server>/<slug>` of every deployment that posts to `destination`, or to `webhook`."""
     out: list[str] = []
     for row in await state.run_store.deployments_list():
-        names: set[str] = set()
-        for n in {row["version"], row.get("healthy_version")} - {None}:
-            record = await state.run_store.package_get(row["slug"], n)
-            names |= set((record or {}).get("manifest", {}).get("destinations") or [])
+        names = await _destinations_of(state, row)
         who = f"{row['server']}/{row['slug']}"
         if destination is not None and destination in names:
             out.append(who)
             continue
-        if webhook is not None:
-            for name in names:
-                dest = state.destinations.get(name)
-                try:
-                    path = urlsplit(dest["url"]).path if dest else ""
-                except ValueError:
-                    path = ""
-                if path.rstrip("/") == f"/hooks/{webhook}":
-                    out.append(who)
-                    break
+        if webhook is not None and any(_posts_to_hook(state, name, webhook) for name in names):
+            out.append(who)
     return out
+
+
+async def hook_destinations(state, row: dict, webhooks) -> list[str]:
+    """The destinations through which the deployment `row` posts to any of TeamAI's `webhooks`:
+    where the owner pastes a rotated secret before a push sends it."""
+    webhooks = list(webhooks)
+    return sorted(n for n in await _destinations_of(state, row)
+                  if any(_posts_to_hook(state, n, w) for w in webhooks))
+
+
+def paste_hint(destinations) -> str | None:
+    """What the owner does after a rotation so the grace can end; None when no destination is named."""
+    names = sorted(set(destinations))
+    if not names:
+        return None
+    return (f"Paste the new secret into Settings → Webhooks → Destinations for {', '.join(names)}, "
+            "then push the destinations.")

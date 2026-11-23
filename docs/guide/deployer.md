@@ -82,11 +82,11 @@ A row shows the package, its version (a chip such as `v4 built` when a newer bui
 
 - `Replace <key>`: a new key for one provider or secret;
 - `Rewrite the destinations`: sends the current destinations, with the webhook secrets they post with;
-- `A new webhook secret for the package`: rotates the secret.
+- `A new webhook secret for the package`: gives the package's own webhook (the one senders post to on the server) a new signing secret. It has no grace: the old secret stops working on the server at once, so update every sender with the secret from `Copy webhook secret`.
 
 Press `Push and restart`. A stopped package stays stopped.
 
-**After a rotate**, TeamAI keeps accepting the deployment's old secret until a settings push with the destinations sends it the new one, so a package that still posts with the old secret is not cut off. The row shows it: "TeamAI still accepts the old secret of webhook <name> from this package, until a settings push with the destinations sends it the new one." The old secret stops being accepted for a webhook when the package posts to it with the current one.
+**After you rotate one of TeamAI's webhooks** (`Settings → Webhooks → Rotate`; a different secret from the package's own above), a package that posts to it through a destination keeps working: TeamAI goes on accepting the old secret from that deployment. The destination is tied to the webhook only by its address, so TeamAI does not change its secret for you. The rotate answer and the package's row say what to do: "Paste the new secret into Settings → Webhooks → Destinations for <dest>, then push the destinations." Do both: edit the destination with the new secret, then a settings push with `Rewrite the destinations`. The old secret stops being accepted from that deployment when a write sends it the webhook's current secret, not when the package next posts; a push before you edit the destination still sends the old one, and the row keeps saying so.
 
 ### Stop, start, remove
 
@@ -128,4 +128,4 @@ It never gets TeamAI's SSH key, the keys you paste or the connection, and it can
 
 `Deploy…` is available only on a `connected` server. For a package that is `failed`, read the error and log lines on its row. `Runs` and `Remove` still work.
 
-A deploy is also refused before approval if the server's Python is older than 3.12, a model in the agents list was not shipped in the package, a destination that only works from this machine is used, or the server has no TeamAI address set. The dialog lists every problem, one line each.
+A deploy is refused before approval if a model in the agents list was not shipped in the package, a destination that only works from this machine is used, or the server has no TeamAI address set. The dialog lists every problem, one line each. The server's Python (3.12 or newer), free disk and sandbox tools are checked when the operation runs, after you approve: a server that falls short fails the deploy at `checking`, and the row says why.

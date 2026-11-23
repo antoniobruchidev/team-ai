@@ -5,7 +5,7 @@ from pydantic import BaseModel, ValidationError, field_validator
 
 from app.agents.profiles import NAME_RE
 from app.api.identity import Principal, principal, require_owner
-from app.deployer.proposals import used_by, users
+from app.deployer.proposals import hook_destinations, paste_hint, used_by, users
 from app.webhooks import webhook_input_problem
 
 router = APIRouter()
@@ -76,7 +76,13 @@ async def rotate_webhook(name: str, request: Request, _: Principal = Depends(req
         # a deployed package posting here keeps the old secret valid until a push sends it the new one
         held_by = await users(state, webhook=name)
         secret = state.webhook_secrets.rotate(name, held_by)
-    return {"secret": secret, "held_by": held_by}
+    # A destination is tied to the webhook by its address only, so its secret is the owner's to
+    # change: the answer names where to paste the new one.
+    dests: set[str] = set()
+    for row in await state.run_store.deployments_list():
+        if f"{row['server']}/{row['slug']}" in held_by:
+            dests |= set(await hook_destinations(state, row, [name]))
+    return {"secret": secret, "held_by": held_by, "destinations": sorted(dests), "hint": paste_hint(dests)}
 
 
 @router.delete("/webhooks/{name}")

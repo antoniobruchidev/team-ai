@@ -304,8 +304,10 @@ export function PackageRow({
       {d.state === 'failed' && d.log.length > 0 && <pre className="deployed-output">{d.log.join('\n')}</pre>}
       {!!d.held?.length && (
         <div className="settings-hint deployed-warn">
-          TeamAI still accepts the old secret of webhook {d.held.join(', ')} from this package, until a settings push with
-          the destinations sends it the new one.
+          TeamAI still accepts the old secret of webhook {d.held.join(', ')} from this package.{' '}
+          {d.held_destinations?.length
+            ? `Paste the new secret into Settings → Webhooks → Destinations for ${d.held_destinations.join(', ')}, then push the destinations.`
+            : 'It ends when a settings push with the destinations sends it the new one.'}
         </div>
       )}
       <div className="settings-edit-actions">

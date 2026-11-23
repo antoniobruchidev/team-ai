@@ -42,8 +42,9 @@ Notable changes to TeamAI, in plain language. The format follows
   rolled back on its own), stop, start, push settings, read its runs or remove
   it. A package that failed shows the step it failed at, and one on a server
   gone for good can be forgotten without contacting it. The keys you paste are never stored, and after you rotate a webhook's
-  secret a package posting to it keeps the old one until a push sends the new,
-  and its row says so.
+  secret a package posting to it keeps the old one until a push sends the new;
+  the rotate and the package's row name the destination to paste the new
+  secret into before that push.
 
 ### Changed
 

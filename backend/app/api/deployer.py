@@ -13,7 +13,7 @@ from app.deployer import servers as S
 from app.deployer.inputs import DeployRefused, deploy_inputs, summary
 from app.deployer.listener import PORT_MAX, PORT_MIN, PortInUse
 from app.deployer.ops import NotDeployed, NotReachable, OperationRunning, update_plan
-from app.deployer.proposals import AgentsChoice, needs_approval
+from app.deployer.proposals import AgentsChoice, hook_destinations, needs_approval
 from app.deployer.transport import TransportError, check_address
 from app.library.proposals import ApprovalRefused, ProposalDecided, ProposalError
 
@@ -366,7 +366,11 @@ async def deployments(request: Request, p: Principal = Depends(principal)) -> li
         if operator and row["slug"] != p.slug:
             continue
         health = await store.package_instance_get(row["instance"]) if row.get("instance") else None
-        extra = {} if operator else {"held": request.app.state.webhook_secrets.holding(f"{row['server']}/{row['slug']}")}
+        extra = {}
+        if not operator:
+            held = request.app.state.webhook_secrets.holding(f"{row['server']}/{row['slug']}")
+            extra = {"held": held,
+                     "held_destinations": await hook_destinations(request.app.state, row, held) if held else []}
         out.append({**row, "health": health, **extra})
     if operator:
         rows = await store.deploy_servers_list()

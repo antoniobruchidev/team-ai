@@ -1020,6 +1020,8 @@ export interface Deployment {
   health: PackageInstance | null
   /** The owner's: webhooks whose old secret this deployment still holds (accepted until a push sends it the new one). */
   held?: string[]
+  /** The owner's: the destinations through which it posts to those webhooks (where the new secret goes). */
+  held_destinations?: string[]
 }
 
 /** What the deploy dialog shows before a deploy or an update. */

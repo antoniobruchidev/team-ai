@@ -1134,3 +1134,21 @@ async def test_forget_on_this_machine_only_when_it_is_not_set_up(env, monkeypatc
     answer["state"] = "new"
     await env.deployer.forget("local", "app")
     assert await env.store.deployment_get("local", "app") is None
+
+
+# ------------------------------------------------------------- rotate: the destination holds the secret
+
+async def test_rotate_then_push_keeps_the_grace_until_the_destination_has_the_new_secret(env):
+    first = "first-webhook-secret"
+    env.state.webhook_secrets.set("inbox", first)
+    env.state.destinations.put("out", "https://hooks.example/hooks/inbox", first)
+    await _deployed(env, v1={"destinations": ["out"]})
+    new = env.state.webhook_secrets.rotate("inbox", ["box/app"])
+    assert env.state.webhook_secrets.holding("box/app") == ["inbox"]
+    await env.deployer.push("box", "app", keys={}, destinations=True, rotate_hook=False)
+    await env.deployer.settle()
+    assert env.state.webhook_secrets.holding("box/app") == ["inbox"]  # the destination still had the old one
+    env.state.destinations.put("out", "https://hooks.example/hooks/inbox", new)
+    await env.deployer.push("box", "app", keys={}, destinations=True, rotate_hook=False)
+    await env.deployer.settle()
+    assert env.state.webhook_secrets.holding("box/app") == []

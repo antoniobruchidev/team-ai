@@ -215,7 +215,12 @@ export const api = {
   /** Creates (the row comes back with its `secret`) or updates a webhook; a refusal is the server's message. */
   putWebhook: (name: string, slug: string, enabled: boolean) =>
     request<Webhook & { secret?: string }>('PUT', `/api/webhooks/${enc(name)}`, { slug, enabled }),
-  rotateWebhook: (name: string) => request<{ secret: string }>('POST', `/api/webhooks/${enc(name)}/rotate`),
+  /** `hint`: where to paste the new secret (a destination posting to it) so a push can end the old one's grace. */
+  rotateWebhook: (name: string) =>
+    request<{ secret: string; held_by?: string[]; destinations?: string[]; hint?: string | null }>(
+      'POST',
+      `/api/webhooks/${enc(name)}/rotate`,
+    ),
   deleteWebhook: (name: string) => request<unknown>('DELETE', `/api/webhooks/${enc(name)}`),
   destinations: () => request<{ destinations: Destination[] }>('GET', '/api/destinations').then((r) => r.destinations),
   /** The secret is write-only; leave it out on an edit to keep the stored one. */
