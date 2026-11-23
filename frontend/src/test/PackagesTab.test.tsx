@@ -98,4 +98,35 @@ describe('PackagesTab', () => {
     expect(api.packages).toHaveBeenCalledTimes(2)
     expect(api.packageInstances).toHaveBeenCalledTimes(2)
   })
+
+  it('shows a pydantic 422 as the backend message', async () => {
+    vi.mocked(api.addPackageInstance).mockRejectedValue(
+      new ApiError(422, [{ type: 'value_error', loc: ['body', 'name'], msg: 'Value error, bad name' }]),
+    )
+    render(<PackagesTab />)
+    await screen.findByRole('group', { name: 'Builds of box' })
+    await userEvent.type(screen.getByLabelText('Instance name'), 'box-2')
+    await userEvent.click(screen.getByRole('button', { name: 'Add instance' }))
+    expect(await screen.findByText('Value error, bad name')).toBeInTheDocument()
+  })
+
+  it('shows an object body by its hint', async () => {
+    vi.mocked(api.addPackageInstance).mockRejectedValue(
+      new ApiError(403, { error: 'monitor_mode', hint: 'only the owner can switch the mode, from the canvas' }),
+    )
+    render(<PackagesTab />)
+    await screen.findByRole('group', { name: 'Builds of box' })
+    await userEvent.type(screen.getByLabelText('Instance name'), 'box-2')
+    await userEvent.click(screen.getByRole('button', { name: 'Add instance' }))
+    expect(await screen.findByText(/only the owner can switch the mode/)).toBeInTheDocument()
+  })
+
+  it('refuses a bad instance name before any request', async () => {
+    render(<PackagesTab />)
+    await screen.findByRole('group', { name: 'Builds of box' })
+    await userEvent.type(screen.getByLabelText('Instance name'), 'Bad_Name')
+    await userEvent.click(screen.getByRole('button', { name: 'Add instance' }))
+    expect(await screen.findByText(/a lowercase letter then up to 23/)).toBeInTheDocument()
+    expect(api.addPackageInstance).not.toHaveBeenCalled()
+  })
 })

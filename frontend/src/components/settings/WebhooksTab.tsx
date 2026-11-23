@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api } from '../../api/client'
+import { ApiError, api } from '../../api/client'
 import type { Destination, Webhook, WorkflowListItem } from '../../types'
 import { shortId } from '../runpanel/format'
 import { openRun } from '../workflowActions'
@@ -17,7 +17,23 @@ X-TeamAI-Signature: sha256=<hex of HMAC-SHA256(<secret>, "<timestamp>." + raw bo
 The timestamp must be within 5 minutes of now. The body is at most 256 KB.
 Each signed post is accepted once.`
 
-export const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+const text = (v: unknown) => (typeof v === 'string' && v ? v : null)
+
+/** The server's reason for a refusal: a pydantic list's messages, or an object body's own text. */
+export function message(e: unknown): string {
+  if (e instanceof ApiError) {
+    const d = e.detail
+    if (Array.isArray(d)) {
+      const msgs = d.map((x) => text((x as { msg?: unknown } | null)?.msg)).filter((m): m is string => m !== null)
+      if (msgs.length) return msgs.join('; ')
+    } else if (d && typeof d === 'object') {
+      const o = d as Record<string, unknown>
+      const t = text(o.detail) ?? text(o.message) ?? text(o.hint) ?? text(o.error)
+      if (t) return t
+    }
+  }
+  return e instanceof Error ? e.message : String(e)
+}
 
 export function SecretBox({ secret, onClose }: { secret: string; onClose: () => void }) {
   const [copied, setCopied] = useState(false)

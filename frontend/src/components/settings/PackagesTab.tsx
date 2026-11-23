@@ -3,6 +3,8 @@ import { ApiError, api } from '../../api/client'
 import type { PackageBuild, PackageInstance, WorkflowListItem } from '../../types'
 import { SecretBox, message } from './WebhooksTab'
 
+const NAME_RULE = 'an instance name is a lowercase letter then up to 23 lowercase letters, digits or dashes'
+const NAME_RE = /^[a-z][a-z0-9-]{0,23}$/
 const DELETE_WARNING = 'The instance is forgotten here; its heartbeats are refused from then on.'
 const when = (t: number | null) => (t == null ? 'never' : new Date(t * 1000).toLocaleString())
 const kb = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`)
@@ -109,6 +111,7 @@ export function PackagesTab() {
   const addInstance = async () => {
     const wanted = name.trim()
     if (!wanted) return setAddError('Give the instance a name.')
+    if (!NAME_RE.test(wanted)) return setAddError(NAME_RULE)
     const found = (builds ?? []).find((b) => `${b.slug}@${b.version}` === chosenBuild)
     if (!found) return setAddError('Build a package first.')
     setAddError(null)
