@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _VERB_ITEM = re.compile(r"^[A-Za-z0-9._-]+$")
+SERVER_NAME = re.compile(r"[a-z][a-z0-9-]{0,15}")  # always fullmatch: `$` would let a newline through
 LOCAL_COMMAND = "/usr/local/lib/teamai/teamai-deploy"
 
 
@@ -89,8 +90,8 @@ class DeployKey:
 
 
 def known_hosts_path(dir: Path, server: str) -> Path:
-    """`<dir>/known_hosts/<server>`; the parent is made 0700. `server` must be a plain name."""
-    if not _VERB_ITEM.match(server) or server in (".", ".."):
+    """`<dir>/known_hosts/<server>`; the parent is made 0700. `server` must be a server name."""
+    if not isinstance(server, str) or not SERVER_NAME.fullmatch(server):
         raise ValueError(f"server name not allowed: {server!r}")
     parent = Path(dir) / "known_hosts"
     _private_dir(parent)

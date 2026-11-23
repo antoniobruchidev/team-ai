@@ -10,8 +10,10 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agent, agent_profiles, agent_steps, boxes, build, codespaces, destinations, github, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
+from app.api import agent, agent_profiles, agent_steps, boxes, build, codespaces, deployer, destinations, github, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
 from app.api.identity import principal
+from app.deployer.settings import DeployerSettings, DeploySecrets
+from app.deployer.transport import DeployKey
 from app.config import Settings, get_settings
 from app.engine.codegate import CodeGate, node_texts
 from app.engine.limits import RunLimits
@@ -405,6 +407,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.webhook_secrets = WebhookSecrets(app.state.settings.tokens_dir / "webhook-secrets.json")
     app.state.package_secrets = WebhookSecrets(app.state.settings.tokens_dir / "package-secrets.json")
     app.state.package_instances_lock = asyncio.Lock()  # every instance change: the secrets file is unlocked
+    app.state.deploy_key = DeployKey(app.state.settings.tokens_dir / "deploy")
+    app.state.deployer_settings = DeployerSettings(app.state.settings.tokens_dir / "deployer.json")
+    app.state.deploy_secrets = DeploySecrets(app.state.settings.tokens_dir / "deploy-hook-secrets.json")
+    app.state.deploy_server_locks = {}  # one wizard step at a time per server (deployer/servers.py)
     app.state.destinations = DestinationStore(app.state.settings.tokens_dir / "destinations.json")
     app.state.library = LibraryStore(settings.data_dir / "library")
     app.state.registry_index = RegistryIndex(settings.data_dir / "library" / "registry.json")
@@ -417,7 +423,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.voice_busy = set()
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)
     app.state.preview_tasks = {}
-    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages):
+    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.include_router(ws.router)
     app.include_router(operator.ws_router)

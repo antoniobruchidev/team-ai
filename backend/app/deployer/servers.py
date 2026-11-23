@@ -1,0 +1,198 @@
+"""Servers TeamAI deploys to: the wizard's steps (scan, confirm the host key, test) and the
+transport for a connected one. TeamAI pins only the host key the owner confirmed: confirm writes
+the line stored at scan time, never one scanned again."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import pwd
+import tempfile
+from pathlib import Path
+
+from app.deployer.remote.teamai_deploy import HELPER_VERSION
+from app.deployer.setup import setup_script
+from app.deployer.transport import (
+    SERVER_NAME, HostKeyChanged, LocalTransport, SshTransport, TransportError, _stop,
+    known_hosts_path, parse, scan_host_key, write_known_hosts,
+)
+
+LOCAL = "local"
+USABLE = ("connected", "setup_old")
+INFO_TIMEOUT_S = 60
+LOCAL_SETUP_TIMEOUT_S = 900  # the owner types a password, then packages install
+
+
+class NotFound(Exception):
+    pass
+
+
+class Conflict(Exception):
+    pass
+
+
+def valid_name(name: object) -> bool:
+    return isinstance(name, str) and bool(SERVER_NAME.fullmatch(name)) and name != LOCAL
+
+
+def public_row(row: dict) -> dict:
+    return {k: v for k, v in row.items() if k != "host_key"}
+
+
+def deploy_dir(state) -> Path:
+    return state.settings.tokens_dir / "deploy"
+
+
+def pin_path(state, name: str) -> Path:
+    return known_hosts_path(deploy_dir(state), name)
+
+
+def lock(state, name: str) -> asyncio.Lock:
+    """One wizard step at a time per server: a scan cannot land between a confirm's read and write."""
+    if not hasattr(state, "deploy_server_locks"):
+        state.deploy_server_locks = {}
+    return state.deploy_server_locks.setdefault(name, asyncio.Lock())
+
+
+async def _row(state, name: str) -> dict:
+    row = await state.run_store.deploy_server_get(name) if valid_name(name) else None
+    if row is None:
+        raise NotFound(name)
+    return row
+
+
+def _ssh(state, row: dict, known_hosts: Path) -> SshTransport:
+    return SshTransport(state.deploy_key, row["address"], row["port"], known_hosts)
+
+
+async def _info(transport) -> dict:
+    info = parse(await transport.run(["info"], timeout=INFO_TIMEOUT_S))
+    if not isinstance(info.get("helper"), int) or isinstance(info.get("helper"), bool):
+        raise TransportError("the deploy command answered something else")
+    return info
+
+
+def _connected_state(info: dict) -> str:
+    return "setup_old" if info["helper"] < HELPER_VERSION else "connected"
+
+
+def local_owner() -> str:
+    return pwd.getpwuid(os.getuid()).pw_name
+
+
+async def script_for(state, name: str) -> str:
+    """The setup script for `name` (ensures TeamAI's key); for `local`, the form for this machine."""
+    if name != LOCAL:
+        await _row(state, name)
+    await asyncio.to_thread(state.deploy_key.ensure)
+    public = state.deploy_key.public()
+    return setup_script(public, local_owner=local_owner() if name == LOCAL else None)
+
+
+async def scan(state, name: str) -> str:
+    async with lock(state, name):
+        row = await _row(state, name)
+        line, fingerprint = await scan_host_key(row["address"], row["port"])
+        await state.run_store.deploy_server_update(name, host_key=line, fingerprint=fingerprint, state="scanned")
+        return fingerprint
+
+
+async def confirm(state, name: str, fingerprint: str) -> tuple[dict, dict]:
+    """Pin the scanned line when `fingerprint` is the one shown, then run `info` through that pin.
+    The pin goes live only once `info` answered through it; a refused one leaves no file."""
+    async with lock(state, name):
+        row = await _row(state, name)
+        if not row.get("host_key") or not row.get("fingerprint"):
+            raise Conflict("scan the server's host key first")
+        if fingerprint != row["fingerprint"]:
+            raise Conflict("that is not the fingerprint TeamAI scanned")
+        pin = pin_path(state, name)
+        draft = pin.with_name(pin.name + ".draft")
+        await asyncio.to_thread(write_known_hosts, draft, row["host_key"])
+        try:
+            info = await _info(_ssh(state, row, draft))
+        except HostKeyChanged:
+            draft.unlink(missing_ok=True)
+            raise Conflict("the server's host key is not the one scanned: scan it again") from None
+        except BaseException:
+            draft.unlink(missing_ok=True)
+            raise
+        os.replace(draft, pin)
+        await state.run_store.deploy_server_update(name, state=_connected_state(info), helper=info["helper"])
+        return public_row(await _row(state, name)), info
+
+
+async def test(state, name: str) -> dict:
+    """Run `info` through the pin; the server's state follows the answer."""
+    async with lock(state, name):
+        row = await _row(state, name)
+        if row["state"] in ("new", "scanned") or not pin_path(state, name).exists():
+            raise Conflict("finish the setup first: scan and confirm the host key")
+        try:
+            info = await _info(_ssh(state, row, pin_path(state, name)))
+        except HostKeyChanged as exc:
+            await state.run_store.deploy_server_update(name, state="host_key_changed")
+            return {**public_row(await _row(state, name)), "error": str(exc)}
+        except TransportError as exc:
+            await state.run_store.deploy_server_update(name, state="unreachable")
+            return {**public_row(await _row(state, name)), "error": str(exc)}
+        await state.run_store.deploy_server_update(name, state=_connected_state(info), helper=info["helper"])
+        return {**public_row(await _row(state, name)), "info": info}
+
+
+async def local_state() -> str:
+    try:
+        await _info_local()
+    except (TransportError, ValueError):
+        return "new"
+    return "connected"
+
+
+async def _info_local() -> dict:
+    return parse(await LocalTransport().run(["info"], timeout=15))
+
+
+async def transport_for(state, name: str) -> SshTransport | LocalTransport:
+    """The way to reach `name`: sudo for this machine, else SSH through its pin, only once the
+    server is connected (or connected with an old setup)."""
+    if name == LOCAL:
+        return LocalTransport()
+    row = await state.run_store.deploy_server_get(name) if valid_name(name) else None
+    if row is None or row["state"] not in USABLE:
+        raise TransportError(f"{name} is not connected")
+    return _ssh(state, row, pin_path(state, name))
+
+
+class NoPolkitAgent(Exception):
+    pass
+
+
+async def setup_local(state) -> dict:
+    """Run this machine's setup script as root through pkexec (the desktop password prompt)."""
+    script = await script_for(state, LOCAL)
+    fd, path = tempfile.mkstemp(prefix="teamai-setup-", suffix=".sh")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(script)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "pkexec", "/bin/bash", path,
+                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT, env={**os.environ, "LC_ALL": "C"},
+            )
+        except OSError as exc:
+            raise NoPolkitAgent(f"could not run pkexec: {exc}") from exc
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), LOCAL_SETUP_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            await asyncio.shield(_stop(proc))
+            return {"ok": False, "output": f"timed out after {LOCAL_SETUP_TIMEOUT_S} s"}
+        except BaseException:
+            await asyncio.shield(_stop(proc))
+            raise
+    finally:
+        Path(path).unlink(missing_ok=True)
+    if proc.returncode in (126, 127):
+        raise NoPolkitAgent("no password prompt answered: is a polkit agent running on this desktop?")
+    lines = out.decode(errors="replace").splitlines()[-20:]
+    return {"ok": proc.returncode == 0, "output": "\n".join(lines)}

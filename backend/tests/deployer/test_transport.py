@@ -143,6 +143,9 @@ def test_known_hosts_files_are_private(tmp_path):
     assert stat.S_IMODE(p.parent.stat().st_mode) == 0o700
     with pytest.raises(ValueError):
         T.known_hosts_path(tmp_path, "../x")
+    for bad in ["Web1", "a_b", "a.b", "1web", "a" * 17, "web1\n", "-x"]:  # server names, not verb items
+        with pytest.raises(ValueError):
+            T.known_hosts_path(tmp_path, bad)
 
 
 def test_check_address():
