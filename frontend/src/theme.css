@@ -925,7 +925,7 @@ img.dw-clip { object-fit: contain; }
 }
 .lv-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .lv-title { font-weight: 600; overflow-wrap: anywhere; }
-.settings-window.lv-window { width: min(860px, calc(100vw - 32px)); height: min(720px, calc(100dvh - 32px)); }
+.settings-window.lv-window { width: min(1400px, calc(100vw - 48px)); height: min(920px, calc(100dvh - 48px)); }
 .lv-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
 .lv-family { display: flex; flex-direction: column; gap: 4px; }
 .lv-family-head {
@@ -1177,8 +1177,8 @@ img.dw-clip { object-fit: contain; }
 
 /* --- settings window: tabs over one panel, full screen on the phone --- */
 .settings-window {
-  width: min(720px, calc(100vw - 32px));
-  height: min(560px, calc(100vh - 32px));
+  width: min(1400px, calc(100vw - 48px));
+  height: min(920px, calc(100dvh - 48px));
   background: var(--panel);
   border: 1px solid var(--acc);
   border-radius: 8px;
@@ -1252,12 +1252,16 @@ img.dw-clip { object-fit: contain; }
 .settings-edit { display: grid; grid-template-columns: 110px 1fr; gap: 6px 10px; align-items: center; padding: 8px 0 10px; border-bottom: 1px dashed var(--line); }
 .settings-edit > label, .settings-edit-label { color: var(--mut); font-size: 12px; }
 .settings-edit input, .settings-edit select { min-width: 0; }
-.settings-edit .settings-hint { grid-column: 2; }
+.settings-edit .settings-hint, .settings-edit-go { grid-column: 2; }
 .settings-edit-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .settings-edit-actions .settings-danger { margin-left: auto; }
+.settings-secret-in { display: flex; gap: 6px; min-width: 0; }
+.settings-secret-in input { flex: 1; min-width: 0; font-family: ui-monospace, monospace; }
+.settings-prov > code { overflow-wrap: anywhere; word-break: break-all; padding: 6px 10px; display: block; }
+.settings-prov-h .settings-hint { overflow-wrap: anywhere; min-width: 0; }
 @media (max-width: 640px) {
   .settings-edit { grid-template-columns: 1fr; }
-  .settings-edit .settings-hint { grid-column: 1; }
+  .settings-edit .settings-hint, .settings-edit-go { grid-column: 1; }
   .settings-prov-url { flex-basis: 100%; }
 }
 

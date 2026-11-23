@@ -30,6 +30,12 @@ Notable changes to TeamAI, in plain language. The format follows
 - Settings has a Packages section (build, download, instances and their health)
   and Webhooks has Destinations for Webhook post.
 
+### Changed
+
+- The Settings window uses most of the screen, and a destination's name,
+  address and secret sit on their own labelled lines, with Show to check the
+  secret you pasted.
+
 ### Security
 
 - Sandboxed code can no longer reach reserved, benchmarking or broadcast

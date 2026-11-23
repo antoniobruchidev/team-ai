@@ -35,6 +35,34 @@ export function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
+/** A secret field the owner can reveal to check what they pasted. */
+function SecretInput({ id, label, value, placeholder, onChange }: {
+  id: string
+  label: string
+  value: string
+  placeholder?: string
+  onChange: (v: string) => void
+}) {
+  const [shown, setShown] = useState(false)
+  return (
+    <div className="settings-secret-in">
+      <input
+        id={id}
+        aria-label={label}
+        type={shown ? 'text' : 'password'}
+        autoComplete="off"
+        spellCheck={false}
+        value={value}
+        placeholder={placeholder}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      <button type="button" className="settings-ghost" aria-pressed={shown} onClick={() => setShown(!shown)}>
+        {shown ? 'Hide' : 'Show'}
+      </button>
+    </div>
+  )
+}
+
 export function SecretBox({ secret, onClose }: { secret: string; onClose: () => void }) {
   const [copied, setCopied] = useState(false)
   const copy = async () => {
@@ -206,22 +234,25 @@ function DestinationRow({ dest, onChanged }: { dest: Destination; onChanged: () 
         </button>
       </div>
       {mode === 'edit' && (
-        <div className="settings-toolbar">
-          <input aria-label="Destination URL" value={url} onChange={(e) => setUrl(e.target.value)} />
-          <input
-            aria-label="New secret (optional)"
-            type="password"
-            autoComplete="off"
+        <div className="settings-edit">
+          <label htmlFor={`dest-${dest.name}-url`}>Address</label>
+          <input id={`dest-${dest.name}-url`} aria-label="Destination URL" value={url} onChange={(e) => setUrl(e.target.value)} />
+          <label htmlFor={`dest-${dest.name}-secret`}>New secret</label>
+          <SecretInput
+            id={`dest-${dest.name}-secret`}
+            label="New secret (optional)"
             value={secret}
             placeholder="leave empty to keep the secret"
-            onChange={(e) => setSecret(e.target.value)}
+            onChange={setSecret}
           />
-          <button type="button" disabled={busy} onClick={() => void act(() => api.putDestination(dest.name, url.trim(), secret || undefined))}>
-            Save destination
-          </button>
-          <button type="button" className="settings-ghost" onClick={() => { setMode(null); setSecret('') }}>
-            Cancel
-          </button>
+          <div className="settings-edit-actions settings-edit-go">
+            <button type="button" disabled={busy} onClick={() => void act(() => api.putDestination(dest.name, url.trim(), secret || undefined))}>
+              Save destination
+            </button>
+            <button type="button" className="settings-ghost" onClick={() => { setMode(null); setSecret('') }}>
+              Cancel
+            </button>
+          </div>
         </div>
       )}
       {mode === 'delete' && (
@@ -287,25 +318,24 @@ function DestinationsBlock() {
         Where a Webhook post node sends: a name the node picks, the address it posts to, and the secret it
         signs with (the receiver's webhook secret).
       </p>
-      <div className="settings-toolbar">
-        <input aria-label="Destination name" value={name} placeholder="Name, e.g. alerts" onChange={(e) => setName(e.target.value)} />
+      <div className="settings-edit">
+        <label htmlFor="dest-new-name">Name</label>
+        <input id="dest-new-name" aria-label="Destination name" value={name} placeholder="e.g. alerts" onChange={(e) => setName(e.target.value)} />
+        <label htmlFor="dest-new-url">Address</label>
         <input
+          id="dest-new-url"
           aria-label="New destination URL"
           value={url}
-          placeholder="Address, e.g. https://host/hooks/name"
+          placeholder="e.g. https://host/hooks/name"
           onChange={(e) => setUrl(e.target.value)}
         />
-        <input
-          aria-label="New destination secret"
-          placeholder="Secret"
-          type="password"
-          autoComplete="off"
-          value={secret}
-          onChange={(e) => setSecret(e.target.value)}
-        />
-        <button type="button" onClick={() => void add()}>
-          Add destination
-        </button>
+        <label htmlFor="dest-new-secret">Secret</label>
+        <SecretInput id="dest-new-secret" label="New destination secret" value={secret} onChange={setSecret} />
+        <div className="settings-edit-actions settings-edit-go">
+          <button type="button" onClick={() => void add()}>
+            Add destination
+          </button>
+        </div>
       </div>
       {addError && (
         <div className="settings-err" role="alert">
