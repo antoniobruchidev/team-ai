@@ -373,3 +373,30 @@ export const apiMessage = (err: unknown): string => {
   }
   return err instanceof Error ? err.message : String(err)
 }
+
+// ---------------------------------------------------------------- deployer: servers (Settings → Deployed)
+import type { DeployListener, DeployServer, DeployServerCheck, LocalSetupResult } from '../types'
+
+/** The deployer's server routes; every one is the owner's. A refusal is an ApiError with the server's text. */
+export const deployerApi = {
+  servers: () => request<DeployServer[]>('GET', '/api/deployer/servers'),
+  addServer: (name: string, address: string, port: number) =>
+    request<DeployServer>('POST', '/api/deployer/servers', { name, address, port }),
+  /** The script the owner runs once as root on the server. */
+  setupScript: (name: string) =>
+    request<{ script: string }>('GET', `/api/deployer/servers/${enc(name)}/setup`).then((r) => r.script),
+  /** Connects and returns the server's ed25519 host-key fingerprint (`SHA256:…`), not yet pinned. */
+  scan: (name: string) =>
+    request<{ fingerprint: string }>('POST', `/api/deployer/servers/${enc(name)}/scan`).then((r) => r.fingerprint),
+  /** Pins the scanned key when `fingerprint` is the one shown, then checks the connection through it. */
+  confirm: (name: string, fingerprint: string) =>
+    request<DeployServerCheck>('POST', `/api/deployer/servers/${enc(name)}/confirm`, { fingerprint }),
+  test: (name: string) => request<DeployServerCheck>('POST', `/api/deployer/servers/${enc(name)}/test`),
+  setTeamaiUrl: (name: string, teamai_url: string) =>
+    request<DeployServer>('PUT', `/api/deployer/servers/${enc(name)}`, { teamai_url }),
+  forget: (name: string) => request<void>('DELETE', `/api/deployer/servers/${enc(name)}`),
+  setupLocal: () => request<LocalSetupResult>('POST', '/api/deployer/local/setup'),
+  listener: () => request<DeployListener>('GET', '/api/deployer/listener'),
+  setListener: (enabled: boolean, port: number | null) =>
+    request<DeployListener>('PUT', '/api/deployer/listener', port == null ? { enabled } : { enabled, port }),
+}

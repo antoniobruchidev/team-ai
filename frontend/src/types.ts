@@ -934,3 +934,51 @@ export interface PackageInstance {
   last_beat_at: number | null
   last_ok_at: number | null
 }
+
+// ---------------------------------------------------------------- deployer: servers (Settings → Deployed)
+
+/** A server's state as `GET /api/deployer/servers` gives it; `local` (this machine) is `new` or `connected`. */
+export type DeployServerState = 'new' | 'scanned' | 'connected' | 'host_key_changed' | 'unreachable' | 'setup_old' | 'unknown'
+
+/** One server. The owner gets the address, port and pinned fingerprint; the row named `local` is this machine. */
+export interface DeployServer {
+  name: string
+  state: DeployServerState
+  address?: string
+  port?: number
+  fingerprint?: string | null
+  /** Where this server's packages reach TeamAI; needed before a deploy there. */
+  teamai_url?: string | null
+  helper?: number | null
+  created_at?: number
+}
+
+/** What the deploy command's `info` answers. */
+export interface DeployServerInfo {
+  helper: number
+  distro: string
+  python: string
+  bwrap?: boolean
+  passt?: boolean
+  linger?: boolean
+  disk_free_mb?: number
+}
+
+/** A confirm or a test: the row after it, with `info` on success or `error` when the server did not answer. */
+export interface DeployServerCheck extends DeployServer {
+  info?: DeployServerInfo
+  error?: string
+}
+
+/** The listener for servers outside the tailnet: what was asked for, and whether it is bound now. */
+export interface DeployListener {
+  enabled: boolean
+  port: number | null
+  running: boolean
+}
+
+/** This machine's setup through the desktop password prompt: its last lines of output. */
+export interface LocalSetupResult {
+  ok: boolean
+  output: string
+}

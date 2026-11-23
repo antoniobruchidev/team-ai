@@ -33,6 +33,10 @@ Notable changes to TeamAI, in plain language. The format follows
   deployments and their recent runs, and ask to deploy, update, push settings
   to or remove its package; each waits for your approval, where you paste the
   keys.
+- Settings has a Deployed section: add a server in four steps (where it is,
+  run the setup script once as root, compare its host key, connected), test
+  or forget it, set up this machine, and turn on a listener for servers
+  outside your tailnet.
 
 ### Changed
 
