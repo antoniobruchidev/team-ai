@@ -186,7 +186,7 @@ export function PackagesTab() {
         <input
           aria-label="Instance name"
           value={name}
-          placeholder="e.g. box-1"
+          placeholder="Instance name, e.g. box-1"
           onChange={(e) => setName(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') void addInstance()

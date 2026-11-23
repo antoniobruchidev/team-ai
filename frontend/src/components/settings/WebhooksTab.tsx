@@ -283,11 +283,21 @@ function DestinationsBlock() {
   return (
     <section aria-label="Destinations">
       <h3>Destinations</h3>
+      <p className="settings-hint">
+        Where a Webhook post node sends: a name the node picks, the address it posts to, and the secret it
+        signs with (the receiver's webhook secret).
+      </p>
       <div className="settings-toolbar">
-        <input aria-label="Destination name" value={name} placeholder="e.g. alerts" onChange={(e) => setName(e.target.value)} />
-        <input aria-label="New destination URL" value={url} placeholder="https://" onChange={(e) => setUrl(e.target.value)} />
+        <input aria-label="Destination name" value={name} placeholder="Name, e.g. alerts" onChange={(e) => setName(e.target.value)} />
+        <input
+          aria-label="New destination URL"
+          value={url}
+          placeholder="Address, e.g. https://host/hooks/name"
+          onChange={(e) => setUrl(e.target.value)}
+        />
         <input
           aria-label="New destination secret"
+          placeholder="Secret"
           type="password"
           autoComplete="off"
           value={secret}
