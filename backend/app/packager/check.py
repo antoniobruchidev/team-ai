@@ -4,6 +4,7 @@ that needs a person, the owner's machine or code the owner has not approved."""
 from __future__ import annotations
 
 import ipaddress
+import socket
 from urllib.parse import urlsplit
 
 from app.agents.profiles import Profile
@@ -31,6 +32,7 @@ REFUSED_TYPES: dict[str, str] = {
 
 # Beyond what is_local_url calls local: a tailnet (CGNAT range or MagicDNS name) and link-local addresses.
 _OWNER_NETWORKS = [ipaddress.ip_network(n) for n in ("100.64.0.0/10", "169.254.0.0/16", "fe80::/10")]
+_PRIVATE = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")]
 _OWNER_SUFFIXES = (".ts.net",)
 
 NOT_PACKAGEABLE = "not packageable"
@@ -156,7 +158,8 @@ def _all_nodes(wf: Workflow, registry: Registry) -> dict[str, Node]:
 
 def on_owner_machine(url: str | None) -> bool:
     """True when a provider at this URL is on the owner's machine or network: what is_local_url says,
-    plus the tailnet and link-local addresses."""
+    plus tailnet, link-local and unspecified addresses (IPv4-mapped ones judged as their IPv4), a
+    single-label host, and an IPv4 address written in any form but the dotted quad (`127.1`, `0x7f.1`)."""
     if is_local_url(url):
         return True
     try:
@@ -171,8 +174,19 @@ def on_owner_machine(url: str | None) -> bool:
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
-        return False
-    return any(ip.version == n.version and ip in n for n in _OWNER_NETWORKS)
+        try:
+            socket.inet_aton(host)
+        except OSError:
+            return "." not in host  # a single-label name resolves on the owner's own network
+        return True  # a number the resolver reads as IPv4, in a form that hides which one
+    return _owner_ip(ip)
+
+
+def _owner_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return (ip.is_loopback or ip.is_unspecified
+            or any(ip.version == n.version and ip in n for n in (*_PRIVATE, *_OWNER_NETWORKS)))
 
 
 def has_userinfo(url: str | None) -> bool:

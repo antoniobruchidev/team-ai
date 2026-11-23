@@ -38,7 +38,7 @@ Everything is under a folder named `teamai-package/`:
 - `workflow.json`: the saved workflow.
 - `profiles.json`: the agent profiles it uses.
 - `library/<name>/v<N>.json`: every library node it uses, at the pinned version, frozen.
-- `services.yaml` and `config/models.yaml`: the service and model catalogs it needs. `models.yaml` holds every provider of the shared catalog (TeamAI's own `config/models.yaml`, which is public), and of the providers you added yourself only those the workflow's LLM nodes use. A provider on your machine or network (localhost, a private, link-local or tailnet address, a `.local`, `.lan` or `.ts.net` name) never ships, nor one whose address carries a user name or password: a workflow that uses one is refused.
+- `services.yaml` and `config/models.yaml`: the service and model catalogs it needs. `models.yaml` holds every provider of the shared catalog (TeamAI's own `config/models.yaml`, which is public), and of the providers you added yourself only those the workflow's LLM nodes use. A provider on your machine or network (localhost, a private, link-local, unspecified or tailnet address, also written IPv4-mapped or in a short or numeric IPv4 form such as `127.1`, a name with no dot, or a `.local`, `.lan` or `.ts.net` name) never ships, nor one whose address carries a user name or password: a workflow that uses one is refused.
 - `engine/`: the files of `backend/app` that git tracks (never a stray file, bytecode or a symlink), and `engine/requirements.txt` with the backend's dependencies pinned to the versions TeamAI runs.
 - `teamai-package.service`: a systemd user unit template.
 

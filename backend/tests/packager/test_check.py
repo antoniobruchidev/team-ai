@@ -158,9 +158,16 @@ def test_owner_machine_addresses():
     from app.packager.check import has_userinfo, on_owner_machine
     for url in ("http://localhost:1/v1", "http://192.168.1.5/v1", "http://box.local/v1", "http://box.lan/v1",
                 "https://machine.tailnet-name.ts.net/v1", "http://100.64.0.1/v1", "http://100.127.255.254/v1",
-                "http://169.254.169.254/latest", "http://[fe80::1]:8080/v1"):
+                "http://169.254.169.254/latest", "http://[fe80::1]:8080/v1",
+                "http://gpubox:8080/v1", "http://myserver/v1",  # single-label names
+                "http://0.0.0.0:8080/v1", "http://[::]:8080/v1",  # unspecified
+                "http://127.1/v1", "http://0x7f.1/v1", "http://2130706433/v1", "http://017700000001/v1",
+                "http://10.1/v1", "http://100.64.1/v1",  # abbreviated, hex, decimal and octal IPv4
+                "http://[::ffff:100.64.0.1]/v1", "http://[::ffff:127.0.0.1]/v1",
+                "http://[::ffff:10.0.0.1]/v1", "http://[::ffff:169.254.1.1]/v1"):  # IPv4-mapped
         assert on_owner_machine(url), url
-    for url in ("https://api.example.com/v1", "http://100.128.0.1/v1", "http://203.0.113.7/v1", None):
+    for url in ("https://api.example.com/v1", "http://100.128.0.1/v1", "http://203.0.113.7/v1", None,
+                "http://[::ffff:203.0.113.7]/v1", "https://api.example.com.:443/v1"):
         assert not on_owner_machine(url), url
     assert has_userinfo("https://user:pass@api.example.com/v1") and has_userinfo("https://token@api.example.com")
     assert not has_userinfo("https://api.example.com/v1?a=b@c") and not has_userinfo(None)
