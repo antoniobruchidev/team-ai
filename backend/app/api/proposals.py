@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from app.api.identity import Principal, principal, require_owner, require_write
 from app.deployer.inputs import DeployRefused
+from app.deployer.transport import TransportError
 from app.deployer.proposals import AgentsChoice, DeployProposal, PushProposal, RemoveProposal, UpdateProposal
 from app.library.proposals import (
     ApprovalRefused, BoxAgentProposal, CodeProposal, GroupProposal, LimitsProposal, MasterProposal, NodeProposal,
@@ -110,6 +111,8 @@ async def submit(
         raise HTTPException(422, str(exc))
     except DeployRefused as exc:
         raise HTTPException(422, {"problems": exc.problems}) from None
+    except TransportError as exc:  # the owner's submit asks the server; it did not answer
+        raise HTTPException(502, str(exc)) from None
 
 
 def _visible(p: Principal, row: dict) -> dict:

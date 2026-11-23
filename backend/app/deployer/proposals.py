@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from app.deployer import servers
 from app.deployer.inputs import DeployRefused, deploy_inputs, running_keys, summary
 from app.deployer.ops import MIN_KEY_CHARS, NotDeployed, OperationRunning, update_plan
 from app.deployer.transport import TransportError
@@ -160,6 +161,10 @@ async def deploy_plan(state, server: str, slug: str, version: int, agents_provid
 class _Kind:
     def __init__(self, state) -> None:
         self.state = state
+
+    async def public(self, text: str) -> str:
+        """A rejection reason as stored and woken: the Operator reads it, so no server address."""
+        return await servers.hide_for_operator(self.state, text)
 
 
 class DeployKind(_Kind):

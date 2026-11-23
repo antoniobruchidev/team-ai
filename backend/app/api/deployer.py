@@ -221,6 +221,8 @@ async def _submit_and_approve(request: Request, slug: str, kind: str, body: dict
         sub = await svc.submit(slug, kind, body, page=False)
     except DeployRefused as exc:
         raise HTTPException(422, {"problems": exc.problems}) from None
+    except TransportError as exc:  # the server did not answer: nothing was submitted
+        raise HTTPException(502, str(exc)) from None
     except (ProposalError, ValidationError) as exc:
         raise HTTPException(422, str(exc)) from None
     try:
@@ -291,19 +293,19 @@ async def start(server: str, slug: str, request: Request, p: Principal = Depends
 
 
 async def _read_runs(request: Request, server: str, slug: str, run_id: str | None) -> dict:
+    """The answer, and every refusal's text, with no server address in it."""
     state = request.app.state
     try:
         answer = await state.deployer.operator_read(server, slug, run_id)
     except NotDeployed as exc:
-        raise HTTPException(404, str(exc)) from None
+        raise HTTPException(404, await S.hide_for_operator(state, str(exc))) from None
     except NotReachable as exc:
-        raise HTTPException(409, str(exc)) from None
+        raise HTTPException(409, await S.hide_for_operator(state, str(exc))) from None
     except DeployRefused as exc:
-        raise HTTPException(422, {"problems": exc.problems}) from None
+        raise HTTPException(422, {"problems": await S.hide_for_operator(state, exc.problems)}) from None
     except TransportError as exc:
-        raise HTTPException(502, str(exc)) from None
-    row = await state.run_store.deploy_server_get(server) if S.valid_name(server) else None
-    return _hide(answer, row["address"], server) if row and row.get("address") else answer
+        raise HTTPException(502, await S.hide_for_operator(state, str(exc))) from None
+    return await S.hide_for_operator(state, answer)
 
 
 @router.get("/{server}/{slug}/runs")
@@ -321,32 +323,20 @@ async def run_events(server: str, slug: str, run_id: str, request: Request,
 
 @router.get("/deployments")
 async def deployments(request: Request, p: Principal = Depends(principal)) -> list[dict]:
-    """An Operator sees only its own workflow's deployments, with each server's address, should an
-    error or log line quote it, replaced by the server's name."""
+    """An Operator sees only its own workflow's deployments, with every server address, should an
+    error or log line quote one, replaced by that server's name."""
     store = request.app.state.run_store
     operator = p.kind != "owner"
-    addresses = {r["name"]: r["address"] for r in await store.deploy_servers_list()} if operator else {}
     out = []
     for row in await store.deployments_list():
         if operator and row["slug"] != p.slug:
             continue
         health = await store.package_instance_get(row["instance"]) if row.get("instance") else None
-        row = {**row, "health": health}
-        address = addresses.get(row["server"])
-        if address:
-            row["error"], row["log"] = _hide(row["error"], address, row["server"]), _hide(row["log"], address, row["server"])
-        out.append(row)
+        out.append({**row, "health": health})
+    if operator:
+        rows = await store.deploy_servers_list()
+        out = [{**r, "error": S.hide_in(r["error"], rows), "log": S.hide_in(r["log"], rows)} for r in out]
     return out
-
-
-def _hide(value, address: str, name: str):
-    if isinstance(value, str):
-        return value.replace(address, name)
-    if isinstance(value, list):
-        return [_hide(v, address, name) for v in value]
-    if isinstance(value, dict):
-        return {k: _hide(v, address, name) for k, v in value.items()}
-    return value
 
 
 class ListenerBody(BaseModel):
@@ -399,7 +389,7 @@ async def preview(server: str, slug: str, version: int, request: Request, agents
             text, keys = summary(inp, None), inp.keys_needed
     except DeployRefused as exc:
         return {"summary": "", "keys_needed": [], "agent_providers": [], "problems": exc.problems}
-    except NotDeployed as exc:
+    except (NotDeployed, TransportError) as exc:
         return {"summary": "", "keys_needed": [], "agent_providers": [], "problems": [str(exc)]}
     return {"summary": text, "keys_needed": keys, "agent_providers": inp.agent_providers, "problems": []}
 

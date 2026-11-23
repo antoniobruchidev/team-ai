@@ -206,8 +206,9 @@ async def deploy_inputs(state, server: str, slug: str, version: int, *,
         try:
             info = await server_info(state, server)
         except (TransportError, ValueError) as exc:
+            # Not a refusal: the server may be down only for a while, so a proposal stays pending.
             text = str(exc)
-            raise DeployRefused([text if text.startswith(f"{server} ") else f"server {server}: {text}"]) from None
+            raise TransportError(text if text.startswith(f"{server} ") else f"server {server}: {text}") from None
 
     if existing is not None and existing.get("port"):
         port = existing["port"]

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import pwd
 import tempfile
 from pathlib import Path
@@ -37,6 +38,35 @@ class Conflict(Exception):
 
 def valid_name(name: object) -> bool:
     return isinstance(name, str) and bool(SERVER_NAME.fullmatch(name)) and name != LOCAL
+
+
+def hide_addresses(text: str, rows) -> str:
+    """`text` with each server's stored address, bare, bracketed (IPv6) or with a `:port`, replaced
+    by the server's name: what the Operator reads never holds an address."""
+    for row in sorted(rows, key=lambda r: -len(str(r.get("address") or ""))):
+        address = str(row.get("address") or "")
+        if not address:
+            continue
+        a = re.escape(address)
+        pattern = rf"(?<![\w-])(?<!\d\.)(?:\[{a}\]|{a})(?::\d{{1,5}})?(?![\w-]|\.\w)"
+        text = re.sub(pattern, lambda _m, n=row["name"]: n, text, flags=re.IGNORECASE)
+    return text
+
+
+def hide_in(value, rows):
+    """hide_addresses through every string of a JSON-like value."""
+    if isinstance(value, str):
+        return hide_addresses(value, rows)
+    if isinstance(value, list):
+        return [hide_in(v, rows) for v in value]
+    if isinstance(value, dict):
+        return {k: hide_in(v, rows) for k, v in value.items()}
+    return value
+
+
+async def hide_for_operator(state, value):
+    """`value` as the Operator may read it: every stored server's address replaced by its name."""
+    return hide_in(value, await state.run_store.deploy_servers_list())
 
 
 def public_row(row: dict) -> dict:

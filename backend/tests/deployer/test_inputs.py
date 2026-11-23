@@ -177,13 +177,15 @@ async def test_unknown_server_refused(state):
     assert await _refused(deploy_inputs(state, "nobox", "app", 1)) == ["server nobox: no such server"]
 
 
-async def test_unreachable_server_refused(state):
+async def test_unreachable_server_is_a_transport_error(state):
+    # Not a refusal: the server may be down only for a while (a proposal stays pending).
     await _build(state, _manifest())
     state.info = TransportError("box is not connected")
-    assert await _refused(deploy_inputs(state, "box", "app", 1)) == ["box is not connected"]
+    with pytest.raises(TransportError, match="^box is not connected$"):
+        await deploy_inputs(state, "box", "app", 1)
     state.info = TransportError("the deploy command answered something else")
-    assert await _refused(deploy_inputs(state, "box", "app", 1)) == [
-        "server box: the deploy command answered something else"]
+    with pytest.raises(TransportError, match="^server box: the deploy command answered something else$"):
+        await deploy_inputs(state, "box", "app", 1)
 
 
 async def test_own_webhook_rewrite_edges(state):

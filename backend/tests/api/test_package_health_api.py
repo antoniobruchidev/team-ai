@@ -80,7 +80,10 @@ def test_an_operator_token_gets_403_on_the_instance_writes(client, operator):
     _instance(client)
     # Listing is the Operator's too, for its own workflow (tests/operator/test_deploy_tools.py).
     r = operator.get("/api/packages/instances")
-    assert r.status_code == 200 and "secret" not in r.text
+    assert r.status_code == 200 and [x["name"] for x in r.json()] == ["box-1"]
+    for row in r.json():
+        assert set(row) == {"name", "slug", "version", "interval_s", "created_at", "last_beat_at", "last_ok_at",
+                            "state", "incident_at", "incident_event_at", "failures"}
     assert operator.post("/api/packages/instances", json={"name": "box-2", "slug": "flow", "version": 1}).status_code == 403
     assert operator.delete("/api/packages/instances/box-1").status_code == 403
 

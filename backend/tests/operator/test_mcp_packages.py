@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-from app.operator.mcp_server import BOX_TOOLS, STEP_TOOLS, TOOLS, HarnessMcp, ToolError
+from app.operator.mcp_server import BOX_TOOLS, STEP_TOOLS, TOOLS, ApiError, HarnessMcp, ToolError
 
 
 class _Recorder:
@@ -46,10 +46,10 @@ async def test_list_packages_returns_packages_and_instances():
     assert out == {"packages": [RECORD], "instances": [{"name": "box1"}]}
 
 
-async def test_list_packages_shows_instances_as_owner_only_on_403():
+async def test_list_packages_has_no_owner_only_fallback():
     rec = _Recorder((200, [RECORD]), (403, {"detail": "owner only"}))
-    out = await HarnessMcp(rec, "flow", None).tool_list_packages()
-    assert out == {"packages": [RECORD], "instances": "owner only"}
+    with pytest.raises(ApiError):
+        await HarnessMcp(rec, "flow", None).tool_list_packages()
 
 
 def test_package_tools_are_operator_tools_only():

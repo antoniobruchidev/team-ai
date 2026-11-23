@@ -292,9 +292,9 @@ def test_an_operator_reads_runs_of_a_deployed_package(client, operator, env, hos
     host.answers["run"] = {"events": [{"type": "run_started", "at": "192.0.2.10"}]}
     mcp = _mcp(operator)
     runs = _run(mcp.tool_deployment_runs(server="box"))
-    assert runs == {"runs": [{"id": RUN_ID, "error": "posting to box failed"}]}
+    assert runs == {"runs": [{"id": RUN_ID, "error": "posting to box failed"}], "truncated": False}
     events = _run(mcp.tool_deployment_run(server="box", run_id=RUN_ID))
-    assert events == {"events": [{"type": "run_started", "at": "box"}]}
+    assert events == {"events": [{"type": "run_started", "at": "box"}], "truncated": False}
     assert [v for v, _ in host.calls] == [["runs", SLUG], ["run", SLUG, RUN_ID]]
 
 
@@ -338,3 +338,121 @@ def test_the_verb_and_ids_never_come_from_the_operator(client, operator, env, ho
     assert operator.get(f"/api/deployer/box/{SLUG}/runs?verb=stop").status_code == 200
     assert operator.get("/api/deployer/box/other/runs").status_code == 403
     assert [v[0] for v, _ in host.calls] == ["runs"]
+
+
+# ------------------------------------------------------------------- no address reaches the Operator
+
+from app.deployer.servers import hide_addresses  # noqa: E402
+from app.deployer.transport import TransportError  # noqa: E402
+
+BOXES = [{"name": "box", "address": "192.0.2.10"}, {"name": "six", "address": "2001:db8::7"},
+         {"name": "web", "address": "Server.Example"}]
+
+
+def test_hide_addresses_covers_the_port_and_bracket_forms():
+    assert hide_addresses("could not reach 192.0.2.10:22: refused", BOXES) == "could not reach box: refused"
+    assert hide_addresses("at 192.0.2.10.", BOXES) == "at box."
+    assert hide_addresses("192.0.2.100 is another host", BOXES) == "192.0.2.100 is another host"
+    assert hide_addresses("ssh [2001:db8::7]:2222 failed, 2001:db8::7 down", BOXES) == "ssh six failed, six down"
+    assert hide_addresses("connect to server.example:22 or SERVER.EXAMPLE", BOXES) == "connect to web or web"
+    assert hide_addresses("nothing here", []) == "nothing here"
+
+
+def test_a_runs_error_never_shows_the_address(client, operator, env, host):  # noqa: F811
+    _deployed(env)
+
+    async def refuse(verb, stdin):
+        return TransportError("could not reach 192.0.2.10:22: refused")
+
+    host.on["runs"] = refuse
+    out = _run(_mcp(operator)._call_tool("deployment_runs", {"server": "box"}))
+    text = out["content"][0]["text"]
+    assert out["isError"] is True and "192.0.2.10" not in text and "could not reach box" in text
+
+
+def test_runs_and_events_are_capped(client, operator, env, host):  # noqa: F811
+    _deployed(env)
+    host.answers["runs"] = {"runs": [{"id": f"{i:012x}"} for i in range(60)]}  # newest first
+    host.answers["run"] = {"events": [{"n": i} for i in range(600)]}
+    mcp = _mcp(operator)
+    runs = _run(mcp.tool_deployment_runs(server="box"))
+    assert len(runs["runs"]) == 50 and runs["runs"][0] == {"id": f"{0:012x}"} and runs["truncated"] is True
+    events = _run(mcp.tool_deployment_run(server="box", run_id=RUN_ID))
+    assert len(events["events"]) == 500 and events["events"][-1] == {"n": 599} and events["truncated"] is True
+    assert "truncated" in TOOLS["deployment_runs"][0] and "truncated" in TOOLS["deployment_run"][0]
+
+
+def test_a_fresh_local_check_is_kept_30_seconds(client, operator, env, host):  # noqa: F811
+    env.call(env.state.run_store.deployment_put, {
+        "server": "local", "slug": SLUG, "version": 1, "previous": None, "port": 7450,
+        "listen_tailnet": False, "instance": f"local-{SLUG}", "agents": None, "state": "deployed",
+        "step": "done", "error": None, "log": [], "healthy_version": 1})
+    now = [1000.0]
+    monkey = env.state.deployer
+    monkey.clock = lambda: now[0]
+    mcp = _mcp(operator)
+    _run(mcp.tool_deployment_runs(server="local"))
+    _run(mcp.tool_deployment_runs(server="local"))
+    assert [v[0] for v, _ in host.calls] == ["info", "runs", "runs"]
+    now[0] += 31
+    _run(mcp.tool_deployment_runs(server="local"))
+    assert [v[0] for v, _ in host.calls] == ["info", "runs", "runs", "info", "runs"]
+
+
+def test_a_rejection_reason_never_shows_the_address(client, operator, env, rec, monkeypatch):  # noqa: F811
+    from app.deployer.inputs import DeployRefused
+    from tests.deployer.test_ops import KEY
+    woken: list = []
+    real = env.state.wake.enqueue
+
+    async def enqueue(slug, run_id, port, iteration, value, mode):
+        woken.append((port, value))
+        return await real(slug, run_id, port, iteration, value, mode)
+
+    monkeypatch.setattr(env.state.wake, "enqueue", enqueue)
+
+    async def deploy(inp, keys, agents, *, listen_tailnet=False):
+        raise DeployRefused(["server box: 192.0.2.10:22 said no"])
+
+    rec.deploy = deploy
+    pid = _run(_mcp(operator).tool_propose_deploy(server="box", version=1))["id"]
+    r = client.post(f"/api/proposals/{pid}/approve", json={"keys": {"provider:openai": KEY}})
+    assert r.status_code == 422
+    seen = operator.get(f"/api/proposals/{pid}").json()
+    assert seen["status"] == "rejected" and "192.0.2.10" not in str(seen) and "box" in seen["reason"]
+    [(port, value)] = [w for w in woken if w[0] == "proposal"]
+    assert "192.0.2.10" not in str(value)
+
+
+def test_the_deploy_wake_never_shows_the_address(client, env, monkeypatch):  # noqa: F811
+    woken: list = []
+    said: list = []
+
+    async def enqueue(slug, run_id, port, iteration, value, mode):
+        woken.append((port, value))
+
+    async def say(slug, text):
+        said.append(text)
+
+    monkeypatch.setattr(env.state.wake, "enqueue", enqueue)
+    monkeypatch.setattr(env.state.escalations, "say", say)
+    env.call(env.state.deployer._end, "box", SLUG, 1, "deploy", False, "ssh: connect to host 192.0.2.10 port 22")
+    [(port, value)] = woken
+    assert port == "deploy" and "192.0.2.10" not in str(value) and "connect to host box" in value["error"]
+    assert any("192.0.2.10" in t for t in said)  # the owner's bot line keeps it
+
+
+def test_an_unreachable_server_at_approval_keeps_the_proposal_pending(client, operator, env, rec):  # noqa: F811
+    from tests.deployer.test_ops import KEY
+
+    async def down(verb, stdin):
+        return TransportError("could not reach 192.0.2.10:22: timed out")
+
+    env.host.on["info"] = down
+    pid = _run(_mcp(operator).tool_propose_deploy(server="box", version=1))["id"]
+    r = client.post(f"/api/proposals/{pid}/approve", json={"keys": {"provider:openai": KEY}})
+    assert r.status_code == 422, r.text
+    assert client.get(f"/api/proposals/{pid}").json()["status"] == "pending"
+    assert rec.calls == []
+    r = client.get(f"/api/deployer/preview?server=box&slug={SLUG}&version=1")
+    assert r.status_code == 200 and r.json()["problems"]

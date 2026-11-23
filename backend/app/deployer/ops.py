@@ -45,6 +45,9 @@ MIN_PYTHON = (3, 12)
 MIN_KEY_CHARS = 8
 INSTALL_TIMEOUT_S = 1800  # copies the archive and makes the venv
 VERB_TIMEOUT_S = 120
+LOCAL_CHECK_S = 30.0  # an Operator's read trusts a local `info` that answered this recently
+MAX_RUNS = 50  # an Operator's runs read: the newest
+MAX_EVENTS = 500  # an Operator's run read: the last events
 BACKGROUND = ("deploying", "updating", "pushing", "removing")
 RUNNING = (*BACKGROUND, "stopping", "starting")
 SETUP_HINT = "run the setup script on the server again"
@@ -208,6 +211,7 @@ class Deployer:
         self.sleep = sleep
         self.first_beat_s = first_beat_s
         self.poll_s = poll_s
+        self._local_ok_at: float | None = None  # the clock when this machine's setup last answered
         self.tasks: dict[tuple[str, str], asyncio.Task] = {}
         self._local_lock = asyncio.Lock()  # `local`'s servers.lock is its setup's: a claim must not look like one
 
@@ -338,6 +342,7 @@ class Deployer:
         wake = getattr(self.state, "wake", None)
         if wake is not None:
             try:
+                value = await servers.hide_for_operator(self.state, value)  # the bot line keeps it
                 await wake.enqueue(slug, "", DEPLOY, None, value, await wake.mode(slug))
             except asyncio.CancelledError:
                 raise
@@ -483,7 +488,7 @@ class Deployer:
             await self._step(server, slug, step)
             if not await self._wait_beat(inp.instance):
                 raise _Failed(f"no heartbeat within {self.first_beat_s:g} s")
-        except (_Failed, DeployRefused) as exc:
+        except (_Failed, DeployRefused, TransportError) as exc:
             error = scrub(str(exc))
             if step in _STARTED:
                 await self._stop_quietly(t, server, slug, scrub)  # a failed deploy is left stopped
@@ -797,10 +802,14 @@ class Deployer:
             raise NotDeployed(server, slug)
         if server == servers.LOCAL:
             t = servers.LocalTransport()
-            try:
-                await servers.info(t)
-            except (TransportError, ValueError):
-                raise NotReachable("local is not set up") from None
+            fresh = self._local_ok_at is not None and self.clock() - self._local_ok_at < LOCAL_CHECK_S
+            if not fresh:
+                try:
+                    await servers.info(t)
+                except (TransportError, ValueError):
+                    self._local_ok_at = None
+                    raise NotReachable("local is not set up") from None
+                self._local_ok_at = self.clock()
         else:
             row = await self.state.run_store.deploy_server_get(server) if servers.valid_name(server) else None
             if row is None or row["state"] != "connected":
@@ -811,9 +820,11 @@ class Deployer:
             answer = await self._call(t, server, verb, _Scrub())
         except _Failed as exc:
             raise TransportError(str(exc)) from None
-        if run_id is None:
-            return {"runs": list(answer.get("runs") or [])}
-        return {"events": list(answer.get("events") or [])}
+        if run_id is None:  # newest first: keep the head
+            runs = list(answer.get("runs") or [])
+            return {"runs": runs[:MAX_RUNS], "truncated": len(runs) > MAX_RUNS}
+        events = list(answer.get("events") or [])  # oldest first: keep the tail
+        return {"events": events[-MAX_EVENTS:], "truncated": len(events) > MAX_EVENTS}
 
     async def size(self, server: str, slug: str) -> int:
         return int((await self._read(server, slug, ["size", slug])).get("data_bytes") or 0)
