@@ -31,6 +31,7 @@ from app.deployer.transport import HostKeyChanged, TransportError, parse
 from app.nodes.builtin.operator import DEPLOY
 from app.packager.build import archive_path
 from app.packager.health import delete_instance, make_instance
+from app.store.runs import INTERRUPTED_SERVICE
 
 log = logging.getLogger(__name__)
 
@@ -352,7 +353,8 @@ class Deployer:
                      listen_tailnet: bool = False) -> None:
         server, slug = inp.server, inp.slug
         _missing(keys, inp.keys_needed)
-        secret_map, provider_map = _split_keys(_only(keys, inp.keys_needed))
+        used = _only(keys, inp.keys_needed)  # a key not needed never reaches the host
+        secret_map, provider_map = _split_keys(used)
         store = self.state.run_store
         async with self._lock(server):
             await self._server_exists(server)
@@ -376,8 +378,9 @@ class Deployer:
                 "previous": existing.get("previous") if existing else None, "port": port,
                 "listen_tailnet": listen_tailnet, "instance": inp.instance, "agents": agents,
                 "state": "deploying", "step": "checking", "error": None, "log": [],
+                "healthy_version": existing.get("healthy_version") if existing else None,
             })
-        scrub = _Scrub([*keys.values(), *(d.get("secret") for d in inp.destinations.values()),
+        scrub = _Scrub([*used.values(), *(d.get("secret") for d in inp.destinations.values()),
                         *self._held_secrets(server, slug, inp.instance)])
 
         async def body():
@@ -450,7 +453,8 @@ class Deployer:
             lines = await self._logs(t, server, slug, scrub) if step != "checking" else []
             await store.deployment_update(server, slug, state="failed", error=error, log=lines)
             return False, error, n
-        await store.deployment_update(server, slug, state="deployed", step="done", error=None, log=[])
+        await store.deployment_update(server, slug, state="deployed", step="done", error=None, log=[],
+                                      healthy_version=n)
         return True, None, n
 
     @staticmethod
@@ -505,11 +509,12 @@ class Deployer:
             running = await _manifest(self.state, slug, row["version"])
             new = keys_to_ask(inp, running, _agents_provider(row))
             _missing(keys, new)
-            secret_map, provider_map = _split_keys(_only(keys, new))
-            if row["state"] == "failed" and not row.get("version"):
-                raise DeployRefused([f"{server}/{slug} has no version to update from"])
+            used = _only(keys, new)
+            secret_map, provider_map = _split_keys(used)
+            if row["state"] == "failed" and not row.get("healthy_version"):
+                raise DeployRefused([f"{slug} never ran on {server}: deploy it again"])
             await self._claim(server, slug, "updating", allowed=("deployed", "stopped", "failed"))
-        scrub = _Scrub([*keys.values(), *(d.get("secret") for d in inp.destinations.values()),
+        scrub = _Scrub([*used.values(), *(d.get("secret") for d in inp.destinations.values()),
                         *self._held_secrets(server, slug, row.get("instance"))])
 
         async def body():
@@ -518,7 +523,10 @@ class Deployer:
         self._spawn(server, slug, self._guard(server, slug, "update", inp.version, body, scrub))
 
     async def _update(self, inp, row, running, secret_map, provider_map, scrub):
-        server, slug, new, old = inp.server, inp.slug, inp.version, row["version"]
+        # The rollback goes to the last version that sent a heartbeat (a row from before that column:
+        # its version, which was deployed or stopped, never failed: see update()).
+        server, slug, new = inp.server, inp.slug, inp.version
+        old = row.get("healthy_version") or row["version"]
         instance = row["instance"]
         store = self.state.run_store
         t = None
@@ -574,7 +582,7 @@ class Deployer:
         except _Failed as exc:
             error = f"v{old} was not removed: {exc}"
         await store.deployment_update(server, slug, state="deployed", step="done", version=new,
-                                      previous=old, error=error, log=[])
+                                      previous=old, error=error, log=[], healthy_version=new)
         return True, error, new
 
     async def _roll_back(self, t, server, slug, instance, new, old, error, scrub):
@@ -693,8 +701,10 @@ class Deployer:
                 raise NotDeployed(server, slug)
             if row["state"] in RUNNING:
                 raise OperationRunning(server, slug)
-            if verb == "start" and row["state"] == "failed":
+            if verb == "start" and row["state"] == "failed" and row.get("error") != INTERRUPTED_SERVICE:
                 raise DeployRefused([f"{slug} failed: deploy or update it again"])
+            if verb == "stop" and row["state"] == "failed":
+                end_state = "failed"  # stopped (a crash loop ends), but still failed, with its error
             await store.deployment_update(server, slug, state=busy)
         scrub = _Scrub(self._held_secrets(server, slug, row.get("instance")))
         try:
@@ -706,7 +716,10 @@ class Deployer:
         except BaseException:
             await asyncio.shield(store.deployment_update(server, slug, state=row["state"]))
             raise
-        await store.deployment_update(server, slug, state=end_state)
+        if end_state == "failed":
+            await store.deployment_update(server, slug, state=end_state)
+        else:
+            await store.deployment_update(server, slug, state=end_state, error=None)
         return answer
 
     async def stop(self, server: str, slug: str) -> dict:

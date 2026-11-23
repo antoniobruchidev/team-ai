@@ -28,7 +28,7 @@ def _server(name="box", **kw):
 def _dep(server="box", slug="app", **kw):
     return {"server": server, "slug": slug, "version": 1, "previous": None, "port": 9001, "listen_tailnet": False,
             "instance": None, "agents": {"provider": "p", "model": "m"}, "state": "deployed", "step": None,
-            "error": None, "log": ["a"], "updated_at": 5.0, **kw}
+            "error": None, "log": ["a"], "updated_at": 5.0, "healthy_version": None, **kw}
 
 
 async def test_server_round_trip(store):
@@ -84,7 +84,10 @@ async def test_interrupted_operations_fail_on_start(store):
     rows = {d["slug"]: d for d in await store.deployments_list()}
     for i in (0, 1, 2, 3, 7, 8):
         assert rows[f"s{i}"]["state"] == "failed"
+    for i in (0, 1, 2, 3):
         assert rows[f"s{i}"]["error"] == "TeamAI stopped during the operation"
+    for i in (7, 8):
+        assert rows[f"s{i}"]["error"] == "TeamAI stopped during the operation: stop or start it again"
     assert (rows["s4"]["state"], rows["s5"]["state"]) == ("deployed", "stopped")
     assert rows["s6"]["error"] == "old"
     assert await store.deployments_interrupted() == 0
@@ -148,3 +151,31 @@ def test_start_fails_deployments_left_in_flight(settings):
         ok = c.portal.call(c.app.state.run_store.deployment_get, "box", "ok")
     assert (got["state"], got["error"]) == ("failed", "TeamAI stopped during the operation")
     assert ok["state"] == "deployed"
+
+
+async def test_healthy_version_round_trip(store):
+    await store.deployment_put(_dep(healthy_version=3))
+    assert (await store.deployment_get("box", "app"))["healthy_version"] == 3
+    await store.deployment_update("box", "app", healthy_version=4)
+    assert (await store.deployment_get("box", "app"))["healthy_version"] == 4
+
+
+async def test_an_older_database_gains_healthy_version(tmp_path):
+    import sqlite3
+    path = tmp_path / "runs.sqlite"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE deployments (server TEXT NOT NULL, slug TEXT NOT NULL, version INTEGER NOT NULL,"
+               " previous INTEGER, port INTEGER, listen_tailnet INTEGER NOT NULL DEFAULT 0, instance TEXT,"
+               " agents TEXT, state TEXT NOT NULL, step TEXT, error TEXT, log TEXT NOT NULL DEFAULT '[]',"
+               " updated_at REAL NOT NULL, PRIMARY KEY(server, slug))")
+    db.execute("INSERT INTO deployments (server, slug, version, state, updated_at) VALUES ('box', 'old', 2, 'deployed', 1.0)")
+    db.commit()
+    db.close()
+    s = RunStore(path)
+    await s.open()
+    try:
+        assert (await s.deployment_get("box", "old"))["healthy_version"] is None
+        await s.deployment_update("box", "old", healthy_version=2)
+        assert (await s.deployment_get("box", "old"))["healthy_version"] == 2
+    finally:
+        await s.close()

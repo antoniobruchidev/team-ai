@@ -265,6 +265,7 @@ async def test_deploy_happy_path_order(env):
     assert body["destinations"] == {} and body["provider_keys"] == {"openai": KEY}
     assert row["state"] == "deployed" and row["step"] == "done" and row["error"] is None
     assert row["port"] == 7450 and row["instance"] == "box-app" and row["version"] == 1
+    assert row["healthy_version"] == 1
     assert env.state.wake.sent == [("app", "deploy", {"server": "box", "slug": "app", "version": 1,
                                                       "op": "deploy", "ok": True, "error": None})]
     assert env.state.escalations.lines == [("app", "deploy box/app v1: done")]
@@ -585,6 +586,7 @@ async def test_update_moves_instance_and_prunes(env):
     assert instance["version"] == 2
     row = await env.store.deployment_get("box", "app")
     assert (row["state"], row["version"], row["previous"], row["error"]) == ("deployed", 2, 1, None)
+    assert row["healthy_version"] == 2
     assert env.host.pkgs["app"].installed == {2}
     assert env.state.wake.sent[0][2] == {"server": "box", "slug": "app", "version": 2, "op": "update",
                                          "ok": True, "error": None}
@@ -847,13 +849,77 @@ async def test_stop_claims_and_releases_the_lock_for_the_call(env):
     assert (await env.store.deployment_get("box", "app"))["state"] == "stopped"  # put back
 
 
-async def test_start_refused_on_a_failed_row(env):
+async def test_start_refused_on_a_failed_row_stop_keeps_it_failed(env):
     await _build(env, _manifest())
     env.host.beat = False
-    await _deploy(env)
+    row = await _deploy(env)
+    assert row["healthy_version"] is None
     with pytest.raises(DeployRefused) as exc:
         await env.deployer.start("box", "app")
     assert exc.value.problems == ["app failed: deploy or update it again"]
+    env.host.pkgs["app"].active = True  # crash-looping
+    await env.deployer.stop("box", "app")
+    assert env.host.pkgs["app"].active is False
+    after = await env.store.deployment_get("box", "app")
+    assert (after["state"], after["error"]) == ("failed", row["error"])
+    with pytest.raises(DeployRefused):  # no way round the refusal through a stop
+        await env.deployer.start("box", "app")
+
+
+@pytest.mark.parametrize("busy", ["stopping", "starting"])
+async def test_an_interrupted_stop_or_start_can_be_done_again(env, busy):
+    await _deployed(env)
+    await env.store.deployment_update("box", "app", state=busy)
+    await env.store.deployments_interrupted()  # TeamAI stopped during the call
+    row = await env.store.deployment_get("box", "app")
+    assert (row["state"], row["error"]) == ("failed", "TeamAI stopped during the operation: stop or start it again")
+    await env.deployer.stop("box", "app")
+    assert (await env.store.deployment_get("box", "app"))["state"] == "failed"
+    await env.deployer.start("box", "app")
+    row = await env.store.deployment_get("box", "app")
+    assert (row["state"], row["error"]) == ("deployed", None)
+
+
+async def test_update_after_a_deploy_that_never_ran_refused(env):
+    await _build(env, _manifest())
+    env.host.beat = False
+    await _deploy(env)
+    await _build(env, _manifest(2))
+    env.host.beat = True
+    inp, _, _ = await O.update_plan(env.state, "box", "app", 2)
+    with pytest.raises(DeployRefused) as exc:
+        await env.deployer.update(inp, {})
+    assert exc.value.problems == ["app never ran on box: deploy it again"]
+
+
+async def test_update_from_failed_rolls_back_to_the_healthy_version(env):
+    await _deployed(env)
+    await _build(env, _manifest(2))
+    await _build(env, _manifest(3))
+
+    async def refuse(verb, stdin):
+        return {"error": "the unit file cannot be written"}
+
+    env.host.on["switch"] = refuse  # v2's switch and its rollback both refused: the row ends failed
+    row = await _update(env, 2)
+    assert (row["state"], row["healthy_version"]) == ("failed", 1)
+    del env.host.on["switch"]
+    env.host.beat = False
+    row = await _update(env, 3)
+    assert (row["state"], row["version"], row["healthy_version"]) == ("deployed", 1, 1)
+    assert env.host.pkgs["app"].current == 1 and env.host.calls[-1][0] == ["switch", "app", "1"]
+
+
+async def test_keys_not_needed_are_neither_checked_nor_scrubbed(env):
+    await _build(env, _manifest())
+
+    async def fail(verb, stdin):
+        return {"error": "the disk is full"}
+
+    env.host.on["settings"] = fail
+    row = await _deploy(env, keys={"provider:openai": KEY, "secret:UNUSED": "disk"})  # dropped, never sent
+    assert "UNUSED" not in env.host.stdin("settings")[0].decode()
+    assert row["error"] == "the disk is full"  # "disk" was never the host's to see: nothing to scrub
 
 
 async def test_reads(env):

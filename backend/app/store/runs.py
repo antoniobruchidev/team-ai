@@ -177,7 +177,8 @@ CREATE TABLE IF NOT EXISTS deploy_servers (
 CREATE TABLE IF NOT EXISTS deployments (
     server TEXT NOT NULL, slug TEXT NOT NULL, version INTEGER NOT NULL, previous INTEGER, port INTEGER,
     listen_tailnet INTEGER NOT NULL DEFAULT 0, instance TEXT, agents TEXT, state TEXT NOT NULL,
-    step TEXT, error TEXT, log TEXT NOT NULL DEFAULT '[]', updated_at REAL NOT NULL, PRIMARY KEY(server, slug)
+    step TEXT, error TEXT, log TEXT NOT NULL DEFAULT '[]', updated_at REAL NOT NULL, healthy_version INTEGER,
+    PRIMARY KEY(server, slug)
 );
 CREATE TABLE IF NOT EXISTS outbox_state (key TEXT PRIMARY KEY, value REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS outbox (
@@ -186,6 +187,10 @@ CREATE TABLE IF NOT EXISTS outbox (
     last_error TEXT
 );
 """
+
+
+INTERRUPTED = "TeamAI stopped during the operation"
+INTERRUPTED_SERVICE = INTERRUPTED + ": stop or start it again"  # a stop or start: starting it again is safe
 
 
 class RunRecord(BaseModel):
@@ -325,6 +330,10 @@ class RunStore:
             have = {row["name"] for row in await cur.fetchall()}
         if "count" not in have:  # repeats of the same refusal, coalesced into one row
             await self._db.execute("ALTER TABLE webhook_posts ADD COLUMN count INTEGER NOT NULL DEFAULT 1")
+        async with self._db.execute("PRAGMA table_info(deployments)") as cur:
+            have = {row["name"] for row in await cur.fetchall()}
+        if "healthy_version" not in have:  # the last version that sent its first heartbeat
+            await self._db.execute("ALTER TABLE deployments ADD COLUMN healthy_version INTEGER")
 
     async def close(self) -> None:
         if self._db is not None:
@@ -1256,7 +1265,7 @@ class RunStore:
                     "created_at")
     _SERVER_UPDATE = frozenset(_SERVER_COLS) - {"name", "created_at"}
     _DEPLOYMENT_COLS = ("server", "slug", "version", "previous", "port", "listen_tailnet", "instance", "agents",
-                        "state", "step", "error", "log", "updated_at")
+                        "state", "step", "error", "log", "updated_at", "healthy_version")
     _DEPLOYMENT_UPDATE = frozenset(_DEPLOYMENT_COLS) - {"server", "slug"}
     _DEPLOYMENT_JSON = ("agents", "log")
 
@@ -1361,11 +1370,16 @@ class RunStore:
     @_serialized
     async def deployments_interrupted(self) -> int:
         """Whatever was in flight when TeamAI stopped did not finish: it failed."""
+        now = time.time()
         cur = await self.db.execute(
-            "UPDATE deployments SET state = 'failed', error = 'TeamAI stopped during the operation', updated_at = ?"
-            " WHERE state IN ('deploying', 'updating', 'pushing', 'removing', 'stopping', 'starting')", (time.time(),))
+            "UPDATE deployments SET state = 'failed', error = ?, updated_at = ?"
+            " WHERE state IN ('deploying', 'updating', 'pushing', 'removing')", (INTERRUPTED, now))
+        n = cur.rowcount
+        cur = await self.db.execute(
+            "UPDATE deployments SET state = 'failed', error = ?, updated_at = ?"
+            " WHERE state IN ('stopping', 'starting')", (INTERRUPTED_SERVICE, now))
         await self.db.commit()
-        return cur.rowcount
+        return n + cur.rowcount
 
     @_serialized
     async def deploy_ports(self, server: str) -> set[int]:
