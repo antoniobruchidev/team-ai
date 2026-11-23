@@ -26,6 +26,7 @@ Notable changes to TeamAI, in plain language. The format follows
   silence wakes the workflow's Operator and sends you a Telegram message.
 - A package runs its agent steps and box agents itself, through the model API
   set in the package's settings.
+- The Operator can package its workflow and see its packages.
 
 ## [0.1.0] - 2026-11-22
 

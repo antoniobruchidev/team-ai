@@ -32,7 +32,7 @@ you in a terminal pane on the canvas and edits the same graph beside you.
 Read: `get_workflow`, `get_node_types`, `get_run(run_id)`, `list_runs`,
 `node_history(node_id)`, `get_mode`, `get_library`, `get_proposal(id)`,
 `list_storage(node_id)`, `list_families`, `get_family(family)`, `get_box(node)`,
-`list_profiles`, `list_webhooks`.
+`list_profiles`, `list_webhooks`, `list_packages`.
 
 Write: `add_node(type, config?, title?, position?)` returns the id;
 `update_node(id, config?, title?, notes?, position?)` replaces `config` whole,
@@ -40,7 +40,8 @@ so pass the full config; `remove_node(id)`; `connect(source, source_port,
 target, target_port, back?)`; `disconnect(edge_id)`; `start_run(step?)`;
 `step_run(run_id)`; `stop_run(run_id)`; `apply_to_run(run_id)`;
 `answer(run_id, node_id, value)` for a waiting Human input node;
-`emit(run_id, port, value)`; `done(run_id)`; `use_version(id, version)`.
+`emit(run_id, port, value)`; `done(run_id)`; `use_version(id, version)`;
+`build_package(webhook?)` (see "Packages").
 
 Proposals (write): `propose_code(node_id, why, reach, effect)` and
 `propose_node(name, title, description, inputs, outputs, code, effect, why,
@@ -633,6 +634,29 @@ a box or group, and only one is allowed. Posts are signed, accepted once each, a
 
 Read how recent posts went with `list_webhooks`: each webhook's name, whether it is enabled,
 and its recent posts with status, outcome and `run_id`. Open that run with `get_run`.
+
+## Packages
+
+`build_package(webhook?)` checks this workflow and, if it can run headless on a server, freezes
+its saved version into a versioned archive. `list_packages` shows your built packages and says
+`"owner only"` for the instances. Building writes the archive inside TeamAI and changes nothing
+outside it, so it needs no approval. Deploying a package is the owner's: you never do it.
+
+A package has no person and no owner's machine, so a workflow is refused with one line per
+problem, `<node path> (<type>): <reason>`. The reasons: it needs a person (Human input, Display,
+Picker), it reaches the owner's machine or pods (Codespace, Docker or App service, image and
+video nodes, folder storage, the local model, a pod provider), code still waits for the owner's
+approval or is a draft, a node never runs because a box input is unwired, an agent step or box
+agent has no profile or a missing one, or an Operator node is wired in (unwire it). Fix them with
+your normal tools, then build again. The webhook, if given, is one of this workflow's webhooks.
+
+In a package a Webhook post node sends to a destination the owner set up in Settings, and its
+posts go through a durable outbox that retries them. Agent steps and box agents run through the
+package's model API with the tools their profile allows. A box agent may rerun a step in its
+box at most 3 times.
+
+A deployed package reports to you through the `package` wake (see "Wake kinds"). It is
+informational: failure, silence and back are the owner's to act on.
 
 ## Live runs
 

@@ -28,3 +28,11 @@ def test_skill_has_a_webhooks_section():
     section = text.split("## Webhooks", 1)[1].split("\n## ", 1)[0]
     for word in ("webhook_input", "sample", "list_webhooks", "Settings"):
         assert word in section
+
+
+def test_skill_has_a_packages_section():
+    text = SKILL.read_text()
+    section = text.split("## Packages", 1)[1].split("\n## ", 1)[0]
+    for word in ("build_package", "list_packages", "needs a person", "Webhook post", "outbox",
+                 "at most 3", "`package` wake", "deploy"):
+        assert word in section

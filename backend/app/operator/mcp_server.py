@@ -319,6 +319,16 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
         "This workflow's webhooks: name, slug, enabled, created_at and recent posts (at, status, "
         "outcome, run_id, count), never a secret. Read-only: only the owner makes, rotates or "
         "deletes webhooks, in Settings.", _schema(), False),
+    "build_package": (
+        "Package this workflow: check it can run headless, freeze its saved version and build a "
+        "versioned archive inside TeamAI. Nothing outside TeamAI changes and no approval is needed. "
+        "webhook: the name of one of this workflow's webhooks, for a package that takes posts. "
+        "Returns the package record, or the problems that keep the workflow from being packaged. "
+        "Deploying a package is the owner's.",
+        _schema({"webhook": _STR}), True),
+    "list_packages": (
+        "This workflow's built packages (version, created_at) and the package instances: instances are "
+        "the owner's, so an Operator sees \"owner only\" there.", _schema(), False),
     "propose_node": (
         "Ask the owner to approve a new library node (or a new version with replaces=<version>). "
         "Nothing runs until approved; the answer arrives as a proposal wake. test_id: a test of this "
@@ -862,6 +872,27 @@ class HarnessMcp:
     async def tool_list_webhooks(self) -> list:
         rows = (await self._req("GET", "/api/webhooks")).get("webhooks", [])
         return [{k: v for k, v in row.items() if k != "secret"} for row in rows]
+
+    async def tool_build_package(self, webhook: str | None = None) -> dict:
+        try:
+            return await self._req(
+                "POST", f"/api/packages/{_p(self.slug)}", json={"webhook": webhook} if webhook else {})
+        except ApiError as exc:
+            detail = exc.body.get("detail") if isinstance(exc.body, dict) else None
+            if exc.status == 422 and isinstance(detail, dict) and detail.get("problems"):
+                problems = [str(x) for x in detail["problems"]]
+                raise ToolError("not packageable:\n" + "\n".join(problems), {"problems": problems}) from None
+            raise
+
+    async def tool_list_packages(self) -> dict:
+        packages = await self._req("GET", "/api/packages")
+        try:
+            instances: Any = await self._req("GET", "/api/packages/instances")
+        except ApiError as exc:
+            if exc.status != 403:
+                raise
+            instances = "owner only"
+        return {"packages": packages, "instances": instances}
 
     async def tool_list_tests(self) -> list:
         return await self._req("GET", f"{self._wf_path}/tests")
