@@ -1,0 +1,324 @@
+"""Deploy, update, settings push and remove wait for the owner's approval. The Operator asks, the owner
+approves with the keys; the keys reach the Deployer and nowhere else. The host is the fake deploy
+command of test_ops."""
+
+import asyncio
+import logging
+from types import SimpleNamespace
+
+import pytest
+
+from app.deployer import servers
+from app.deployer.proposals import needs_approval
+from app.library.proposals import ApprovalRefused
+from tests.deployer.test_ops import KEY, Host, _build, _manifest
+
+SLUG = "flow"
+OTHER_KEY = "sk-other-4567"
+
+
+class Recorder:
+    """Stands in for the Deployer: records each call."""
+
+    def __init__(self):
+        self.calls: list[tuple] = []
+
+    async def deploy(self, inp, keys, agents, *, listen_tailnet=False):
+        self.calls.append(("deploy", inp.server, inp.slug, inp.version, dict(keys), agents, listen_tailnet))
+
+    async def update(self, inp, keys):
+        self.calls.append(("update", inp.server, inp.slug, inp.version, dict(keys)))
+
+    async def push(self, server, slug, *, keys, destinations, rotate_hook):
+        self.calls.append(("push", server, slug, dict(keys), destinations, rotate_hook))
+
+    async def remove(self, server, slug):
+        self.calls.append(("remove", server, slug))
+
+    async def stop(self, server, slug):
+        self.calls.append(("stop", server, slug))
+        return {"active": False}
+
+    async def start(self, server, slug):
+        self.calls.append(("start", server, slug))
+        return {"active": True}
+
+    async def size(self, server, slug):
+        return 4096
+
+    async def close(self):
+        pass
+
+
+@pytest.fixture
+def env(client, monkeypatch):
+    state = client.app.state
+    host = Host(state.run_store)
+
+    async def transport_for(st, name):
+        return host
+
+    monkeypatch.setattr(servers, "transport_for", transport_for)
+    call = client.portal.call
+    call(state.run_store.deploy_server_put, {
+        "name": "box", "address": "192.0.2.10", "port": 22, "state": "connected",
+        "teamai_url": "http://teamai.example:7440", "helper": 1, "created_at": 1.0})
+    call(_build, SimpleNamespace(state=state, store=state.run_store), _manifest(slug=SLUG))
+    said: list[tuple[str, str]] = []
+    real_say = state.proposals.escalations.say
+
+    async def say(slug, text):
+        said.append((slug, text))
+        await real_say(slug, text)
+
+    monkeypatch.setattr(state.proposals.escalations, "say", say)
+    return SimpleNamespace(state=state, host=host, call=call, said=said)
+
+
+@pytest.fixture
+def rec(env, monkeypatch):
+    r = Recorder()
+    monkeypatch.setattr(env.state, "deployer", r)
+    return r
+
+
+def _deployed(env, version=1, state="deployed"):
+    env.call(env.state.run_store.deployment_put, {
+        "server": "box", "slug": SLUG, "version": version, "previous": None, "port": 7450,
+        "listen_tailnet": False, "instance": f"box-{SLUG}", "agents": None, "state": state,
+        "step": "done", "error": None, "log": [], "healthy_version": version})
+
+
+def _propose(operator, kind, **body):
+    return operator.post(f"/api/workflows/{SLUG}/proposals", json={"kind": kind, **body})
+
+
+# ------------------------------------------------------------------------------------------ deploy
+
+def test_operator_submits_deploy_and_owner_approves_with_keys(client, operator, env, rec):
+    r = _propose(operator, "deploy", server="box", version=1, listen_tailnet=False)
+    assert r.status_code == 201, r.text
+    pid = r.json()["id"]
+    row = client.get(f"/api/proposals/{pid}").json()
+    assert row["kind"] == "deploy" and row["workflow_slug"] == SLUG and row["status"] == "pending"
+    assert row["body"] == {"server": "box", "version": 1, "listen_tailnet": False,
+                           "agents_provider": None, "agents_model": None}
+    assert operator.post(f"/api/proposals/{pid}/approve", json={"keys": {"provider:openai": KEY}}).status_code == 403
+    assert rec.calls == []
+
+    r = client.post(f"/api/proposals/{pid}/approve", json={"keys": {"provider:openai": KEY}})
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "approved"
+    assert KEY not in r.text
+    assert rec.calls == [("deploy", "box", SLUG, 1, {"provider:openai": KEY}, None, False)]
+    stored = client.get(f"/api/proposals/{pid}").json()
+    assert KEY not in str(stored) and stored["body"]["server"] == "box"
+
+
+def test_the_agents_are_chosen_on_the_approval_page(client, operator, env, rec):
+    agents = {"steps": ["think"], "boxes": [], "profiles": [], "actions_offered": []}
+    env.call(_build, SimpleNamespace(state=env.state, store=env.state.run_store),
+             _manifest(version=2, slug=SLUG, providers=[], agents=agents), ("openai", "anthropic"))
+    r = _propose(operator, "deploy", server="box", version=2)
+    assert r.status_code == 201, r.text
+    pid = r.json()["id"]
+    r = client.post(f"/api/proposals/{pid}/approve", json={"keys": {"provider:openai": KEY}})
+    assert r.status_code == 422
+    assert r.json()["detail"] == {"problems": ["agents: choose the provider for the agent steps and box agents"]}
+    r = client.post(f"/api/proposals/{pid}/approve", json={"agents": {"provider": "anthropic", "model": "m1"}})
+    assert r.status_code == 422 and r.json()["detail"] == "missing keys: provider:anthropic"
+    r = client.post(f"/api/proposals/{pid}/approve", json={"agents": {"provider": "anthropic", "model": "m1"},
+                                                          "keys": {"provider:anthropic": OTHER_KEY}})
+    assert r.status_code == 200, r.text
+    assert rec.calls == [("deploy", "box", SLUG, 2, {"provider:anthropic": OTHER_KEY},
+                          {"provider": "anthropic", "model": "m1"}, False)]
+
+
+def test_deploy_over_a_deployed_package_is_refused_when_proposed(operator, env, rec):
+    _deployed(env)
+    r = _propose(operator, "deploy", server="box", version=1)
+    assert r.status_code == 422
+    assert r.json()["detail"] == {"problems": [f"{SLUG} is already deployed on box: use update"]}
+
+
+def test_a_refused_deploy_names_its_problems(operator, env, rec):
+    r = _propose(operator, "deploy", server="box", version=9)
+    assert r.status_code == 422
+    assert r.json()["detail"] == {"problems": [f"package {SLUG} v9: no such build"]}
+
+
+def test_approve_without_keys_stays_pending(client, operator, env, rec):
+    pid = _propose(operator, "deploy", server="box", version=1).json()["id"]
+    r = client.post(f"/api/proposals/{pid}/approve", json={})
+    assert r.status_code == 422
+    assert r.json()["detail"] == "missing keys: provider:openai"
+    r = client.post(f"/api/proposals/{pid}/approve")
+    assert r.status_code == 422
+    assert client.get(f"/api/proposals/{pid}").json()["status"] == "pending"
+    assert rec.calls == []
+
+
+def test_phone_approval_refused_for_key_needing_kinds(client, operator, env, rec):
+    svc = env.state.proposals
+    pid = _propose(operator, "deploy", server="box", version=1).json()["id"]
+    with pytest.raises(ApprovalRefused) as exc:
+        env.call(lambda: svc.decide(pid, True, None, "telegram"))
+    assert exc.value.detail == "open TeamAI to paste the keys"
+    assert client.get(f"/api/proposals/{pid}").json()["status"] == "pending"
+
+    # a tap on the bot page decides in the background: the owner is told there
+    assert env.call(svc.start_decision, pid, True, "telegram")
+    env.call(lambda: svc_settle(svc))
+    assert (SLUG, f"proposal {pid}: open TeamAI to paste the keys") in env.said
+    assert client.get(f"/api/proposals/{pid}").json()["status"] == "pending"
+    assert rec.calls == []
+
+    # a removal needs no key: the phone may approve it
+    _deployed(env)
+    rid = _propose(operator, "remove", server="box").json()["id"]
+    assert env.call(lambda: svc.decide(rid, True, None, "telegram"))["status"] == "approved"
+    assert rec.calls == [("remove", "box", SLUG)]
+
+
+async def svc_settle(svc):
+    while svc._background:
+        await asyncio.gather(*list(svc._background), return_exceptions=True)
+
+
+def test_keys_never_stored_anywhere(client, operator, env, caplog):
+    caplog.set_level(logging.DEBUG)
+    pid = _propose(operator, "deploy", server="box", version=1).json()["id"]
+    r = client.post(f"/api/proposals/{pid}/approve", json={"keys": {"provider:openai": KEY}})
+    assert r.status_code == 200, r.text
+    env.call(env.state.deployer.settle)
+    assert (env.call(env.state.run_store.deployment_get, "box", SLUG))["state"] == "deployed"
+    assert KEY not in r.text
+
+    # the owner's click: submitted and approved in one request
+    env.call(env.state.run_store.deployment_delete, "box", SLUG)
+    env.call(env.state.run_store.package_instance_delete, f"box-{SLUG}")
+    r = client.post("/api/deployer/deploy", json={"server": "box", "slug": SLUG, "version": 1,
+                                                  "listen_tailnet": False, "agents": None,
+                                                  "keys": {"provider:openai": OTHER_KEY}})
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "approved"
+    env.call(env.state.deployer.settle)
+    assert OTHER_KEY not in r.text
+    # a body FastAPI would refuse is not echoed back
+    r = client.post("/api/deployer/deploy", json={"server": "box", "slug": SLUG, "version": "x",
+                                                  "keys": {"provider:openai": OTHER_KEY}})
+    assert r.status_code == 422 and OTHER_KEY not in r.text
+    r = client.post(f"/api/proposals/{pid}/approve", json={"keys": {"provider:openai": OTHER_KEY}, "agents": 3})
+    assert r.status_code == 422 and OTHER_KEY not in r.text
+
+    # the host got them (in the settings verb's stdin) ...
+    assert any(KEY.encode() in s for s in env.host.stdin("settings"))
+    assert any(OTHER_KEY.encode() in s for s in env.host.stdin("settings"))
+    # ... and TeamAI kept none
+    rows = client.get("/api/proposals").json()
+    assert len(rows) == 2
+    settings = env.state.settings
+    for value in (KEY, OTHER_KEY):
+        assert value not in str(rows)
+        assert value not in caplog.text
+        for root in (settings.data_dir, settings.tokens_dir):
+            for f in root.rglob("*"):
+                if f.is_file():
+                    assert value.encode() not in f.read_bytes(), f
+
+
+# ------------------------------------------------------------------------------- the other kinds
+
+def test_update_asks_only_for_new_keys(client, operator, env, rec):
+    _deployed(env)
+    m2 = _manifest(version=2, slug=SLUG, secrets=["WEATHER"])
+    env.call(_build, SimpleNamespace(state=env.state, store=env.state.run_store), m2)
+    pid = _propose(operator, "update", server="box", version=2).json()["id"]
+    assert client.get(f"/api/proposals/{pid}").json()["body"] == {"server": "box", "version": 2}
+    r = client.post(f"/api/proposals/{pid}/approve", json={"keys": {"provider:openai": KEY}})
+    assert r.status_code == 422 and r.json()["detail"] == "missing keys: secret:WEATHER"
+    r = client.post(f"/api/proposals/{pid}/approve", json={"keys": {"secret:WEATHER": "weather-key-9d2a"}})
+    assert r.status_code == 200, r.text
+    assert rec.calls == [("update", "box", SLUG, 2, {"secret:WEATHER": "weather-key-9d2a"})]
+
+
+def test_settings_push_and_remove(client, operator, env, rec):
+    _deployed(env)
+    r = _propose(operator, "settings_push", server="box", keys=["provider:nope"])
+    assert r.status_code == 422
+    pid = _propose(operator, "settings_push", server="box", keys=["provider:openai"],
+                   destinations=True, rotate_hook=False).json()["id"]
+    assert client.get(f"/api/proposals/{pid}").json()["body"] == {
+        "server": "box", "keys": ["provider:openai"], "destinations": True, "rotate_hook": False}
+    assert client.post(f"/api/proposals/{pid}/approve", json={}).status_code == 422
+    r = client.post(f"/api/proposals/{pid}/approve", json={"keys": {"provider:openai": KEY, "secret:X": OTHER_KEY}})
+    assert r.status_code == 200, r.text
+    assert rec.calls == [("push", "box", SLUG, {"provider:openai": KEY}, True, False)]
+    r = client.post("/api/deployer/remove", json={"server": "box", "slug": SLUG})
+    assert r.status_code == 200 and r.json()["status"] == "approved"
+    assert rec.calls[-1] == ("remove", "box", SLUG)
+
+
+def test_stop_and_start_need_no_approval_and_are_the_owners(client, operator, env, rec):
+    _deployed(env)
+    assert operator.post(f"/api/deployer/box/{SLUG}/stop").status_code == 403
+    assert operator.post(f"/api/deployer/box/{SLUG}/start").status_code == 403
+    assert rec.calls == []
+    assert client.post(f"/api/deployer/box/{SLUG}/stop").status_code == 200
+    assert client.post(f"/api/deployer/box/{SLUG}/start").status_code == 200
+    assert rec.calls == [("stop", "box", SLUG), ("start", "box", SLUG)]
+    assert client.get("/api/proposals").json() == []
+
+
+def test_operator_refused_on_other_workflow(client, operator, env, rec):
+    r = operator.post("/api/workflows/other/proposals", json={"kind": "deploy", "server": "box", "version": 1})
+    assert r.status_code == 403
+    for path, body in (("/api/deployer/deploy", {"server": "box", "slug": SLUG, "version": 1, "keys": {}}),
+                       ("/api/deployer/update", {"server": "box", "slug": SLUG, "version": 1}),
+                       ("/api/deployer/push", {"server": "box", "slug": SLUG}),
+                       ("/api/deployer/remove", {"server": "box", "slug": SLUG})):
+        assert operator.post(path, json=body).status_code == 403, path
+    assert operator.get(f"/api/deployer/box/{SLUG}/hook-secret").status_code == 403
+    assert operator.get(f"/api/deployer/preview?server=box&slug={SLUG}&version=1").status_code == 403
+    assert rec.calls == []
+
+
+def test_preview_deployments_and_hook_secret(client, env, rec):
+    r = client.get(f"/api/deployer/preview?server=box&slug={SLUG}&version=1")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["keys_needed"] == ["provider:openai"] and body["problems"] == []
+    assert f"package: {SLUG} v1" in body["summary"]
+    r = client.get(f"/api/deployer/preview?server=box&slug={SLUG}&version=7")
+    assert r.json()["problems"] == [f"package {SLUG} v7: no such build"]
+    _deployed(env)
+    [row] = client.get("/api/deployer/deployments").json()
+    assert row["server"] == "box" and row["slug"] == SLUG and "health" in row
+    assert client.get(f"/api/deployer/box/{SLUG}/hook-secret").status_code == 404
+    env.state.deploy_secrets.set(f"box/{SLUG}", "hook-secret-value")
+    assert client.get(f"/api/deployer/box/{SLUG}/hook-secret").json() == {"secret": "hook-secret-value"}
+
+
+def test_used_destination_cannot_be_deleted(client, env):
+    assert client.put("/api/destinations/out", json={"url": "https://hooks.server.example/in",
+                                                     "secret": "dest-secret-77a1"}).status_code == 200
+    env.call(env.state.run_store.webhook_put, "inbox", SLUG, True)  # a TeamAI webhook of the workflow
+    assert client.put("/api/destinations/loop", json={"url": "http://127.0.0.1:7440/hooks/inbox",
+                                                      "secret": "loop-secret-5b2c"}).status_code == 200
+    m = _manifest(version=1, slug=SLUG, destinations=["out", "loop"])
+    env.call(_build, SimpleNamespace(state=env.state, store=env.state.run_store), {**m, "package_version": 2})
+    _deployed(env, version=2)
+    r = client.delete("/api/destinations/out")
+    assert r.status_code == 409 and r.json()["detail"] == f"used by the deployed package box/{SLUG}"
+    r = client.delete("/api/webhooks/inbox")
+    assert r.status_code == 409 and r.json()["detail"] == f"used by the deployed package box/{SLUG}"
+    env.call(env.state.run_store.deployment_delete, "box", SLUG)
+    assert client.delete("/api/destinations/out").status_code == 200
+    assert client.delete("/api/webhooks/inbox").status_code == 200
+
+
+def test_needs_approval_set():
+    for op in ("deploy", "update", "settings_push", "remove"):
+        assert needs_approval(op)
+    for op in ("stop", "start", "runs", "anything"):
+        assert not needs_approval(op)

@@ -127,7 +127,7 @@ def instance_name(server: str, slug: str) -> str:
 
 
 async def deploy_inputs(state, server: str, slug: str, version: int, *,
-                        agents_provider: str | None = None) -> DeployInputs:
+                        agents_provider: str | None = None, agents_on_approval: bool = False) -> DeployInputs:
     """Everything a deploy of `slug` v`version` to `server` needs but the keys, or DeployRefused with
     one line per problem. The port is only a proposal: Task 7's operation reserves it under the
     server's lock and writes the deployment row before anything else can pick it."""
@@ -181,7 +181,8 @@ async def deploy_inputs(state, server: str, slug: str, version: int, *,
     if _has_agents(manifest):
         agent_providers = shipped
         if not agents_provider:
-            problems.append("agents: choose the provider for the agent steps and box agents")
+            if not agents_on_approval:  # a proposal: the owner chooses them on the approval page
+                problems.append("agents: choose the provider for the agent steps and box agents")
         elif agents_provider not in shipped:
             problems.append(f"agents: provider {agents_provider} is not in the package's config/models.yaml")
         else:

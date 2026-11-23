@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api import agent, agent_profiles, agent_steps, boxes, build, codespaces, deployer, destinations, github, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
 from app.api.identity import principal
 from app.deployer.ops import Deployer
+from app.deployer.proposals import kinds as deploy_kinds
 from app.deployer.settings import DeployerSettings, DeploySecrets
 from app.deployer.transport import DeployKey
 from app.config import Settings, get_settings
@@ -241,6 +242,7 @@ async def lifespan(app: FastAPI):
         proposal_service.run_limits = run_limits
         proposal_service.runs = manager
         proposal_service.profiles = app.state.profiles
+        proposal_service.extra_kinds.update(deploy_kinds(app.state))  # deploy, update, settings push, remove
         app.state.services.on_stopped = proposal_service.service_stopped
         app.state.proposals = proposal_service
         tester = Tester(run_store, manager, app.state.registry, app.state.library, app.state.library_envs,

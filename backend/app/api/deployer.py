@@ -1,14 +1,20 @@
-"""The deployer's servers: add one, prepare it with the setup script, pin its host key, test it."""
+"""The deployer's servers (add one, prepare it with the setup script, pin its host key, test it) and
+its operations: the owner's deploy, update, push and remove clicks, each its own approval, and stop
+and start, which need none."""
 
 import time
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from app.api.identity import Principal, require_owner
 from app.deployer import servers as S
+from app.deployer.inputs import DeployRefused, deploy_inputs, summary
+from app.deployer.ops import NotDeployed, OperationRunning, update_plan
+from app.deployer.proposals import AgentsChoice, needs_approval
 from app.deployer.transport import TransportError, check_address
+from app.library.proposals import ApprovalRefused, ProposalDecided, ProposalError
 
 router = APIRouter(prefix="/deployer")
 
@@ -156,3 +162,157 @@ async def setup_local(request: Request, p: Principal = Depends(require_owner)) -
         raise HTTPException(409, str(exc)) from None
     except TransportError as exc:
         raise HTTPException(500, str(exc)) from None
+
+
+# ------------------------------------------------------------------ operations (Task 8)
+
+class _Call(BaseModel):
+    server: str = Field(max_length=100)
+    slug: str = Field(min_length=1, max_length=100)
+
+
+class DeployCall(_Call):
+    version: int = Field(ge=1)
+    listen_tailnet: bool = False
+    agents: AgentsChoice | None = None
+    keys: dict[str, str] | None = None
+
+
+class UpdateCall(_Call):
+    version: int = Field(ge=1)
+    keys: dict[str, str] | None = None
+
+
+class PushCall(_Call):
+    keys: dict[str, str] | None = None  # name -> the value pasted; only the names are stored
+    destinations: bool = False
+    rotate_hook: bool = False
+
+
+async def _read(request: Request, model: type[BaseModel]):
+    """By hand: FastAPI's own 422 echoes the request body, which holds the pasted keys."""
+    try:
+        return model.model_validate_json(await request.body())
+    except ValidationError as exc:
+        where = sorted({".".join(str(p) for p in e["loc"][:1]) or "body" for e in exc.errors()})
+        raise HTTPException(422, f"not valid: {', '.join(where)}") from None
+
+
+async def _submit_and_approve(request: Request, slug: str, kind: str, body: dict,
+                              keys: dict[str, str] | None = None, agents: dict | None = None) -> dict:
+    """The owner's click is the approval: the proposal is submitted and approved in one request. One
+    the Deployer refuses is rejected with the reason, so no click leaves a pending proposal."""
+    state = request.app.state
+    if not needs_approval(kind):  # a later loosening: straight to the Deployer
+        try:
+            result = await state.proposals.extra_kinds[kind].apply(
+                {"workflow_slug": slug, "body": body}, keys=keys, agents=agents)
+        except ApprovalRefused as exc:
+            raise HTTPException(exc.status, exc.detail) from None
+        return {"status": "applied", "result": result}
+    svc = state.proposals
+    try:
+        sub = await svc.submit(slug, kind, body)
+    except DeployRefused as exc:
+        raise HTTPException(422, {"problems": exc.problems}) from None
+    except (ProposalError, ValidationError) as exc:
+        raise HTTPException(422, str(exc)) from None
+    try:
+        return await svc.decide(sub["id"], True, None, "canvas", keys=keys, agents=agents)
+    except ApprovalRefused as exc:
+        await svc.decide(sub["id"], False, f"not applied: {exc}", "canvas")
+        raise HTTPException(exc.status, exc.detail) from None
+    except ProposalDecided:
+        raise HTTPException(409, "the proposal is already decided") from None
+
+
+@router.post("/deploy")
+async def deploy(request: Request, p: Principal = Depends(require_owner)) -> dict:
+    b = await _read(request, DeployCall)
+    agents = b.agents.model_dump() if b.agents else None
+    body = {"server": b.server, "version": b.version, "listen_tailnet": b.listen_tailnet,
+            "agents_provider": agents["provider"] if agents else None,
+            "agents_model": agents["model"] if agents else None}
+    return await _submit_and_approve(request, b.slug, "deploy", body, b.keys, agents)
+
+
+@router.post("/update")
+async def update(request: Request, p: Principal = Depends(require_owner)) -> dict:
+    b = await _read(request, UpdateCall)
+    return await _submit_and_approve(request, b.slug, "update", {"server": b.server, "version": b.version}, b.keys)
+
+
+@router.post("/push")
+async def push(request: Request, p: Principal = Depends(require_owner)) -> dict:
+    b = await _read(request, PushCall)
+    body = {"server": b.server, "keys": sorted(b.keys or {}), "destinations": b.destinations,
+            "rotate_hook": b.rotate_hook}
+    return await _submit_and_approve(request, b.slug, "settings_push", body, b.keys)
+
+
+@router.post("/remove")
+async def remove(request: Request, p: Principal = Depends(require_owner)) -> dict:
+    b = await _read(request, _Call)
+    return await _submit_and_approve(request, b.slug, "remove", {"server": b.server})
+
+
+async def _service(request: Request, server: str, slug: str, verb: str) -> dict:
+    deployer = request.app.state.deployer
+    try:
+        return await getattr(deployer, verb)(server, slug)
+    except NotDeployed as exc:
+        raise HTTPException(404, str(exc)) from None
+    except OperationRunning as exc:
+        raise HTTPException(409, str(exc)) from None
+    except DeployRefused as exc:
+        raise HTTPException(422, {"problems": exc.problems}) from None
+    except TransportError as exc:
+        raise HTTPException(502, str(exc)) from None
+
+
+@router.post("/{server}/{slug}/stop")
+async def stop(server: str, slug: str, request: Request, p: Principal = Depends(require_owner)) -> dict:
+    return await _service(request, server, slug, "stop")  # no approval: stopping is harmless
+
+
+@router.post("/{server}/{slug}/start")
+async def start(server: str, slug: str, request: Request, p: Principal = Depends(require_owner)) -> dict:
+    return await _service(request, server, slug, "start")  # resumes only what was approved
+
+
+@router.get("/deployments")
+async def deployments(request: Request, p: Principal = Depends(require_owner)) -> list[dict]:
+    store = request.app.state.run_store
+    out = []
+    for row in await store.deployments_list():
+        health = await store.package_instance_get(row["instance"]) if row.get("instance") else None
+        out.append({**row, "health": health})
+    return out
+
+
+@router.get("/preview")
+async def preview(server: str, slug: str, version: int, request: Request, agents_provider: str | None = None,
+                  p: Principal = Depends(require_owner)) -> dict:
+    """What the deploy dialog shows: over a package deployed or stopped there, the update's text and
+    the keys it asks for; else the deploy's."""
+    state = request.app.state
+    try:
+        row = await state.run_store.deployment_get(server, slug) if S.valid_name(server) else None
+        if row is not None and row["state"] in ("deployed", "stopped"):
+            inp, text, keys = await update_plan(state, server, slug, version)
+        else:
+            inp = await deploy_inputs(state, server, slug, version, agents_provider=agents_provider)
+            text, keys = summary(inp, None), inp.keys_needed
+    except DeployRefused as exc:
+        return {"summary": "", "keys_needed": [], "agent_providers": [], "problems": exc.problems}
+    except NotDeployed as exc:
+        return {"summary": "", "keys_needed": [], "agent_providers": [], "problems": [str(exc)]}
+    return {"summary": text, "keys_needed": keys, "agent_providers": inp.agent_providers, "problems": []}
+
+
+@router.get("/{server}/{slug}/hook-secret")
+async def hook_secret(server: str, slug: str, request: Request, p: Principal = Depends(require_owner)) -> dict:
+    secret = request.app.state.deploy_secrets.get(f"{server}/{slug}")
+    if secret is None:
+        raise HTTPException(404, "no webhook secret for this deployment")
+    return {"secret": secret}
