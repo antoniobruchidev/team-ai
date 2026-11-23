@@ -492,6 +492,18 @@ def test_every_other_ip_literal_is_hidden_too():
     assert hide_addresses("10.1.2.3 then server.example:22", named) == "<address> then web"
     assert hide_addresses("python 3.12.3 at 12:30:45, 999.1.1.1", named) == "python 3.12.3 at 12:30:45, 999.1.1.1"
     assert hide_addresses("box 192.0.2.10 down", BOXES) == "box box down"  # a stored one keeps its name
+    for text, hidden in [
+        ("could not reach 100.64.0.7:22: refused", "could not reach <address>: refused"),
+        ("dial tcp 10.0.0.5:5432: connect: refused", "dial tcp <address>: connect: refused"),
+        ("connect to 10.0.0.5: refused", "connect to <address>: refused"),
+        ("listening on 100.64.0.7.", "listening on <address>."),
+        ("at [2001:db8::9]:22: x", "at <address>: x"),
+        ("addr 2001:db8::9: down", "addr <address>: down"),
+        ("inet addr:10.0.0.5 up", "inet addr:<address> up"),
+        ("loop ::1: ok, 127.0.0.1: ok", "loop ::1: ok, 127.0.0.1: ok"),
+        ("v1.2.3.4 and 3.12.1", "v1.2.3.4 and 3.12.1"),
+    ]:
+        assert hide_addresses(text, named) == hidden
 
 
 def test_a_tailnet_address_in_a_log_line_never_reaches_the_operator(client, operator, env, no_host):  # noqa: F811

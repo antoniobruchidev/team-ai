@@ -44,18 +44,28 @@ def valid_name(name: object) -> bool:
 ADDRESS = "<address>"
 # An IPv4 or IPv6 literal, bare, bracketed or with a :port; checked with ipaddress before it is hidden.
 _IP_LITERAL = re.compile(
-    r"(?<![\w.:\[])(?:\[(?P<b>[0-9A-Fa-f:.]+)\](?::\d{1,5})?"
+    r"(?<![\w.\[])(?:\[(?P<b>[0-9A-Fa-f:.]+)\](?::\d{1,5})?"
     r"|(?P<v4>\d{1,3}(?:\.\d{1,3}){3})(?::\d{1,5})?"
-    r"|(?P<v6>[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?:\.\d{1,3}){0,3}))(?![\w.:\]])")
+    r"|(?P<v6>[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?:\.\d{1,3}){0,3}))(?![\w\]]|[.:][0-9A-Za-z])")
+
+
+def _ip(literal: str):
+    try:
+        return ipaddress.ip_address(literal)
+    except ValueError:
+        return None
 
 
 def _hide_ip(m: re.Match) -> str:
     literal = m.group("b") or m.group("v4") or m.group("v6")
-    try:
-        ip = ipaddress.ip_address(literal)
-    except ValueError:
-        return m.group(0)
-    return m.group(0) if ip.is_loopback else ADDRESS
+    whole, tail = m.group(0), ""
+    ip = _ip(literal)
+    if ip is None and m.group("v6"):  # "2001:db8::9: down": the trailing ':' is the sentence's, not the address's
+        core = literal.rstrip(":.")
+        tail, ip = whole[len(core):], _ip(core)
+    if ip is None or ip.is_loopback:
+        return whole
+    return ADDRESS + tail
 
 
 def hide_addresses(text: str, rows, ips: bool = True) -> str:
