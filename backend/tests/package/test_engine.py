@@ -591,6 +591,88 @@ async def test_a_graceful_stop_requeues_the_running_job(make_package, home, tmp_
     assert reported == []
 
 
+async def test_a_bind_failure_starts_no_run(make_package, home, capsys):
+    import socket
+    archive = make_package("Busy", [HOOK, _code("result = inputs['input']")], HOOK_TO_CODE, webhook="busy")
+    _set_up(home, webhook="busy")
+    busy = socket.socket()
+    busy.bind(("127.0.0.1", 0))
+    busy.listen()
+    try:
+        h = PackageHome(home)
+        settings = json.loads(h.settings_path.read_text())
+        settings["listen"] = [f"127.0.0.1:{busy.getsockname()[1]}"]
+        h.settings_path.write_text(json.dumps(settings))
+        engine = await open_engine(archive, home)
+        try:
+            await engine.run_store.package_job_add("j-000000000007", {"n": 7}, time.time())
+        finally:
+            await engine.close()
+        assert await serve_command(archive, home) == 2
+    finally:
+        busy.close()
+    assert "the webhook could not listen" in capsys.readouterr().err
+    engine = await open_engine(archive, home)
+    try:
+        job = await engine.run_store.package_job_get("j-000000000007")
+        assert job["state"] == "queued" and job["run_id"] is None
+        assert await engine.run_store.list_runs() == []
+    finally:
+        await engine.close()
+
+
+async def test_the_third_graceful_stop_reports_instead_of_requeueing(make_package, home, tmp_path):
+    archive = make_package("Thrice", [HOOK, _code(_slow_code(tmp_path / "never"))], HOOK_TO_CODE)
+    reported = []
+
+    async def record(failure):
+        reported.append(failure)
+
+    runs = []
+    for stop in range(3):
+        async with engine_and_jobs(archive, home, on_failure=record) as (engine, jobs):
+            if stop == 0:
+                await jobs.submit({"n": 1})
+            [job] = await engine.run_store.package_jobs("queued") or await engine.run_store.package_jobs("running")
+
+            async def has_run():
+                row = await engine.run_store.package_job_get(job["id"])
+                return row["run_id"] and engine.manager._live and row
+
+            row = await _until(has_run)
+            assert row["requeues"] == stop
+            runs.append(row["run_id"])
+            await jobs.close()  # as _serve does on SIGTERM: workers first, then the runs
+            await engine.manager.shutdown()
+    assert len(set(runs)) == 3 and reported == []
+    async with engine_and_jobs(archive, home, on_failure=record) as (engine, jobs):
+        row = await engine.run_store.package_job_get(job["id"])
+        assert row["state"] == "done" and row["run_id"] == runs[-1] and row["requeues"] == 2
+        assert await engine.run_store.package_jobs("queued") == []
+    assert reported == [{"run_id": runs[-1], "node": None,
+                         "error": "the package was stopped 3 times while this job ran"}]
+
+
+def test_an_old_jobs_table_gains_requeues(tmp_path):
+    db = tmp_path / "runs.sqlite"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE package_jobs (id TEXT PRIMARY KEY, body TEXT NOT NULL, received_at REAL NOT NULL,"
+                " state TEXT NOT NULL DEFAULT 'queued', run_id TEXT)")
+    con.execute("INSERT INTO package_jobs (id, body, received_at) VALUES ('j-1', '{}', 1)")
+    con.commit()
+    con.close()
+
+    async def check():
+        store = jobs_mod.PackageRunStore(db)
+        await store.open()
+        try:
+            return await store.package_job_get("j-1")
+        finally:
+            await store.close()
+
+    assert asyncio.run(check())["requeues"] == 0
+
+
 def test_two_homes_get_their_own_sandbox_names(tmp_path):
     from app.package.engine import package_settings, sandbox_names
 

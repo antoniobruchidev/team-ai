@@ -156,7 +156,7 @@ CREATE TABLE IF NOT EXISTS packages (
 );
 CREATE TABLE IF NOT EXISTS package_jobs (
     id TEXT PRIMARY KEY, body TEXT NOT NULL, received_at REAL NOT NULL,
-    state TEXT NOT NULL DEFAULT 'queued', run_id TEXT
+    state TEXT NOT NULL DEFAULT 'queued', run_id TEXT, requeues INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS package_jobs_state ON package_jobs (state, received_at);
 CREATE TABLE IF NOT EXISTS package_post_ids (
@@ -298,6 +298,10 @@ class RunStore:
             have = {row["name"] for row in await cur.fetchall()}
         if "incident_event_at" not in have:  # a package's own time of the failure that opened an incident
             await self._db.execute("ALTER TABLE package_instances ADD COLUMN incident_event_at REAL")
+        async with self._db.execute("PRAGMA table_info(package_jobs)") as cur:
+            have = {row["name"] for row in await cur.fetchall()}
+        if "requeues" not in have:  # how often a graceful stop has queued the job again
+            await self._db.execute("ALTER TABLE package_jobs ADD COLUMN requeues INTEGER NOT NULL DEFAULT 0")
         async with self._db.execute("PRAGMA table_info(node_tests)") as cur:
             have = {row["name"] for row in await cur.fetchall()}
         if "granted" not in have:  # a draft run with the home network or this machine's ports
@@ -1706,7 +1710,7 @@ class RunStore:
     @staticmethod
     def _job(row) -> dict:
         return {"id": row["id"], "body": json.loads(row["body"]), "received_at": row["received_at"],
-                "state": row["state"], "run_id": row["run_id"]}
+                "state": row["state"], "run_id": row["run_id"], "requeues": row["requeues"]}
 
     @_serialized
     async def package_job_add(self, id: str, body: Any, received_at: float, post_id: str | None = None) -> None:
@@ -1760,6 +1764,8 @@ class RunStore:
 
     @_serialized
     async def package_job_requeue(self, id: str) -> None:
-        """Queued again with no run: its next run is a new one. Its body and post id stay."""
-        await self.db.execute("UPDATE package_jobs SET state = 'queued', run_id = NULL WHERE id = ?", (id,))
+        """Queued again with no run: its next run is a new one. Its body and post id stay; the requeue
+        is counted."""
+        await self.db.execute("UPDATE package_jobs SET state = 'queued', run_id = NULL, requeues = requeues + 1"
+                              " WHERE id = ?", (id,))
         await self.db.commit()

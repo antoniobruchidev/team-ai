@@ -31,7 +31,7 @@ from app.package.engine import EngineError, missing_setup, open_engine  # noqa: 
 from app.package.home import PackageHome  # noqa: E402
 from app.package.jobs import JobQueue  # noqa: E402
 from app.package.outbox import heartbeat_forever  # noqa: E402
-from app.package.server import parse_listen, serve  # noqa: E402
+from app.package.server import _bind_all, parse_listen, serve  # noqa: E402
 from app.store.runs import RunStore  # noqa: E402
 
 RUNS_SHOWN = 50
@@ -56,6 +56,11 @@ async def _serve(archive: Path, home: Path) -> int:
         except ValueError as exc:
             print(f"teamai-package: {exc}", file=sys.stderr)
             return 2
+        try:  # bound before any worker starts: a webhook that cannot listen starts no run
+            sockets = _bind_all(engine.package.listen)
+        except (OSError, ValueError, OverflowError) as exc:  # a port in use
+            print(f"teamai-package: the webhook could not listen: {exc}", file=sys.stderr)
+            return 2
         background = [asyncio.create_task(engine.outbox.run_forever(), name="package-outbox"),
                       asyncio.create_task(heartbeat_forever(engine), name="package-heartbeat")]
         jobs = JobQueue(engine, engine.package.max_runs, engine.package.max_queued)
@@ -64,7 +69,7 @@ async def _serve(archive: Path, home: Path) -> int:
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, stop.set)
-        server = asyncio.create_task(serve(engine, jobs, engine.package.listen), name="package-server")
+        server = asyncio.create_task(serve(engine, jobs, engine.package.listen, sockets), name="package-server")
         try:
             await asyncio.wait({server, asyncio.create_task(stop.wait())}, return_when=asyncio.FIRST_COMPLETED)
             if server.done() and not stop.is_set():

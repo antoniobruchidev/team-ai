@@ -18,6 +18,8 @@ log = logging.getLogger(__name__)
 
 RUNS_KEEP = 200  # runs kept in runs.sqlite; older ended ones are pruned after each run
 INTERRUPTED = "the package stopped while this run was going"
+REQUEUES_MAX = 2  # graceful-stop requeues of one job; the next stop ends it, reported
+STOPPED_TOO_OFTEN = "the package was stopped 3 times while this job ran"
 
 
 # The job whose run is being created: PackageRunStore writes the run's id on it in the same commit.
@@ -70,7 +72,11 @@ class JobQueue:
                 await store.package_job_set(job["id"], "done")
                 continue
             if run.status == "stopped" and run.stop_reason == self.engine.manager.SHUTDOWN_REASON:
-                await store.package_job_requeue(job["id"])  # a new run is made for it
+                if job["requeues"] < REQUEUES_MAX:
+                    await store.package_job_requeue(job["id"])  # a new run is made for it
+                else:  # a stop that keeps coming back (a restart loop) must not run it forever
+                    await store.package_job_set(job["id"], "done")
+                    await self.engine.report_failure(job["run_id"], None, STOPPED_TOO_OFTEN)
                 continue
             await store.package_job_set(job["id"], "done")
             status = run.status
