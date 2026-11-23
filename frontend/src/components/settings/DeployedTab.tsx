@@ -68,7 +68,7 @@ function ServerRow({
       </div>
       <div className="settings-prov-b">
         <div className="settings-edit-actions">
-          {server.state !== 'connected' && (
+          {server.state !== 'connected' && server.state !== 'unreachable' && (
             <button type="button" disabled={busy} onClick={() => onContinue(server)}>
               Continue setup
             </button>
@@ -80,7 +80,7 @@ function ServerRow({
             type="button"
             className="settings-ghost"
             disabled={busy || !onDeploy || server.state !== 'connected'}
-            title={server.state !== 'connected' ? 'Finish the setup first' : undefined}
+            title={server.state !== 'connected' ? 'Finish the setup first' : onDeploy ? undefined : 'comes with the packages list'}
             onClick={() => onDeploy?.(server.name)}
           >
             Deploy…
@@ -233,7 +233,7 @@ function ListenerBlock() {
   }
   const on = listener?.enabled ?? false
   const status = !listener
-    ? ''
+    ? '…'
     : listener.running
       ? `Listening on 0.0.0.0:${listener.port}`
       : listener.enabled

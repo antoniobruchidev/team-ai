@@ -47,7 +47,30 @@ beforeEach(() => {
   vi.mocked(deployerApi.listener).mockResolvedValue({ enabled: false, port: null, running: false })
   vi.mocked(deployerApi.setupScript).mockResolvedValue(SCRIPT)
 })
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  Object.defineProperty(navigator, 'clipboard', { value: clipboard, configurable: true })
+  // @ts-expect-error jsdom has no execCommand; tests add one
+  delete document.execCommand
+})
+
+const WEB = { name: 'web', address: 'server.example', port: 22, state: 'new' }
+
+/** Renders the tab and walks the wizard to step 3 (or step 2 with `upTo: 2`). */
+async function toStep(upTo: 2 | 3 = 3) {
+  vi.mocked(deployerApi.addServer).mockResolvedValue(WEB as never)
+  render(<DeployedTab />)
+  await screen.findByRole('group', { name: 'Server box' })
+  const wiz = within(screen.getByRole('region', { name: 'Add a server' }))
+  await fillStep1()
+  await userEvent.click(wiz.getByRole('button', { name: 'Add the server and continue' }))
+  await wiz.findByText('echo prepare team-ai', { exact: false })
+  if (upTo === 3) {
+    await userEvent.click(wiz.getByRole('button', { name: 'I ran it — check the connection' }))
+    await wiz.findByText('The server answered with this host key:')
+  }
+  return wiz
+}
 
 async function fillStep1(name = 'web', address = 'server.example', port = '22') {
   await userEvent.type(screen.getByLabelText('Server name'), name)
@@ -97,7 +120,7 @@ describe('DeployedTab', () => {
     render(<DeployedTab />)
     const row = within(await screen.findByRole('group', { name: 'Server box' }))
     expect(row.getByText(words)).toBeInTheDocument()
-    if (state === 'connected') expect(row.queryByRole('button', { name: 'Continue setup' })).toBeNull()
+    if (state === 'connected' || state === 'unreachable') expect(row.queryByRole('button', { name: 'Continue setup' })).toBeNull()
     else expect(row.getByRole('button', { name: 'Continue setup' })).toBeInTheDocument()
   })
 
@@ -278,5 +301,118 @@ describe('AddServerWizard', () => {
     expect(await wiz.findByTestId('setup-script')).toBeInTheDocument()
     expect(deployerApi.setupScript).toHaveBeenCalledWith('box')
     expect(deployerApi.addServer).not.toHaveBeenCalled()
+  })
+})
+
+describe('AddServerWizard, fix round 1', () => {
+  it('a copy that cannot reach the clipboard says so and selects the text', async () => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true })
+    const exec = vi.fn(() => false)
+    Object.defineProperty(document, 'execCommand', { value: exec, configurable: true })
+    const wiz = await toStep(2)
+    await userEvent.click(wiz.getByRole('button', { name: 'Copy the setup script' }))
+    expect(exec).toHaveBeenCalledWith('copy')
+    expect(await wiz.findByText('Copy failed: select the text and copy it')).toBeInTheDocument()
+    expect(wiz.queryByText('Copied')).toBeNull()
+    const sel = window.getSelection()
+    expect(sel?.anchorNode && wiz.getByTestId('setup-script').contains(sel.anchorNode)).toBe(true)
+  })
+
+  it('on plain http the old copy command still copies', async () => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true })
+    const exec = vi.fn(() => true)
+    Object.defineProperty(document, 'execCommand', { value: exec, configurable: true })
+    vi.mocked(deployerApi.scan).mockResolvedValue(FP)
+    const wiz = await toStep(3)
+    await userEvent.click(wiz.getByRole('button', { name: 'Copy the compare command' }))
+    expect(exec).toHaveBeenCalledWith('copy')
+    expect(await wiz.findByText('Copied')).toBeInTheDocument()
+    expect(wiz.queryByText('Copy failed: select the text and copy it')).toBeNull()
+  })
+
+  it('a refused confirm keeps step 3 open, and Check again scans for the new fingerprint', async () => {
+    vi.mocked(deployerApi.scan).mockResolvedValueOnce(FP).mockResolvedValueOnce('SHA256:NewKey0000')
+    vi.mocked(deployerApi.confirm).mockRejectedValue(new ApiError(409, 'that is not the fingerprint TeamAI scanned'))
+    const wiz = await toStep(3)
+    await userEvent.click(wiz.getByRole('button', { name: 'It matches' }))
+    expect(await wiz.findByRole('alert')).toHaveTextContent('that is not the fingerprint TeamAI scanned')
+    expect(wiz.getByRole('alert')).not.toHaveTextContent('go back to step 2')
+    expect(wiz.getByText(FP)).toBeInTheDocument()
+    await userEvent.click(wiz.getByRole('button', { name: 'Check again' }))
+    expect(deployerApi.scan).toHaveBeenCalledTimes(2)
+    expect(await wiz.findByText('SHA256:NewKey0000')).toBeInTheDocument()
+    expect(wiz.queryByRole('alert')).toBeNull()
+    expect(wiz.getByRole('button', { name: "It doesn't" })).toBeInTheDocument()
+  })
+
+  it('a confirm that could not log in links back to step 2', async () => {
+    vi.mocked(deployerApi.scan).mockResolvedValue(FP)
+    vi.mocked(deployerApi.confirm).mockRejectedValue(new ApiError(502, 'team-ai@server.example: Permission denied (publickey).'))
+    const wiz = await toStep(3)
+    await userEvent.click(wiz.getByRole('button', { name: 'It matches' }))
+    const alert = await wiz.findByRole('alert')
+    expect(alert).toHaveTextContent('team-ai@server.example: Permission denied (publickey).')
+    expect(alert).toHaveTextContent('If the script did not finish, go back to step 2')
+    await userEvent.click(within(alert).getByRole('button', { name: 'go back to step 2' }))
+    expect(wiz.getByTestId('setup-script')).toHaveTextContent('echo prepare team-ai')
+    expect(wiz.getByRole('button', { name: 'I ran it — check the connection' })).toBeInTheDocument()
+  })
+
+  it('It matches can be clicked again after an error', async () => {
+    vi.mocked(deployerApi.scan).mockResolvedValue(FP)
+    vi.mocked(deployerApi.confirm)
+      .mockRejectedValueOnce(new ApiError(502, 'ssh: connect to host server.example port 22: timed out'))
+      .mockResolvedValueOnce({ ...WEB, state: 'connected', info: { helper: 1, distro: 'debian 12', python: '3.12.3' } } as never)
+    const wiz = await toStep(3)
+    await userEvent.click(wiz.getByRole('button', { name: 'It matches' }))
+    await wiz.findByRole('alert')
+    await userEvent.click(wiz.getByRole('button', { name: 'It matches' }))
+    expect(deployerApi.confirm).toHaveBeenCalledTimes(2)
+    expect(await wiz.findByText(/TeamAI pinned the server's host key/)).toBeInTheDocument()
+  })
+
+  it('Continue setup on a changed host key re-checks without the script', async () => {
+    vi.mocked(deployerApi.servers).mockResolvedValue([{ ...BOX, state: 'host_key_changed' }, LOCAL] as never)
+    vi.mocked(deployerApi.scan).mockResolvedValue('SHA256:NewKey0000')
+    render(<DeployedTab />)
+    const row = within(await screen.findByRole('group', { name: 'Server box' }))
+    await userEvent.click(row.getByRole('button', { name: 'Continue setup' }))
+    const wiz = within(screen.getByRole('region', { name: 'Add a server' }))
+    expect(wiz.getByText("The server's host key changed. Continue only if you reinstalled or re-keyed it.")).toBeInTheDocument()
+    expect(wiz.queryByTestId('setup-script')).toBeNull()
+    expect(deployerApi.setupScript).not.toHaveBeenCalled()
+    await userEvent.click(wiz.getByRole('button', { name: 'Check the connection' }))
+    expect(deployerApi.scan).toHaveBeenCalledWith('box')
+    expect(await wiz.findByText('SHA256:NewKey0000')).toBeInTheDocument()
+    expect(wiz.getByTestId('compare-command')).toBeInTheDocument()
+  })
+
+  it('a script that did not load has Retry', async () => {
+    vi.mocked(deployerApi.setupScript).mockRejectedValueOnce(new ApiError(500, 'the deploy key could not be made')).mockResolvedValueOnce(SCRIPT)
+    vi.mocked(deployerApi.addServer).mockResolvedValue(WEB as never)
+    render(<DeployedTab />)
+    await screen.findByRole('group', { name: 'Server box' })
+    const wiz = within(screen.getByRole('region', { name: 'Add a server' }))
+    await fillStep1()
+    await userEvent.click(wiz.getByRole('button', { name: 'Add the server and continue' }))
+    expect(await wiz.findByRole('alert')).toHaveTextContent('the deploy key could not be made')
+    expect(wiz.queryByRole('button', { name: 'Copy the setup script' })).toBeNull()
+    await userEvent.click(wiz.getByRole('button', { name: 'Retry' }))
+    expect(await wiz.findByRole('button', { name: 'Copy the setup script' })).toBeInTheDocument()
+    expect(wiz.getByTestId('setup-script')).toHaveTextContent('echo prepare team-ai')
+    expect(wiz.queryByRole('alert')).toBeNull()
+  })
+
+  it('Deploy… on a connected server says it comes with the packages list', async () => {
+    render(<DeployedTab />)
+    const row = within(await screen.findByRole('group', { name: 'Server box' }))
+    expect(row.getByRole('button', { name: 'Deploy…' })).toHaveAttribute('title', 'comes with the packages list')
+  })
+
+  it('the listener chip shows … before it loads', async () => {
+    vi.mocked(deployerApi.listener).mockReturnValue(new Promise(() => {}))
+    render(<DeployedTab />)
+    const block = within(await screen.findByRole('group', { name: 'Listener for servers' }))
+    expect(block.getByText('…')).toBeInTheDocument()
   })
 })

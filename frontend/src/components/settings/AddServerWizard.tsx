@@ -1,11 +1,14 @@
-import { useEffect, useState } from 'react'
-import { deployerApi } from '../../api/client'
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { ApiError, deployerApi } from '../../api/client'
 import type { DeployServer, DeployServerInfo } from '../../types'
+import { copyText } from '../copyText'
 import { message } from './WebhooksTab'
 
 /** Run on the server, as root, to read the key TeamAI scanned (the scan asks for ed25519 too). */
 export const COMPARE_COMMAND = 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub'
 export const NOT_YOURS = 'Do not continue: the server that answered is not the one you prepared'
+export const KEY_CHANGED = "The server's host key changed. Continue only if you reinstalled or re-keyed it."
+export const COPY_FAILED = 'Copy failed: select the text and copy it'
 const NAME_RE = /^[a-z][a-z0-9-]{0,15}$/
 const NAME_RULE = 'a server name is a lowercase letter then up to 15 lowercase letters, digits or dashes'
 
@@ -15,20 +18,27 @@ export function login(address: string | undefined, port: number | undefined): st
   return `team-ai@${a.includes(':') ? `[${a}]` : a}:${port ?? 22}`
 }
 
-export function CopyButton({ text, label }: { text: string; label: string }) {
-  const [copied, setCopied] = useState(false)
+/** Copy with the fallback for plain-http addresses; when nothing copies, says so and selects `target`. */
+export function CopyButton({ text, label, target }: { text: string; label: string; target: RefObject<HTMLElement | null> }) {
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text)
-      setCopied(true)
-    } catch {
-      setCopied(false) // clipboard blocked: the text is still selectable
-    }
+    if (await copyText(text)) return setState('copied')
+    setState('failed')
+    const el = target.current
+    const sel = window.getSelection()
+    if (el && sel) sel.selectAllChildren(el)
   }
   return (
-    <button type="button" aria-label={label} onClick={() => void copy()}>
-      {copied ? 'Copied' : 'Copy'}
-    </button>
+    <span className="deployed-copy">
+      <button type="button" aria-label={label} onClick={() => void copy()}>
+        {state === 'copied' ? 'Copied' : 'Copy'}
+      </button>
+      {state === 'failed' && (
+        <span className="settings-err" role="status">
+          {COPY_FAILED}
+        </span>
+      )}
+    </span>
   )
 }
 
@@ -40,18 +50,27 @@ const TITLES: Record<Step, string> = {
   4: 'Connected',
 }
 
-function Alert({ text }: { text: string | null }) {
+function Alert({ text, children }: { text: string | null; children?: ReactNode }) {
   if (!text) return null
   return (
     <div className="settings-err deployed-alert" role="alert">
       {text}
+      {children}
     </div>
   )
 }
 
+/** A refusal that means TeamAI's key could not log in or the server did not answer: most often the
+ * script did not finish. */
+function setupUnfinished(e: unknown): boolean {
+  return (e instanceof ApiError && e.status === 502) || /publickey/i.test(message(e))
+}
+
 /** Settings → Deployed → Add a server: four steps in order, one open at a time. `resume` starts at
- * step 2 for a server added earlier and left part-way. */
+ * step 2 for a server added earlier and left part-way; a server whose host key changed starts at a
+ * re-check instead (step 2 without the script). */
 export function AddServerWizard({ resume, onChanged }: { resume?: DeployServer | null; onChanged: () => void }) {
+  const recheck = resume?.state === 'host_key_changed'
   const [step, setStep] = useState<Step>(resume ? 2 : 1)
   const [server, setServer] = useState<DeployServer | null>(resume ?? null)
   const [name, setName] = useState('')
@@ -62,19 +81,34 @@ export function AddServerWizard({ resume, onChanged }: { resume?: DeployServer |
   const [info, setInfo] = useState<DeployServerInfo | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [scriptTry, setScriptTry] = useState(0)
+  const [scriptFailed, setScriptFailed] = useState(false)
+  const [confirmFailed, setConfirmFailed] = useState<'other' | 'unfinished' | null>(null)
+  const scriptRef = useRef<HTMLPreElement>(null)
+  const compareRef = useRef<HTMLPreElement>(null)
 
   const serverName = server?.name
   useEffect(() => {
-    if (step !== 2 || !serverName || script !== null) return
+    if (recheck || step !== 2 || !serverName || script !== null) return
     let live = true
     deployerApi
       .setupScript(serverName)
       .then((s) => live && setScript(s))
-      .catch((e) => live && setError(message(e)))
+      .catch((e) => {
+        if (!live) return
+        setError(message(e))
+        setScriptFailed(true)
+      })
     return () => {
       live = false
     }
-  }, [step, serverName, script])
+  }, [recheck, step, serverName, script, scriptTry])
+
+  const retryScript = () => {
+    setError(null)
+    setScriptFailed(false)
+    setScriptTry((n) => n + 1)
+  }
 
   const act = async (call: () => Promise<void>) => {
     setBusy(true)
@@ -106,25 +140,43 @@ export function AddServerWizard({ resume, onChanged }: { resume?: DeployServer |
   const check = () =>
     void act(async () => {
       if (!server) return
+      setConfirmFailed(null)
       setFingerprint(await deployerApi.scan(server.name))
       setStep(3)
       onChanged()
     })
 
-  const matches = () =>
-    void act(async () => {
-      if (!server || !fingerprint) return
+  const matches = async () => {
+    if (!server || !fingerprint) return
+    setBusy(true)
+    setError(null)
+    setConfirmFailed(null)
+    try {
       const row = await deployerApi.confirm(server.name, fingerprint)
       setServer(row)
       setInfo(row.info ?? null)
       setStep(4)
+    } catch (e) {
+      setError(message(e))
+      setConfirmFailed(setupUnfinished(e) ? 'unfinished' : 'other')
+    } finally {
+      setBusy(false)
       onChanged()
-    })
+    }
+  }
 
   const doesNot = () => {
     setFingerprint(null)
+    setConfirmFailed(null)
     setStep(2)
     setError(NOT_YOURS)
+  }
+
+  const backToScript = () => {
+    setConfirmFailed(null)
+    setError(null)
+    setFingerprint(null)
+    setStep(2)
   }
 
   const again = () => {
@@ -137,11 +189,12 @@ export function AddServerWizard({ resume, onChanged }: { resume?: DeployServer |
     setFingerprint(null)
     setInfo(null)
     setError(null)
+    setConfirmFailed(null)
   }
 
   const summary = (s: Step): string => {
     if (s === 1 && server) return `${server.name} — ${login(server.address, server.port)}`
-    if (s === 2) return 'Prepared as root'
+    if (s === 2) return recheck ? 'Re-checked' : 'Prepared as root'
     if (s === 3) return 'Host key checked'
     return ''
   }
@@ -149,7 +202,7 @@ export function AddServerWizard({ resume, onChanged }: { resume?: DeployServer |
   const head = (s: Step) => (
     <div className="deployed-step-h">
       <span className="deployed-step-n">{s}</span>
-      <span className="deployed-step-t">{TITLES[s]}</span>
+      <span className="deployed-step-t">{s === 2 && recheck ? 'The host key changed' : TITLES[s]}</span>
       {s < step && <span className="deployed-step-sum">{summary(s)}</span>}
     </div>
   )
@@ -200,15 +253,32 @@ export function AddServerWizard({ resume, onChanged }: { resume?: DeployServer |
                 </div>
               </div>
             )}
-            {s === step && s === 2 && (
+            {s === step && s === 2 && recheck && (
+              <div className="deployed-step-b">
+                <p className="deployed-warn">{KEY_CHANGED}</p>
+                <div className="settings-edit-actions">
+                  <button type="button" disabled={busy} onClick={check}>
+                    Check the connection
+                  </button>
+                </div>
+              </div>
+            )}
+            {s === step && s === 2 && !recheck && (
               <div className="deployed-step-b">
                 <p>
                   <strong>Log in to the server as root, the way you usually do.</strong> Then paste this script into
                   that root shell and run it.
                 </p>
                 <div className="deployed-cmd">
-                  <pre data-testid="setup-script">{script ?? 'Loading the script…'}</pre>
-                  {script !== null && <CopyButton text={script} label="Copy the setup script" />}
+                  <pre ref={scriptRef} data-testid="setup-script">
+                    {script ?? (scriptFailed ? 'The script did not load.' : 'Loading the script…')}
+                  </pre>
+                  {script !== null && <CopyButton text={script} label="Copy the setup script" target={scriptRef} />}
+                  {scriptFailed && (
+                    <button type="button" onClick={retryScript}>
+                      Retry
+                    </button>
+                  )}
                 </div>
                 <p className="settings-hint">
                   It creates the user team-ai (no sudo), installs what packages need, and lets TeamAI's key run only the
@@ -224,20 +294,27 @@ export function AddServerWizard({ resume, onChanged }: { resume?: DeployServer |
             )}
             {s === step && s === 3 && (
               <div className="deployed-step-b">
-                <p>TeamAI connected as team-ai. The server showed this host key:</p>
+                <p>The server answered with this host key:</p>
                 <code className="deployed-fp">{fingerprint}</code>
                 <p>
-                  To be sure it is your server, run this on the server, still logged in as root, and compare the
-                  SHA256 part it prints with the one above:
+                  To be sure it is your server, run this on the server as root and compare the SHA256 part it
+                  prints with the one above:
                 </p>
                 <div className="deployed-cmd">
-                  <pre data-testid="compare-command">{COMPARE_COMMAND}</pre>
-                  <CopyButton text={COMPARE_COMMAND} label="Copy the compare command" />
+                  <pre ref={compareRef} data-testid="compare-command">
+                    {COMPARE_COMMAND}
+                  </pre>
+                  <CopyButton text={COMPARE_COMMAND} label="Copy the compare command" target={compareRef} />
                 </div>
                 <div className="settings-edit-actions">
-                  <button type="button" disabled={busy} onClick={matches}>
+                  <button type="button" disabled={busy} onClick={() => void matches()}>
                     It matches
                   </button>
+                  {confirmFailed && (
+                    <button type="button" className="settings-ghost" disabled={busy} onClick={check}>
+                      Check again
+                    </button>
+                  )}
                   <button type="button" className="settings-ghost settings-danger" disabled={busy} onClick={doesNot}>
                     It doesn't
                   </button>
@@ -263,7 +340,18 @@ export function AddServerWizard({ resume, onChanged }: { resume?: DeployServer |
                 </div>
               </div>
             )}
-            {s === step && <Alert text={error} />}
+            {s === step && (
+              <Alert text={error}>
+                {s === 3 && confirmFailed === 'unfinished' && !recheck && (
+                  <div>
+                    If the script did not finish,{' '}
+                    <button type="button" className="deployed-link" onClick={backToScript}>
+                      go back to step 2
+                    </button>
+                  </div>
+                )}
+              </Alert>
+            )}
           </li>
         ))}
       </ol>
