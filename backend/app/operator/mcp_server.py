@@ -321,10 +321,11 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
         "deletes webhooks, in Settings.", _schema(), False),
     "build_package": (
         "Package this workflow: check it can run headless, freeze its saved version and build a "
-        "versioned archive inside TeamAI. Nothing outside TeamAI changes and no approval is needed. "
-        "webhook: the name of one of this workflow's webhooks, for a package that takes posts. "
-        "Returns the package record, or the problems that keep the workflow from being packaged. "
-        "Deploying a package is the owner's.",
+        "versioned archive inside TeamAI. Nothing outside TeamAI changes and no approval is needed, "
+        "but it is refused in monitor mode. webhook: the name of a TeamAI webhook of this workflow to "
+        "tie the package to (the package serves a webhook of that name); left out, it is the "
+        "workflow's slug. Returns the package record, or the problems that keep the workflow from being "
+        "packaged. Deploying a package is the owner's.",
         _schema({"webhook": _STR}), True),
     "list_packages": (
         "This workflow's built packages (version, created_at) and the package instances: instances are "

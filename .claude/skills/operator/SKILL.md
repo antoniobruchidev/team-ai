@@ -640,7 +640,8 @@ and its recent posts with status, outcome and `run_id`. Open that run with `get_
 `build_package(webhook?)` checks this workflow and, if it can run headless on a server, freezes
 its saved version into a versioned archive. `list_packages` shows your built packages and says
 `"owner only"` for the instances. Building writes the archive inside TeamAI and changes nothing
-outside it, so it needs no approval. Deploying a package is the owner's: you never do it.
+outside it, so it needs no approval, but like `run_test` it is refused in monitor mode. Deploying
+a package is the owner's: you never do it.
 
 A package has no person and no owner's machine, so a workflow is refused with one line per
 problem, `<node path> (<type>): <reason>`. The reasons: it needs a person (Human input, Display,
@@ -648,7 +649,9 @@ Picker), it reaches the owner's machine or pods (Codespace, Docker or App servic
 video nodes, folder storage, the local model, a pod provider), code still waits for the owner's
 approval or is a draft, a node never runs because a box input is unwired, an agent step or box
 agent has no profile or a missing one, or an Operator node is wired in (unwire it). Fix them with
-your normal tools, then build again. The webhook, if given, is one of this workflow's webhooks.
+your normal tools, then build again. `webhook`, if given, names a TeamAI webhook of this workflow
+to tie the package to: the package serves a webhook of that name. Left out, it is the workflow's
+slug.
 
 In a package a Webhook post node sends to a destination the owner set up in Settings, and its
 posts go through a durable outbox that retries them. Agent steps and box agents run through the
