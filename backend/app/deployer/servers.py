@@ -78,11 +78,12 @@ def _ssh(state, row: dict, known_hosts: Path) -> SshTransport:
     return SshTransport(state.deploy_key, row["address"], row["port"], known_hosts)
 
 
-async def _info(transport) -> dict:
-    info = parse(await transport.run(["info"], timeout=INFO_TIMEOUT_S))
-    if not isinstance(info.get("helper"), int) or isinstance(info.get("helper"), bool):
+async def info(transport) -> dict:
+    """The deploy command's `info` answer through `transport`, checked for its helper version."""
+    answer = parse(await transport.run(["info"], timeout=INFO_TIMEOUT_S))
+    if not isinstance(answer.get("helper"), int) or isinstance(answer.get("helper"), bool):
         raise TransportError("the deploy command answered something else")
-    return info
+    return answer
 
 
 def _connected_state(info: dict) -> str:
@@ -125,7 +126,7 @@ async def confirm(state, name: str, fingerprint: str) -> tuple[dict, dict]:
         draft = pin.with_name(pin.name + ".draft")
         await asyncio.to_thread(write_known_hosts, draft, row["host_key"])
         try:
-            info = await _info(_ssh(state, row, draft))
+            answer = await info(_ssh(state, row, draft))
         except HostKeyChanged:
             draft.unlink(missing_ok=True)
             raise Conflict("the server's host key is not the one scanned: scan it again") from None
@@ -133,8 +134,8 @@ async def confirm(state, name: str, fingerprint: str) -> tuple[dict, dict]:
             draft.unlink(missing_ok=True)
             raise
         os.replace(draft, pin)
-        await state.run_store.deploy_server_update(name, state=_connected_state(info), helper=info["helper"])
-        return public_row(await _row(state, name)), info
+        await state.run_store.deploy_server_update(name, state=_connected_state(answer), helper=answer["helper"])
+        return public_row(await _row(state, name)), answer
 
 
 async def test(state, name: str) -> dict:
@@ -145,15 +146,15 @@ async def test(state, name: str) -> dict:
         if row["state"] in ("new", "scanned") or not pin_path(state, name).exists():
             raise Conflict("finish the setup first: scan and confirm the host key")
         try:
-            info = await _info(_ssh(state, row, pin_path(state, name)))
+            answer = await info(_ssh(state, row, pin_path(state, name)))
         except HostKeyChanged as exc:
             await state.run_store.deploy_server_update(name, state="host_key_changed")
             return {**public_row(await _row(state, name)), "error": str(exc)}
         except TransportError as exc:
             await state.run_store.deploy_server_update(name, state="unreachable")
             return {**public_row(await _row(state, name)), "error": str(exc)}
-        await state.run_store.deploy_server_update(name, state=_connected_state(info), helper=info["helper"])
-        return {**public_row(await _row(state, name)), "info": info}
+        await state.run_store.deploy_server_update(name, state=_connected_state(answer), helper=answer["helper"])
+        return {**public_row(await _row(state, name)), "info": answer}
 
 
 async def local_state() -> str:

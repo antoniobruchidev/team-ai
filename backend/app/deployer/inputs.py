@@ -1,8 +1,8 @@
 """What a deploy needs, checked before the owner is asked: the keys to paste, the destinations as the
 server will reach them, the package's port and health instance name, and the approval text.
 
-Keys pasted at deploy live only in memory for the operation: `DeployInputs.keys` is never stored,
-and neither its repr, an exception text nor the summary carries a key or a destination secret."""
+Keys pasted at deploy never pass through here: they travel only as the operation's own argument.
+Neither the repr of DeployInputs, an exception text nor the summary carries a destination secret."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import hashlib
 import ipaddress
 import socket
 import tarfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import yaml
@@ -23,7 +23,9 @@ from app.packager.build import ROOT, archive_path
 from app.packager.check import on_owner_machine
 
 FIRST_PORT = 7450
-_TAILNET = ipaddress.ip_network("100.64.0.0/10")
+LAST_PORT = 65535
+_TAILNET = [ipaddress.ip_network(n) for n in ("100.64.0.0/10", "fd7a:115c:a1e0::/48")]
+_HOOKS_PATH = "/hooks/"
 _TAILNET_SUFFIX = ".ts.net"
 _LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
 
@@ -47,25 +49,29 @@ class DeployInputs:
     instance: str
     hook_secret_new: bool
     address: str = ""  # the server's address as the owner set it; "this machine" for local
-    keys: dict[str, str] = field(default_factory=dict)  # pasted at approval; memory only, never stored
 
     def __repr__(self) -> str:
         return (f"DeployInputs(server={self.server!r}, slug={self.slug!r}, version={self.version}, "
                 f"keys_needed={self.keys_needed!r}, agent_providers={self.agent_providers!r}, "
                 f"destinations={sorted(self.destinations)!r}, port={self.port}, instance={self.instance!r}, "
-                f"hook_secret_new={self.hook_secret_new}, keys={sorted(self.keys)!r})")
+                f"hook_secret_new={self.hook_secret_new})")
 
     __str__ = __repr__
 
 
 async def server_info(state, server: str) -> dict:
     """The deploy command's `info` answer from `server`."""
-    return await servers._info(await servers.transport_for(state, server))
+    return await servers.info(await servers.transport_for(state, server))
 
 
 def manifest_keys(manifest: dict) -> set[str]:
     return ({f"provider:{p}" for p in manifest.get("providers") or []}
             | {f"secret:{s}" for s in manifest.get("secrets") or []})
+
+
+def running_keys(running: dict, agents_provider: str | None) -> set[str]:
+    """The keys the running version already has on its server: its manifest's, plus its agents'."""
+    return manifest_keys(running) | ({f"provider:{agents_provider}"} if agents_provider else set())
 
 
 def _has_agents(manifest: dict) -> bool:
@@ -93,7 +99,7 @@ def _on_tailnet(host: str) -> bool:
         ip = ipaddress.ip_address(host)
     except ValueError:
         return False
-    return ip.version == 4 and ip in _TAILNET
+    return any(ip.version == n.version and ip in n for n in _TAILNET)
 
 
 def _teamai_own(host: str, port: int | None, teamai_port: int) -> bool:
@@ -122,12 +128,17 @@ def instance_name(server: str, slug: str) -> str:
 
 async def deploy_inputs(state, server: str, slug: str, version: int, *,
                         agents_provider: str | None = None) -> DeployInputs:
+    """Everything a deploy of `slug` v`version` to `server` needs but the keys, or DeployRefused with
+    one line per problem. The port is only a proposal: Task 7's operation reserves it under the
+    server's lock and writes the deployment row before anything else can pick it."""
     record = await state.run_store.package_get(slug, version) if isinstance(version, int) and version >= 1 else None
     shipped = None
     if record is not None:
         shipped = await asyncio.to_thread(_shipped_providers, archive_path(state.settings.data_dir, slug, version))
-    if record is None or shipped is None:
+    if record is None:
         raise DeployRefused([f"package {slug} v{version}: no such build"])
+    if shipped is None:
+        raise DeployRefused([f"package {slug} v{version}: the build file cannot be read"])
     manifest = record["manifest"]
 
     local = server == servers.LOCAL
@@ -149,14 +160,15 @@ async def deploy_inputs(state, server: str, slug: str, version: int, *,
         url = dest["url"]
         if not local:
             parts, host, port = _split(url)
-            if parts is not None and host and _teamai_own(host, port, state.settings.port):
+            own = bool(host) and _teamai_own(host, port, state.settings.port)
+            if parts is not None and own and parts.path.startswith(_HOOKS_PATH):
                 if not teamai_url:
                     if not asked_teamai_url:
                         problems.append(f"server {server}: set TeamAI's address for this server first")
                         asked_teamai_url = True
                     continue
                 url = teamai_url.rstrip("/") + parts.path + (f"?{parts.query}" if parts.query else "")
-            elif on_owner_machine(url) and not (server_on_tailnet and _on_tailnet(host)):
+            elif (own or on_owner_machine(url)) and not (server_on_tailnet and _on_tailnet(host)):
                 problems.append(f"destination {name}: {host or '?'} is reachable only from this machine")
                 continue
         destinations[name] = {"url": url, "secret": dest["secret"]}
@@ -171,27 +183,32 @@ async def deploy_inputs(state, server: str, slug: str, version: int, *,
             problems.append(f"agents: provider {agents_provider} is not in the package's config/models.yaml")
         else:
             keys.add(f"provider:{agents_provider}")
+    existing = await state.run_store.deployment_get(server, slug)
+    instance = instance_name(server, slug)
+    ours = existing is not None and existing.get("instance") == instance
+    if not ours and await state.run_store.package_instance_get(instance) is not None:
+        problems.append(f"instance {instance} already exists for something else: rename the server or the package")
     if problems:
         raise DeployRefused(problems)
 
     try:
         info = await server_info(state, server)
     except (TransportError, ValueError) as exc:
-        raise DeployRefused([f"server {server}: {exc}"]) from None
+        text = str(exc)
+        raise DeployRefused([text if text.startswith(f"{server} ") else f"server {server}: {text}"]) from None
 
-    existing = await state.run_store.deployment_get(server, slug)
     if existing is not None and existing.get("port"):
         port = existing["port"]
     else:
         taken = set(await state.run_store.deploy_ports(server)) | set(info.get("ports_in_use") or [])
-        port = FIRST_PORT
-        while port in taken:
-            port += 1
+        port = next((p for p in range(FIRST_PORT, LAST_PORT + 1) if p not in taken), None)
+        if port is None:
+            raise DeployRefused([f"server {server}: no free port from {FIRST_PORT}"])
 
     return DeployInputs(
         server=server, slug=slug, version=version, manifest=manifest, keys_needed=sorted(keys),
         agent_providers=agent_providers, destinations=destinations, port=port,
-        instance=instance_name(server, slug),
+        instance=instance,
         hook_secret_new=state.deploy_secrets.get(f"{server}/{slug}") is None, address=address,
     )
 
@@ -208,8 +225,9 @@ def _list(items) -> str:
     return ", ".join(items) if items else "none"
 
 
-def summary(inp: DeployInputs, running: dict | None) -> str:
-    """The approval text, one fact per line. Names and hosts only: no value of any secret."""
+def summary(inp: DeployInputs, running: dict | None, running_agents_provider: str | None = None) -> str:
+    """The approval text, one fact per line. Names and hosts only: no value of any secret. `running`
+    is the manifest of the version on the server, `running_agents_provider` its agents' provider."""
     m = inp.manifest
     lines = [
         f"server: {inp.server} ({inp.address})" if inp.address else f"server: {inp.server}",
@@ -223,7 +241,7 @@ def summary(inp: DeployInputs, running: dict | None) -> str:
         lines.append(f"Changes from v{running.get('package_version', '?')}:")
         changes = []
         for label, old, new in (("nodes", _nodes(running), _nodes(m)), ("sites", _sites(running), _sites(m)),
-                                ("keys", manifest_keys(running), manifest_keys(m))):
+                                ("keys", running_keys(running, running_agents_provider), inp.keys_needed)):
             added = sorted(set(new) - set(old))
             removed = sorted(set(old) - set(new))
             if added:
