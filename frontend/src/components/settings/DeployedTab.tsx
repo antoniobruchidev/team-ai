@@ -365,7 +365,9 @@ export function DeployedTab() {
   }, [busy, loadDeployments])
 
   const onDeploy = (server: string) => setDialog({ server, mode: 'deploy' })
-  const connected = (server: string) => (servers ?? []).some((s) => s.name === server && s.state === 'connected')
+  // Reachable: connected, or connected with an old setup (the backend's USABLE).
+  const connected = (server: string) =>
+    (servers ?? []).some((s) => s.name === server && (s.state === 'connected' || s.state === 'setup_old'))
   const packagesOn = (server: string) =>
     deployments
       .filter((d) => d.server === server)
@@ -375,6 +377,7 @@ export function DeployedTab() {
           d={d}
           builds={builds}
           connected={connected(server)}
+          gone={servers !== null && !connected(server)}
           onChanged={loadDeployments}
           onUpdate={(row, version) => setDialog({ server: row.server, mode: 'update', slug: row.slug, version })}
         />

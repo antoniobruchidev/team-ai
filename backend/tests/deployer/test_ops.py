@@ -1077,3 +1077,60 @@ async def test_a_long_error_and_log_are_clipped_everywhere(env):
     assert len(value["error"]) <= TEXT_MAX
     [(_, line)] = env.state.escalations.lines
     assert len(line) <= TEXT_MAX + 100
+
+
+# ------------------------------------------------------------------------- forget (a server gone for good)
+
+async def test_forget_a_deployment_on_a_server_that_is_gone(env):
+    await _deployed(env)
+    env.state.webhook_secrets.set("inbox", "first-secret-value")
+    env.state.webhook_secrets.rotate("inbox", ["box/app"])
+    assert env.state.webhook_secrets.holding("box/app") == ["inbox"]
+    await env.store.deploy_server_update("box", state="unreachable")
+    await env.deployer.forget("box", "app")
+    assert await env.store.deployment_get("box", "app") is None
+    assert await env.store.package_instance_get("box-app") is None
+    assert env.state.package_secrets.get("box-app") is None
+    assert env.state.deploy_secrets.get("box/app") is None
+    assert env.state.webhook_secrets.holding("box/app") == []
+    assert env.host.calls == [] and not env.deployer.tasks  # the server is never contacted
+    assert await env.store.deploy_server_delete("box")  # the server can be forgotten now
+
+
+@pytest.mark.parametrize("server_state", ["connected", "setup_old"])
+async def test_forget_is_refused_while_the_server_answers(env, server_state):
+    await _deployed(env)
+    await env.store.deploy_server_update("box", state=server_state)
+    with pytest.raises(DeployRefused) as exc:
+        await env.deployer.forget("box", "app")
+    assert exc.value.problems == ["box is connected: use Remove"]
+    assert await env.store.deployment_get("box", "app") is not None
+
+
+async def test_forget_is_refused_while_an_operation_runs_and_needs_a_row(env):
+    await _deployed(env)
+    await env.store.deploy_server_update("box", state="unreachable")
+    await env.store.deployment_update("box", "app", state="updating")
+    with pytest.raises(OperationRunning):
+        await env.deployer.forget("box", "app")
+    with pytest.raises(O.NotDeployed):
+        await env.deployer.forget("box", "other")
+
+
+async def test_forget_on_this_machine_only_when_it_is_not_set_up(env, monkeypatch):
+    await _build(env, _manifest())
+    await env.store.deployment_put({
+        "server": "local", "slug": "app", "version": 1, "previous": None, "port": 7450,
+        "listen_tailnet": False, "instance": None, "agents": None, "state": "failed",
+        "step": "checking", "error": "x", "log": [], "healthy_version": None})
+    answer = {"state": "connected"}
+
+    async def local_state():
+        return answer["state"]
+
+    monkeypatch.setattr(servers, "local_state", local_state)
+    with pytest.raises(DeployRefused):
+        await env.deployer.forget("local", "app")
+    answer["state"] = "new"
+    await env.deployer.forget("local", "app")
+    assert await env.store.deployment_get("local", "app") is None

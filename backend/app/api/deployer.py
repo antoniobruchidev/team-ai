@@ -292,6 +292,20 @@ async def start(server: str, slug: str, request: Request, p: Principal = Depends
     return await _service(request, server, slug, "start")  # resumes only what was approved
 
 
+@router.post("/{server}/{slug}/forget")
+async def forget(server: str, slug: str, request: Request, p: Principal = Depends(require_owner)) -> dict:
+    """Stop tracking a deployment whose server is gone for good; the server is never contacted."""
+    try:
+        await request.app.state.deployer.forget(server, slug)
+    except (S.NotFound, NotDeployed):
+        raise HTTPException(404, f"{slug} is not deployed on {server}") from None
+    except OperationRunning as exc:
+        raise HTTPException(409, str(exc)) from None
+    except DeployRefused as exc:
+        raise HTTPException(409, "; ".join(exc.problems)) from None
+    return {"forgotten": f"{server}/{slug}"}
+
+
 @router.get("/{server}/{slug}/size")
 async def size(server: str, slug: str, request: Request, p: Principal = Depends(require_owner)) -> dict:
     """The bytes of stored data a remove would delete, read from the server: the owner's confirmation shows it."""

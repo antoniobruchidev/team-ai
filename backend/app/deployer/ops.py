@@ -744,6 +744,30 @@ class Deployer:
         await store.deployment_delete(server, slug)
         return True, None, n
 
+    async def forget(self, server: str, slug: str) -> None:
+        """The owner's way out when the server is gone for good: TeamAI stops tracking the
+        deployment (its row, health instance, webhook secret and rotation grace) without contacting
+        the server. Refused while the server answers (Remove is the way then) or an operation runs."""
+        store = self.state.run_store
+        async with self._lock(server):
+            row = await store.deployment_get(server, slug)
+            if row is None:
+                raise NotDeployed(server, slug)
+            if row["state"] in RUNNING:
+                raise OperationRunning(server, slug)
+            if server == servers.LOCAL:
+                answers = await servers.local_state() == "connected"
+            else:
+                srow = await store.deploy_server_get(server)
+                answers = srow is not None and srow["state"] in servers.USABLE
+            if answers:
+                raise DeployRefused([f"{server} is connected: use Remove"])
+            if row.get("instance"):
+                await delete_instance(self.state, row["instance"])
+            self.state.deploy_secrets.delete(f"{server}/{slug}")
+            self.state.webhook_secrets.forget(f"{server}/{slug}")
+            await store.deployment_delete(server, slug)
+
     # --------------------------------------------------------------------- stop, start and reads
 
     async def _service(self, server: str, slug: str, verb: str, busy: str, end_state: str) -> dict:

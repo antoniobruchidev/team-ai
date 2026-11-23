@@ -3,6 +3,7 @@ approves with the keys; the keys reach the Deployer and nowhere else. The host i
 command of test_ops."""
 
 import asyncio
+import functools
 import logging
 from types import SimpleNamespace
 
@@ -554,3 +555,17 @@ def test_size_answers_502_when_the_server_does_not_answer(client, env, rec, monk
     monkeypatch.setattr(rec, "size", size)
     r = client.get(f"/api/deployer/box/{SLUG}/size")
     assert r.status_code == 502 and r.json()["detail"] == "box did not answer"
+
+
+def test_forget_a_deployment_is_the_owners_and_only_off_a_gone_server(client, operator, env):
+    _deployed(env)
+    url = f"/api/deployer/box/{SLUG}/forget"
+    assert operator.post(url).status_code == 403
+    r = client.post(url)
+    assert r.status_code == 409 and r.json()["detail"] == "box is connected: use Remove"
+    env.call(functools.partial(env.state.run_store.deploy_server_update, "box", state="unreachable"))
+    assert client.post(url).status_code == 200
+    assert client.get("/api/deployer/deployments").json() == []
+    assert client.post(url).status_code == 404
+    assert client.post(f"/api/deployer/BAD/{SLUG}/forget").status_code == 404
+    assert env.host.calls == []

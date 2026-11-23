@@ -429,6 +429,9 @@ export const deployOpsApi = {
   remove: (server: string, slug: string) => request<Proposal>('POST', '/api/deployer/remove', { server, slug }),
   stop: (server: string, slug: string) => request<unknown>('POST', `/api/deployer/${enc(server)}/${enc(slug)}/stop`),
   start: (server: string, slug: string) => request<unknown>('POST', `/api/deployer/${enc(server)}/${enc(slug)}/start`),
+  /** Stops tracking a deployment whose server is gone for good; the server is never contacted. */
+  forget: (server: string, slug: string) =>
+    request<{ forgotten: string }>('POST', `/api/deployer/${enc(server)}/${enc(slug)}/forget`),
   runs: (server: string, slug: string) =>
     request<{ runs: DeployRun[]; truncated?: boolean }>('GET', `/api/deployer/${enc(server)}/${enc(slug)}/runs`),
   run: (server: string, slug: string, runId: string) =>

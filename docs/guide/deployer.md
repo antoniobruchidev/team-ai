@@ -90,7 +90,9 @@ Press `Push and restart`. A stopped package stays stopped.
 
 ### Stop, start, remove
 
-`Stop` and `Start` are yours alone: the Operator cannot press them. A failed package can be started again if it was stopped by an interrupted stop or start and is still on its healthy version. `Remove` shows how much data it deletes (the service, the package and its stored data, and the health instance) and asks you to confirm with `Remove package`. `Forget` on a server drops it and its pinned host key from TeamAI; the user `team-ai` and anything on the server stay there.
+`Stop` and `Start` are yours alone: the Operator cannot press them. A failed package can be started again if it was stopped by an interrupted stop or start and is still on its healthy version. `Remove` shows how much data it deletes (the service, the package and its stored data, and the health instance) and asks you to confirm with `Remove package`. `Forget` on a server drops it and its pinned host key from TeamAI; the user `team-ai` and anything on the server stay there. `Forget` on a server is refused while it has deployments: remove them first.
+
+**A server gone for good.** `Remove` needs the server to answer. When a server is not connected (it was shut down, wiped or lost), each of its packages offers `Forget this deployment` instead. It asks "Forget <slug> on <server>? TeamAI stops tracking it and does not contact the server. If the server comes back, the package may still be running there." Confirm with `Forget`: TeamAI drops the row, its health instance, its webhook secret and any old webhook secret it still accepted from it, and contacts nothing. Once a server has no deployments left, you can `Forget` the server too. Only you can forget a deployment; the Operator cannot.
 
 ### Runs
 
@@ -109,7 +111,7 @@ Deploy, update, settings push and remove need your approval when the Operator as
 - See your servers by **name and state only, never their addresses**, and its own workflow's deployments (`list_servers`, `list_deployments`).
 - Read the recent runs of a deployed package of its own workflow and the events of a run (`deployment_runs`, `deployment_run`): the newest 50 runs, a run's last 500 events, and only for a package that is deployed. A local read first asks the machine again if its last answer is older than 30 seconds.
 - Ask to deploy, update, push settings to or remove a package of its own workflow (`propose_deploy`, `propose_update`, `propose_settings_push`, `propose_remove`). Each waits for your approval.
-- Reasons it reads, such as a rejection or a failed run's error, have server addresses replaced by server names.
+- Reasons it reads, such as a rejection or a failed run's error, have server addresses replaced by server names, and any other IP address (a tailnet address in a log line, say) by `<address>`. Your own views show them as they are.
 
 It never gets TeamAI's SSH key, the keys you paste or the connection, and it cannot stop or start a package.
 

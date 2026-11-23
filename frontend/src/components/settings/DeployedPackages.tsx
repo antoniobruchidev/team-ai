@@ -177,17 +177,20 @@ export function PackageRow({
   onChanged,
   onUpdate,
   connected = false,
+  gone = false,
 }: {
   d: Deployment
   builds: PackageBuild[]
   /** Its server answers (connected): only then is its last run read. */
   connected?: boolean
+  /** Its server does not answer (known, not just unloaded): Forget this deployment is offered. */
+  gone?: boolean
   onChanged: () => Promise<void> | void
   onUpdate: (d: Deployment, version: number) => void
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [panel, setPanel] = useState<'runs' | 'push' | 'remove' | null>(null)
+  const [panel, setPanel] = useState<'runs' | 'push' | 'remove' | 'forget' | null>(null)
   const [size, setSize] = useState<string | null>(null)
   const [secret, setSecret] = useState<string | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
@@ -236,7 +239,7 @@ export function PackageRow({
       setBusy(false)
     }
   }
-  const toggle = (p: 'runs' | 'push' | 'remove') => setPanel(panel === p ? null : p)
+  const toggle = (p: 'runs' | 'push' | 'remove' | 'forget') => setPanel(panel === p ? null : p)
   const askRemove = () => {
     toggle('remove')
     setSize(null)
@@ -338,6 +341,17 @@ export function PackageRow({
         <button type="button" className="settings-ghost settings-danger" disabled={busy || running} onClick={askRemove}>
           Remove
         </button>
+        {gone && (
+          <button
+            type="button"
+            className="settings-ghost settings-danger"
+            aria-pressed={panel === 'forget'}
+            disabled={busy || running}
+            onClick={() => toggle('forget')}
+          >
+            Forget this deployment
+          </button>
+        )}
       </div>
       {copied && <div className="settings-hint" role="status">{copied}</div>}
       {secret !== null && <code className="deployed-fp">{secret}</code>}
@@ -355,6 +369,27 @@ export function PackageRow({
             }
           >
             Remove package
+          </button>
+          <button type="button" className="settings-ghost" onClick={() => setPanel(null)}>
+            Cancel
+          </button>
+        </div>
+      )}
+      {panel === 'forget' && gone && (
+        <div className="settings-hint deployed-warn">
+          Forget {d.slug} on {d.server}? TeamAI stops tracking it and does not contact the server. If the server comes
+          back, the package may still be running there.{' '}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void act(async () => {
+                await deployOpsApi.forget(d.server, d.slug)
+                setPanel(null)
+              })
+            }
+          >
+            Forget
           </button>
           <button type="button" className="settings-ghost" onClick={() => setPanel(null)}>
             Cancel

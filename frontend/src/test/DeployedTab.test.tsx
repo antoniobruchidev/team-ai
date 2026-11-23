@@ -28,6 +28,7 @@ vi.mock('../api/client', async (importOriginal) => {
       hookSecret: vi.fn(),
       size: vi.fn(),
       approve: vi.fn(),
+      forget: vi.fn(),
     },
     deployerApi: {
       servers: vi.fn(),
@@ -487,6 +488,37 @@ describe('Deployed packages', () => {
     const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
     expect(pkg.getByText('failed at installing')).toBeInTheDocument()
     expect(pkg.getByText('at installing: the disk is full')).toBeInTheDocument()
+  })
+
+  it('forgets a deployment on a server that is gone, only after confirmation', async () => {
+    vi.mocked(deployerApi.servers).mockResolvedValue([{ ...BOX, state: 'unreachable' }, LOCAL] as never)
+    vi.mocked(deployOpsApi.deployments).mockResolvedValueOnce([DEP] as never).mockResolvedValue([])
+    vi.mocked(deployOpsApi.forget).mockResolvedValue({ forgotten: 'box/flow' })
+    render(<DeployedTab />)
+    const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+    await userEvent.click(pkg.getByRole('button', { name: 'Forget this deployment' }))
+    expect(
+      pkg.getByText(
+        'Forget flow on box? TeamAI stops tracking it and does not contact the server. If the server comes back, the package may still be running there.',
+        { exact: false },
+      ),
+    ).toBeInTheDocument()
+    expect(deployOpsApi.forget).not.toHaveBeenCalled()
+    await userEvent.click(pkg.getByRole('button', { name: 'Forget' }))
+    expect(deployOpsApi.forget).toHaveBeenCalledWith('box', 'flow')
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Package flow on box' })).toBeNull())
+  })
+
+  it('offers no Forget while the server is connected or still loading', async () => {
+    vi.mocked(deployOpsApi.deployments).mockResolvedValue([DEP] as never)
+    render(<DeployedTab />)
+    const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+    expect(pkg.queryByRole('button', { name: 'Forget this deployment' })).toBeNull()
+    cleanup()
+    vi.mocked(deployerApi.servers).mockResolvedValue([{ ...BOX, state: 'setup_old' }, LOCAL] as never)
+    render(<DeployedTab />)
+    const old = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+    expect(old.queryByRole('button', { name: 'Forget this deployment' })).toBeNull()
   })
 
   it('stops a running package with no confirmation', async () => {
