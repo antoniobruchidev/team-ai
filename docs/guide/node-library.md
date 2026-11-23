@@ -44,6 +44,10 @@ Optionally set the node's `buttons` config (e.g. `["previous", "next"]`). The wi
 
 `webhook_input` (Webhook input) has one output, `body` (json). In a run started by a signed post to a webhook, `body` is the posted body. In any other run it is the node's `sample` setting, so set `sample` to a realistic body to test the flow. The node must sit at the top level of the workflow, not inside a box or group, and a workflow may have only one. See [Webhooks](webhooks.md).
 
+## Webhook post node
+
+`webhook_post` (Webhook post) has one input, `body` (json), and one output, `reply` (json). Its `destination` setting names a destination: an address and a secret kept in `Settings → Webhooks`, not in the workflow. The node sends the body signed to it and outputs the reply. In a package the same name is looked up in the package's own `destinations.json`, and the post is queued and sent from there, so `reply` is `{"queued": "<post id>"}`. See [Webhooks](webhooks.md) and [Packages](packages.md).
+
 ## Codespace node
 
 A built-in node (family `code`) that starts a throwaway GitHub Codespace on a ref, runs its `commands` there in order, optionally starts a `serve` command and returns a `result` (status, per-command exit code and output tail, and the port's URL), then deletes the Codespace. It is a `write` node: it waits for your approval, and changing its commands or serve settings asks again. Settings, billing and setup are on the [Codespaces](codespaces.md) page.

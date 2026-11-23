@@ -262,6 +262,8 @@ To build a whole feature (design, plan, then a cloud build that ends in a pull r
 
 To let another program start a workflow with a signed post, see `docs/guide/webhooks.md`.
 
+To freeze a workflow into a package that runs on a server without TeamAI, see `docs/guide/packages.md`.
+
 To run commands or a preview of a pull request in a GitHub Codespace, or to build in one, see `docs/guide/codespaces.md`.
 
 ## Licence
