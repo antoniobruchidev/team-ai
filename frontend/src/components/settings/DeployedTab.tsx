@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState } from 'react'
-import { deployerApi } from '../../api/client'
-import type { DeployListener, DeployServer } from '../../types'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { api, deployOpsApi, deployerApi } from '../../api/client'
+import type { Deployment, DeployListener, DeployServer, PackageBuild } from '../../types'
 import { AddServerWizard, login } from './AddServerWizard'
+import { DeployDialog } from './DeployDialog'
+import { PackageRow, isRunning } from './DeployedPackages'
 import { message } from './WebhooksTab'
 
 const LOCAL = 'local'
@@ -28,11 +30,13 @@ function ServerRow({
   onChanged,
   onContinue,
   onDeploy,
+  children,
 }: {
   server: DeployServer
   onChanged: () => Promise<void>
   onContinue: (s: DeployServer) => void
   onDeploy?: (name: string) => void
+  children?: ReactNode
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -80,7 +84,7 @@ function ServerRow({
             type="button"
             className="settings-ghost"
             disabled={busy || !onDeploy || server.state !== 'connected'}
-            title={server.state !== 'connected' ? 'Finish the setup first' : onDeploy ? undefined : 'comes with the packages list'}
+            title={server.state !== 'connected' ? 'Finish the setup first' : undefined}
             onClick={() => onDeploy?.(server.name)}
           >
             Deploy…
@@ -150,12 +154,23 @@ function ServerRow({
             {error}
           </div>
         )}
+        {children}
       </div>
     </section>
   )
 }
 
-function LocalRow({ state, onChanged }: { state: string; onChanged: () => Promise<void> }) {
+function LocalRow({
+  state,
+  onChanged,
+  onDeploy,
+  children,
+}: {
+  state: string
+  onChanged: () => Promise<void>
+  onDeploy?: (name: string) => void
+  children?: ReactNode
+}) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [output, setOutput] = useState<string | null>(null)
@@ -194,12 +209,22 @@ function LocalRow({ state, onChanged }: { state: string; onChanged: () => Promis
           </div>
         </div>
       )}
+      {ready && onDeploy && (
+        <div className="settings-prov-b">
+          <div className="settings-edit-actions">
+            <button type="button" className="settings-ghost" onClick={() => onDeploy(LOCAL)}>
+              Deploy…
+            </button>
+          </div>
+        </div>
+      )}
       {output && <pre className="deployed-output">{output}</pre>}
       {error && (
         <div className="settings-err deployed-alert" role="alert">
           <pre className="deployed-output">{error}</pre>
         </div>
       )}
+      {children && <div className="settings-prov-b">{children}</div>}
     </section>
   )
 }
@@ -289,14 +314,28 @@ function ListenerBlock() {
   )
 }
 
-/** Settings → Deployed: the servers TeamAI deploys to, this machine, the listener, and Add a server.
- * Owner-only: every route behind it is the owner's, and only the owner sees an address. */
-export function DeployedTab({ onDeploy }: { onDeploy?: (server: string) => void } = {}) {
+const POLL_MS = 2_000
+
+type DialogFor = { server: string; mode: 'deploy' | 'update'; slug?: string; version?: number }
+
+/** Settings → Deployed: the servers TeamAI deploys to with their packages, this machine, the listener, and
+ * Add a server. Owner-only: every route behind it is the owner's, and only the owner sees an address. */
+export function DeployedTab() {
   const [servers, setServers] = useState<DeployServer[] | null>(null)
+  const [deployments, setDeployments] = useState<Deployment[]>([])
+  const [builds, setBuilds] = useState<PackageBuild[]>([])
   const [error, setError] = useState<string | null>(null)
   const [resume, setResume] = useState<DeployServer | null>(null)
   const [wizardKey, setWizardKey] = useState(0)
+  const [dialog, setDialog] = useState<DialogFor | null>(null)
 
+  const loadDeployments = useCallback(async () => {
+    try {
+      setDeployments(await deployOpsApi.deployments())
+    } catch (e) {
+      setError(message(e))
+    }
+  }, [])
   const load = useCallback(async () => {
     try {
       setServers(await deployerApi.servers())
@@ -304,11 +343,40 @@ export function DeployedTab({ onDeploy }: { onDeploy?: (server: string) => void 
     } catch (e) {
       setError(message(e))
     }
-  }, [])
+    await loadDeployments()
+    try {
+      setBuilds(await api.packages())
+    } catch {
+      setBuilds([]) // no newer-build chips; the rows still show
+    }
+  }, [loadDeployments])
   useEffect(() => {
     void load()
   }, [load])
 
+  // While an operation runs, its row shows each step: poll until none does.
+  const busy = deployments.some((d) => isRunning(d.state))
+  useEffect(() => {
+    if (!busy) return
+    const every = setInterval(() => void loadDeployments(), POLL_MS)
+    return () => clearInterval(every)
+  }, [busy, loadDeployments])
+
+  const onDeploy = (server: string) => setDialog({ server, mode: 'deploy' })
+  const packagesOn = (server: string) =>
+    deployments
+      .filter((d) => d.server === server)
+      .map((d) => (
+        <PackageRow
+          key={`${d.server}/${d.slug}`}
+          d={d}
+          builds={builds}
+          onChanged={loadDeployments}
+          onUpdate={(row, version) => setDialog({ server: row.server, mode: 'update', slug: row.slug, version })}
+        />
+      ))
+
+  const localPackages = packagesOn(LOCAL)
   const remote = (servers ?? []).filter((s) => s.name !== LOCAL)
   const local = (servers ?? []).find((s) => s.name === LOCAL)
   const continueSetup = (s: DeployServer) => {
@@ -336,10 +404,16 @@ export function DeployedTab({ onDeploy }: { onDeploy?: (server: string) => void 
           </div>
           {servers && remote.length === 0 && <div className="settings-none">No servers yet: add one with the steps on the right.</div>}
           {remote.map((s) => (
-            <ServerRow key={s.name} server={s} onChanged={load} onContinue={continueSetup} onDeploy={onDeploy} />
+            <ServerRow key={s.name} server={s} onChanged={load} onContinue={continueSetup} onDeploy={onDeploy}>
+              {packagesOn(s.name)}
+            </ServerRow>
           ))}
           <h3>This machine</h3>
-          {servers && <LocalRow state={local?.state ?? 'new'} onChanged={load} />}
+          {servers && (
+            <LocalRow state={local?.state ?? 'new'} onChanged={load} onDeploy={onDeploy}>
+              {localPackages.length ? localPackages : null}
+            </LocalRow>
+          )}
           <h3>Reaching TeamAI from outside</h3>
           <ListenerBlock />
         </div>
@@ -347,6 +421,20 @@ export function DeployedTab({ onDeploy }: { onDeploy?: (server: string) => void 
           <AddServerWizard key={wizardKey} resume={resume} onChanged={() => void load()} />
         </div>
       </div>
+      {dialog && (
+        <DeployDialog
+          key={`${dialog.server}/${dialog.mode}/${dialog.slug ?? ''}`}
+          server={dialog.server}
+          mode={dialog.mode}
+          slug={dialog.slug}
+          version={dialog.version}
+          onClose={() => setDialog(null)}
+          onDone={() => {
+            setDialog(null)
+            void loadDeployments()
+          }}
+        />
+      )}
     </div>
   )
 }

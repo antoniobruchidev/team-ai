@@ -555,7 +555,7 @@ export interface LibraryVersionFull {
 export interface Proposal {
   id: number
   workflow_slug: string
-  kind: 'code' | 'node' | 'master' | 'limits' | 'registry' | 'sites' | 'group' | 'service_stop' | 'box_agent' | 'profile'
+  kind: 'code' | 'node' | 'master' | 'limits' | 'registry' | 'sites' | 'group' | 'service_stop' | 'box_agent' | 'profile' | DeployProposalKind
   body: {
     /** Absent on a limits or registry proposal. */
     case?: ProposalCase
@@ -981,4 +981,92 @@ export interface DeployListener {
 export interface LocalSetupResult {
   ok: boolean
   output: string
+}
+
+// ---------------------------------------------------------------- deployer: packages (Settings → Deployed)
+
+/** A deployment's state; the `…ing` ones are an operation running now. */
+export type DeploymentState =
+  | 'deploying'
+  | 'updating'
+  | 'pushing'
+  | 'removing'
+  | 'stopping'
+  | 'starting'
+  | 'deployed'
+  | 'stopped'
+  | 'failed'
+
+/** A row of `GET /api/deployer/deployments`: a package on a server (`local` is this machine). */
+export interface Deployment {
+  server: string
+  slug: string
+  version: number
+  previous: number | null
+  port: number | null
+  listen_tailnet: boolean | number
+  instance: string | null
+  agents: { provider: string; model?: string | null } | null
+  state: DeploymentState | string
+  /** The step an operation is at (`copying`, `waiting for the first heartbeat`…). */
+  step: string | null
+  /** Why it failed; on a deployed row, a note (a version not removed, a rollback). */
+  error: string | null
+  /** The service's last log lines, kept when it failed. */
+  log: string[]
+  updated_at: number
+  /** The last version that sent a heartbeat. */
+  healthy_version: number | null
+  health: PackageInstance | null
+  /** The owner's: webhooks whose old secret this deployment still holds (accepted until a push sends it the new one). */
+  held?: string[]
+}
+
+/** What the deploy dialog shows before a deploy or an update. */
+export interface DeployPreview {
+  summary: string
+  keys_needed: string[]
+  /** The providers the package's agents may use; empty when it has no agent steps or box agents. */
+  agent_providers: string[]
+  problems: string[]
+}
+
+export interface DeployAgentsChoice {
+  provider: string
+  model?: string | null
+}
+
+/** One run of a deployed package, read from its server. */
+export interface DeployRun {
+  id: string
+  start: number | null
+  end: number | null
+  status: string
+  error: string | null
+}
+
+/** One event of a deployed package's run. */
+export interface DeployRunEvent {
+  type?: string
+  node_id?: string | null
+  ts?: number
+  payload?: unknown
+  [key: string]: unknown
+}
+
+/** The deploy, update, settings push and remove proposals. */
+export type DeployProposalKind = 'deploy' | 'update' | 'settings_push' | 'remove'
+
+/** Their stored bodies: names only, never a key's value. */
+export interface DeployProposalBody {
+  server: string
+  version?: number
+  listen_tailnet?: boolean
+  agents_provider?: string | null
+  agents_model?: string | null
+  /** A settings push: the key names to paste. */
+  keys?: string[]
+  destinations?: boolean
+  rotate_hook?: boolean
+  from_version?: number | null
 }

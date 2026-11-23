@@ -1398,3 +1398,23 @@ img.dw-clip { object-fit: contain; }
   .deployed-cmd { flex-direction: column; align-items: stretch; }
 }
 /* ---------------------------------------------------------------- end Settings → Deployed */
+
+/* ---------------------------------------------------------------- Settings → Deployed: packages (deployer)
+   Its own block: package rows under each server, the deploy dialog, and the key fields shared with the
+   Proposals approval page. Labels sit above wide fields; long values wrap instead of scrolling. */
+.deployed-pkg { border-top: 1px dashed var(--line); padding: 8px 0 4px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.deployed-pkg-h { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.deployed-pkg .deployed-fp { white-space: pre-wrap; overflow-wrap: anywhere; }
+.deployed-dialog { width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow-y: auto; }
+.deployed-dialog select, .deployed-form select { width: 100%; box-sizing: border-box; }
+.deployed-summary { margin: 0; padding: 8px; background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; font: 12px ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow-y: auto; }
+.deployed-problems { margin: 0; padding-left: 18px; }
+.deployed-key { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; min-width: 0; }
+.deployed-key > label { color: var(--mut); font-size: 12px; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+.deployed-key .settings-secret-in input { width: 100%; }
+.deployed-check { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+.deployed-runs { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.deployed-run { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; text-align: left; background: none; border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; color: inherit; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
+.deployed-run-open { border-color: var(--acc); }
+.deployed-push { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+/* ---------------------------------------------------------------- end Settings → Deployed: packages */

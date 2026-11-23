@@ -37,6 +37,11 @@ Notable changes to TeamAI, in plain language. The format follows
   run the setup script once as root, compare its host key, connected), test
   or forget it, set up this machine, and turn on a listener for servers
   outside your tailnet.
+- Settings → Deployed deploys a built package to a server or this machine and
+  lists it there with its health: update it (a version that does not start is
+  rolled back on its own), stop, start, push settings, read its runs or remove
+  it. The keys you paste are never stored, and after you rotate a webhook's
+  secret a package posting to it keeps the old one until a push sends the new.
 
 ### Changed
 

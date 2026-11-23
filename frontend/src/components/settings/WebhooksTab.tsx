@@ -36,7 +36,7 @@ export function message(e: unknown): string {
 }
 
 /** A secret field the owner can reveal to check what they pasted. */
-function SecretInput({ id, label, value, placeholder, onChange }: {
+export function SecretInput({ id, label, value, placeholder, onChange }: {
   id: string
   label: string
   value: string

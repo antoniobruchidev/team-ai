@@ -292,6 +292,20 @@ async def start(server: str, slug: str, request: Request, p: Principal = Depends
     return await _service(request, server, slug, "start")  # resumes only what was approved
 
 
+@router.get("/{server}/{slug}/size")
+async def size(server: str, slug: str, request: Request, p: Principal = Depends(require_owner)) -> dict:
+    """The bytes of stored data a remove would delete, read from the server: the owner's confirmation shows it."""
+    state = request.app.state
+    if await state.run_store.deployment_get(server, slug) is None:
+        raise HTTPException(404, f"{slug} is not deployed on {server}")
+    try:
+        return {"data_bytes": await state.deployer.size(server, slug)}
+    except NotDeployed as exc:
+        raise HTTPException(404, str(exc)) from None
+    except (TransportError, ValueError) as exc:
+        raise HTTPException(502, str(exc)) from None
+
+
 async def _read_runs(request: Request, server: str, slug: str, run_id: str | None) -> dict:
     """The answer, and every refusal's text, with no server address in it."""
     state = request.app.state
@@ -332,7 +346,8 @@ async def deployments(request: Request, p: Principal = Depends(principal)) -> li
         if operator and row["slug"] != p.slug:
             continue
         health = await store.package_instance_get(row["instance"]) if row.get("instance") else None
-        out.append({**row, "health": health})
+        extra = {} if operator else {"held": request.app.state.webhook_secrets.holding(f"{row['server']}/{row['slug']}")}
+        out.append({**row, "health": health, **extra})
     if operator:
         rows = await store.deploy_servers_list()
         out = [{**r, "error": S.hide_in(r["error"], rows), "log": S.hide_in(r["log"], rows)} for r in out]
@@ -385,7 +400,9 @@ async def preview(server: str, slug: str, version: int, request: Request, agents
         if row is not None and row["state"] in ("deployed", "stopped"):
             inp, text, keys = await update_plan(state, server, slug, version)
         else:
-            inp = await deploy_inputs(state, server, slug, version, agents_provider=agents_provider)
+            # Without a provider yet, the dialog still learns which it may choose (`agent_providers`).
+            inp = await deploy_inputs(state, server, slug, version, agents_provider=agents_provider,
+                                      agents_on_approval=agents_provider is None)
             text, keys = summary(inp, None), inp.keys_needed
     except DeployRefused as exc:
         return {"summary": "", "keys_needed": [], "agent_providers": [], "problems": exc.problems}

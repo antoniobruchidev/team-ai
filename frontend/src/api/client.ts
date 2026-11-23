@@ -400,3 +400,48 @@ export const deployerApi = {
   setListener: (enabled: boolean, port: number | null) =>
     request<DeployListener>('PUT', '/api/deployer/listener', port == null ? { enabled } : { enabled, port }),
 }
+
+// ---------------------------------------------------------------- deployer: packages (Settings → Deployed)
+import type { DeployAgentsChoice, Deployment, DeployPreview, DeployRun, DeployRunEvent } from '../types'
+
+/** The deployer's package operations. Pasted keys travel only in a request body, never in a URL. */
+export const deployOpsApi = {
+  deployments: () => request<Deployment[]>('GET', '/api/deployer/deployments'),
+  preview: (server: string, slug: string, version: number, agentsProvider?: string | null) =>
+    request<DeployPreview>(
+      'GET',
+      `/api/deployer/preview?server=${enc(server)}&slug=${enc(slug)}&version=${version}` +
+        (agentsProvider ? `&agents_provider=${enc(agentsProvider)}` : ''),
+    ),
+  /** One call: the owner's click is the approval. The operation then runs on its own; poll `deployments`. */
+  deploy: (body: {
+    server: string
+    slug: string
+    version: number
+    listen_tailnet: boolean
+    agents: DeployAgentsChoice | null
+    keys: Record<string, string>
+  }) => request<Proposal>('POST', '/api/deployer/deploy', body),
+  update: (body: { server: string; slug: string; version: number; keys: Record<string, string> }) =>
+    request<Proposal>('POST', '/api/deployer/update', body),
+  push: (body: { server: string; slug: string; keys: Record<string, string>; destinations: boolean; rotate_hook: boolean }) =>
+    request<Proposal>('POST', '/api/deployer/push', body),
+  remove: (server: string, slug: string) => request<Proposal>('POST', '/api/deployer/remove', { server, slug }),
+  stop: (server: string, slug: string) => request<unknown>('POST', `/api/deployer/${enc(server)}/${enc(slug)}/stop`),
+  start: (server: string, slug: string) => request<unknown>('POST', `/api/deployer/${enc(server)}/${enc(slug)}/start`),
+  runs: (server: string, slug: string) =>
+    request<{ runs: DeployRun[]; truncated?: boolean }>('GET', `/api/deployer/${enc(server)}/${enc(slug)}/runs`),
+  run: (server: string, slug: string, runId: string) =>
+    request<{ events: DeployRunEvent[]; truncated?: boolean }>(
+      'GET',
+      `/api/deployer/${enc(server)}/${enc(slug)}/runs/${enc(runId)}`,
+    ),
+  hookSecret: (server: string, slug: string) =>
+    request<{ secret: string }>('GET', `/api/deployer/${enc(server)}/${enc(slug)}/hook-secret`).then((r) => r.secret),
+  /** The bytes of stored data a remove deletes, read from the server. */
+  size: (server: string, slug: string) =>
+    request<{ data_bytes: number }>('GET', `/api/deployer/${enc(server)}/${enc(slug)}/size`).then((r) => r.data_bytes),
+  /** Approves a deploy, update or settings push proposal with the keys pasted on the page and the agents' choice. */
+  approve: (id: number, keys: Record<string, string>, agents: DeployAgentsChoice | null) =>
+    request<Proposal>('POST', `/api/proposals/${id}/approve`, agents ? { keys, agents } : { keys }),
+}

@@ -120,6 +120,10 @@ class WebhookSecrets:
         sent[holder] = mine
         self._write_grace(held, sent)
 
+    def holding(self, holder: str) -> list[str]:
+        """The webhooks whose older secret `holder` still holds: their grace is open for it."""
+        return sorted(name for name, by in self._grace()[0].items() if isinstance(by, dict) and by.get(holder))
+
     def forget(self, holder: str) -> None:
         """`holder` was removed: it holds no secret any more."""
         held, sent = self._grace()

@@ -464,3 +464,41 @@ def test_operator_submit_in_monitor_mode_is_403(client, operator, env, rec):
     env.call(env.state.run_store.set_operator_mode, SLUG, "monitor", "owner")
     r = _propose(operator, "deploy", server="box", version=1)
     assert r.status_code == 403 and r.json()["detail"]["error"] == "monitor_mode"
+
+
+def test_size_is_the_owners_read_of_the_data_a_remove_deletes(client, operator, env, rec):
+    assert client.get(f"/api/deployer/box/{SLUG}/size").status_code == 404  # not deployed
+    _deployed(env)
+    assert operator.get(f"/api/deployer/box/{SLUG}/size").status_code == 403
+    r = client.get(f"/api/deployer/box/{SLUG}/size")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"data_bytes": 4096}
+    assert rec.calls == []  # a read: nothing changes
+
+
+def test_deployments_name_the_webhooks_whose_old_secret_a_deployment_still_holds(client, operator, env, rec):
+    _deployed(env)
+    [row] = client.get("/api/deployer/deployments").json()
+    assert row["held"] == []
+    secrets = env.state.webhook_secrets
+    secrets.set("inbox", "first-secret-value")
+    secrets.rotate("inbox", [f"box/{SLUG}"])
+    secrets.set("other", "other-secret-value")
+    secrets.rotate("other", ["elsewhere/flow"])
+    [row] = client.get("/api/deployer/deployments").json()
+    assert row["held"] == ["inbox"]
+    [seen] = operator.get("/api/deployer/deployments").json()
+    assert "held" not in seen  # the owner's: another workflow's webhook names stay out
+
+
+def test_preview_lists_the_agent_providers_before_one_is_chosen(client, env, rec):
+    agents = {"steps": ["think"], "boxes": [], "profiles": [], "actions_offered": []}
+    env.call(_build, SimpleNamespace(state=env.state, store=env.state.run_store),
+             _manifest(version=2, slug=SLUG, providers=[], agents=agents), ("openai", "anthropic"))
+    body = client.get(f"/api/deployer/preview?server=box&slug={SLUG}&version=2").json()
+    assert body["problems"] == [] and sorted(body["agent_providers"]) == ["anthropic", "openai"]
+    assert "provider:anthropic" not in body["keys_needed"]
+    body = client.get(f"/api/deployer/preview?server=box&slug={SLUG}&version=2&agents_provider=anthropic").json()
+    assert body["problems"] == [] and "provider:anthropic" in body["keys_needed"]
+    body = client.get(f"/api/deployer/preview?server=box&slug={SLUG}&version=2&agents_provider=nope").json()
+    assert body["problems"] == ["agents: provider nope is not in the package's config/models.yaml"]

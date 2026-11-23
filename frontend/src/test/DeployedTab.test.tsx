@@ -11,6 +11,23 @@ vi.mock('../api/client', async (importOriginal) => {
       github: vi.fn().mockResolvedValue({ configured: false, repo: null, auth: 'subscription', error: null }),
       routineStatus: vi.fn().mockResolvedValue({ configured: false }),
       codespaces: vi.fn().mockResolvedValue({}),
+      packages: vi.fn(),
+      models: vi.fn(),
+    },
+    deployOpsApi: {
+      deployments: vi.fn(),
+      preview: vi.fn(),
+      deploy: vi.fn(),
+      update: vi.fn(),
+      push: vi.fn(),
+      remove: vi.fn(),
+      stop: vi.fn(),
+      start: vi.fn(),
+      runs: vi.fn(),
+      run: vi.fn(),
+      hookSecret: vi.fn(),
+      size: vi.fn(),
+      approve: vi.fn(),
     },
     deployerApi: {
       servers: vi.fn(),
@@ -28,7 +45,7 @@ vi.mock('../api/client', async (importOriginal) => {
   }
 })
 
-import { ApiError, deployerApi } from '../api/client'
+import { ApiError, api, deployOpsApi, deployerApi } from '../api/client'
 import { DeployedTab } from '../components/settings/DeployedTab'
 import { SettingsWindow } from '../components/settings/SettingsWindow'
 
@@ -46,6 +63,10 @@ beforeEach(() => {
   vi.mocked(deployerApi.servers).mockResolvedValue([BOX, LOCAL] as never)
   vi.mocked(deployerApi.listener).mockResolvedValue({ enabled: false, port: null, running: false })
   vi.mocked(deployerApi.setupScript).mockResolvedValue(SCRIPT)
+  for (const f of Object.values(deployOpsApi)) vi.mocked(f).mockReset()
+  vi.mocked(deployOpsApi.deployments).mockResolvedValue([])
+  vi.mocked(api.packages).mockResolvedValue([])
+  vi.mocked(api.models).mockResolvedValue({ providers: [], models: [] })
 })
 afterEach(() => {
   cleanup()
@@ -403,16 +424,158 @@ describe('AddServerWizard, fix round 1', () => {
     expect(wiz.queryByRole('alert')).toBeNull()
   })
 
-  it('Deploy… on a connected server says it comes with the packages list', async () => {
-    render(<DeployedTab />)
-    const row = within(await screen.findByRole('group', { name: 'Server box' }))
-    expect(row.getByRole('button', { name: 'Deploy…' })).toHaveAttribute('title', 'comes with the packages list')
-  })
 
   it('the listener chip shows … before it loads', async () => {
     vi.mocked(deployerApi.listener).mockReturnValue(new Promise(() => {}))
     render(<DeployedTab />)
     const block = within(await screen.findByRole('group', { name: 'Listener for servers' }))
     expect(block.getByText('…')).toBeInTheDocument()
+  })
+})
+
+const DEP = {
+  server: 'box', slug: 'flow', version: 1, previous: null, port: 7450, listen_tailnet: false, instance: 'box-flow',
+  agents: null, state: 'deployed', step: 'done', error: null, log: [], updated_at: 1763800000, healthy_version: 1,
+  health: { name: 'box-flow', slug: 'flow', version: 1, state: 'ok', created_at: 1, last_beat_at: 1763800100, last_ok_at: 1763800100 },
+  held: [],
+}
+const BUILD = (version: number) => ({ slug: 'flow', version, revision: version, built_at: 1, size: 10, manifest: { providers: ['openai'], secrets: ['TOKEN'] } })
+
+describe('Deployed packages', () => {
+  it('lists a package under its server with its version, a newer build, health and notes', async () => {
+    vi.mocked(api.packages).mockResolvedValue([BUILD(1), BUILD(2)] as never)
+    vi.mocked(deployOpsApi.deployments).mockResolvedValue([
+      { ...DEP, error: 'v0 was not removed: disk busy', held: ['inbox'] },
+      { ...DEP, server: 'local', slug: 'here', instance: 'local-here', health: null },
+    ] as never)
+    render(<DeployedTab />)
+    const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+    expect(pkg.getByText('v1')).toBeInTheDocument()
+    expect(pkg.getByText('v2 built')).toBeInTheDocument()
+    expect(pkg.getByText('healthy')).toBeInTheDocument()
+    expect(pkg.getByText('running')).toBeInTheDocument()
+    expect(pkg.getByText('v0 was not removed: disk busy')).toBeInTheDocument()
+    expect(pkg.getByText(/still accepts the old secret of webhook inbox/)).toBeInTheDocument()
+    for (const b of ['Update to v2', 'Runs', 'Stop', 'Remove', 'Settings push', 'Show webhook secret'])
+      expect(pkg.getByRole('button', { name: b })).toBeInTheDocument()
+    const local = within(screen.getByRole('group', { name: 'Package here on local' }))
+    expect(local.getByText('no heartbeat yet')).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'Server box' })).getByRole('group', { name: 'Package flow on box' })).toBeInTheDocument()
+  })
+
+  it('shows a failed row in words with its error and log lines, and Start refused verbatim', async () => {
+    vi.mocked(deployOpsApi.deployments).mockResolvedValue([
+      { ...DEP, state: 'failed', error: 'v1 failed at starting: exit 1', log: ['Traceback', 'boom'] },
+    ] as never)
+    vi.mocked(deployOpsApi.start).mockRejectedValue(new ApiError(422, { problems: ['box/flow failed: deploy or update it instead'] }))
+    render(<DeployedTab />)
+    const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+    expect(pkg.getByText('failed')).toBeInTheDocument()
+    expect(pkg.getByText('v1 failed at starting: exit 1')).toBeInTheDocument()
+    expect(pkg.getByText(/Traceback/)).toBeInTheDocument()
+    await userEvent.click(pkg.getByRole('button', { name: 'Start' }))
+    expect(await pkg.findByText('box/flow failed: deploy or update it instead')).toBeInTheDocument()
+    expect(deployOpsApi.start).toHaveBeenCalledWith('box', 'flow')
+  })
+
+  it('stops a running package with no confirmation', async () => {
+    vi.mocked(deployOpsApi.deployments).mockResolvedValue([DEP] as never)
+    vi.mocked(deployOpsApi.stop).mockResolvedValue({ active: false })
+    render(<DeployedTab />)
+    const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+    await userEvent.click(pkg.getByRole('button', { name: 'Stop' }))
+    expect(deployOpsApi.stop).toHaveBeenCalledWith('box', 'flow')
+  })
+
+  it('Remove shows the data size before it removes', async () => {
+    vi.mocked(deployOpsApi.deployments).mockResolvedValue([DEP] as never)
+    vi.mocked(deployOpsApi.size).mockResolvedValue(5_242_880)
+    vi.mocked(deployOpsApi.remove).mockResolvedValue({ id: 3, status: 'approved' } as never)
+    render(<DeployedTab />)
+    const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+    await userEvent.click(pkg.getByRole('button', { name: 'Remove' }))
+    expect(await pkg.findByText(/its stored data \(5\.0 MB\)/)).toBeInTheDocument()
+    expect(deployOpsApi.remove).not.toHaveBeenCalled()
+    await userEvent.click(pkg.getByRole('button', { name: 'Remove package' }))
+    expect(deployOpsApi.remove).toHaveBeenCalledWith('box', 'flow')
+  })
+
+  it('polls every 2 s while a row is running and stops when none is', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      vi.mocked(deployOpsApi.deployments)
+        .mockResolvedValueOnce([{ ...DEP, state: 'deploying', step: 'copying' }] as never)
+        .mockResolvedValueOnce([{ ...DEP, state: 'deploying', step: 'starting' }] as never)
+        .mockResolvedValue([DEP] as never)
+      render(<DeployedTab />)
+      const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+      expect(pkg.getByText('deploying: copying')).toBeInTheDocument()
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(await pkg.findByText('deploying: starting')).toBeInTheDocument()
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(await pkg.findByText('running')).toBeInTheDocument()
+      const n = vi.mocked(deployOpsApi.deployments).mock.calls.length
+      expect(n).toBe(3)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(vi.mocked(deployOpsApi.deployments).mock.calls.length).toBe(n)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("shows and copies the package's webhook secret", async () => {
+    vi.mocked(deployOpsApi.deployments).mockResolvedValue([DEP] as never)
+    vi.mocked(deployOpsApi.hookSecret).mockResolvedValue('hook-secret-value')
+    render(<DeployedTab />)
+    const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+    await userEvent.click(pkg.getByRole('button', { name: 'Show webhook secret' }))
+    expect(await pkg.findByText('hook-secret-value')).toBeInTheDocument()
+    await userEvent.click(pkg.getByRole('button', { name: 'Copy webhook secret' }))
+    expect(clipboard.writeText).toHaveBeenCalledWith('hook-secret-value')
+  })
+
+  it('opens the runs of a package and a run’s events', async () => {
+    vi.mocked(deployOpsApi.deployments).mockResolvedValue([DEP] as never)
+    vi.mocked(deployOpsApi.runs).mockResolvedValue({ runs: [{ id: 'run-abc123', start: 1763800000, end: 1763800010, status: 'failed', error: 'py: boom' }] })
+    vi.mocked(deployOpsApi.run).mockResolvedValue({ events: [{ type: 'node_failed', node_id: 'py', payload: { error: 'boom' } }] })
+    render(<DeployedTab />)
+    const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+    await userEvent.click(pkg.getByRole('button', { name: 'Runs' }))
+    await userEvent.click(await pkg.findByRole('button', { name: /run-abc123/ }))
+    expect(deployOpsApi.run).toHaveBeenCalledWith('box', 'flow', 'run-abc123')
+    expect(await pkg.findByText(/node_failed/)).toBeInTheDocument()
+  })
+
+  it('pushes settings with the keys it names, then empties them', async () => {
+    vi.mocked(api.packages).mockResolvedValue([BUILD(1)] as never)
+    vi.mocked(deployOpsApi.deployments).mockResolvedValue([DEP] as never)
+    vi.mocked(deployOpsApi.push).mockResolvedValue({ id: 4, status: 'approved' } as never)
+    render(<DeployedTab />)
+    const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+    await userEvent.click(pkg.getByRole('button', { name: 'Settings push' }))
+    const push = pkg.getByRole('button', { name: 'Push and restart' })
+    expect(push).toBeDisabled()
+    await userEvent.click(pkg.getByLabelText('Replace provider:openai'))
+    const field = pkg.getByLabelText('provider:openai')
+    expect(field).toHaveAttribute('type', 'password')
+    expect(push).toBeDisabled()
+    await userEvent.type(field, 'sk-new-key-9999')
+    await userEvent.click(pkg.getByLabelText('A new webhook secret'))
+    await userEvent.click(push)
+    expect(deployOpsApi.push).toHaveBeenCalledWith({
+      server: 'box', slug: 'flow', keys: { 'provider:openai': 'sk-new-key-9999' }, destinations: false, rotate_hook: true,
+    })
+    expect(pkg.queryByDisplayValue('sk-new-key-9999')).toBeNull()
+  })
+
+  it('Deploy… opens the deploy dialog for that server', async () => {
+    vi.mocked(api.packages).mockResolvedValue([BUILD(1)] as never)
+    vi.mocked(deployOpsApi.preview).mockResolvedValue({ summary: 'package: flow v1', keys_needed: [], agent_providers: [], problems: [] })
+    render(<DeployedTab />)
+    const row = within(await screen.findByRole('group', { name: 'Server box' }))
+    await userEvent.click(row.getByRole('button', { name: 'Deploy…' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Deploy to box' }))
+    expect(await dialog.findByText('package: flow v1')).toBeInTheDocument()
+    expect(deployOpsApi.preview).toHaveBeenCalledWith('box', 'flow', 1, null)
   })
 })
