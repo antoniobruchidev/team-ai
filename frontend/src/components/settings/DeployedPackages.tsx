@@ -30,7 +30,9 @@ const when = (ts: number | null | undefined) => (ts ? new Date(ts * 1000).toLoca
 
 function stateWords(d: Deployment): string {
   const words = STATE_WORDS[d.state] ?? d.state
-  return isRunning(d.state) && d.step && d.step !== 'done' ? `${words}: ${d.step}` : words
+  const step = d.step && d.step !== 'done' ? d.step : null
+  if (step && isRunning(d.state)) return `${words}: ${step}`
+  return step && d.state === 'failed' ? `failed at ${step}` : words
 }
 
 /** The key names a settings push may replace: the running version's providers and secrets, and its agents' provider. */

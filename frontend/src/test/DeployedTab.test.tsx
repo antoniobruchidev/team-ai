@@ -479,6 +479,16 @@ describe('Deployed packages', () => {
     expect(deployOpsApi.start).toHaveBeenCalledWith('box', 'flow')
   })
 
+  it('a failed row shows the step it failed at', async () => {
+    vi.mocked(deployOpsApi.deployments).mockResolvedValue([
+      { ...DEP, state: 'failed', step: 'installing', error: 'at installing: the disk is full' },
+    ] as never)
+    render(<DeployedTab />)
+    const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+    expect(pkg.getByText('failed at installing')).toBeInTheDocument()
+    expect(pkg.getByText('at installing: the disk is full')).toBeInTheDocument()
+  })
+
   it('stops a running package with no confirmation', async () => {
     vi.mocked(deployOpsApi.deployments).mockResolvedValue([DEP] as never)
     vi.mocked(deployOpsApi.stop).mockResolvedValue({ active: false })

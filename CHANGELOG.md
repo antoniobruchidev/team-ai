@@ -40,7 +40,7 @@ Notable changes to TeamAI, in plain language. The format follows
 - Settings → Deployed deploys a built package to a server or this machine and
   lists it there with its health: update it (a version that does not start is
   rolled back on its own), stop, start, push settings, read its runs or remove
-  it. The keys you paste are never stored, and after you rotate a webhook's
+  it. A package that failed shows the step it failed at. The keys you paste are never stored, and after you rotate a webhook's
   secret a package posting to it keeps the old one until a push sends the new,
   and its row says so.
 

@@ -296,13 +296,13 @@ async def test_deploy_without_heartbeat_fails_and_stops(env):
     env.host.beat = False
     row = await _deploy(env)
     assert env.host.verbs()[-3:] == ["switch", "stop", "logs"]
-    assert row["state"] == "failed" and row["error"] == "no heartbeat within 120 s"
+    assert row["state"] == "failed" and row["error"] == "at waiting for the first heartbeat: no heartbeat within 120 s"
     assert row["step"] == "waiting for the first heartbeat"
     assert row["log"] == ["log line one", "log line two"]
     assert "remove" not in env.host.verbs()  # files kept
     assert env.host.pkgs["app"].active is False
     assert env.state.wake.sent[0][2]["ok"] is False
-    assert env.state.escalations.lines == [("app", "deploy box/app v1: failed: no heartbeat within 120 s")]
+    assert env.state.escalations.lines == [("app", "deploy box/app v1: failed: at waiting for the first heartbeat: no heartbeat within 120 s")]
 
 
 async def test_retry_after_a_no_heartbeat_deploy(env):
@@ -340,7 +340,7 @@ async def test_connection_drop_mid_deploy_fails_with_step(env):
     env.host.on["install"] = drop
     row = await _deploy(env)
     assert row["state"] == "failed" and row["step"] == "installing"
-    assert row["error"] == "could not reach 192.0.2.10:22: Connection reset by peer"
+    assert row["error"] == "at installing: could not reach 192.0.2.10:22: Connection reset by peer"
     assert "settings" not in env.host.verbs()
     assert len(env.state.wake.sent) == 1 and len(env.state.escalations.lines) == 1
 
@@ -542,7 +542,7 @@ async def test_bot_down_and_multiline_errors(env):
     assert row["state"] == "failed" and len(env.state.wake.sent) == 1
     env.state.escalations.fail = False
     await _deploy(env)
-    assert env.state.escalations.lines == [("app", "deploy box/app v1: failed: line one line two")]
+    assert env.state.escalations.lines == [("app", "deploy box/app v1: failed: at writing settings: line one line two")]
 
 
 @pytest.mark.parametrize("fails, end", [(2, "failed"), (3, "deploying")])
@@ -922,7 +922,7 @@ async def test_keys_not_needed_are_neither_checked_nor_scrubbed(env):
     env.host.on["settings"] = fail
     row = await _deploy(env, keys={"provider:openai": KEY, "secret:UNUSED": "disk"})  # dropped, never sent
     assert "UNUSED" not in env.host.stdin("settings")[0].decode()
-    assert row["error"] == "the disk is full"  # "disk" was never the host's to see: nothing to scrub
+    assert row["error"] == "at writing settings: the disk is full"  # "disk" was never the host's to see: nothing to scrub
 
 
 async def test_reads(env):

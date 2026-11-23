@@ -498,7 +498,8 @@ class Deployer:
             if not await self._wait_beat(inp.instance):
                 raise _Failed(f"no heartbeat within {self.first_beat_s:g} s")
         except (_Failed, DeployRefused, TransportError) as exc:
-            error = scrub(str(exc))
+            at = ((await store.deployment_get(server, slug)) or {}).get("step") or step  # `installing` too
+            error = f"at {at}: {scrub(str(exc))}"
             if step in _STARTED:
                 await self._stop_quietly(t, server, slug, scrub)  # a failed deploy is left stopped
             lines = await self._logs(t, server, slug, scrub) if step != "checking" else []
