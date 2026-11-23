@@ -260,3 +260,15 @@ Left from the master-nodes branch (2026-11-20).
 - A `box_agent` approval holds `profiles.lock` through the sync (waits on `operator.lock`); the workflow PUT profile check is unlocked (owner against owner).
 - Tests: no test of the master-proposal sync path, of the Registry line on box switch, or of a name over 24 characters; the canvas duplicate test's config assertion compares against itself.
 - A restarted service's log starts empty: the agent reads the new process's tail only.
+
+## Settings → Models: the add-model row (owner, 2026-11-23)
+
+Redo the form for adding a model to a provider. As it is:
+- the first row has four fields with no visible labels (model id and the per-token prices: input,
+  cache write, cache read, output), so the owner cannot tell which is which;
+- the second row has labels for per image and per input image, and a third field sits between
+  "per second" and "+ resolution", with no fourth field — the per-second price and the resolution
+  list read as one confusing group.
+Give every field a visible label (stacked, like the destination form), say the unit of each price
+(per 1M tokens, per image, per second), and make "+ resolution" clearly switch per second from one
+price to one price per resolution.
