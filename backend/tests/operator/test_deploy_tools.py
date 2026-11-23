@@ -352,7 +352,7 @@ BOXES = [{"name": "box", "address": "192.0.2.10"}, {"name": "six", "address": "2
 def test_hide_addresses_covers_the_port_and_bracket_forms():
     assert hide_addresses("could not reach 192.0.2.10:22: refused", BOXES) == "could not reach box: refused"
     assert hide_addresses("at 192.0.2.10.", BOXES) == "at box."
-    assert hide_addresses("192.0.2.100 is another host", BOXES) == "192.0.2.100 is another host"
+    assert hide_addresses("192.0.2.100 is another host", BOXES) == "<address> is another host"
     assert hide_addresses("ssh [2001:db8::7]:2222 failed, 2001:db8::7 down", BOXES) == "ssh six failed, six down"
     assert hide_addresses("connect to server.example:22 or SERVER.EXAMPLE", BOXES) == "connect to web or web"
     assert hide_addresses("nothing here", []) == "nothing here"
@@ -479,3 +479,39 @@ def test_an_owners_click_stores_a_reason_the_operator_reads_without_the_address(
     [row] = operator.get("/api/proposals").json()
     assert row["status"] == "rejected" and "192.0.2.10" not in str(row) and "could not reach box" in row["reason"]
     assert "192.0.2.10" not in str(operator.get(f"/api/proposals/{row['id']}").json())
+
+
+def test_every_other_ip_literal_is_hidden_too():
+    named = [{"name": "web", "address": "server.example"}]
+    assert hide_addresses("Connection closed by 192.0.2.10 port 22", named) == \
+        "Connection closed by <address> port 22"
+    assert hide_addresses("listening on 100.64.0.7:7450 and 127.0.0.1:7450", named) == \
+        "listening on <address> and 127.0.0.1:7450"
+    assert hide_addresses("ssh [2001:db8::9]:22, 2001:db8::9 and ::1 and [::1]:80", named) == \
+        "ssh <address>, <address> and ::1 and [::1]:80"
+    assert hide_addresses("10.1.2.3 then server.example:22", named) == "<address> then web"
+    assert hide_addresses("python 3.12.3 at 12:30:45, 999.1.1.1", named) == "python 3.12.3 at 12:30:45, 999.1.1.1"
+    assert hide_addresses("box 192.0.2.10 down", BOXES) == "box box down"  # a stored one keeps its name
+
+
+def test_a_tailnet_address_in_a_log_line_never_reaches_the_operator(client, operator, env, no_host):  # noqa: F811
+    env.call(functools.partial(env.state.run_store.deploy_server_update, "box", address="server.example"))
+    env.call(env.state.run_store.deployment_put, {
+        "server": "box", "slug": SLUG, "version": 1, "previous": None, "port": 7450,
+        "listen_tailnet": True, "instance": f"box-{SLUG}", "agents": None, "state": "failed",
+        "step": "installing", "error": "Connection closed by 192.0.2.10 port 22",
+        "log": ["serving on 100.64.0.7:7450"], "healthy_version": None})
+    [row] = operator.get("/api/deployer/deployments").json()
+    assert row["error"] == "Connection closed by <address> port 22"
+    assert row["log"] == ["serving on <address>"]
+    [owner_row] = client.get("/api/deployer/deployments").json()
+    assert owner_row["log"] == ["serving on 100.64.0.7:7450"]
+
+
+def test_a_runs_answer_hides_any_ip(client, operator, env, host):  # noqa: F811
+    _deployed(env)
+    host.answers["runs"] = {"runs": [{"id": RUN_ID, "error": "posting to 100.64.0.7:7450 failed"}]}
+    runs = _run(_mcp(operator).tool_deployment_runs(server="box"))
+    assert runs["runs"][0]["error"] == "posting to <address> failed"
+    r = client.get(f"/api/deployer/box/{SLUG}/runs")
+    assert r.json()["runs"][0]["error"] == "posting to 100.64.0.7:7450 failed"  # the owner's view is unchanged

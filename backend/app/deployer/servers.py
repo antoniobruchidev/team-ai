@@ -5,6 +5,7 @@ the line stored at scan time, never one scanned again."""
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import os
 import re
 import pwd
@@ -40,9 +41,27 @@ def valid_name(name: object) -> bool:
     return isinstance(name, str) and bool(SERVER_NAME.fullmatch(name)) and name != LOCAL
 
 
-def hide_addresses(text: str, rows) -> str:
+ADDRESS = "<address>"
+# An IPv4 or IPv6 literal, bare, bracketed or with a :port; checked with ipaddress before it is hidden.
+_IP_LITERAL = re.compile(
+    r"(?<![\w.:\[])(?:\[(?P<b>[0-9A-Fa-f:.]+)\](?::\d{1,5})?"
+    r"|(?P<v4>\d{1,3}(?:\.\d{1,3}){3})(?::\d{1,5})?"
+    r"|(?P<v6>[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?:\.\d{1,3}){0,3}))(?![\w.:\]])")
+
+
+def _hide_ip(m: re.Match) -> str:
+    literal = m.group("b") or m.group("v4") or m.group("v6")
+    try:
+        ip = ipaddress.ip_address(literal)
+    except ValueError:
+        return m.group(0)
+    return m.group(0) if ip.is_loopback else ADDRESS
+
+
+def hide_addresses(text: str, rows, ips: bool = True) -> str:
     """`text` with each server's stored address, bare, bracketed (IPv6) or with a `:port`, replaced
-    by the server's name: what the Operator reads never holds an address."""
+    by the server's name, then (`ips`) every other IP literal but loopback by `<address>`: what the
+    Operator reads never holds an address."""
     for row in sorted(rows, key=lambda r: -len(str(r.get("address") or ""))):
         address = str(row.get("address") or "")
         if not address:
@@ -50,23 +69,24 @@ def hide_addresses(text: str, rows) -> str:
         a = re.escape(address)
         pattern = rf"(?<![\w-])(?<!\d\.)(?:\[{a}\]|{a})(?::\d{{1,5}})?(?![\w-]|\.\w)"
         text = re.sub(pattern, lambda _m, n=row["name"]: n, text, flags=re.IGNORECASE)
-    return text
+    return _IP_LITERAL.sub(_hide_ip, text) if ips else text
 
 
-def hide_in(value, rows):
+def hide_in(value, rows, ips: bool = True):
     """hide_addresses through every string of a JSON-like value."""
     if isinstance(value, str):
-        return hide_addresses(value, rows)
+        return hide_addresses(value, rows, ips)
     if isinstance(value, list):
-        return [hide_in(v, rows) for v in value]
+        return [hide_in(v, rows, ips) for v in value]
     if isinstance(value, dict):
-        return {k: hide_in(v, rows) for k, v in value.items()}
+        return {k: hide_in(v, rows, ips) for k, v in value.items()}
     return value
 
 
-async def hide_for_operator(state, value):
-    """`value` as the Operator may read it: every stored server's address replaced by its name."""
-    return hide_in(value, await state.run_store.deploy_servers_list())
+async def hide_for_operator(state, value, ips: bool = True):
+    """`value` as the Operator may read it: every stored server's address replaced by its name and
+    every other IP literal but loopback by `<address>`. `ips=False`: the names only (the owner's)."""
+    return hide_in(value, await state.run_store.deploy_servers_list(), ips)
 
 
 def public_row(row: dict) -> dict:

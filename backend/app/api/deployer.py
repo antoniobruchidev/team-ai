@@ -306,33 +306,39 @@ async def size(server: str, slug: str, request: Request, p: Principal = Depends(
         raise HTTPException(502, str(exc)) from None
 
 
-async def _read_runs(request: Request, server: str, slug: str, run_id: str | None) -> dict:
-    """The answer, and every refusal's text, with no server address in it."""
+async def _read_runs(request: Request, p: Principal, server: str, slug: str, run_id: str | None) -> dict:
+    """The answer, and every refusal's text, with no server address in it; the Operator's also
+    without any other IP."""
     state = request.app.state
+    ips = p.kind != "owner"
+
+    async def hide(value):
+        return await S.hide_for_operator(state, value, ips)
+
     try:
         answer = await state.deployer.operator_read(server, slug, run_id)
     except NotDeployed as exc:
-        raise HTTPException(404, await S.hide_for_operator(state, str(exc))) from None
+        raise HTTPException(404, await hide(str(exc))) from None
     except NotReachable as exc:
-        raise HTTPException(409, await S.hide_for_operator(state, str(exc))) from None
+        raise HTTPException(409, await hide(str(exc))) from None
     except DeployRefused as exc:
-        raise HTTPException(422, {"problems": await S.hide_for_operator(state, exc.problems)}) from None
+        raise HTTPException(422, {"problems": await hide(exc.problems)}) from None
     except TransportError as exc:
-        raise HTTPException(502, await S.hide_for_operator(state, str(exc))) from None
-    return await S.hide_for_operator(state, answer)
+        raise HTTPException(502, await hide(str(exc))) from None
+    return await hide(answer)
 
 
 @router.get("/{server}/{slug}/runs")
 async def runs(server: str, slug: str, request: Request, p: Principal = Depends(require_same_slug())) -> dict:
     """A deployed package's recent runs, read from its server: the Operator's too, for its own slug."""
-    return await _read_runs(request, server, slug, None)
+    return await _read_runs(request, p, server, slug, None)
 
 
 @router.get("/{server}/{slug}/runs/{run_id}")
 async def run_events(server: str, slug: str, run_id: str, request: Request,
                      p: Principal = Depends(require_same_slug())) -> dict:
     """One run's events, read from its server."""
-    return await _read_runs(request, server, slug, run_id)
+    return await _read_runs(request, p, server, slug, run_id)
 
 
 @router.get("/deployments")
