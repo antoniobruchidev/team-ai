@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { api, deployOpsApi } from '../api/client'
 import { useApprovals } from '../store/approvals'
 import type { DeployAgentsChoice, DeployPreview, DeployProposalBody, DeployProposalKind, Proposal } from '../types'
-import { AgentsPicker, KeyFields, allFilled, pick, problemsOf } from './settings/DeployKeys'
+import { AgentsPicker, KeyFields, allFilled, formatBytes, pick, problemsOf, usePruneKeys } from './settings/DeployKeys'
 
 export const DEPLOY_KINDS: readonly string[] = ['deploy', 'update', 'settings_push', 'remove'] satisfies DeployProposalKind[]
 export const isDeployKind = (kind: string) => DEPLOY_KINDS.includes(kind)
@@ -32,6 +32,8 @@ export function DeployApproval({ proposal, onClose }: { proposal: Proposal; onCl
     b.agents_provider ? { provider: b.agents_provider, model: b.agents_model ?? null } : null,
   )
   const [providers, setProviders] = useState<string[]>([])
+  const [models, setModels] = useState<Record<string, string[]>>({})
+  const [size, setSize] = useState<string | null>(null) // a remove: the stored data's size, in words
   const [preview, setPreview] = useState<DeployPreview | null>(null)
   const [keys, setKeys] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState<'approve' | 'reject' | null>(null)
@@ -47,7 +49,10 @@ export function DeployApproval({ proposal, onClose }: { proposal: Proposal; onCl
       .then((p) => {
         if (!live) return
         setPreview(p)
-        if (p.agent_providers.length) setProviders(p.agent_providers)
+        if (p.agent_providers.length) {
+          setProviders(p.agent_providers)
+          setModels(p.agent_models ?? {})
+        }
       })
       .catch((e) => live && setPreview({ summary: '', keys_needed: [], agent_providers: [], problems: problemsOf(e) }))
     return () => {
@@ -55,9 +60,32 @@ export function DeployApproval({ proposal, onClose }: { proposal: Proposal; onCl
     }
   }, [previewed, b.server, b.version, proposal.workflow_slug, provider])
 
-  const needed = kind === 'settings_push' ? (b.keys ?? []) : (preview?.keys_needed ?? [])
+  const sizing = pending && kind === 'remove'
+  useEffect(() => {
+    if (!sizing) return
+    let live = true
+    deployOpsApi
+      .size(b.server, proposal.workflow_slug)
+      .then((n) => live && setSize(formatBytes(n)))
+      .catch((e) => live && setSize(`unknown (${problemsOf(e).join('; ')})`))
+    return () => {
+      live = false
+    }
+  }, [sizing, b.server, proposal.workflow_slug])
+
+  const pushKeys = b.keys
+  const needed = useMemo(
+    () => (kind === 'settings_push' ? (pushKeys ?? []) : (preview?.keys_needed ?? [])),
+    [kind, pushKeys, preview],
+  )
+  usePruneKeys(needed, setKeys)
   const choose = kind === 'deploy' && !b.agents_provider && providers.length > 0
-  const ready = (!previewed || !!preview) && allFilled(needed, keys) && (!choose || !!agents) && busy === null
+  const ready =
+    (!previewed || (!!preview && !preview.problems.length)) &&
+    (!sizing || size !== null) &&
+    allFilled(needed, keys) &&
+    (!choose || !!agents) &&
+    busy === null
 
   const decide = async (approve: boolean) => {
     const sent = pick(needed, keys)
@@ -114,6 +142,7 @@ export function DeployApproval({ proposal, onClose }: { proposal: Proposal; onCl
       {kind === 'remove' && (
         <div className="pp-why">
           Removes the service, the package and its stored data, and its health instance, from {b.server}.
+          {pending && <div>Stored data: {size ?? '…'}</div>}
         </div>
       )}
       {previewed && !preview && <div className="insp-muted">loading…</div>}
@@ -129,7 +158,7 @@ export function DeployApproval({ proposal, onClose }: { proposal: Proposal; onCl
       )}
       {pending && (choose || needed.length > 0) && (
         <div className="settings-edit deployed-form">
-          {choose && <AgentsPicker idPrefix={`pp-${proposal.id}`} providers={providers} value={agents} onChange={setAgents} />}
+          {choose && <AgentsPicker idPrefix={`pp-${proposal.id}`} providers={providers} models={models} value={agents} onChange={setAgents} />}
           <KeyFields idPrefix={`pp-${proposal.id}`} names={needed} keys={keys} onChange={setKeys} />
         </div>
       )}

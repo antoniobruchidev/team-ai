@@ -21,6 +21,7 @@ KINDS = ("deploy", "update", "settings_push", "remove")
 KEY_NAME = re.compile(r"^(provider|secret):[A-Za-z0-9_.-]{1,64}$")
 _PUSH_STATES = ("deployed", "stopped")
 CHANGED = "the deployment changed since this was asked: ask again"
+AGENTS_MODEL = "the package has no model "  # the approver's to fix, like an "agents:" problem
 
 
 def needs_approval(op: str) -> bool:
@@ -78,7 +79,7 @@ def refused(exc: Exception) -> ApprovalRefused:
     if isinstance(exc, ApprovalRefused):
         return exc
     if isinstance(exc, DeployRefused):
-        approvers = all(p.startswith("agents:") for p in exc.problems)
+        approvers = all(p.startswith(("agents:", AGENTS_MODEL)) for p in exc.problems)
         return ApprovalRefused(422, {"problems": exc.problems}, final=not approvers)
     if isinstance(exc, OperationRunning):
         return ApprovalRefused(409, str(exc))
@@ -147,7 +148,7 @@ async def _check_push_names(state, server: str, slug: str, row: dict, names: lis
 
 
 async def deploy_plan(state, server: str, slug: str, version: int, agents_provider: str | None, *,
-                      agents_on_approval: bool = False, reach: bool = True):
+                      agents_on_approval: bool = False, reach: bool = True, agents_model: str | None = None):
     """A deploy's inputs, refused ("use update") over a package that is deployed or stopped there:
     the Deployer would refuse it at approval, the owner hears it now. `agents_on_approval`: a
     proposal may leave the agents' provider to the approval page."""
@@ -155,7 +156,7 @@ async def deploy_plan(state, server: str, slug: str, version: int, agents_provid
     if existing is not None and existing["state"] in ("deployed", "stopped"):
         raise DeployRefused([f"{slug} is already deployed on {server}: use update"])
     return await deploy_inputs(state, server, slug, version, agents_provider=agents_provider,
-                               agents_on_approval=agents_on_approval, reach=reach)
+                               agents_on_approval=agents_on_approval, reach=reach, agents_model=agents_model)
 
 
 class _Kind:
@@ -172,7 +173,7 @@ class DeployKind(_Kind):
         b = DeployProposal.model_validate(body)
         # The Operator asking never reaches a server (`reach`); the approval asks it again.
         inp = await deploy_plan(self.state, b.server, slug, b.version, b.agents_provider, agents_on_approval=True,
-                                reach=not operator)
+                                reach=not operator, agents_model=b.agents_model)
         agents = (f"{b.agents_provider}/{b.agents_model or 'default'}" if b.agents_provider
                   else (f"chosen on approval from {', '.join(inp.agent_providers)}, with its key"
                         if inp.agent_providers else "none"))
@@ -189,7 +190,8 @@ class DeployKind(_Kind):
         except ValidationError:
             raise ApprovalRefused(422, "agents: a provider and a model") from None
         try:
-            inp = await deploy_plan(self.state, b.server, slug, b.version, choice["provider"] if choice else None)
+            inp = await deploy_plan(self.state, b.server, slug, b.version, choice["provider"] if choice else None,
+                                    agents_model=choice.get("model") if choice else None)
             if not inp.agent_providers:
                 choice = None
             used = _check_keys(keys, inp.keys_needed)

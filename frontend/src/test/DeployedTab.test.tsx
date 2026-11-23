@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -577,5 +577,108 @@ describe('Deployed packages', () => {
     const dialog = within(await screen.findByRole('dialog', { name: 'Deploy to box' }))
     expect(await dialog.findByText('package: flow v1')).toBeInTheDocument()
     expect(deployOpsApi.preview).toHaveBeenCalledWith('box', 'flow', 1, null)
+  })
+
+  it('Copy gives the current webhook secret after a push made a new one', async () => {
+    vi.mocked(api.packages).mockResolvedValue([BUILD(1)] as never)
+    vi.mocked(deployOpsApi.deployments).mockResolvedValue([DEP] as never)
+    vi.mocked(deployOpsApi.hookSecret).mockResolvedValueOnce('old-secret-value').mockResolvedValue('new-secret-value')
+    vi.mocked(deployOpsApi.push).mockResolvedValue({ id: 4, status: 'approved' } as never)
+    render(<DeployedTab />)
+    const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+    await userEvent.click(pkg.getByRole('button', { name: 'Show webhook secret' }))
+    expect(await pkg.findByText('old-secret-value')).toBeInTheDocument()
+    await userEvent.click(pkg.getByRole('button', { name: 'Settings push' }))
+    await userEvent.click(pkg.getByLabelText('A new webhook secret'))
+    await userEvent.click(pkg.getByRole('button', { name: 'Push and restart' }))
+    await waitFor(() => expect(pkg.queryByText('old-secret-value')).toBeNull())
+    await userEvent.click(pkg.getByRole('button', { name: 'Copy webhook secret' }))
+    await waitFor(() => expect(clipboard.writeText).toHaveBeenLastCalledWith('new-secret-value'))
+  })
+
+  it("shows the package's webhook address on the server, with its own Copy", async () => {
+    vi.mocked(deployOpsApi.deployments).mockResolvedValue([DEP] as never)
+    render(<DeployedTab />)
+    const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+    expect(pkg.getByText('127.0.0.1:7450')).toBeInTheDocument()
+    await userEvent.click(pkg.getByRole('button', { name: 'Copy webhook address' }))
+    expect(clipboard.writeText).toHaveBeenCalledWith('127.0.0.1:7450')
+  })
+
+  it('shows the last run once the runs have loaded', async () => {
+    vi.mocked(deployOpsApi.deployments).mockResolvedValue([DEP] as never)
+    vi.mocked(deployOpsApi.runs).mockResolvedValue({ runs: [{ id: 'run-new', start: 1763800000, end: 1763800010, status: 'completed', error: null }] })
+    render(<DeployedTab />)
+    const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+    expect(pkg.queryByText(/last run/)).toBeNull()
+    await userEvent.click(pkg.getByRole('button', { name: 'Runs' }))
+    expect(await pkg.findByText(/last run .* completed/)).toBeInTheDocument()
+  })
+
+  it('Remove package waits for the size, and an unknown size says so', async () => {
+    vi.mocked(deployOpsApi.deployments).mockResolvedValue([DEP] as never)
+    let fail: (e: unknown) => void = () => {}
+    vi.mocked(deployOpsApi.size).mockReturnValue(new Promise((_, r) => (fail = r)))
+    render(<DeployedTab />)
+    const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+    await userEvent.click(pkg.getByRole('button', { name: 'Remove' }))
+    expect(pkg.getByRole('button', { name: 'Remove package' })).toBeDisabled()
+    fail(new ApiError(502, 'box did not answer'))
+    expect(await pkg.findByText(/the size is unknown \(box did not answer\)/)).toBeInTheDocument()
+    expect(pkg.getByRole('button', { name: 'Remove package' })).toBeEnabled()
+  })
+
+  it('a refused push lists why and leaves the key field empty', async () => {
+    vi.mocked(api.packages).mockResolvedValue([BUILD(1)] as never)
+    vi.mocked(deployOpsApi.deployments).mockResolvedValue([DEP] as never)
+    vi.mocked(deployOpsApi.push).mockRejectedValue(new ApiError(422, 'key provider:openai is too short'))
+    render(<DeployedTab />)
+    const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+    await userEvent.click(pkg.getByRole('button', { name: 'Settings push' }))
+    await userEvent.click(pkg.getByLabelText('Replace provider:openai'))
+    await userEvent.type(pkg.getByLabelText('provider:openai'), 'sk-new-key-9999')
+    await userEvent.click(pkg.getByRole('button', { name: 'Push and restart' }))
+    expect(await pkg.findByText('key provider:openai is too short')).toBeInTheDocument()
+    expect(pkg.getByLabelText('provider:openai')).toHaveValue('')
+  })
+
+  it('a poll that works again clears the poll error', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      vi.mocked(deployOpsApi.deployments)
+        .mockResolvedValueOnce([{ ...DEP, state: 'deploying', step: 'copying' }] as never)
+        .mockRejectedValueOnce(new ApiError(500, 'database is locked'))
+        .mockResolvedValue([{ ...DEP, state: 'deploying', step: 'starting' }] as never)
+      render(<DeployedTab />)
+      await screen.findByRole('group', { name: 'Package flow on box' })
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(await screen.findByText('database is locked')).toBeInTheDocument()
+      await vi.advanceTimersByTimeAsync(2_000)
+      await waitFor(() => expect(screen.queryByText('database is locked')).toBeNull())
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a late answer for an earlier run is not shown', async () => {
+    vi.mocked(deployOpsApi.deployments).mockResolvedValue([DEP] as never)
+    vi.mocked(deployOpsApi.runs).mockResolvedValue({
+      runs: [
+        { id: 'run-one', start: 1, end: 2, status: 'failed', error: null },
+        { id: 'run-two', start: 3, end: 4, status: 'completed', error: null },
+      ],
+    })
+    let late: (v: { events: unknown[] }) => void = () => {}
+    vi.mocked(deployOpsApi.run)
+      .mockReturnValueOnce(new Promise((r) => (late = r)) as never)
+      .mockResolvedValue({ events: [{ type: 'run_finished', node_id: null, payload: {} }] })
+    render(<DeployedTab />)
+    const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+    await userEvent.click(pkg.getByRole('button', { name: 'Runs' }))
+    await userEvent.click(await pkg.findByRole('button', { name: /run-one/ }))
+    await userEvent.click(pkg.getByRole('button', { name: /run-two/ }))
+    expect(await pkg.findByText(/run_finished/)).toBeInTheDocument()
+    await act(async () => late({ events: [{ type: 'node_failed', node_id: 'py', payload: {} }] }))
+    expect(pkg.queryByText(/node_failed/)).toBeNull()
   })
 })

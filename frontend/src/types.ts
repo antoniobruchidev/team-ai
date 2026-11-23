@@ -1028,6 +1028,8 @@ export interface DeployPreview {
   keys_needed: string[]
   /** The providers the package's agents may use; empty when it has no agent steps or box agents. */
   agent_providers: string[]
+  /** Per agents provider, the models the package's config/models.yaml lists: the only ones it can run. */
+  agent_models?: Record<string, string[]>
   problems: string[]
 }
 

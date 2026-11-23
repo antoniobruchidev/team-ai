@@ -405,10 +405,11 @@ async def preview(server: str, slug: str, version: int, request: Request, agents
                                       agents_on_approval=agents_provider is None)
             text, keys = summary(inp, None), inp.keys_needed
     except DeployRefused as exc:
-        return {"summary": "", "keys_needed": [], "agent_providers": [], "problems": exc.problems}
+        return {"summary": "", "keys_needed": [], "agent_providers": [], "agent_models": {}, "problems": exc.problems}
     except (NotDeployed, TransportError) as exc:
-        return {"summary": "", "keys_needed": [], "agent_providers": [], "problems": [str(exc)]}
-    return {"summary": text, "keys_needed": keys, "agent_providers": inp.agent_providers, "problems": []}
+        return {"summary": "", "keys_needed": [], "agent_providers": [], "agent_models": {}, "problems": [str(exc)]}
+    return {"summary": text, "keys_needed": keys, "agent_providers": inp.agent_providers,
+            "agent_models": inp.agent_models, "problems": []}
 
 
 @router.get("/{server}/{slug}/hook-secret")

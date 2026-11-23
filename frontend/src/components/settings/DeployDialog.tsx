@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, deployOpsApi } from '../../api/client'
 import type { DeployAgentsChoice, DeployPreview, PackageBuild } from '../../types'
-import { AgentsPicker, KeyFields, allFilled, pick, problemsOf } from './DeployKeys'
+import { AgentsPicker, KeyFields, allFilled, pick, problemsOf, usePruneKeys } from './DeployKeys'
 import { message } from './WebhooksTab'
 
 export { KEY_HINT } from './DeployKeys'
@@ -31,6 +31,7 @@ export function DeployDialog({
   const [tailnet, setTailnet] = useState(false)
   const [agents, setAgents] = useState<DeployAgentsChoice | null>(null)
   const [providers, setProviders] = useState<string[]>([])
+  const [models, setModels] = useState<Record<string, string[]>>({})
   const [preview, setPreview] = useState<DeployPreview | null>(null)
   const [keys, setKeys] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
@@ -72,8 +73,10 @@ export function DeployDialog({
       .then((p) => {
         if (!live) return
         setPreview(p)
-        if (p.agent_providers.length) setProviders(p.agent_providers)
-        else if (!p.problems.length) setProviders([])
+        if (p.agent_providers.length) {
+          setProviders(p.agent_providers)
+          setModels(p.agent_models ?? {})
+        } else if (!p.problems.length) setProviders([])
       })
       .catch((e) => live && setPreview({ summary: '', keys_needed: [], agent_providers: [], problems: problemsOf(e) }))
     return () => {
@@ -89,7 +92,8 @@ export function DeployDialog({
     setVersion(vs.length ? Math.max(...vs) : null)
   }
 
-  const needed = preview?.keys_needed ?? []
+  const needed = useMemo(() => preview?.keys_needed ?? [], [preview])
+  usePruneKeys(needed, setKeys)
   const needsAgents = !updating && providers.length > 0
   const ready =
     !!preview && !preview.problems.length && allFilled(needed, keys) && (!needsAgents || !!agents) && version != null && !busy
@@ -154,7 +158,7 @@ export function DeployDialog({
                 <input type="checkbox" checked={tailnet} onChange={(e) => setTailnet(e.target.checked)} />
                 Also listen on the server's tailnet address
               </label>
-              {needsAgents && <AgentsPicker idPrefix="deploy" providers={providers} value={agents} onChange={setAgents} />}
+              {needsAgents && <AgentsPicker idPrefix="deploy" providers={providers} models={models} value={agents} onChange={setAgents} />}
             </>
           )}
           <KeyFields idPrefix="deploy" names={needed} keys={keys} onChange={setKeys} />

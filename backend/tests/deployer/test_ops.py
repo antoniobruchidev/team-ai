@@ -207,11 +207,13 @@ def _manifest(version=1, **kw):
     return m
 
 
-async def _build(env, manifest, models=("openai",)):
+async def _build(env, manifest, models=("openai",), model_ids=None):
+    """`model_ids`: provider -> the model ids its models.yaml lists (none by default)."""
     slug, version = manifest["slug"], manifest["package_version"]
     target = archive_path(env.state.settings.data_dir, slug, version)
     target.parent.mkdir(parents=True, exist_ok=True)
-    data = yaml.safe_dump({"providers": {p: {"kind": "openai"} for p in models}, "models": []}).encode()
+    listed = [{"id": m, "provider": p} for p, ids in (model_ids or {}).items() for m in ids]
+    data = yaml.safe_dump({"providers": {p: {"kind": "openai"} for p in models}, "models": listed}).encode()
     with tarfile.open(target, "w:gz") as tar:
         info = tarfile.TarInfo(f"{ROOT}/config/models.yaml")
         info.size = len(data)

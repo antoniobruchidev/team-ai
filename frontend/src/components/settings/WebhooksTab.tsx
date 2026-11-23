@@ -50,7 +50,9 @@ export function SecretInput({ id, label, value, placeholder, onChange }: {
         id={id}
         aria-label={label}
         type={shown ? 'text' : 'password'}
-        autoComplete="off"
+        autoComplete="new-password"
+        data-1p-ignore
+        data-lpignore="true"
         spellCheck={false}
         value={value}
         placeholder={placeholder}

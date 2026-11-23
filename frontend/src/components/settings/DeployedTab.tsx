@@ -329,11 +329,13 @@ export function DeployedTab() {
   const [wizardKey, setWizardKey] = useState(0)
   const [dialog, setDialog] = useState<DialogFor | null>(null)
 
+  const [pollError, setPollError] = useState<string | null>(null)
   const loadDeployments = useCallback(async () => {
     try {
       setDeployments(await deployOpsApi.deployments())
+      setPollError(null) // a read that works again: the old error is stale
     } catch (e) {
-      setError(message(e))
+      setPollError(message(e))
     }
   }, [])
   const load = useCallback(async () => {
@@ -392,6 +394,11 @@ export function DeployedTab() {
           <button type="button" onClick={() => void load()}>
             Retry
           </button>
+        </div>
+      )}
+      {pollError && (
+        <div className="settings-err deployed-alert" role="alert">
+          {pollError}
         </div>
       )}
       <div className="deployed-cols">

@@ -1417,4 +1417,6 @@ img.dw-clip { object-fit: contain; }
 .deployed-run { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; text-align: left; background: none; border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; color: inherit; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
 .deployed-run-open { border-color: var(--acc); }
 .deployed-push { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+.deployed-addr { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; min-width: 0; }
+.deployed-addr code { font: 12px ui-monospace, monospace; overflow-wrap: anywhere; }
 /* ---------------------------------------------------------------- end Settings → Deployed: packages */

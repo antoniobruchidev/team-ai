@@ -118,7 +118,8 @@ def test_operator_submits_deploy_and_owner_approves_with_keys(client, operator, 
 def test_the_agents_are_chosen_on_the_approval_page(client, operator, env, rec):
     agents = {"steps": ["think"], "boxes": [], "profiles": [], "actions_offered": []}
     env.call(_build, SimpleNamespace(state=env.state, store=env.state.run_store),
-             _manifest(version=2, slug=SLUG, providers=[], agents=agents), ("openai", "anthropic"))
+             _manifest(version=2, slug=SLUG, providers=[], agents=agents), ("openai", "anthropic"),
+             {"anthropic": ["m1"]})
     r = _propose(operator, "deploy", server="box", version=2)
     assert r.status_code == 201, r.text
     pid = r.json()["id"]
@@ -502,3 +503,54 @@ def test_preview_lists_the_agent_providers_before_one_is_chosen(client, env, rec
     assert body["problems"] == [] and "provider:anthropic" in body["keys_needed"]
     body = client.get(f"/api/deployer/preview?server=box&slug={SLUG}&version=2&agents_provider=nope").json()
     assert body["problems"] == ["agents: provider nope is not in the package's config/models.yaml"]
+
+
+def _agents_build(env, model_ids):
+    agents = {"steps": ["think"], "boxes": [], "profiles": [], "actions_offered": []}
+    env.call(_build, SimpleNamespace(state=env.state, store=env.state.run_store),
+             _manifest(version=2, slug=SLUG, providers=[], agents=agents), ("openai", "anthropic"), model_ids)
+
+
+def test_preview_lists_the_models_each_shipped_provider_has(client, env, rec):
+    _agents_build(env, {"anthropic": ["m1", "m2"], "openai": ["gpt-x"]})
+    body = client.get(f"/api/deployer/preview?server=box&slug={SLUG}&version=2").json()
+    assert body["agent_models"] == {"anthropic": ["m1", "m2"], "openai": ["gpt-x"]}
+    plain = client.get(f"/api/deployer/preview?server=box&slug={SLUG}&version=1").json()
+    assert plain["agent_models"] == {}  # no agents: nothing to choose
+
+
+def test_a_model_the_package_does_not_ship_is_refused(client, env, rec):
+    _agents_build(env, {"anthropic": ["m1"]})
+    r = client.post("/api/deployer/deploy", json={"server": "box", "slug": SLUG, "version": 2,
+                                                  "agents": {"provider": "anthropic", "model": "m9"},
+                                                  "keys": {"provider:anthropic": OTHER_KEY}})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == {"problems": ['the package has no model "m9" for anthropic']}
+    assert rec.calls == []
+    r = client.post("/api/deployer/deploy", json={"server": "box", "slug": SLUG, "version": 2,
+                                                  "agents": {"provider": "anthropic", "model": "m1"},
+                                                  "keys": {"provider:anthropic": OTHER_KEY}})
+    assert r.status_code == 200, r.text
+    assert rec.calls[0][5] == {"provider": "anthropic", "model": "m1"}
+
+
+def test_an_approval_naming_an_unshipped_model_stays_pending(client, operator, env, rec):
+    _agents_build(env, {"anthropic": ["m1"]})
+    pid = _propose(operator, "deploy", server="box", version=2).json()["id"]
+    r = client.post(f"/api/proposals/{pid}/approve", json={"agents": {"provider": "anthropic", "model": "m9"},
+                                                          "keys": {"provider:anthropic": OTHER_KEY}})
+    assert r.status_code == 422
+    assert r.json()["detail"] == {"problems": ['the package has no model "m9" for anthropic']}
+    assert client.get(f"/api/proposals/{pid}").json()["status"] == "pending"
+
+
+def test_size_answers_502_when_the_server_does_not_answer(client, env, rec, monkeypatch):
+    from app.deployer.transport import TransportError
+
+    async def size(server, slug):
+        raise TransportError("box did not answer")
+
+    _deployed(env)
+    monkeypatch.setattr(rec, "size", size)
+    r = client.get(f"/api/deployer/box/{SLUG}/size")
+    assert r.status_code == 502 and r.json()["detail"] == "box did not answer"

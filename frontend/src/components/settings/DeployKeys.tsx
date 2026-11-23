@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
-import { ApiError, api } from '../../api/client'
-import type { DeployAgentsChoice, ModelInfo } from '../../types'
+import { useEffect } from 'react'
+import { ApiError } from '../../api/client'
+import type { DeployAgentsChoice } from '../../types'
 import { SecretInput, message } from './WebhooksTab'
 
 /** Under every pasted key: the owner makes one key per server, with its own limit. */
@@ -33,6 +33,18 @@ export const allFilled = (needed: string[], keys: Record<string, string>) => nee
 /** Just the needed keys, for the request body. */
 export const pick = (needed: string[], keys: Record<string, string>) => Object.fromEntries(needed.map((k) => [k, keys[k] ?? '']))
 
+/** Keeps only the keys still `needed` (a provider change drops the old provider's key). */
+export function usePruneKeys(needed: string[], setKeys: (f: (k: Record<string, string>) => Record<string, string>) => void) {
+  const names = needed.join('\n')
+  useEffect(() => {
+    const keep = new Set(names ? names.split('\n') : [])
+    setKeys((k) => {
+      const kept = Object.fromEntries(Object.entries(k).filter(([n]) => keep.has(n)))
+      return Object.keys(kept).length === Object.keys(k).length ? k : kept
+    })
+  }, [names, setKeys])
+}
+
 /** One password field (with Show) per key name, each with the hint. The values live only until the request is sent. */
 export function KeyFields({
   idPrefix,
@@ -61,31 +73,23 @@ export function KeyFields({
   )
 }
 
-/** The agents' provider (one the package ships) and model (blank: the provider's default). */
+/** The agents' provider and model, both from the package's own config/models.yaml (blank model: the
+ * provider's default there). */
 export function AgentsPicker({
   idPrefix,
   providers,
+  models,
   value,
   onChange,
 }: {
   idPrefix: string
   providers: string[]
+  models: Record<string, string[]>
   value: DeployAgentsChoice | null
   onChange: (v: DeployAgentsChoice | null) => void
 }) {
-  const [models, setModels] = useState<ModelInfo[]>([])
-  useEffect(() => {
-    let live = true
-    api
-      .models()
-      .then((r) => live && setModels(r.models))
-      .catch(() => live && setModels([]))
-    return () => {
-      live = false
-    }
-  }, [])
   const provider = value?.provider ?? ''
-  const offered = models.filter((m) => m.provider === provider && !m.media)
+  const offered = models[provider] ?? []
   return (
     <>
       <label htmlFor={`${idPrefix}-agents-provider`}>Agents provider</label>
@@ -112,8 +116,8 @@ export function AgentsPicker({
       >
         <option value="">the provider's default</option>
         {offered.map((m) => (
-          <option key={m.id} value={m.id}>
-            {m.id}
+          <option key={m} value={m}>
+            {m}
           </option>
         ))}
       </select>

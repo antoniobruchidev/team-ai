@@ -10,7 +10,7 @@ const BUILDS = [
   { slug: 'flow', version: 2, revision: 4, built_at: 2, size: 10, manifest: {} },
   { slug: 'other', version: 1, revision: 1, built_at: 1, size: 10, manifest: {} },
 ]
-type Preview = { summary: string; keys_needed: string[]; agent_providers: string[]; problems: string[] }
+type Preview = { summary: string; keys_needed: string[]; agent_providers: string[]; agent_models?: Record<string, string[]>; problems: string[] }
 const PREVIEW: Preview = {
   summary: 'package: flow v2\nport: 7450',
   keys_needed: ['provider:openai', 'secret:TOKEN'],
@@ -107,6 +107,7 @@ describe('DeployDialog', () => {
         summary: 'package: flow v2',
         keys_needed: chosen ? [`provider:${chosen}`] : [],
         agent_providers: ['anthropic', 'openai'],
+        agent_models: { anthropic: ['small-1', 'big-2'], openai: ['gpt-x'] },
         problems: [],
       }
     }
@@ -115,6 +116,8 @@ describe('DeployDialog', () => {
     await userEvent.selectOptions(screen.getByLabelText('Agents provider'), 'anthropic')
     const key = await screen.findByLabelText('provider:anthropic')
     expect(calls.some((c) => c.url.includes('agents_provider=anthropic'))).toBe(true)
+    const options = [...(screen.getByLabelText('Agents model') as HTMLSelectElement).options].map((o) => o.value)
+    expect(options).toEqual(['', 'small-1', 'big-2']) // only what the package ships for that provider
     await userEvent.selectOptions(screen.getByLabelText('Agents model'), 'small-1')
     await userEvent.type(key, KEY_A)
     await userEvent.click(deployButton())
@@ -179,5 +182,28 @@ describe('DeployDialog', () => {
     await waitFor(() => expect(onDone).toHaveBeenCalled())
     const sent = calls.find((c) => c.url === '/api/deployer/update')!
     expect(JSON.parse(sent.body!)).toEqual({ server: 'box', slug: 'flow', version: 2, keys: {} })
+  })
+
+  it('drops a key that is no longer needed when the provider changes', async () => {
+    preview = (url) => {
+      const chosen = url.searchParams.get('agents_provider')
+      return {
+        summary: 'package: flow v2',
+        keys_needed: chosen ? [`provider:${chosen}`] : [],
+        agent_providers: ['anthropic', 'openai'],
+        agent_models: { anthropic: [], openai: [] },
+        problems: [],
+      }
+    }
+    await open()
+    await userEvent.selectOptions(screen.getByLabelText('Agents provider'), 'anthropic')
+    await userEvent.type(await screen.findByLabelText('provider:anthropic'), KEY_A)
+    await userEvent.selectOptions(screen.getByLabelText('Agents provider'), 'openai')
+    await userEvent.type(await screen.findByLabelText('provider:openai'), KEY_B)
+    await userEvent.click(deployButton())
+    await waitFor(() => expect(calls.some((c) => c.url === '/api/deployer/deploy')).toBe(true))
+    const body = calls.find((c) => c.url === '/api/deployer/deploy')!.body!
+    expect(body).not.toContain(KEY_A)
+    expect(JSON.parse(body).keys).toEqual({ 'provider:openai': KEY_B })
   })
 })

@@ -11,7 +11,7 @@ import hashlib
 import ipaddress
 import socket
 import tarfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 import yaml
@@ -49,6 +49,7 @@ class DeployInputs:
     instance: str
     hook_secret_new: bool
     address: str = ""  # the server's address as the owner set it; "this machine" for local
+    agent_models: dict[str, list[str]] = field(default_factory=dict)  # provider -> its models in models.yaml
 
     def __repr__(self) -> str:
         return (f"DeployInputs(server={self.server!r}, slug={self.slug!r}, version={self.version}, "
@@ -79,8 +80,9 @@ def _has_agents(manifest: dict) -> bool:
     return bool(agents.get("steps") or agents.get("boxes"))
 
 
-def _shipped_providers(path) -> list[str] | None:
-    """The providers of the archive's config/models.yaml; None when the archive cannot be read."""
+def _shipped_providers(path) -> tuple[list[str], dict[str, list[str]]] | None:
+    """The providers of the archive's config/models.yaml and, per provider, the model ids it lists;
+    None when the archive cannot be read."""
     try:
         with tarfile.open(path, "r:gz") as tar:
             member = tar.extractfile(f"{ROOT}/config/models.yaml")
@@ -88,7 +90,12 @@ def _shipped_providers(path) -> list[str] | None:
     except (OSError, KeyError, tarfile.TarError, yaml.YAMLError):
         return None
     providers = data.get("providers") if isinstance(data, dict) else None
-    return sorted(providers) if isinstance(providers, dict) else []
+    names = sorted(providers) if isinstance(providers, dict) else []
+    models: dict[str, list[str]] = {p: [] for p in names}
+    for m in (data.get("models") if isinstance(data, dict) else None) or []:
+        if isinstance(m, dict) and m.get("provider") in models and isinstance(m.get("id"), str):
+            models[m["provider"]].append(m["id"])
+    return names, models
 
 
 def _on_tailnet(host: str) -> bool:
@@ -128,7 +135,7 @@ def instance_name(server: str, slug: str) -> str:
 
 async def deploy_inputs(state, server: str, slug: str, version: int, *,
                         agents_provider: str | None = None, agents_on_approval: bool = False,
-                        reach: bool = True) -> DeployInputs:
+                        reach: bool = True, agents_model: str | None = None) -> DeployInputs:
     """Everything a deploy of `slug` v`version` to `server` needs but the keys, or DeployRefused with
     one line per problem. The port is only a proposal: Task 7's operation reserves it under the
     server's lock and writes the deployment row before anything else can pick it.
@@ -142,6 +149,7 @@ async def deploy_inputs(state, server: str, slug: str, version: int, *,
         raise DeployRefused([f"package {slug} v{version}: no such build"])
     if shipped is None:
         raise DeployRefused([f"package {slug} v{version}: the build file cannot be read"])
+    shipped, shipped_models = shipped
     manifest = record["manifest"]
 
     local = server == servers.LOCAL
@@ -180,9 +188,11 @@ async def deploy_inputs(state, server: str, slug: str, version: int, *,
         destinations[name] = {"url": url, "secret": dest["secret"]}
 
     agent_providers: list[str] = []
+    agent_models: dict[str, list[str]] = {}
     keys = manifest_keys(manifest)
     if _has_agents(manifest):
         agent_providers = shipped
+        agent_models = shipped_models
         if not agents_provider:
             if not agents_on_approval:  # a proposal: the owner chooses them on the approval page
                 problems.append("agents: choose the provider for the agent steps and box agents")
@@ -190,6 +200,8 @@ async def deploy_inputs(state, server: str, slug: str, version: int, *,
             problems.append(f"agents: provider {agents_provider} is not in the package's config/models.yaml")
         else:
             keys.add(f"provider:{agents_provider}")
+            if agents_model and agents_model not in shipped_models.get(agents_provider, []):
+                problems.append(f'the package has no model "{agents_model}" for {agents_provider}')
     existing = await state.run_store.deployment_get(server, slug)
     instance = instance_name(server, slug)
     ours = existing is not None and existing.get("instance") == instance
@@ -220,7 +232,7 @@ async def deploy_inputs(state, server: str, slug: str, version: int, *,
 
     return DeployInputs(
         server=server, slug=slug, version=version, manifest=manifest, keys_needed=sorted(keys),
-        agent_providers=agent_providers, destinations=destinations, port=port,
+        agent_providers=agent_providers, agent_models=agent_models, destinations=destinations, port=port,
         instance=instance,
         hook_secret_new=state.deploy_secrets.get(f"{server}/{slug}") is None, address=address,
     )

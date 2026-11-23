@@ -24,6 +24,7 @@ vi.mock('../api/client', async (importOriginal) => {
     deployOpsApi: {
       preview: vi.fn(),
       approve: vi.fn(),
+      size: vi.fn(),
     },
   }
 })
@@ -1035,9 +1036,9 @@ describe('Deploy proposals', () => {
   })
 
   it('asks for the agents provider and model on the approval page', async () => {
-    vi.mocked(api.models).mockResolvedValue({ providers: [], models: [{ id: 'small-1', provider: 'anthropic', media: false }] } as never)
     vi.mocked(deployOpsApi.preview).mockImplementation(async (_s, _w, _v, provider) => ({
-      summary: 'package: flow v2', keys_needed: provider ? [`provider:${provider}`] : [], agent_providers: ['anthropic'], problems: [],
+      summary: 'package: flow v2', keys_needed: provider ? [`provider:${provider}`] : [], agent_providers: ['anthropic'],
+      agent_models: { anthropic: ['small-1'] }, problems: [],
     }))
     vi.mocked(deployOpsApi.approve).mockResolvedValue(deployProposal(6, { status: 'approved' }))
     await openDeploy(deployProposal(6))
@@ -1077,5 +1078,43 @@ describe('Deploy proposals', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
     await waitFor(() => expect(deployOpsApi.approve).toHaveBeenCalledWith(8, { 'secret:TOKEN': 'tok-value-1234' }, null))
     expect(deployOpsApi.preview).not.toHaveBeenCalled()
+  })
+
+  it('a remove shows the size of the stored data, and Approve waits for it', async () => {
+    const remove = deployProposal(9, { kind: 'remove', body: { server: 'box', from_version: 2 } as never })
+    let answer: (n: number) => void = () => {}
+    vi.mocked(deployOpsApi.size).mockReturnValue(new Promise((r) => (answer = r)))
+    vi.mocked(deployOpsApi.approve).mockResolvedValue({ ...remove, status: 'approved' })
+    serve([remove])
+    vi.mocked(api.proposal).mockResolvedValue(remove)
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /remove flow from box/ }))
+    expect(await screen.findByText(/Stored data: …/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled()
+    await act(async () => answer(5_242_880))
+    expect(await screen.findByText(/Stored data: 5\.0 MB/)).toBeInTheDocument()
+    expect(deployOpsApi.size).toHaveBeenCalledWith('box', 'flow')
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(deployOpsApi.approve).toHaveBeenCalledWith(9, {}, null))
+  })
+
+  it('a remove whose size cannot be read says so and can still be approved', async () => {
+    const remove = deployProposal(10, { kind: 'remove', body: { server: 'box', from_version: 2 } as never })
+    vi.mocked(deployOpsApi.size).mockRejectedValue(new ApiError(502, 'box did not answer'))
+    serve([remove])
+    vi.mocked(api.proposal).mockResolvedValue(remove)
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /remove flow from box/ }))
+    expect(await screen.findByText(/Stored data: unknown \(box did not answer\)/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled()
+  })
+
+  it('Approve stays disabled while the preview lists problems', async () => {
+    vi.mocked(deployOpsApi.preview).mockResolvedValue({ summary: '', keys_needed: [], agent_providers: [], problems: ['package flow v2: no such build'] })
+    await openDeploy(deployProposal(11))
+    expect(await screen.findByText('package flow v2: no such build')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled()
   })
 })

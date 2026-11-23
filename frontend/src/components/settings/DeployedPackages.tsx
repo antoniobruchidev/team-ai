@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { deployOpsApi } from '../../api/client'
 import type { Deployment, DeployRun, DeployRunEvent, PackageBuild } from '../../types'
 import { copyText } from '../copyText'
@@ -43,28 +43,37 @@ function pushableKeys(d: Deployment, builds: PackageBuild[]): string[] {
   return [...names].sort()
 }
 
-function RunsPanel({ d }: { d: Deployment }) {
+function RunsPanel({ d, onLoaded }: { d: Deployment; onLoaded: (runs: DeployRun[]) => void }) {
   const [runs, setRuns] = useState<DeployRun[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [open, setOpen] = useState<string | null>(null)
   const [events, setEvents] = useState<DeployRunEvent[] | null>(null)
+  const wanted = useRef<string | null>(null) // the run whose events may still land; null once closed
+  const loaded = useRef(onLoaded)
+  loaded.current = onLoaded
   useEffect(() => {
     let live = true
     deployOpsApi
       .runs(d.server, d.slug)
-      .then((r) => live && setRuns(r.runs))
+      .then((r) => {
+        if (!live) return
+        setRuns(r.runs)
+        loaded.current(r.runs)
+      })
       .catch((e) => live && setError(problemsOf(e).join('; ')))
     return () => {
       live = false
+      wanted.current = null
     }
   }, [d.server, d.slug])
   const show = (id: string) => {
+    wanted.current = id
     setOpen(id)
     setEvents(null)
     deployOpsApi
       .run(d.server, d.slug, id)
-      .then((r) => setEvents(r.events))
-      .catch((e) => setError(problemsOf(e).join('; ')))
+      .then((r) => wanted.current === id && setEvents(r.events))
+      .catch((e) => wanted.current === id && setError(problemsOf(e).join('; ')))
   }
   return (
     <div className="deployed-runs" aria-label={`Runs of ${d.slug}`}>
@@ -177,6 +186,16 @@ export function PackageRow({
   const [size, setSize] = useState<string | null>(null)
   const [secret, setSecret] = useState<string | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
+  const [lastRun, setLastRun] = useState<DeployRun | null>(null)
+  // Any change to the row (a push, a poll, an operation) may have made a new secret: never show an old one.
+  useEffect(() => {
+    setSecret(null)
+    setCopied(null)
+  }, [d.state, d.updated_at, d.version])
+  const forgetSecret = () => {
+    setSecret(null)
+    setCopied(null)
+  }
   const mine = builds.filter((b) => b.slug === d.slug)
   const newest = mine.length ? Math.max(...mine.map((b) => b.version)) : null
   const newer = newest != null && newest > d.version ? newest : null
@@ -188,6 +207,7 @@ export function PackageRow({
     setError(null)
     try {
       await call()
+      forgetSecret()
       await onChanged()
     } catch (e) {
       setError(problemsOf(e).join('; '))
@@ -202,7 +222,7 @@ export function PackageRow({
     deployOpsApi
       .size(d.server, d.slug)
       .then((n) => setSize(formatBytes(n)))
-      .catch((e) => setSize(`size unknown: ${problemsOf(e).join('; ')}`))
+      .catch((e) => setSize(`the size is unknown (${problemsOf(e).join('; ')})`))
   }
   const showSecret = async () => {
     if (secret !== null) return setSecret(null)
@@ -214,7 +234,8 @@ export function PackageRow({
   }
   const copySecret = async () => {
     try {
-      const s = secret ?? (await deployOpsApi.hookSecret(d.server, d.slug))
+      const s = await deployOpsApi.hookSecret(d.server, d.slug) // always the current one
+      if (secret !== null) setSecret(s)
       setCopied((await copyText(s)) ? 'Copied' : 'Copy failed: use Show and copy it from there')
     } catch (e) {
       setError(problemsOf(e).join('; '))
@@ -230,7 +251,29 @@ export function PackageRow({
         <span className={`settings-chip ${STATE_TONE[d.state] ?? 'settings-chip-warn'}`}>{stateWords(d)}</span>
         <span className={`settings-chip ${healthTone}`}>{health}</span>
         <span className="settings-hint">last heartbeat {when(d.health?.last_beat_at)}</span>
+        {lastRun && (
+          <span className="settings-hint">
+            last run {when(lastRun.start)} {lastRun.status}
+          </span>
+        )}
       </div>
+      {d.port != null && (
+        <div className="deployed-addr">
+          <span className="settings-hint">Webhook address on {d.server === 'local' ? 'this machine' : d.server}:</span>
+          <code>127.0.0.1:{d.port}</code>
+          <button
+            type="button"
+            className="settings-ghost"
+            onClick={() =>
+              void copyText(`127.0.0.1:${d.port}`).then((ok) =>
+                setCopied(ok ? 'Copied' : 'Copy failed: select the address and copy it'),
+              )
+            }
+          >
+            Copy webhook address
+          </button>
+        </div>
+      )}
       {d.error && (
         <div className={d.state === 'failed' ? 'settings-err deployed-alert' : 'settings-hint deployed-warn'}>{d.error}</div>
       )}
@@ -282,7 +325,7 @@ export function PackageRow({
           Removes the service, the package and its stored data ({size ?? '…'}), and its health instance.{' '}
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || size === null}
             onClick={() =>
               void act(async () => {
                 await deployOpsApi.remove(d.server, d.slug)
@@ -297,13 +340,14 @@ export function PackageRow({
           </button>
         </div>
       )}
-      {panel === 'runs' && <RunsPanel d={d} />}
+      {panel === 'runs' && <RunsPanel d={d} onLoaded={(runs) => setLastRun(runs[0] ?? null)} />}
       {panel === 'push' && (
         <PushForm
           d={d}
           names={pushableKeys(d, mine)}
           onDone={() => {
             setPanel(null)
+            forgetSecret()
             void onChanged()
           }}
         />
