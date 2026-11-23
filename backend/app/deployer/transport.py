@@ -5,6 +5,7 @@ one JSON answer. No shell is ever involved: argv lists only."""
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import os
 import re
@@ -34,8 +35,28 @@ class Result:
 def _check_verb(verb: list[str]) -> None:
     # ssh joins the items with spaces for the far shell, so nothing but plain words may pass.
     for item in verb:
-        if not isinstance(item, str) or not _VERB_ITEM.match(item):
+        if not isinstance(item, str) or not _VERB_ITEM.match(item) or item.startswith("-"):
             raise ValueError(f"verb item not allowed: {item!r}")
+
+
+_HOST_NAME = re.compile(r"^[A-Za-z0-9.-]+$")
+
+
+def check_address(addr: str) -> str:
+    """An IP literal (IPv6 bare, no brackets) or a plain host name; anything else is refused."""
+    if isinstance(addr, str):
+        try:
+            ipaddress.ip_address(addr)
+            return addr
+        except ValueError:
+            pass
+        if _HOST_NAME.match(addr) and addr[0] not in "-.":
+            return addr
+    raise ValueError(f"address not allowed: {addr!r}")
+
+
+def _hostport(address: str, port: int) -> str:
+    return f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
 
 
 def _private_dir(path: Path) -> None:
@@ -83,6 +104,24 @@ def write_known_hosts(path: Path, line: str) -> None:
     os.chmod(path, 0o600)
 
 
+async def _stop(proc: asyncio.subprocess.Process) -> None:
+    """End a child that is still running: SIGTERM, a short grace, then SIGKILL; never hangs."""
+    if proc.returncode is None:
+        for sig, grace in ((proc.terminate, 2.0), (proc.kill, 2.0)):
+            try:
+                sig()
+            except ProcessLookupError:
+                break
+            try:
+                await asyncio.wait_for(proc.wait(), grace)
+                break
+            except asyncio.TimeoutError:
+                continue
+    transport = getattr(proc, "_transport", None)
+    if transport is not None:
+        transport.close()
+
+
 async def _exec(argv: list[str], stdin: bytes = b"", timeout: float = 600) -> Result:
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -90,42 +129,41 @@ async def _exec(argv: list[str], stdin: bytes = b"", timeout: float = 600) -> Re
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env={**os.environ, "LC_ALL": "C"},
         )
     except OSError as exc:
         raise TransportError(f"could not run {argv[0]}: {exc}") from exc
     try:
         out, err = await asyncio.wait_for(proc.communicate(stdin), timeout)
     except asyncio.TimeoutError:
-        try:
-            proc.kill()
-        except ProcessLookupError:
-            pass
-        await proc.wait()
+        await asyncio.shield(_stop(proc))
         raise TransportError(f"timed out after {timeout:g} s") from None
+    except BaseException:
+        await asyncio.shield(_stop(proc))
+        raise
     return Result(proc.returncode if proc.returncode is not None else -1, out, err)
 
 
 async def scan_host_key(address: str, port: int) -> tuple[str, str]:
-    if not _VERB_ITEM.match(address) or address.startswith("-"):
-        raise ValueError(f"address not allowed: {address!r}")
+    address = check_address(address)
     res = await _exec(["ssh-keyscan", "-T", "10", "-t", "ed25519", "-p", str(port), address],
                       timeout=30)
     lines = [ln for ln in res.out.decode(errors="replace").splitlines()
              if ln.strip() and not ln.startswith("#")]
     if not lines:
-        raise TransportError(f"no ed25519 host key from {address}:{port}")
+        raise TransportError(f"no ed25519 host key from {_hostport(address, port)}")
     line = lines[0]
     fp = await _exec(["ssh-keygen", "-lf", "-"], stdin=(line + "\n").encode(), timeout=30)
     m = re.search(r"SHA256:\S+", fp.out.decode(errors="replace"))
     if fp.code != 0 or not m:
-        raise TransportError(f"no ed25519 host key from {address}:{port}")
+        raise TransportError(f"no ed25519 host key from {_hostport(address, port)}")
     return line, m.group(0)
 
 
 class SshTransport:
     def __init__(self, key: DeployKey, address: str, port: int, known_hosts: Path):
         self.key = key
-        self.address = address
+        self.address = check_address(address)
         self.port = port
         self.known_hosts = known_hosts
 
@@ -134,6 +172,7 @@ class SshTransport:
             "ssh", "-F", "/dev/null", "-i", str(self.key.private_path), "-p", str(self.port),
             "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=yes",
             "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={self.known_hosts}",
+            "-o", "GlobalKnownHostsFile=/dev/null",
             "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15",
             f"team-ai@{self.address}", "--", *verb,
         ]
@@ -146,9 +185,9 @@ class SshTransport:
             if ("Host key verification failed" in err
                     or "REMOTE HOST IDENTIFICATION HAS CHANGED" in err):
                 raise HostKeyChanged(
-                    f"the host key of {self.address}:{self.port} is not the one pinned")
+                    f"the host key of {_hostport(self.address, self.port)} is not the one pinned")
             last = next((ln for ln in reversed(err.splitlines()) if ln.strip()), "")
-            raise TransportError(f"could not reach {self.address}:{self.port}: {last.strip()}")
+            raise TransportError(f"could not reach {_hostport(self.address, self.port)}: {last.strip()}")
         return res
 
 

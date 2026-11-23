@@ -47,6 +47,7 @@ async def test_ssh_argv_is_exact(bindir, tmp_path):
         "-F", "/dev/null", "-i", str(k.private_path), "-p", "2222",
         "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=yes",
         "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={kh}",
+        "-o", "GlobalKnownHostsFile=/dev/null",
         "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15",
         "team-ai@server.example", "--", "runs", "abc-1"]
     assert (bindir / "ssh.stdin").read_bytes() == b"in"
@@ -55,7 +56,7 @@ async def test_ssh_argv_is_exact(bindir, tmp_path):
 async def test_verb_items_are_refused_when_not_plain(bindir, tmp_path):
     recorder(bindir, "ssh")
     t = T.SshTransport(key_in(tmp_path), "server.example", 22, tmp_path / "kh")
-    for bad in ["a b", "a;b", "$(x)", "'x'", "a\nb", "", "a|b"]:
+    for bad in ["a b", "-o", "a;b", "$(x)", "'x'", "a\nb", "", "a|b"]:
         with pytest.raises(ValueError):
             await t.run(["run", bad])
     with pytest.raises(ValueError):
@@ -80,8 +81,11 @@ async def test_unreachable_and_timeout_messages(bindir, tmp_path):
     assert str(e.value) == ("could not reach server.example:22: "
                             "ssh: connect to host server.example port 22: Connection refused")
     recorder(bindir, "ssh", sleep=5)
+    import time
+    t0 = time.monotonic()
     with pytest.raises(T.TransportError, match=r"timed out after 0\.3 s"):
         await t.run(["status"], timeout=0.3)
+    assert time.monotonic() - t0 < 2.5
 
 
 async def test_local_transport_unset_up_message(bindir):
@@ -139,3 +143,13 @@ def test_known_hosts_files_are_private(tmp_path):
     assert stat.S_IMODE(p.parent.stat().st_mode) == 0o700
     with pytest.raises(ValueError):
         T.known_hosts_path(tmp_path, "../x")
+
+
+def test_check_address():
+    for ok in ["2001:db8::1", "192.0.2.1", "server.example"]:
+        assert T.check_address(ok) == ok
+    for bad in ["-oFoo", "a b", "a_b", ".", "", "[::1]", ".x"]:
+        with pytest.raises(ValueError):
+            T.check_address(bad)
+    with pytest.raises(ValueError):
+        T.SshTransport(T.DeployKey(Path("/x")), "-oFoo", 22, Path("/kh"))
