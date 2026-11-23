@@ -56,18 +56,24 @@ class JobQueue:
         self._workers: list[asyncio.Task] = []
 
     async def start(self) -> None:
-        """End the jobs a stop left running: one whose run had not ended is reported, one that never got
-        a run is queued again. Then requeue the queued jobs and start the workers."""
+        """End the jobs a stop left running: one whose run had not ended is reported; one that never got
+        a run, or whose run a graceful shutdown stopped, is queued again (its sender already had its 202).
+        Then requeue the queued jobs and start the workers."""
         store = self.engine.run_store
         for job in await store.package_jobs("running"):
             if job["run_id"] is None:  # its run was never created (the id is written with the run)
                 await store.package_job_set(job["id"], "queued")
                 continue
-            await store.package_job_set(job["id"], "done")
             try:
-                status = (await store.get_run(job["run_id"])).status
+                run = await store.get_run(job["run_id"])
             except KeyError:  # pruned: it had ended
+                await store.package_job_set(job["id"], "done")
                 continue
+            if run.status == "stopped" and run.stop_reason == self.engine.manager.SHUTDOWN_REASON:
+                await store.package_job_requeue(job["id"])  # a new run is made for it
+                continue
+            await store.package_job_set(job["id"], "done")
+            status = run.status
             if status == "interrupted" or status not in _TERMINAL:
                 await self.engine.report_failure(job["run_id"], None, INTERRUPTED)
         for job in await store.package_jobs("queued"):

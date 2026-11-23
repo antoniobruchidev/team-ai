@@ -1757,3 +1757,9 @@ class RunStore:
         await self.db.execute("UPDATE package_jobs SET state = ?, run_id = COALESCE(?, run_id) WHERE id = ?",
                               (state, run_id, id))
         await self.db.commit()
+
+    @_serialized
+    async def package_job_requeue(self, id: str) -> None:
+        """Queued again with no run: its next run is a new one. Its body and post id stay."""
+        await self.db.execute("UPDATE package_jobs SET state = 'queued', run_id = NULL WHERE id = ?", (id,))
+        await self.db.commit()

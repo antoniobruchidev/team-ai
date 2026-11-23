@@ -443,6 +443,86 @@ async def test_shutdown_stops_runs_as_the_package(make_package, home, tmp_path):
         assert run.status == "stopped" and run.stop_reason == "the package shut down"
 
 
+SERVE = """
+import sys
+from pathlib import Path
+sys.path[:0] = [sys.argv[1], sys.argv[2]]
+import app.sandbox
+from sandbox_fake import PassthroughSandbox
+
+async def start(settings):
+    return PassthroughSandbox()
+
+app.sandbox.start_sandbox = start
+from app.package.__main__ import main
+sys.exit(main(["serve", "--archive", sys.argv[3], "--home", sys.argv[4]]))
+"""
+
+
+def _job_row(db: Path, job_id: str):
+    con = sqlite3.connect(db)
+    try:
+        row = con.execute("SELECT j.state, j.run_id, r.status FROM package_jobs j LEFT JOIN runs r ON r.id = j.run_id"
+                          " WHERE j.id = ?", (job_id,)).fetchone()
+        return row
+    finally:
+        con.close()
+
+
+async def test_a_graceful_stop_requeues_the_running_job(make_package, home, tmp_path):
+    flag = tmp_path / "go"
+    archive = make_package("Graceful", [HOOK, _code(_slow_code(flag))], HOOK_TO_CODE, webhook="graceful")
+    _set_up(home, webhook="graceful")
+    h = PackageHome(home)
+    settings = json.loads(h.settings_path.read_text())
+    settings["listen"] = ["127.0.0.1:0"]
+    settings["teamai"]["url"] = "http://127.0.0.1:9"  # nothing listens: heartbeats wait in the outbox
+    h.settings_path.write_text(json.dumps(settings))
+    engine = await open_engine(archive, home)  # the job was accepted before the stop: its 202 was sent
+    try:
+        await engine.run_store.package_job_add("j-000000000042", {"n": 42}, time.time(), "p-graceful")
+    finally:
+        await engine.close()
+    script = tmp_path / "scripts" / "serve.py"
+    script.parent.mkdir()
+    script.write_text(SERVE)
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-I", str(script), str(BACKEND), str(TESTS), str(archive), str(home),
+        stderr=asyncio.subprocess.PIPE, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 120
+        while (row := _job_row(h.runs_db, "j-000000000042"))[2] != "running":
+            assert time.monotonic() < deadline and proc.returncode is None, row
+            await asyncio.sleep(0.05)
+        old_run = row[1]
+        await asyncio.sleep(0.3)  # the code is under way
+        proc.send_signal(signal.SIGTERM)
+        _, err = await asyncio.wait_for(proc.communicate(), 60)
+    finally:
+        if proc.returncode is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            await proc.wait()
+    assert proc.returncode == 0, err.decode()
+    assert _job_row(h.runs_db, "j-000000000042") == ("running", old_run, "stopped")
+
+    flag.touch()
+    reported = []
+
+    async def record(failure):
+        reported.append(failure)
+
+    async with engine_and_jobs(archive, home, on_failure=record) as (engine, jobs):
+        job = await _done(engine, "j-000000000042")
+        assert job["run_id"] != old_run
+        run = await engine.run_store.get_run(job["run_id"])
+        assert run.status == "completed"
+        assert _finished_outputs(await engine.run_store.events(run.id), "code") == {"result": {"n": 42}}
+        assert await engine.run_store.package_post_id_get("p-graceful") == "j-000000000042"
+        old = await engine.run_store.get_run(old_run)
+        assert old.status == "stopped" and old.stop_reason == "the package shut down"
+    assert reported == []
+
+
 def test_the_python_check_comes_before_any_engine_import(tmp_path):
     from app.package.__main__ import PYTHON_REFUSAL, python_refusal
 

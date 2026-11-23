@@ -99,7 +99,7 @@ cd engine
 - a `listen` entry is not valid, or the webhook cannot listen (a port in use);
 - the workflow no longer validates, or the archive cannot be read.
 
-Without `teamai` set it will not start, so health is always on. A run that was still running when the package stopped is marked interrupted when it starts again and is reported as a failure.
+Without `teamai` set it will not start, so health is always on. When the package is stopped gracefully (SIGTERM, Ctrl-C, `systemctl stop`), a run still going is stopped, and its post is queued again, with the same body, when the package starts again: a sender that had its 202 still gets a run. A run that was still going when the package died (a crash, SIGKILL, a power cut) is marked interrupted when it starts again and is reported as a failure.
 
 Read what it has run:
 
