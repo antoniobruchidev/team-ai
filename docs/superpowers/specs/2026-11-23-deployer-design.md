@@ -259,3 +259,36 @@ It never gets the SSH key, the keys pasted at deploy, or the deploy command's co
 - Timeouts: connection, first heartbeat, each step.
 - How progress reaches the Deployed tab.
 - The exact sudoers rule and polkit call for this machine.
+
+## Settled in the build
+
+Values the build pinned where the spec left them to the builder. The guide is `docs/guide/deployer.md`.
+
+- **Ports.** Package webhooks from 7450 up to 65535, the first free one per server, on loopback. The
+  server listener's port is the owner's. The main app stays on 7440.
+- **Names.** A server name is `^[a-z][a-z0-9-]{0,15}$`; a package slug follows the agent profile rule
+  `^[a-z][a-z0-9-]{0,23}$`. A server address is a host name (`[A-Za-z0-9.-]`, not starting with `-`) or
+  an IP literal, IPv6 included. Verb items may not start with `-`.
+- **SSH.** Host key scanned with `ssh-keyscan -t ed25519`; options `ConnectTimeout=15`,
+  `ServerAliveInterval=15`, `GlobalKnownHostsFile=/dev/null` (the pin is the only trust anchor),
+  `UpdateHostKeys=no`; `LC_ALL=C` for every subprocess. TeamAI's key lives in `/etc/ssh/teamai/`
+  on the server, not in `~team-ai`, so package code cannot rewrite it. `team-ai`'s shell is `/bin/sh`.
+- **Timeouts.** First heartbeat 120 s; status poll 2 s; install 1800 s; every other verb 120 s;
+  `info` 60 s; local setup 900 s; host-side `runs`, `run` and `logs` 120 s.
+- **Caps.** Archive 64 MB; unpacked 1 GB; settings 1 MB; deploy command output 1 MB; at least
+  500 MB free disk; Python 3.12 or newer. Pasted keys at least 8 characters.
+- **Listener.** `h11`; 16 KB of incomplete headers; 3 s header deadline; 10 s per request; 64 open
+  connections, 4 per source address; `Connection: close`; unknown webhook names answer the same 401
+  as a bad signature. A distributed flood can still fill the cap, so the docs advise a firewall
+  allowlist of the servers' addresses.
+- **Rotation grace.** One older secret per deployment (`<stem>.grace.json`), ended per webhook when
+  the secret sent for it equals the current one (a push or a deploy); the row shows `held`.
+- **Operator reads.** Fixed read-only verbs (`runs`, `run`, `status`); runs capped at 50, events at
+  500; a local `info` answer is trusted for 30 s; every Operator-readable text goes through one
+  `hide_addresses` helper.
+- **Approvals.** Update, push and remove carry `from_version`; a stale one answers 409 "the
+  deployment changed since this was asked: ask again". An unreachable server keeps a proposal
+  pending; a permanent refusal rejects it with the reason. Owner one-call submits open no
+  escalation page. Deploy over `deployed` or `stopped` is refused (use update); update to a version
+  no newer than the running one is refused; rollback goes to `healthy_version`.
+- **Models.** The agents model list shows only models the package shipped.
