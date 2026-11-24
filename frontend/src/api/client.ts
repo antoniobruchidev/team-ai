@@ -1,5 +1,6 @@
 import { setDeviceRefusal } from '../store/device'
 import type { HandedFile } from '../store/handed'
+import { type Handoff, type ShellStatus, useShell } from '../store/shell'
 import type {
   AgentProfile,
   Webhook,
@@ -84,13 +85,21 @@ async function parse<T>(res: Response): Promise<T> {
   return (text ? JSON.parse(text) : undefined) as T
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, extra?: Record<string, string>): Promise<T> {
+  const headers = { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...extra }
   const res = await fetch(path, {
     method,
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    headers: Object.keys(headers).length ? headers : undefined,
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   return parse<T>(res)
+}
+
+/** The shell unlock for the routes it gates. Sent only there: every request carrying it counts as
+ * shell activity and would keep the unlock alive. */
+function unlockHeader(): Record<string, string> | undefined {
+  const unlock = useShell.getState().unlock
+  return unlock ? { 'X-Shell-Unlock': unlock } : undefined
 }
 
 /** A clip's file name for the backend, which picks the format from the extension. */
@@ -483,14 +492,40 @@ export interface Device {
 /** The owner's device routes. A refusal is an ApiError; `isShellLocked` spots Task 7's unlock demand. */
 export const devicesApi = {
   list: () => request<Device[]>('GET', '/api/devices'),
-  allow: (id: string, name: string) => request<Device>('POST', `/api/devices/${enc(id)}/allow`, { name }),
+  allow: (id: string, name: string) =>
+    request<Device>('POST', `/api/devices/${enc(id)}/allow`, { name }, unlockHeader()),
   deny: (id: string) => request<Device>('POST', `/api/devices/${enc(id)}/deny`),
   rename: (id: string, name: string) => request<Device>('POST', `/api/devices/${enc(id)}/rename`, { name }),
   forget: (id: string) => request<void>('DELETE', `/api/devices/${enc(id)}`),
   /** The new remote token, returned once. */
-  rotate: () => request<{ remote_token: string }>('POST', '/api/devices/rotate').then((r) => r.remote_token),
+  rotate: () =>
+    request<{ remote_token: string }>('POST', '/api/devices/rotate', undefined, unlockHeader()).then((r) => r.remote_token),
   pairCode: (base?: string) =>
-    request<{ code: string; url: string }>('POST', '/api/devices/pair-code', base ? { base } : undefined),
+    request<{ code: string; url: string }>('POST', '/api/devices/pair-code', base ? { base } : undefined, unlockHeader()),
+  /** Ends a device's shell lockout (five wrong passwords). Never one's own, from another device. */
+  clearLockout: (id: string) =>
+    request<{ cleared: string }>('POST', `/api/devices/${enc(id)}/clear-lockout`, undefined, unlockHeader()),
+}
+
+/** The shell lock and the commands the Operator hands over (spec Part 3). */
+export const shellApi = {
+  state: () => request<ShellStatus>('GET', '/api/shell/state'),
+  unlock: (password: string) =>
+    request<{ unlock: string }>('POST', '/api/shell/unlock', { password }).then((r) => r.unlock),
+  lock: () => request<{ unlocked: boolean }>('POST', '/api/shell/lock'),
+  list: (slug: string) => request<Handoff[]>('GET', `/api/workflows/${enc(slug)}/shell`, undefined, unlockHeader()),
+  get: (slug: string, id: string) =>
+    request<Handoff>('GET', `/api/workflows/${enc(slug)}/shell/${enc(id)}`, undefined, unlockHeader()),
+  /** Closes the session: a running command is hung up, a waiting one never runs. */
+  close: (slug: string, id: string) =>
+    request<Handoff>('DELETE', `/api/workflows/${enc(slug)}/shell/${enc(id)}`, undefined, unlockHeader()),
+}
+
+/** The `error` of a refusal's detail, when it has one. */
+export function errorCode(err: unknown): string | null {
+  if (!(err instanceof ApiError)) return null
+  const e = err.detail && typeof err.detail === 'object' ? (err.detail as { error?: unknown }).error : null
+  return typeof e === 'string' ? e : null
 }
 
 /** The refusal a device gets until the owner allows it: `device_pending` or `device_denied`. */
@@ -500,7 +535,7 @@ export function deviceRefusal(err: unknown): 'device_pending' | 'device_denied' 
   return e === 'device_pending' || e === 'device_denied' ? e : null
 }
 
-/** A 403 `shell_locked`: the shell must be unlocked first (the unlock prompt arrives with Task 10). */
+/** A 403 `shell_locked`: the shell must be unlocked first (`ShellUnlock`). */
 export function isShellLocked(err: unknown): boolean {
   if (!(err instanceof ApiError) || err.status !== 403) return false
   const d = err.detail

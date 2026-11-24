@@ -37,6 +37,25 @@ What it does not cover:
 
 The Operator (a resident Claude Code or OpenCode session) always runs as its own OS user. That keeps its own session away from your token, workflows and secrets, but code it adds and you approve runs in the sandbox, with the limits and view above. Use `monitor` mode while away: every write is refused. See the Operator page.
 
+## The shell lock
+
+When shell handoffs are on (`HARNESS_SHELL_HANDOFF=1`), the Operator can hand you a command that runs as you once you press Enter (see the Operator page). The shell lock is a second password, set with `scripts/shell-password.sh`, that a remote device needs on top of the sign-in and the device Allow. This machine's browser never asks.
+
+On a remote device these need the unlock: seeing a waiting command, running or cancelling it, closing its window, and attaching to its terminal. While the shell is on, so do `Allow` on a pending device, `Connect phone` and `Rotate phone token`: otherwise a locked-out device could approve a new device to get more tries.
+
+- The unlock lives in the page's memory only. It ends after 10 minutes without shell activity, on a page reload, when the page is hidden for 30 seconds, on the window's `Lock` button, when the device is forgotten (Rotate forgets every other device), when the password is set, changed or cleared, and on a restart.
+- Five wrong passwords lock a device out. Clear it with `Clear lockout` in Settings → Devices, from this machine or another unlocked device; a device cannot clear its own. More than 20 wrong passwords in an hour across the whole machine refuse every remote unlock.
+- With no password set, remote devices are refused, not let in.
+
+What it protects against: a lost or stolen allowed device, and a stolen sign-in cookie or token. Either alone no longer runs a command.
+
+What it does not:
+
+- It does not cover this machine, and a tunnel or reverse proxy that connects from localhost makes every visitor count as this machine. Use one that connects from its own address (Tailscale, WireGuard).
+- It does not lock the rest of TeamAI on a remote device, only the shell and the device actions above.
+- It does not judge the command. The Operator writes it, and Enter runs it as you: read all of it, in the window's text panel, before you press Enter.
+- It does not stop someone at an unlocked device during its unlock.
+
 ## Related pages
 
 Approvals describes what must be approved before code or writes run; Secrets describes credential storage and masking.

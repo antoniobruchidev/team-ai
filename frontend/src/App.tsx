@@ -18,6 +18,8 @@ import Toasts from './components/Toasts'
 import TerminalPane from './components/TerminalPane'
 import TopBar from './components/TopBar'
 import PhoneView from './components/phone/PhoneView'
+import ShellWindows from './components/shell/ShellWindow'
+import { useShellAutoLock } from './components/shell/ShellUnlock'
 import { usePhone } from './components/phone/usePhone'
 import { setDeviceRefusal, useDevice } from './store/device'
 import { useOperator } from './store/operator'
@@ -67,6 +69,7 @@ export default function App() {
   // device cookie would otherwise mint one pending record per parallel request. The answer sets the cookie.
   const [answered, setAnswered] = useState(false)
   const { phone } = usePhone()
+  useShellAutoLock()
   const paneOpen = useOperator((s) => s.paneOpen)
   const slug = useWorkflow((s) => s.workflow?.slug)
   const popoutSlug =
@@ -142,6 +145,7 @@ export default function App() {
       <HumanInputDialog />
       <WriteApprovalDialog />
       <DisplayWindows />
+      {slug && !needsLogin && !error && <ShellWindows slug={slug} />}
       <LeftoverStorageHost />
     </>
   )

@@ -1,9 +1,7 @@
 import qrcode from 'qrcode-generator'
 import { useMemo, useState } from 'react'
 import { devicesApi, isShellLocked } from '../../api/client'
-import { message } from './WebhooksTab'
-
-export const UNLOCK_NEEDED = 'Unlock needed: unlock the shell first, then try again.'
+import ShellUnlock, { shellMessage } from '../shell/ShellUnlock'
 
 function Qr({ text }: { text: string }) {
   const svg = useMemo(() => {
@@ -21,6 +19,7 @@ export function ConnectPhone() {
   const [link, setLink] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  const [needUnlock, setNeedUnlock] = useState(false)
 
   const connect = async () => {
     setBusy(true)
@@ -30,7 +29,9 @@ export function ConnectPhone() {
       setLink((await devicesApi.pairCode(window.location.origin)).url)
     } catch (e) {
       setLink(null)
-      setErr(isShellLocked(e) ? UNLOCK_NEEDED : message(e))
+      // the shell is on and this device is locked: the password, then the same request again
+      if (isShellLocked(e)) setNeedUnlock(true)
+      else setErr(shellMessage(e))
     } finally {
       setBusy(false)
     }
@@ -49,6 +50,14 @@ export function ConnectPhone() {
           <div className="settings-hint"><code>{link}</code></div>
           <div className="settings-hint">Works once, for 10 minutes.</div>
         </div>
+      )}
+      {needUnlock && (
+        <ShellUnlock
+          onUnlocked={() => {
+            setNeedUnlock(false)
+            void connect()
+          }}
+        />
       )}
       {err && <div className="settings-err" role="alert">{err}</div>}
     </section>

@@ -8,6 +8,9 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Added
 
+- The Operator can hand you a command it can't run itself (sudo, an interactive
+  build): it opens in a terminal window and runs as you only when you press
+  Enter. Off unless HARNESS_SHELL_HANDOFF=1.
 - Every device that reaches TeamAI over the network must be allowed once in
   Settings → Devices; this machine never asks.
 - The Operator can show you a file it wrote: it opens from the new Files button,

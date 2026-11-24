@@ -6,6 +6,7 @@ import { DevicesTab } from '../components/settings/DevicesTab'
 import DeviceWaiting from '../components/DeviceWaiting'
 import { ConnectPhone } from '../components/settings/ConnectPhone'
 import { useDevice } from '../store/device'
+import { useShell } from '../store/shell'
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -19,6 +20,7 @@ let fetchMock: ReturnType<typeof vi.fn>
 beforeEach(() => {
   fetchMock = vi.fn()
   useDevice.setState({ refusal: null })
+  useShell.setState({ unlock: null })
   vi.stubGlobal('fetch', fetchMock)
 })
 afterEach(() => {
@@ -104,14 +106,29 @@ describe('DevicesTab', () => {
     expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
   })
 
-  it('shows Unlock needed when Allow is refused with shell_locked', async () => {
-    fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {
-      if (init?.method === 'POST') return json({ detail: { error: 'shell_locked' } }, 403)
+  it('Allow refused with shell_locked asks for the shell password, then retries with the unlock', async () => {
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/shell/unlock') return json({ unlock: 'tok-1' })
+      const unlocked = (init?.headers as Record<string, string> | undefined)?.['X-Shell-Unlock'] === 'tok-1'
+      if (init?.method === 'POST') return unlocked ? json(dev({ id: 'p' })) : json({ detail: { error: 'shell_locked' } }, 403)
       return json([dev({ id: 'p', status: 'pending' })])
     })
     render(<DevicesTab />)
     await userEvent.click(await screen.findByRole('button', { name: 'Allow' }))
-    expect(await screen.findByText(/Unlock needed/)).toBeTruthy()
+    await userEvent.type(await screen.findByLabelText('Shell password'), 'correct horse')
+    await userEvent.click(screen.getByRole('button', { name: 'Unlock' }))
+    await waitFor(() => expect(fetchMock.mock.calls.filter((c) => c[0] === '/api/devices/p/allow')).toHaveLength(2))
+    await waitFor(() => expect(screen.queryByLabelText('Shell password')).toBeNull())
+    expect(useShell.getState().unlock).toBe('tok-1')
+  })
+
+  it('Clear lockout on an allowed device posts clear-lockout', async () => {
+    fetchMock.mockImplementation(async (_u: string, init?: RequestInit) =>
+      init?.method === 'POST' ? json({ cleared: 'a' }) : json([dev({ id: 'a', name: 'Laptop' })]),
+    )
+    render(<DevicesTab />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Clear lockout' }))
+    await waitFor(() => expect(fetchMock.mock.calls.some((c) => c[0] === '/api/devices/a/clear-lockout' && c[1]?.method === 'POST')).toBe(true))
   })
   it('Deny, Forget and Cancel on the Rotate confirm', async () => {
     fetchMock.mockImplementation(async (_u: string, init?: RequestInit) =>
@@ -160,11 +177,20 @@ describe('ConnectPhone', () => {
     expect(call[0]).toBe('/api/devices/pair-code')
   })
 
-  it('shows Unlock needed on shell_locked', async () => {
-    fetchMock.mockResolvedValue(json({ detail: { error: 'shell_locked' } }, 403))
+  it('shell_locked asks for the shell password, then makes the link', async () => {
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/shell/unlock') return json({ unlock: 'tok-1' })
+      const unlocked = (init?.headers as Record<string, string> | undefined)?.['X-Shell-Unlock'] === 'tok-1'
+      return unlocked
+        ? json({ code: 'c1', url: 'https://example.ts.net/login?token=t&pair=c1' })
+        : json({ detail: { error: 'shell_locked' } }, 403)
+    })
     render(<ConnectPhone />)
     await userEvent.click(screen.getByRole('button', { name: 'Connect phone' }))
-    expect(await screen.findByText(/Unlock needed/)).toBeTruthy()
+    await userEvent.type(await screen.findByLabelText('Shell password'), 'correct horse')
+    await userEvent.click(screen.getByRole('button', { name: 'Unlock' }))
+    expect(await screen.findByText('https://example.ts.net/login?token=t&pair=c1')).toBeTruthy()
+    expect(screen.queryByLabelText('Shell password')).toBeNull()
   })
 })
 

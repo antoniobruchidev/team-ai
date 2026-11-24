@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { type Device, devicesApi, isShellLocked } from '../../api/client'
-import { ConnectPhone, UNLOCK_NEEDED } from './ConnectPhone'
-import { message } from './WebhooksTab'
+import ShellUnlock, { shellMessage } from '../shell/ShellUnlock'
+import { ConnectPhone } from './ConnectPhone'
 
 const when = (t: number) => new Date(t * 1000).toLocaleString()
 
@@ -42,6 +42,16 @@ function Known({ d, run }: { d: Device; run: (f: () => Promise<unknown>) => void
         >
           Rename
         </button>
+        {d.status === 'allowed' && (
+          <button
+            type="button"
+            className="settings-ghost"
+            title="After five wrong shell passwords a device is locked out; clear it here"
+            onClick={() => run(() => devicesApi.clearLockout(d.id))}
+          >
+            Clear lockout
+          </button>
+        )}
         <button type="button" className="settings-ghost settings-danger" onClick={() => run(() => devicesApi.forget(d.id))}>
           Forget
         </button>
@@ -61,22 +71,29 @@ export function DevicesTab() {
   const [confirmRotate, setConfirmRotate] = useState(false)
   const [token, setToken] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
+  // a refused action waiting for the shell password, run again after the unlock
+  const [retry, setRetry] = useState<(() => void) | null>(null)
 
   const load = useCallback(async () => {
     try {
       setDevices(await devicesApi.list())
       setErr(null)
     } catch (e) {
-      setErr(message(e))
+      setErr(shellMessage(e))
     }
   }, [])
   useEffect(() => {
     void load()
   }, [load])
 
+  const refused = (e: unknown, again: () => void) => {
+    if (isShellLocked(e)) setRetry(() => again)
+    else setErr(shellMessage(e))
+  }
+
   const run = (f: () => Promise<unknown>) => {
     setErr(null)
-    f().then(load, (e) => setErr(isShellLocked(e) ? UNLOCK_NEEDED : message(e)))
+    f().then(load, (e) => refused(e, () => run(f)))
   }
 
   const rotate = async () => {
@@ -87,7 +104,7 @@ export function DevicesTab() {
       setCopied(false)
       await load()
     } catch (e) {
-      setErr(isShellLocked(e) ? UNLOCK_NEEDED : message(e))
+      refused(e, () => void rotate())
     }
   }
 
@@ -97,6 +114,14 @@ export function DevicesTab() {
   return (
     <div className="settings-devices">
       {err && <div className="settings-err" role="alert">{err}</div>}
+      {retry && (
+        <ShellUnlock
+          onUnlocked={() => {
+            setRetry(null)
+            retry()
+          }}
+        />
+      )}
       <ConnectPhone />
       {devices && devices.length === 0 && <div className="settings-none">No devices yet.</div>}
       {pending.map((d) => <Pending key={d.id} d={d} run={run} />)}

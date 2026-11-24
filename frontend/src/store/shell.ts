@@ -1,0 +1,72 @@
+import { create } from 'zustand'
+
+export type HandoffState = 'waiting' | 'running' | 'exited' | 'cancelled' | 'closed' | 'expired'
+
+/** A command the Operator handed over. The bus, and a locked device, get `command`, `reason`, `cwd`
+ * and `tail` as null (a locked device's rows also carry `locked: true`). */
+export interface Handoff {
+  id: string
+  slug: string
+  command: string | null
+  reason: string | null
+  cwd: string | null
+  state: HandoffState
+  exit: number | null
+  created_at: number
+  tail?: string | null
+  locked?: boolean
+}
+
+/** `GET /api/shell/state`. `local`: this machine, which never needs an unlock. */
+export interface ShellStatus {
+  on: boolean
+  local: boolean
+  unlocked: boolean
+  has_password: boolean
+}
+
+export const isLive = (s: HandoffState) => s === 'waiting' || s === 'running'
+
+interface ShellStore {
+  /** This device's unlock token. Page memory only: a reload, or the page hidden 30 s, ends it. */
+  unlock: string | null
+  /** The open workflow's handoffs, as the bus and list carry them. */
+  handoffs: Handoff[]
+  /** Ids whose window is open. */
+  open: string[]
+  status: ShellStatus | null
+  setUnlock: (unlock: string | null) => void
+  setStatus: (status: ShellStatus | null) => void
+  /** The list from the server: a live handoff's window opens. */
+  loaded: (handoffs: Handoff[]) => void
+  /** A `shell_handoff` bus message: a new live handoff opens its window; a known one is updated. */
+  received: (h: Handoff) => void
+  hide: (id: string) => void
+}
+
+export const useShell = create<ShellStore>((set) => ({
+  unlock: null,
+  handoffs: [],
+  open: [],
+  status: null,
+  setUnlock: (unlock) => set({ unlock }),
+  setStatus: (status) => set({ status }),
+  loaded: (handoffs) =>
+    set((s) => {
+      // a window the owner hid stays hidden; one never seen before opens while it is live
+      const fresh = handoffs.filter((h) => isLive(h.state) && !s.handoffs.some((x) => x.id === h.id))
+      return {
+        handoffs,
+        open: [...new Set([...s.open.filter((id) => handoffs.some((h) => h.id === id)), ...fresh.map((h) => h.id)])],
+      }
+    }),
+  received: (h) =>
+    set((s) => {
+      const known = s.handoffs.some((x) => x.id === h.id)
+      return {
+        handoffs: known ? s.handoffs.map((x) => (x.id === h.id ? h : x)) : [...s.handoffs, h],
+        open: !known && isLive(h.state) && !s.open.includes(h.id) ? [...s.open, h.id] : s.open,
+      }
+    }),
+  hide: (id) => set((s) => ({ open: s.open.filter((x) => x !== id) })),
+}))

@@ -6,6 +6,7 @@ import { useWorkflow } from '../../store/workflow'
 import DisplayWindows from '../DisplayWindow'
 import TerminalPane from '../TerminalPane'
 import WorkflowPicker from '../WorkflowPicker'
+import ShellWindows from '../shell/ShellWindow'
 import { LeftoverStorageHost } from '../storage/LeftoverStorage'
 import Choices from './Choices'
 import DisplayButton from './DisplayButton'
@@ -57,6 +58,7 @@ export default function PhoneView({
         <DisplayButton />
         <StorageButton />
       </div>
+      <ShellWindows slug={slug} />
       <Replies slug={slug} slot={slot} disabled={recording} onListening={setListening} />
       <div className="phone-pane">
         {!loaded ? (

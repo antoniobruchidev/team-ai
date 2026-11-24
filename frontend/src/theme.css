@@ -1433,3 +1433,16 @@ img.dw-clip { object-fit: contain; }
 .file-img { max-width: 100%; }
 .file-text { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, monospace; font-size: 12px; }
 .file-note { color: var(--mut); }
+
+/* a command the Operator handed over: the whole command as text above its terminal */
+.shell-window { width: 760px; height: 560px; }
+.shell-window .fw-body { display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
+.shell-detail { flex: 0 1 auto; max-height: 40%; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
+.shell-reason { font-weight: 600; overflow-wrap: anywhere; }
+.shell-where { color: var(--mut); font-size: 12px; overflow-wrap: anywhere; }
+.shell-cmd { margin: 0; padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, monospace; font-size: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; }
+.shell-term { flex: 1; min-height: 160px; }
+.shell-end { flex: none; font-family: ui-monospace, monospace; font-weight: 600; }
+.shell-locked { font-weight: 600; margin: 0; }
+.shell-unlock { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+.shell-phone-note { flex: none; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }

@@ -1,6 +1,7 @@
 import type { OperatorReply } from './client'
 import { setDeviceRefusal } from '../store/device'
 import type { HandedFile } from '../store/handed'
+import type { Handoff } from '../store/shell'
 import type { RunEvent, WorkflowChanged } from '../types'
 
 /** `eof`: the server finished the stream; `gave_up`: reconnecting failed too many times. */
@@ -27,6 +28,20 @@ export function runSocketUrl(runId: string, afterSeq: number): string {
 
 export function workflowSocketUrl(slug: string): string {
   return `${wsBase()}/ws/workflows/${encodeURIComponent(slug)}`
+}
+
+/** A handoff's terminal. A remote device carries its unlock; this machine needs none. */
+export function shellSocketUrl(id: string, unlock: string | null): string {
+  const base = `${wsBase()}/ws/shell/${encodeURIComponent(id)}`
+  return unlock ? `${base}?unlock=${encodeURIComponent(unlock)}` : base
+}
+
+/** Not allowed (4409) or forgotten while open (4410): the app shows the waiting page; no retry.
+ * A denied device finds out on the waiting page's first poll (the API says device_denied). */
+function deviceClosed(code: number | undefined): boolean {
+  if (code !== DEVICE_REFUSED && code !== DEVICE_FORGOTTEN) return false
+  setDeviceRefusal('device_pending')
+  return true
 }
 
 export function terminalSocketUrl(slug: string): string {
@@ -102,11 +117,8 @@ function connectSocket({ url, onData, onClose, pongIsHealthy, onOpen }: SocketOp
       if (ping !== null) clearInterval(ping)
       ping = null
       if (closed || ws !== sock) return
-      if (ev?.code === DEVICE_REFUSED || ev?.code === DEVICE_FORGOTTEN) {
-        // not allowed (4409) or forgotten while open (4410): the app shows the waiting page; no retry.
-        // A denied device finds out on the waiting page's first poll (the API says device_denied).
+      if (deviceClosed(ev?.code)) {
         shut()
-        setDeviceRefusal('device_pending')
         return
       }
       if (attempts >= MAX_RECONNECTS) {
@@ -226,4 +238,77 @@ export function connectHanded(
       if (reconnect) onReconnect?.()
     },
   })
+}
+
+/** Streams `shell_handoff` messages (a command the Operator handed over, or its new state) from the
+ * workflow socket. The bus never carries the command. `onReconnect` fires after a drop (no replay). */
+export function connectShellHandoffs(
+  slug: string,
+  onHandoff: (h: Handoff) => void,
+  onReconnect?: () => void,
+  onClose?: (reason: CloseReason) => void,
+): RunConnection {
+  return connectSocket({
+    url: () => workflowSocketUrl(slug),
+    onData: (data) => {
+      const m = data as { type?: string; handoff?: Handoff }
+      if (m.type === 'shell_handoff' && m.handoff && typeof m.handoff.id === 'string') onHandoff(m.handoff)
+      return true
+    },
+    onClose: (reason) => onClose?.(reason),
+    pongIsHealthy: true,
+    onOpen: (reconnect) => {
+      if (reconnect) onReconnect?.()
+    },
+  })
+}
+
+const SHELL_LOCKED = 4423
+
+export interface ShellSocket {
+  keys(data: string): void
+  resize(cols: number, rows: number): void
+  close(): void
+}
+
+/**
+ * A handoff's terminal: binary frames out are keystrokes, binary frames in are output, text
+ * `{"size": [cols, rows]}` is the size the scrollback was drawn for. It never reconnects: 4409/4410
+ * raise the waiting page, 4423 means the unlock lapsed (`onLocked`), anything else is `onClose`.
+ */
+export function openShellSocket(
+  id: string,
+  unlock: string | null,
+  on: { output: (data: Uint8Array) => void; size: (cols: number, rows: number) => void; locked: () => void; closed: (code: number) => void },
+): ShellSocket {
+  const ws = new WebSocket(shellSocketUrl(id, unlock))
+  ws.binaryType = 'arraybuffer'
+  const encoder = new TextEncoder()
+  let done = false
+  ws.onmessage = (m) => {
+    if (typeof m.data === 'string') {
+      try {
+        const size = (JSON.parse(m.data) as { size?: [number, number] }).size
+        if (size) on.size(size[0], size[1])
+      } catch {
+        // not ours
+      }
+    } else if (m.data instanceof ArrayBuffer) on.output(new Uint8Array(m.data))
+  }
+  ws.onclose = (ev?: CloseEvent) => {
+    if (done) return
+    done = true
+    if (deviceClosed(ev?.code)) return
+    if (ev?.code === SHELL_LOCKED) on.locked()
+    else on.closed(ev?.code ?? 1006)
+  }
+  const ready = () => ws.readyState === WebSocket.OPEN
+  return {
+    keys: (data) => ready() && ws.send(encoder.encode(data)),
+    resize: (cols, rows) => ready() && ws.send(JSON.stringify({ resize: [cols, rows] })),
+    close: () => {
+      done = true
+      ws.close()
+    },
+  }
 }
