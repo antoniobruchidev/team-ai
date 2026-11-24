@@ -37,4 +37,4 @@ Stage 2a plan to a local session. (That plan is a historical record; the Operato
 
 ## Current work
 
-The 2026-11-22 spec is done: webhooks (#41), packager (#42) and deployer (#43) merged. Next, on branch spec/operator-file-and-shell: two Operator tools, show the owner a file and open a shell with a command ready to run (being designed).
+The 2026-11-22 spec is done: webhooks (#41), packager (#42) and deployer (#43) merged. Built on branch spec/operator-file-and-shell (owner tries it before the PR): the Operator shows the owner files and hands over commands that run in a TeamAI terminal window after a bare Enter, behind a shell password; every remote device needs the owner's approval. Next after it merges: hand gestures on the canvas (docs/superpowers/plans/2026-11-24-voice-activated-webcam-gestures-for-the.md).
