@@ -9,6 +9,7 @@ log = logging.getLogger(__name__)
 
 Identity = Literal["owner", "operator"]
 OWNER_COOKIE = "harness_owner"
+SIGN_IN_MAX_AGE = 30 * 24 * 3600  # survives a browser close; device approval guards remote use
 DEVICE_COOKIE = "harness_device"
 DEVICE_COOKIE_MAX_AGE = 400 * 24 * 3600
 WS_DEVICE_REFUSED = 4409  # pending or denied, at the handshake or when denied while open

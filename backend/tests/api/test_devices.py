@@ -302,3 +302,42 @@ def test_public_url_comes_from_the_environment(monkeypatch, tmp_path):
     from app.config import Settings
     monkeypatch.setenv("HARNESS_PUBLIC_URL", "https://box.example.ts.net")
     assert Settings(env_file=tmp_path / ".env").public_url == "https://box.example.ts.net"
+
+
+# Owner's live check: a dropped port, a malformed HARNESS_PUBLIC_URL, a sign-in lost on browser close.
+
+def test_a_forwarded_host_without_its_port_takes_the_port_from_the_page(client, allowed_remote):
+    r = allowed_remote.post("/api/devices/pair-code", json={"base": "https://box.example.ts.net:7443"},
+                            headers={"X-Forwarded-Host": "box.example.ts.net", "X-Forwarded-Proto": "https"})
+    assert r.json()["url"].startswith("https://box.example.ts.net:7443/login?token=")
+
+
+def test_a_forwarded_host_is_not_replaced_by_a_page_on_another_host(client, allowed_remote):
+    r = allowed_remote.post("/api/devices/pair-code", json={"base": "https://evil.example.com:7443"},
+                            headers={"X-Forwarded-Host": "box.example.ts.net", "X-Forwarded-Proto": "https"})
+    assert r.json()["url"].startswith("https://box.example.ts.net/login?token=")
+
+
+def test_a_public_url_without_a_scheme_is_named_in_the_error(client):
+    client.app.state.settings.public_url = "box.example.ts.net"
+    r = client.post("/api/devices/pair-code", json={"base": "http://127.0.0.1:7440"})
+    assert r.status_code == 400
+    assert "HARNESS_PUBLIC_URL" in r.json()["detail"] and "https://" in r.json()["detail"]
+
+
+def test_the_sign_in_cookie_lasts_thirty_days(client):
+    token = client.app.state.tokens.owner_token()
+    r = client.get(f"/login?token={token}", follow_redirects=False)
+    cookie = next(c for c in r.headers.get_list("set-cookie") if c.startswith("harness_owner="))
+    assert f"Max-Age={30 * 24 * 3600}" in cookie
+
+
+def test_startup_warns_about_a_public_url_without_a_scheme(settings, caplog):
+    import logging
+    from fastapi.testclient import TestClient
+    from app.main import create_app
+    settings.public_url = "box.example.ts.net"
+    with caplog.at_level(logging.WARNING):
+        with TestClient(create_app(settings)):
+            pass
+    assert any("HARNESS_PUBLIC_URL" in r.getMessage() for r in caplog.records)

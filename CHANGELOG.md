@@ -64,6 +64,8 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Changed
 
+- Signing in now lasts 30 days instead of ending when the browser closes; every
+  remote device still needs your approval.
 - A Display node's HTML is capped at 2 MB.
 - A webhook can move to another workflow from its row in Settings → Webhooks;
   its address and secret stay the same.

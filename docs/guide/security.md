@@ -31,6 +31,7 @@ What it does not cover:
 - This machine is never asked. A tunnel or reverse proxy that connects from localhost makes every visitor count as this machine, so it bypasses both the token and device approval. Use a tunnel that connects from its own address (Tailscale, WireGuard).
 - Signed webhook posts, deployed packages' health posts and Operator tokens are not owner sign-in, so they are not asked either.
 - The device cookie is a secret, like a token: someone who copies it from an already allowed device is that device.
+- Signing in lasts 30 days, through browser restarts. A lost phone that is still unlocked stays signed in until you `Forget` it in Settings → Devices.
 - It protects against a stolen link or token on its own, not against a stolen, already allowed device. Forget it.
 
 ## The Operator

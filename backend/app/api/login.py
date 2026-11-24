@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
 from app.api.devices import PAIRED_NAME
-from app.api.identity import DEVICE_COOKIE, DEVICE_COOKIE_MAX_AGE, OWNER_COOKIE, device_gated, see_device
+from app.api.identity import DEVICE_COOKIE, DEVICE_COOKIE_MAX_AGE, OWNER_COOKIE, SIGN_IN_MAX_AGE, device_gated, see_device
 
 router = APIRouter()
 
@@ -39,7 +39,7 @@ async def login(request: Request, token: str = "", pair: str = "") -> RedirectRe
     if principal is None or principal.kind != "owner":
         raise HTTPException(status_code=403, detail="bad token")
     response = RedirectResponse("/", status_code=303)
-    response.set_cookie(OWNER_COOKIE, token, httponly=True, samesite="lax", path="/")
+    response.set_cookie(OWNER_COOKIE, token, max_age=SIGN_IN_MAX_AGE, httponly=True, samesite="lax", path="/")
     if pair and device_gated(request) and request.app.state.pair_codes.redeem(pair):
         device, _ = see_device(request, quiet=True)
         request.app.state.devices.allow(device, PAIRED_NAME)

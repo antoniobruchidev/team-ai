@@ -15,10 +15,10 @@ The quickest way in is `Connect phone` in Settings → Devices: it shows a QR co
 The link has to use the address the phone reaches TeamAI at. Behind `tailscale serve` the backend knows it from the proxy. On this machine's own browser (`localhost`) it does not, so set it once in `.env`:
 
 ```bash
-HARNESS_PUBLIC_URL=https://<machine>.<tailnet>.ts.net
+HARNESS_PUBLIC_URL=https://<machine>.<tailnet>.ts.net:7443
 ```
 
-Without it, `Connect phone` opened at `localhost` draws no QR code and asks for the address instead. `scripts/login.sh --remote` uses `HARNESS_PUBLIC_URL` too when you give no `--base`.
+Give the whole address, with `https://` and the port `tailscale serve` uses (an `https` address without a port means 443). Without it, `Connect phone` opened at `localhost` draws no QR code and asks for the address instead. `scripts/login.sh --remote` uses `HARNESS_PUBLIC_URL` too when you give no `--base`.
 
 ## Serve the built UI through Tailscale
 

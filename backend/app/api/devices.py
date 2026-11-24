@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from app.api.identity import OWNER_COOKIE, Principal, from_this_machine, require_owner
+from app.api.identity import OWNER_COOKIE, SIGN_IN_MAX_AGE, Principal, from_this_machine, require_owner
 from app.shell.lock import CountersCorrupt, CountersUnwritable, shell_allowed
 
 router = APIRouter(prefix="/devices", dependencies=[Depends(require_owner)])
@@ -63,6 +63,21 @@ async def list_devices(request: Request) -> list[dict]:
     return _store(request).list()
 
 
+PUBLIC_URL_BAD = ("HARNESS_PUBLIC_URL in .env must be a full address such as "
+                  "https://<machine>.<tailnet>.ts.net:7443 (with https:// and the port tailscale serve uses); "
+                  "or type the address here.")
+
+
+def _with_page_port(base: str, page: str | None) -> str:
+    """A proxy can forward the host without its port; the page's own address, on the same host, has it."""
+    if not page:
+        return base
+    b, p = urlsplit(base), urlsplit(page)
+    if b.port is None and p.port is not None and b.hostname == p.hostname and b.scheme == p.scheme:
+        return f"{b.scheme}://{b.hostname}:{p.port}"
+    return base
+
+
 @router.post("/pair-code", dependencies=[Depends(shell_gate)])
 async def pair_code(request: Request, body: PairBody | None = None) -> dict:
     """The base, in order: the proxy's forwarded host, a base the owner typed, HARNESS_PUBLIC_URL,
@@ -73,9 +88,12 @@ async def pair_code(request: Request, body: PairBody | None = None) -> dict:
     if host:
         scheme = request.headers.get("x-forwarded-proto") or "https"
         base = f"{scheme}://{host.split(',')[0].strip()}"
+        base = _with_page_port(base, body.base if body is not None else None)
     elif body is not None and body.base and body.typed:
         base = body.base
     elif public:
+        if not public.startswith(("http://", "https://")):
+            raise HTTPException(400, PUBLIC_URL_BAD)
         base = public
     elif body is not None and body.base:
         base = body.base
@@ -95,7 +113,7 @@ async def rotate(request: Request, response: Response, p: Principal = Depends(sh
     token = request.app.state.tokens.rotate_remote()
     _store(request).forget_others(p.device)
     if p.via == "remote":  # the caller signed in with the old remote token: it stays signed in
-        response.set_cookie(OWNER_COOKIE, token, httponly=True, samesite="lax", path="/")
+        response.set_cookie(OWNER_COOKIE, token, max_age=SIGN_IN_MAX_AGE, httponly=True, samesite="lax", path="/")
     return {"remote_token": token}
 
 

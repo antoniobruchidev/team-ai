@@ -102,6 +102,9 @@ async def lifespan(app: FastAPI):
     app.state.sandbox = box
     if not box.available:
         log.warning("code sandbox unavailable: %s", box.reason)
+    if settings.public_url and not settings.public_url.startswith(("http://", "https://")):
+        log.warning("HARNESS_PUBLIC_URL %r has no https://: Connect phone will ask for the address. "
+                    "Use e.g. https://<machine>.<tailnet>.ts.net:7443", settings.public_url)
     if settings.shell_handoff:
         log.warning(SHELL_ON_WARNING)
         if not app.state.shell_lock.has_password():

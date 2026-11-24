@@ -178,6 +178,14 @@ describe('ConnectPhone', () => {
     expect(call[0]).toBe('/api/devices/pair-code')
   })
 
+  it('a refused base (a malformed HARNESS_PUBLIC_URL) shows the reason and the address field', async () => {
+    fetchMock.mockResolvedValue(json({ detail: 'HARNESS_PUBLIC_URL in .env must be a full address' }, 400))
+    render(<ConnectPhone />)
+    await userEvent.click(screen.getByRole('button', { name: 'Connect phone' }))
+    expect(await screen.findByText(/HARNESS_PUBLIC_URL in .env must be a full address/)).toBeTruthy()
+    expect(screen.getByLabelText('Address the phone reaches TeamAI at')).toBeTruthy()
+  })
+
   it('a loopback link draws no QR code and asks for the address', async () => {
     fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body ?? '{}'))

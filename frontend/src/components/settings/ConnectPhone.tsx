@@ -44,7 +44,10 @@ export function ConnectPhone() {
       setLink(null)
       // the shell is on and this device is locked: the password, then the same request again
       if (isShellLocked(e)) setNeedUnlock(true)
-      else setErr(shellMessage(e))
+      else {
+        setErr(shellMessage(e))
+        setAsk(true) // a refused base (e.g. a malformed HARNESS_PUBLIC_URL): typing the address still works
+      }
     } finally {
       setBusy(false)
     }
@@ -71,7 +74,7 @@ export function ConnectPhone() {
             <input
               type="url"
               value={address}
-              placeholder="https://<machine>.<tailnet>.ts.net"
+              placeholder="https://<machine>.<tailnet>.ts.net:7443"
               onChange={(e) => setAddress(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter') submitAddress() }}
             />
