@@ -27,6 +27,9 @@ class SpawnSpec:
     env: dict[str, str]
     argv: list[str]  # complete; files.argv builds it
     umask: int | None = None  # the child's; None: the backend's own
+    # An open handle on the directory to start in. The child fchdir()s to it, so no path is
+    # resolved after the caller checked the handle; `cwd` is then only what is shown.
+    cwd_fd: int | None = None
 
 
 class PtyProcess:
@@ -168,16 +171,24 @@ class PtyProcess:
 class Launcher:
     def spawn(self, spec: SpawnSpec) -> PtyProcess:
         master, slave = pty.openpty()
+        fd = spec.cwd_fd
+
+        def child_setup() -> None:
+            if fd is not None:
+                os.fchdir(fd)
+            os.setsid()
+            fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
         try:
             proc = subprocess.Popen(
                 spec.argv,
-                cwd=spec.cwd,
+                cwd=spec.cwd if fd is None else None,
                 env=spec.env,
                 stdin=slave,
                 stdout=slave,
                 stderr=slave,
                 umask=-1 if spec.umask is None else spec.umask,
-                preexec_fn=lambda: (os.setsid(), fcntl.ioctl(slave, termios.TIOCSCTTY, 0)),
+                preexec_fn=child_setup,
             )
         except BaseException:
             os.close(master)

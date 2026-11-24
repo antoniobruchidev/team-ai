@@ -777,7 +777,9 @@ as them.
 
 - One command per handoff, on one line, no padding. Never put a secret in it.
 - Give the reason in one line.
-- `cwd` is an absolute path to an existing directory inside the owner's home, not your own.
+- `cwd` is an absolute path to an existing directory inside the owner's home. It may not be in
+  your work dir or anywhere under TeamAI's config folder: those are refused. If the folder is
+  changed or replaced before the owner presses Enter, the command is not run.
 - If the tool refuses (the shell is off, too many open handoffs, a bad character), show the
   refusal verbatim and do not retry the same call.
 - The result arrives as a wake (port `shell`) when the command ends. Then read the last lines

@@ -157,8 +157,11 @@ async def lifespan(app: FastAPI):
         app.state.run_manager = manager
         app.state.wake = wake
         # Commands the Operator hands the owner run as the backend's OS user, in its home.
+        # Never in TeamAI's own folders: the Operator writes in its work dir under the tokens dir.
+        operator_root = settings.operator_dir or settings.tokens_dir / "operator"
         app.state.shell_handoffs = HandoffService(Launcher(), wake, app.state.workflow_bus, Path.home(),
-                                                  on=lambda: bool(app.state.settings.shell_handoff))
+                                                  on=lambda: bool(app.state.settings.shell_handoff),
+                                                  forbidden=(operator_root, settings.tokens_dir))
         app.state.telegram = TelegramService(settings, run_store)
         app.state.replies = ReplyService(app.state.workflow_bus, app.state.telegram)
         app.state.operator = OperatorService(settings, app.state.tokens, run_store, Launcher(),

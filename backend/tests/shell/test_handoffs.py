@@ -543,3 +543,61 @@ async def test_wide_characters_count_twice(svc):
     assert LONG not in lines
     lines = _lines(svc, svc.create("flow", "漢" * 401, "why", str(svc.home)))  # 802 cells: 11 rows
     assert LONG in lines
+
+
+# The folder the owner was shown is the one it runs in (final review item 1).
+
+def _guarded(home):
+    tokens = home / ".config" / "harness"
+    (tokens / "operator" / "flow" / "build").mkdir(parents=True)
+    return tokens, HandoffService(RecordingLauncher(), FakeWake(), Bus(), home,
+                                  forbidden=(tokens / "operator", tokens))
+
+
+@pytest.mark.parametrize("where", ["operator", "operator/flow", "operator/flow/build", ".", ".."])
+async def test_refused_inside_the_operator_root_or_tokens_dir(home, where):
+    tokens, s = _guarded(home)
+    cwd = tokens / where if where != ".." else tokens / "operator" / "flow" / "build" / ".."
+    with pytest.raises(HandoffRefused) as e:
+        s.create("flow", "ls", "why", str(cwd))
+    assert "TeamAI's own folders" in str(e.value)
+    assert s.list("flow") == []
+
+
+async def test_refused_through_a_symlink_into_the_tokens_dir(home):
+    tokens, s = _guarded(home)
+    (home / "proj" / "cfg").symlink_to(tokens)
+    with pytest.raises(HandoffRefused):
+        s.create("flow", "ls", "why", str(home / "proj" / "cfg"))
+    assert s.create("flow", "ls", "why", str(home / "proj"))["state"] == "waiting"
+
+
+@pytest.mark.parametrize("swap", ["symlink", "new_dir"])
+async def test_a_folder_swapped_after_it_was_shown_is_not_run(svc, home, swap):
+    build = home / "proj" / "build"
+    build.mkdir()
+    secret = home / "secret"
+    secret.mkdir()
+    h = _new(svc, command="touch marker", cwd=build)
+    _, q = svc.attach(h["id"])
+    build.rename(home / "proj" / "build.old")
+    if swap == "symlink":
+        build.symlink_to(secret)  # still inside the home: only the folder's identity catches it
+    else:
+        build.mkdir()
+    await svc.keys(h["id"], b"\r")
+    await _read_until(q, b"Not run: the folder changed since it was shown.")
+    end = svc.get(h["id"])
+    assert end["state"] == "cancelled" and end["cwd"] == str(build)
+    assert svc.t_launcher.specs == []
+    assert not (secret / "marker").exists() and not (build / "marker").exists()
+    assert [c[4]["state"] for c in svc.t_wake.calls] == ["cancelled"]
+
+
+async def test_it_runs_in_the_shown_folder_by_its_handle(svc, home):
+    h = _new(svc, command="pwd")
+    svc.attach(h["id"])
+    await svc.keys(h["id"], b"\r")
+    end = await _ended(svc, h["id"])
+    assert end["tail"] == str(home / "proj") and end["cwd"] == str(home / "proj")
+    assert svc.t_launcher.specs[0].cwd_fd is not None

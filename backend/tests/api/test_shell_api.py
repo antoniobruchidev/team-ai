@@ -143,6 +143,17 @@ def test_refusal_is_422(shell, home, tmp_path):
     assert r.status_code == 422
 
 
+def test_a_cwd_in_teamais_own_folders_is_422(shell, settings, tmp_path):
+    shell.app.state.shell_handoffs.home = tmp_path  # the tokens dir is then inside the home
+    work = settings.tokens_dir / "operator" / "flow"
+    work.mkdir(parents=True)
+    op = OperatorClient(shell, "flow")
+    for cwd in (work, settings.tokens_dir / "operator", settings.tokens_dir):
+        r = op.post("/api/workflows/flow/shell", json={**_body(tmp_path), "cwd": str(cwd)})
+        assert r.status_code == 422 and "TeamAI's own folders" in r.json()["detail"]["message"]
+    assert op.post("/api/workflows/flow/shell", json=_body(tmp_path)).status_code == 201
+
+
 def test_unknown_handoff_is_404(shell):
     r = shell.get("/api/workflows/flow/shell/nope")
     assert r.status_code == 404 and r.json()["detail"] == {

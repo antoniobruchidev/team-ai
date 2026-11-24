@@ -43,6 +43,7 @@ PROMPT = "Enter to run, Ctrl-C to cancel"
 REMINDER = "Only Enter on its own runs the command."
 SHELL_OFF = "Shell handoffs are off: set HARNESS_SHELL_HANDOFF=1 in .env and restart TeamAI."
 UNKNOWN = "No such handoff: TeamAI restarted or it was dropped."
+CHANGED = "Not run: the folder changed since it was shown."
 LIVE = ("waiting", "running")
 _ENTERS = (b"\r", b"\n", b"\r\n")
 # Control, formatting, surrogates, private use, unassigned, separators and combining marks: anything
@@ -138,7 +139,8 @@ class _Handoff:
     slug: str
     command: str
     reason: str
-    cwd: Path
+    cwd: Path  # resolved at create; never replaced
+    ident: tuple[int, int]  # (st_dev, st_ino) of that folder at create
     created_at: float  # wall time, for display
     born: float  # the service clock, for expiry
     state: str = "waiting"
@@ -168,8 +170,12 @@ def without_command(h: dict) -> dict:
 
 class HandoffService:
     def __init__(self, launcher: Launcher, wake, workflow_bus: Bus, home: Path,
-                 clock: Callable[[], float] = time.monotonic, on: Callable[[], bool] = lambda: True):
+                 clock: Callable[[], float] = time.monotonic, on: Callable[[], bool] = lambda: True,
+                 forbidden: tuple[Path, ...] = ()):
         self.launcher = launcher
+        # TeamAI's own folders (the tokens dir, the Operator's root): the Operator can write in its
+        # work dir, and a command run there as the owner could be pointed at anything.
+        self.forbidden = forbidden
         self.wake = wake  # WakeService: enqueue and mode
         self.workflow_bus = workflow_bus
         self.home = home
@@ -211,6 +217,11 @@ class HandoffService:
         home = self.home.resolve()
         if resolved != home and home not in resolved.parents:
             raise HandoffRefused(f"The cwd {cwd} is outside the owner's home {home} (symlinks resolved).")
+        for root in self.forbidden:
+            root = root.resolve()
+            if resolved == root or root in resolved.parents:
+                raise HandoffRefused(f"The cwd {cwd} is inside TeamAI's own folders ({root}): pick a folder "
+                                     "of the owner's, not your work dir.")
         return resolved
 
     def _make_room(self) -> None:
@@ -227,9 +238,13 @@ class HandoffService:
         command = _check_text("command", command, MAX_COMMAND)
         reason = _check_text("reason", reason, MAX_REASON)
         where = self._check_cwd(cwd)
+        try:
+            st = os.stat(where, follow_symlinks=False)  # `where` is resolved: no link left in it
+        except OSError:
+            raise HandoffRefused(f"The cwd {cwd} does not exist.") from None
         self._make_room()
         h = _Handoff(id=secrets.token_hex(6), slug=slug, command=command, reason=reason, cwd=where,
-                     created_at=time.time(), born=self.clock())
+                     ident=(st.st_dev, st.st_ino), created_at=time.time(), born=self.clock())
         h.scrollback += _header(reason, command, where)
         self._handoffs[h.id] = h
         self._announce(h)
@@ -313,22 +328,39 @@ class HandoffService:
                 env[name] = os.environ[name]
         return env
 
-    async def _spawn(self, h: _Handoff) -> None:
+    def _open_shown(self, h: _Handoff) -> int | None:
+        """A handle on the folder the owner was shown, or None if what is at its path now is not
+        that folder (swapped for a link or another folder, or gone). An hour may have passed."""
         try:
-            h.cwd = self._check_cwd(str(h.cwd))  # an hour may have passed since it was checked
-        except HandoffRefused as e:
-            self._draw(h, f"Not run: {e}\r\n".encode())
+            fd = os.open(h.cwd, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        except OSError:
+            return None
+        try:
+            st = os.fstat(fd)
+            if (st.st_dev, st.st_ino) == h.ident and self._check_cwd(str(h.cwd)) == h.cwd:
+                return fd
+        except (OSError, HandoffRefused):
+            pass
+        os.close(fd)
+        return None
+
+    async def _spawn(self, h: _Handoff) -> None:
+        fd = self._open_shown(h)
+        if fd is None:
+            self._draw(h, f"{CHANGED}\r\n".encode())
             await self._end(h, "cancelled")
             return
         shell = os.environ.get("SHELL") or "/bin/bash"
-        spec = SpawnSpec(slug=h.slug, cwd=h.cwd, env=self._env(shell), argv=[shell, "-lc", h.command])
+        spec = SpawnSpec(slug=h.slug, cwd=h.cwd, env=self._env(shell), argv=[shell, "-lc", h.command], cwd_fd=fd)
         try:
-            h.proc = self.launcher.spawn(spec)
+            h.proc = self.launcher.spawn(spec)  # the child fchdir()s to `fd`: nothing is resolved again
         except OSError as e:
             log.warning("shell handoff %s did not start: %s", h.id, e)
             self._draw(h, f"Could not start it: {e}\r\n".encode(), output=True)
             await self._end(h, "exited")
             return
+        finally:
+            os.close(fd)
         h.state = "running"
         if h.size is not None:
             h.proc.resize(*h.size)
