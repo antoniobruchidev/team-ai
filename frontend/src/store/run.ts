@@ -20,6 +20,8 @@ export interface NodeRunState {
   tokens?: number
   /** The `clip` input of the current iteration, as node_started carried it (a Display's waiting take). */
   clip?: unknown
+  /** The `html` input of the current iteration, likewise (a waiting Display's page). */
+  html?: unknown
   /** A serving node: its addresses by name, the connections made to its exposed ports (only those are
    *  counted: its own address goes straight to the app), the ports it exposes, and when it stops (ISO). */
   addresses?: Record<string, string>
@@ -303,6 +305,7 @@ export function applyEvent<S extends RunData>(state: S, e: RunEvent, titleFor: (
         cost: undefined,
         tokens: undefined,
         clip: (p.inputs as Record<string, unknown> | undefined)?.clip,
+        html: (p.inputs as Record<string, unknown> | undefined)?.html,
       })
 
     case 'node_chunk': {

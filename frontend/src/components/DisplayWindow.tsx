@@ -202,6 +202,27 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
   }, [slug, runId, waitingClip])
   const media = options.length > 0 ? waitingMedia : shown?.media
 
+  // Likewise the page: while waiting it is the waiting run's own `html`, never the last finished run's.
+  const waiting = !!pending && (options.length > 0 || !!choices)
+  const waitingHtmlRaw = waiting ? live?.html : undefined
+  const [waitingHtml, setWaitingHtml] = useState<string | null>(null)
+  useEffect(() => {
+    let stale = false
+    void (async () => {
+      let value = waitingHtmlRaw
+      try {
+        if (isBlob(value) && runId) value = (await api.blob(runId, value.$blob)).value
+      } catch {
+        value = undefined
+      }
+      if (!stale) setWaitingHtml(typeof value === 'string' ? value : null)
+    })()
+    return () => {
+      stale = true
+    }
+  }, [runId, waitingHtmlRaw])
+  const html = waiting ? waitingHtml : shown && !shown.error ? shown.html ?? null : null
+
   const when = shown?.finishedAt != null ? new Date(shown.finishedAt * 1000).toLocaleString() : undefined
   return (
     <FloatingWindow
@@ -224,7 +245,7 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
       ) : shown.text !== null ? (
         <Markdown text={shown.text} />
       ) : null}
-      {shown && !shown.error && shown.html != null && <HtmlFrame html={shown.html} title={title} />}
+      {html != null && <HtmlFrame html={html} title={title} />}
       {choices && (
         <div className="dw-choices">
           {choices.map((c) => (

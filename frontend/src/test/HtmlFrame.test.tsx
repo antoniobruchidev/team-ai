@@ -17,14 +17,29 @@ describe('HtmlFrame', () => {
     expect(frame.getAttribute('srcdoc')).toContain('<p>hi</p>')
   })
 
-  it('puts the CSP first in an existing head', () => {
-    expect(withCsp('<html><head><title>x</title></head><body>hi</body></html>')).toBe(
-      `<html><head>${META}<title>x</title></head><body>hi</body></html>`,
-    )
-    expect(withCsp('<HEAD lang="en"><title>x</title>')).toBe(`<HEAD lang="en">${META}<title>x</title>`)
+  it('puts the CSP before anything else, whatever the page hides', () => {
+    for (const page of [
+      "<!--<head>--><script>fetch('https://x')</script>",
+      "<script>fetch('https://x')</script><head></head>",
+      '<title><head></title><p>x</p>',
+      '<p>bare</p>',
+    ]) {
+      expect(withCsp(page)).toBe(META + page)
+    }
   })
 
-  it('starts a page without a head with the CSP', () => {
-    expect(withCsp('<p>bare</p>')).toBe(`<head>${META}</head><p>bare</p>`)
+  it('keeps a leading doctype first', () => {
+    expect(withCsp('  <!DOCTYPE html><html><body>x</body></html>')).toBe(
+      `  <!DOCTYPE html>${META}<html><body>x</body></html>`,
+    )
+    expect(withCsp('<p>x</p><!doctype html>')).toBe(META + '<p>x</p><!doctype html>')
+  })
+
+  it('leaves the CSP the first child of the parsed head', () => {
+    const doc = new DOMParser().parseFromString(
+      withCsp('<!doctype html><html><head><title>x</title></head><body>hi</body></html>'), 'text/html')
+    expect(doc.head.firstElementChild?.getAttribute('http-equiv')).toBe('Content-Security-Policy')
+    const hostile = new DOMParser().parseFromString(withCsp("<!--<head>--><script>1</script>"), 'text/html')
+    expect(hostile.head.firstElementChild?.getAttribute('http-equiv')).toBe('Content-Security-Policy')
   })
 })

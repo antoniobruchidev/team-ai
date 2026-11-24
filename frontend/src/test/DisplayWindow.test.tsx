@@ -268,6 +268,25 @@ describe('Display windows', () => {
       expect(video()!.compareDocumentPosition(btn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     })
 
+    it('shows the waiting run\'s own html below the prompt, not the last finished one', async () => {
+      vi.mocked(api.nodeLastRun).mockResolvedValue(lastRun('# Old', { inputs: { markdown: '# Old', html: '<p>stale</p>' } }))
+      act(() => useWindows.getState().openDisplay('d1'))
+      render(<DisplayWindows />)
+      await screen.findByTitle('Report') // the finished run's page, before the wait
+      act(() =>
+        useRun.setState({
+          run: { id: 'r2' } as never,
+          nodes: { d1: { status: 'waiting', iteration: 1, chunks: '', html: '<p>fresh</p>' } },
+          pendingInputs: [{ nodeId: 'd1', iteration: 1, prompt: '# Take', schema: { type: 'string', enum: ['keep', 'redo'] } }],
+        }),
+      )
+      const frame = await screen.findByTitle('Report')
+      expect(frame.getAttribute('srcdoc')).toContain('<p>fresh</p>')
+      expect(frame.getAttribute('srcdoc')).not.toContain('stale')
+      const prompt = screen.getByRole('heading', { name: 'Take' })
+      expect(prompt.compareDocumentPosition(frame) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
     it('shows an image and an audio player from a list, in order, dropping unsafe entries', async () => {
       await open([{ storage: 'clips', path: 'f.PNG' }, { storage: 'clips', path: 'a/s.wav' }, { storage: 'clips', path: '../x.png' }])
       const img = document.querySelector('img.dw-clip')!
