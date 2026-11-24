@@ -81,7 +81,8 @@ systemctl daemon-reload
 # Keep team-ai's services running when nobody is logged in.
 loginctl enable-linger team-ai
 
-# Ubuntu 24.04 and newer restrict unprivileged user namespaces; allow them for bwrap only.
+# Ubuntu 24.04 and newer restrict unprivileged user namespaces; allow them for bwrap and for
+# pasta, its network helper, only.
 if [ "$ID" = ubuntu ] && dpkg --compare-versions "$VERSION_ID" ge 24.04; then
   cat > /etc/apparmor.d/teamai-bwrap <<'EOF'
 abi <abi/4.0>,
@@ -94,6 +95,24 @@ profile teamai-bwrap /usr/bin/bwrap flags=(unconfined) {
 }
 EOF
   apparmor_parser -r /etc/apparmor.d/teamai-bwrap
+  # A passt that ships its own pasta profile keeps it: two profiles for one binary conflict.
+  other_pasta=
+  for f in /etc/apparmor.d/*; do
+    [ "$f" = /etc/apparmor.d/teamai-pasta ] || [ ! -f "$f" ] || ! grep -q /usr/bin/pasta "$f" || other_pasta=$f
+  done
+  if [ -z "$other_pasta" ]; then
+    cat > /etc/apparmor.d/teamai-pasta <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile teamai-pasta /usr/bin/pasta{,.avx2} flags=(unconfined) {
+  userns,
+
+  include if exists <local/teamai-pasta>
+}
+EOF
+    apparmor_parser -r /etc/apparmor.d/teamai-pasta
+  fi
 fi
 
 # The deploy command, root-owned so team-ai cannot change it.

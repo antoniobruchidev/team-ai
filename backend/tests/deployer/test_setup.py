@@ -144,3 +144,40 @@ def test_bad_key_or_user_rejected(user):
         setup_script(KEY, local_owner=user)
     with pytest.raises(ValueError):
         setup_script("not a key", local_owner="alice")
+
+
+def _apparmor_block(script: str) -> str:
+    m = re.search(r"^if \[ \"\$ID\" = ubuntu \].*?ge 24\.04; then\n(.*?)^fi$", script, re.DOTALL | re.MULTILINE)
+    assert m, "the Ubuntu 24.04 AppArmor block"
+    return m.group(1)
+
+
+def _run_apparmor_block(tmp_path: Path, block: str) -> subprocess.CompletedProcess[str]:
+    body = block.replace("/etc/apparmor.d", str(tmp_path)).replace("apparmor_parser -r", "echo parsed")
+    return subprocess.run(["bash", "-c", "set -euo pipefail\n" + body], text=True, capture_output=True)
+
+
+def test_ubuntu_2404_allows_user_namespaces_for_pasta_too(tmp_path):
+    # Ubuntu 24.04's passt ships no AppArmor profile, so pasta (the network helper) cannot make
+    # its user namespace and every run with network fails.
+    for script in (_remote(), _local()):
+        block = _apparmor_block(script)
+        assert "profile teamai-pasta /usr/bin/pasta{,.avx2} flags=(unconfined) {\n  userns," in block
+        assert "apparmor_parser -r /etc/apparmor.d/teamai-pasta" in block
+    proc = _run_apparmor_block(tmp_path, _apparmor_block(_remote()))
+    assert proc.returncode == 0, proc.stderr
+    assert "userns," in (tmp_path / "teamai-pasta").read_text()
+    assert f"parsed {tmp_path}/teamai-pasta" in proc.stdout
+    proc = _run_apparmor_block(tmp_path, _apparmor_block(_remote()))  # a rerun rewrites ours
+    assert proc.returncode == 0 and f"parsed {tmp_path}/teamai-pasta" in proc.stdout
+
+
+def test_a_pasta_profile_of_the_distro_is_left_alone(tmp_path):
+    # Two profiles attached to the same binary conflict: when passt ships its own, ours is not added.
+    (tmp_path / "usr.bin.passt").write_text("profile passt /usr/bin/passt{,.avx2} {\n}\n"
+                                            "profile pasta /usr/bin/pasta{,.avx2} {\n  userns,\n}\n")
+    proc = _run_apparmor_block(tmp_path, _apparmor_block(_remote()))
+    assert proc.returncode == 0, proc.stderr
+    assert not (tmp_path / "teamai-pasta").exists()
+    assert "teamai-pasta" not in proc.stdout
+    assert (tmp_path / "teamai-bwrap").exists()
