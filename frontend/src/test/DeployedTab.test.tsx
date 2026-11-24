@@ -571,7 +571,7 @@ describe('Deployed packages', () => {
     expect(deployOpsApi.remove).toHaveBeenCalledWith('box', 'flow')
   })
 
-  it('polls every 2 s while a row is running and stops when none is', async () => {
+  it('polls every 2 s while a row is running and slows down when none is', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
       vi.mocked(deployOpsApi.deployments)
@@ -667,13 +667,45 @@ describe('Deployed packages', () => {
     await waitFor(() => expect(clipboard.writeText).toHaveBeenLastCalledWith('new-secret-value'))
   })
 
-  it("shows the package's webhook address on the server, with its own Copy", async () => {
+  it("shows the package's whole webhook URL on the server, with its own Copy", async () => {
+    // The running version's manifest names the webhook (the packager may shorten it).
+    vi.mocked(api.packages).mockResolvedValue([
+      { ...BUILD(1), manifest: { ...BUILD(1).manifest, webhook: 'flow-hook' } },
+      { ...BUILD(2), manifest: { ...BUILD(2).manifest, webhook: 'other-hook' } },
+    ] as never)
     vi.mocked(deployOpsApi.deployments).mockResolvedValue([DEP] as never)
     render(<DeployedTab />)
     const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
-    expect(pkg.getByText('127.0.0.1:7450')).toBeInTheDocument()
-    await userEvent.click(pkg.getByRole('button', { name: 'Copy webhook address' }))
-    expect(clipboard.writeText).toHaveBeenCalledWith('127.0.0.1:7450')
+    expect(await pkg.findByText('http://127.0.0.1:7450/hooks/flow-hook')).toBeInTheDocument()
+    await userEvent.click(pkg.getByRole('button', { name: 'Copy webhook URL' }))
+    expect(clipboard.writeText).toHaveBeenCalledWith('http://127.0.0.1:7450/hooks/flow-hook')
+  })
+
+  it('a manifest without a webhook name posts to the slug, as the package does', async () => {
+    vi.mocked(deployOpsApi.deployments).mockResolvedValue([DEP] as never)
+    render(<DeployedTab />)
+    const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+    expect(await pkg.findByText('http://127.0.0.1:7450/hooks/flow')).toBeInTheDocument()
+  })
+
+  it('at rest the list is read again every 30 s, so health and heartbeats stay current', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      vi.mocked(deployOpsApi.deployments)
+        .mockResolvedValueOnce([{ ...DEP, health: { ...DEP.health, last_beat_at: null } }] as never)
+        .mockResolvedValue([DEP] as never)
+      render(<DeployedTab />)
+      const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+      expect(pkg.getByText('last heartbeat never')).toBeInTheDocument()
+      const n = vi.mocked(deployOpsApi.deployments).mock.calls.length
+      await vi.advanceTimersByTimeAsync(29_000)
+      expect(vi.mocked(deployOpsApi.deployments).mock.calls.length).toBe(n)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(vi.mocked(deployOpsApi.deployments).mock.calls.length).toBe(n + 1)
+      expect(await pkg.findByText(/^last heartbeat (?!never)/)).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('every deployed row shows its last run at rest, read once, not on each poll', async () => {

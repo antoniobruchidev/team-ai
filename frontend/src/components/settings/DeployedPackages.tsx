@@ -227,6 +227,9 @@ export function PackageRow({
   const updatable = newest != null && floor != null && newest > floor ? newest : null
   const startable = d.state === 'stopped' || (d.state === 'failed' && !!d.can_start)
   const running = isRunning(d.state)
+  // The package listens on /hooks/<its manifest's webhook>, else its slug (the backend's rule).
+  const hookOf = (mine.find((b) => b.version === (d.healthy_version ?? d.version))?.manifest ?? {}) as { webhook?: unknown }
+  const hookUrl = `http://127.0.0.1:${d.port}/hooks/${typeof hookOf.webhook === 'string' && hookOf.webhook ? hookOf.webhook : d.slug}`
   const [health, healthTone] = d.health ? (HEALTH[d.health.state] ?? [d.health.state, '']) : ['no heartbeat yet', '']
 
   const act = async (call: () => Promise<unknown>) => {
@@ -287,18 +290,16 @@ export function PackageRow({
       </div>
       {d.port != null && (
         <div className="deployed-addr">
-          <span className="settings-hint">Webhook address on {d.server === 'local' ? 'this machine' : d.server}:</span>
-          <code>127.0.0.1:{d.port}</code>
+          <span className="settings-hint">Webhook URL on {d.server === 'local' ? 'this machine' : d.server}:</span>
+          <code>{hookUrl}</code>
           <button
             type="button"
             className="settings-ghost"
             onClick={() =>
-              void copyText(`127.0.0.1:${d.port}`).then((ok) =>
-                setCopied(ok ? 'Copied' : 'Copy failed: select the address and copy it'),
-              )
+              void copyText(hookUrl).then((ok) => setCopied(ok ? 'Copied' : 'Copy failed: select the URL and copy it'))
             }
           >
-            Copy webhook address
+            Copy webhook URL
           </button>
         </div>
       )}

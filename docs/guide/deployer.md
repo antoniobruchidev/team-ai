@@ -42,7 +42,7 @@ If a server later answers with another host key, it shows `host key changed` and
 
 ## TeamAI's address for a server
 
-Each server's row has `TeamAI's address for this server`: where that server's packages send heartbeats and webhook posts. For a server on your tailnet, use TeamAI's tailnet address, for example `http://teamai.example.ts.net:7440`. For a server outside it, use the listener's address (next section). A deploy to a server with no address is refused; this machine needs none.
+Each server's row has `TeamAI's address for this server`: where that server's packages send heartbeats and webhook posts. For a server on your tailnet, use the address `tailscale serve` gives TeamAI (see [Phone access](phone-access.md)): TeamAI listens on `127.0.0.1` only, so its port 7440 is not reachable from another machine. With `tailscale serve --bg --https=7443 7440` the address is `https://teamai.example.ts.net:7443`. It is `https`: an `http://` address on a served port fails every heartbeat. For a server outside it, use the listener's address (next section). A deploy to a server with no address is refused; this machine needs none.
 
 ## A listener for servers outside your tailnet
 
@@ -70,7 +70,7 @@ A deploy checks the server, copies the archive, makes the venv, writes settings 
 
 ## The package row
 
-A row shows the package, its version (a chip such as `v4 built` when a newer build exists), its state (`running`, `stopped`, `failed`, or an operation in progress: `deploying`, `updating`, `pushing settings`, `removing`, `stopping`, `starting`), its health (`healthy`, `failing`, `silent`, or `no heartbeat yet`), the last heartbeat, the last run, and the webhook address on the server (`Copy webhook address`). `Show webhook secret` / `Copy webhook secret` give the secret to whatever sends to the package.
+A row shows the package, its version (a chip such as `v4 built` when a newer build exists), its state (`running`, `stopped`, `failed`, or an operation in progress: `deploying`, `updating`, `pushing settings`, `removing`, `stopping`, `starting`), its health (`healthy`, `failing`, `silent`, or `no heartbeat yet`), the last heartbeat, the last run, and the webhook URL on the server (`http://127.0.0.1:<port>/hooks/<webhook>`, `Copy webhook URL`). The list reads itself again every 30 seconds at rest, and every 2 seconds while an operation runs. `Show webhook secret` / `Copy webhook secret` give the secret to whatever sends to the package.
 
 ### Update and rollback
 

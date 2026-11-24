@@ -315,6 +315,7 @@ function ListenerBlock() {
 }
 
 const POLL_MS = 2_000
+const IDLE_POLL_MS = 30_000 // at rest: health and heartbeats change without an operation
 
 type DialogFor = { server: string; mode: 'deploy' | 'update'; slug?: string; version?: number }
 
@@ -356,11 +357,10 @@ export function DeployedTab() {
     void load()
   }, [load])
 
-  // While an operation runs, its row shows each step: poll until none does.
+  // While an operation runs, its row shows each step: poll fast until none does, then slowly.
   const busy = deployments.some((d) => isRunning(d.state))
   useEffect(() => {
-    if (!busy) return
-    const every = setInterval(() => void loadDeployments(), POLL_MS)
+    const every = setInterval(() => void loadDeployments(), busy ? POLL_MS : IDLE_POLL_MS)
     return () => clearInterval(every)
   }, [busy, loadDeployments])
 
