@@ -485,3 +485,52 @@ def test_forget_drops_the_devices_leases_at_once(client, allowed_remote):
     assert _poll(allowed_remote).status_code == 200
     assert client.delete(f"/api/devices/{allowed_remote.device}").status_code in (200, 204)
     assert client.app.state.canvas_gestures.tab_count() == 0
+
+
+# --- final fix wave --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("status", ["tracking_failed", "tracking_slow"])
+async def test_tracking_statuses_answer_a_start_and_leave_the_tab_idle(broker, status):
+    """The desktop could not load hand tracking (failed, or too slow): its own answer, no camera."""
+    broker.poll("flow", TAB_A, None)
+    task, cmd = await _dispatch_until_queued(broker, "flow", "start")
+    broker.ack("flow", TAB_A, None, cmd["id"], status)
+    assert await task == status
+    # The tab is idle again: a stop with it the only tab just goes to it, not to a holder.
+    assert broker._tabs[("flow", TAB_A)].session == "idle"
+
+
+@pytest.mark.parametrize("status", ["tracking_failed", "tracking_slow"])
+def test_ack_route_accepts_tracking_statuses(client, status):
+    _poll(client)
+    # an unknown command is 404, not 422: the status itself is accepted
+    assert _ack(client, "nope", status=status).status_code == 404
+
+
+def _access_record(path: str):
+    import logging
+
+    return logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d',
+                             ("127.0.0.1:5000", "POST", path, "1.1", 200), None)
+
+
+def test_access_log_drops_gesture_polls_only(client):
+    import logging
+
+    access = logging.getLogger("uvicorn.access")
+    assert not access.filter(_access_record(f"/api/workflows/flow/canvas-gestures/{TAB_A}/poll"))
+    assert access.filter(_access_record(f"/api/workflows/flow/canvas-gestures/{TAB_A}/ack"))
+    assert access.filter(_access_record(f"/api/workflows/flow/canvas-gestures/{TAB_A}/disconnect"))
+    assert access.filter(_access_record("/api/workflows/flow/poll"))
+    assert access.filter(_access_record("/api/workflows"))
+
+
+def test_access_log_filter_is_installed_once(client):
+    import logging
+
+    from app.main import create_app
+
+    create_app(client.app.state.settings)
+    access = logging.getLogger("uvicorn.access")
+    assert sum(type(f).__name__ == "QuietGesturePolls" for f in access.filters) == 1

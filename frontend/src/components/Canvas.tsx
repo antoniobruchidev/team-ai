@@ -355,18 +355,21 @@ export default function Canvas() {
     }
   }, [active])
   // A real pointer on the canvas wins over a hand: it ends a gesture drag or zoom and blocks new ones.
+  // Its release is heard in the capture phase (nothing can stop it on the way), and a context menu
+  // or a window losing focus also ends it: either can swallow the pointerup.
   useEffect(() => {
     const up = () => applier.pointer(false)
-    window.addEventListener('pointerup', up)
-    window.addEventListener('pointercancel', up)
+    const ends = ['pointerup', 'pointercancel', 'contextmenu'] as const
+    for (const ev of ends) window.addEventListener(ev, up, true)
     window.addEventListener('blur', up) // a button released outside the window never reports it
     return () => {
-      window.removeEventListener('pointerup', up)
-      window.removeEventListener('pointercancel', up)
+      for (const ev of ends) window.removeEventListener(ev, up, true)
       window.removeEventListener('blur', up)
     }
   }, [applier])
   const onPointerDownCapture = useCallback(() => applier.pointer(true), [applier])
+  // A wheel zoom or scroll ends a gesture drag or zoom, but holds nothing down.
+  const onWheelCapture = useCallback(() => applier.interrupt(), [applier])
   const onGestures = useCallback(
     (actions: GestureAction[]) => applier.apply(actions, live.current.active, live.current.bounds),
     [applier],
@@ -381,6 +384,7 @@ export default function Canvas() {
       onDrop={onDrop}
       onDoubleClick={onDoubleClick}
       onPointerDownCapture={onPointerDownCapture}
+      onWheelCapture={onWheelCapture}
     >
       {workflow && boxOpen && (
         <GestureCanvasSlot.Provider value={offerBoxCanvas}>

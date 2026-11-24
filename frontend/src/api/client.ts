@@ -558,7 +558,14 @@ export function isShellLocked(err: unknown): boolean {
 
 export type GestureVerb = 'start' | 'stop'
 /** The desktop tab's answer to a command; the phone shows it. */
-export type GestureStatus = 'active' | 'stopped' | 'permission_required' | 'unavailable'
+/** tracking_failed / tracking_slow: hand tracking could not load, or not in time (no camera was asked). */
+export type GestureStatus =
+  | 'active'
+  | 'stopped'
+  | 'permission_required'
+  | 'unavailable'
+  | 'tracking_failed'
+  | 'tracking_slow'
 /** The tab's own camera state, sent with every poll so a new lease starts from it. */
 export type GestureSession = 'idle' | 'starting' | 'active'
 export interface GestureCommand {

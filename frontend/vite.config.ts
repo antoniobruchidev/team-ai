@@ -9,8 +9,9 @@ import { defineConfig, type Plugin } from 'vite'
 const WASM_DIR = fileURLToPath(new URL('./node_modules/@mediapipe/tasks-vision/wasm', import.meta.url))
 const WASM_PATH = '/assets/gestures/wasm/'
 
-function gestureWasm(): Plugin {
-  const files = () => readdirSync(WASM_DIR).filter((f) => f.endsWith('.js') || f.endsWith('.wasm'))
+export function gestureWasm(dir = WASM_DIR): Plugin {
+  // No package directory (not installed yet): nothing to serve, and dev requests fall through.
+  const files = () => (existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.js') || f.endsWith('.wasm')) : [])
   const type = (f: string) => (f.endsWith('.wasm') ? 'application/wasm' : 'text/javascript')
   return {
     name: 'gesture-wasm',
@@ -21,13 +22,13 @@ function gestureWasm(): Plugin {
         const name = path.slice(WASM_PATH.length)
         if (!files().includes(name)) return next()
         res.setHeader('Content-Type', type(name))
-        createReadStream(join(WASM_DIR, name)).pipe(res)
+        createReadStream(join(dir, name)).pipe(res)
       })
     },
     generateBundle() {
-      if (!existsSync(WASM_DIR)) this.error(`${WASM_DIR} is missing: run npm install`)
+      if (!existsSync(dir)) this.error(`${dir} is missing: run npm install`)
       for (const name of files()) {
-        this.emitFile({ type: 'asset', fileName: `assets/gestures/wasm/${name}`, source: readFileSync(join(WASM_DIR, name)) })
+        this.emitFile({ type: 'asset', fileName: `assets/gestures/wasm/${name}`, source: readFileSync(join(dir, name)) })
       }
     },
   }

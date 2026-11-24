@@ -8,12 +8,14 @@
  * canvas on screen; a gesture begun on another canvas is reverted, never applied.
  *
  * Rules:
- * - a tap selects the node under its pinch-start position; a second tap on the same node within
- *   DOUBLE_PINCH_MS opens it once;
+ * - a tap selects the node under its pinch-start position (a control inside a node, too, as a
+ *   click there does); a second tap on the same node within DOUBLE_PINCH_MS opens it once;
+ * - a pinch that starts on a control or a .nodrag area inside a node never drags it;
  * - a drag previews through the canvas's transient positions and writes once, snapped, on drop,
  *   after checking again that the canvas may move that node; cancel only reverts;
  * - a real pointer pressed on the canvas ends any gesture drag or zoom (reverting the drag), and a
  *   gesture that starts while it is held is ignored, so the mouse and a hand never share a node;
+ *   a wheel on the canvas interrupts a gesture drag or zoom the same way, but blocks nothing after;
  * - zoom keeps the flow point under the hands' midpoint, clamps to the canvas's own limits, sets
  *   the viewport at most once per animation frame and never moves nodes.
  */
@@ -54,8 +56,11 @@ export const snapToGrid = (p: Point): Point => ({
 export interface GestureCanvas {
   /** The React Flow element: gesture positions are relative to its top left. */
   element(): HTMLElement | null
-  /** The eligible node under a viewport point; null over empty canvas, controls or overlays. */
-  nodeAt(clientX: number, clientY: number): string | null
+  /**
+   * The eligible node under a viewport point; null over empty canvas, the canvas controls or
+   * overlays. `grab` is false on a control or a .nodrag area inside the node: selectable, not draggable.
+   */
+  nodeAt(clientX: number, clientY: number): NodeHit | null
   /** Selects the node as a plain mouse click does. */
   select(id: string): void
   /** Opens the node as the existing double click (or click, for a window) does. */
@@ -75,10 +80,19 @@ export interface GestureCanvas {
   screenToFlow(p: Point): Point
 }
 
+/** A node under a point, and whether a pinch there may drag it. */
+export interface NodeHit {
+  id: string
+  grab: boolean
+}
+
 interface Grip {
   hand: string
-  target: GestureCanvas
+  /** The canvas the pinch began on; null when none was on screen (the grip is then ignored). */
+  target: GestureCanvas | null
   node: string | null
+  /** The pinch began where the node may be dragged from (not a control inside it). */
+  grab: boolean
   /** Started while a real pointer was held, or taken over by one: nothing it does applies. */
   ignored: boolean
   drag: { base: Point; kind: string; last: Point | null } | null
@@ -103,6 +117,8 @@ export interface GestureApplier {
   apply(actions: GestureAction[], target: GestureCanvas | null, bounds: GestureBounds | null): void
   /** A real pointer went down (true) or up (false) on the canvas. Down ends any gesture drag or zoom. */
   pointer(down: boolean): void
+  /** Real input that holds nothing down (a wheel): ends any gesture drag (reverted) or zoom. */
+  interrupt(): void
   /** Ends every gesture now, reverting any preview (canvas change, unmount). */
   abort(): void
 }
@@ -128,7 +144,7 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
   let frame: number | null = null
 
   const revert = (g: Grip | null) => {
-    if (g?.drag && g.node && g.drag.last) g.target.preview(g.node, null)
+    if (g?.target && g.drag && g.node && g.drag.last) g.target.preview(g.node, null)
   }
 
   const flush = () => {
@@ -148,7 +164,7 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
     zoom = null
   }
 
-  const dragTo = (g: Grip, dx: number, dy: number): Point => {
+  const dragTo = (g: Grip & { target: GestureCanvas }, dx: number, dy: number): Point => {
     const z = g.target.getViewport().zoom || 1
     return snapToGrid({ x: g.drag!.base.x + dx / z, y: g.drag!.base.y + dy / z })
   }
@@ -160,18 +176,22 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
     return { x: x - z.flow.x * k, y: y - z.flow.y * k, zoom: k }
   }
 
-  const live = (hand: string, target: GestureCanvas | null): Grip | null =>
-    grip && grip.hand === hand && !grip.ignored && grip.target === target ? grip : null
+  const live = (hand: string, target: GestureCanvas | null): (Grip & { target: GestureCanvas }) | null =>
+    grip && grip.hand === hand && !grip.ignored && grip.target && grip.target === target
+      ? (grip as Grip & { target: GestureCanvas })
+      : null
 
   const one = (a: GestureAction, target: GestureCanvas | null, bounds: GestureBounds | null) => {
     switch (a.type) {
       case 'pinchStart': {
         revert(grip)
         const usable = target && bounds && !pointerDown && !zoom
+        const hit = usable ? target.nodeAt(bounds.left + a.x, bounds.top + a.y) : null
         grip = {
           hand: a.hand,
-          target: target!,
-          node: usable ? target.nodeAt(bounds.left + a.x, bounds.top + a.y) : null,
+          target,
+          node: hit?.id ?? null,
+          grab: hit?.grab ?? false,
           ignored: !usable,
           drag: null,
         }
@@ -201,6 +221,7 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
         const g = live(a.hand, target)
         if (!g || !g.node) return
         lastTap = null
+        if (!g.grab) return // a control inside the node: as with the mouse, it does not drag
         const m = g.target.movable(g.node)
         if (!m) return
         g.target.select(g.node)
@@ -267,6 +288,15 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
     }
   }
 
+  const interrupt = () => {
+    if (grip) {
+      revert(grip)
+      grip = { ...grip, ignored: true, drag: null }
+    }
+    endZoom()
+    lastTap = null
+  }
+
   return {
     apply(actions, target, bounds) {
       // A gesture begun on another canvas never lands on this one.
@@ -280,14 +310,9 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
     },
     pointer(down) {
       pointerDown = down
-      if (!down) return
-      if (grip) {
-        revert(grip)
-        grip = { ...grip, ignored: true, drag: null }
-      }
-      endZoom()
-      lastTap = null
+      if (down) interrupt()
     },
+    interrupt,
     abort() {
       revert(grip)
       grip = null
@@ -310,23 +335,29 @@ export function useOfferGestureCanvas(canvas: GestureCanvas, ready = true): void
   }, [offer, canvas, ready])
 }
 
-const NOT_A_NODE = '.react-flow__panel, button, input, textarea, select, a, [contenteditable="true"]'
+/** The canvas's own controls and minimap: never a node. */
+const NOT_A_NODE = '.react-flow__panel'
+/** Inside a node, where a pinch selects it (as a click does) but never drags it. */
+const NO_GRAB = '.nodrag, button, input, textarea, select, a, [contenteditable="true"]'
 
 /**
- * The topmost node under a viewport point inside `root`, as `eligible` allows. Controls, the
- * minimap, overlays above the canvas and interactive controls inside a node give null.
+ * The topmost node under a viewport point inside `root`, as `eligible` allows. The controls, the
+ * minimap and overlays above the canvas give null; a control inside a node gives it with grab false.
  */
 export function nodeAtPoint(
   root: HTMLElement | null,
   clientX: number,
   clientY: number,
   eligible: (id: string) => boolean,
-): string | null {
+): NodeHit | null {
   if (!root || typeof document.elementFromPoint !== 'function') return null
   const hit = document.elementFromPoint(clientX, clientY)
   if (!hit || !root.contains(hit) || hit.closest(NOT_A_NODE)) return null
-  const id = hit.closest('.react-flow__node')?.getAttribute('data-id')
-  return id && eligible(id) ? id : null
+  const node = hit.closest('.react-flow__node')
+  const id = node?.getAttribute('data-id')
+  if (!node || !id || !eligible(id)) return null
+  const control = hit.closest(NO_GRAB)
+  return { id, grab: !(control && node.contains(control)) }
 }
 
 /** What a canvas supplies about its nodes; the viewport side comes from its React Flow. */

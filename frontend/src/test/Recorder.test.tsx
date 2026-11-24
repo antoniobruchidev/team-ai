@@ -312,7 +312,20 @@ describe('gesture commands', () => {
 
   it('asks for the camera on the computer when the desktop needs permission', async () => {
     await say({ text: 'start gestures', gesture: { action: 'start', status: 'permission_required' } })
-    expect(screen.getByText('Allow the camera on the computer: click Enable camera there')).toBeTruthy()
+    expect(
+      screen.getByText("Allow the camera on the computer, in the browser's prompt or with Enable camera"),
+    ).toBeTruthy()
+  })
+
+  it('says hand tracking could not load on the computer, apart from the camera', async () => {
+    await say({ text: 'start gestures', gesture: { action: 'start', status: 'tracking_failed' } })
+    expect(screen.getByText('Hand tracking could not load on the computer')).toBeTruthy()
+    expect(screen.queryByText(/camera is unavailable/)).toBeNull()
+  })
+
+  it('says hand tracking is still loading when it was too slow', async () => {
+    await say({ text: 'start gestures', gesture: { action: 'start', status: 'tracking_slow' } })
+    expect(screen.getByText('Hand tracking is still loading on the computer: say it again in a moment')).toBeTruthy()
   })
 
   it('says the desktop camera is unavailable', async () => {

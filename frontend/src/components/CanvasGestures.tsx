@@ -27,10 +27,28 @@ export interface CanvasBounds {
 
 type Cursor = { x: number; y: number; pinched: boolean }
 
-const newTabId = () =>
-  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID()
-    : Array.from({ length: 24 }, () => Math.floor(Math.random() * 36).toString(36)).join('')
+/** A random tab id: a UUID, or (where randomUUID is missing) 18 random bytes as base64url. */
+const newTabId = () => {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  const bytes = crypto.getRandomValues(new Uint8Array(18))
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_')
+}
+
+const FINE_POINTER = '(pointer: fine)'
+/** A mouse or trackpad: a phone or tablet held sideways is wide enough but is not a desktop. */
+const finePointer = () => typeof window.matchMedia !== 'function' || window.matchMedia(FINE_POINTER).matches
+
+function useFinePointer(): boolean {
+  const [fine, setFine] = useState(finePointer)
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return
+    const mq = window.matchMedia(FINE_POINTER)
+    const onChange = () => setFine(mq.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+  return fine
+}
 
 const sessionOf = (s: CameraStatus): GestureSession =>
   s === 'active' ? 'active' : s === 'requesting' || s === 'loading' || s === 'permission-required' ? 'starting' : 'idle'
@@ -42,13 +60,18 @@ const ackOf = (s: CameraStatus): GestureStatus | null =>
       ? 'permission_required'
       : s === 'unavailable' || s === 'insecure'
         ? 'unavailable'
-        : null
+        : s === 'tracker-failed'
+          ? 'tracking_failed'
+          : s === 'tracker-slow'
+            ? 'tracking_slow'
+            : null
 
 interface Scope {
   slug: string
   tab: string
   /** The last command handled, and the answer already sent for it (null while it is in progress). */
   lastId: string | null
+  lastAction: GestureCommand['action'] | null
   lastStatus: GestureStatus | null
   ack: (id: string, status: GestureStatus) => void
 }
@@ -75,6 +98,8 @@ export default function CanvasGestures({
   camera?: Partial<CameraDeps>
 }) {
   const { phone } = usePhone()
+  const fine = useFinePointer()
+  const desktop = !phone && fine
   const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden')
   const [cursors, setCursors] = useState<Record<string, Cursor>>({})
   const [prompting, setPrompting] = useState(false)
@@ -133,7 +158,7 @@ export default function CanvasGestures({
 
   // One scope per workflow, visible tab and desktop layout: a fresh tab id, its own polls and leases.
   useEffect(() => {
-    if (phone || !visible) return
+    if (!desktop || !visible) return
     const now = latest.current.camera?.now ?? (() => performance.now())
     const tab = newTabId()
     const abort = new AbortController()
@@ -152,7 +177,7 @@ export default function CanvasGestures({
         () => undefined, // the same id comes back on the next poll and is acked again
       )
     }
-    const scope: Scope = { slug, tab, lastId: null, lastStatus: null, ack }
+    const scope: Scope = { slug, tab, lastId: null, lastAction: null, lastStatus: null, ack }
     scopeRef.current = scope
 
     const handle = async (cmd: GestureCommand) => {
@@ -161,6 +186,7 @@ export default function CanvasGestures({
         return // still starting: its answer follows
       }
       scope.lastId = cmd.id
+      scope.lastAction = cmd.action
       scope.lastStatus = null
       setNotice('')
       if (cmd.action === 'stop') {
@@ -169,19 +195,22 @@ export default function CanvasGestures({
         ack(cmd.id, 'stopped')
         return
       }
-      const pending = start()
       // A browser prompt can stay open for long: tell the phone now, keep waiting for the owner.
-      // The permission query says whether a prompt is showing; when it cannot say, a camera request
-      // still unanswered after PROMPT_ACK_MS is taken for one.
+      // Once tracking is loaded and the camera is asked for, the permission query says whether a
+      // prompt is showing; when it cannot say, a camera request still unanswered after
+      // PROMPT_ACK_MS is taken for one.
       const askPhone = () => {
         if (dead || scope.lastId !== cmd.id || scope.lastStatus !== null || current() !== 'requesting') return
         setPrompting(true)
         ack(cmd.id, 'permission_required')
       }
       let early: ReturnType<typeof setTimeout> | undefined
-      void permission().then((state) => {
-        if (state === 'prompt') askPhone()
-        else if (state === null) early = setTimeout(askPhone, PROMPT_ACK_MS)
+      const pending = start({
+        onRequest: () =>
+          void permission().then((state) => {
+            if (state === 'prompt') askPhone()
+            else if (state === null) early = setTimeout(askPhone, PROMPT_ACK_MS)
+          }),
       })
       const st = await pending
       clearTimeout(early)
@@ -192,8 +221,7 @@ export default function CanvasGestures({
     }
 
     const leaseLost = () => {
-      const c = current()
-      if (c === 'idle' || c === 'unavailable' || c === 'insecure' || now() - lastContact <= LEASE_MS) return
+      if (sessionOf(current()) === 'idle' || now() - lastContact <= LEASE_MS) return
       stop()
       setPrompting(false)
       setNotice('Lost contact with TeamAI: gestures stopped')
@@ -239,7 +267,7 @@ export default function CanvasGestures({
       setPrompting(false)
       gesturesApi.disconnect(slug, tab)
     }
-  }, [slug, phone, visible, start, stop, current, permission])
+  }, [slug, desktop, visible, start, stop, current, permission])
 
   // The camera ended by itself (unplugged, permission revoked): tell the backend the session is over.
   useEffect(() => {
@@ -257,15 +285,43 @@ export default function CanvasGestures({
     if (answer && answer !== scope.lastStatus) scope.ack(scope.lastId, answer)
   }
 
-  if (phone) return null
+  // The desktop's own off switch: the phone may be gone, and the camera is on this computer.
+  const stopHere = () => {
+    const scope = scopeRef.current
+    stop()
+    setPrompting(false)
+    setNotice('')
+    if (scope && scopeRef.current === scope && scope.lastId && scope.lastAction === 'start' && scope.lastStatus !== 'stopped')
+      scope.ack(scope.lastId, 'stopped')
+  }
+  const stopButton = (
+    <button type="button" onClick={stopHere}>
+      Stop
+    </button>
+  )
+
+  if (!desktop) return null
 
   const chip =
     status === 'active' ? (
-      <span>Gestures on</span>
+      <>
+        <span>Gestures on</span>
+        {stopButton}
+      </>
     ) : status === 'requesting' ? (
-      <span>{prompting ? "Allow the camera in the browser's prompt to start gestures" : 'Starting the camera…'}</span>
+      <>
+        <span>{prompting ? "Allow the camera in the browser's prompt to start gestures" : 'Starting the camera…'}</span>
+        {stopButton}
+      </>
     ) : status === 'loading' ? (
-      <span>Loading hand tracking…</span>
+      <>
+        <span>Loading hand tracking…</span>
+        {stopButton}
+      </>
+    ) : status === 'tracker-failed' ? (
+      <span>Hand tracking could not load: reload the page and say “start gestures” again</span>
+    ) : status === 'tracker-slow' ? (
+      <span>Hand tracking is taking long to load: say “start gestures” again in a moment</span>
     ) : status === 'permission-required' ? (
       <>
         <span>Camera blocked: allow it for this site, then</span>

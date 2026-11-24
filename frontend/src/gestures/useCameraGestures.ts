@@ -3,7 +3,11 @@
  *
  * Everything stays in the browser: frames go from the camera to MediaPipe's Hand Landmarker
  * (served from this origin, CPU delegate) and only hand positions come out. Each start() opens a
- * session; stop(), a failed start and unmount close it. Anything that resolves for a closed session
+ * session: it loads hand tracking first (the runtime once per page, then a tracker) and only then
+ * asks for the camera, so the camera light never comes on for a tracker that cannot run. A tracker
+ * not ready within TRACKER_LOAD_MS ends that start ('tracker-slow'; the load goes on in the
+ * background for the next start), one that fails ends it as 'tracker-failed'. stop(), a failed
+ * start and unmount close the session. Anything that resolves for a closed session
  * (a late permission, a late model load, a late inference) is released and ignored, so a camera
  * permission granted after "stop gestures" still has every one of its tracks stopped.
  *
@@ -25,6 +29,10 @@ export type CameraStatus =
   | 'unavailable'
   /** No camera API at all: the page is not a secure context (HTTPS or localhost). */
   | 'insecure'
+  /** Hand tracking (runtime, model or landmarker) could not load; the camera was never asked. */
+  | 'tracker-failed'
+  /** Hand tracking was not ready within TRACKER_LOAD_MS; the camera was never asked. */
+  | 'tracker-slow'
 
 /** One hand as the tracker reports it: 21 landmarks in normalized image coordinates (unmirrored). */
 export interface TrackerHand {
@@ -55,7 +63,11 @@ export interface TrackedFrame {
 /** What the hook needs from the browser; tests inject fakes. */
 export interface CameraDeps {
   getUserMedia: (c: MediaStreamConstraints) => Promise<MediaStream>
-  loadTracker: () => Promise<HandTracker>
+  /** Loads the tracking runtime (WASM, model). Called once per page for each loader function and
+   *  cached; a failed load is tried again on the next start. */
+  loadRuntime: () => Promise<unknown>
+  /** A tracker for one session, from the loaded runtime. */
+  loadTracker: (runtime: unknown) => Promise<HandTracker>
   /** Plays the stream in a (detached) video element; detach() clears it. */
   attachVideo: (stream: MediaStream) => Promise<{ video: HTMLVideoElement; detach: () => void }>
   /** Calls `cb` once at the next video frame; returns a cancel. */
@@ -67,6 +79,9 @@ export interface CameraDeps {
 
 /** How long a camera request may stay unanswered before the phone is told permission is needed. */
 export const PROMPT_ACK_MS = 1000
+/** How long hand tracking may take to load before a start gives up: the phone waits 8 s for an
+ *  answer, and the command can take a poll interval to arrive. */
+export const TRACKER_LOAD_MS = 5000
 /** The outer fraction of the camera image on each side that maps outside the canvas. */
 export const CAMERA_MARGIN = 0.1
 const WATCHDOG_MS = 50
@@ -123,18 +138,48 @@ export function assignHandIds<T extends { x: number; y: number }>(
 
 // ---- browser defaults -------------------------------------------------------------------------
 
-async function loadMediaPipe(): Promise<HandTracker> {
+type Landmarker = import('@mediapipe/tasks-vision').HandLandmarker
+
+/**
+ * The page's one Hand Landmarker. Every HandLandmarker.createFromOptions appends MediaPipe's WASM
+ * loader <script> to the page and compiles a fresh module, so the landmarker is made once and kept
+ * for the page's life; a session only borrows it (its close() frees nothing), and the camera is
+ * still released on every stop. detectForVideo timestamps keep increasing across sessions: they
+ * come from performance.now().
+ */
+async function loadMediaPipe(): Promise<Landmarker> {
   const { FilesetResolver, HandLandmarker } = await import('@mediapipe/tasks-vision')
   const fileset = await FilesetResolver.forVisionTasks(WASM_URL)
-  const marker = await HandLandmarker.createFromOptions(fileset, {
+  return HandLandmarker.createFromOptions(fileset, {
     baseOptions: { modelAssetPath: MODEL_URL, delegate: 'CPU' },
     runningMode: 'VIDEO',
     numHands: 2,
   })
+}
+
+async function borrowLandmarker(runtime: unknown): Promise<HandTracker> {
+  const marker = runtime as Landmarker
   return {
     detect: (video, t) => marker.detectForVideo(video, t).landmarks.map((landmarks) => ({ landmarks })),
-    close: () => marker.close(),
+    close: () => undefined,
   }
+}
+
+/** Loaded runtimes, by loader: one load per page (a failed one is forgotten, to be tried again). */
+const runtimes = new WeakMap<() => Promise<unknown>, Promise<unknown>>()
+function runtimeOf(load: () => Promise<unknown>): Promise<unknown> {
+  let p = runtimes.get(load)
+  if (!p) {
+    const loading = Promise.resolve()
+      .then(load)
+      .catch((e: unknown) => {
+        if (runtimes.get(load) === loading) runtimes.delete(load)
+        throw e
+      })
+    p = loading
+    runtimes.set(load, p)
+  }
+  return p
 }
 
 /** Plays the stream in a video kept in the DOM but invisible: a detached or display:none video may
@@ -185,7 +230,8 @@ const browserDeps: CameraDeps = {
     if (!navigator.mediaDevices?.getUserMedia) return Promise.reject(new DOMException('no camera API', INSECURE))
     return navigator.mediaDevices.getUserMedia(c)
   },
-  loadTracker: loadMediaPipe,
+  loadRuntime: loadMediaPipe,
+  loadTracker: borrowLandmarker,
   attachVideo,
   requestFrame,
   now: () => performance.now(),
@@ -213,6 +259,11 @@ function failureStatus(e: unknown): CameraStatus {
 }
 
 // ---- the hook ---------------------------------------------------------------------------------
+
+export interface StartOptions {
+  /** Called once, when hand tracking is ready and the camera is about to be asked for. */
+  onRequest?: () => void
+}
 
 interface Session {
   token: number
@@ -246,7 +297,8 @@ export function useCameraGestures({
   /** Browser pieces to replace (tests). */
   deps?: Partial<CameraDeps>
 }): {
-  start: () => Promise<CameraStatus>
+  /** Opens a session (or joins the one starting); resolves with the status it ended up in. */
+  start: (opts?: StartOptions) => Promise<CameraStatus>
   stop: () => void
   status: CameraStatus
   /** The status right now, for callers that cannot wait for a render. */
@@ -259,6 +311,7 @@ export function useCameraGestures({
   const session = useRef<Session | null>(null)
   const tokens = useRef(0)
   const inflight = useRef<Promise<CameraStatus> | null>(null)
+  const requestCbs = useRef<(() => void)[]>([])
   const cb = useRef({ onFrame, onReset, deps })
   useEffect(() => {
     cb.current = { onFrame, onReset, deps }
@@ -274,6 +327,7 @@ export function useCameraGestures({
   const close = useCallback((next: CameraStatus) => {
     tokens.current++
     inflight.current = null
+    requestCbs.current = []
     const s = session.current
     session.current = null
     if (s) release(s)
@@ -337,66 +391,98 @@ export function useCameraGestures({
     [d],
   )
 
-  const start = useCallback((): Promise<CameraStatus> => {
-    const cur = statusRef.current
-    if (cur === 'active') return Promise.resolve('active')
-    if (inflight.current) return inflight.current
-    const token = ++tokens.current
-    const s: Session = { token }
-    session.current = s
-    setStatus('requesting')
-    const deps = d()
-    const live = () => session.current === s && tokens.current === token
-    const attempt = (async (): Promise<CameraStatus> => {
-      let stream: MediaStream
-      try {
-        stream = await deps.getUserMedia(VIDEO_ONLY)
-      } catch (e) {
-        if (!live()) return statusRef.current
-        const st = failureStatus(e)
-        close(st)
-        return st
+  const start = useCallback(
+    (opts: StartOptions = {}): Promise<CameraStatus> => {
+      const cur = statusRef.current
+      if (cur === 'active') return Promise.resolve('active')
+      if (inflight.current) {
+        if (opts.onRequest) {
+          if (cur === 'requesting') opts.onRequest()
+          else requestCbs.current.push(opts.onRequest)
+        }
+        return inflight.current
       }
-      if (!live()) {
-        stream.getTracks().forEach((t) => t.stop()) // granted after stop or unmount: release it all
-        return statusRef.current
-      }
-      s.stream = stream
-      // Unplugged camera, permission revoked: the session ends as unavailable.
-      for (const track of stream.getTracks()) {
-        track.addEventListener('ended', () => {
-          if (live()) close('unavailable')
-        })
-      }
+      const token = ++tokens.current
+      const s: Session = { token }
+      session.current = s
+      requestCbs.current = opts.onRequest ? [opts.onRequest] : []
       setStatus('loading')
-      try {
-        const tracker = await deps.loadTracker()
+      const deps = d()
+      const live = () => session.current === s && tokens.current === token
+      const attempt = (async (): Promise<CameraStatus> => {
+        // Hand tracking first: the camera is asked for only once tracking can start.
+        const ready = runtimeOf(deps.loadRuntime).then((rt) => deps.loadTracker(rt))
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const slow = new Promise<'slow'>((r) => (timer = setTimeout(() => r('slow'), TRACKER_LOAD_MS)))
+        let got: HandTracker | 'slow'
+        try {
+          got = await Promise.race([ready, slow])
+        } catch {
+          clearTimeout(timer)
+          if (!live()) return statusRef.current
+          close('tracker-failed')
+          return 'tracker-failed'
+        }
+        clearTimeout(timer)
+        if (got === 'slow') {
+          ready.then((t) => t.close(), () => undefined) // it may still come: free it
+          if (!live()) return statusRef.current
+          close('tracker-slow')
+          return 'tracker-slow'
+        }
         if (!live()) {
-          tracker.close()
+          got.close()
           return statusRef.current
         }
-        s.tracker = tracker
-        const { video, detach } = await deps.attachVideo(stream)
+        s.tracker = got
+        setStatus('requesting')
+        const waiting = requestCbs.current
+        requestCbs.current = []
+        waiting.forEach((cb) => cb())
+        let stream: MediaStream
+        try {
+          stream = await deps.getUserMedia(VIDEO_ONLY)
+        } catch (e) {
+          if (!live()) return statusRef.current
+          const st = failureStatus(e)
+          close(st)
+          return st
+        }
         if (!live()) {
-          detach()
+          stream.getTracks().forEach((t) => t.stop()) // granted after stop or unmount: release it all
           return statusRef.current
         }
-        s.detach = detach
-        run(s, video)
-      } catch (e) {
-        if (!live()) return statusRef.current
-        // video.play() refused for want of a user gesture is a permission the owner can give
-        const st = failureStatus(e)
-        close(st)
-        return st
-      }
-      inflight.current = null
-      setStatus('active')
-      return 'active'
-    })()
-    inflight.current = attempt
-    return attempt
-  }, [close, d, run, setStatus])
+        s.stream = stream
+        // Unplugged camera, permission revoked: the session ends as unavailable.
+        for (const track of stream.getTracks()) {
+          track.addEventListener('ended', () => {
+            if (live()) close('unavailable')
+          })
+        }
+        try {
+          const { video, detach } = await deps.attachVideo(stream)
+          if (!live()) {
+            detach()
+            return statusRef.current
+          }
+          s.detach = detach
+          run(s, video)
+        } catch (e) {
+          if (!live()) return statusRef.current
+          // video.play() refused for want of a user gesture is a permission the owner can give
+          const st = failureStatus(e)
+          close(st)
+          return st
+        }
+        inflight.current = null
+        setStatus('active')
+        return 'active'
+      })()
+      inflight.current = attempt
+      return attempt
+    },
+    [close, d, run, setStatus],
+  )
 
   useEffect(
     () => () => {

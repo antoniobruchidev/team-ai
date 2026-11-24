@@ -21,7 +21,9 @@ from app.api.identity import Principal, require_owner
 router = APIRouter()
 
 Action = Literal["start", "stop"]
-Status = Literal["active", "stopped", "permission_required", "unavailable"]
+# tracking_failed: the hand tracker could not load; tracking_slow: it was not ready in time (the
+# camera never turned on for that command either way).
+Status = Literal["active", "stopped", "permission_required", "unavailable", "tracking_failed", "tracking_slow"]
 Session = Literal["idle", "starting", "active"]
 
 LEASE_S = 5.0  # a tab that has not polled for this long is gone

@@ -526,6 +526,14 @@ def test_gesture_permission_required_is_reported(client):
     assert r.status_code == 200 and r.json()["gesture"] == {"action": "start", "status": "permission_required"}
 
 
+@pytest.mark.parametrize("status", ["tracking_failed", "tracking_slow"])
+def test_gesture_tracking_statuses_reach_the_phone(client, status):
+    client.app.state.transcriber = FakeTranscriber("start gestures")
+    _desktop_poll(client)
+    r, _ = _voice_answered(client, status=status)
+    assert r.status_code == 200 and r.json()["gesture"] == {"action": "start", "status": status}
+
+
 def test_gesture_never_reaches_the_operator(client, proc):
     client.app.state.transcriber = FakeTranscriber("START GESTURES")
     _desktop_poll(client)

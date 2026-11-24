@@ -11,7 +11,10 @@ function gestureOutcome(g: NonNullable<VoiceReply['gesture']>): { ok: boolean; t
     if (g.status === 'active') return { ok: true, text: "Gestures on: the computer's camera is tracking" }
     if (g.status === 'stopped') return { ok: false, text: 'Gestures were stopped before they started.' }
     if (g.status === 'permission_required')
-      return { ok: false, text: 'Allow the camera on the computer: click Enable camera there' }
+      return { ok: false, text: "Allow the camera on the computer, in the browser's prompt or with Enable camera" }
+    if (g.status === 'tracking_failed') return { ok: false, text: 'Hand tracking could not load on the computer' }
+    if (g.status === 'tracking_slow')
+      return { ok: false, text: 'Hand tracking is still loading on the computer: say it again in a moment' }
     return { ok: false, text: "The computer's camera is unavailable: check it and say it again" }
   }
   if (g.status === 'stopped') return { ok: true, text: "Gestures off: the computer's camera is released" }

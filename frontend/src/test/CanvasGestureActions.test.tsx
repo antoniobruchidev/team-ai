@@ -1,6 +1,6 @@
 import { ReactFlowProvider, useReactFlow } from '@xyflow/react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { useEffect } from 'react'
+import { useEffect, type ReactNode } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import type { GestureAction } from '../gestures/recognizer'
 
@@ -11,6 +11,20 @@ vi.mock('../api/client', async (importOriginal) => {
     api: {
       box: vi.fn(), ports: vi.fn(), workflow: vi.fn(), saveWorkflow: vi.fn(async () => ({})), nodes: vi.fn(),
       libraryVersion: vi.fn(), nodeLastRun: vi.fn(), nodeHistory: vi.fn(), workflowWaiting: vi.fn(),
+    },
+  }
+})
+
+// ReactFlow as is, with its props kept: the mouse-drag test feeds onNodesChange as React Flow does.
+let flowProps: { onNodesChange?: (changes: unknown[]) => void } | null = null
+vi.mock('@xyflow/react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@xyflow/react')>()
+  const Real = actual.ReactFlow as unknown as (p: Record<string, unknown>) => ReactNode
+  return {
+    ...actual,
+    ReactFlow: function CapturedReactFlow(p: Record<string, unknown>) {
+      flowProps = p // the last one rendered: the root canvas (no box is open in that test)
+      return <Real {...p} />
     },
   }
 })
@@ -390,5 +404,112 @@ describe('the mouse keeps its paths', () => {
     fireEvent.doubleClick(flowNode('box'))
     await screen.findByText('in1')
     expect(api.box).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('final fix wave: real input wins', () => {
+  it('a wheel on the canvas interrupts a gesture drag without blocking the next one', async () => {
+    await canvas()
+    beginDrag('a')
+    move(40, 40)
+    expect(shown('a')).toBe('translate(40px,40px)')
+    fireEvent.wheel(document.querySelector('.react-flow__pane')!)
+    expect(shown('a')).toBe('translate(0px,0px)')
+    move(48, 48)
+    drop(80, 80)
+    expect(moveNode).not.toHaveBeenCalled()
+    beginDrag('a') // no pointer is held: a new pinch works at once
+    drop(16, 16)
+    expect(moveNode).toHaveBeenCalledTimes(1)
+  })
+
+  it('a wheel on the canvas ends a gesture zoom', async () => {
+    await canvas()
+    await act(async () => {
+      await flow!.setViewport({ x: 0, y: 0, zoom: 1 })
+    })
+    send({ type: 'zoomStart', x: 200, y: 100, separation: 100 })
+    send({ type: 'zoomUpdate', x: 200, y: 100, separation: 150, scale: 1.5 })
+    fireEvent.wheel(document.querySelector('.react-flow__pane')!)
+    runFrames()
+    expect(flow!.getViewport().zoom).toBe(1)
+    send({ type: 'zoomUpdate', x: 200, y: 100, separation: 180, scale: 1.8 })
+    expect(frames).toHaveLength(0)
+    send({ type: 'zoomEnd', x: 200, y: 100, separation: 180, scale: 1.8 })
+    expect(flow!.getViewport().zoom).toBe(1)
+  })
+
+  it('a pointerup that something stops from bubbling still releases the real pointer', async () => {
+    await canvas()
+    fireEvent.pointerDown(flowNode('b'))
+    flowNode('b').addEventListener('pointerup', (e) => e.stopPropagation())
+    fireEvent.pointerUp(flowNode('b'))
+    beginDrag('a')
+    drop(16, 16)
+    expect(moveNode).toHaveBeenCalledTimes(1)
+  })
+
+  it('a context menu releases the real pointer', async () => {
+    await canvas()
+    fireEvent.pointerDown(flowNode('b'))
+    fireEvent.contextMenu(flowNode('b'))
+    beginDrag('a')
+    drop(16, 16)
+    expect(moveNode).toHaveBeenCalledTimes(1)
+  })
+
+  it('a tap on a control inside a node selects that node, but a pinch there never drags it', async () => {
+    await canvas()
+    const control = document.createElement('button')
+    flowNode('a').appendChild(control)
+    hit = control
+    send({ type: 'pinchStart', hand: H, x: 10, y: 10 })
+    send({ type: 'tap', hand: H, x: 10, y: 10 }, { type: 'pinchRelease', hand: H, x: 10, y: 10 })
+    expect(useWorkflow.getState().selectedId).toBe('a')
+    act(() => useWorkflow.getState().select(null))
+    hit = control
+    send({ type: 'pinchStart', hand: H, x: 10, y: 10 })
+    send({ type: 'dragStart', hand: H, x: 23, y: 10, originX: 10, originY: 10 })
+    move(40, 40)
+    expect(shown('a')).toBe('translate(0px,0px)')
+    drop(80, 80)
+    expect(moveNode).not.toHaveBeenCalled()
+  })
+
+  it('a pinch on a .nodrag area inside a node selects it but never drags it', async () => {
+    await canvas()
+    const area = document.createElement('div')
+    area.className = 'nodrag'
+    flowNode('a').appendChild(area)
+    hit = area
+    send({ type: 'pinchStart', hand: H, x: 10, y: 10 })
+    send({ type: 'dragStart', hand: H, x: 23, y: 10, originX: 10, originY: 10 })
+    move(40, 40)
+    drop(80, 80)
+    expect(moveNode).not.toHaveBeenCalled()
+    tap(null)
+    hit = area
+    send({ type: 'pinchStart', hand: H, x: 10, y: 10 })
+    send({ type: 'tap', hand: H, x: 10, y: 10 }, { type: 'pinchRelease', hand: H, x: 10, y: 10 })
+    expect(useWorkflow.getState().selectedId).toBe('a')
+  })
+})
+
+describe('the mouse drag path, with the gesture applier mounted', () => {
+  it('previews while React Flow reports dragging, then writes exactly one moveNode on release', async () => {
+    await canvas()
+    expect(props).not.toBeNull() // the gesture controller and its applier are mounted
+    const change = (x: number, y: number, dragging: boolean) =>
+      act(() => flowProps!.onNodesChange!([{ type: 'position', id: 'a', position: { x, y }, dragging }]))
+    change(16, 8, true)
+    change(40, 24, true)
+    expect(shown('a')).toBe('translate(40px,24px)')
+    expect(moveNode).not.toHaveBeenCalled()
+    expect(pos('a')).toEqual({ x: 0, y: 0 })
+    change(48, 24, false)
+    expect(moveNode).toHaveBeenCalledTimes(1)
+    expect(moveNode).toHaveBeenCalledWith('a', { x: 48, y: 24 })
+    expect(pos('a')).toEqual({ x: 48, y: 24 })
+    expect(shown('a')).toBe('translate(48px,24px)')
   })
 })

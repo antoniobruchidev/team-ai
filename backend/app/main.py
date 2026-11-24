@@ -83,6 +83,24 @@ log = logging.getLogger(__name__)
 SPA_CSP = "frame-src 'self' blob: data:"
 
 
+class QuietGesturePolls(logging.Filter):
+    """Drops uvicorn's access line for a desktop tab's gesture poll: every open canvas sends one a
+    second. Acks, disconnects and every other request are still logged."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
+            path = args[2].split("?", 1)[0]
+            return not ("/canvas-gestures/" in path and path.endswith("/poll"))
+        return True
+
+
+def _quiet_gesture_polls() -> None:
+    access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, QuietGesturePolls) for f in access.filters):
+        access.addFilter(QuietGesturePolls())
+
+
 async def _cancel(task: asyncio.Task | None) -> None:
     if task is not None:
         task.cancel()
@@ -430,6 +448,7 @@ async def lifespan(app: FastAPI):
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Harness Canvas", lifespan=lifespan)
+    _quiet_gesture_polls()  # uvicorn configured its loggers before importing the app
     app.state.settings = settings or get_settings()
     app.state.registry = Registry()
     settings = app.state.settings

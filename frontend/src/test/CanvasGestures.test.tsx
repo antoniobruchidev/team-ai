@@ -7,6 +7,7 @@ import {
   assignHandIds,
   attachVideo,
   PROMPT_ACK_MS,
+  TRACKER_LOAD_MS,
   type CameraDeps,
   type HandTracker,
   type TrackerHand,
@@ -50,7 +51,8 @@ let detach: Mock<() => void>
 let deps: Omit<CameraDeps, 'cameraPermission'> & {
   cameraPermission?: CameraDeps['cameraPermission']
   getUserMedia: Mock<(c: MediaStreamConstraints) => Promise<MediaStream>>
-  loadTracker: Mock<() => Promise<HandTracker>>
+  loadRuntime: Mock<() => Promise<unknown>>
+  loadTracker: Mock<(runtime: unknown) => Promise<HandTracker>>
 }
 
 const bounds = { left: 100, top: 50, width: 800, height: 600 }
@@ -78,7 +80,8 @@ beforeEach(() => {
   detach = vi.fn()
   deps = {
     getUserMedia: vi.fn(async (_c: MediaStreamConstraints) => stream().stream),
-    loadTracker: vi.fn(async (): Promise<HandTracker> => tracker),
+    loadRuntime: vi.fn(async (): Promise<unknown> => 'runtime'),
+    loadTracker: vi.fn(async (_runtime: unknown): Promise<HandTracker> => tracker),
     attachVideo: async () => ({ video: { videoWidth: 640, videoHeight: 480 } as HTMLVideoElement, detach }),
     requestFrame: (_video, cb) => {
       frameCbs.push(cb)
@@ -255,7 +258,7 @@ describe('CanvasGestures permissions', () => {
       await vi.advanceTimersByTimeAsync(0)
     })
     late.tracks.forEach((t) => expect(t.stop).toHaveBeenCalledTimes(1))
-    expect(deps.loadTracker).not.toHaveBeenCalled()
+    expect(tracker.close).toHaveBeenCalled() // loaded before the camera, released by the stop
     expect(acks.filter((a) => a.status === 'active')).toEqual([])
   })
 
@@ -312,15 +315,18 @@ describe('CanvasGestures permissions', () => {
     expect(screen.getByText(/Camera unavailable/)).toBeTruthy()
   })
 
-  it('reports a tracker that fails to load as unavailable and releases the camera', async () => {
-    const s = stream()
-    deps.getUserMedia.mockResolvedValueOnce(s.stream)
-    deps.loadTracker.mockRejectedValueOnce(new Error('wasm'))
+  it.each([
+    ['the model or runtime', 'loadRuntime'],
+    ['the hand landmarker', 'loadTracker'],
+  ] as const)('reports %s failing to load as its own status, and never opens the camera', async (_what, which) => {
+    deps[which].mockRejectedValueOnce(new Error('404 model'))
     mount()
     await flush()
     await answer({ id: 'c1', action: 'start' })
-    expect(acks).toEqual([expect.objectContaining({ id: 'c1', status: 'unavailable' })])
-    expect(s.tracks[0].stop).toHaveBeenCalled()
+    expect(acks).toEqual([expect.objectContaining({ id: 'c1', status: 'tracking_failed' })])
+    expect(screen.getByText(/Hand tracking could not load/)).toBeTruthy()
+    expect(screen.queryByText(/Camera unavailable/)).toBeNull()
+    expect(deps.getUserMedia).not.toHaveBeenCalled()
   })
 })
 
@@ -588,5 +594,198 @@ describe('assignHandIds', () => {
     expect(c.map((h) => h.id)).toEqual(['h1'])
     const d = assignHandIds(c, [{ x: 0.22, y: 0.5 }, { x: 0.7, y: 0.5 }], next)
     expect(d.map((h) => h.id)).toEqual(['h1', 'h3'])
+  })
+})
+
+describe('CanvasGestures final fix wave', () => {
+  it('loads hand tracking before it asks for the camera', async () => {
+    let ready!: (t: HandTracker) => void
+    deps.loadTracker.mockImplementationOnce(() => new Promise((r) => (ready = r)))
+    mount()
+    await flush()
+    await answer({ id: 'c1', action: 'start' })
+    expect(deps.loadRuntime).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('Loading hand tracking…')).toBeTruthy()
+    expect(deps.getUserMedia).not.toHaveBeenCalled()
+    await advance(1000)
+    expect(polls[0].session).toBe('starting')
+    await act(async () => {
+      ready(tracker)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(deps.getUserMedia).toHaveBeenCalledTimes(1)
+    expect(acks).toEqual([expect.objectContaining({ id: 'c1', status: 'active' })])
+  })
+
+  it('a prompt shown after the tracker loaded is still reported to the phone', async () => {
+    let ready!: (t: HandTracker) => void
+    deps.loadTracker.mockImplementationOnce(() => new Promise((r) => (ready = r)))
+    deps.getUserMedia.mockImplementationOnce(() => new Promise(() => {}))
+    deps.cameraPermission = async () => 'prompt'
+    mount()
+    await flush()
+    await answer({ id: 'c1', action: 'start' })
+    await advance(PROMPT_ACK_MS * 2)
+    expect(acks).toEqual([]) // still loading: no prompt yet
+    await act(async () => {
+      ready(tracker)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(acks).toEqual([expect.objectContaining({ id: 'c1', status: 'permission_required' })])
+  })
+
+  it('a tracker slower than the wait tells the phone so, and the camera never turns on for it', async () => {
+    let ready!: (t: HandTracker) => void
+    deps.loadTracker.mockImplementationOnce(() => new Promise((r) => (ready = r)))
+    mount()
+    await flush()
+    await answer({ id: 'c1', action: 'start' })
+    await advance(TRACKER_LOAD_MS - 1)
+    expect(acks).toEqual([])
+    await advance(1)
+    expect(acks).toEqual([expect.objectContaining({ id: 'c1', status: 'tracking_slow' })])
+    expect(screen.getByText(/Hand tracking is taking long to load/)).toBeTruthy()
+    await act(async () => {
+      ready(tracker)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(tracker.close).toHaveBeenCalled()
+    expect(deps.getUserMedia).not.toHaveBeenCalled()
+    expect(acks).toHaveLength(1)
+    // The next start finds the runtime loaded.
+    await advance(1000)
+    await answer({ id: 'c2', action: 'start' })
+    await flush()
+    expect(deps.loadRuntime).toHaveBeenCalledTimes(1)
+    expect(acks.at(-1)).toMatchObject({ id: 'c2', status: 'active' })
+  })
+
+  it('loads the MediaPipe runtime once per page, a tracker per start', async () => {
+    await startActive()
+    await advance(1000)
+    await answer({ id: 's1', action: 'stop' })
+    await advance(1000)
+    await answer({ id: 'c2', action: 'start' })
+    await flush()
+    expect(acks.at(-1)).toMatchObject({ id: 'c2', status: 'active' })
+    expect(deps.loadRuntime).toHaveBeenCalledTimes(1)
+    expect(deps.loadTracker).toHaveBeenCalledTimes(2)
+    expect(deps.loadTracker).toHaveBeenLastCalledWith('runtime')
+  })
+
+  it('a runtime that failed to load is tried again on the next start', async () => {
+    deps.loadRuntime.mockRejectedValueOnce(new Error('wasm compile'))
+    mount()
+    await flush()
+    await answer({ id: 'c1', action: 'start' })
+    expect(acks.at(-1)).toMatchObject({ id: 'c1', status: 'tracking_failed' })
+    await advance(1000)
+    await answer({ id: 'c2', action: 'start' })
+    await flush()
+    expect(deps.loadRuntime).toHaveBeenCalledTimes(2)
+    expect(acks.at(-1)).toMatchObject({ id: 'c2', status: 'active' })
+  })
+
+  it('Stop on the desktop releases the camera and tells the backend the start is over', async () => {
+    const s = stream()
+    deps.getUserMedia.mockResolvedValueOnce(s.stream)
+    await startActive()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(s.tracks[0].stop).toHaveBeenCalled()
+    expect(acks.at(-1)).toMatchObject({ id: 'c1', status: 'stopped' })
+    expect(screen.queryByText('Gestures on')).toBeNull()
+    await advance(1000)
+    expect(polls[0].session).toBe('idle')
+  })
+
+  it('Stop while loading or asking for the camera ends the start, with no later answer', async () => {
+    let allow!: (s: MediaStream) => void
+    deps.getUserMedia.mockImplementationOnce(() => new Promise((r) => (allow = r)))
+    mount()
+    await flush()
+    await answer({ id: 'c1', action: 'start' })
+    await advance(PROMPT_ACK_MS)
+    expect(screen.getByText(/Allow the camera in the browser/)).toBeTruthy()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(screen.queryByText(/Allow the camera in the browser/)).toBeNull()
+    expect(acks.at(-1)).toMatchObject({ id: 'c1', status: 'stopped' })
+    const late = stream()
+    await act(async () => {
+      allow(late.stream)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(late.tracks[0].stop).toHaveBeenCalled()
+    expect(acks.map((a) => a.status)).toEqual(['permission_required', 'stopped'])
+
+    deps.loadTracker.mockImplementationOnce(() => new Promise(() => {}))
+    await advance(1000)
+    await answer({ id: 'c2', action: 'start' })
+    expect(screen.getByText('Loading hand tracking…')).toBeTruthy()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(acks.at(-1)).toMatchObject({ id: 'c2', status: 'stopped' })
+    expect(screen.queryByText('Loading hand tracking…')).toBeNull()
+  })
+
+  it('Stop after a voice stop sends no second answer', async () => {
+    deps.loadTracker.mockImplementationOnce(() => new Promise(() => {}))
+    // a start is loading, then the enable path is not involved: only a voice start
+    mount()
+    await flush()
+    await answer({ id: 'c1', action: 'start' })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await advance(1000)
+    await answer({ id: 's1', action: 'stop' })
+    expect(acks.map((a) => [a.id, a.status])).toEqual([
+      ['c1', 'stopped'],
+      ['s1', 'stopped'],
+    ])
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+  })
+
+  it('a touch screen at desktop width does not count as a desktop tab', async () => {
+    vi.stubGlobal('matchMedia', (q: string) => ({
+      matches: q === '(pointer: fine)' ? false : false,
+      addEventListener() {},
+      removeEventListener() {},
+    }))
+    mount()
+    await advance(3000)
+    expect(gesturesApi.poll).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
+  it('a desktop with a fine pointer polls', async () => {
+    vi.stubGlobal('matchMedia', (q: string) => ({
+      matches: q === '(pointer: fine)',
+      addEventListener() {},
+      removeEventListener() {},
+    }))
+    mount()
+    await flush()
+    expect(gesturesApi.poll).toHaveBeenCalledTimes(1)
+    vi.unstubAllGlobals()
+  })
+
+  it('makes the tab id from crypto.getRandomValues when randomUUID is missing', async () => {
+    const real = globalThis.crypto
+    vi.stubGlobal('crypto', { getRandomValues: <T extends ArrayBufferView>(a: T) => real.getRandomValues(a as never) as T })
+    const random = vi.spyOn(Math, 'random')
+    mount()
+    await flush()
+    expect(polls[0].tab).toMatch(/^[A-Za-z0-9_-]{24}$/)
+    expect(random).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
   })
 })
