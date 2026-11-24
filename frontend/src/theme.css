@@ -1450,3 +1450,21 @@ img.dw-clip { object-fit: contain; }
 /* Connect phone: the scalable SVG would fill the whole panel; keep it a scannable square */
 .connect-qr { width: min(220px, 100%); margin: 8px 0; background: #fff; padding: 8px; border-radius: 6px; box-sizing: border-box; }
 .connect-qr svg { display: block; width: 100%; height: auto; }
+
+/* Hand gestures (CanvasGestures): the layer and cursors never take the pointer; only the status button does. */
+.gesture-layer { position: fixed; inset: 0; pointer-events: none; z-index: 40; overflow: hidden; }
+.gesture-status {
+  position: absolute; top: 8px; left: 50%; transform: translateX(-50%);
+  display: flex; gap: 8px; align-items: center;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+  padding: 4px 10px; font-size: 12px; color: var(--txt);
+}
+.gesture-status.gesture-active { border-color: var(--ok); }
+.gesture-status.gesture-permission-required, .gesture-status.gesture-unavailable { border-color: var(--err); }
+.gesture-status button { pointer-events: auto; }
+.gesture-cursor {
+  position: absolute; left: -9px; top: -9px; width: 18px; height: 18px; border-radius: 50%;
+  border: 2px solid var(--acc); background: color-mix(in srgb, var(--acc) 25%, transparent);
+  pointer-events: none;
+}
+.gesture-cursor.pinched { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 45%, transparent); }

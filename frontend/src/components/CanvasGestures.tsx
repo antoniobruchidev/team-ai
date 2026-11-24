@@ -1,0 +1,287 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { gesturesApi, type GestureCommand, type GestureSession, type GestureStatus } from '../api/client'
+import { createGestureRecognizer, type GestureAction } from '../gestures/recognizer'
+import {
+  PROMPT_ACK_MS,
+  useCameraGestures,
+  type CameraDeps,
+  type CameraStatus,
+  type TrackedFrame,
+} from '../gestures/useCameraGestures'
+import { usePhone } from './phone/usePhone'
+
+/** How often the tab polls for commands (one request in flight at a time). */
+export const POLL_MS = 1000
+/** A poll that has not answered by then is abandoned; the next one follows. */
+const POLL_TIMEOUT_MS = 4000
+/** The backend's presence lease: without contact for longer, the camera goes off. */
+export const LEASE_MS = 5000
+
+/** The canvas area in viewport CSS pixels; actions come back relative to its top left. */
+export interface CanvasBounds {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+type Cursor = { x: number; y: number; pinched: boolean }
+
+const newTabId = () =>
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : Array.from({ length: 24 }, () => Math.floor(Math.random() * 36).toString(36)).join('')
+
+const sessionOf = (s: CameraStatus): GestureSession =>
+  s === 'active' ? 'active' : s === 'requesting' || s === 'loading' || s === 'permission-required' ? 'starting' : 'idle'
+
+const ackOf = (s: CameraStatus): GestureStatus | null =>
+  s === 'active'
+    ? 'active'
+    : s === 'permission-required'
+      ? 'permission_required'
+      : s === 'unavailable'
+        ? 'unavailable'
+        : null
+
+interface Scope {
+  slug: string
+  tab: string
+  /** The last command handled, and the answer already sent for it (null while it is in progress). */
+  lastId: string | null
+  lastStatus: GestureStatus | null
+  ack: (id: string, status: GestureStatus) => void
+}
+
+/**
+ * The desktop canvas's gesture controller: polls for the phone's "start/stop gestures" commands,
+ * runs the local camera and recognizer, answers the phone, and draws the hand cursors. Mount one
+ * for the visible desktop canvas; it does nothing in the phone layout. Gesture actions go to
+ * `onActions`, positions relative to `bounds`.
+ */
+export default function CanvasGestures({
+  slug,
+  bounds,
+  canvasKey,
+  onActions,
+  camera,
+}: {
+  slug: string
+  bounds: CanvasBounds | null
+  /** The canvas shown inside the workflow (a box path, say): a change ends any gesture, camera stays on. */
+  canvasKey?: string
+  onActions: (actions: GestureAction[]) => void
+  /** Browser pieces to replace (tests). */
+  camera?: Partial<CameraDeps>
+}) {
+  const { phone } = usePhone()
+  const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden')
+  const [cursors, setCursors] = useState<Record<string, Cursor>>({})
+  const [prompting, setPrompting] = useState(false)
+  const [notice, setNotice] = useState('')
+  const recognizer = useRef(createGestureRecognizer())
+  const scopeRef = useRef<Scope | null>(null)
+  const latest = useRef({ bounds, onActions, camera })
+  useEffect(() => {
+    latest.current = { bounds, onActions, camera }
+  })
+
+  const deliver = useCallback((actions: GestureAction[]) => {
+    if (!actions.length) return
+    setCursors((prev) => {
+      let next = prev
+      for (const a of actions) {
+        if (a.type === 'cursor') next = { ...next, [a.hand]: { x: a.x, y: a.y, pinched: a.pinched } }
+        else if (a.type === 'cursorLost' && a.hand in next) {
+          next = { ...next }
+          delete next[a.hand]
+        }
+      }
+      return next
+    })
+    latest.current.onActions(actions)
+  }, [])
+
+  const onFrame = useCallback(
+    (f: TrackedFrame) => {
+      const b = latest.current.bounds
+      const hands = b ? f.hands.map((h) => ({ id: h.id, x: h.x * b.width, y: h.y * b.height, pinch: h.pinch })) : []
+      deliver(recognizer.current.update({ t: f.t, hands }))
+    },
+    [deliver],
+  )
+  const onReset = useCallback(() => {
+    deliver(recognizer.current.reset())
+    setCursors({})
+  }, [deliver])
+
+  const { start, stop, status, current } = useCameraGestures({ onFrame, onReset, deps: camera })
+
+  const seenKey = useRef(canvasKey)
+  useEffect(() => {
+    if (seenKey.current === canvasKey) return
+    seenKey.current = canvasKey
+    deliver(recognizer.current.reset())
+    setCursors({})
+  }, [canvasKey, deliver])
+
+  useEffect(() => {
+    const onVis = () => setVisible(document.visibilityState !== 'hidden')
+    document.addEventListener('visibilitychange', onVis)
+    return () => document.removeEventListener('visibilitychange', onVis)
+  }, [])
+
+  // One scope per workflow, visible tab and desktop layout: a fresh tab id, its own polls and leases.
+  useEffect(() => {
+    if (phone || !visible) return
+    const now = latest.current.camera?.now ?? (() => performance.now())
+    const tab = newTabId()
+    const abort = new AbortController()
+    let dead = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let lastContact = now()
+
+    const ack = (id: string, st: GestureStatus) => {
+      if (dead) return
+      scope.lastId = id
+      scope.lastStatus = st
+      gesturesApi.ack(slug, tab, id, st).then(
+        () => {
+          if (!dead) lastContact = now()
+        },
+        () => undefined, // the same id comes back on the next poll and is acked again
+      )
+    }
+    const scope: Scope = { slug, tab, lastId: null, lastStatus: null, ack }
+    scopeRef.current = scope
+
+    const handle = async (cmd: GestureCommand) => {
+      if (cmd.id === scope.lastId) {
+        if (scope.lastStatus) ack(cmd.id, scope.lastStatus) // a repeat: answer again, never restart
+        return // still starting: its answer follows
+      }
+      scope.lastId = cmd.id
+      scope.lastStatus = null
+      setNotice('')
+      if (cmd.action === 'stop') {
+        stop()
+        setPrompting(false)
+        ack(cmd.id, 'stopped')
+        return
+      }
+      const pending = start()
+      // A browser prompt can stay open for long: tell the phone now, keep waiting for the owner.
+      const early = setTimeout(() => {
+        if (dead || scope.lastId !== cmd.id || scope.lastStatus !== null || current() !== 'requesting') return
+        setPrompting(true)
+        ack(cmd.id, 'permission_required')
+      }, PROMPT_ACK_MS)
+      const st = await pending
+      clearTimeout(early)
+      if (dead || scope.lastId !== cmd.id) return // a newer command or another scope took over
+      setPrompting(false)
+      const answer = ackOf(st)
+      if (answer && answer !== scope.lastStatus) ack(cmd.id, answer)
+    }
+
+    const leaseLost = () => {
+      const c = current()
+      if (c === 'idle' || c === 'unavailable' || now() - lastContact <= LEASE_MS) return
+      stop()
+      setPrompting(false)
+      setNotice('Lost contact with TeamAI: gestures stopped')
+    }
+
+    const loop = async () => {
+      if (dead) return
+      const one = new AbortController()
+      const onAbort = () => one.abort()
+      abort.signal.addEventListener('abort', onAbort)
+      const giveUp = setTimeout(() => one.abort(), POLL_TIMEOUT_MS)
+      try {
+        const { command } = await gesturesApi.poll(slug, tab, sessionOf(current()), one.signal)
+        if (dead) return
+        lastContact = now()
+        if (command) void handle(command)
+      } catch {
+        if (dead) return
+        leaseLost()
+      } finally {
+        clearTimeout(giveUp)
+        abort.signal.removeEventListener('abort', onAbort)
+      }
+      if (!dead) timer = setTimeout(() => void loop(), POLL_MS)
+    }
+    void loop()
+    const leaseTimer = setInterval(leaseLost, POLL_MS)
+
+    const onLeave = () => {
+      stop()
+      gesturesApi.disconnect(slug, tab, true)
+    }
+    window.addEventListener('pagehide', onLeave)
+
+    return () => {
+      dead = true
+      abort.abort()
+      clearTimeout(timer)
+      clearInterval(leaseTimer)
+      window.removeEventListener('pagehide', onLeave)
+      if (scopeRef.current === scope) scopeRef.current = null
+      stop()
+      setPrompting(false)
+      gesturesApi.disconnect(slug, tab)
+    }
+  }, [slug, phone, visible, start, stop, current])
+
+  const enable = async () => {
+    const scope = scopeRef.current
+    setNotice('')
+    const st = await start()
+    if (!scope || scopeRef.current !== scope || !scope.lastId) return
+    const answer = ackOf(st)
+    if (answer && answer !== scope.lastStatus) scope.ack(scope.lastId, answer)
+  }
+
+  if (phone) return null
+
+  const chip =
+    status === 'active' ? (
+      <span>Gestures on</span>
+    ) : status === 'requesting' ? (
+      <span>{prompting ? "Allow the camera in the browser's prompt to start gestures" : 'Starting the camera…'}</span>
+    ) : status === 'loading' ? (
+      <span>Loading hand tracking…</span>
+    ) : status === 'permission-required' ? (
+      <>
+        <span>Camera blocked: allow it for this site, then</span>
+        <button type="button" onClick={() => void enable()}>
+          Enable camera
+        </button>
+      </>
+    ) : status === 'unavailable' ? (
+      <span>Camera unavailable: check that a camera is connected and not in use</span>
+    ) : notice ? (
+      <span>{notice}</span>
+    ) : null
+
+  const hands = Object.entries(cursors)
+  if (!chip && !hands.length) return null
+  return (
+    <div
+      className="gesture-layer"
+      style={bounds ? { left: bounds.left, top: bounds.top, width: bounds.width, height: bounds.height } : undefined}
+      aria-live="polite"
+    >
+      {chip && <div className={`gesture-status gesture-${status}`}>{chip}</div>}
+      {hands.map(([id, c]) => (
+        <div
+          key={id}
+          className={c.pinched ? 'gesture-cursor pinched' : 'gesture-cursor'}
+          style={{ transform: `translate(${c.x}px, ${c.y}px)` }}
+          aria-hidden="true"
+        />
+      ))}
+    </div>
+  )
+}

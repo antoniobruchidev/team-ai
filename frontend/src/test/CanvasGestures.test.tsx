@@ -1,0 +1,469 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
+import { gesturesApi, type GestureCommand } from '../api/client'
+import CanvasGestures from '../components/CanvasGestures'
+import type { GestureAction } from '../gestures/recognizer'
+import {
+  assignHandIds,
+  PROMPT_ACK_MS,
+  type CameraDeps,
+  type HandTracker,
+  type TrackerHand,
+} from '../gestures/useCameraGestures'
+
+// ---- fakes ---------------------------------------------------------------------------------------
+
+type Track = { stop: ReturnType<typeof vi.fn> }
+const stream = (n = 1) => {
+  const tracks: Track[] = Array.from({ length: n }, () => ({ stop: vi.fn() }))
+  return { tracks, stream: { getTracks: () => tracks } as unknown as MediaStream }
+}
+
+/** A hand whose thumb and index tips meet at (x, y) in camera coordinates (unmirrored, 0..1). */
+const hand = (x: number, y: number, pinched = false): TrackerHand => {
+  const lm = Array.from({ length: 21 }, () => ({ x, y }))
+  lm[0] = { x, y: y + 0.2 } // wrist
+  lm[9] = { x, y } // middle finger base: palm size 0.2 high
+  const half = pinched ? 0.005 : 0.08
+  lm[4] = { x: x - half, y } // thumb tip
+  lm[8] = { x: x + half, y } // index tip
+  return { landmarks: lm }
+}
+
+let polls: { slug: string; tab: string; session: string; resolve: (c: GestureCommand | null) => void; reject: (e: unknown) => void }[]
+let acks: { slug: string; tab: string; id: string; status: string }[]
+let disconnects: { slug: string; tab: string }[]
+let frameCbs: (() => void)[]
+let tracker: { detect: Mock<(v: HTMLVideoElement, t: number) => TrackerHand[] | Promise<TrackerHand[]>>; close: Mock<() => void> }
+let hands: TrackerHand[]
+let detach: Mock<() => void>
+let deps: CameraDeps & {
+  getUserMedia: Mock<(c: MediaStreamConstraints) => Promise<MediaStream>>
+  loadTracker: Mock<() => Promise<HandTracker>>
+}
+
+const bounds = { left: 100, top: 50, width: 800, height: 600 }
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  polls = []
+  acks = []
+  disconnects = []
+  frameCbs = []
+  hands = []
+  vi.spyOn(gesturesApi, 'poll').mockImplementation(
+    (slug, tab, session) =>
+      new Promise((resolve, reject) => {
+        polls.push({ slug, tab, session, resolve: (command) => resolve({ command }), reject })
+      }),
+  )
+  vi.spyOn(gesturesApi, 'ack').mockImplementation(async (slug, tab, id, status) => {
+    acks.push({ slug, tab, id, status })
+  })
+  vi.spyOn(gesturesApi, 'disconnect').mockImplementation((slug, tab) => {
+    disconnects.push({ slug, tab })
+  })
+  tracker = { detect: vi.fn((_v: HTMLVideoElement, _t: number): TrackerHand[] | Promise<TrackerHand[]> => hands), close: vi.fn() }
+  detach = vi.fn()
+  deps = {
+    getUserMedia: vi.fn(async (_c: MediaStreamConstraints) => stream().stream),
+    loadTracker: vi.fn(async (): Promise<HandTracker> => tracker),
+    attachVideo: async () => ({ video: { videoWidth: 640, videoHeight: 480 } as HTMLVideoElement, detach }),
+    requestFrame: (_video, cb) => {
+      frameCbs.push(cb)
+      return () => {
+        frameCbs = frameCbs.filter((f) => f !== cb)
+      }
+    },
+    now: () => Date.now(),
+  }
+})
+
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+})
+
+const flush = () => act(async () => {
+  await vi.advanceTimersByTimeAsync(0)
+})
+const advance = (ms: number) => act(async () => {
+  await vi.advanceTimersByTimeAsync(ms)
+})
+/** Answers the oldest open poll, then lets the controller act on it. */
+const answer = async (command: GestureCommand | null) => {
+  const p = polls.shift()
+  if (!p) throw new Error('no poll in flight')
+  await act(async () => {
+    p.resolve(command)
+    await vi.advanceTimersByTimeAsync(0)
+  })
+  return p
+}
+/** Runs one video frame through the tracker. */
+const pump = () => act(async () => {
+  const cbs = frameCbs
+  frameCbs = []
+  cbs.forEach((cb) => cb())
+  await vi.advanceTimersByTimeAsync(0)
+})
+
+function mount(slug = 'wf', onActions = vi.fn<(a: GestureAction[]) => void>()) {
+  const r = render(<CanvasGestures slug={slug} bounds={bounds} onActions={onActions} camera={deps} />)
+  return { ...r, onActions }
+}
+
+async function startActive(id = 'c1') {
+  const m = mount()
+  await flush()
+  await answer({ id, action: 'start' })
+  await flush()
+  return m
+}
+
+// ---- tests ---------------------------------------------------------------------------------------
+
+describe('CanvasGestures polling', () => {
+  it('polls once at a time with a random tab id and the idle session', async () => {
+    mount()
+    await flush()
+    expect(polls).toHaveLength(1)
+    expect(polls[0].slug).toBe('wf')
+    expect(polls[0].tab).toMatch(/^[A-Za-z0-9_-]{16,64}$/)
+    expect(polls[0].session).toBe('idle')
+    await advance(3000)
+    expect(polls).toHaveLength(1) // still waiting on the first one
+    await answer(null)
+    await advance(1000)
+    expect(polls).toHaveLength(1)
+    expect(gesturesApi.poll).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not poll from the phone layout', async () => {
+    vi.stubGlobal('matchMedia', (q: string) => ({ matches: q.includes('max-width'), addEventListener() {}, removeEventListener() {} }))
+    mount()
+    await advance(3000)
+    expect(gesturesApi.poll).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+})
+
+describe('CanvasGestures start and stop', () => {
+  it('starts the camera once for a new start and acks active once tracking is ready', async () => {
+    await startActive()
+    expect(deps.getUserMedia).toHaveBeenCalledTimes(1)
+    expect(deps.getUserMedia.mock.calls[0][0]).toMatchObject({ audio: false })
+    expect(deps.loadTracker).toHaveBeenCalledTimes(1)
+    expect(acks).toEqual([expect.objectContaining({ slug: 'wf', id: 'c1', status: 'active' })])
+    expect(screen.getByText('Gestures on')).toBeTruthy()
+    await advance(1000)
+    expect(polls[0].session).toBe('active')
+  })
+
+  it('acks a repeated id again without restarting the camera', async () => {
+    await startActive()
+    await advance(1000)
+    await answer({ id: 'c1', action: 'start' })
+    expect(deps.getUserMedia).toHaveBeenCalledTimes(1)
+    expect(acks.map((a) => [a.id, a.status])).toEqual([
+      ['c1', 'active'],
+      ['c1', 'active'],
+    ])
+  })
+
+  it('acks a new start while already on without restarting', async () => {
+    await startActive()
+    await advance(1000)
+    await answer({ id: 'c2', action: 'start' })
+    expect(deps.getUserMedia).toHaveBeenCalledTimes(1)
+    expect(acks.at(-1)).toMatchObject({ id: 'c2', status: 'active' })
+  })
+
+  it('stop releases the tracks, disposes the tracker, resets the recognizer and acks stopped', async () => {
+    const s = stream(2)
+    deps.getUserMedia.mockResolvedValueOnce(s.stream)
+    hands = [hand(0.5, 0.5)]
+    const { onActions } = await startActive()
+    await pump()
+    onActions.mockClear()
+    await advance(1000)
+    await answer({ id: 'c2', action: 'stop' })
+    s.tracks.forEach((t) => expect(t.stop).toHaveBeenCalled())
+    expect(tracker.close).toHaveBeenCalled()
+    expect(detach).toHaveBeenCalled()
+    expect(acks.at(-1)).toMatchObject({ id: 'c2', status: 'stopped' })
+    expect(onActions.mock.calls.flat(2)).toContainEqual(expect.objectContaining({ type: 'cursorLost' }))
+    expect(screen.queryByText('Gestures on')).toBeNull()
+    expect(document.querySelector('.gesture-cursor')).toBeNull()
+  })
+
+  it('a stop for an idle tab just acks stopped', async () => {
+    mount()
+    await flush()
+    await answer({ id: 's1', action: 'stop' })
+    expect(deps.getUserMedia).not.toHaveBeenCalled()
+    expect(acks).toEqual([expect.objectContaining({ id: 's1', status: 'stopped' })])
+  })
+})
+
+describe('CanvasGestures permissions', () => {
+  it('acks permission_required while the browser prompt is open, then active once allowed', async () => {
+    let allow!: (s: MediaStream) => void
+    deps.getUserMedia.mockImplementationOnce(() => new Promise((r) => (allow = r)))
+    mount()
+    await flush()
+    await answer({ id: 'c1', action: 'start' })
+    expect(acks).toEqual([])
+    await advance(PROMPT_ACK_MS)
+    expect(acks).toEqual([expect.objectContaining({ id: 'c1', status: 'permission_required' })])
+    expect(screen.getByText(/Allow the camera in the browser/)).toBeTruthy()
+    await act(async () => {
+      allow(stream().stream)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(acks.at(-1)).toMatchObject({ id: 'c1', status: 'active' })
+    expect(screen.queryByText(/Allow the camera in the browser/)).toBeNull()
+  })
+
+  it('releases every track of a permission that resolves after stop', async () => {
+    let allow!: (s: MediaStream) => void
+    deps.getUserMedia.mockImplementationOnce(() => new Promise((r) => (allow = r)))
+    mount()
+    await flush()
+    await answer({ id: 'c1', action: 'start' })
+    await advance(PROMPT_ACK_MS)
+    await advance(1000)
+    await answer({ id: 'c2', action: 'stop' })
+    expect(acks.at(-1)).toMatchObject({ id: 'c2', status: 'stopped' })
+    expect(screen.queryByText(/Allow the camera/)).toBeNull()
+    const late = stream(3)
+    await act(async () => {
+      allow(late.stream)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    late.tracks.forEach((t) => expect(t.stop).toHaveBeenCalledTimes(1))
+    expect(deps.loadTracker).not.toHaveBeenCalled()
+    expect(acks.filter((a) => a.status === 'active')).toEqual([])
+  })
+
+  it('releases late tracks when the controller unmounts during the prompt', async () => {
+    let allow!: (s: MediaStream) => void
+    deps.getUserMedia.mockImplementationOnce(() => new Promise((r) => (allow = r)))
+    const { unmount } = mount()
+    await flush()
+    await answer({ id: 'c1', action: 'start' })
+    unmount()
+    const late = stream(2)
+    await act(async () => {
+      allow(late.stream)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    late.tracks.forEach((t) => expect(t.stop).toHaveBeenCalled())
+  })
+
+  it('shows a denial on the desktop, reports it to the phone and retries on Enable camera', async () => {
+    deps.getUserMedia.mockRejectedValueOnce(new DOMException('denied', 'NotAllowedError'))
+    mount()
+    await flush()
+    await answer({ id: 'c1', action: 'start' })
+    expect(acks).toEqual([expect.objectContaining({ id: 'c1', status: 'permission_required' })])
+    expect(screen.getByText(/Camera blocked/)).toBeTruthy()
+    await advance(1000)
+    expect(polls[0].session).toBe('starting')
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Enable camera' }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(deps.getUserMedia).toHaveBeenCalledTimes(2)
+    expect(acks.at(-1)).toMatchObject({ id: 'c1', status: 'active' })
+    expect(screen.getByText('Gestures on')).toBeTruthy()
+  })
+
+  it('a stop clears the enable prompt', async () => {
+    deps.getUserMedia.mockRejectedValueOnce(new DOMException('denied', 'NotAllowedError'))
+    mount()
+    await flush()
+    await answer({ id: 'c1', action: 'start' })
+    await advance(1000)
+    await answer({ id: 'c2', action: 'stop' })
+    expect(screen.queryByRole('button', { name: 'Enable camera' })).toBeNull()
+    expect(acks.at(-1)).toMatchObject({ id: 'c2', status: 'stopped' })
+  })
+
+  it('reports a missing camera as unavailable', async () => {
+    deps.getUserMedia.mockRejectedValueOnce(new DOMException('none', 'NotFoundError'))
+    mount()
+    await flush()
+    await answer({ id: 'c1', action: 'start' })
+    expect(acks).toEqual([expect.objectContaining({ id: 'c1', status: 'unavailable' })])
+    expect(screen.getByText(/Camera unavailable/)).toBeTruthy()
+  })
+
+  it('reports a tracker that fails to load as unavailable and releases the camera', async () => {
+    const s = stream()
+    deps.getUserMedia.mockResolvedValueOnce(s.stream)
+    deps.loadTracker.mockRejectedValueOnce(new Error('wasm'))
+    mount()
+    await flush()
+    await answer({ id: 'c1', action: 'start' })
+    expect(acks).toEqual([expect.objectContaining({ id: 'c1', status: 'unavailable' })])
+    expect(s.tracks[0].stop).toHaveBeenCalled()
+  })
+})
+
+describe('CanvasGestures scope changes', () => {
+  it('a workflow change releases the camera, disconnects the old tab and ignores its late command', async () => {
+    const s = stream()
+    deps.getUserMedia.mockResolvedValueOnce(s.stream)
+    const { rerender, onActions } = await startActive()
+    const oldTab = acks[0].tab
+    await advance(1000)
+    const oldPoll = polls.shift()!
+    rerender(<CanvasGestures slug="other" bounds={bounds} onActions={onActions} camera={deps} />)
+    await flush()
+    expect(s.tracks[0].stop).toHaveBeenCalled()
+    expect(disconnects).toContainEqual({ slug: 'wf', tab: oldTab })
+    await act(async () => {
+      oldPoll.resolve({ id: 'late', action: 'start' })
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(deps.getUserMedia).toHaveBeenCalledTimes(1)
+    expect(acks.find((a) => a.id === 'late')).toBeUndefined()
+    const next = polls.at(-1)!
+    expect(next.slug).toBe('other')
+    expect(next.tab).not.toBe(oldTab)
+    expect(next.session).toBe('idle')
+  })
+
+  it('a hidden tab releases the camera, disconnects and stops polling', async () => {
+    const s = stream()
+    deps.getUserMedia.mockResolvedValueOnce(s.stream)
+    await startActive()
+    const tab = acks[0].tab
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(s.tracks[0].stop).toHaveBeenCalled()
+    expect(disconnects).toContainEqual({ slug: 'wf', tab })
+    const calls = vi.mocked(gesturesApi.poll).mock.calls.length
+    await advance(5000)
+    expect(vi.mocked(gesturesApi.poll).mock.calls.length).toBe(calls)
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(vi.mocked(gesturesApi.poll).mock.calls.length).toBe(calls + 1)
+  })
+
+  it('a canvas change inside the workflow resets the recognizer and keeps the camera on', async () => {
+    const s = stream()
+    deps.getUserMedia.mockResolvedValueOnce(s.stream)
+    hands = [hand(0.5, 0.5)]
+    const onActions = vi.fn<(a: GestureAction[]) => void>()
+    const { rerender } = render(<CanvasGestures slug="wf" bounds={bounds} canvasKey="root" onActions={onActions} camera={deps} />)
+    await flush()
+    await answer({ id: 'c1', action: 'start' })
+    await flush()
+    await pump()
+    onActions.mockClear()
+    rerender(<CanvasGestures slug="wf" bounds={bounds} canvasKey="box-1" onActions={onActions} camera={deps} />)
+    await flush()
+    expect(onActions.mock.calls.flat(2)).toContainEqual(expect.objectContaining({ type: 'cursorLost' }))
+    expect(s.tracks[0].stop).not.toHaveBeenCalled()
+    expect(disconnects).toEqual([])
+  })
+
+  it('unmount releases the camera and disconnects', async () => {
+    const s = stream()
+    deps.getUserMedia.mockResolvedValueOnce(s.stream)
+    const { unmount } = await startActive()
+    const tab = acks[0].tab
+    unmount()
+    expect(s.tracks[0].stop).toHaveBeenCalled()
+    expect(tracker.close).toHaveBeenCalled()
+    expect(disconnects).toContainEqual({ slug: 'wf', tab })
+  })
+
+  it('stops the camera after losing the backend for longer than the lease', async () => {
+    const s = stream()
+    deps.getUserMedia.mockResolvedValueOnce(s.stream)
+    hands = [hand(0.5, 0.5)]
+    const { onActions } = await startActive()
+    await pump()
+    for (let i = 0; i < 4; i++) {
+      await advance(1000)
+      polls.shift()!.reject(new TypeError('Failed to fetch'))
+      await flush()
+    }
+    expect(s.tracks[0].stop).not.toHaveBeenCalled()
+    for (let i = 0; i < 3; i++) {
+      await advance(1000)
+      polls.shift()?.reject(new TypeError('Failed to fetch'))
+      await flush()
+    }
+    expect(s.tracks[0].stop).toHaveBeenCalled()
+    expect(onActions.mock.calls.flat(2)).toContainEqual(expect.objectContaining({ type: 'cursorLost' }))
+    expect(screen.getByText(/Lost contact with TeamAI/)).toBeTruthy()
+  })
+})
+
+describe('CanvasGestures frames', () => {
+  it('mirrors the camera, maps it into the canvas and draws a cursor that ignores the pointer', async () => {
+    hands = [hand(0.25, 0.5)] // left of the camera image is the user's right: right of the canvas
+    const { onActions } = await startActive()
+    await pump()
+    const cursor = onActions.mock.calls.flat(2).find((a: GestureAction) => a.type === 'cursor') as Extract<GestureAction, { type: 'cursor' }>
+    expect(cursor.x).toBeCloseTo(((0.75 - 0.1) / 0.8) * 800, 0)
+    expect(cursor.y).toBeCloseTo(((0.5 - 0.1) / 0.8) * 600, 0)
+    const el = document.querySelector('.gesture-cursor') as HTMLElement
+    expect(el).toBeTruthy()
+    expect(el.closest('.gesture-layer')).toBeTruthy()
+  })
+
+  it('runs one inference at a time and drops results from a stopped session', async () => {
+    let finish!: (h: TrackerHand[]) => void
+    tracker.detect.mockImplementation(() => new Promise((r) => (finish = r)))
+    const { onActions } = await startActive()
+    await pump()
+    await pump()
+    await pump()
+    expect(tracker.detect).toHaveBeenCalledTimes(1)
+    await advance(1000)
+    await answer({ id: 'c2', action: 'stop' })
+    onActions.mockClear()
+    await act(async () => {
+      finish([hand(0.5, 0.5)])
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(onActions.mock.calls.flat(2).filter((a: GestureAction) => a.type === 'cursor')).toEqual([])
+  })
+
+  it('feeds an empty frame when the tracker stalls, so a lost hand is reported', async () => {
+    hands = [hand(0.5, 0.5)]
+    const { onActions } = await startActive()
+    await pump()
+    onActions.mockClear()
+    await advance(400) // no frames arrive
+    expect(onActions.mock.calls.flat(2)).toContainEqual(expect.objectContaining({ type: 'cursorLost' }))
+  })
+})
+
+describe('assignHandIds', () => {
+  it('keeps ids by nearest neighbour, whatever the result order', () => {
+    let n = 0
+    const next = () => `h${++n}`
+    const a = assignHandIds([], [{ x: 0.2, y: 0.5 }, { x: 0.8, y: 0.5 }], next)
+    expect(a.map((h) => h.id)).toEqual(['h1', 'h2'])
+    const b = assignHandIds(a, [{ x: 0.79, y: 0.5 }, { x: 0.21, y: 0.5 }], next)
+    expect(b.map((h) => h.id)).toEqual(['h2', 'h1'])
+    const c = assignHandIds(b, [{ x: 0.22, y: 0.5 }], next)
+    expect(c.map((h) => h.id)).toEqual(['h1'])
+    const d = assignHandIds(c, [{ x: 0.22, y: 0.5 }, { x: 0.7, y: 0.5 }], next)
+    expect(d.map((h) => h.id)).toEqual(['h1', 'h3'])
+  })
+})

@@ -1,7 +1,7 @@
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { api } from '../api/client'
+import { ApiError, api } from '../api/client'
 import Recorder from '../components/phone/Recorder'
 
 const track = vi.hoisted(() => ({
@@ -262,5 +262,55 @@ describe('onBusy', () => {
     expect(onBusy).toHaveBeenLastCalledWith(true)
     await userEvent.click(screen.getByRole('button', { name: 'Discard' }))
     expect(onBusy).toHaveBeenLastCalledWith(false)
+  })
+})
+
+describe('gesture commands', () => {
+  async function say(reply: Awaited<ReturnType<typeof api.sendVoice>>) {
+    vi.spyOn(api, 'sendVoice').mockResolvedValue(reply)
+    const onDone = vi.fn()
+    render(<Recorder slug="wf" running onDone={onDone} />)
+    await record()
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Record' })
+    return onDone
+  }
+
+  it('shows that gestures are on when the desktop camera started', async () => {
+    const onDone = await say({ text: 'Start gestures.', gesture: { action: 'start', status: 'active' } })
+    expect(screen.getByText("Gestures on: the computer's camera is tracking")).toBeTruthy()
+    expect(screen.queryByText(/sent: /)).toBeNull()
+    expect(onDone).toHaveBeenCalledWith("Gestures on: the computer's camera is tracking")
+  })
+
+  it('shows that gestures are off when the desktop camera stopped', async () => {
+    await say({ text: 'stop gestures', gesture: { action: 'stop', status: 'stopped' } })
+    expect(screen.getByText("Gestures off: the computer's camera is released")).toBeTruthy()
+  })
+
+  it('asks for the camera on the computer when the desktop needs permission', async () => {
+    await say({ text: 'start gestures', gesture: { action: 'start', status: 'permission_required' } })
+    expect(screen.getByText('Allow the camera on the computer: click Enable camera there')).toBeTruthy()
+  })
+
+  it('says the desktop camera is unavailable', async () => {
+    await say({ text: 'start gestures', gesture: { action: 'start', status: 'unavailable' } })
+    expect(screen.getByText("The computer's camera is unavailable: check it and say it again")).toBeTruthy()
+  })
+
+  it('shows the refusal text when no single desktop tab has the workflow open', async () => {
+    const detail = 'No desktop tab has this workflow open: open it on the computer and say it again.'
+    vi.spyOn(api, 'sendVoice').mockRejectedValue(new ApiError(409, detail))
+    render(<Recorder slug="wf" running />)
+    await record()
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Send' }))
+    expect(await screen.findByText(detail)).toBeTruthy()
+  })
+
+  it('keeps the ordinary copy for dictation', async () => {
+    await say({ text: 'start the gestures workflow' })
+    expect(screen.getByText('sent: "start the gestures workflow"')).toBeTruthy()
   })
 })
