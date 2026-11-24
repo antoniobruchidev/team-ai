@@ -111,6 +111,19 @@ describe('WebhooksTab', () => {
     expect(await screen.findByText('rotated-secret')).toBeInTheDocument()
   })
 
+  it('after a rotate, says which destination needs the new secret', async () => {
+    vi.mocked(api.rotateWebhook).mockResolvedValue({
+      secret: 'rotated-secret', held_by: ['box/flow'], destinations: ['out'],
+      hint: 'Paste the new secret into Settings → Webhooks → Destinations for out, then push the destinations.',
+    })
+    render(<WebhooksTab />)
+    const card = within(await screen.findByRole('group', { name: 'deploy' }))
+    await userEvent.click(card.getByRole('button', { name: 'Rotate' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm rotate' }))
+    expect(await screen.findByText('rotated-secret')).toBeInTheDocument()
+    expect(screen.getByText('Paste the new secret into Settings → Webhooks → Destinations for out, then push the destinations.')).toBeInTheDocument()
+  })
+
   it('deletes only after confirmation', async () => {
     vi.mocked(api.deleteWebhook).mockResolvedValue({})
     render(<WebhooksTab />)

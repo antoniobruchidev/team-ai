@@ -215,7 +215,12 @@ export const api = {
   /** Creates (the row comes back with its `secret`) or updates a webhook; a refusal is the server's message. */
   putWebhook: (name: string, slug: string, enabled: boolean) =>
     request<Webhook & { secret?: string }>('PUT', `/api/webhooks/${enc(name)}`, { slug, enabled }),
-  rotateWebhook: (name: string) => request<{ secret: string }>('POST', `/api/webhooks/${enc(name)}/rotate`),
+  /** `hint`: where to paste the new secret (a destination posting to it) so a push can end the old one's grace. */
+  rotateWebhook: (name: string) =>
+    request<{ secret: string; held_by?: string[]; destinations?: string[]; hint?: string | null }>(
+      'POST',
+      `/api/webhooks/${enc(name)}/rotate`,
+    ),
   deleteWebhook: (name: string) => request<unknown>('DELETE', `/api/webhooks/${enc(name)}`),
   destinations: () => request<{ destinations: Destination[] }>('GET', '/api/destinations').then((r) => r.destinations),
   /** The secret is write-only; leave it out on an edit to keep the stored one. */
@@ -372,4 +377,79 @@ export const apiMessage = (err: unknown): string => {
     return String((err.detail as { message: unknown }).message)
   }
   return err instanceof Error ? err.message : String(err)
+}
+
+// ---------------------------------------------------------------- deployer: servers (Settings → Deployed)
+import type { DeployListener, DeployServer, DeployServerCheck, LocalSetupResult } from '../types'
+
+/** The deployer's server routes; every one is the owner's. A refusal is an ApiError with the server's text. */
+export const deployerApi = {
+  servers: () => request<DeployServer[]>('GET', '/api/deployer/servers'),
+  addServer: (name: string, address: string, port: number) =>
+    request<DeployServer>('POST', '/api/deployer/servers', { name, address, port }),
+  /** The script the owner runs once as root on the server. */
+  setupScript: (name: string) =>
+    request<{ script: string }>('GET', `/api/deployer/servers/${enc(name)}/setup`).then((r) => r.script),
+  /** Connects and returns the server's ed25519 host-key fingerprint (`SHA256:…`), not yet pinned. */
+  scan: (name: string) =>
+    request<{ fingerprint: string }>('POST', `/api/deployer/servers/${enc(name)}/scan`).then((r) => r.fingerprint),
+  /** Pins the scanned key when `fingerprint` is the one shown, then checks the connection through it. */
+  confirm: (name: string, fingerprint: string) =>
+    request<DeployServerCheck>('POST', `/api/deployer/servers/${enc(name)}/confirm`, { fingerprint }),
+  test: (name: string) => request<DeployServerCheck>('POST', `/api/deployer/servers/${enc(name)}/test`),
+  setTeamaiUrl: (name: string, teamai_url: string) =>
+    request<DeployServer>('PUT', `/api/deployer/servers/${enc(name)}`, { teamai_url }),
+  forget: (name: string) => request<void>('DELETE', `/api/deployer/servers/${enc(name)}`),
+  setupLocal: () => request<LocalSetupResult>('POST', '/api/deployer/local/setup'),
+  listener: () => request<DeployListener>('GET', '/api/deployer/listener'),
+  setListener: (enabled: boolean, port: number | null) =>
+    request<DeployListener>('PUT', '/api/deployer/listener', port == null ? { enabled } : { enabled, port }),
+}
+
+// ---------------------------------------------------------------- deployer: packages (Settings → Deployed)
+import type { DeployAgentsChoice, Deployment, DeployPreview, DeployRun, DeployRunEvent } from '../types'
+
+/** The deployer's package operations. Pasted keys travel only in a request body, never in a URL. */
+export const deployOpsApi = {
+  deployments: () => request<Deployment[]>('GET', '/api/deployer/deployments'),
+  preview: (server: string, slug: string, version: number, agentsProvider?: string | null) =>
+    request<DeployPreview>(
+      'GET',
+      `/api/deployer/preview?server=${enc(server)}&slug=${enc(slug)}&version=${version}` +
+        (agentsProvider ? `&agents_provider=${enc(agentsProvider)}` : ''),
+    ),
+  /** One call: the owner's click is the approval. The operation then runs on its own; poll `deployments`. */
+  deploy: (body: {
+    server: string
+    slug: string
+    version: number
+    listen_tailnet: boolean
+    agents: DeployAgentsChoice | null
+    keys: Record<string, string>
+  }) => request<Proposal>('POST', '/api/deployer/deploy', body),
+  update: (body: { server: string; slug: string; version: number; keys: Record<string, string> }) =>
+    request<Proposal>('POST', '/api/deployer/update', body),
+  push: (body: { server: string; slug: string; keys: Record<string, string>; destinations: boolean; rotate_hook: boolean }) =>
+    request<Proposal>('POST', '/api/deployer/push', body),
+  remove: (server: string, slug: string) => request<Proposal>('POST', '/api/deployer/remove', { server, slug }),
+  stop: (server: string, slug: string) => request<unknown>('POST', `/api/deployer/${enc(server)}/${enc(slug)}/stop`),
+  start: (server: string, slug: string) => request<unknown>('POST', `/api/deployer/${enc(server)}/${enc(slug)}/start`),
+  /** Stops tracking a deployment whose server is gone for good; the server is never contacted. */
+  forget: (server: string, slug: string) =>
+    request<{ forgotten: string }>('POST', `/api/deployer/${enc(server)}/${enc(slug)}/forget`),
+  runs: (server: string, slug: string) =>
+    request<{ runs: DeployRun[]; truncated?: boolean }>('GET', `/api/deployer/${enc(server)}/${enc(slug)}/runs`),
+  run: (server: string, slug: string, runId: string) =>
+    request<{ events: DeployRunEvent[]; truncated?: boolean }>(
+      'GET',
+      `/api/deployer/${enc(server)}/${enc(slug)}/runs/${enc(runId)}`,
+    ),
+  hookSecret: (server: string, slug: string) =>
+    request<{ secret: string }>('GET', `/api/deployer/${enc(server)}/${enc(slug)}/hook-secret`).then((r) => r.secret),
+  /** The bytes of stored data a remove deletes, read from the server. */
+  size: (server: string, slug: string) =>
+    request<{ data_bytes: number }>('GET', `/api/deployer/${enc(server)}/${enc(slug)}/size`).then((r) => r.data_bytes),
+  /** Approves a deploy, update or settings push proposal with the keys pasted on the page and the agents' choice. */
+  approve: (id: number, keys: Record<string, string>, agents: DeployAgentsChoice | null) =>
+    request<Proposal>('POST', `/api/proposals/${id}/approve`, agents ? { keys, agents } : { keys }),
 }

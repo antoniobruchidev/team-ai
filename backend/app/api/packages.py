@@ -37,8 +37,11 @@ async def create_instance(body: InstanceBody, request: Request, p: Principal = D
 
 
 @router.get("/packages/instances")
-async def list_instances(request: Request, p: Principal = Depends(require_owner)) -> list[dict]:
-    return await request.app.state.run_store.package_instances_list()
+async def list_instances(request: Request, p: Principal = Depends(principal)) -> list[dict]:
+    rows = await request.app.state.run_store.package_instances_list()
+    if p.kind != "owner":  # an Operator sees its own workflow's instances only
+        rows = [r for r in rows if r["slug"] == p.slug]
+    return rows
 
 
 @router.delete("/packages/instances/{name}")

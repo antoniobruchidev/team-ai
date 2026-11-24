@@ -19,6 +19,12 @@ vi.mock('../api/client', async (importOriginal) => {
       waitingTests: vi.fn(),
       approveTest: vi.fn(),
       rejectTest: vi.fn(),
+      models: vi.fn(),
+    },
+    deployOpsApi: {
+      preview: vi.fn(),
+      approve: vi.fn(),
+      size: vi.fn(),
     },
   }
 })
@@ -28,7 +34,7 @@ vi.mock('../components/CodeEditor', () => ({
   ),
 }))
 
-import { ApiError, api } from '../api/client'
+import { ApiError, api, deployOpsApi } from '../api/client'
 import { lineDiff } from '../components/lineDiff'
 import Proposals from '../components/Proposals'
 import { useApprovals } from '../store/approvals'
@@ -56,6 +62,7 @@ function serve(pending: Proposal[], failed: Proposal[] = []) {
 
 beforeEach(() => {
   for (const f of Object.values(api)) vi.mocked(f).mockReset()
+  for (const f of Object.values(deployOpsApi)) vi.mocked(f).mockReset()
   useApprovals.setState({ proposals: [], waitingTests: [], error: null })
   useServices.setState({ data: null, error: null })
   vi.mocked(api.waitingTests).mockResolvedValue([])
@@ -987,5 +994,127 @@ describe('Proposals with tests', () => {
     await userEvent.click(section.getByRole('button', { name: 'Reject' }))
     expect(api.rejectTest).toHaveBeenCalledWith(11)
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Tests waiting for you' })).toBeNull())
+  })
+})
+
+const DEPLOY_KEY = 'sk-approve-ZZZZ-4242'
+const deployProposal = (id: number, patch: Partial<Proposal> = {}): Proposal => ({
+  id, workflow_slug: 'flow', kind: 'deploy',
+  body: { server: 'box', version: 2, listen_tailnet: false, agents_provider: null, agents_model: null } as never,
+  code: null, status: 'pending', reason: null, error: null, created: 1, decided_at: null, via: null, ...patch,
+})
+
+describe('Deploy proposals', () => {
+  async function openDeploy(p: Proposal) {
+    serve([p])
+    vi.mocked(api.proposal).mockResolvedValue(p)
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /deploy flow v2 to box/ }))
+  }
+
+  it('shows the summary and one key field per key, and approves with the keys only in the body', async () => {
+    vi.mocked(deployOpsApi.preview).mockResolvedValue({
+      summary: 'package: flow v2\nport: 7450', keys_needed: ['provider:openai', 'secret:TOKEN'], agent_providers: [], problems: [],
+    })
+    vi.mocked(deployOpsApi.approve).mockResolvedValue(deployProposal(5, { status: 'approved' }))
+    await openDeploy(deployProposal(5))
+    expect(await screen.findByText(/port: 7450/)).toBeInTheDocument()
+    expect(deployOpsApi.preview).toHaveBeenCalledWith('box', 'flow', 2, null)
+    const a = screen.getByLabelText('provider:openai')
+    const b = screen.getByLabelText('secret:TOKEN')
+    expect(a).toHaveAttribute('type', 'password')
+    const approve = screen.getByRole('button', { name: 'Approve' })
+    expect(approve).toBeDisabled()
+    await userEvent.type(a, DEPLOY_KEY)
+    expect(approve).toBeDisabled()
+    await userEvent.type(b, 'tok-value-1234')
+    expect(approve).toBeEnabled()
+    await userEvent.click(approve)
+    await waitFor(() => expect(deployOpsApi.approve).toHaveBeenCalledWith(5, { 'provider:openai': DEPLOY_KEY, 'secret:TOKEN': 'tok-value-1234' }, null))
+    expect(localStorage.length === 0 || !JSON.stringify({ ...localStorage }).includes(DEPLOY_KEY)).toBe(true)
+  })
+
+  it('asks for the agents provider and model on the approval page', async () => {
+    vi.mocked(deployOpsApi.preview).mockImplementation(async (_s, _w, _v, provider) => ({
+      summary: 'package: flow v2', keys_needed: provider ? [`provider:${provider}`] : [], agent_providers: ['anthropic'],
+      agent_models: { anthropic: ['small-1'] }, problems: [],
+    }))
+    vi.mocked(deployOpsApi.approve).mockResolvedValue(deployProposal(6, { status: 'approved' }))
+    await openDeploy(deployProposal(6))
+    await screen.findByText('package: flow v2')
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled()
+    await userEvent.selectOptions(screen.getByLabelText('Agents provider'), 'anthropic')
+    await userEvent.selectOptions(await screen.findByLabelText('Agents model'), 'small-1')
+    await userEvent.type(await screen.findByLabelText('provider:anthropic'), DEPLOY_KEY)
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    await waitFor(() =>
+      expect(deployOpsApi.approve).toHaveBeenCalledWith(6, { 'provider:anthropic': DEPLOY_KEY }, { provider: 'anthropic', model: 'small-1' }),
+    )
+  })
+
+  it('shows a stale proposal refusal verbatim and empties the keys', async () => {
+    vi.mocked(deployOpsApi.preview).mockResolvedValue({ summary: 'update', keys_needed: ['provider:openai'], agent_providers: [], problems: [] })
+    vi.mocked(deployOpsApi.approve).mockRejectedValue(new ApiError(409, 'the deployment changed since this was asked: ask again'))
+    await openDeploy(deployProposal(7))
+    const field = await screen.findByLabelText('provider:openai')
+    await userEvent.type(field, DEPLOY_KEY)
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect(await screen.findByText('the deployment changed since this was asked: ask again')).toBeInTheDocument()
+    expect(screen.getByLabelText('provider:openai')).toHaveValue('')
+  })
+
+  it('a settings push asks for the keys it names; a remove asks for none', async () => {
+    const push = deployProposal(8, { kind: 'settings_push', body: { server: 'box', keys: ['secret:TOKEN'], destinations: true, rotate_hook: false, from_version: 2 } as never })
+    vi.mocked(deployOpsApi.approve).mockResolvedValue({ ...push, status: 'approved' })
+    serve([push])
+    vi.mocked(api.proposal).mockResolvedValue(push)
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /push settings to flow on box/ }))
+    const field = await screen.findByLabelText('secret:TOKEN')
+    expect(screen.getByText(/destinations rewritten: yes/)).toBeInTheDocument()
+    await userEvent.type(field, 'tok-value-1234')
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(deployOpsApi.approve).toHaveBeenCalledWith(8, { 'secret:TOKEN': 'tok-value-1234' }, null))
+    expect(deployOpsApi.preview).not.toHaveBeenCalled()
+  })
+
+  it('a remove shows the size of the stored data, and Approve waits for it', async () => {
+    const remove = deployProposal(9, { kind: 'remove', body: { server: 'box', from_version: 2 } as never })
+    let answer: (n: number) => void = () => {}
+    vi.mocked(deployOpsApi.size).mockReturnValue(new Promise((r) => (answer = r)))
+    vi.mocked(deployOpsApi.approve).mockResolvedValue({ ...remove, status: 'approved' })
+    serve([remove])
+    vi.mocked(api.proposal).mockResolvedValue(remove)
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /remove flow from box/ }))
+    expect(await screen.findByText(/Stored data: …/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled()
+    await act(async () => answer(5_242_880))
+    expect(await screen.findByText(/Stored data: 5\.0 MB/)).toBeInTheDocument()
+    expect(deployOpsApi.size).toHaveBeenCalledWith('box', 'flow')
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(deployOpsApi.approve).toHaveBeenCalledWith(9, {}, null))
+  })
+
+  it('a remove whose size cannot be read says so and can still be approved', async () => {
+    const remove = deployProposal(10, { kind: 'remove', body: { server: 'box', from_version: 2 } as never })
+    vi.mocked(deployOpsApi.size).mockRejectedValue(new ApiError(502, 'box did not answer'))
+    serve([remove])
+    vi.mocked(api.proposal).mockResolvedValue(remove)
+    render(<Proposals />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Proposals 1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /remove flow from box/ }))
+    expect(await screen.findByText(/Stored data: unknown \(box did not answer\)/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled()
+  })
+
+  it('Approve stays disabled while the preview lists problems', async () => {
+    vi.mocked(deployOpsApi.preview).mockResolvedValue({ summary: '', keys_needed: [], agent_providers: [], problems: ['package flow v2: no such build'] })
+    await openDeploy(deployProposal(11))
+    expect(await screen.findByText('package flow v2: no such build')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled()
   })
 })

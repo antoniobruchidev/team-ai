@@ -4,6 +4,7 @@ import { useApprovals } from '../store/approvals'
 import { useWorkflow } from '../store/workflow'
 import type { BoxAgent, LibrarySpec, MasterDraft, Proposal, ProposalService, ProviderFields, ServicesResponse, TestRecord } from '../types'
 import CodeEditor from './CodeEditor'
+import { DeployApproval, deployWhat, isDeployKind } from './DeployApproval'
 import { lineDiff } from './lineDiff'
 import { NetworkLines, networkLines, networkLinesOfTexts } from './NetworkLines'
 import { dollars, servicePrice } from './settings/prices'
@@ -196,6 +197,7 @@ function Was({ now, before }: { now: string; before: string | undefined }) {
 }
 
 function what(p: Proposal): string {
+  if (isDeployKind(p.kind)) return deployWhat(p)
   if (p.kind === 'limits') return 'change the spending limits'
   if (p.kind === 'registry') return 'sort library nodes into the registry'
   if (p.kind === 'sites') return `Sites of ${p.body.service}`
@@ -592,6 +594,7 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
     )
   }
 
+  if (isDeployKind(proposal.kind)) return <DeployApproval proposal={proposal} onClose={onClose} />
   const isLimits = proposal.kind === 'limits'
   const { spec } = proposal.body
   const why = proposal.body.case ?? {

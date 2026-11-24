@@ -170,6 +170,16 @@ CREATE TABLE IF NOT EXISTS package_instances (
 CREATE TABLE IF NOT EXISTS package_health_ids (
     name TEXT NOT NULL, id TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(name, id)
 );
+CREATE TABLE IF NOT EXISTS deploy_servers (
+    name TEXT PRIMARY KEY, address TEXT NOT NULL, port INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'new',
+    host_key TEXT, fingerprint TEXT, teamai_url TEXT, helper INTEGER, created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS deployments (
+    server TEXT NOT NULL, slug TEXT NOT NULL, version INTEGER NOT NULL, previous INTEGER, port INTEGER,
+    listen_tailnet INTEGER NOT NULL DEFAULT 0, instance TEXT, agents TEXT, state TEXT NOT NULL,
+    step TEXT, error TEXT, log TEXT NOT NULL DEFAULT '[]', updated_at REAL NOT NULL, healthy_version INTEGER,
+    PRIMARY KEY(server, slug)
+);
 CREATE TABLE IF NOT EXISTS outbox_state (key TEXT PRIMARY KEY, value REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS outbox (
     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, destination TEXT NOT NULL, post_id TEXT NOT NULL,
@@ -177,6 +187,11 @@ CREATE TABLE IF NOT EXISTS outbox (
     last_error TEXT
 );
 """
+
+
+INTERRUPTED = "TeamAI stopped during the operation"
+INTERRUPTED_SERVICE = INTERRUPTED + ": stop or start it again"  # a stop or start: starting it again is safe
+INTERRUPTED_PUSH = INTERRUPTED + " (a settings push): start it again"  # on the version that ran
 
 
 class RunRecord(BaseModel):
@@ -316,6 +331,10 @@ class RunStore:
             have = {row["name"] for row in await cur.fetchall()}
         if "count" not in have:  # repeats of the same refusal, coalesced into one row
             await self._db.execute("ALTER TABLE webhook_posts ADD COLUMN count INTEGER NOT NULL DEFAULT 1")
+        async with self._db.execute("PRAGMA table_info(deployments)") as cur:
+            have = {row["name"] for row in await cur.fetchall()}
+        if "healthy_version" not in have:  # the last version that sent its first heartbeat
+            await self._db.execute("ALTER TABLE deployments ADD COLUMN healthy_version INTEGER")
 
     async def close(self) -> None:
         if self._db is not None:
@@ -1199,7 +1218,7 @@ class RunStore:
             row = await cur.fetchone()
         return (row["v"] or 0) + 1
 
-    _INSTANCE_FIELDS = frozenset({"interval_s", "last_beat_at", "last_ok_at", "state", "incident_at",
+    _INSTANCE_FIELDS = frozenset({"version", "interval_s", "last_beat_at", "last_ok_at", "state", "incident_at",
                                   "incident_event_at", "failures"})
 
     @_serialized
@@ -1242,6 +1261,136 @@ class RunStore:
         cur = await self.db.execute("DELETE FROM package_instances WHERE name = ?", (name,))
         await self.db.commit()
         return cur.rowcount == 1
+
+    _SERVER_COLS = ("name", "address", "port", "state", "host_key", "fingerprint", "teamai_url", "helper",
+                    "created_at")
+    _SERVER_UPDATE = frozenset(_SERVER_COLS) - {"name", "created_at"}
+    _DEPLOYMENT_COLS = ("server", "slug", "version", "previous", "port", "listen_tailnet", "instance", "agents",
+                        "state", "step", "error", "log", "updated_at", "healthy_version")
+    _DEPLOYMENT_UPDATE = frozenset(_DEPLOYMENT_COLS) - {"server", "slug"}
+    _DEPLOYMENT_JSON = ("agents", "log")
+
+    @staticmethod
+    def _deployment_row(row) -> dict:
+        d = dict(row)
+        d["agents"] = json.loads(d["agents"]) if d["agents"] else None
+        d["log"] = json.loads(d["log"]) if d["log"] else []
+        return d
+
+    @_serialized
+    async def deploy_server_put(self, row: dict) -> None:
+        data = {c: row.get(c) for c in self._SERVER_COLS}
+        data["state"] = data["state"] or "new"
+        await self.db.execute(
+            f"INSERT OR REPLACE INTO deploy_servers ({', '.join(self._SERVER_COLS)})"
+            f" VALUES ({', '.join('?' * len(self._SERVER_COLS))})", tuple(data.values()))
+        await self.db.commit()
+
+    @_serialized
+    async def deploy_server_get(self, name: str) -> dict | None:
+        async with self.db.execute("SELECT * FROM deploy_servers WHERE name = ?", (name,)) as cur:
+            row = await cur.fetchone()
+        return dict(row) if row is not None else None
+
+    @_serialized
+    async def deploy_servers_list(self) -> list[dict]:
+        async with self.db.execute("SELECT * FROM deploy_servers ORDER BY name") as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def deploy_server_update(self, name: str, **fields: Any) -> None:
+        unknown = set(fields) - self._SERVER_UPDATE
+        if unknown:
+            raise ValueError(f"unknown deploy server fields: {sorted(unknown)}")
+        if not fields:
+            return
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        await self.db.execute(f"UPDATE deploy_servers SET {sets} WHERE name = ?", (*fields.values(), name))
+        await self.db.commit()
+
+    @_serialized
+    async def deploy_server_delete(self, name: str) -> bool:
+        """False when there was no such server; ValueError while it still has deployments."""
+        async with self.db.execute("SELECT COUNT(*) AS n FROM deployments WHERE server = ?", (name,)) as cur:
+            if (await cur.fetchone())["n"]:
+                raise ValueError(f"server {name!r} still has deployments")
+        cur = await self.db.execute("DELETE FROM deploy_servers WHERE name = ?", (name,))
+        await self.db.commit()
+        return cur.rowcount == 1
+
+    @_serialized
+    async def deployment_get(self, server: str, slug: str) -> dict | None:
+        async with self.db.execute("SELECT * FROM deployments WHERE server = ? AND slug = ?",
+                                   (server, slug)) as cur:
+            row = await cur.fetchone()
+        return self._deployment_row(row) if row is not None else None
+
+    @_serialized
+    async def deployments_list(self, server: str | None = None) -> list[dict]:
+        sql, args = "SELECT * FROM deployments", ()
+        if server is not None:
+            sql, args = sql + " WHERE server = ?", (server,)
+        async with self.db.execute(sql + " ORDER BY server, slug", args) as cur:
+            return [self._deployment_row(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def deployment_put(self, row: dict) -> None:
+        data = {c: row.get(c) for c in self._DEPLOYMENT_COLS}
+        data["listen_tailnet"] = int(bool(data["listen_tailnet"]))
+        data["agents"] = json.dumps(data["agents"]) if data["agents"] is not None else None
+        data["log"] = json.dumps(data["log"] or [])
+        data["updated_at"] = data["updated_at"] if data["updated_at"] is not None else time.time()
+        await self.db.execute(
+            f"INSERT OR REPLACE INTO deployments ({', '.join(self._DEPLOYMENT_COLS)})"
+            f" VALUES ({', '.join('?' * len(self._DEPLOYMENT_COLS))})", tuple(data.values()))
+        await self.db.commit()
+
+    @_serialized
+    async def deployment_update(self, server: str, slug: str, **fields: Any) -> None:
+        unknown = set(fields) - self._DEPLOYMENT_UPDATE
+        if unknown:
+            raise ValueError(f"unknown deployment fields: {sorted(unknown)}")
+        fields = dict(fields)
+        for k in self._DEPLOYMENT_JSON:
+            if k in fields and fields[k] is not None:
+                fields[k] = json.dumps(fields[k])
+        if "listen_tailnet" in fields:
+            fields["listen_tailnet"] = int(bool(fields["listen_tailnet"]))
+        fields.setdefault("updated_at", time.time())
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        await self.db.execute(f"UPDATE deployments SET {sets} WHERE server = ? AND slug = ?",
+                              (*fields.values(), server, slug))
+        await self.db.commit()
+
+    @_serialized
+    async def deployment_delete(self, server: str, slug: str) -> bool:
+        cur = await self.db.execute("DELETE FROM deployments WHERE server = ? AND slug = ?", (server, slug))
+        await self.db.commit()
+        return cur.rowcount == 1
+
+    @_serialized
+    async def deployments_interrupted(self) -> int:
+        """Whatever was in flight when TeamAI stopped did not finish: it failed."""
+        now = time.time()
+        cur = await self.db.execute(
+            "UPDATE deployments SET state = 'failed', error = ?, updated_at = ?"
+            " WHERE state IN ('deploying', 'updating', 'removing')", (INTERRUPTED, now))
+        n = cur.rowcount
+        cur = await self.db.execute(
+            "UPDATE deployments SET state = 'failed', error = ?, updated_at = ?"
+            " WHERE state = 'pushing'", (INTERRUPTED_PUSH, now))
+        n += cur.rowcount
+        cur = await self.db.execute(
+            "UPDATE deployments SET state = 'failed', error = ?, updated_at = ?"
+            " WHERE state IN ('stopping', 'starting')", (INTERRUPTED_SERVICE, now))
+        await self.db.commit()
+        return n + cur.rowcount
+
+    @_serialized
+    async def deploy_ports(self, server: str) -> set[int]:
+        async with self.db.execute("SELECT port FROM deployments WHERE server = ? AND port IS NOT NULL",
+                                   (server,)) as cur:
+            return {r["port"] for r in await cur.fetchall()}
 
     @_serialized
     async def package_health_id_take(self, name: str, id: str) -> bool:

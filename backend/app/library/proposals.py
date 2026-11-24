@@ -374,6 +374,27 @@ class ProposalNotFound(KeyError):
     pass
 
 
+class ApprovalRefused(Exception):
+    """The approval cannot go ahead as asked. `status` and `detail` are the HTTP answer. Not `final`
+    (keys to paste, an operation running): nothing is recorded and the proposal stays as it was.
+    `final` (it can never run as asked): the proposal is rejected with the reason, then this is
+    raised."""
+
+    def __init__(self, status: int, detail, *, final: bool = False) -> None:
+        super().__init__(detail if isinstance(detail, str) else "; ".join(detail.get("problems", [])))
+        self.status = status
+        self.detail = detail
+        self.final = final
+
+
+class MissingKeys(ApprovalRefused):
+    """An approval without every key the operation needs."""
+
+    def __init__(self, names: list[str]) -> None:
+        super().__init__(422, f"missing keys: {', '.join(names)}")
+        self.names = names
+
+
 class ProposalDecided(Exception):
     """The proposal is not pending or failed any more (409)."""
 
@@ -421,8 +442,15 @@ class ProposalService:
         self.library_lock = library_lock or asyncio.Lock()  # one version published at a time
         self._deciding: set[int] = set()  # a double tap decides once
         self._background: set[asyncio.Task] = set()
+        # Kinds handled elsewhere (the deployer's): `submit(slug, body, *, operator) -> (stored, facts)` and
+        # `apply(row, *, keys, agents) -> dict`. Keys reach `apply` only, never the row.
+        self.extra_kinds: dict = {}
 
-    async def submit(self, slug: str, kind: str, body: dict) -> dict:
+    async def submit(self, slug: str, kind: str, body: dict, *, page: bool = True, operator: bool = False) -> dict:
+        """`page=False`: the owner asked and approves at once (an extra kind only): no page opens.
+        `operator`: the Operator asked; an extra kind then reaches no server while it checks."""
+        if kind in self.extra_kinds:
+            return await self._submit_extra(slug, kind, body, page=page, operator=operator)
         if kind == "code":
             proposal = CodeProposal.model_validate(body)
             title, texts, folders = self._code_target(slug, proposal)
@@ -510,6 +538,15 @@ class ProposalService:
             f"Why: {_flat(case.why, WHY_MAX)}",
             kind="proposal", ref=id,
         )
+        return {"id": id, "status": "pending"}
+
+    async def _submit_extra(self, slug: str, kind: str, body: dict, *, page: bool = True,
+                            operator: bool = False) -> dict:
+        stored, facts = await self.extra_kinds[kind].submit(slug, body, operator=operator)
+        room = MAX_TEXT - PAGE_RESERVE - len(slug) - 3  # the escalation puts `[slug] ` first
+        id = await self.run_store.proposal_add(slug, kind, stored, None)
+        if page:
+            await self.escalations.open(slug, clip(facts, room), kind="proposal", ref=id)
         return {"id": id, "status": "pending"}
 
     async def _submit_limits(self, slug: str, proposal: LimitsProposal) -> dict:
@@ -1739,6 +1776,10 @@ class ProposalService:
     async def _decide_logged(self, id: int, approved: bool, via: str, page: int | None) -> None:
         try:  # start_decision holds the decision for this task
             await self._decide(id, approved, None, via, page=page)
+        except ApprovalRefused as exc:  # pending, or rejected when final: the owner hears why where they tapped
+            row = await self.run_store.proposal_get(id)
+            if row is not None:
+                await self.escalations.say(row["workflow_slug"], _flat(f"proposal {id}: {exc}")[:400])
         except (ProposalDecided, ProposalNotFound):
             log.info("proposal %s: decision ignored, already decided", id)
         except Exception:  # noqa: BLE001 - nothing may escape a background task
@@ -1759,24 +1800,45 @@ class ProposalService:
         await asyncio.gather(*tasks, return_exceptions=True)
 
     async def decide(self, id: int, approved: bool, reason: str | None, via: str, *,
-                     versions: dict | None = None, page: int | None = None) -> dict:
+                     versions: dict | None = None, page: int | None = None,
+                     keys: dict[str, str] | None = None, agents: dict | None = None,
+                     notify: bool = True) -> dict:
         """`versions` (the numbers a dashboard row showed) or `page` (the bot page tapped) say what
-        the approver saw; a master proposal is approved only when that is what it publishes."""
+        the approver saw; a master proposal is approved only when that is what it publishes.
+        `keys` and `agents` (pasted on the approval page) go to an extra kind's `apply` only.
+        ApprovalRefused: not applied (see its `final`). `notify=False`: the owner's own click, which
+        opened no page: no page is closed or written to and the Operator gets no wake."""
         if id in self._deciding:
             raise ProposalDecided(id)
         self._deciding.add(id)  # no await since the check: the second caller is refused
         try:
-            return await self._decide(id, approved, reason, via, versions=versions, page=page)
+            return await self._decide(id, approved, reason, via, versions=versions, page=page,
+                                      keys=keys, agents=agents, notify=notify)
         finally:
             self._deciding.discard(id)
 
     async def _decide(self, id: int, approved: bool, reason: str | None, via: str, *,
-                      versions: dict | None = None, page: int | None = None) -> dict:
+                      versions: dict | None = None, page: int | None = None,
+                      keys: dict[str, str] | None = None, agents: dict | None = None,
+                      notify: bool = True) -> dict:
         row = await self.get(id)
         if row["status"] not in ("pending", "failed"):
             raise ProposalDecided(id)
-        status, error, result = "rejected", None, None
-        if approved:
+        status, error, result, refusal = "rejected", None, None, None
+        if approved and row["kind"] in self.extra_kinds:
+            status = "approved"
+            try:
+                result = await self.extra_kinds[row["kind"]].apply(
+                    row, keys=keys if via == "canvas" else None, agents=agents)
+            except MissingKeys:
+                if via != "canvas":  # keys are pasted only in TeamAI, never on the bot page
+                    raise ApprovalRefused(422, "open TeamAI to paste the keys") from None
+                raise
+            except ApprovalRefused as exc:
+                if not exc.final:
+                    raise
+                status, reason, refusal = "rejected", _flat(f"not applied: {exc}"), exc
+        elif approved:
             status = "approved"
             try:
                 result = await self._apply(row, versions=versions, page=page)
@@ -1789,21 +1851,27 @@ class ProposalService:
                 status, error = "failed", str(exc)
             except ProposalError as exc:  # cannot be applied any more: terminal
                 status, reason = "rejected", str(exc)
+        public = getattr(self.extra_kinds.get(row["kind"]), "public", None)
+        if public is not None and reason:  # every reason of such a kind, as the Operator may read it
+            reason = await public(reason)
         await self.run_store.proposal_decide(
             id, status, reason=reason, error=error, via=via, result=result
         )
         slug = row["workflow_slug"]
-        if status == "failed":
-            text = f"proposal {id} failed: {_flat(error)[:300]}. Tap Approve to retry or Reject."
-            await self.escalations.retext("proposal", id, text)
-            await self.escalations.say(slug, text)
-        else:
-            await self.escalations.close_ref("proposal", id, via)
-        value = {"id": id, "status": status, "reason": error if status == "failed" else reason}
-        if result:
-            value.update(result)
-        mode = (await self.run_store.get_workflow_settings(slug))["operator_mode"]
-        await self.wake.enqueue(slug, "", PROPOSAL, None, value, mode)
+        if notify:
+            if status == "failed":
+                text = f"proposal {id} failed: {_flat(error)[:300]}. Tap Approve to retry or Reject."
+                await self.escalations.retext("proposal", id, text)
+                await self.escalations.say(slug, text)
+            else:
+                await self.escalations.close_ref("proposal", id, via)
+            value = {"id": id, "status": status, "reason": error if status == "failed" else reason}
+            if result:
+                value.update(result)
+            mode = (await self.run_store.get_workflow_settings(slug))["operator_mode"]
+            await self.wake.enqueue(slug, "", PROPOSAL, None, value, mode)
+        if refusal is not None:  # rejected for the record; the approver still hears why
+            raise refusal
         return await self.get(id)
 
     async def _apply(self, row: dict, *, versions: dict | None = None, page: int | None = None) -> dict | None:

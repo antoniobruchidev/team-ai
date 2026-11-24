@@ -36,7 +36,7 @@ export function message(e: unknown): string {
 }
 
 /** A secret field the owner can reveal to check what they pasted. */
-function SecretInput({ id, label, value, placeholder, onChange }: {
+export function SecretInput({ id, label, value, placeholder, onChange }: {
   id: string
   label: string
   value: string
@@ -50,7 +50,9 @@ function SecretInput({ id, label, value, placeholder, onChange }: {
         id={id}
         aria-label={label}
         type={shown ? 'text' : 'password'}
-        autoComplete="off"
+        autoComplete="new-password"
+        data-1p-ignore
+        data-lpignore="true"
         spellCheck={false}
         value={value}
         placeholder={placeholder}
@@ -63,7 +65,7 @@ function SecretInput({ id, label, value, placeholder, onChange }: {
   )
 }
 
-export function SecretBox({ secret, onClose }: { secret: string; onClose: () => void }) {
+export function SecretBox({ secret, hint, onClose }: { secret: string; hint?: string | null; onClose: () => void }) {
   const [copied, setCopied] = useState(false)
   const copy = async () => {
     try {
@@ -83,6 +85,7 @@ export function SecretBox({ secret, onClose }: { secret: string; onClose: () => 
         ×
       </button>
       <div className="settings-hint">{COPY_NOW}</div>
+      {hint && <div className="settings-hint">{hint}</div>}
     </div>
   )
 }
@@ -102,7 +105,7 @@ function WebhookRow({
   workflowName: string
   workflows: WorkflowListItem[]
   onChanged: () => Promise<void>
-  onSecret: (secret: string) => void
+  onSecret: (secret: string, hint?: string | null) => void
   onClose?: () => void
 }) {
   const [busy, setBusy] = useState(false)
@@ -167,7 +170,10 @@ function WebhookRow({
             disabled={busy}
             onClick={() =>
               void act(async () => {
-                if (confirm === 'rotate') onSecret((await api.rotateWebhook(hook.name)).secret)
+                if (confirm === 'rotate') {
+                  const r = await api.rotateWebhook(hook.name)
+                  onSecret(r.secret, r.hint)
+                }
                 else {
                   await api.deleteWebhook(hook.name)
                   await onChanged()
@@ -385,6 +391,7 @@ export function WebhooksTab({ onClose }: { onClose?: () => void } = {}) {
   const [slug, setSlug] = useState('')
   const [newError, setNewError] = useState<string | null>(null)
   const [secret, setSecret] = useState<string | null>(null)
+  const [secretHint, setSecretHint] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -409,7 +416,10 @@ export function WebhooksTab({ onClose }: { onClose?: () => void } = {}) {
     try {
       const made = await api.putWebhook(wanted, chosen, true)
       setName('')
-      if (made.secret) setSecret(made.secret)
+      if (made.secret) {
+        setSecret(made.secret)
+        setSecretHint(null)
+      }
       await load()
     } catch (e) {
       setNewError(message(e))
@@ -455,7 +465,7 @@ export function WebhooksTab({ onClose }: { onClose?: () => void } = {}) {
           </button>
         </div>
       )}
-      {secret && <SecretBox secret={secret} onClose={() => setSecret(null)} />}
+      {secret && <SecretBox secret={secret} hint={secretHint} onClose={() => setSecret(null)} />}
       <details>
         <summary>How to sign a post</summary>
         <pre data-testid="sign-example" className="settings-hint">
@@ -472,7 +482,10 @@ export function WebhooksTab({ onClose }: { onClose?: () => void } = {}) {
               workflowName={workflows.find((w) => w.slug === h.slug)?.name ?? h.slug}
               workflows={workflows}
               onChanged={load}
-              onSecret={setSecret}
+              onSecret={(value, hint) => {
+                setSecret(value)
+                setSecretHint(hint ?? null)
+              }}
               onClose={onClose}
             />
           ))}

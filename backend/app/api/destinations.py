@@ -3,6 +3,7 @@ from urllib.parse import urlsplit
 
 from app.agents.profiles import NAME_RE
 from app.api.identity import Principal, require_owner
+from app.deployer.proposals import used_by
 
 router = APIRouter()
 
@@ -51,5 +52,7 @@ async def put_destination(name: str, request: Request, _: Principal = Depends(re
 
 @router.delete("/destinations/{name}")
 async def delete_destination(name: str, request: Request, _: Principal = Depends(require_owner)):
+    if (who := await used_by(request.app.state, destination=name)) is not None:
+        raise HTTPException(409, f"used by the deployed package {who}")
     request.app.state.destinations.delete(name)
     return {"deleted": name}

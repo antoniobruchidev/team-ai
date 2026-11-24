@@ -50,6 +50,8 @@ Code runs only if its hash is in the manifest: a package runs the code you appro
 
 ## Run a package by hand
 
+The normal way to run a package is the deployer (see [The deployer](deployer.md)): it does everything below for you, on a server or on this machine. Do it by hand only to run a package somewhere the deployer cannot reach.
+
 You need Python 3.12 or newer on the server. Anything older stops at once with exit code 2 and "a package needs Python 3.12 or newer".
 
 ```sh

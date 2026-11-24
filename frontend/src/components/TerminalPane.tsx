@@ -4,6 +4,7 @@ import '@xterm/xterm/css/xterm.css'
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
 import { terminalSocketUrl } from '../api/ws'
 import { AGENT_LABEL, modeLimit, useOperator } from '../store/operator'
+import { copyText } from './copyText'
 
 interface Box {
   x: number
@@ -40,20 +41,6 @@ function osc52Text(data: string): string | null {
   } catch {
     return null
   }
-}
-
-/** navigator.clipboard needs a secure context (localhost or tailscale serve); a plain-http LAN
- *  address falls back to the old copy command. */
-async function copyText(text: string): Promise<void> {
-  if (navigator.clipboard) return navigator.clipboard.writeText(text)
-  const focused = document.activeElement as HTMLElement | null
-  const area = document.createElement('textarea')
-  area.value = text
-  document.body.append(area)
-  area.select()
-  document.execCommand('copy')
-  area.remove()
-  focused?.focus() // give the keyboard back to the terminal
 }
 
 const SCREEN_THROTTLE_MS = 150
@@ -189,7 +176,7 @@ export default function TerminalPane({ slug, popout, readOnly, fill, onScreen }:
   const copy = async () => {
     const term = termRef.current
     if (!term) return
-    await copyText(transcript(term))
+    if (!(await copyText(transcript(term)))) return
     setCopied(true)
     setTimeout(() => setCopied(false), 1500)
   }

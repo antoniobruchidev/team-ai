@@ -555,7 +555,7 @@ export interface LibraryVersionFull {
 export interface Proposal {
   id: number
   workflow_slug: string
-  kind: 'code' | 'node' | 'master' | 'limits' | 'registry' | 'sites' | 'group' | 'service_stop' | 'box_agent' | 'profile'
+  kind: 'code' | 'node' | 'master' | 'limits' | 'registry' | 'sites' | 'group' | 'service_stop' | 'box_agent' | 'profile' | DeployProposalKind
   body: {
     /** Absent on a limits or registry proposal. */
     case?: ProposalCase
@@ -933,4 +933,148 @@ export interface PackageInstance {
   created_at: number
   last_beat_at: number | null
   last_ok_at: number | null
+}
+
+// ---------------------------------------------------------------- deployer: servers (Settings → Deployed)
+
+/** A server's state as `GET /api/deployer/servers` gives it; `local` (this machine) is `new` or `connected`. */
+export type DeployServerState = 'new' | 'scanned' | 'connected' | 'host_key_changed' | 'unreachable' | 'setup_old' | 'unknown'
+
+/** One server. The owner gets the address, port and pinned fingerprint; the row named `local` is this machine. */
+export interface DeployServer {
+  name: string
+  state: DeployServerState
+  address?: string
+  port?: number
+  fingerprint?: string | null
+  /** Where this server's packages reach TeamAI; needed before a deploy there. */
+  teamai_url?: string | null
+  helper?: number | null
+  created_at?: number
+}
+
+/** What the deploy command's `info` answers. */
+export interface DeployServerInfo {
+  helper: number
+  distro: string
+  python: string
+  bwrap?: boolean
+  passt?: boolean
+  linger?: boolean
+  disk_free_mb?: number
+}
+
+/** A confirm or a test: the row after it, with `info` on success or `error` when the server did not answer. */
+export interface DeployServerCheck extends DeployServer {
+  info?: DeployServerInfo
+  error?: string
+}
+
+/** The listener for servers outside the tailnet: what was asked for, and whether it is bound now. */
+export interface DeployListener {
+  enabled: boolean
+  port: number | null
+  running: boolean
+}
+
+/** This machine's setup through the desktop password prompt: its last lines of output. */
+export interface LocalSetupResult {
+  ok: boolean
+  output: string
+}
+
+// ---------------------------------------------------------------- deployer: packages (Settings → Deployed)
+
+/** A deployment's state; the `…ing` ones are an operation running now. */
+export type DeploymentState =
+  | 'deploying'
+  | 'updating'
+  | 'pushing'
+  | 'removing'
+  | 'stopping'
+  | 'starting'
+  | 'deployed'
+  | 'stopped'
+  | 'failed'
+
+/** A row of `GET /api/deployer/deployments`: a package on a server (`local` is this machine). */
+export interface Deployment {
+  server: string
+  slug: string
+  version: number
+  previous: number | null
+  port: number | null
+  listen_tailnet: boolean | number
+  instance: string | null
+  agents: { provider: string; model?: string | null } | null
+  state: DeploymentState | string
+  /** The step an operation is at (`copying`, `waiting for the first heartbeat`…). */
+  step: string | null
+  /** Why it failed; on a deployed row, a note (a version not removed, a rollback). */
+  error: string | null
+  /** The service's last log lines, kept when it failed. */
+  log: string[]
+  updated_at: number
+  /** The last version that sent a heartbeat. */
+  healthy_version: number | null
+  health: PackageInstance | null
+  /** The owner's: webhooks whose old secret this deployment still holds (accepted until a push sends it the new one). */
+  held?: string[]
+  /** The owner's: the destinations through which it posts to those webhooks (where the new secret goes). */
+  held_destinations?: string[]
+  /** The owner's: whether the backend would start it (a stopped row, or a failed one cut short on the version that ran). */
+  can_start?: boolean
+  /** The owner's: an update is accepted to any version above this one; null when none is. */
+  update_above?: number | null
+}
+
+/** What the deploy dialog shows before a deploy or an update. */
+export interface DeployPreview {
+  summary: string
+  keys_needed: string[]
+  /** The providers the package's agents may use; empty when it has no agent steps or box agents. */
+  agent_providers: string[]
+  /** Per agents provider, the models the package's config/models.yaml lists: the only ones it can run. */
+  agent_models?: Record<string, string[]>
+  problems: string[]
+}
+
+export interface DeployAgentsChoice {
+  provider: string
+  model?: string | null
+}
+
+/** One run of a deployed package, read from its server. */
+export interface DeployRun {
+  id: string
+  start: number | null
+  end: number | null
+  status: string
+  error: string | null
+}
+
+/** One event of a deployed package's run. */
+export interface DeployRunEvent {
+  type?: string
+  node_id?: string | null
+  ts?: number
+  payload?: unknown
+  [key: string]: unknown
+}
+
+/** The deploy, update, settings push and remove proposals. */
+export type DeployProposalKind = 'deploy' | 'update' | 'settings_push' | 'remove'
+
+/** Their stored bodies: names only, never a key's value. */
+export interface DeployProposalBody {
+  server: string
+  version?: number
+  listen_tailnet?: boolean
+  agents_provider?: string | null
+  agents_model?: string | null
+  /** A settings push: the key names to paste. */
+  keys?: string[]
+  destinations?: boolean
+  rotate_hook?: boolean
+  from_version?: number | null
 }

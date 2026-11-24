@@ -29,7 +29,7 @@ async def post_hook(name: str, request: Request, response: Response) -> dict:
     raw = await read_capped(request)
     if raw is None:
         await refuse(413, TOO_BIG)
-    if not signed(lambda: state.webhook_secrets.get(name), request, raw):
+    if not signed(lambda: state.webhook_secrets.accepted(name), request, raw):
         await refuse(401, BAD_SIGNATURE)
     if not hook["enabled"]:
         await refuse(403, "webhook is off")
