@@ -8,6 +8,15 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Added
 
+- The Operator can hand you a command it can't run itself (sudo, an interactive
+  build): it opens in a terminal window and runs as you only when you press
+  Enter. Off unless HARNESS_SHELL_HANDOFF=1.
+- Every device that reaches TeamAI over the network must be allowed once in
+  Settings → Devices; this machine never asks.
+- The Operator can show you a file it wrote: it opens from the new Files button,
+  with no sudo or copying.
+- The Display node shows an HTML page wired into its new `html` input, closed
+  off from TeamAI and with no network.
 - DeepSeek V4 Pro (through DeepInfra) is in the model list with its prices.
 - A Webhook input node gives a run the body posted to its webhook; started any
   other way, it gives its sample.
@@ -46,9 +55,18 @@ Notable changes to TeamAI, in plain language. The format follows
   secret a package posting to it keeps the old one until a push sends the new;
   the rotate and the package's row name the destination to paste the new
   secret into before that push.
+- Settings → Devices can pair a phone with a QR code and rotate the phone token
+  from the web.
+- scripts/login.sh --remote prints a link that pairs the phone at once.
+- HARNESS_PUBLIC_URL sets the address Connect phone's link uses; opened at
+  localhost without it, Connect phone asks for the address instead of drawing a
+  QR code the phone can't open.
 
 ### Changed
 
+- Signing in now lasts 30 days instead of ending when the browser closes; every
+  remote device still needs your approval.
+- A Display node's HTML is capped at 2 MB.
 - A webhook can move to another workflow from its row in Settings → Webhooks;
   its address and secret stay the same.
 - The Settings window uses most of the screen, and a destination's name,
@@ -57,8 +75,14 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Security
 
+- A stolen sign-in link or token alone no longer reaches TeamAI from another
+  device.
 - Sandboxed code can no longer reach reserved, benchmarking or broadcast
   addresses, or private addresses hidden inside IPv6 (NAT64, 6to4, Teredo).
+- Remote devices need a shell password before they can see or run a command the
+  Operator hands over.
+- A command the Operator hands you never runs in TeamAI's own folders, and is
+  not run if its folder was swapped or replaced after you were shown it.
 
 ## [0.1.0] - 2026-11-22
 

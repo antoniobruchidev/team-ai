@@ -5,6 +5,7 @@ import { useRun } from '../store/run'
 import { useWindows } from '../store/windows'
 import { BOX_SEP, findNode, useWorkflow } from '../store/workflow'
 import FloatingWindow from './FloatingWindow'
+import HtmlFrame from './HtmlFrame'
 import Markdown from './Markdown'
 import { isBlob, pretty } from './runpanel/format'
 
@@ -47,7 +48,8 @@ function mediaList(slug: string, clip: unknown): Media[] {
 }
 
 interface Shown {
-  text: string | null // null: nothing to show yet
+  text: string | null // null: no markdown (nothing to show yet, unless there is html)
+  html?: string | null // the node's `html` input, shown in a sandboxed frame
   media?: Media[] // the node's `clip` input, as viewable or playable files
   finishedAt: number | null
   error?: string
@@ -140,12 +142,21 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
         }
         if (stale) return
         const raw = last?.inputs?.markdown
-        if (!last || raw === undefined || raw === null) {
+        const rawHtml = last?.inputs?.html
+        const has = (v: unknown) => v !== undefined && v !== null
+        if (!last || (!has(raw) && !has(rawHtml))) {
           setShown({ text: null, finishedAt: null })
         } else {
-          const value = isBlob(raw) ? (await api.blob(last.run_id, raw.$blob)).value : raw
+          const read = async (v: unknown) => (isBlob(v) ? (await api.blob(last.run_id, v.$blob)).value : v)
+          const value = has(raw) ? await read(raw) : null
+          const htmlValue = has(rawHtml) ? await read(rawHtml) : null
           if (stale) return
-          setShown({ text: asMarkdown(value), finishedAt: last.finished_at, media: mediaList(slug, last.inputs?.clip) })
+          setShown({
+            text: value === null ? null : asMarkdown(value),
+            html: typeof htmlValue === 'string' ? htmlValue : null,
+            finishedAt: last.finished_at,
+            media: mediaList(slug, last.inputs?.clip),
+          })
         }
         loaded.current = true
       } catch (err) {
@@ -191,6 +202,27 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
   }, [slug, runId, waitingClip])
   const media = options.length > 0 ? waitingMedia : shown?.media
 
+  // Likewise the page: while waiting it is the waiting run's own `html`, never the last finished run's.
+  const waiting = !!pending && (options.length > 0 || !!choices)
+  const waitingHtmlRaw = waiting ? live?.html : undefined
+  const [waitingHtml, setWaitingHtml] = useState<string | null>(null)
+  useEffect(() => {
+    let stale = false
+    void (async () => {
+      let value = waitingHtmlRaw
+      try {
+        if (isBlob(value) && runId) value = (await api.blob(runId, value.$blob)).value
+      } catch {
+        value = undefined
+      }
+      if (!stale) setWaitingHtml(typeof value === 'string' ? value : null)
+    })()
+    return () => {
+      stale = true
+    }
+  }, [runId, waitingHtmlRaw])
+  const html = waiting ? waitingHtml : shown && !shown.error ? shown.html ?? null : null
+
   const when = shown?.finishedAt != null ? new Date(shown.finishedAt * 1000).toLocaleString() : undefined
   return (
     <FloatingWindow
@@ -208,11 +240,12 @@ function DisplayWindow({ slug, nodeId }: { slug: string; nodeId: string }) {
         <Markdown text={pending.prompt} />
       ) : shown === null ? null : shown.error ? (
         <p className="insp-muted">Could not load: {shown.error}</p>
-      ) : shown.text === null ? (
+      ) : shown.text === null && shown.html == null ? (
         <p className="insp-muted">Nothing to show yet: run the workflow.</p>
-      ) : (
+      ) : shown.text !== null ? (
         <Markdown text={shown.text} />
-      )}
+      ) : null}
+      {html != null && <HtmlFrame html={html} title={title} />}
       {choices && (
         <div className="dw-choices">
           {choices.map((c) => (

@@ -15,8 +15,9 @@ TEST_END = "test"  # a node test the Operator asked for has ended
 BOX = "box"  # something happened inside a box with an agent: hand it to that box's subagent
 PACKAGE = "package"  # a deployed package of this workflow failed, went silent or came back
 DEPLOY = "deploy"  # a deploy operation on one of this workflow's packages ended
+SHELL = "shell"  # a command the Operator handed the owner has ended
 # Informational wakes: nothing to answer, so delivery closes them and the end of their run does not.
-INFO_PORTS = frozenset({RUN_END, GUARD, TELEGRAM, WAITING_INPUT, PROPOSAL, TICKET, TEST_END, BOX, PACKAGE, DEPLOY})
+INFO_PORTS = frozenset({RUN_END, GUARD, TELEGRAM, WAITING_INPUT, PROPOSAL, TICKET, TEST_END, BOX, PACKAGE, DEPLOY, SHELL})
 AGENT_STEP = "agent_step"  # an agent step waits: hand it to its subagent
 # Step wakes: open until the step is answered or its run ends; never re-sent, always replayed.
 STEP_PORTS = frozenset({AGENT_STEP})

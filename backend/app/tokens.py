@@ -132,7 +132,19 @@ class TokenStore:
         return None
 
 
-def main(argv: list[str], settings: Settings | None = None) -> None:
+NO_BACKEND = "The backend is not running: this link will need Allow in Settings → Devices."
+
+
+def _ask_backend(url: str, token: str, body: dict) -> dict:
+    import httpx
+
+    r = httpx.post(url, json=body, headers={"Authorization": f"Bearer {token}"}, timeout=5,
+                   trust_env=False)  # loopback: never through a proxy from the environment
+    r.raise_for_status()
+    return r.json()
+
+
+def main(argv: list[str], settings: Settings | None = None, ask=_ask_backend) -> None:
     parser = argparse.ArgumentParser(prog="python -m app.tokens")
     sub = parser.add_subparsers(dest="cmd", required=True)
     url = sub.add_parser("url", help="print the owner login URL")
@@ -146,7 +158,21 @@ def main(argv: list[str], settings: Settings | None = None) -> None:
         store = TokenStore(settings.tokens_dir)
         token = store.remote_token() if args.remote else store.owner_token()
         base = (args.base or f"http://localhost:{args.port or settings.port}").rstrip("/")
-        print(f"{base}/login?token={token}")
+        if not args.remote:
+            print(f"{base}/login?token={token}")
+            return
+        # The phone's link carries a one-time pair code from the running backend, which allows the
+        # phone with no Allow step (spec Part 4). Asked over loopback, as this machine.
+        try:
+            link = ask(f"http://127.0.0.1:{settings.port}/api/devices/pair-code", store.owner_token(),
+                       {"base": base, "typed": bool(args.base)})["url"]
+        except Exception:  # noqa: BLE001 - not running, refused, or an old backend: no code
+            link = None
+        if link:
+            print(link)
+        else:
+            print(f"{base}/login?token={token}")
+            print(NO_BACKEND)
     elif args.cmd == "rotate-remote":
         TokenStore(settings.tokens_dir).rotate_remote()
         print("remote token rotated; sign the phone in again with: scripts/login.sh --remote --base <url>")

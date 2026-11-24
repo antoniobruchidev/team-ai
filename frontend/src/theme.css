@@ -673,6 +673,7 @@ body {
 .hid-input { min-height: 100px; resize: vertical; }
 .dw-clip { display: block; width: 100%; max-height: 60vh; margin-bottom: 8px; background: #000; }
 img.dw-clip { object-fit: contain; }
+.html-frame { display: block; width: 100%; height: 60vh; border: 1px solid var(--border, #333); background: #fff; margin-top: 8px; }
 .dw-audio { display: block; width: 100%; margin-bottom: 8px; }
 .hid-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .hid-actions button {
@@ -1420,3 +1421,32 @@ img.dw-clip { object-fit: contain; }
 .deployed-addr { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; min-width: 0; }
 .deployed-addr code { font: 12px ui-monospace, monospace; overflow-wrap: anywhere; }
 /* ---------------------------------------------------------------- end Settings → Deployed: packages */
+
+.files-count { margin-left: 6px; background: var(--panel2); border: 1px solid var(--line); border-radius: 9px; padding: 0 6px; font-size: 11px; }
+.files-list { min-width: 340px; }
+.topbar-actions .files-item { justify-content: space-between; }
+.files-main { display: flex; flex-direction: column; min-width: 0; }
+.files-title { font-weight: 600; }
+.files-path { color: var(--mut); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-window { width: 640px; height: 480px; }
+.file-window .html-frame { height: 100%; margin-top: 0; }
+.file-img { max-width: 100%; }
+.file-text { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, monospace; font-size: 12px; }
+.file-note { color: var(--mut); }
+
+/* a command the Operator handed over: the whole command as text above its terminal */
+.shell-window { width: 760px; height: 560px; }
+.shell-window .fw-body { display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
+.shell-detail { flex: 0 1 auto; max-height: 40%; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
+.shell-reason { font-weight: 600; overflow-wrap: anywhere; }
+.shell-where { color: var(--mut); font-size: 12px; overflow-wrap: anywhere; }
+.shell-cmd { margin: 0; padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, monospace; font-size: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; }
+.shell-term { flex: 1; min-height: 160px; }
+.shell-end { flex: none; font-family: ui-monospace, monospace; font-weight: 600; }
+.shell-locked { font-weight: 600; margin: 0; }
+.shell-unlock { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+.shell-phone-note { flex: none; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+
+/* Connect phone: the scalable SVG would fill the whole panel; keep it a scannable square */
+.connect-qr { width: min(220px, 100%); margin: 8px 0; background: #fff; padding: 8px; border-radius: 6px; box-sizing: border-box; }
+.connect-qr svg { display: block; width: 100%; height: auto; }

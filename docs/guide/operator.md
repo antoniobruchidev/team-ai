@@ -123,6 +123,32 @@ The Operator has no sudo rights. Every sudo rule here lets you run one command a
 
 A repo's content is still written by the Operator. Running its scripts or installing its dependencies in your clone runs that code as you: read it first.
 
+## Files the Operator shows you
+
+When the Operator writes a file you should read (a report, a page, a picture), it calls `show_file` instead of asking you to copy it out from under its own OS user. The file appears in the **Files** button, left of Settings, with a count of how many are kept; a new one also opens in a window at once.
+
+- The list shows each file's title, path and kind (`md`, `text`, `html` or `image`), newest first. Click one to open it in a window: Markdown is rendered, text is shown as is, an image is shown, and an HTML page is rendered in a sandboxed frame with no network and no access to TeamAI.
+- In a window, `_` closes it and the file stays in the list. `×` removes the file from Files for good.
+- Files are kept per workflow, at most 50 (the oldest go first), each up to 2 MB.
+- What you see is a copy taken when the Operator handed it over, not the live file: if the Operator changes the original, hand it over again.
+- The phone browser has no Files button.
+
+## Commands the Operator hands you
+
+Some commands the Operator cannot run as its own OS user: anything with `sudo`, an interactive build that asks questions, an `ssh` that wants a passphrase. Instead of asking you to copy one into a terminal, it hands the command over. A window titled **Command from the Operator** opens on that workflow's canvas, and the command runs as you, on the machine TeamAI runs on, only when you press Enter there.
+
+- **It is off unless you switch it on.** Put `HARNESS_SHELL_HANDOFF=1` in `.env` and restart TeamAI. Nothing on the web can switch it on. The startup log warns while it is on.
+- **Set the shell password** for other devices with `scripts/shell-password.sh` (it asks twice, hidden; at least 8 characters). `scripts/shell-password.sh --clear` removes it, and then other devices are refused. This machine's browser never asks. See [Security](security.md#the-shell-lock).
+- **The window shows** the reason, the folder it runs in, the number of characters, and the whole command as plain text above the terminal, so you can read a long one before you run it. The terminal draws the same header, then a `starts:` line with the first 60 characters, and, when the command needs more than 10 rows at 80 columns, `This command is longer than the window: scroll up and read all of it before pressing Enter.` It ends with `Enter to run, Ctrl-C to cancel`. The terminal appears only once the whole command has loaded in the text panel.
+- **Only a bare Enter runs it.** Anything you type before the prompt is discarded, an Enter within 0.4 seconds of the window attaching is ignored, and a line with other text on it is refused with a reminder. Ctrl-C at the prompt cancels it. Once it runs, it is a real terminal: a `sudo` password prompt or a build's questions work in the window.
+- **It runs in a folder in your home** (the home of the OS user TeamAI runs as), through your login shell. The Operator cannot hand over a command to run anywhere else, though the command may still name paths outside your home.
+- **When it ends** the window stays open, read-only, with a marker: `exit N`, `cancelled`, `closed` (you closed the window first) or `expired`. Closing a running window asks `Stop the command?` and then stops it.
+- **What the Operator is refused** when it hands a command over, with a message saying why: a command over 4096 characters or a reason over 300; a run of more than 4 spaces; control characters (escape sequences, carriage returns, newlines), invisible formatting characters or blank-looking look-alikes; a `cwd` that is not an absolute path, does not exist, is not a folder, is outside your home after symlinks are resolved, or is inside TeamAI's own folders (`~/.config/harness`, which holds the Operator's work dir); and the shell being off. If the folder is swapped or replaced between the handoff and your Enter, the command is not run: the window says `Not run: the folder changed since it was shown.`
+- **What the Operator gets back:** it is woken when the command ends, with how it ended, and reads the exit status and the last 40 lines of output (colours stripped). Nothing else is kept, and none of it survives a restart.
+- **A waiting command expires after 1 hour**, and the Operator is told `expired`. At most 10 are kept at once, across workflows.
+- **Not on the phone browser.** The phone shows one line instead: `A command from the Operator is waiting: open TeamAI on a desktop.`
+- Every open browser on that canvas gets the window. A locked remote device shows only `Locked` and the password prompt, never the command.
+
 ## Related
 
 The Operator can notify you over Telegram, files tickets for changes to TeamAI itself, and proposes code and nodes that you approve. See the Telegram, Tickets and Approvals pages.

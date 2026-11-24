@@ -20,9 +20,42 @@ Condition, Loop and Guard expressions are not run with `eval`. A small parser ev
 
 Nothing is served to a browser or a script without a token, on localhost too. The owner token lives at `~/.config/harness/owner_token` (mode 600, outside the repo). A phone uses a separate remote token that is the owner but never accepts Operator tokens.
 
+## Device approval
+
+A good token is not enough from another machine: each browser or phone must also be allowed by the owner. The first time a remote device shows a good owner or phone token, TeamAI gives it a device cookie and lists it in Settings → Devices as pending. Until you press `Allow`, its API calls and sockets are refused (403) and the page reads "Waiting for the owner". `Deny` keeps it out. `Forget` removes a device and closes its open sockets, and it must be allowed again to return. `Rotate phone token` makes a new phone token, shows it once, and forgets every remote device except the one that rotated.
+
+A phone that signs in with the `Connect phone` link (QR code) is allowed at once: the code in the link works once and expires after 10 minutes. Nothing else is allowed without you.
+
+What it does not cover:
+
+- This machine is never asked. A tunnel or reverse proxy that connects from localhost makes every visitor count as this machine, so it bypasses both the token and device approval. Use a tunnel that connects from its own address (Tailscale, WireGuard).
+- Signed webhook posts, deployed packages' health posts and Operator tokens are not owner sign-in, so they are not asked either.
+- The device cookie is a secret, like a token: someone who copies it from an already allowed device is that device.
+- Signing in lasts 30 days, through browser restarts. A lost phone that is still unlocked stays signed in until you `Forget` it in Settings → Devices.
+- It protects against a stolen link or token on its own, not against a stolen, already allowed device. Forget it.
+
 ## The Operator
 
 The Operator (a resident Claude Code or OpenCode session) always runs as its own OS user. That keeps its own session away from your token, workflows and secrets, but code it adds and you approve runs in the sandbox, with the limits and view above. Use `monitor` mode while away: every write is refused. See the Operator page.
+
+## The shell lock
+
+When shell handoffs are on (`HARNESS_SHELL_HANDOFF=1`), the Operator can hand you a command that runs as you once you press Enter (see the Operator page). The shell lock is a second password, set with `scripts/shell-password.sh`, that a remote device needs on top of the sign-in and the device Allow. This machine's browser never asks.
+
+On a remote device these need the unlock: seeing a waiting command, running or cancelling it, closing its window, and attaching to its terminal. While the shell is on, so do `Allow` on a pending device, `Connect phone` and `Rotate phone token`: otherwise a locked-out device could approve a new device to get more tries.
+
+- The page keeps the unlock in memory only; the server drops it after 10 minutes idle, on Lock, on Forget or Deny, or on a password change. It also ends when the page is reloaded or closed (the page tells the server as it goes), when the page is hidden for 30 seconds, when Rotate forgets every other device, when the password is cleared, and on a restart. Each tab unlocks on its own: `Lock` in one tab leaves the device's other tabs unlocked, and Forget or Deny ends them all.
+- Five wrong passwords lock a device out. Clear it with `Clear lockout` in Settings → Devices, from this machine or another unlocked device; a device cannot clear its own. More than 20 wrong passwords in an hour across the whole machine refuse every remote unlock.
+- With no password set, remote devices are refused, not let in.
+
+What it protects against: a lost or stolen allowed device, and a stolen sign-in cookie or token. Either alone no longer runs a command.
+
+What it does not:
+
+- It does not cover this machine, and a tunnel or reverse proxy that connects from localhost makes every visitor count as this machine. Use one that connects from its own address (Tailscale, WireGuard).
+- It does not lock the rest of TeamAI on a remote device, only the shell and the device actions above.
+- It does not judge the command. The Operator writes it, and Enter runs it as you: read all of it, in the window's text panel, before you press Enter.
+- It does not stop someone at an unlocked device during its unlock.
 
 ## Related pages
 

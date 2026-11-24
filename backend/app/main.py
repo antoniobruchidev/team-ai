@@ -4,20 +4,22 @@ import os
 import time
 from contextlib import asynccontextmanager
 from functools import partial
+from pathlib import Path
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agent, agent_profiles, agent_steps, boxes, build, codespaces, deployer, destinations, github, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
-from app.api.identity import principal
+from app.api import agent, agent_profiles, agent_steps, boxes, build, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, shell, shell_lock, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
+from app.api.identity import DeviceCutoff, principal
 from app.deployer.ops import Deployer
 from app.deployer.proposals import kinds as deploy_kinds
 from app.deployer.listener import ServerListener
 from app.deployer.settings import DeployerSettings, DeploySecrets
 from app.deployer.transport import DeployKey
 from app.config import Settings, get_settings
+from app.devices import DeviceStore, PairCodes
 from app.engine.codegate import CodeGate, node_texts
 from app.engine.limits import RunLimits
 from app.engine.runner import RunManager, RunNotLive
@@ -45,6 +47,7 @@ from app.nodes.builtin.image_edit import ImageEdit
 from app.nodes.builtin.video_render import VideoRender
 from app.nodes.registry import Registry
 from app.operator.escalation import EscalationService
+from app.operator.handed import HandedFiles
 from app.operator.launcher import Launcher
 from app.providers.keys import KeySource
 from app.operator.proxy.grants import Grants
@@ -69,16 +72,26 @@ from app.store.secrets import SecretStore
 from app.store.destinations import DestinationStore
 from app.store.webhook_secrets import WebhookSecrets
 from app.store.workflows import WorkflowStore
+from app.shell.handoffs import HandoffService
+from app.shell.lock import ShellLock
 from app.tokens import TokenStore
 from app.voice.transcriber import Transcriber
 
 log = logging.getLogger(__name__)
+# On the SPA's index.html (and in Vite dev): what the app's frames may load or navigate to.
+SPA_CSP = "frame-src 'self' blob: data:"
 
 
 async def _cancel(task: asyncio.Task | None) -> None:
     if task is not None:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+SHELL_ON_WARNING = ("Shell handoffs are on: the Operator can hand you commands that run as you. "
+                    "Remote devices need the shell password (scripts/shell-password.sh).")
+SHELL_NO_PASSWORD_WARNING = ("No shell password is set: remote devices are refused shell handoffs "
+                             "until you set one with scripts/shell-password.sh.")
 
 
 @asynccontextmanager
@@ -89,6 +102,13 @@ async def lifespan(app: FastAPI):
     app.state.sandbox = box
     if not box.available:
         log.warning("code sandbox unavailable: %s", box.reason)
+    if settings.public_url and not settings.public_url.startswith(("http://", "https://")):
+        log.warning("HARNESS_PUBLIC_URL %r has no https://: Connect phone will ask for the address. "
+                    "Use e.g. https://<machine>.<tailnet>.ts.net:7443", settings.public_url)
+    if settings.shell_handoff:
+        log.warning(SHELL_ON_WARNING)
+        if not app.state.shell_lock.has_password():
+            log.warning(SHELL_NO_PASSWORD_WARNING)
     run_store = RunStore(settings.data_dir / "runs.sqlite")
     await run_store.open()
     try:
@@ -141,6 +161,12 @@ async def lifespan(app: FastAPI):
         manager.code_gate = gate
         app.state.run_manager = manager
         app.state.wake = wake
+        # Commands the Operator hands the owner run as the backend's OS user, in its home.
+        # Never in TeamAI's own folders: the Operator writes in its work dir under the tokens dir.
+        operator_root = settings.operator_dir or settings.tokens_dir / "operator"
+        app.state.shell_handoffs = HandoffService(Launcher(), wake, app.state.workflow_bus, Path.home(),
+                                                  on=lambda: bool(app.state.settings.shell_handoff),
+                                                  forbidden=(operator_root, settings.tokens_dir))
         app.state.telegram = TelegramService(settings, run_store)
         app.state.replies = ReplyService(app.state.workflow_bus, app.state.telegram)
         app.state.operator = OperatorService(settings, app.state.tokens, run_store, Launcher(),
@@ -335,6 +361,7 @@ async def lifespan(app: FastAPI):
         pods_timer: asyncio.Task | None = None
         box_flush: asyncio.Task | None = None
         health_watch: asyncio.Task | None = None
+        shell_expiry: asyncio.Task | None = None
 
         async def pods_lifecycle():
             # The sweep runs in the background: RunPod being slow or down must not hold up startup.
@@ -346,6 +373,7 @@ async def lifespan(app: FastAPI):
 
         try:
             resend = asyncio.create_task(wake.run_resend_loop())
+            shell_expiry = asyncio.create_task(app.state.shell_handoffs.run_expire_loop())
             box_flush = asyncio.create_task(box_wakes.run_flush_loop())
             timer = asyncio.create_task(escalations.run_loop())
             health_watch = asyncio.create_task(app.state.package_health.run_loop())
@@ -382,6 +410,8 @@ async def lifespan(app: FastAPI):
             await tester.close()
             await escalations.close()
             await app.state.telegram.stop()
+            await _cancel(shell_expiry)
+            await app.state.shell_handoffs.shutdown()  # every handed-over command ends with the backend
             await _cancel(resend)
             await _cancel(box_flush)
     finally:
@@ -432,11 +462,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.webhooks_lock = asyncio.Lock()  # every webhook change: the secrets file is an unlocked read-modify-write
     app.state.voice_busy = set()
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)
+    app.state.handed = HandedFiles(settings.data_dir / "handed")
     app.state.preview_tasks = {}
-    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer):
+    app.state.devices = DeviceStore(settings.tokens_dir / "devices.json")
+    app.state.pair_codes = PairCodes()
+    app.state.device_notices = set()  # the Telegram lines in flight, so none is collected early
+
+    def device_waiting(row: dict) -> None:
+        escalations = getattr(app.state, "escalations", None)
+        if escalations is None:  # before startup: nobody to tell
+            return
+        text = f"A new device is waiting for approval in Settings → Devices: {row['user_agent'][:80]}"
+        task = asyncio.get_running_loop().create_task(escalations.say("TeamAI", text))
+        app.state.device_notices.add(task)
+        task.add_done_callback(app.state.device_notices.discard)
+
+    app.state.devices.on_waiting = device_waiting
+    app.state.shell_lock = ShellLock(settings.tokens_dir)
+    # Deny and Forget end that device's shell unlock (looked up at call time: tests swap the lock's clocks).
+    app.state.devices.on_forgotten = lambda device: app.state.shell_lock.end(device)
+    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices, shell, shell_lock):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
+    app.add_middleware(DeviceCutoff)  # Deny and Forget close an approved device's open sockets
     app.include_router(ws.router)
     app.include_router(operator.ws_router)
+    app.include_router(shell.ws_router)
     app.include_router(login.router)
     app.include_router(hooks.router)  # no token: the signature is a post's identity
     app.include_router(package_health.router)  # no token: the signature is a post's identity
@@ -465,9 +515,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if path.split("/", 1)[0] in ("api", "ws"):
                 raise HTTPException(status_code=404)
             candidate = (dist / path).resolve()
-            if path and candidate.is_file() and candidate.is_relative_to(dist):
+            if path and candidate.is_file() and candidate.is_relative_to(dist) and candidate != index:
                 return FileResponse(candidate)
-            return FileResponse(index)
+            # The app's frames (a Display page, a handed HTML file) are srcdoc: a page in one that
+            # navigates its frame (meta refresh, location=) cannot load anything from the network.
+            return FileResponse(index, headers={"Content-Security-Policy": SPA_CSP})
 
     return app
 

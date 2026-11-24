@@ -1,3 +1,6 @@
+import { setDeviceRefusal } from '../store/device'
+import type { HandedFile } from '../store/handed'
+import { type Handoff, type ShellStatus, useShell } from '../store/shell'
 import type {
   AgentProfile,
   Webhook,
@@ -74,18 +77,29 @@ async function parse<T>(res: Response): Promise<T> {
     } catch {
       // non-JSON body: keep raw text
     }
-    throw new ApiError(res.status, detail)
+    const err = new ApiError(res.status, detail)
+    const refusal = deviceRefusal(err)
+    if (refusal) setDeviceRefusal(refusal) // forgotten or denied while the page was open
+    throw err
   }
   return (text ? JSON.parse(text) : undefined) as T
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, extra?: Record<string, string>): Promise<T> {
+  const headers = { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...extra }
   const res = await fetch(path, {
     method,
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    headers: Object.keys(headers).length ? headers : undefined,
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   return parse<T>(res)
+}
+
+/** The shell unlock for the routes it gates. Sent only there: every request carrying it counts as
+ * shell activity and would keep the unlock alive. */
+function unlockHeader(): Record<string, string> | undefined {
+  const unlock = useShell.getState().unlock
+  return unlock ? { 'X-Shell-Unlock': unlock } : undefined
 }
 
 /** A clip's file name for the backend, which picks the format from the extension. */
@@ -308,6 +322,9 @@ export const api = {
   replies: (slug: string) => request<OperatorReply[]>('GET', `/api/workflows/${enc(slug)}/operator/replies`),
   sendKey: (slug: string, key: string) =>
     request<void>('POST', `/api/workflows/${enc(slug)}/operator/key`, { key }),
+  handedFiles: (slug: string) => request<HandedFile[]>('GET', `/api/workflows/${enc(slug)}/files`),
+  removeHandedFile: (slug: string, id: string) =>
+    request<void>('DELETE', `/api/workflows/${enc(slug)}/files/${enc(id)}`),
   operator: (slug: string) => request<OperatorStatus>('GET', `/api/workflows/${enc(slug)}/operator`),
   startOperator: (slug: string) =>
     request<OperatorStatus>('POST', `/api/workflows/${enc(slug)}/operator/start`),
@@ -365,6 +382,9 @@ export const storageFileUrl = (slug: string, nodeId: string, path: string) =>
 /** A small JPEG of any stored file (image, video poster, or an icon), for previews; the file itself loads on click. */
 export const storageThumbUrl = (slug: string, nodeId: string, path: string) =>
   `${storageBase(slug, nodeId).replace(/\/files$/, '/thumbs')}/${path.split('/').map(enc).join('/')}`
+
+/** Where a file the Operator handed over is served. */
+export const handedFileUrl = (slug: string, id: string) => `/api/workflows/${enc(slug)}/files/${enc(id)}`
 
 export const getSandbox = () => request<SandboxStatus>('GET', '/api/sandbox')
 export const listLeftoverStorage = () => request<LeftoverStorage[]>('GET', '/api/storage/leftover')
@@ -452,4 +472,77 @@ export const deployOpsApi = {
   /** Approves a deploy, update or settings push proposal with the keys pasted on the page and the agents' choice. */
   approve: (id: number, keys: Record<string, string>, agents: DeployAgentsChoice | null) =>
     request<Proposal>('POST', `/api/proposals/${id}/approve`, agents ? { keys, agents } : { keys }),
+}
+
+// ---------------------------------------------------------------- devices (Settings → Devices)
+export type DeviceStatus = 'pending' | 'allowed' | 'denied'
+/** A row of GET /api/devices; times are epoch seconds. */
+export interface Device {
+  id: string
+  name: string
+  status: DeviceStatus
+  first_seen: number
+  last_seen: number
+  user_agent: string
+  tailscale_login: string | null
+  returned_after_silence: boolean
+  ip: string
+}
+
+/** The owner's device routes. A refusal is an ApiError; `isShellLocked` spots Task 7's unlock demand. */
+export const devicesApi = {
+  list: () => request<Device[]>('GET', '/api/devices'),
+  allow: (id: string, name: string) =>
+    request<Device>('POST', `/api/devices/${enc(id)}/allow`, { name }, unlockHeader()),
+  deny: (id: string) => request<Device>('POST', `/api/devices/${enc(id)}/deny`),
+  rename: (id: string, name: string) => request<Device>('POST', `/api/devices/${enc(id)}/rename`, { name }),
+  forget: (id: string) => request<void>('DELETE', `/api/devices/${enc(id)}`),
+  /** The new remote token, returned once. */
+  rotate: () =>
+    request<{ remote_token: string }>('POST', '/api/devices/rotate', undefined, unlockHeader()).then((r) => r.remote_token),
+  /** `typed`: the owner typed `base`, which then wins over the backend's HARNESS_PUBLIC_URL. `loopback`
+   *  says the link only works on this machine; `public_url` is the backend's setting, to prefill with. */
+  pairCode: (base?: string, typed = false) =>
+    request<{ code: string; url: string; loopback?: boolean; public_url?: string | null }>(
+      'POST', '/api/devices/pair-code', base ? (typed ? { base, typed } : { base }) : undefined, unlockHeader()),
+  /** Ends a device's shell lockout (five wrong passwords). Never one's own, from another device. */
+  clearLockout: (id: string) =>
+    request<{ cleared: string }>('POST', `/api/devices/${enc(id)}/clear-lockout`, undefined, unlockHeader()),
+}
+
+/** The shell lock and the commands the Operator hands over (spec Part 3). */
+export const shellApi = {
+  state: () => request<ShellStatus>('GET', '/api/shell/state'),
+  unlock: (password: string) =>
+    request<{ unlock: string }>('POST', '/api/shell/unlock', { password }).then((r) => r.unlock),
+  /** Ends this tab's unlock on the server; the device's other tabs keep theirs. */
+  lock: (unlock: string | null) =>
+    request<void>('POST', '/api/shell/lock', undefined, unlock ? { 'X-Shell-Unlock': unlock } : undefined),
+  list: (slug: string) => request<Handoff[]>('GET', `/api/workflows/${enc(slug)}/shell`, undefined, unlockHeader()),
+  get: (slug: string, id: string) =>
+    request<Handoff>('GET', `/api/workflows/${enc(slug)}/shell/${enc(id)}`, undefined, unlockHeader()),
+  /** Closes the session: a running command is hung up, a waiting one never runs. */
+  close: (slug: string, id: string) =>
+    request<Handoff>('DELETE', `/api/workflows/${enc(slug)}/shell/${enc(id)}`, undefined, unlockHeader()),
+}
+
+/** The `error` of a refusal's detail, when it has one. */
+export function errorCode(err: unknown): string | null {
+  if (!(err instanceof ApiError)) return null
+  const e = err.detail && typeof err.detail === 'object' ? (err.detail as { error?: unknown }).error : null
+  return typeof e === 'string' ? e : null
+}
+
+/** The refusal a device gets until the owner allows it: `device_pending` or `device_denied`. */
+export function deviceRefusal(err: unknown): 'device_pending' | 'device_denied' | null {
+  if (!(err instanceof ApiError) || err.status !== 403) return null
+  const e = err.detail && typeof err.detail === 'object' ? (err.detail as { error?: unknown }).error : null
+  return e === 'device_pending' || e === 'device_denied' ? e : null
+}
+
+/** A 403 `shell_locked`: the shell must be unlocked first (`ShellUnlock`). */
+export function isShellLocked(err: unknown): boolean {
+  if (!(err instanceof ApiError) || err.status !== 403) return false
+  const d = err.detail
+  return !!d && typeof d === 'object' && (d as { error?: unknown }).error === 'shell_locked'
 }

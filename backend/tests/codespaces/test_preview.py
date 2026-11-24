@@ -68,6 +68,7 @@ async def test_preview_happy_path(tmp_path):
     assert svc.calls[0] == ("start", "ticket-1-preview", "feat/add-a-thing", "basicLinux32gb", 60)
     assert cmds[:3] == ["git rev-parse HEAD", "scripts/test.sh", "scripts/test-web.sh"]
     assert "HARNESS_TICKETS_DIR=/tmp/preview-tickets" in cmds[4] and "7440" in cmds[4]
+    assert "HARNESS_DEVICE_APPROVAL=false" in cmds[4]  # nobody is at that TeamAI to press Allow
     assert "curl -s localhost:7441" in cmds[5]
     row = store.get(1)
     assert row["preview_status"] == "ready" and row["preview_commit"] == SHA

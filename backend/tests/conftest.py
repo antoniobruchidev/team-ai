@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 import app.sandbox
 from app.config import Settings
 from app.main import create_app
+from fastapi_caches import free_closed_apps
 from sandbox_fake import PassthroughSandbox
 
 # tests/operator has no package (its name would shadow the stdlib module): helpers import by bare name.
@@ -45,6 +46,12 @@ def _no_real_tokens_dir(tmp_path_factory):
     for name, value in real.items():
         Settings.model_fields[name].default = value
     Settings.model_rebuild(force=True)
+
+
+@pytest.fixture(autouse=True)
+def _free_closed_apps():
+    yield
+    free_closed_apps()
 
 
 @pytest.fixture(autouse=True)
@@ -126,3 +133,61 @@ class OperatorClient:
 @pytest.fixture
 def operator(client):
     return OperatorClient(client, "flow")
+
+
+REMOTE_HEADERS = {"X-Forwarded-For": "192.0.2.10", "User-Agent": "PhoneBrowser/1.0"}
+
+
+class RemoteClient:
+    """The same app reached from another device through `tailscale serve`: forwarded headers, the
+    remote token in the owner cookie, and the device cookie the app gave it."""
+
+    def __init__(self, client, device=None, token=None, headers=None):
+        self._client = client
+        self.token = token or client.app.state.tokens.remote_token()
+        self.device = device
+        self.extra = {**REMOTE_HEADERS, **(headers or {})}
+
+    def _headers(self, extra=None):
+        cookies = {"harness_owner": self.token, **({"harness_device": self.device} if self.device else {})}
+        # An empty Authorization replaces the test client's owner Bearer: the cookie is the credential.
+        return {"Authorization": "", **self.extra, "Cookie": "; ".join(f"{k}={v}" for k, v in cookies.items()),
+                **(extra or {})}
+
+    def request(self, method, url, **kw):
+        self._client.cookies.clear()
+        kw["headers"] = self._headers(kw.get("headers"))
+        try:
+            r = self._client.request(method, url, **kw)
+        finally:
+            self._client.cookies.clear()
+        if device := r.cookies.get("harness_device"):
+            self.device = device
+        if owner := r.cookies.get("harness_owner"):
+            self.token = owner
+        return r
+
+    def get(self, url, **kw):
+        return self.request("GET", url, **kw)
+
+    def post(self, url, **kw):
+        return self.request("POST", url, **kw)
+
+    def put(self, url, **kw):
+        return self.request("PUT", url, **kw)
+
+    def delete(self, url, **kw):
+        return self.request("DELETE", url, **kw)
+
+    def websocket_connect(self, url, **kw):
+        self._client.cookies.clear()
+        return self._client.websocket_connect(url, headers=self._headers(kw.pop("headers", None)), **kw)
+
+
+@pytest.fixture
+def allowed_remote(client):
+    """A remote device the owner has allowed."""
+    devices = client.app.state.devices
+    device, _ = devices.seen(None, REMOTE_HEADERS["User-Agent"], None, quiet=True)
+    devices.allow(device, "Test phone")
+    return RemoteClient(client, device)

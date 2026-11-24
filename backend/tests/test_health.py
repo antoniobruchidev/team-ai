@@ -25,6 +25,9 @@ def test_spa_fallback_serves_index_when_dist_present(tmp_path):
         assert c.get("/api/nope").headers["content-type"].startswith("application/json")
         assert c.get("/healthz").json() == {"ok": True}
         assert "../" not in c.get("/..%2f..%2fetc/passwd").text
+        # A frame's own navigations stay off the network: a Display page cannot load a remote one.
+        for path in ("/", "/some/route", "/index.html"):
+            assert c.get(path).headers["content-security-policy"] == "frame-src 'self' blob: data:"
 
 
 def test_no_spa_when_dist_missing(tmp_path):

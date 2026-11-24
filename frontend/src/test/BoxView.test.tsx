@@ -12,7 +12,10 @@ vi.mock('../api/client', async (importOriginal) => {
     },
   }
 })
-vi.mock('../api/ws', () => ({ connectWorkflow: vi.fn(() => ({ close: vi.fn() })) }))
+vi.mock('../api/ws', () => ({
+  connectWorkflow: vi.fn(() => ({ close: vi.fn() })),
+  connectHanded: vi.fn(() => ({ close: vi.fn() })),
+}))
 vi.mock('../components/settings/SettingsWindow', () => ({ SettingsWindow: () => null }))
 vi.mock('../components/Proposals', () => ({ default: () => null }))
 vi.mock('../components/Tickets', () => ({ default: () => null }))
