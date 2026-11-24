@@ -362,3 +362,34 @@ def test_a_cwd_named_with_escapes_is_422(shell, home):
     r = shell.post("/api/workflows/flow/shell", json={**_body(home), "cwd": str(home / "clean")})
     assert r.status_code == 422 and "resolved cwd" in r.json()["detail"]["message"]
     assert "\x1b" not in r.json()["detail"]["message"]
+
+
+def test_forgetting_an_attached_unlocked_phone_ends_everything(shell, home, monkeypatch):
+    """End to end (final review): an allowed, unlocked phone watching a waiting command is Forgotten
+    from this machine. Its socket closes 4410, its unlock has ended, and a key it sends afterwards
+    never reaches the handoff."""
+    hid = OperatorClient(shell, "flow").post("/api/workflows/flow/shell", json=_body(home)).json()["id"]
+    phone = _phone(shell)
+    token = phone.post("/api/shell/unlock", json={"password": PW}).json()["unlock"]
+    service, lock = shell.app.state.shell_handoffs, shell.app.state.shell_lock
+    reached = []
+    real_keys = service.keys
+
+    async def keys(id, data, viewer=None):
+        reached.append(data)
+        await real_keys(id, data, viewer=viewer)
+
+    monkeypatch.setattr(service, "keys", keys)
+    with phone.websocket_connect(f"/ws/shell/{hid}?unlock={token}") as ws:
+        assert b"Log in" in _recv(ws.receive_bytes)
+        assert shell.delete(f"/api/devices/{phone.device}").status_code == 204
+        seen, code = _drain_to_close(ws)
+        assert code == 4410
+        assert not lock.check(phone.device, token)
+        try:
+            ws.send_bytes(b"\r")
+        except Exception:  # noqa: BLE001 - the socket is closed: the send may fail outright
+            pass
+    time.sleep(ENTER_ARM_S + 0.2)
+    assert reached == []
+    assert service.get(hid)["state"] == "waiting"

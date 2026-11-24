@@ -207,9 +207,11 @@ async def test_text_then_enter_is_refused_with_a_reminder(svc):
     _, q = svc.attach(h["id"])
     await svc.keys(h["id"], b"l")
     await svc.keys(h["id"], b"s")
+    await svc.keys(h["id"], "é".encode())
     await svc.keys(h["id"], b"\r")
-    await _read_until(q, REMINDER.encode())
+    seen = await _read_until(q, REMINDER.encode() + b" (ignored: 3 characters)")
     assert REMINDER == "Only Enter on its own runs the command."
+    assert "lsé".encode() not in seen  # the typed text is never echoed
     assert svc.get(h["id"])["state"] == "waiting" and svc.t_launcher.specs == []
     await svc.keys(h["id"], b"\r")  # the buffer was cleared: a lone Enter now runs it
     await _ended(svc, h["id"])
@@ -219,8 +221,8 @@ async def test_text_then_enter_is_refused_with_a_reminder(svc):
 async def test_a_pasted_line_is_text_then_enter(svc):
     h = _new(svc)
     _, q = svc.attach(h["id"])
-    await svc.keys(h["id"], b"ls\r")
-    await _read_until(q, REMINDER.encode())
+    await svc.keys(h["id"], b"x\r")
+    await _read_until(q, REMINDER.encode() + b" (ignored: 1 character)")
     await svc.keys(h["id"], b"\r\r")  # nor do two Enters in one frame count as a lone one
     assert svc.get(h["id"])["state"] == "waiting" and svc.t_launcher.specs == []
 

@@ -133,6 +133,14 @@ def _header(reason: str, command: str, where: Path) -> bytes:
     return "".join(line + "\r\n" for line in lines).encode()
 
 
+def _reminder(line: bytes) -> str:
+    """The reminder for a refused line: how much was ignored, never the typed text itself."""
+    n = len(bytes(line).decode("utf-8", errors="replace"))
+    if not n:
+        return REMINDER
+    return f"{REMINDER} (ignored: {n} character{'' if n == 1 else 's'})"
+
+
 @dataclass
 class _Handoff:
     id: str
@@ -310,8 +318,8 @@ class HandoffService:
             if byte in (13, 10):
                 if byte == 10 and i > 0 and data[i - 1] == 13:
                     continue  # the \n of a \r\n: one Enter
+                self._draw(h, f"{_reminder(h.line)}\r\n{PROMPT}\r\n".encode())
                 h.line.clear()
-                self._draw(h, f"{REMINDER}\r\n{PROMPT}\r\n".encode())
             else:
                 h.line.append(byte)
 

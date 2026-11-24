@@ -58,7 +58,11 @@ class DeviceStore:
             return {}
         if not isinstance(rows, list):
             return {}
-        return {r["id"]: r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)}
+        kept = {r["id"]: r for r in rows if _usable(r)}
+        if len(kept) < len(rows):
+            log.warning("devices file %s: dropped %d rows without an id, status or last_seen",
+                        self.path, len(rows) - len(kept))
+        return kept
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -177,6 +181,14 @@ class DeviceStore:
         event = self._watches.pop(device_id, None)
         if event is not None:
             event.set()
+
+
+def _usable(row) -> bool:
+    """A row every request can read: a hand-edited one missing these is dropped, not a 500 each time."""
+    if not (isinstance(row, dict) and isinstance(row.get("id"), str) and row.get("status") in (PENDING, ALLOWED, DENIED)):
+        return False
+    seen = row.get("last_seen")
+    return isinstance(seen, (int, float)) and not isinstance(seen, bool)
 
 
 def _name(name: str) -> str:

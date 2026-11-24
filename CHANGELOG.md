@@ -77,6 +77,8 @@ Notable changes to TeamAI, in plain language. The format follows
   device.
 - Sandboxed code can no longer reach reserved, benchmarking or broadcast
   addresses, or private addresses hidden inside IPv6 (NAT64, 6to4, Teredo).
+- Remote devices need a shell password before they can see or run a command the
+  Operator hands over.
 - A command the Operator hands you never runs in TeamAI's own folders, and is
   not run if its folder was swapped or replaced after you were shown it.
 

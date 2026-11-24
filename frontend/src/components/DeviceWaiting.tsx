@@ -37,7 +37,7 @@ export default function DeviceWaiting({ reason, onAllowed }: {
         ) : (
           <>
             <h2>Waiting for the owner</h2>
-            <p>Allow this device in Settings → Devices on a device that is already allowed.</p>
+            <p>Allow this device in Settings → Devices on this machine or another allowed device.</p>
           </>
         )}
       </div>

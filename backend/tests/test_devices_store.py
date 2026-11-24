@@ -171,3 +171,16 @@ def test_pair_codes_work_once_and_expire():
     fresh = codes.mint()
     clock.now += 599
     assert codes.redeem(fresh) is True
+
+
+def test_hand_edited_rows_without_id_status_or_last_seen_are_dropped(tmp_path):
+    good = {"id": "good", "name": "Phone", "status": "allowed", "first_seen": 1.0, "last_seen": 2.0,
+            "user_agent": "", "tailscale_login": None, "returned_after_silence": False, "ip": None}
+    rows = [good, {"id": "a", "status": "allowed"}, {"id": "b", "last_seen": 1.0},
+            {"status": "allowed", "last_seen": 1.0}, {"id": "c", "status": "maybe", "last_seen": 1.0},
+            {"id": "d", "status": "allowed", "last_seen": "yesterday"}, "junk"]
+    (tmp_path / "devices.json").write_text(json.dumps(rows))
+    store = _store(tmp_path)
+    assert [r["id"] for r in store.list()] == ["good"]
+    assert store.seen("good", "", None) == ("good", "allowed")
+    assert store.seen("a", "", None)[1] == "pending"  # unknown now: a fresh pending record

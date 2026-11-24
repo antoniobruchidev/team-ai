@@ -38,7 +38,7 @@ describe('DeviceWaiting', () => {
       .mockResolvedValueOnce(json([]))
     render(<DeviceWaiting reason="device_pending" onAllowed={reload} />)
     expect(screen.getByText('Waiting for the owner')).toBeTruthy()
-    expect(screen.getByText('Allow this device in Settings → Devices on a device that is already allowed.')).toBeTruthy()
+    expect(screen.getByText('Allow this device in Settings → Devices on this machine or another allowed device.')).toBeTruthy()
     await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(fetchMock.mock.calls[0][0]).toBe('/api/workflows')
