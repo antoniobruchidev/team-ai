@@ -7,6 +7,7 @@ binding, monitor mode, validation, revisions) are the only enforcement.
 """
 
 import asyncio
+import base64
 import inspect
 import json
 import logging
@@ -85,6 +86,13 @@ _NEW_SERVICE = _schema(
 TOOLS: dict[str, tuple[str, dict, bool]] = {
     "get_workflow": ("The workflow graph, its revision and validation issues.", _schema(), False),
     "get_node_types": ("The node registry: types, ports and config schemas.", _schema(), False),
+    "show_file": (
+        "Show the owner a file you wrote: it opens in TeamAI's Files, where they can read it without "
+        "sudo. Use it whenever you refer to a file for the owner to read, instead of printing its path. "
+        "Markdown, text, HTML (rendered with no network) or an image, up to 2 MB.",
+        _schema({"path": _STR, "title": _STR}, ("path",)),
+        False,
+    ),
     "add_node": (
         "Add a node of a registered type; returns its new id.",
         _schema({"type": _STR, "config": {"type": "object"}, "title": _STR,
@@ -438,6 +446,21 @@ class ToolError(Exception):
     def __init__(self, error: str, extra: dict | None = None) -> None:
         super().__init__(error)
         self.extra = extra or {}
+
+
+def _read_capped(path: str, limit: int) -> bytes:
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        chunks, got = [], 0
+        while got < limit:
+            chunk = os.read(fd, min(1 << 20, limit - got))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            got += len(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
 
 
 def _p(segment: str) -> str:
@@ -822,6 +845,26 @@ class HarnessMcp:
     async def tool_relay(self, run_id: str, node_id: str, message_id: int) -> dict:
         return await self._req("POST", f"/api/runs/{_p(run_id)}/relay",
                                json={"node_id": node_id, "message_id": message_id})
+
+    async def tool_show_file(self, path: str, title: str | None = None) -> dict:
+        from app.operator.handed import FILE_MAX
+        if not os.path.isabs(path):
+            raise ToolError(f"give an absolute path, not {path!r}")
+        cap = f"{FILE_MAX // (1024 * 1024)} MB"
+        try:
+            st = os.stat(path)
+            if not stat.S_ISREG(st.st_mode):
+                raise ToolError(f"{path} is not a regular file")
+            if st.st_size > FILE_MAX:
+                raise ToolError(f"{path} is {st.st_size} bytes; the limit is {cap}")
+            data = await asyncio.to_thread(_read_capped, path, FILE_MAX + 1)
+        except OSError as exc:
+            raise ToolError(f"cannot read {path}: {exc.strerror or exc}") from exc
+        if len(data) > FILE_MAX:
+            raise ToolError(f"{path} is larger than the limit of {cap}")
+        return await self._req("POST", f"{self._wf_path}/files", json={
+            "path": path, "title": title or os.path.basename(path),
+            "content_b64": base64.b64encode(data).decode("ascii")})
 
     async def tool_get_mode(self) -> dict:
         return {"mode": await self._mode()}

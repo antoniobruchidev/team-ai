@@ -23,6 +23,7 @@ _DENY = ["Edit(workflows/**)", "Edit(data/**)", "Edit(config/**)", "Edit(.env)"]
 _ALLOW = [
     "mcp__harness__get_workflow", "mcp__harness__get_node_types", "mcp__harness__get_run",
     "mcp__harness__list_runs", "mcp__harness__node_history", "mcp__harness__get_mode",
+    "mcp__harness__show_file",
     "mcp__harness_box__*",  # a box agent's own server: the harness checks each call against its profile
     "mcp__harness_step__*",  # an agent step's own server: it reaches only its own step
 ]
