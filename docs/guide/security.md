@@ -20,6 +20,19 @@ Condition, Loop and Guard expressions are not run with `eval`. A small parser ev
 
 Nothing is served to a browser or a script without a token, on localhost too. The owner token lives at `~/.config/harness/owner_token` (mode 600, outside the repo). A phone uses a separate remote token that is the owner but never accepts Operator tokens.
 
+## Device approval
+
+A good token is not enough from another machine: each browser or phone must also be allowed by the owner. The first time a remote device shows a good owner or phone token, TeamAI gives it a device cookie and lists it in Settings → Devices as pending. Until you press `Allow`, its API calls and sockets are refused (403) and the page reads "Waiting for the owner". `Deny` keeps it out. `Forget` removes a device and closes its open sockets, and it must be allowed again to return. `Rotate phone token` makes a new phone token, shows it once, and forgets every remote device except the one that rotated.
+
+A phone that signs in with the `Connect phone` link (QR code) is allowed at once: the code in the link works once and expires after 10 minutes. Nothing else is allowed without you.
+
+What it does not cover:
+
+- This machine is never asked. A tunnel or reverse proxy that connects from localhost makes every visitor count as this machine, so it bypasses both the token and device approval. Use a tunnel that connects from its own address (Tailscale, WireGuard).
+- Signed webhook posts, deployed packages' health posts and Operator tokens are not owner sign-in, so they are not asked either.
+- The device cookie is a secret, like a token: someone who copies it from an already allowed device is that device.
+- It protects against a stolen link or token on its own, not against a stolen, already allowed device. Forget it.
+
 ## The Operator
 
 The Operator (a resident Claude Code or OpenCode session) always runs as its own OS user. That keeps its own session away from your token, workflows and secrets, but code it adds and you approve runs in the sandbox, with the limits and view above. Use `monitor` mode while away: every write is refused. See the Operator page.

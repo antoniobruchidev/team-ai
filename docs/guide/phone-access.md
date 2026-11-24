@@ -6,6 +6,12 @@ TeamAI is a single-owner canvas for agentic workflows that runs on your own mach
 
 The phone signs in with a separate remote token (`~/.config/harness/remote_token`). It is the owner, but Operator tokens never work from it. (On the machine itself, the owner token at `~/.config/harness/owner_token` is used instead.)
 
+## The first sign-in waits for Allow
+
+A good token is not enough from a new device. The first time the phone opens the link it shows "Waiting for the owner", and Settings → Devices on a device that is already allowed (this machine's browser, say) lists it as pending. Name it and press `Allow`. The phone's page reloads by itself within a few seconds. `Deny` keeps it out.
+
+The quickest way in is `Connect phone` in Settings → Devices: it shows a QR code and a link that pair the phone at once, with no Allow step. The code in it works once and expires after 10 minutes. `scripts/login.sh --remote` now prints a link like that too, and it pairs at once while the backend is running.
+
 ## Serve the built UI through Tailscale
 
 ```bash
@@ -29,7 +35,7 @@ Allow that port to the machine in the tailnet's access controls. A connection th
 
 ## Lost phone
 
-Run `python -m app.tokens rotate-remote` (from `backend/`, with the venv active) and sign in again.
+Press `Rotate phone token` in Settings → Devices (it asks first). The new token is shown once, and every remote device except the one you pressed it on is forgotten. Or run `python -m app.tokens rotate-remote` (from `backend/`, with the venv active). Then sign in again. `Forget` on a single device cuts just that one off.
 
 ## Phone-friendly features
 

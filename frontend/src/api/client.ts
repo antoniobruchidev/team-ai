@@ -460,3 +460,45 @@ export const deployOpsApi = {
   approve: (id: number, keys: Record<string, string>, agents: DeployAgentsChoice | null) =>
     request<Proposal>('POST', `/api/proposals/${id}/approve`, agents ? { keys, agents } : { keys }),
 }
+
+// ---------------------------------------------------------------- devices (Settings → Devices)
+export type DeviceStatus = 'pending' | 'allowed' | 'denied'
+/** A row of GET /api/devices; times are epoch seconds. */
+export interface Device {
+  id: string
+  name: string
+  status: DeviceStatus
+  first_seen: number
+  last_seen: number
+  user_agent: string
+  tailscale_login: string | null
+  returned_after_silence: boolean
+  ip: string
+}
+
+/** The owner's device routes. A refusal is an ApiError; `isShellLocked` spots Task 7's unlock demand. */
+export const devicesApi = {
+  list: () => request<Device[]>('GET', '/api/devices'),
+  allow: (id: string, name: string) => request<Device>('POST', `/api/devices/${enc(id)}/allow`, { name }),
+  deny: (id: string) => request<Device>('POST', `/api/devices/${enc(id)}/deny`),
+  rename: (id: string, name: string) => request<Device>('POST', `/api/devices/${enc(id)}/rename`, { name }),
+  forget: (id: string) => request<void>('DELETE', `/api/devices/${enc(id)}`),
+  /** The new remote token, returned once. */
+  rotate: () => request<{ remote_token: string }>('POST', '/api/devices/rotate').then((r) => r.remote_token),
+  pairCode: (base?: string) =>
+    request<{ code: string; url: string }>('POST', '/api/devices/pair-code', base ? { base } : undefined),
+}
+
+/** The refusal a device gets until the owner allows it: `device_pending` or `device_denied`. */
+export function deviceRefusal(err: unknown): 'device_pending' | 'device_denied' | null {
+  if (!(err instanceof ApiError) || err.status !== 403) return null
+  const e = err.detail && typeof err.detail === 'object' ? (err.detail as { error?: unknown }).error : null
+  return e === 'device_pending' || e === 'device_denied' ? e : null
+}
+
+/** A 403 `shell_locked`: the shell must be unlocked first (the unlock prompt arrives with Task 10). */
+export function isShellLocked(err: unknown): boolean {
+  if (!(err instanceof ApiError) || err.status !== 403) return false
+  const d = err.detail
+  return !!d && typeof d === 'object' && (d as { error?: unknown }).error === 'shell_locked'
+}

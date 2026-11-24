@@ -18,6 +18,7 @@
     "dompurify": "^3.4.17",
     "marked": "^18.1.2",
     "monaco-editor": "^0.57.0",
+    "qrcode-generator": "1.4.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zustand": "^5.0.16"

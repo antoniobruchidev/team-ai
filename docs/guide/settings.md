@@ -45,3 +45,9 @@ You can still edit the YAML files by hand while TeamAI runs. If a file changed o
 ### Model details on the nodes
 
 On an Operator node, and on LLM nodes, choosing a known model shows its provider, where its key comes from and its prices, with an `Edit` link and `Save price` for editing them in place. A model with no price shows "No price for this model. With a cap set, Start is refused until it has one." This editing is allowed only while that node's Operator is stopped, or, for an LLM node, while no run of the workflow is live. Settings itself is always editable. A running OpenCode Operator keeps its prices until its next Start.
+
+## The Devices tab
+
+Lists the browsers and phones that reach TeamAI over the network, and gates them. A device that has not been allowed yet is listed first, with a name field and `Allow` and `Deny`; until you choose, it sees "Waiting for the owner". Allowed devices follow with their name and when they were last seen, marked `returned after silence` when they came back after ten minutes away, with `Rename` and `Forget`. `Forget` cuts a device off at once; it must be allowed again to return.
+
+`Connect phone` shows a QR code and a link that pair a phone with no Allow step ("Works once, for 10 minutes."). `Rotate phone token` asks first, then shows the new token once and forgets every other remote device. This machine's own browser is never asked. See Security for what device approval does not cover.

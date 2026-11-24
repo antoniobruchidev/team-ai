@@ -1,0 +1,179 @@
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { useEffect } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DevicesTab } from '../components/settings/DevicesTab'
+import DeviceWaiting from '../components/DeviceWaiting'
+import { ConnectPhone } from '../components/settings/ConnectPhone'
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+
+const dev = (o: Record<string, unknown>) => ({
+  id: 'd1', name: 'Phone', status: 'allowed', first_seen: 1700000000, last_seen: 1700000600,
+  user_agent: 'UA', tailscale_login: null, returned_after_silence: false, ip: '192.0.2.5', ...o,
+})
+
+let fetchMock: ReturnType<typeof vi.fn>
+beforeEach(() => {
+  fetchMock = vi.fn()
+  vi.stubGlobal('fetch', fetchMock)
+})
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+describe('DeviceWaiting', () => {
+  it('waits for the owner and polls /api/workflows every 5 s, reloading once it succeeds', async () => {
+    vi.useFakeTimers()
+    const reload = vi.fn()
+    fetchMock
+      .mockResolvedValueOnce(json({ detail: { error: 'device_pending' } }, 403))
+      .mockResolvedValueOnce(json([]))
+    render(<DeviceWaiting reason="device_pending" onAllowed={reload} />)
+    expect(screen.getByText('Waiting for the owner')).toBeTruthy()
+    expect(screen.getByText('Allow this device in Settings → Devices on a device that is already allowed.')).toBeTruthy()
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/workflows')
+    expect(reload).not.toHaveBeenCalled()
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('says a denied device was denied and does not poll', async () => {
+    vi.useFakeTimers()
+    render(<DeviceWaiting reason="device_denied" onAllowed={vi.fn()} />)
+    expect(screen.getByText('This device was denied.')).toBeTruthy()
+    await act(async () => { await vi.advanceTimersByTimeAsync(20000) })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('DevicesTab', () => {
+  it('lists pending first with name field, Allow and Deny; allowed after with last seen and Forget', async () => {
+    fetchMock.mockResolvedValue(json([
+      dev({ id: 'a', name: 'Laptop', returned_after_silence: true }),
+      dev({ id: 'p', name: 'Pixel', status: 'pending', last_seen: 1700000900 }),
+    ]))
+    render(<DevicesTab />)
+    await screen.findByText('Laptop')
+    const rows = screen.getAllByTestId('device-row')
+    expect(rows[0].getAttribute('data-status')).toBe('pending')
+    expect(within(rows[0]).getByLabelText('Device name')).toBeTruthy()
+    expect(within(rows[0]).getByRole('button', { name: 'Allow' })).toBeTruthy()
+    expect(within(rows[0]).getByRole('button', { name: 'Deny' })).toBeTruthy()
+    expect(within(rows[1]).getByText('Laptop')).toBeTruthy()
+    expect(within(rows[1]).getByText(/last seen/i)).toBeTruthy()
+    expect(within(rows[1]).getByText(/returned after silence/)).toBeTruthy()
+    expect(within(rows[1]).getByRole('button', { name: 'Forget' })).toBeTruthy()
+  })
+
+  it('Allow sends the typed name', async () => {
+    fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') return json(dev({ id: 'p', name: 'My Pixel' }))
+      return json([dev({ id: 'p', name: 'Pixel', status: 'pending' })])
+    })
+    render(<DevicesTab />)
+    const input = await screen.findByLabelText('Device name')
+    await userEvent.clear(input)
+    await userEvent.type(input, 'My Pixel')
+    await userEvent.click(screen.getByRole('button', { name: 'Allow' }))
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find((c) => c[1]?.method === 'POST')!
+      expect(call[0]).toBe('/api/devices/p/allow')
+      expect(JSON.parse(call[1].body)).toEqual({ name: 'My Pixel' })
+    })
+  })
+
+  it('Rotate phone token asks first, then shows the new token once with a copy button', async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/devices/rotate') return json({ remote_token: 'tok-new-123' })
+      return json([])
+    })
+    render(<DevicesTab />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Rotate phone token' }))
+    expect(fetchMock.mock.calls.some((c) => c[0] === '/api/devices/rotate')).toBe(false)
+    await userEvent.click(screen.getByRole('button', { name: 'Rotate' }))
+    expect(await screen.findByText('tok-new-123')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+  })
+
+  it('shows Unlock needed when Allow is refused with shell_locked', async () => {
+    fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') return json({ detail: { error: 'shell_locked' } }, 403)
+      return json([dev({ id: 'p', status: 'pending' })])
+    })
+    render(<DevicesTab />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Allow' }))
+    expect(await screen.findByText(/Unlock needed/)).toBeTruthy()
+  })
+})
+
+describe('ConnectPhone', () => {
+  it('shows a QR code, the link and the one-use note', async () => {
+    fetchMock.mockResolvedValue(json({ code: 'c1', url: 'https://example.ts.net/login?token=t&pair=c1' }))
+    const { container } = render(<ConnectPhone />)
+    await userEvent.click(screen.getByRole('button', { name: 'Connect phone' }))
+    expect(await screen.findByText('https://example.ts.net/login?token=t&pair=c1')).toBeTruthy()
+    expect(container.querySelector('svg, img')).toBeTruthy()
+    expect(screen.getByText('Works once, for 10 minutes.')).toBeTruthy()
+    const call = fetchMock.mock.calls[0]
+    expect(call[0]).toBe('/api/devices/pair-code')
+  })
+
+  it('shows Unlock needed on shell_locked', async () => {
+    fetchMock.mockResolvedValue(json({ detail: { error: 'shell_locked' } }, 403))
+    render(<ConnectPhone />)
+    await userEvent.click(screen.getByRole('button', { name: 'Connect phone' }))
+    expect(await screen.findByText(/Unlock needed/)).toBeTruthy()
+  })
+})
+
+// ---- App start-up
+vi.mock('../components/Canvas', () => ({ default: () => <div data-testid="canvas" /> }))
+function Probe({ path }: { path: string }) {
+  useEffect(() => { void fetch(path) }, [path])
+  return null
+}
+vi.mock('../components/TopBar', () => ({ default: () => <Probe path="/api/probe-topbar" /> }))
+vi.mock('../components/Library', () => ({ default: () => <Probe path="/api/probe-library" /> }))
+vi.mock('../components/Inspector', () => ({ default: () => null }))
+vi.mock('../components/RunPanel', () => ({ default: () => null }))
+vi.mock('../components/Toasts', () => ({ default: () => null }))
+vi.mock('../components/LimitBanner', () => ({ default: () => null }))
+vi.mock('../components/Attribution', () => ({ default: () => null }))
+vi.mock('../components/HumanInputDialog', () => ({ default: () => null }))
+vi.mock('../components/WriteApprovalDialog', () => ({ default: () => null }))
+vi.mock('../components/DisplayWindow', () => ({ default: () => null }))
+vi.mock('../components/storage/LeftoverStorage', () => ({ LeftoverStorageHost: () => null }))
+vi.mock('../components/TerminalPane', () => ({ default: () => null }))
+vi.mock('../components/phone/PhoneView', () => ({ default: () => null }))
+
+describe('App start-up', () => {
+  it('has one API request in flight until the first answer arrives', async () => {
+    const { default: App } = await import('../App')
+    let release!: (r: Response) => void
+    fetchMock.mockImplementation((url: string) =>
+      url === '/api/nodes'
+        ? new Promise<Response>((r) => { release = r })
+        : Promise.resolve(json([])),
+    )
+    render(<App />)
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)) })
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual(['/api/nodes'])
+    await act(async () => { release(json([])) })
+    await waitFor(() => expect(fetchMock.mock.calls.some((c) => c[0] === '/api/probe-topbar')).toBe(true))
+  })
+
+  it('shows the waiting page when the first request is refused as device_pending', async () => {
+    const { default: App } = await import('../App')
+    fetchMock.mockResolvedValue(json({ detail: { error: 'device_pending' } }, 403))
+    render(<App />)
+    expect(await screen.findByText('Waiting for the owner')).toBeTruthy()
+    expect(fetchMock.mock.calls.some((c) => c[0] === '/api/probe-topbar')).toBe(false)
+  })
+})

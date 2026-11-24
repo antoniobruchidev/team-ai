@@ -1,8 +1,9 @@
 import { ReactFlowProvider } from '@xyflow/react'
 import { useEffect, useRef, useState } from 'react'
-import { ApiError, api } from './api/client'
+import { ApiError, api, deviceRefusal } from './api/client'
 import { openFileGate } from './api/fileQueue'
 import Attribution from './components/Attribution'
+import DeviceWaiting from './components/DeviceWaiting'
 import Canvas from './components/Canvas'
 import DisplayWindows from './components/DisplayWindow'
 import LimitBanner from './components/LimitBanner'
@@ -54,10 +55,16 @@ async function resolveSlug(): Promise<string> {
   return slug
 }
 
+const reloadPage = () => window.location.reload()
+
 export default function App() {
   const booted = useRef(false)
   const [error, setError] = useState<string | null>(null)
   const [needsLogin, setNeedsLogin] = useState(false)
+  const [device, setDevice] = useState<'device_pending' | 'device_denied' | null>(null)
+  // Until the first request is answered nothing else asks the server anything: a browser without a
+  // device cookie would otherwise mint one pending record per parallel request. The answer sets the cookie.
+  const [answered, setAnswered] = useState(false)
   const { phone } = usePhone()
   const paneOpen = useOperator((s) => s.paneOpen)
   const slug = useWorkflow((s) => s.workflow?.slug)
@@ -71,6 +78,7 @@ export default function App() {
     booted.current = true
     const { loadRegistry, open } = useWorkflow.getState()
     loadRegistry()
+      .then(() => setAnswered(true))
       .then(resolveSlug)
       .then(async (slug) => {
         await open(slug)
@@ -78,7 +86,10 @@ export default function App() {
         openFileGate() // workflow, runs and socket are in: previews may start
       })
       .catch((err: unknown) => {
-        if (err instanceof ApiError && err.status === 401) setNeedsLogin(true)
+        setAnswered(true)
+        const refusal = deviceRefusal(err)
+        if (refusal) setDevice(refusal)
+        else if (err instanceof ApiError && err.status === 401) setNeedsLogin(true)
         else setError(err instanceof Error ? err.message : String(err))
       })
   }, [])
@@ -98,6 +109,8 @@ export default function App() {
     return () => clearInterval(every)
   }, [slug])
 
+  if (!answered) return null
+  if (device) return <DeviceWaiting reason={device} onAllowed={reloadPage} />
   if (popoutSlug) return <TerminalPane slug={popoutSlug} popout />
 
   if (phone && !needsLogin && !error) return <PhoneView />
