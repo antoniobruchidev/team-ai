@@ -1,3 +1,4 @@
+import { setDeviceRefusal } from '../store/device'
 import type { HandedFile } from '../store/handed'
 import type {
   AgentProfile,
@@ -75,7 +76,10 @@ async function parse<T>(res: Response): Promise<T> {
     } catch {
       // non-JSON body: keep raw text
     }
-    throw new ApiError(res.status, detail)
+    const err = new ApiError(res.status, detail)
+    const refusal = deviceRefusal(err)
+    if (refusal) setDeviceRefusal(refusal) // forgotten or denied while the page was open
+    throw err
   }
   return (text ? JSON.parse(text) : undefined) as T
 }

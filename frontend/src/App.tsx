@@ -19,6 +19,7 @@ import TerminalPane from './components/TerminalPane'
 import TopBar from './components/TopBar'
 import PhoneView from './components/phone/PhoneView'
 import { usePhone } from './components/phone/usePhone'
+import { setDeviceRefusal, useDevice } from './store/device'
 import { useOperator } from './store/operator'
 import { isLive, useRun } from './store/run'
 import { useWorkflow } from './store/workflow'
@@ -61,7 +62,7 @@ export default function App() {
   const booted = useRef(false)
   const [error, setError] = useState<string | null>(null)
   const [needsLogin, setNeedsLogin] = useState(false)
-  const [device, setDevice] = useState<'device_pending' | 'device_denied' | null>(null)
+  const device = useDevice((s) => s.refusal)
   // Until the first request is answered nothing else asks the server anything: a browser without a
   // device cookie would otherwise mint one pending record per parallel request. The answer sets the cookie.
   const [answered, setAnswered] = useState(false)
@@ -88,7 +89,7 @@ export default function App() {
       .catch((err: unknown) => {
         setAnswered(true)
         const refusal = deviceRefusal(err)
-        if (refusal) setDevice(refusal)
+        if (refusal) setDeviceRefusal(refusal)
         else if (err instanceof ApiError && err.status === 401) setNeedsLogin(true)
         else setError(err instanceof Error ? err.message : String(err))
       })

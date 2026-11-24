@@ -1,4 +1,5 @@
 import type { OperatorReply } from './client'
+import { setDeviceRefusal } from '../store/device'
 import type { HandedFile } from '../store/handed'
 import type { RunEvent, WorkflowChanged } from '../types'
 
@@ -12,6 +13,8 @@ export interface RunConnection {
 const RECONNECT_MS = 1000
 const MAX_RECONNECTS = 10
 const PING_MS = 20_000
+const DEVICE_REFUSED = 4409
+const DEVICE_FORGOTTEN = 4410
 
 function wsBase(): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -95,10 +98,17 @@ function connectSocket({ url, onData, onClose, pongIsHealthy, onOpen }: SocketOp
       }
       if (onData(data)) attempts = 0
     }
-    sock.onclose = () => {
+    sock.onclose = (ev?: CloseEvent) => {
       if (ping !== null) clearInterval(ping)
       ping = null
       if (closed || ws !== sock) return
+      if (ev?.code === DEVICE_REFUSED || ev?.code === DEVICE_FORGOTTEN) {
+        // not allowed (4409) or forgotten while open (4410): the app shows the waiting page; no retry.
+        // A denied device finds out on the waiting page's first poll (the API says device_denied).
+        shut()
+        setDeviceRefusal('device_pending')
+        return
+      }
       if (attempts >= MAX_RECONNECTS) {
         if (shut()) onClose('gave_up')
         return

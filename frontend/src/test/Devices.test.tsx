@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DevicesTab } from '../components/settings/DevicesTab'
 import DeviceWaiting from '../components/DeviceWaiting'
 import { ConnectPhone } from '../components/settings/ConnectPhone'
+import { useDevice } from '../store/device'
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -17,6 +18,7 @@ const dev = (o: Record<string, unknown>) => ({
 let fetchMock: ReturnType<typeof vi.fn>
 beforeEach(() => {
   fetchMock = vi.fn()
+  useDevice.setState({ refusal: null })
   vi.stubGlobal('fetch', fetchMock)
 })
 afterEach(() => {
@@ -111,6 +113,39 @@ describe('DevicesTab', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Allow' }))
     expect(await screen.findByText(/Unlock needed/)).toBeTruthy()
   })
+  it('Deny, Forget and Cancel on the Rotate confirm', async () => {
+    fetchMock.mockImplementation(async (_u: string, init?: RequestInit) =>
+      init?.method !== 'GET' ? json({}) : json([
+        dev({ id: 'p', status: 'pending' }),
+        dev({ id: 'a', name: 'Laptop' }),
+      ]),
+    )
+    render(<DevicesTab />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Deny' }))
+    await waitFor(() => expect(fetchMock.mock.calls.some((c) => c[0] === '/api/devices/p/deny' && c[1]?.method === 'POST')).toBe(true))
+    await userEvent.click(await screen.findByRole('button', { name: 'Forget' }))
+    await waitFor(() => expect(fetchMock.mock.calls.some((c) => c[0] === '/api/devices/a' && c[1]?.method === 'DELETE')).toBe(true))
+    await userEvent.click(screen.getByRole('button', { name: 'Rotate phone token' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByRole('button', { name: 'Rotate phone token' })).toBeTruthy()
+    expect(fetchMock.mock.calls.some((c) => c[0] === '/api/devices/rotate')).toBe(false)
+  })
+
+  it('clears an earlier error after a later successful load', async () => {
+    let fail = true
+    fetchMock.mockImplementation(async (_u: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        if (fail) { fail = false; return json({ detail: 'boom' }, 500) }
+        return json({})
+      }
+      return json([dev({ id: 'p', status: 'pending' })])
+    })
+    render(<DevicesTab />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Deny' }))
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Deny' }))
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+  })
 })
 
 describe('ConnectPhone', () => {
@@ -133,7 +168,7 @@ describe('ConnectPhone', () => {
   })
 })
 
-// ---- App start-up
+// ---- App start-up and refusals while open
 vi.mock('../components/Canvas', () => ({ default: () => <div data-testid="canvas" /> }))
 function Probe({ path }: { path: string }) {
   useEffect(() => { void fetch(path) }, [path])
@@ -153,20 +188,41 @@ vi.mock('../components/storage/LeftoverStorage', () => ({ LeftoverStorageHost: (
 vi.mock('../components/TerminalPane', () => ({ default: () => null }))
 vi.mock('../components/phone/PhoneView', () => ({ default: () => null }))
 
+class FakeSocket {
+  static instances: FakeSocket[] = []
+  static OPEN = 1
+  readyState = 0
+  onopen: (() => void) | null = null
+  onmessage: ((m: unknown) => void) | null = null
+  onclose: ((e: { code: number }) => void) | null = null
+  url: string
+  constructor(url: string) { this.url = url; FakeSocket.instances.push(this) }
+  send() {}
+  close() {}
+}
+const wfBody = { workflow: { version: 1, name: 'W', slug: 'w', nodes: [], edges: [], settings: {}, revision: 1 }, issues: [] }
+
 describe('App start-up', () => {
-  it('has one API request in flight until the first answer arrives', async () => {
+  beforeEach(() => {
+    FakeSocket.instances = []
+    vi.stubGlobal('WebSocket', FakeSocket)
+    window.history.replaceState(null, '', '/?workflow=w')
+  })
+
+  it('has one API request in flight and no socket until the first answer arrives', async () => {
     const { default: App } = await import('../App')
     let release!: (r: Response) => void
+    const pending = new Promise<Response>((r) => { release = r })
     fetchMock.mockImplementation((url: string) =>
-      url === '/api/nodes'
-        ? new Promise<Response>((r) => { release = r })
-        : Promise.resolve(json([])),
+      url === '/api/nodes' ? pending : Promise.resolve(json(url === '/api/workflows/w' ? wfBody : [])),
     )
     render(<App />)
-    await act(async () => { await new Promise((r) => setTimeout(r, 30)) })
+    await act(async () => { await Promise.resolve() })
     expect(fetchMock.mock.calls.map((c) => c[0])).toEqual(['/api/nodes'])
+    expect(FakeSocket.instances).toHaveLength(0)
     await act(async () => { release(json([])) })
     await waitFor(() => expect(fetchMock.mock.calls.some((c) => c[0] === '/api/probe-topbar')).toBe(true))
+    await waitFor(() => expect(FakeSocket.instances.length).toBeGreaterThan(0))
   })
 
   it('shows the waiting page when the first request is refused as device_pending', async () => {
@@ -175,5 +231,29 @@ describe('App start-up', () => {
     render(<App />)
     expect(await screen.findByText('Waiting for the owner')).toBeTruthy()
     expect(fetchMock.mock.calls.some((c) => c[0] === '/api/probe-topbar')).toBe(false)
+  })
+
+  it('an API 403 device_denied after start-up shows the denied page', async () => {
+    const { default: App } = await import('../App')
+    fetchMock.mockImplementation(async (url: string) => json(url === '/api/workflows/w' ? wfBody : []))
+    render(<App />)
+    await waitFor(() => expect(FakeSocket.instances.length).toBeGreaterThan(0))
+    const { api } = await import('../api/client')
+    fetchMock.mockResolvedValue(json({ detail: { error: 'device_denied' } }, 403))
+    await act(async () => { await api.nodes().catch(() => {}) })
+    expect(await screen.findByText('This device was denied.')).toBeTruthy()
+  })
+
+  it('a socket closed with 4410 shows the waiting page and does not reconnect', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { default: App } = await import('../App')
+    fetchMock.mockImplementation(async (url: string) => json(url === '/api/workflows/w' ? wfBody : []))
+    render(<App />)
+    await vi.waitFor(() => expect(FakeSocket.instances.length).toBeGreaterThan(0))
+    const before = FakeSocket.instances.length
+    await act(async () => { FakeSocket.instances.forEach((s) => s.onclose?.({ code: 4410 })) })
+    expect(await screen.findByText('Waiting for the owner')).toBeTruthy()
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+    expect(FakeSocket.instances.length).toBe(before)
   })
 })

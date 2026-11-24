@@ -65,6 +65,7 @@ export function DevicesTab() {
   const load = useCallback(async () => {
     try {
       setDevices(await devicesApi.list())
+      setErr(null)
     } catch (e) {
       setErr(message(e))
     }
