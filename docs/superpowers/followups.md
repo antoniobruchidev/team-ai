@@ -23,14 +23,6 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
   is the filter.
 - **A trust switch per workflow** (or per node) to skip the write approval for a node the owner
   trusts. It must skip no node whose type has `spends_money`: a paid render asks every run.
-- **Tracebacks show the wrong source line** (2026-10-28, run bbc152327688,
-  `lib:read-markdown@1`). An error raised at line 13 of the node's code showed
-  `self._real.write("LOG " + line + "\n")` for that frame: the line number is right, the text
-  is line 13 of the runner's `BOOTSTRAP`. Cause (checked in `subprocess_runner.py`): the
-  bootstrap runs as `<string>` and `exec(payload["code"], ns)` compiles the node code under
-  the same filename, so traceback looks the line up in the bootstrap's source. Fix: compile the
-  node code under its own filename (e.g. `compile(code, "<node>", "exec")`) and register its
-  text in `linecache` so the right line prints.
 
 ## Sandbox
 
@@ -48,14 +40,12 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
 
 ## Tickets
 
-- **Codespaces node (brainstorm next).** A node that runs work in a GitHub Codespace.
 - **A crash between GitHub creating the issue and the backend recording it** can leave the ticket `open`, so a resend makes a second issue. Record the intent before the request, or look for an existing issue first.
 - **Edit has no revision guard.** Two tabs editing one ticket overwrite each other without either seeing it. Send the base revision and answer 409 on a mismatch, as Send does.
 - **An open ticket detail does not refresh.** Only the list polls, so a detail keeps showing `returned` after the operator revises, or `sent` after the poll marks it merged, until the owner picks the ticket again.
 - **The GitHub token probe does not check the Issues write permission.** A read-only token is accepted and fails at the first Send.
 - **A token stored before the operator got its own OS user stays readable** by the operator's Bash until the owner presses Forget; the GitHub dialog refuses new tokens then but does not suggest Forget.
 - **`Bash(git push origin claude/*)` also matches `claude/x:other`**, which pushes to (or deletes) another unprotected branch. Branch protection still guards `main`; a push wrapper that checks the refspec would close it.
-- **The first real Send to Claude is the end-to-end test** of the workflow: issue, session, a pull request opened by Claude's app (not a link), your approval, merge, pull, closed and woken.
 
 ## Phone voice
 
@@ -67,13 +57,11 @@ Open items found after a stage merged, not yet planned. Move an item into a plan
 - **An indented hint directly under a menu's last choice** is joined onto that choice's label.
 - **A voice message sent mid-turn may tag the wrong reply.** Causes collect per workflow and are cleared by the next reply. If Claude Code runs the queued message as a separate turn, the turn that actually answers it is silent. Check in the live test; if so, carry an `owner` cause over to the next reply.
 - **The transcriber lock wait has no limit**, and **buzzes in flight are not drained at shutdown**.
-- **`python -m` puts the repo root first on the import path** for both the Stop hook and the MCP server. `-P` would fix it, but needs Python 3.11 or later in the operator venv.
 - **A key press can land between a clip's paste and its Enter.** The two writes are 150 ms apart. A key press only comes from an owner tap.
 
 ## Cloud build
 
 - **Recheck the Routine API version header.** `ROUTINE_API_VERSION` in `backend/app/build/routine.py` targets an experimental API; compare it with https://platform.claude.com/docs/en/api/claude-code/routines-fire.
-- **The Routine prompt lives in the guide** (`docs/guide/routine-prompt.md`). The prompt is set at claude.ai/code, so a change there is not picked up from the repo; paste the new text into the Routine by hand.
 - Deferred from the final review:
   - M5: the first design approval may adopt an existing `feat/<slug>` branch that equals main.
   - `begin_launch` should assert `plan_commit`.
@@ -99,8 +87,7 @@ Residuals from the Codespace node, Preview and the build route (see `docs/guide/
 - **A missing or corrupt `codespaces.json` loads as empty**, which could make TeamAI forget live Codespaces. The 30-minute idle timeout with retention 0 still deletes them.
 - **The node's same-job pre-check races** when two starts of one job run at once.
 - **Shutdown does not cancel preview tasks.**
-- **The in-Codespace preview start command is untested against a real Codespace.** It assumes ssh lands in the repo root and that the devcontainer's post-create step ran.
-- **Every in-Codespace command assumes `gh codespace ssh` lands in the repo checkout.** Unverified; check on the first real run.
+- **Every in-Codespace command assumes `gh codespace ssh` lands in the repo checkout**, and the preview start command also that the devcontainer's post-create step ran. Untested against a real Codespace; check on the first real run.
 - **Kept node Codespaces (`keep: true`) are deleted by a backend restart's startup sweep.**
 - **The preview login link is also in the Telegram message history** (`TelegramService.send` saves outgoing text). It only opens a throwaway TeamAI.
 - **Node settings `keep`, `time_limit` and `ref` are not in `code_texts`.** The run-time approval card shows them.
@@ -119,21 +106,21 @@ Residuals from the Codespace node, Preview and the build route (see `docs/guide/
 
 ## Packaging
 
-- **The installer does the Operator setup.** When TeamAI gets an install package, its install step runs what `scripts/setup-operator-user.sh` does: the `harness-operator` user and its closed home, `/var/lib/harness/operator` and `/var/lib/harness/repos`, the owner's group membership, both sudo rules, and the four `HARNESS_OPERATOR_*` lines in `.env`. It asks once which user owns TeamAI (or takes the installing user). Left as first-run steps: the Operator's Claude `/login` and the owner's re-login for the group. Decide whether the package ships its own `claude` for the Operator or keeps the copy step. (The note about running the Operator as the owner as a developer-only mode is moot: that setup, 2a, is gone and every Operator runs as `harness-operator`.)
+- **The installer does the Operator setup.** When TeamAI gets an install package, its install step runs what `scripts/setup-operator-user.sh` does: the `harness-operator` user and its closed home, `/var/lib/harness/operator` and `/var/lib/harness/repos`, the owner's group membership, both sudo rules, and the four `HARNESS_OPERATOR_*` lines in `.env`. It asks once which user owns TeamAI (or takes the installing user). Left as first-run steps: the Operator's Claude `/login` and the owner's re-login for the group. Decide whether the package ships its own `claude` for the Operator or keeps the copy step.
 
 ## Settings
 
 - **An installer that creates `config/models.yaml` only when it is missing.** There is no installer yet; the Settings window writes nothing that depends on one.
 - **Keep YAML comments on save.** A save from the Models tab drops comments in `config/models.yaml` and `config/local-models.yaml`. A round-trip writer (for example `ruamel.yaml`) would keep them.
-- **LLM nodes hide unpriced models.** The owner wants this once a budget applies to every run, so it belongs to the piece 3 budget (one budget per workflow), not to the Models tab.
+- **LLM nodes hide unpriced models.** The owner wants this now that every run has a budget (one per workflow); not started.
 
 ## Operator agents
 
-- **Credential proxy for every Operator agent.** OpenCode part done (key proxy, branch `feat/opencode-key-proxy`); Claude Code's login and Codex remain open. Today an OpenCode Operator can read its own provider's API key, and the Claude Code Operator its own login. Both run as `harness-operator`, which edit-mode shell commands run as too. The fix: the backend holds each credential and runs a loopback proxy that adds it to each request, and the agent gets only the proxy's address and a dummy credential. It covers OpenCode's provider keys, Claude Code's login (for example through `ANTHROPIC_BASE_URL`), and Codex and other paid subscriptions once they have adapters. Decided 2026-11-16; see `docs/superpowers/specs/2026-11-16-operator-agents-design.md`.
+- **Credential proxy for every Operator agent.** OpenCode's is done (the key proxy); Claude Code's login and Codex remain open: the Claude Code Operator can read its own login. Both run as `harness-operator`, which edit-mode shell commands run as too. The fix: the backend holds each credential and runs a loopback proxy that adds it to each request, and the agent gets only the proxy's address and a dummy credential. It covers OpenCode's provider keys, Claude Code's login (for example through `ANTHROPIC_BASE_URL`), and Codex and other paid subscriptions once they have adapters. Decided 2026-11-16; see `docs/superpowers/specs/2026-11-16-operator-agents-design.md`.
 - **Federated credential source.** Let the proxy take credentials from a federated source instead of `.env`. See "Federation, next" in `docs/superpowers/specs/2026-11-16-codex-operator-design.md`.
 - **Count in-flight requests against the cap.** Today concurrent requests on one Start can each pass the cap check, so spend can go over the cap by the requests already running. Reserve an estimate when a request starts, and settle it from the usage when it ends.
 - **Work dirs the operator user can write to.** The per-workflow work dirs end up mode 2775: the operator root is setgid and the owner's umask is 0002. The backend writes `mcp.json`, `settings-*.json` and `operator-prompt.md` there with O_TRUNC, so `harness-operator` could plant a file or link at one of those names in advance. `fs.protected_hardlinks=1` mitigates the hard-link case. Proposed fix: create the work dirs 2750, and write by unlinking first, then opening with O_EXCL|O_NOFOLLOW. This affects Claude Code too and predates the operator-agents branch. (The boot cleanup of a leftover OpenCode server reads nothing from these dirs: it uses the database.)
-- **Operator status reads the owner's Claude session files.** `OperatorService._session_file` reads the owner's `~/.claude/sessions/<pid>.json` before the agent reports. In 2b that directory holds the owner's own Claude sessions, so a reused pid could put a wrong state or session id into status. Read the operator user's session file instead, or drop the lookup.
+- **Operator status reads the owner's Claude session files.** `OperatorService._session_file` reads the owner's `~/.claude/sessions/<pid>.json` before the agent reports. That directory holds the owner's own Claude sessions, so a reused pid could put a wrong state or session id into status. Read the operator user's session file instead, or drop the lookup.
 - **Show the subscription allowance.** Claude Code and Codex both run on a plan with a 5-hour and a weekly allowance. Codex reports it (`account/rateLimits/updated`: used percent and reset time for each window); show it on the Operator node, and Claude Code's too if it can be read.
 - **Codex model suggestions.** The Model field has no suggestions for Codex. Its app-server lists the models the login can use (`model/list`); offer those, as OpenCode's field offers `config/models.yaml`.
 - **Codex adapter loose ends** (from the Part 2 reviews): a wake's cause can label the next reply when a turn posts nothing (limit or tool-only turn), as with OpenCode; a wake that arrives between `turn/completed` and the idle status is held and retried; a `turn/start` that times out may still run late.
@@ -279,14 +266,13 @@ Left from the deployer branch (2026-11-23): two Minors of the whole-branch revie
 
 - **The packager's default webhook name is cut to 24 characters** (`default_webhook(slug)`): a slug like `owner-analysis` becomes a name that is neither the slug nor the TeamAI webhook's, and in the live check a curl to the guessed name got `no such webhook`. The package row now shows the whole URL, but the default itself should be the slug whole, or the workflow's TeamAI webhook name.
 - **Health before the first heartbeat.** Live, a freshly deployed row showed `healthy` while `last heartbeat` was still `never`: the instance's state and the beat time come from different writes. Decide whether `healthy` waits for a beat.
-
 - **Grace on a stuck failed row** (final review M9). A deployment left `failed` (a push whose restart failed, say) cannot take a settings push, so the old secret of a rotated TeamAI webhook it holds stays accepted until it is updated, removed or forgotten.
-- **Transport timeout test can flake** (final review M12). `test_unreachable_and_timeout_messages` allows 2.5 s for a 0.3 s timeout that takes about 2.3 s (SIGTERM, then a 2 s grace): close under load.
 - Task 1: tar member count unbounded before size check; stderr last-line from first 64 KB only; stale .v<N>.* staging dirs not pruned; .locks/<slug> left after remove; destinations values not shape-checked; current/previous written before restart; conditional-expression statement; logs skips installed(); tests: stale passthrough comment, no argv success test, no tests for 1 GB cap / missing unit template / held lock
 - Task 1: TEAMAI_DEPLOY_TIMEOUT_S can lengthen too (harmless: env not settable over restricted ssh/sudo); timeout kills only the direct child
-- Task 2: usermod -p '*' and shell only on a new user (existing nologin team-ai breaks forced command); failed sshd -t on a rerun deletes a working drop-in; no EXIT trap for temp drafts; local form doesn't check @includedir; AppArmor profile is unconfined+userns for all bwrap users (docs sentence) and no message when apparmor_parser missing; missing /etc/os-release raw error; tests don't cover AppArmor condition / Delegate line / daemon-reload order / python gate
+- Task 2: usermod -p '*' and shell only on a new user (existing nologin team-ai breaks forced command); failed sshd -t on a rerun deletes a working drop-in; no EXIT trap for temp drafts; local form doesn't check @includedir; AppArmor profile is unconfined+userns for all bwrap users (docs sentence) and no message when apparmor_parser missing; missing /etc/os-release raw error; tests don't cover the Delegate line / daemon-reload order / python gate
 - Task 3: known_hosts_path uses the loose verb regex for server names; public() bare FileNotFoundError when .pub missing; ssh-keygen inherits stdin; ensure() synchronous; "Host key verification failed" also for a missing/empty pin (UI wording); test_transport.py:327 dead `or` branch; key_in helper adds nothing
-- Task 3: _stop signals only the direct child (no process group; SIGKILL not relayed by sudo); timeout test bound 2.5 s vs 2.31 s actual — flake risk under load; _stop uses private proc._transport; IPv6 scope ids accepted (harmless)
+- **Transport timeout test can flake** (final review M12). `test_unreachable_and_timeout_messages` allows 2.5 s for a 0.3 s timeout that takes about 2.3 s (SIGTERM, then a 2 s grace): close under load.
+- Task 3: _stop signals only the direct child (no process group; SIGKILL not relayed by sudo); _stop uses private proc._transport; IPv6 scope ids accepted (harmless)
 - Task 4: update methods silent on missing row (return rowcount?); DeploySecrets test only re-tests base class
 - Task 4: updated_at > 5.0 check weak; WebhookSecrets._read still raises on a corrupt file (pre-existing)
 - Task 5: GET /servers spawns sudo -n every call (cache if the UI polls); 500s may carry OSError paths; servers.py imports private _stop / re-implements _exec; duplicate deploy_server_locks init; GET local/setup creates an unused SSH key; tests don't exercise [host]:port known_hosts, no-token request, draft cleanup on a non-HostKeyChanged failure
