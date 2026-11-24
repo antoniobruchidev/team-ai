@@ -126,6 +126,8 @@ It never gets TeamAI's SSH key, the keys you paste or the connection, and it can
 | `setup is out of date` | The deploy command on the server is older than TeamAI's. | `Deploy…` stays off until you run the setup script again (`Continue setup`): `team-ai` cannot upgrade the deploy command itself. |
 | `This machine`: `not set up` | The local preparation has not run or failed. | Press `Set up this machine` and enter your password when asked. The error text shows under the row. |
 
+**A deploy fails at `checking` with `the sandbox (bwrap) failed` or `the network helper (pasta) failed`.** The deploy runs both once on the server as `team-ai` before copying anything. The usual cause is a distro that refuses them a user namespace (Ubuntu 24.04 and newer); the setup script adds the AppArmor profiles that allow it, so run it again (`Continue setup`). The text after `failed:` is the program's own last line.
+
 **Tailscale SSH.** If the server runs Tailscale SSH and you add it by its tailnet name or address, Tailscale answers port 22 on that address instead of the server's own sshd. TeamAI's key and the setup script's sshd rule are then never used, so `It matches` fails with "Tailscale SSH answered instead of the server's own sshd". Do not allow `team-ai` in your tailnet SSH policy: Tailscale SSH would give it a full shell instead of the deploy command alone. Either run `tailscale set --ssh=false` on the server (you then log in through sshd, as before), or add the server by an address where port 22 is its own sshd, then scan again.
 
 `Deploy…` is available only on a `connected` server. For a package that is `failed`, read the error and log lines on its row. `Runs` and `Remove` still work.

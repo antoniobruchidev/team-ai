@@ -48,7 +48,7 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 
-HELPER_VERSION = 1
+HELPER_VERSION = 2  # 2: info runs the sandbox and its network helper
 
 ARCHIVE_CAP = 64 * 1024 * 1024
 UNPACKED_CAP = 1024 * 1024 * 1024  # a small gzip can claim a huge tree; the disk is not the caller's
@@ -283,6 +283,36 @@ def _ports_in_use() -> list[int]:
     return sorted(ports)
 
 
+# Installed is not working: a distro can refuse either its user namespace (Ubuntu 24.04's AppArmor).
+SANDBOX_PROBES = (
+    ("the sandbox (bwrap)", ["bwrap", "--ro-bind", "/", "/", "--unshare-net", "--unshare-pid",
+                             "--die-with-parent", "true"]),
+    ("the network helper (pasta)", ["pasta", "--quiet", "--foreground", "--config-net", "--", "true"]),
+)
+PROBE_TIMEOUT_S = 30
+
+
+def _sandbox_problems() -> list[str]:
+    """One line per installed sandbox piece that cannot run `true`: what failed and its last word."""
+    problems = []
+    for what, argv in SANDBOX_PROBES:
+        if shutil.which(argv[0]) is None:
+            continue  # reported as missing on its own
+        try:
+            p = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.PIPE, timeout=PROBE_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            problems.append(f"{what} timed out after {PROBE_TIMEOUT_S} s")
+            continue
+        except OSError as exc:
+            problems.append(f"{what} failed: {exc}")
+            continue
+        if p.returncode != 0:
+            lines = p.stderr.decode(errors="replace").strip().splitlines()
+            problems.append(f"{what} failed: {(lines[-1] if lines else f'exit {p.returncode}')[:300]}")
+    return problems
+
+
 def do_info() -> dict:
     user = pwd.getpwuid(os.getuid()).pw_name
     home = home_dir()
@@ -296,6 +326,7 @@ def do_info() -> dict:
         "disk_free_mb": shutil.disk_usage(home).free // (1024 * 1024),
         "tailnet_ip": _tailnet_ip(),
         "ports_in_use": _ports_in_use(),
+        "sandbox_problems": _sandbox_problems(),
     }
 
 

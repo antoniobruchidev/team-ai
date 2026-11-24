@@ -29,8 +29,8 @@ OTHER_KEY = "mk-test-4567"
 WEATHER = "weather-key-9d2a"
 DEST_SECRET = "dest-secret-77a1"
 TAILNET_IP = "100.64.0.9"
-INFO = {"helper": 1, "distro": "debian", "python": "3.12.3", "bwrap": True, "passt": True, "linger": True,
-        "disk_free_mb": 5000, "tailnet_ip": "192.0.2.9", "ports_in_use": [22]}
+INFO = {"helper": 2, "distro": "debian", "python": "3.12.3", "bwrap": True, "passt": True, "linger": True,
+        "disk_free_mb": 5000, "tailnet_ip": "192.0.2.9", "ports_in_use": [22], "sandbox_problems": []}
 
 
 class Pkg:
@@ -390,6 +390,32 @@ async def test_deploy_refuses_an_unfit_host(env, change, words):
     if "python" not in change and "disk_free_mb" not in change:
         assert "setup script" in row["error"]
     assert "install" not in env.host.verbs()
+
+
+async def test_deploy_refuses_a_host_whose_sandbox_does_not_run(env):
+    # Seen live: bwrap and passt installed, pasta refused its user namespace; the deploy went
+    # through and every run with network failed later.
+    await _build(env, _manifest())
+    inp = await deploy_inputs(env.state, "box", "app", 1)
+    env.host.answers["info"]["sandbox_problems"] = [
+        "the network helper (pasta) failed: clone: Operation not permitted"]
+    await env.deployer.deploy(inp, {"provider:openai": KEY}, None)
+    await env.deployer.settle()
+    row = await env.store.deployment_get("box", "app")
+    assert row["state"] == "failed" and row["step"] == "checking"
+    assert "the network helper (pasta) failed: clone: Operation not permitted" in row["error"]
+    assert "setup script" in row["error"]
+    assert "install" not in env.host.verbs()
+
+
+async def test_an_older_helper_without_the_sandbox_check_still_deploys(env):
+    await _build(env, _manifest())
+    inp = await deploy_inputs(env.state, "box", "app", 1)
+    del env.host.answers["info"]["sandbox_problems"]
+    env.host.answers["info"]["helper"] = 1
+    await env.deployer.deploy(inp, {"provider:openai": KEY}, None)
+    await env.deployer.settle()
+    assert "install" in env.host.verbs()
 
 
 async def test_second_operation_refused(env):

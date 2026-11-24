@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from app.deployer.remote.teamai_deploy import HELPER_VERSION
+
 SCRIPT = Path(__file__).resolve().parents[2] / "app" / "deployer" / "remote" / "teamai_deploy.py"
 
 UNIT = """[Unit]
@@ -66,6 +68,18 @@ echo "2: eth0    inet 192.0.2.10/24 brd 192.0.2.255 scope global eth0"
 echo "3: tailscale0    inet 100.64.0.7/32 scope global tailscale0"
 """
 
+# bwrap and pasta: they log their arguments, and fail as Ubuntu 24.04 does when FAKE_FAIL names them.
+FAKE_SANDBOX = """#!/bin/sh
+name=$(basename "$0")
+echo "$name $*" >> "$FAKE_LOG"
+case " $FAKE_FAIL " in *" $name "*)
+  echo "$name: setting up uid map: Permission denied" >&2
+  echo "clone: Operation not permitted" >&2
+  exit 1;;
+esac
+exit 0
+"""
+
 
 def _exe(path: Path, text: str) -> None:
     path.write_text(text)
@@ -81,6 +95,8 @@ def host(tmp_path):
     _exe(bin_dir / "systemctl", FAKE_SYSTEMCTL)
     _exe(bin_dir / "journalctl", FAKE_JOURNALCTL)
     _exe(bin_dir / "ip", FAKE_IP)
+    _exe(bin_dir / "bwrap", FAKE_SANDBOX)
+    _exe(bin_dir / "pasta", FAKE_SANDBOX)
     log = tmp_path / "calls.log"
 
     class Host:
@@ -345,8 +361,9 @@ def test_logs(host):
 def test_info_shape(host):
     info = host.ok("info")
     assert set(info) == {"helper", "distro", "python", "bwrap", "passt", "linger", "disk_free_mb",
-                         "tailnet_ip", "ports_in_use"}
-    assert info["helper"] == 1
+                         "tailnet_ip", "ports_in_use", "sandbox_problems"}
+    assert info["helper"] == HELPER_VERSION == 2
+    assert info["sandbox_problems"] == []
     assert info["python"] == ".".join(map(str, sys.version_info[:3]))
     assert isinstance(info["bwrap"], bool) and isinstance(info["passt"], bool)
     assert isinstance(info["linger"], bool)
@@ -403,5 +420,25 @@ def test_the_shebang_ignores_the_user_site_and_python_env(host, tmp_path):
            "PYTHONPATH": str(env_dir), "PYTHONSTARTUP": str(env_dir / "sitecustomize.py")}
     p = subprocess.run([str(script)], env=env, capture_output=True, timeout=60)
     assert p.returncode == 0, p
-    assert json.loads(p.stdout)["helper"] == 1
+    assert json.loads(p.stdout)["helper"] == HELPER_VERSION
     assert not marker.exists()
+
+
+def test_info_runs_the_sandbox_and_its_network_helper_once(host):
+    # Present is not working: on Ubuntu 24.04 without an AppArmor profile both are installed and fail.
+    host.ok("info")
+    calls = host.calls()
+    bwrap = [c for c in calls if c.startswith("bwrap ")]
+    pasta = [c for c in calls if c.startswith("pasta ")]
+    assert bwrap == ["bwrap --ro-bind / / --unshare-net --unshare-pid --die-with-parent true"]
+    assert pasta == ["pasta --quiet --foreground --config-net -- true"]
+
+
+@pytest.mark.parametrize("fail, want", [
+    ("pasta", ["the network helper (pasta) failed: clone: Operation not permitted"]),
+    ("bwrap", ["the sandbox (bwrap) failed: clone: Operation not permitted"]),
+    ("bwrap pasta", ["the sandbox (bwrap) failed: clone: Operation not permitted",
+                     "the network helper (pasta) failed: clone: Operation not permitted"]),
+])
+def test_info_names_a_sandbox_that_does_not_run(host, fail, want):
+    assert host.ok("info", FAKE_FAIL=fail)["sandbox_problems"] == want

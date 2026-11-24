@@ -565,6 +565,9 @@ class Deployer:
         for what in ("bwrap", "passt", "linger"):
             if info.get(what) is not True:
                 problems.append(f"{what} is missing on the server: {SETUP_HINT}")
+        sandbox = info.get("sandbox_problems")  # absent from a helper older than 2: not checked
+        if isinstance(sandbox, list) and sandbox:
+            problems.append(f"{'; '.join(map(str, sandbox))}: {SETUP_HINT}")
         if listen_tailnet and not info.get("tailnet_ip"):
             problems.append("the server has no tailnet address to listen on")
         if problems:
