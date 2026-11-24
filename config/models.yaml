@@ -74,3 +74,8 @@ models:
   - id: Wan-AI/Wan2.7-I2V
     provider: deepinfra
     per_second: {"720P": 0.10, "1080P": 0.15}
+  - id: deepseek-ai/DeepSeek-V4-Pro
+    provider: deepinfra
+    input_per_m: 1.30
+    output_per_m: 2.60
+    cache_read_per_m: 0.10

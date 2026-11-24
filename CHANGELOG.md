@@ -8,6 +8,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Added
 
+- DeepSeek V4 Pro (through DeepInfra) is in the model list with its prices.
 - A Webhook input node gives a run the body posted to its webhook; started any
   other way, it gives its sample.
 - A webhook can start a workflow: a signed post to it starts a run with the
