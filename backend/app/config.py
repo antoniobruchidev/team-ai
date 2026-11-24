@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     ]
     # Client hosts an operator token is accepted from (never through a proxy).
     operator_hosts: list[str] = ["127.0.0.1", "::1"]
+    # The address a phone reaches TeamAI at (HARNESS_PUBLIC_URL, e.g. https://<machine>.<tailnet>.ts.net):
+    # Connect phone's link uses it when the page was opened on this machine at localhost.
+    public_url: str | None = None
     # An owner sign-in from any other device must be allowed once in Settings → Devices (spec Part 4).
     device_approval: bool = True
     # The Operator may hand the owner a shell command to run (spec Part 3). Off unless set in .env

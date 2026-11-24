@@ -165,7 +165,7 @@ def main(argv: list[str], settings: Settings | None = None, ask=_ask_backend) ->
         # phone with no Allow step (spec Part 4). Asked over loopback, as this machine.
         try:
             link = ask(f"http://127.0.0.1:{settings.port}/api/devices/pair-code", store.owner_token(),
-                       {"base": base})["url"]
+                       {"base": base, "typed": bool(args.base)})["url"]
         except Exception:  # noqa: BLE001 - not running, refused, or an old backend: no code
             link = None
         if link:

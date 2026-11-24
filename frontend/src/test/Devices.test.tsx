@@ -178,6 +178,42 @@ describe('ConnectPhone', () => {
     expect(call[0]).toBe('/api/devices/pair-code')
   })
 
+  it('a loopback link draws no QR code and asks for the address', async () => {
+    fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}'))
+      return body.typed
+        ? json({ code: 'c2', url: `${body.base}/login?token=t&pair=c2`, loopback: false, public_url: null })
+        : json({ code: 'c1', url: 'http://localhost:7441/login?token=t&pair=c1', loopback: true, public_url: null })
+    })
+    const { container } = render(<ConnectPhone />)
+    await userEvent.click(screen.getByRole('button', { name: 'Connect phone' }))
+    const field = await screen.findByLabelText('Address the phone reaches TeamAI at')
+    expect(screen.getByText('Set HARNESS_PUBLIC_URL in .env to your Tailscale address, or type it here.')).toBeTruthy()
+    expect(container.querySelector('svg, img')).toBeNull()
+    expect(screen.queryByText(/localhost:7441\/login/)).toBeNull()
+    await userEvent.type(field, 'https://box.example.ts.net')
+    await userEvent.click(screen.getByRole('button', { name: 'Make link' }))
+    expect(await screen.findByText('https://box.example.ts.net/login?token=t&pair=c2')).toBeTruthy()
+    expect(container.querySelector('svg, img')).toBeTruthy()
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1].body))).toEqual({ base: 'https://box.example.ts.net', typed: true })
+  })
+
+  it('the field is prefilled from the public url the backend reports', async () => {
+    fetchMock.mockResolvedValue(json({ code: 'c1', url: 'http://localhost:7440/login?token=t&pair=c1', loopback: true, public_url: 'http://127.0.0.1:7440' }))
+    render(<ConnectPhone />)
+    await userEvent.click(screen.getByRole('button', { name: 'Connect phone' }))
+    expect(((await screen.findByLabelText('Address the phone reaches TeamAI at')) as HTMLInputElement).value).toBe('http://127.0.0.1:7440')
+  })
+
+  it('with a public url the QR link uses it', async () => {
+    fetchMock.mockResolvedValue(json({ code: 'c1', url: 'https://box.example.ts.net/login?token=t&pair=c1', loopback: false, public_url: 'https://box.example.ts.net' }))
+    const { container } = render(<ConnectPhone />)
+    await userEvent.click(screen.getByRole('button', { name: 'Connect phone' }))
+    expect(await screen.findByText('https://box.example.ts.net/login?token=t&pair=c1')).toBeTruthy()
+    expect(container.querySelector('svg, img')).toBeTruthy()
+    expect(screen.queryByLabelText('Address the phone reaches TeamAI at')).toBeNull()
+  })
+
   it('shell_locked asks for the shell password, then makes the link', async () => {
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url === '/api/shell/unlock') return json({ unlock: 'tok-1' })

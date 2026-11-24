@@ -267,3 +267,38 @@ def test_the_recorded_ip_is_the_last_forwarded_hop(client):
     remote = RemoteClient(client, headers={"X-Forwarded-For": "198.51.100.7, 192.0.2.10"})
     remote.get("/api/workflows")
     assert client.get("/api/devices").json()[0]["ip"] == "192.0.2.10"
+
+
+# Connect phone from this machine (final review item 2): never a localhost link in the QR code.
+
+def test_pair_code_from_a_loopback_page_says_so(client):
+    r = client.post("/api/devices/pair-code", json={"base": "http://localhost:7441"})
+    assert r.status_code == 200
+    assert r.json()["loopback"] is True and r.json()["public_url"] is None
+
+
+def test_pair_code_uses_the_public_url_over_the_pages_base(client):
+    client.app.state.settings.public_url = "https://box.example.ts.net/"
+    r = client.post("/api/devices/pair-code", json={"base": "http://127.0.0.1:7440"})
+    body = r.json()
+    assert body["url"].startswith("https://box.example.ts.net/login?token=")
+    assert body["loopback"] is False and body["public_url"] == "https://box.example.ts.net/"
+
+
+def test_a_typed_base_wins_over_the_public_url(client):
+    client.app.state.settings.public_url = "http://localhost:7440"
+    r = client.post("/api/devices/pair-code", json={"base": "https://typed.example.ts.net", "typed": True})
+    assert r.json()["url"].startswith("https://typed.example.ts.net/login?token=")
+    assert r.json()["loopback"] is False
+
+
+@pytest.mark.parametrize("base", ["http://localhost", "http://127.0.0.2:7440", "http://[::1]:7440",
+                                  "http://app.localhost:7441", "http://0.0.0.0:7440"])
+def test_loopback_bases(client, base):
+    assert client.post("/api/devices/pair-code", json={"base": base}).json()["loopback"] is True
+
+
+def test_public_url_comes_from_the_environment(monkeypatch, tmp_path):
+    from app.config import Settings
+    monkeypatch.setenv("HARNESS_PUBLIC_URL", "https://box.example.ts.net")
+    assert Settings(env_file=tmp_path / ".env").public_url == "https://box.example.ts.net"

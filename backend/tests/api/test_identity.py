@@ -250,8 +250,20 @@ def test_cli_remote_url_carries_a_pair_code_from_the_backend(settings, capsys):
     main(["url", "--remote", "--base", "https://b.example.ts.net/"], settings, ask=ask)
     owner = TokenStore(settings.tokens_dir).owner_token()
     assert asked == [(f"http://127.0.0.1:{settings.port}/api/devices/pair-code", owner,
-                      {"base": "https://b.example.ts.net"})]
+                      {"base": "https://b.example.ts.net", "typed": True})]
     assert capsys.readouterr().out.strip() == "https://b.example.ts.net/login?token=r&pair=c0de"
+
+
+def test_cli_remote_url_without_base_lets_the_backend_use_its_public_url(settings, capsys):
+    asked = []
+
+    def ask(url, token, body):
+        asked.append(body)
+        return {"code": "c0de", "url": "https://box.example.ts.net/login?token=r&pair=c0de"}
+
+    main(["url", "--remote"], settings, ask=ask)
+    assert asked == [{"base": f"http://localhost:{settings.port}", "typed": False}]
+    assert capsys.readouterr().out.strip() == "https://box.example.ts.net/login?token=r&pair=c0de"
 
 
 def test_cli_owner_url_asks_no_backend(settings, capsys):

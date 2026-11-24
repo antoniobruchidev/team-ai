@@ -8,9 +8,17 @@ The phone signs in with a separate remote token (`~/.config/harness/remote_token
 
 ## The first sign-in waits for Allow
 
-A good token is not enough from a new device. The first time the phone opens the link it shows "Waiting for the owner", and Settings → Devices on a device that is already allowed (this machine's browser, say) lists it as pending. Name it and press `Allow`. The phone's page reloads by itself within a few seconds. `Deny` keeps it out.
+A good token is not enough from a new device. The first time the phone opens the link it shows "Waiting for the owner", and Settings → Devices on this machine or another allowed device lists it as pending. Name it and press `Allow`. The phone's page reloads by itself within a few seconds. `Deny` keeps it out.
 
 The quickest way in is `Connect phone` in Settings → Devices: it shows a QR code and a link that pair the phone at once, with no Allow step. The code in it works once and expires after 10 minutes. `scripts/login.sh --remote` now prints a link like that too, and it pairs at once while the backend is running.
+
+The link has to use the address the phone reaches TeamAI at. Behind `tailscale serve` the backend knows it from the proxy. On this machine's own browser (`localhost`) it does not, so set it once in `.env`:
+
+```bash
+HARNESS_PUBLIC_URL=https://<machine>.<tailnet>.ts.net
+```
+
+Without it, `Connect phone` opened at `localhost` draws no QR code and asks for the address instead. `scripts/login.sh --remote` uses `HARNESS_PUBLIC_URL` too when you give no `--base`.
 
 ## Serve the built UI through Tailscale
 

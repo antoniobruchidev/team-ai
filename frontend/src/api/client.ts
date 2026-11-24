@@ -500,8 +500,11 @@ export const devicesApi = {
   /** The new remote token, returned once. */
   rotate: () =>
     request<{ remote_token: string }>('POST', '/api/devices/rotate', undefined, unlockHeader()).then((r) => r.remote_token),
-  pairCode: (base?: string) =>
-    request<{ code: string; url: string }>('POST', '/api/devices/pair-code', base ? { base } : undefined, unlockHeader()),
+  /** `typed`: the owner typed `base`, which then wins over the backend's HARNESS_PUBLIC_URL. `loopback`
+   *  says the link only works on this machine; `public_url` is the backend's setting, to prefill with. */
+  pairCode: (base?: string, typed = false) =>
+    request<{ code: string; url: string; loopback?: boolean; public_url?: string | null }>(
+      'POST', '/api/devices/pair-code', base ? (typed ? { base, typed } : { base }) : undefined, unlockHeader()),
   /** Ends a device's shell lockout (five wrong passwords). Never one's own, from another device. */
   clearLockout: (id: string) =>
     request<{ cleared: string }>('POST', `/api/devices/${enc(id)}/clear-lockout`, undefined, unlockHeader()),

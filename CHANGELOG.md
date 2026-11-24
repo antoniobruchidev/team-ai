@@ -55,6 +55,12 @@ Notable changes to TeamAI, in plain language. The format follows
   secret a package posting to it keeps the old one until a push sends the new;
   the rotate and the package's row name the destination to paste the new
   secret into before that push.
+- Settings → Devices can pair a phone with a QR code and rotate the phone token
+  from the web.
+- scripts/login.sh --remote prints a link that pairs the phone at once.
+- HARNESS_PUBLIC_URL sets the address Connect phone's link uses; opened at
+  localhost without it, Connect phone asks for the address instead of drawing a
+  QR code the phone can't open.
 
 ### Changed
 

@@ -4,6 +4,8 @@ code. Owner only. With the shell on, Allow, pair-code and Rotate from a remote d
 unlock (spec Part 3): otherwise a locked-out device could approve new devices for more password tries."""
 
 import asyncio
+import ipaddress
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
@@ -22,6 +24,19 @@ class Named(BaseModel):
 
 class PairBody(BaseModel):
     base: str | None = Field(default=None, max_length=500)
+    typed: bool = False  # the owner typed `base` (or gave --base): it wins over public_url
+
+
+def is_loopback(base: str) -> bool:
+    """Whether a link on `base` only works on this machine: a phone could never open it."""
+    host = (urlsplit(base).hostname or "").lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_loopback or ip.is_unspecified
 
 
 def _store(request: Request):
@@ -50,10 +65,18 @@ async def list_devices(request: Request) -> list[dict]:
 
 @router.post("/pair-code", dependencies=[Depends(shell_gate)])
 async def pair_code(request: Request, body: PairBody | None = None) -> dict:
+    """The base, in order: the proxy's forwarded host, a base the owner typed, HARNESS_PUBLIC_URL,
+    the page's own address. `loopback` says the link only works on this machine (the page then
+    draws no QR code and asks for the address); `public_url` prefills that field."""
     host = request.headers.get("x-forwarded-host")
+    public = request.app.state.settings.public_url
     if host:
         scheme = request.headers.get("x-forwarded-proto") or "https"
         base = f"{scheme}://{host.split(',')[0].strip()}"
+    elif body is not None and body.base and body.typed:
+        base = body.base
+    elif public:
+        base = public
     elif body is not None and body.base:
         base = body.base
     else:
@@ -62,7 +85,8 @@ async def pair_code(request: Request, body: PairBody | None = None) -> dict:
         raise HTTPException(400, "base must be an http(s) URL")
     code = request.app.state.pair_codes.mint()
     token = request.app.state.tokens.remote_token()
-    return {"code": code, "url": f"{base.rstrip('/')}/login?token={token}&pair={code}"}
+    return {"code": code, "url": f"{base.rstrip('/')}/login?token={token}&pair={code}",
+            "loopback": is_loopback(base), "public_url": public}
 
 
 @router.post("/rotate")
