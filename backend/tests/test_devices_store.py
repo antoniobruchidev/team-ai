@@ -116,17 +116,28 @@ def test_forget_others_keeps_one(tmp_path):
     assert store.list() == []
 
 
-def test_parallel_first_requests_from_one_device_share_a_record(tmp_path):
-    clock = Clock()
-    store = _store(tmp_path, clock)
+def test_cookie_less_requests_never_share_an_id(tmp_path):
+    store = _store(tmp_path)
     a, _ = store.seen(None, "ua", None, ip="192.0.2.10")
     b, _ = store.seen(None, "ua", None, ip="192.0.2.10")
-    assert a == b and len(store.list()) == 1
-    c, _ = store.seen(None, "ua", None, ip="192.0.2.11")
-    assert c != a
+    assert a != b and len(store.list()) == 2
+    store.allow(a, "Phone")
+    assert store.seen(b, "ua", None, ip="192.0.2.10") == (b, "pending")
+    assert {r["ip"] for r in store.list()} == {"192.0.2.10"}
+
+
+def test_one_notice_for_a_burst_from_one_client(tmp_path):
+    clock = Clock()
+    store = _store(tmp_path, clock)
+    told = []
+    store.on_waiting = told.append
+    store.seen(None, "ua", None, ip="192.0.2.10")
+    store.seen(None, "ua", None, ip="192.0.2.10")
+    store.seen(None, "ua", None, ip="192.0.2.11")
+    assert [r["ip"] for r in told] == ["192.0.2.10", "192.0.2.11"]
     clock.now += 11
-    d, _ = store.seen(None, "ua", None, ip="192.0.2.10")
-    assert d != a
+    store.seen(None, "ua", None, ip="192.0.2.10")
+    assert len(told) == 3
 
 
 def test_waiting_callback_once_per_new_device(tmp_path):

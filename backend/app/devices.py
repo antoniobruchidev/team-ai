@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 PENDING, ALLOWED, DENIED = "pending", "allowed", "denied"
 RETURN_AFTER_S = 600  # a device seen again after this much silence is marked in the list
 SEEN_WRITE_S = 60  # last_seen alone is written to disk at most this often per device
-COLLAPSE_S = 10  # a page's parallel first requests share one pending record
+NOTICE_QUIET_S = 10  # a page's parallel first requests each make a record, but tell the owner once
 PENDING_CAP = 20  # pending records kept; one client that drops its cookie cannot flood the list
 PAIR_TTL_S = 600
 NAME_MAX = 60
@@ -38,7 +38,9 @@ class DeviceStore:
         self._lock = threading.Lock()
         self._devices: dict[str, dict] = self._load()
         self._written: dict[str, float] = {}  # id -> last_seen as last written
-        self._recent: dict[tuple, tuple[str, float]] = {}  # (ua, login, ip) -> (id, minted at)
+        # (ua, login, ip) -> when the owner was last told. Only the notice is deduped, never the
+        # identity: every cookie-less request gets its own fresh id.
+        self._noticed: dict[tuple, float] = {}
         self._watches: dict[str, asyncio.Event] = {}
         # Called with the new record when a device starts waiting (not for a quiet seen).
         self.on_waiting: Callable[[dict], None] | None = None
@@ -78,6 +80,8 @@ class DeviceStore:
         with self._lock:
             row = self._devices.get(device_id) if device_id else None
             if row is not None:
+                if ip:
+                    row["ip"] = ip
                 if now - row["last_seen"] > RETURN_AFTER_S:
                     row["returned_after_silence"] = True
                     row["last_seen"] = now
@@ -87,13 +91,6 @@ class DeviceStore:
                     if now - self._written.get(row["id"], 0) > SEEN_WRITE_S:
                         self._save()
                 return row["id"], row["status"]
-            key = (user_agent, tailscale_login, ip)
-            recent = self._recent.get(key)
-            if recent is not None and now - recent[1] <= COLLAPSE_S:
-                again = self._devices.get(recent[0])
-                if again is not None and again["status"] == PENDING:
-                    return again["id"], PENDING
-            self._recent = {k: v for k, v in self._recent.items() if now - v[1] <= COLLAPSE_S}
             new_id = secrets.token_urlsafe(24)
             pending = [d for d in self._devices.values() if d["status"] == PENDING]
             if len(pending) >= PENDING_CAP:  # the oldest waiting record makes room
@@ -102,11 +99,15 @@ class DeviceStore:
             created = {
                 "id": new_id, "name": "", "status": PENDING, "first_seen": now, "last_seen": now,
                 "user_agent": (user_agent or "")[:UA_MAX], "tailscale_login": tailscale_login,
-                "returned_after_silence": False,
+                "returned_after_silence": False, "ip": ip,
             }
             self._devices[new_id] = created
-            self._recent[key] = (new_id, now)
             self._save()
+            if not quiet:
+                key = (user_agent, tailscale_login, ip)
+                self._noticed = {k: t for k, t in self._noticed.items() if now - t <= NOTICE_QUIET_S}
+                quiet = key in self._noticed
+                self._noticed[key] = now
         if not quiet and self.on_waiting is not None:
             try:
                 self.on_waiting(dict(created))

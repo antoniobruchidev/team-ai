@@ -237,3 +237,33 @@ def test_telegram_line_once_per_pending_device(client, paired_fake):
     remote.get("/api/workflows")
     time.sleep(0.2)
     assert len(_device_lines(paired_fake)) == 1
+
+
+def test_two_cookie_less_clients_with_one_ua_and_ip_are_two_devices(client):
+    first, second = RemoteClient(client), RemoteClient(client)
+    first.get("/api/workflows")
+    second.get("/api/workflows")
+    assert first.device and second.device and first.device != second.device
+    assert client.post(f"/api/devices/{first.device}/allow", json={"name": "Phone"}).status_code == 200
+    assert first.get("/api/workflows").status_code == 200
+    assert second.get("/api/workflows").json()["detail"] == {"error": "device_pending"}
+
+
+def test_pair_code_login_mints_a_fresh_id_for_a_cookie_less_client(client):
+    remote_token = client.app.state.tokens.remote_token()
+    waiting = RemoteClient(client)  # same UA and IP, already pending
+    waiting.get("/api/workflows")
+    code = client.post("/api/devices/pair-code", json={"base": "https://phone.example.ts.net"}).json()["code"]
+    phone = RemoteClient(client)
+    assert phone.get(f"/login?token={remote_token}&pair={code}", follow_redirects=False).status_code == 303
+    assert phone.device and phone.device != waiting.device
+    assert phone.get("/api/workflows").status_code == 200
+    assert waiting.get("/api/workflows").json()["detail"] == {"error": "device_pending"}
+    statuses = {d["id"]: d["status"] for d in client.get("/api/devices").json()}
+    assert statuses == {phone.device: "allowed", waiting.device: "pending"}
+
+
+def test_the_recorded_ip_is_the_last_forwarded_hop(client):
+    remote = RemoteClient(client, headers={"X-Forwarded-For": "198.51.100.7, 192.0.2.10"})
+    remote.get("/api/workflows")
+    assert client.get("/api/devices").json()[0]["ip"] == "192.0.2.10"

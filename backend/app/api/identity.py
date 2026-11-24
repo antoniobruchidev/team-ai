@@ -107,7 +107,8 @@ def device_gated(conn: Request | WebSocket) -> bool:
 
 def see_device(conn: Request | WebSocket, quiet: bool = False) -> tuple[str, str]:
     """(device id, status) of the browser behind `conn`; a new browser gets a pending record."""
-    forwarded = conn.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    # The last hop is the one the proxy (tailscale serve) appended; earlier ones the client can write.
+    forwarded = conn.headers.get("x-forwarded-for", "").split(",")[-1].strip()
     ip = forwarded or (conn.client.host if conn.client else None)
     return conn.app.state.devices.seen(
         conn.cookies.get(DEVICE_COOKIE), conn.headers.get("user-agent", ""),
