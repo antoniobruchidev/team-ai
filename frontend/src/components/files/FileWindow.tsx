@@ -37,6 +37,7 @@ function Body({ slug, file }: { slug: string; file: HandedFile }) {
 export default function FileWindow({ slug, file }: { slug: string; file: HandedFile }) {
   const hide = useHanded((s) => s.hide)
   const remove = useHanded((s) => s.remove)
+  const [removeFailed, setRemoveFailed] = useState(false)
   return (
     <FloatingWindow
       title={file.title}
@@ -46,11 +47,15 @@ export default function FileWindow({ slug, file }: { slug: string; file: HandedF
       closeTitle="Back to Files"
       className="file-window"
       actions={
-        <button type="button" title="Remove from Files" onClick={() => void remove(slug, file.id).catch(() => {})}>
+        <button type="button" title="Remove from Files" onClick={() => {
+            setRemoveFailed(false)
+            remove(slug, file.id).catch(() => setRemoveFailed(true))
+          }}>
           ×
         </button>
       }
     >
+      {removeFailed && <p className="file-note" role="alert">Could not remove this file.</p>}
       <Body slug={slug} file={file} />
     </FloatingWindow>
   )

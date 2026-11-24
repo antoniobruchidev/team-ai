@@ -122,6 +122,19 @@ describe('Files', () => {
     expect(screen.queryByRole('dialog', { name: 'Title a' })).toBeNull()
   })
 
+  it('says so and keeps the file when the remove fails', async () => {
+    bodies.a = 'x'
+    await setup([file('a', 'text')])
+    fetchMock.mockImplementation(async (_url: string, init?: { method?: string }) =>
+      init?.method === 'DELETE' ? new Response('boom', { status: 500 }) : new Response('x', { status: 200 }),
+    )
+    act(() => useHanded.getState().openFile('a'))
+    await userEvent.click(await screen.findByTitle('Remove from Files'))
+    expect(await screen.findByText('Could not remove this file.')).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Title a' })).toBeInTheDocument()
+    expect(useHanded.getState().files).toHaveLength(1)
+  })
+
   it('a file_handed message adds the file on top and opens its window', async () => {
     bodies.n = 'plain'
     await setup([file('a', 'md')])
