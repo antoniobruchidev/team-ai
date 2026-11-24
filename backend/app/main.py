@@ -481,8 +481,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.state.devices.on_waiting = device_waiting
     app.state.shell_lock = ShellLock(settings.tokens_dir)
-    # Deny and Forget end that device's shell unlock (looked up at call time: tests swap the lock's clocks).
-    app.state.devices.on_forgotten = lambda device: app.state.shell_lock.end(device)
+    # Deny and Forget end that device's shell unlock (looked up at call time: tests swap the lock's clocks)
+    # and drop its desktop tabs' gesture leases at once.
+    def device_forgotten(device: str) -> None:
+        app.state.shell_lock.end(device)
+        app.state.canvas_gestures.forget_device(device)
+
+    app.state.devices.on_forgotten = device_forgotten
     for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, canvas_gestures, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices, shell, shell_lock):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.add_middleware(DeviceCutoff)  # Deny and Forget close an approved device's open sockets

@@ -91,6 +91,7 @@ async def send_voice(slug: str, request: Request) -> dict:
     if slug in busy:
         raise HTTPException(409, "a clip is already being transcribed")
     busy.add(slug)
+    holding = True  # this request's slot: once given up, its `finally` must not free a later clip's
     path: str | None = None
     form = None
     try:
@@ -123,6 +124,10 @@ async def send_voice(slug: str, request: Request) -> dict:
         if not text:
             return {"text": ""}
         if (action := parse_gesture_command(text)) is not None:
+            # Transcribed: the wait for the desktop holds no slot, so a "stop gestures" said
+            # meanwhile gets through (and cancels or replaces this start).
+            busy.discard(slug)
+            holding = False
             try:
                 status = await request.app.state.canvas_gestures.dispatch(slug, action)
             except GestureRefused as e:
@@ -143,7 +148,8 @@ async def send_voice(slug: str, request: Request) -> dict:
         request.app.state.replies.note_cause(slug, "owner")
         return {"text": text}
     finally:
-        busy.discard(slug)
+        if holding:
+            busy.discard(slug)
         if form is not None:
             await form.close()
         if path is not None:

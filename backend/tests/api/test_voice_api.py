@@ -629,3 +629,105 @@ def test_dictation_needs_the_process_that_was_live_at_upload(client):
     r = client.post("/api/workflows/flow/operator/voice", files=_clip())
     assert r.status_code == 409 and r.json()["detail"] == "the operator is not running"
     assert p.writes == []
+
+
+class SeqTranscriber(FakeTranscriber):
+    """Each clip gets the next text."""
+
+    def __init__(self, *texts):
+        super().__init__()
+        self.texts = list(texts)
+
+    async def transcribe(self, path):
+        assert path.is_file()
+        self.paths.append(path)
+        return self.texts.pop(0)
+
+
+def _post_in_thread(client, out, key):
+    t = threading.Thread(target=lambda: out.update({key: client.post("/api/workflows/flow/operator/voice",
+                                                                     files=_clip())}))
+    t.start()
+    return t
+
+
+def _until(check, timeout=10):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if (got := check()):
+            return got
+    raise AssertionError("timed out")
+
+
+def test_stop_clip_cancels_a_start_the_tab_has_not_picked_up(client):
+    from app.api.canvas_gestures import REPLACED
+
+    broker = client.app.state.canvas_gestures
+    client.app.state.transcriber = SeqTranscriber("start gestures", "stop gestures")
+    _desktop_poll(client)  # the tab is there; it does not poll again until the stop is answered
+    out = {}
+    t = _post_in_thread(client, out, "start")
+    _until(lambda: broker.waiting("flow", TAB) == "start")
+    # The busy slot was freed once the start was transcribed: the stop clip gets through.
+    r = client.post("/api/workflows/flow/operator/voice", files=_clip())
+    assert r.status_code == 200, r.text
+    assert r.json() == {"text": "stop gestures", "gesture": {"action": "stop", "status": "stopped"}}
+    t.join(10)
+    assert out["start"].status_code == 409 and out["start"].json()["detail"] == REPLACED
+    assert _desktop_poll(client) is None  # the start never reaches the tab
+    assert list(_voice_dir(client).iterdir()) == []
+    assert client.app.state.voice_busy == set()
+
+
+def test_stop_clip_replaces_a_picked_up_start(client):
+    from app.api.canvas_gestures import REPLACED
+
+    client.app.state.transcriber = SeqTranscriber("start gestures", "stop gestures")
+    _desktop_poll(client)
+    out = {}
+    t1 = _post_in_thread(client, out, "start")
+    start = _until(lambda: _desktop_poll(client))
+    assert start["action"] == "start"  # picked up, not answered: the camera may be coming on
+    t2 = _post_in_thread(client, out, "stop")
+    stop = _until(lambda: (c := _desktop_poll(client)) and c["action"] == "stop" and c)
+    assert client.post(f"/api/workflows/flow/canvas-gestures/{TAB}/ack",
+                       json={"id": stop["id"], "status": "stopped"}).status_code == 204
+    t1.join(10)
+    t2.join(10)
+    assert out["start"].status_code == 409 and out["start"].json()["detail"] == REPLACED
+    assert out["stop"].status_code == 200
+    assert out["stop"].json()["gesture"] == {"action": "stop", "status": "stopped"}
+    assert client.app.state.voice_busy == set()
+
+
+def test_a_slow_gesture_does_not_free_a_later_clips_slot(client, proc):
+    """The gesture request freed its slot early; when it ends it must not free the next clip's."""
+    gate, entered = threading.Event(), threading.Event()
+    broker = client.app.state.canvas_gestures
+    broker.ack_wait = 0.3
+    texts = ["start gestures", "ciao"]
+
+    class Mixed(FakeTranscriber):
+        async def transcribe(self, path):
+            text = texts.pop(0)
+            if text == "ciao":
+                entered.set()
+                import asyncio
+                await asyncio.get_running_loop().run_in_executor(None, gate.wait, 10)
+            return text
+
+    client.app.state.transcriber = Mixed()
+    _desktop_poll(client)
+    out = {}
+    t1 = _post_in_thread(client, out, "gesture")
+    _until(lambda: broker.waiting("flow", TAB) == "start")
+    t2 = _post_in_thread(client, out, "dictation")
+    try:
+        assert entered.wait(10)
+        t1.join(10)  # the gesture times out (504) while the dictation is still transcribing
+        assert out["gesture"].status_code == 504
+        assert "flow" in client.app.state.voice_busy
+    finally:
+        gate.set()
+        t2.join(10)
+    assert out["dictation"].status_code == 200

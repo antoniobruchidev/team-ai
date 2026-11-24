@@ -283,19 +283,98 @@ async def test_stop_with_two_idle_tabs_is_ambiguous(broker):
     assert e.value.detail == AMBIGUOUS
 
 
-async def test_storage_is_bounded(broker):
-    for i in range(broker.max_tabs):
+async def test_storage_is_bounded_per_workflow(broker):
+    for i in range(broker.max_per_slug):
         broker.poll("flow", f"tab-{i:016d}", None)
     with pytest.raises(GestureRefused) as e:
         broker.poll("flow", "tab-one-too-many-x", None)
     assert e.value.status_code == 429
+    assert broker.poll("other", "tab-one-too-many-x", None) is None  # another workflow still connects
 
 
-async def test_expired_tabs_are_swept_on_access(broker, clock):
+async def test_storage_has_a_global_ceiling(broker):
+    assert broker.max_tabs == 64 and broker.max_per_slug == 8
     for i in range(broker.max_tabs):
+        broker.poll(f"wf{i // 8}", f"tab-{i:016d}", None)
+    with pytest.raises(GestureRefused) as e:
+        broker.poll("fresh", "tab-one-too-many-x", None)
+    assert e.value.status_code == 429
+
+
+async def test_expired_tabs_make_room_first(broker, clock):
+    for i in range(broker.max_per_slug):
         broker.poll("flow", f"tab-{i:016d}", None)
     clock.now += 6
     broker.poll("flow", TAB_A, None)
+    assert broker.tab_count() == 1
+
+
+async def test_a_lapsed_lease_comes_back_with_the_tabs_session(broker, clock):
+    """Sleep or a >5 s blip: the rebuilt lease is still the holder, so stop reaches it."""
+    broker.poll("flow", TAB_A, None)
+    task, cmd = await _dispatch_until_queued(broker, "flow", "start")
+    broker.ack("flow", TAB_A, None, cmd["id"], "active")
+    await task
+    clock.now += 6
+    broker.poll("flow", TAB_A, None, session="active")
+    broker.poll("flow", TAB_B, None)
+    task, stop = await _dispatch_until_queued(broker, "flow", "stop")
+    assert stop["action"] == "stop"
+    assert broker.poll("flow", TAB_B, None) is None
+    broker.ack("flow", TAB_A, None, stop["id"], "stopped")
+    assert await task == "stopped"
+
+
+async def test_after_a_restart_the_client_session_makes_the_holder(clock):
+    fresh = GestureBroker(clock=clock)  # the backend restarted: no leases at all
+    fresh.ack_wait = 0.5
+    fresh.poll("flow", TAB_A, None, session="starting")
+    fresh.poll("flow", TAB_B, None, session="idle")
+    task, stop = await _dispatch_until_queued(fresh, "flow", "stop")
+    assert fresh.poll("flow", TAB_B, None) is None
+    fresh.ack("flow", TAB_A, None, stop["id"], "stopped")
+    assert await task == "stopped"
+
+
+async def test_an_existing_lease_keeps_the_brokers_session(broker):
+    """A picked-up start makes the tab `starting` even if its next poll still says idle."""
+    broker.poll("flow", TAB_A, None)
+    task, cmd = await _dispatch_until_queued(broker, "flow", "start")
+    broker.poll("flow", TAB_A, None, session="idle")
+    broker.ack("flow", TAB_A, None, cmd["id"], "permission_required")
+    await task
+    broker.poll("flow", TAB_B, None)
+    task, stop = await _dispatch_until_queued(broker, "flow", "stop")
+    broker.ack("flow", TAB_A, None, stop["id"], "stopped")
+    assert await task == "stopped"
+
+
+async def test_stop_goes_to_every_holder(broker):
+    broker.poll("flow", TAB_A, None, session="active")
+    broker.poll("flow", TAB_B, None, session="starting")
+    broker.poll("flow", "tab-cccccccccccccccc", None)  # idle: gets nothing
+    task = asyncio.ensure_future(broker.dispatch("flow", "stop"))
+    got = {}
+    for _ in range(100):
+        await asyncio.sleep(0)
+        for tab in (TAB_A, TAB_B):
+            if tab not in got and (cmd := broker.poll("flow", tab, None)) is not None:
+                got[tab] = cmd
+        if len(got) == 2:
+            break
+    assert {c["action"] for c in got.values()} == {"stop"}
+    assert got[TAB_A]["id"] != got[TAB_B]["id"]
+    assert broker.poll("flow", "tab-cccccccccccccccc", None) is None
+    for tab, cmd in got.items():
+        broker.ack("flow", tab, None, cmd["id"], "stopped")
+    assert await task == "stopped"
+
+
+async def test_forgetting_a_device_drops_its_leases(broker):
+    broker.poll("flow", TAB_A, "dev-1")
+    broker.poll("other", TAB_B, "dev-1")
+    broker.poll("flow", "tab-cccccccccccccccc", None)
+    broker.forget_device("dev-1")
     assert broker.tab_count() == 1
 
 
@@ -383,3 +462,26 @@ def test_ack_route_answers_a_dispatch(client):
     assert _ack(client, cmd["id"]).status_code == 204
     t.join(5)
     assert out == {"r": "active"}
+
+
+def test_poll_body_carries_the_session(client):
+    r = client.post(f"/api/workflows/flow/canvas-gestures/{TAB_A}/poll", json={"session": "active"})
+    assert r.status_code == 200 and r.json() == {"command": None}
+    for bad in ("on", "", None, 1):
+        r = client.post(f"/api/workflows/flow/canvas-gestures/{TAB_B}/poll", json={"session": bad})
+        assert r.status_code == 422, bad
+
+
+def test_deny_drops_the_devices_leases_at_once(client, allowed_remote):
+    assert _poll(allowed_remote).status_code == 200
+    _poll(client, tab=TAB_B)
+    assert client.app.state.canvas_gestures.tab_count() == 2
+    assert client.post(f"/api/devices/{allowed_remote.device}/deny").status_code == 200
+    assert client.app.state.canvas_gestures.tab_count() == 1
+    assert client.app.state.shell_lock is not None
+
+
+def test_forget_drops_the_devices_leases_at_once(client, allowed_remote):
+    assert _poll(allowed_remote).status_code == 200
+    assert client.delete(f"/api/devices/{allowed_remote.device}").status_code in (200, 204)
+    assert client.app.state.canvas_gestures.tab_count() == 0

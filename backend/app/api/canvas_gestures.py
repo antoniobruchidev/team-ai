@@ -22,11 +22,13 @@ router = APIRouter()
 
 Action = Literal["start", "stop"]
 Status = Literal["active", "stopped", "permission_required", "unavailable"]
+Session = Literal["idle", "starting", "active"]
 
 LEASE_S = 5.0  # a tab that has not polled for this long is gone
 DELIVERY_S = 3.0  # a command not picked up by then is never handed out
 ACK_WAIT_S = 8.0  # how long the phone waits for the tab's answer
-MAX_TABS = 32
+MAX_TABS = 64  # every workflow together
+MAX_PER_SLUG = 8  # one workflow: a churning client cannot lock the others out
 TAB_ID = r"^[A-Za-z0-9_-]{16,64}$"
 
 NO_TAB = "No desktop tab has this workflow open: open it on the computer and say it again."
@@ -64,7 +66,7 @@ class _Command:
 class _Tab:
     device: str | None
     expires: float
-    session: Literal["idle", "starting", "active"] = "idle"
+    session: Session = "idle"
     pending: _Command | None = None
     last_id: str | None = None  # the last command handed out: later acks still update the session
 
@@ -80,7 +82,8 @@ class GestureBroker:
     def __init__(self, clock: Callable[[], float] = time.monotonic):
         self._clock = clock
         self._tabs: dict[tuple[str, str], _Tab] = {}
-        self.lease, self.delivery, self.ack_wait, self.max_tabs = LEASE_S, DELIVERY_S, ACK_WAIT_S, MAX_TABS
+        self.lease, self.delivery, self.ack_wait = LEASE_S, DELIVERY_S, ACK_WAIT_S
+        self.max_tabs, self.max_per_slug = MAX_TABS, MAX_PER_SLUG
 
     def tab_count(self) -> int:
         self._sweep()
@@ -88,14 +91,21 @@ class GestureBroker:
 
     # --- desktop side --------------------------------------------------------------------------
 
-    def poll(self, slug: str, tab_id: str, device: str | None) -> dict | None:
-        """Refresh the tab's lease; the command waiting for it, if any (the same one until acked)."""
-        self._sweep()
+    def waiting(self, slug: str, tab_id: str) -> Action | None:
+        """The action of the command waiting for this tab, if any (handed out or not)."""
+        tab = self._tabs.get((slug, tab_id))
+        return tab.pending.action if tab is not None and tab.pending is not None else None
+
+    def poll(self, slug: str, tab_id: str, device: str | None, session: Session = "idle") -> dict | None:
+        """Refresh the tab's lease; the command waiting for it, if any (the same one until acked).
+        `session` is the tab's own camera state: a new lease (first poll, or after a lapse or a
+        backend restart) starts from it, so a tab whose camera is on is still the one stop reaches."""
+        self._sweep()  # expired leases go first, so they make room
         tab = self._tabs.get((slug, tab_id))
         if tab is None:
-            if len(self._tabs) >= self.max_tabs:
+            if len(self._tabs) >= self.max_tabs or len(self._live(slug)) >= self.max_per_slug:
                 raise GestureRefused(429, "too many desktop tabs are connected")
-            tab = self._tabs[(slug, tab_id)] = _Tab(device, 0.0)
+            tab = self._tabs[(slug, tab_id)] = _Tab(device, 0.0, session)
         self._own(tab, device)
         now = self._clock()
         tab.expires = now + self.lease
@@ -132,38 +142,62 @@ class GestureBroker:
         self._own(tab, device)
         self._drop((slug, tab_id))
 
+    def forget_device(self, device: str) -> None:
+        """A device denied or forgotten: its tabs are gone now, not when their leases run out."""
+        for key in [k for k, t in self._tabs.items() if t.device == device]:
+            self._drop(key)
+
     # --- phone side ----------------------------------------------------------------------------
 
     async def dispatch(self, slug: str, action: Action) -> Status:
-        """Hand `action` to the one tab it is for and wait (bounded) for that tab's answer."""
+        """Hand `action` to the tab(s) it is for and wait (bounded) for their answer. A start goes
+        to the one tab with the workflow open; a stop goes to every tab whose camera is (or may be
+        coming) on, else to the one tab."""
         self._sweep()
-        live = [t for (s, _), t in self._tabs.items() if s == slug]
+        live = self._live(slug)
         if action == "start":
-            tab = self._only(live)
+            targets = [self._only(live)]
         else:
             holders = [t for t in live if t.session != "idle" or (t.pending and t.pending.action == "start")]
-            tab = holders[0] if holders else self._only(live)
-            if tab.pending and tab.pending.action == "start" and not tab.pending.picked.is_set():
-                start, tab.pending = tab.pending, None
-                _settle(start, ("refused", 409, REPLACED))
-                if tab.session == "idle":  # it never started: nothing to stop
-                    return "stopped"
-        if tab.pending is not None:
-            _settle(tab.pending, ("refused", 409, REPLACED))
+            targets = []
+            for tab in holders:
+                if tab.pending and tab.pending.action == "start" and not tab.pending.picked.is_set():
+                    start, tab.pending = tab.pending, None
+                    _settle(start, ("refused", 409, REPLACED))
+                    if tab.session == "idle":  # it never started: nothing to stop there
+                        continue
+                targets.append(tab)
+            if not holders:
+                targets = [self._only(live)]
+            elif not targets:
+                return "stopped"
         loop = asyncio.get_running_loop()
-        cmd = _Command(secrets.token_urlsafe(12), action, self._clock() + self.delivery, loop.create_future())
-        tab.pending = cmd
+        sent: list[tuple[_Tab, _Command]] = []
+        for tab in targets:
+            if tab.pending is not None:
+                _settle(tab.pending, ("refused", 409, REPLACED))
+            cmd = _Command(secrets.token_urlsafe(12), action, self._clock() + self.delivery, loop.create_future())
+            tab.pending = cmd
+            sent.append((tab, cmd))
         try:
-            done, _ = await asyncio.wait({cmd.outcome}, timeout=self.ack_wait)
+            await asyncio.wait({cmd.outcome for _, cmd in sent}, timeout=self.ack_wait)
         finally:
-            if tab.pending is cmd:
-                tab.pending = None
-        if not done:
-            raise GestureRefused(504, NO_ANSWER if cmd.picked.is_set() else NOT_PICKED)
-        result = cmd.outcome.result()
-        if result[0] == "refused":
-            raise GestureRefused(result[1], result[2])
-        return result[1]
+            for tab, cmd in sent:
+                if tab.pending is cmd:
+                    tab.pending = None
+        answers: list[Status] = []
+        refusal: GestureRefused | None = None
+        for _, cmd in sent:
+            if not cmd.outcome.done():
+                refusal = refusal or GestureRefused(504, NO_ANSWER if cmd.picked.is_set() else NOT_PICKED)
+            elif (result := cmd.outcome.result())[0] == "refused":
+                refusal = refusal or GestureRefused(result[1], result[2])
+            else:
+                answers.append(result[1])
+        if refusal is not None:
+            raise refusal
+        # Several stops: "stopped" only when every tab says so; otherwise the first other answer.
+        return next((a for a in answers if a != "stopped"), answers[0])
 
     # --- internals -----------------------------------------------------------------------------
 
@@ -194,8 +228,11 @@ class GestureBroker:
                 cmd, tab.pending = tab.pending, None
                 _settle(cmd, ("refused", 504, NOT_PICKED))
 
+    def _live(self, slug: str) -> list[_Tab]:
+        return [t for (s, _), t in self._tabs.items() if s == slug]
+
     def _cancel_ambiguous_starts(self, slug: str) -> None:
-        live = [t for (s, _), t in self._tabs.items() if s == slug]
+        live = self._live(slug)
         if len(live) < 2:
             return
         for tab in live:
@@ -208,6 +245,10 @@ class GestureBroker:
 # --- routes ------------------------------------------------------------------------------------
 
 TabId = Path(pattern=TAB_ID)
+
+
+class PollRequest(BaseModel):
+    session: Session = "idle"
 
 
 class AckRequest(BaseModel):
@@ -224,9 +265,12 @@ def _refused(e: GestureRefused) -> HTTPException:
 
 
 @router.post("/workflows/{slug}/canvas-gestures/{tab_id}/poll")
-async def poll(slug: str, request: Request, tab_id: str = TabId, p: Principal = Depends(require_owner)) -> dict:
+async def poll(slug: str, request: Request, body: PollRequest | None = None, tab_id: str = TabId,
+               p: Principal = Depends(require_owner)) -> dict:
+    """Body `{"session": "idle"|"starting"|"active"}` (optional, default idle): the tab's camera state."""
+    session = body.session if body is not None else "idle"
     try:
-        return {"command": _broker(request).poll(slug, tab_id, p.device)}
+        return {"command": _broker(request).poll(slug, tab_id, p.device, session)}
     except GestureRefused as e:
         raise _refused(e) from None
 
