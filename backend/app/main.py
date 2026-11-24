@@ -78,6 +78,8 @@ from app.tokens import TokenStore
 from app.voice.transcriber import Transcriber
 
 log = logging.getLogger(__name__)
+# On the SPA's index.html (and in Vite dev): what the app's frames may load or navigate to.
+SPA_CSP = "frame-src 'self' blob: data:"
 
 
 async def _cancel(task: asyncio.Task | None) -> None:
@@ -510,9 +512,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if path.split("/", 1)[0] in ("api", "ws"):
                 raise HTTPException(status_code=404)
             candidate = (dist / path).resolve()
-            if path and candidate.is_file() and candidate.is_relative_to(dist):
+            if path and candidate.is_file() and candidate.is_relative_to(dist) and candidate != index:
                 return FileResponse(candidate)
-            return FileResponse(index)
+            # The app's frames (a Display page, a handed HTML file) are srcdoc: a page in one that
+            # navigates its frame (meta refresh, location=) cannot load anything from the network.
+            return FileResponse(index, headers={"Content-Security-Policy": SPA_CSP})
 
     return app
 
