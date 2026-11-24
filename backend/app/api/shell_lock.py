@@ -3,12 +3,13 @@ password, locks again, and reads where it stands. Owner only; this machine never
 
 import asyncio
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from app.api.identity import Principal, from_this_machine, require_owner
 from app.shell.lock import (
-    CountersCorrupt, CountersUnwritable, HostLimit, LockedOut, Locked, NoPassword, shell_allowed,
+    UNLOCK_HEADER, UNLOCK_QUERY, CountersCorrupt, CountersUnwritable, HostLimit, LockedOut, Locked, NoPassword,
+    shell_allowed,
 )
 
 router = APIRouter(prefix="/shell", dependencies=[Depends(require_owner)])
@@ -49,11 +50,15 @@ async def unlock(request: Request, body: UnlockBody, p: Principal = Depends(requ
     return {"unlock": token}
 
 
-@router.post("/lock")
-async def lock(request: Request, p: Principal = Depends(require_owner)) -> dict:
-    if p.device is not None:
-        request.app.state.shell_lock.end(p.device)
-    return {"unlocked": False}
+@router.post("/lock", status_code=204)
+async def lock(request: Request, p: Principal = Depends(require_owner)) -> Response:
+    """Ends the unlock of the tab that sent it: the `X-Shell-Unlock` header, or `?unlock=` from a
+    pagehide beacon, which cannot set headers (uvicorn's log masks it). No token ends nothing: the
+    device's other tabs keep theirs."""
+    token = request.headers.get(UNLOCK_HEADER) or request.query_params.get(UNLOCK_QUERY)
+    if p.device is not None and token:
+        request.app.state.shell_lock.end(p.device, token)
+    return Response(status_code=204)
 
 
 @router.get("/state")

@@ -232,3 +232,41 @@ def test_cli_clear_removes_the_file(tmp_path, monkeypatch):
     _cli(tmp_path, monkeypatch, [PW, PW])
     assert _cli(tmp_path, monkeypatch, [], ["--clear"]) == 0
     assert not (tmp_path / PASSWORD_FILE).exists()
+
+
+# Several tabs on one device (final review item 3).
+
+def test_two_tabs_on_one_device_both_hold(lock):
+    a, b = lock.unlock("dev-a", PW), lock.unlock("dev-a", PW)
+    assert a != b and lock.check("dev-a", a) and lock.check("dev-a", b)
+
+
+def test_ending_one_token_leaves_the_others(lock):
+    a, b = lock.unlock("dev-a", PW), lock.unlock("dev-a", PW)
+    lock.end("dev-a", a)
+    assert not lock.check("dev-a", a) and lock.check("dev-a", b)
+    lock.end("dev-a", "not a token")
+    assert lock.check("dev-a", b)
+
+
+def test_ending_the_device_ends_every_tab(lock):
+    a, b = lock.unlock("dev-a", PW), lock.unlock("dev-a", PW)
+    other = lock.unlock("dev-b", PW)
+    lock.end("dev-a")
+    assert not lock.check("dev-a", a) and not lock.check("dev-a", b) and lock.check("dev-b", other)
+
+
+def test_the_sixth_unlock_drops_the_oldest(lock):
+    assert lock_mod.MAX_UNLOCKS == 5
+    tokens = [lock.unlock("dev-a", PW) for _ in range(6)]
+    assert not lock.check("dev-a", tokens[0])
+    assert all(lock.check("dev-a", t) for t in tokens[1:])
+
+
+def test_an_idle_tab_ends_alone(lock, clocks):
+    _, mono = clocks
+    a = lock.unlock("dev-a", PW)
+    mono.t += 400
+    b = lock.unlock("dev-a", PW)
+    mono.t += 300  # a idle 700 s, b 300 s
+    assert not lock.check("dev-a", a) and lock.check("dev-a", b)

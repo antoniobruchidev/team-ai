@@ -1,9 +1,10 @@
 """The shell lock (spec Part 3, "The lock"), the same rules as eyeball's terminal lock.
 
 This machine's browser never asks. Every other device unlocks with the shell password, a second
-secret on top of the owner sign-in and the device Allow. An unlock is an in-memory token per device
-that ends after IDLE_S without activity, on Lock, on Forget, and whenever the password is set,
-changed or cleared (also from the command line, while the backend runs).
+secret on top of the owner sign-in and the device Allow. An unlock is an in-memory token per tab (up
+to MAX_UNLOCKS per device, the oldest dropped first) that ends after IDLE_S without activity or on
+that tab's Lock; every one of a device's tokens ends on Forget or Deny, and every token whenever the
+password is set, changed or cleared (also from the command line, while the backend runs).
 
 Wrong passwords count, on disk so they survive restarts: DEVICE_MAX per device locks it out until
 the lockout is cleared from this machine or another unlocked device; more than HOST_MAX across the
@@ -35,6 +36,7 @@ FAILURES_FILE = "shell_unlock_failures.json"
 MIN_LENGTH = 8
 IDLE_S = 600
 DEVICE_MAX = 5
+MAX_UNLOCKS = 5  # per device: one per tab; a sixth drops the oldest
 HOST_MAX = 20  # more than this many wrong passwords in the window refuses every remote unlock
 HOST_WINDOW_S = 3600
 UNLOCK_HEADER = "x-shell-unlock"
@@ -114,8 +116,9 @@ class ShellLock:
         self._mono = mono  # idle timers: in memory only
         self._lock = threading.Lock()  # the unlocks; never held across scrypt
         self._tries = threading.Lock()  # one try at a time, so parallel tries cannot race the counters
-        # device id -> (unlock token, last activity, the password hash it was unlocked under)
-        self._unlocks: dict[str, tuple[str, float, str]] = {}
+        # device id -> {unlock token: (last activity, the password hash it was unlocked under)},
+        # oldest first
+        self._unlocks: dict[str, dict[str, tuple[float, str]]] = {}
 
     # The password.
 
@@ -205,7 +208,10 @@ class ShellLock:
                 pass  # the password was right; the try stays counted, which errs on the safe side
             token = secrets.token_urlsafe(32)
             with self._lock:
-                self._unlocks[device_id] = (token, self._mono(), stored)
+                held = self._unlocks.setdefault(device_id, {})
+                held[token] = (self._mono(), stored)
+                while len(held) > MAX_UNLOCKS:
+                    del held[next(iter(held))]
             return token
 
     def check(self, device_id: str | None, unlock_token: str | None, refresh: bool = True) -> bool:
@@ -213,26 +219,38 @@ class ShellLock:
         if not device_id or not unlock_token:
             return False
         stored = self._stored()
+        now = self._mono()
         with self._lock:
             held = self._unlocks.get(device_id)
-            if held is None:
+            if not held:
                 return False
-            token, last, under = held
-            if self._mono() - last > IDLE_S or under != stored:
-                del self._unlocks[device_id]  # idle, or the password changed since
-                return False
-            if not hmac.compare_digest(token.encode(), unlock_token.encode()):
+            for token, (last, under) in list(held.items()):
+                if now - last > IDLE_S or under != stored:
+                    del held[token]  # idle, or the password changed since
+            match = next((t for t in held if hmac.compare_digest(t.encode(), unlock_token.encode())), None)
+            if not held:
+                del self._unlocks[device_id]
+            if match is None:
                 return False
             if refresh:
-                self._unlocks[device_id] = (token, self._mono(), under)
+                held[match] = (now, held[match][1])
             return True
 
     def touch(self, device_id: str, unlock_token: str) -> None:
         self.check(device_id, unlock_token)
 
-    def end(self, device_id: str) -> None:
+    def end(self, device_id: str, unlock_token: str | None = None) -> None:
+        """Ends one tab's unlock, or with no token every one of the device's (Forget, Deny)."""
         with self._lock:
-            self._unlocks.pop(device_id, None)
+            if unlock_token is None:
+                self._unlocks.pop(device_id, None)
+                return
+            held = self._unlocks.get(device_id, {})
+            for token in list(held):
+                if hmac.compare_digest(token.encode(), unlock_token.encode()):
+                    del held[token]
+            if not held:
+                self._unlocks.pop(device_id, None)
 
     def clear_lockout(self, device_id: str) -> None:
         """Takes the try lock, which an unlock holds across scrypt: call it in a thread."""

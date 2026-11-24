@@ -275,7 +275,7 @@ describe('Shell windows', () => {
     await waitFor(() => expect(shellSockets()).toHaveLength(1))
     await userEvent.click(screen.getByRole('button', { name: 'Lock' }))
     expect(useShell.getState().unlock).toBeNull()
-    expect(fetchMock.mock.calls.some((c) => c[0] === '/api/shell/lock' && c[1]?.method === 'POST')).toBe(true)
+    expect(fetchMock.mock.calls.some((c) => c[0] === '/api/shell/lock' && c[1]?.method === 'POST' && c[1]?.headers?.['X-Shell-Unlock'] === 'tok-1')).toBe(true)
     expect(await screen.findByText('Locked')).toBeTruthy()
     expect(shellSockets()[0].close).toHaveBeenCalled()
   })
@@ -334,11 +334,28 @@ describe('Shell windows', () => {
       await vi.advanceTimersByTimeAsync(1_000)
     })
     expect(useShell.getState().unlock).toBeNull()
-    expect(fetchMock.mock.calls.some((c) => c[0] === '/api/shell/lock' && c[1]?.method === 'POST')).toBe(true)
+    expect(fetchMock.mock.calls.some((c) => c[0] === '/api/shell/lock' && c[1]?.method === 'POST' && c[1]?.headers?.['X-Shell-Unlock'] === 'tok-1')).toBe(true)
     expect(shellSockets()[0].close).toHaveBeenCalled()
     hidden.mockRestore()
     vi.useRealTimers()
     expect(await screen.findByText('Locked')).toBeTruthy()
+  })
+
+  it('pagehide sends a beacon that ends this tab\'s unlock on the server', async () => {
+    useShell.setState({ unlock: 'tok/1+' })
+    const beacon = vi.fn(() => true)
+    Object.defineProperty(navigator, 'sendBeacon', { value: beacon, configurable: true })
+    function Probe() {
+      useShellAutoLock()
+      return null
+    }
+    render(<Probe />)
+    window.dispatchEvent(new Event('pagehide'))
+    expect(beacon).toHaveBeenCalledWith('/api/shell/lock?unlock=tok%2F1%2B')
+    beacon.mockClear()
+    useShell.setState({ unlock: null })
+    window.dispatchEvent(new Event('pagehide'))
+    expect(beacon).not.toHaveBeenCalled()
   })
 
   it('back before 30 s keeps the unlock', async () => {

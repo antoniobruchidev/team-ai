@@ -102,7 +102,7 @@ def test_remote_state_unlock_and_lock(shell):
     token = _unlock(phone).json()["unlock"]
     hdr = {"X-Shell-Unlock": token}
     assert phone.get("/api/shell/state", headers=hdr).json()["unlocked"] is True
-    assert phone.post("/api/shell/lock", headers=hdr).status_code == 200
+    assert phone.post("/api/shell/lock", headers=hdr).status_code == 204
     assert phone.get("/api/shell/state", headers=hdr).json()["unlocked"] is False
 
 
@@ -240,3 +240,40 @@ def test_deny_ends_the_unlock(shell):
     lock = shell.app.state.shell_lock
     assert shell.post(f"/api/devices/{phone.device}/deny").status_code == 200
     assert not lock.check(phone.device, token)
+
+
+# Several tabs on one device (final review item 3).
+
+def test_lock_ends_only_the_tab_that_sent_it(shell):
+    phone = _remote(shell)
+    lock = shell.app.state.shell_lock
+    a, b = _unlock(phone).json()["unlock"], _unlock(phone).json()["unlock"]
+    assert phone.get("/api/shell/state", headers={"X-Shell-Unlock": a}).json()["unlocked"] is True
+    assert phone.get("/api/shell/state", headers={"X-Shell-Unlock": b}).json()["unlocked"] is True
+    assert phone.post("/api/shell/lock", headers={"X-Shell-Unlock": a}).status_code == 204
+    assert not lock.check(phone.device, a) and lock.check(phone.device, b)
+
+
+def test_lock_without_a_token_ends_nothing(shell):
+    phone = _remote(shell)
+    a = _unlock(phone).json()["unlock"]
+    r = phone.post("/api/shell/lock")
+    assert r.status_code == 204
+    assert shell.app.state.shell_lock.check(phone.device, a)
+
+
+def test_lock_by_beacon_reads_the_query(shell):
+    """sendBeacon on pagehide cannot set headers: the token rides in ?unlock=."""
+    phone = _remote(shell)
+    a, b = _unlock(phone).json()["unlock"], _unlock(phone).json()["unlock"]
+    assert phone.post(f"/api/shell/lock?unlock={a}").status_code == 204
+    lock = shell.app.state.shell_lock
+    assert not lock.check(phone.device, a) and lock.check(phone.device, b)
+
+
+def test_forget_ends_every_tab_of_the_device(shell):
+    phone = _remote(shell)
+    lock = shell.app.state.shell_lock
+    a, b = _unlock(phone).json()["unlock"], _unlock(phone).json()["unlock"]
+    assert shell.delete(f"/api/devices/{phone.device}").status_code == 204
+    assert not lock.check(phone.device, a) and not lock.check(phone.device, b)

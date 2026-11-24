@@ -66,7 +66,8 @@ export default function ShellUnlock({ onUnlocked }: { onUnlocked?: () => void })
 
 const HIDDEN_LOCK_MS = 30_000
 
-/** The page hidden for 30 s ends this device's unlock, here and on the server. Mounted once, by App. */
+/** The page hidden for 30 s ends this tab's unlock, here and on the server; leaving the page ends it
+ *  on the server. Mounted once, by App. */
 export function useShellAutoLock() {
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null
@@ -79,11 +80,20 @@ export function useShellAutoLock() {
         const { unlock, setUnlock } = useShell.getState()
         if (unlock === null) return
         setUnlock(null)
-        void shellApi.lock().catch(() => {})
+        void shellApi.lock(unlock).catch(() => {})
       }, HIDDEN_LOCK_MS)
     }
+    // A reload or a closed tab: the server ends this tab's unlock now rather than after 10 minutes
+    // idle. A beacon cannot set headers, so the token rides in the query (masked in the server log).
+    const onHide = () => {
+      const { unlock } = useShell.getState()
+      if (unlock === null || typeof navigator.sendBeacon !== 'function') return
+      navigator.sendBeacon(`/api/shell/lock?unlock=${encodeURIComponent(unlock)}`)
+    }
     document.addEventListener('visibilitychange', onChange)
+    window.addEventListener('pagehide', onHide)
     return () => {
+      window.removeEventListener('pagehide', onHide)
       document.removeEventListener('visibilitychange', onChange)
       if (timer !== null) clearTimeout(timer)
     }

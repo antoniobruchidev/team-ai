@@ -515,7 +515,9 @@ export const shellApi = {
   state: () => request<ShellStatus>('GET', '/api/shell/state'),
   unlock: (password: string) =>
     request<{ unlock: string }>('POST', '/api/shell/unlock', { password }).then((r) => r.unlock),
-  lock: () => request<{ unlocked: boolean }>('POST', '/api/shell/lock'),
+  /** Ends this tab's unlock on the server; the device's other tabs keep theirs. */
+  lock: (unlock: string | null) =>
+    request<void>('POST', '/api/shell/lock', undefined, unlock ? { 'X-Shell-Unlock': unlock } : undefined),
   list: (slug: string) => request<Handoff[]>('GET', `/api/workflows/${enc(slug)}/shell`, undefined, unlockHeader()),
   get: (slug: string, id: string) =>
     request<Handoff>('GET', `/api/workflows/${enc(slug)}/shell/${enc(id)}`, undefined, unlockHeader()),

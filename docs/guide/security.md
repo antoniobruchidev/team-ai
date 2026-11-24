@@ -43,7 +43,7 @@ When shell handoffs are on (`HARNESS_SHELL_HANDOFF=1`), the Operator can hand yo
 
 On a remote device these need the unlock: seeing a waiting command, running or cancelling it, closing its window, and attaching to its terminal. While the shell is on, so do `Allow` on a pending device, `Connect phone` and `Rotate phone token`: otherwise a locked-out device could approve a new device to get more tries.
 
-- The unlock lives in the page's memory only. It ends after 10 minutes without shell activity, on a page reload, when the page is hidden for 30 seconds, on the window's `Lock` button, when the device is forgotten (Rotate forgets every other device), when the password is set, changed or cleared, and on a restart.
+- The page keeps the unlock in memory only; the server drops it after 10 minutes idle, on Lock, on Forget or Deny, or on a password change. It also ends when the page is reloaded or closed (the page tells the server as it goes), when the page is hidden for 30 seconds, when Rotate forgets every other device, when the password is cleared, and on a restart. Each tab unlocks on its own: `Lock` in one tab leaves the device's other tabs unlocked, and Forget or Deny ends them all.
 - Five wrong passwords lock a device out. Clear it with `Clear lockout` in Settings → Devices, from this machine or another unlocked device; a device cannot clear its own. More than 20 wrong passwords in an hour across the whole machine refuse every remote unlock.
 - With no password set, remote devices are refused, not let in.
 

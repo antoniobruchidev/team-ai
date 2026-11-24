@@ -120,8 +120,9 @@ export function ShellWindow({ slug, h }: { slug: string; h: Handoff }) {
   }
 
   const lockNow = async () => {
+    const token = useShell.getState().unlock
     useShell.getState().setUnlock(null)
-    await shellApi.lock().catch(() => {})
+    await shellApi.lock(token).catch(() => {})
   }
 
   const marker = endMarker(h)
