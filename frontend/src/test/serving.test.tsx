@@ -8,7 +8,10 @@ vi.mock('../components/Tickets', () => ({ default: () => null }))
 vi.mock('../components/SandboxNotice', () => ({ default: () => null }))
 vi.mock('../components/WorkflowPicker', () => ({ default: () => null }))
 
-vi.mock('../api/ws', () => ({ connectRun: vi.fn(() => ({ close: vi.fn() })) }))
+vi.mock('../api/ws', () => ({
+  connectRun: vi.fn(() => ({ close: vi.fn() })),
+  connectHanded: vi.fn(() => ({ close: vi.fn() })),
+}))
 
 import { act } from '@testing-library/react'
 import { connectRun } from '../api/ws'
