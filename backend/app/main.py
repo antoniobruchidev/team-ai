@@ -4,13 +4,14 @@ import os
 import time
 from contextlib import asynccontextmanager
 from functools import partial
+from pathlib import Path
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agent, agent_profiles, agent_steps, boxes, build, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, shell_lock, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
+from app.api import agent, agent_profiles, agent_steps, boxes, build, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, shell, shell_lock, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
 from app.api.identity import DeviceCutoff, principal
 from app.deployer.ops import Deployer
 from app.deployer.proposals import kinds as deploy_kinds
@@ -71,6 +72,7 @@ from app.store.secrets import SecretStore
 from app.store.destinations import DestinationStore
 from app.store.webhook_secrets import WebhookSecrets
 from app.store.workflows import WorkflowStore
+from app.shell.handoffs import HandoffService
 from app.shell.lock import ShellLock
 from app.tokens import TokenStore
 from app.voice.transcriber import Transcriber
@@ -154,6 +156,9 @@ async def lifespan(app: FastAPI):
         manager.code_gate = gate
         app.state.run_manager = manager
         app.state.wake = wake
+        # Commands the Operator hands the owner run as the backend's OS user, in its home.
+        app.state.shell_handoffs = HandoffService(Launcher(), wake, app.state.workflow_bus, Path.home(),
+                                                  on=lambda: bool(app.state.settings.shell_handoff))
         app.state.telegram = TelegramService(settings, run_store)
         app.state.replies = ReplyService(app.state.workflow_bus, app.state.telegram)
         app.state.operator = OperatorService(settings, app.state.tokens, run_store, Launcher(),
@@ -348,6 +353,7 @@ async def lifespan(app: FastAPI):
         pods_timer: asyncio.Task | None = None
         box_flush: asyncio.Task | None = None
         health_watch: asyncio.Task | None = None
+        shell_expiry: asyncio.Task | None = None
 
         async def pods_lifecycle():
             # The sweep runs in the background: RunPod being slow or down must not hold up startup.
@@ -359,6 +365,7 @@ async def lifespan(app: FastAPI):
 
         try:
             resend = asyncio.create_task(wake.run_resend_loop())
+            shell_expiry = asyncio.create_task(app.state.shell_handoffs.run_expire_loop())
             box_flush = asyncio.create_task(box_wakes.run_flush_loop())
             timer = asyncio.create_task(escalations.run_loop())
             health_watch = asyncio.create_task(app.state.package_health.run_loop())
@@ -395,6 +402,8 @@ async def lifespan(app: FastAPI):
             await tester.close()
             await escalations.close()
             await app.state.telegram.stop()
+            await _cancel(shell_expiry)
+            await app.state.shell_handoffs.shutdown()  # every handed-over command ends with the backend
             await _cancel(resend)
             await _cancel(box_flush)
     finally:
@@ -464,11 +473,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.shell_lock = ShellLock(settings.tokens_dir)
     # Deny and Forget end that device's shell unlock (looked up at call time: tests swap the lock's clocks).
     app.state.devices.on_forgotten = lambda device: app.state.shell_lock.end(device)
-    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices, shell_lock):
+    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices, shell, shell_lock):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.add_middleware(DeviceCutoff)  # Deny and Forget close an approved device's open sockets
     app.include_router(ws.router)
     app.include_router(operator.ws_router)
+    app.include_router(shell.ws_router)
     app.include_router(login.router)
     app.include_router(hooks.router)  # no token: the signature is a post's identity
     app.include_router(package_health.router)  # no token: the signature is a post's identity

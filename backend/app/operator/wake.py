@@ -9,7 +9,7 @@ import time
 from typing import TYPE_CHECKING, Any, Callable
 
 from app.nodes.builtin.operator import (  # noqa: F401
-    AGENT_STEP, BOX, DEPLOY, GUARD, INFO_PORTS, PACKAGE, PROPOSAL, RUN_END, STEP_PORTS, TELEGRAM, TEST_END, TICKET, WAITING_INPUT,
+    AGENT_STEP, BOX, DEPLOY, GUARD, INFO_PORTS, PACKAGE, PROPOSAL, RUN_END, SHELL, STEP_PORTS, TELEGRAM, TEST_END, TICKET, WAITING_INPUT,
 )
 from app.agents.definitions import _line
 from app.store.bus import Bus
@@ -146,6 +146,14 @@ def _message(row: dict, mode: str, more: int) -> dict:
             f"{what} Mode: {mode}. {more} more queued.\n"
             f"{note}Informational: there is nothing to emit or mark done for it."
         )
+    elif port == SHELL:
+        value = json.loads(row["value_json"])
+        how = value["state"] + (f", exit {value['exit']}" if value.get("exit") is not None else "")
+        content = (
+            f"Your command for the owner ended: {how} (handoff {value['handoff_id']}). Read its last lines "
+            f"with get_shell_command. Mode: {mode}. {more} more queued.\n"
+            "Informational: there is nothing to emit or mark done for it."
+        )
     elif port == AGENT_STEP:
         value = json.loads(row["value_json"])
         content = (
@@ -172,6 +180,8 @@ def _message(row: dict, mode: str, more: int) -> dict:
         raw["instance"] = json.loads(row["value_json"])["instance"]
     elif port == DEPLOY:
         raw["server"] = json.loads(row["value_json"])["server"]
+    elif port == SHELL:
+        raw["handoff_id"] = json.loads(row["value_json"])["handoff_id"]
     meta = {k: str(v) for k, v in raw.items() if v is not None}
     return {"type": "wake", "id": row["id"], "content": content, "meta": meta}
 
