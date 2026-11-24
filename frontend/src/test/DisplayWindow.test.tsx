@@ -91,6 +91,25 @@ describe('Display windows', () => {
     expect(api.blob).toHaveBeenCalledWith('r1', 'b1')
   })
 
+  it('shows the markdown first, then the html frame', async () => {
+    vi.mocked(api.nodeLastRun).mockResolvedValue(lastRun('# Hi', { inputs: { markdown: '# Hi', html: { $blob: 'h1', preview: '<p>', size: 9 } } }))
+    vi.mocked(api.blob).mockResolvedValue({ value: '<p>page</p>' })
+    act(() => useWindows.getState().openDisplay('d1'))
+    render(<DisplayWindows />)
+    const heading = await screen.findByRole('heading', { name: 'Hi' })
+    const frame = await screen.findByTitle('Report')
+    expect(frame.getAttribute('srcdoc')).toContain('<p>page</p>')
+    expect(heading.compareDocumentPosition(frame) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('shows an html-only value as a frame, not as nothing to show', async () => {
+    vi.mocked(api.nodeLastRun).mockResolvedValue(lastRun(null, { inputs: { html: '<p>only</p>' } }))
+    act(() => useWindows.getState().openDisplay('d1'))
+    render(<DisplayWindows />)
+    expect((await screen.findByTitle('Report')).getAttribute('srcdoc')).toContain('<p>only</p>')
+    expect(screen.queryByText(/Nothing to show yet/)).toBeNull()
+  })
+
   it('shows a non-string value as JSON instead of crashing', async () => {
     vi.mocked(api.nodeLastRun).mockResolvedValue(lastRun({ a: 1 }))
     act(() => useWindows.getState().openDisplay('d1'))

@@ -45,13 +45,13 @@ _ARG_SCHEMA = {
 }
 
 
-def _arg_schema(free: list[Port], descriptions: dict[str, str]) -> dict:
+def _arg_schema(free: list[Port], descriptions: dict[str, str], optional: tuple[str, ...] = ()) -> dict:
     props = {
         p.name: {**_ARG_SCHEMA.get(p.type, {}),
                  **({"description": descriptions[p.name]} if descriptions.get(p.name) else {})}
         for p in free
     }
-    return {"type": "object", "properties": props, "required": [p.name for p in free if p.required]}
+    return {"type": "object", "properties": props, "required": [p.name for p in free if p.required and p.name not in optional]}
 
 
 SPEND_BAD_QUANTITY = "spend refused: quantity must be a finite number ≥ 0"
@@ -387,7 +387,7 @@ class NodeContext:
             said = node_type.input_descriptions()
             lines = [f"- {p.name}: {said[p.name]}" for p in free if said.get(p.name)]
             description = node_type.description + ("\n\nInputs:\n" + "\n".join(lines) if lines else "")
-            specs.append(ToolSpec(name=name, description=description, input_schema=_arg_schema(free, said)))
+            specs.append(ToolSpec(name=name, description=description, input_schema=_arg_schema(free, said, node_type.tool_optional)))
         return specs
 
     async def call_tool(self, name: str, arguments: dict) -> dict:

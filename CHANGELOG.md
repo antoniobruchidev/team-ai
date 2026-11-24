@@ -8,6 +8,8 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Added
 
+- The Display node shows an HTML page wired into its new `html` input, closed
+  off from TeamAI and with no network.
 - DeepSeek V4 Pro (through DeepInfra) is in the model list with its prices.
 - A Webhook input node gives a run the body posted to its webhook; started any
   other way, it gives its sample.
@@ -49,6 +51,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Changed
 
+- A Display node's HTML is capped at 2 MB.
 - A webhook can move to another workflow from its row in Settings → Webhooks;
   its address and secret stay the same.
 - The Settings window uses most of the screen, and a destination's name,
