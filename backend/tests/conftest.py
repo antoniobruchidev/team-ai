@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 import app.sandbox
 from app.config import Settings
 from app.main import create_app
+from fastapi_caches import free_closed_apps
 from sandbox_fake import PassthroughSandbox
 
 # tests/operator has no package (its name would shadow the stdlib module): helpers import by bare name.
@@ -45,6 +46,12 @@ def _no_real_tokens_dir(tmp_path_factory):
     for name, value in real.items():
         Settings.model_fields[name].default = value
     Settings.model_rebuild(force=True)
+
+
+@pytest.fixture(autouse=True)
+def _free_closed_apps():
+    yield
+    free_closed_apps()
 
 
 @pytest.fixture(autouse=True)
