@@ -277,6 +277,9 @@ price to one price per resolution.
 
 Left from the deployer branch (2026-11-23): two Minors of the whole-branch review, then the Minors each task review deferred.
 
+- **The packager's default webhook name is cut to 24 characters** (`default_webhook(slug)`): a slug like `owner-analysis` becomes a name that is neither the slug nor the TeamAI webhook's, and in the live check a curl to the guessed name got `no such webhook`. The package row now shows the whole URL, but the default itself should be the slug whole, or the workflow's TeamAI webhook name.
+- **Health before the first heartbeat.** Live, a freshly deployed row showed `healthy` while `last heartbeat` was still `never`: the instance's state and the beat time come from different writes. Decide whether `healthy` waits for a beat.
+
 - **Grace on a stuck failed row** (final review M9). A deployment left `failed` (a push whose restart failed, say) cannot take a settings push, so the old secret of a rotated TeamAI webhook it holds stays accepted until it is updated, removed or forgotten.
 - **Transport timeout test can flake** (final review M12). `test_unreachable_and_timeout_messages` allows 2.5 s for a 0.3 s timeout that takes about 2.3 s (SIGTERM, then a 2 s grace): close under load.
 - Task 1: tar member count unbounded before size check; stderr last-line from first 64 KB only; stale .v<N>.* staging dirs not pruned; .locks/<slug> left after remove; destinations values not shape-checked; current/previous written before restart; conditional-expression statement; logs skips installed(); tests: stale passthrough comment, no argv success test, no tests for 1 GB cap / missing unit template / held lock
