@@ -4,6 +4,7 @@ import {
   PINCH_CLOSE_RATIO,
   PINCH_RELEASE_RATIO,
   POINTER_SMOOTHING,
+  REACQUIRE_JUMP_PX,
   TRACKING_LOSS_MS,
   createGestureRecognizer,
   type GestureAction,
@@ -177,6 +178,8 @@ describe('gesture recognizer', () => {
     expect(zs.y).toBeCloseTo(200, 3)
     expect(zs.separation).toBeCloseTo(300, 3)
 
+    // Spread in steps the tracker could really make (below REACQUIRE_JUMP_PX per frame).
+    for (const x of [500, 600]) hold(10, hand('L', 100, 200, CLOSED), hand('R', x, 200, CLOSED))
     hold(30, hand('L', 100, 200, CLOSED), hand('R', 700, 200, CLOSED))
     const ups = ofType(all, 'zoomUpdate')
     const last = ups.at(-1)!
@@ -196,8 +199,10 @@ describe('gesture recognizer', () => {
     const end = feed(hand('L', 100, 200, CLOSED), hand('R', 300, 200, OPEN))
     expect(types(end)).toEqual(['zoomEnd'])
     let mark = all.length
-    hold(10, hand('L', 400, 400, CLOSED), hand('R', 300, 200, OPEN))
-    feed(hand('L', 400, 400, OPEN), hand('R', 300, 200, OPEN))
+    const latched = hold(10, hand('L', 200, 200, CLOSED), hand('R', 300, 200, OPEN))
+    // The ignored pinch is not shown as pinched.
+    expect(ofType(latched, 'cursor').every((c) => !c.pinched)).toBe(true)
+    feed(hand('L', 200, 200, OPEN), hand('R', 300, 200, OPEN))
     expect(types(all.slice(mark))).toEqual([])
 
     // Zoom again, then R re-grips while L stays closed: that is another zoom
@@ -213,8 +218,9 @@ describe('gesture recognizer', () => {
 
     // Everything open: a new pinch is accepted again.
     mark = all.length
-    feed(hand('L', 400, 400, CLOSED), hand('R', 300, 200, OPEN))
-    feed(hand('L', 400, 400, OPEN), hand('R', 300, 200, OPEN))
+    const again = feed(hand('L', 100, 200, CLOSED), hand('R', 300, 200, OPEN))
+    expect(ofType(again, 'cursor').find((c) => c.hand === 'L')?.pinched).toBe(true)
+    feed(hand('L', 100, 200, OPEN), hand('R', 300, 200, OPEN))
     expect(types(all.slice(mark))).toEqual(['pinchStart', 'tap', 'pinchRelease'])
   })
 
@@ -226,8 +232,8 @@ describe('gesture recognizer', () => {
     for (let i = 0; i * STEP_MS <= TRACKING_LOSS_MS + STEP_MS; i++) feed(hand('L', 100, 200, CLOSED))
     expect(types(all.slice(t))).toEqual(['zoomEnd'])
     t = all.length
-    hold(10, hand('L', 400, 400, CLOSED))
-    feed(hand('L', 400, 400, OPEN))
+    hold(10, hand('L', 200, 200, CLOSED))
+    feed(hand('L', 200, 200, OPEN))
     expect(types(all.slice(t))).toEqual([])
   })
 
@@ -261,5 +267,85 @@ describe('gesture recognizer', () => {
     hold(3, hand('L', 100, 200, OPEN), hand('R', 300, 200, OPEN))
     feed(hand('L', 100, 200, CLOSED), hand('R', 300, 200, CLOSED))
     expect(r.reset().map((a) => a.type)).toEqual(['zoomEnd', 'cursorLost', 'cursorLost'])
+  })
+  it('treats a pointer jump as a different hand: an id swap mid-drag cancels with no drop', () => {
+    const { feed, hold, all } = rig()
+    hold(3, hand('R', 100, 100, OPEN), hand('L', 600, 100, OPEN))
+    feed(hand('R', 100, 100, CLOSED), hand('L', 600, 100, OPEN))
+    hold(5, hand('R', 160, 100, CLOSED), hand('L', 600, 100, OPEN))
+    expect(types(all)).toEqual(['pinchStart', 'dragStart', ...types(all).slice(2)])
+    // The tracker swaps the ids: "R" is now reported where L was, still closed.
+    const swap = feed(hand('R', 600, 100, CLOSED), hand('L', 160, 100, CLOSED))
+    expect(swap.slice(0, 2)).toEqual([
+      { type: 'cursorLost', hand: 'R' },
+      { type: 'cancel', hand: 'R', reason: 'trackingLost', dragging: true },
+    ])
+    const mark = all.length
+    hold(5, hand('R', 600, 100, CLOSED), hand('L', 160, 100, CLOSED))
+    feed(hand('R', 600, 100, OPEN), hand('L', 160, 100, OPEN))
+    expect(types(all)).not.toContain('drop')
+    expect(types(all)).not.toContain('tap')
+    expect(types(all.slice(mark))).toEqual([])
+    // Smoothing restarted at the new spot instead of sliding across the canvas.
+    const c = ofType(swap, 'cursor').find((a) => a.hand === 'R')!
+    expect(c.x).toBe(600)
+  })
+
+  it('ends a zoom when both ids swap, with no collapsed-scale update', () => {
+    const { feed, hold, all } = rig()
+    hold(3, hand('L', 100, 200, OPEN), hand('R', 500, 200, OPEN))
+    feed(hand('L', 100, 200, CLOSED), hand('R', 500, 200, CLOSED))
+    const mark = all.length
+    hold(5, hand('L', 500, 200, CLOSED), hand('R', 100, 200, CLOSED))
+    expect(types(all.slice(mark))).toEqual(['zoomEnd'])
+    for (const u of ofType(all, 'zoomUpdate')) expect(u.scale).toBeGreaterThan(0.9)
+    expect(ofType(all, 'zoomEnd')[0].scale).toBeCloseTo(1, 5)
+    expect(REACQUIRE_JUMP_PX).toBeLessThan(400)
+  })
+
+  it('a moving hand within REACQUIRE_JUMP_PX per frame keeps its drag', () => {
+    const { feed, hold, all } = rig()
+    hold(3, hand('R', 100, 100, OPEN))
+    feed(hand('R', 100, 100, CLOSED))
+    for (let x = 160; x <= 700; x += 60) feed(hand('R', x, 100, CLOSED))
+    hold(10, hand('R', 700, 100, CLOSED))
+    feed(hand('R', 700, 100, OPEN))
+    expect(types(all)).not.toContain('cancel')
+    expect(ofType(all, 'drop')[0].dx).toBeCloseTo(600, 0)
+  })
+
+  it('cancels a drag when frames stop and a late empty frame arrives', () => {
+    const { feed, hold, gap, all } = rig()
+    hold(3, hand('R', 100, 100, OPEN))
+    feed(hand('R', 100, 100, CLOSED))
+    hold(5, hand('R', 200, 100, CLOSED))
+    const late = gap(5000)
+    expect(types(late)).toEqual(['cancel'])
+    expect(types(all)).not.toContain('drop')
+  })
+
+  it('a pinch right after a fast move stays a tap while the smoothed pointer catches up', () => {
+    const { feed, hold, all } = rig()
+    hold(3, hand('R', 100, 100, OPEN))
+    for (let x = 160; x <= 400; x += 60) feed(hand('R', x, 100, OPEN))
+    // Closes on the frame the hand stops; the smoothed cursor still lags behind.
+    feed(hand('R', 400, 100, CLOSED))
+    hold(10, hand('R', 400, 100, CLOSED))
+    feed(hand('R', 400, 100, OPEN))
+    expect(types(all)).toEqual(['pinchStart', 'tap', 'pinchRelease'])
+  })
+
+  it('treats a timestamp going backwards as no time elapsed', () => {
+    const r = createGestureRecognizer()
+    r.update({ t: 10_000, hands: [hand('R', 100, 100, OPEN)] })
+    r.update({ t: 10_033, hands: [hand('R', 100, 100, CLOSED)] })
+    r.update({ t: 10_066, hands: [hand('R', 200, 100, CLOSED)] })
+    // A stale timestamp must not age the hand's last sighting...
+    r.update({ t: 50, hands: [hand('R', 200, 100, CLOSED)] })
+    // ...so a short gap after the latest real time is still a tolerated dropout.
+    const out = r.update({ t: 10_066 + TRACKING_LOSS_MS - 10, hands: [] })
+    expect(out.map((a) => a.type)).not.toContain('cancel')
+    const later = r.update({ t: 10_066 + TRACKING_LOSS_MS + 40, hands: [hand('R', 200, 100, OPEN)] })
+    expect(later.map((a) => a.type)).toContain('drop')
   })
 })

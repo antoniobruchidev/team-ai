@@ -19,7 +19,25 @@
  *   a cancel and never a drop, tap or pinchRelease;
  * - after a zoom ends, no tap, pinch or drag is accepted until every visible
  *   hand has released (a second two-hand grip still zooms);
- * - a hand that is new or reacquired must be seen open before its pinch counts.
+ * - a hand that is new or reacquired must be seen open before its pinch counts;
+ * - a hand whose raw pointer jumps more than REACQUIRE_JUMP_PX from its
+ *   smoothed position in one frame is treated as a different hand (lost, then
+ *   reacquired), so a tracker id swap ends its gesture with cancel / zoomEnd
+ *   instead of a drop or a collapsed zoom.
+ *
+ * Caller contract (useCameraGestures / CanvasGestures):
+ * - call update() for every processed frame, including frames with zero
+ *   hands: tracking loss is detected only when a frame arrives;
+ * - if no tracker result arrives for about TRACKING_LOSS_MS (stalled camera,
+ *   slow model), feed an empty frame stamped now or call reset();
+ * - call reset() and apply its actions on stop, when the tab is hidden, on
+ *   unmount and when the canvas changes;
+ * - pass raw pointers already mirrored into canvas-relative CSS pixels: the
+ *   recognizer does the smoothing, so do not smooth them first;
+ * - assign hand ids by spatial continuity (nearest neighbour to the previous
+ *   frame), not by MediaPipe handedness or result index, which can swap;
+ * - timestamps should be monotonic; one that goes backwards is treated as no
+ *   time elapsed.
  */
 
 // ---- Tuning constants (initial values; exported so tests can use them) ----
@@ -34,6 +52,15 @@ export const DRAG_THRESHOLD_PX = 12
 export const POINTER_SMOOTHING = 0.5
 /** A hand missing from frames for longer than this many ms is lost. */
 export const TRACKING_LOSS_MS = 150
+/**
+ * A raw pointer this far (CSS px) from the hand's smoothed position in one
+ * frame is a different hand, not motion. With POINTER_SMOOTHING 0.5 the
+ * smoothed pointer trails a steadily moving hand by about one frame of travel,
+ * so 120 px still admits ~3600 px/s at 30 fps (a fast deliberate sweep), while
+ * an id swap between two hands is a jump of their separation, which during a
+ * two-hand zoom is normally well above 120 px.
+ */
+export const REACQUIRE_JUMP_PX = 120
 /** Hands beyond this many in one frame are ignored. */
 export const MAX_HANDS = 2
 
@@ -42,8 +69,10 @@ export const MAX_HANDS = 2
 /** One tracked hand in a frame. */
 export interface GestureHand {
   /**
-   * Stable identity across frames (useCameraGestures maps MediaPipe
-   * handedness/index to it). The same id in consecutive frames is the same hand.
+   * Stable identity across frames. Assign it by spatial continuity (nearest
+   * neighbour to the previous frame's hands), not by MediaPipe handedness or
+   * result index, which can swap between frames. A jump larger than
+   * REACQUIRE_JUMP_PX is still treated as a new hand.
    */
   id: string
   /**
@@ -59,7 +88,7 @@ export interface GestureHand {
 
 /** One processed video frame. */
 export interface GestureFrame {
-  /** Caller-supplied monotonic timestamp in milliseconds. */
+  /** Caller-supplied monotonic timestamp in milliseconds; a backwards step counts as no time elapsed. */
   t: number
   /** Up to MAX_HANDS hands seen in this frame; absent hands are not listed. */
   hands: GestureHand[]
@@ -72,10 +101,15 @@ export type GestureCancelReason = 'trackingLost' | 'zoom' | 'reset'
 
 /**
  * Actions for the canvas, in the order they should be applied. All positions
- * are smoothed canvas-relative CSS pixels.
+ * are smoothed canvas-relative CSS pixels. Within one update: cursorLost and
+ * the state actions first, then one cursor per visible hand.
  */
 export type GestureAction =
-  /** A visible hand's pointer; `pinched` is true while its pinch counts. Sent every frame. */
+  /**
+   * A visible hand's pointer, sent every frame. `pinched` is true only while
+   * the hand drives a pinch, drag or zoom (false for an ignored pinch, e.g.
+   * after a zoom or before a fresh release).
+   */
   | { type: 'cursor'; hand: string; x: number; y: number; pinched: boolean }
   /** The hand is gone; hide its cursor. */
   | { type: 'cursorLost'; hand: string }
@@ -104,9 +138,17 @@ export type GestureAction =
   | { type: 'zoomEnd'; x: number; y: number; separation: number; scale: number }
 
 export interface GestureRecognizer {
-  /** Advances the state machine by one frame and returns the resulting actions. */
+  /**
+   * Advances the state machine by one frame and returns the resulting actions.
+   * Call it for every processed frame, including zero-hand frames, with raw
+   * mirrored canvas-relative pixels; feed an empty frame stamped now if the
+   * tracker stalls for about TRACKING_LOSS_MS.
+   */
   update(frame: GestureFrame): GestureAction[]
-  /** Ends any gesture (cancel / zoomEnd), hides cursors and forgets every hand. */
+  /**
+   * Ends any gesture (cancel / zoomEnd), hides cursors and forgets every hand.
+   * Call it on stop, hidden tab, unmount and canvas change.
+   */
   reset(): GestureAction[]
 }
 
@@ -117,6 +159,9 @@ interface HandState {
   /** Smoothed pointer. */
   x: number
   y: number
+  /** Latest raw pointer (drag threshold is measured on raw travel). */
+  rx: number
+  ry: number
   /** Hysteresis state of the raw pinch ratio. */
   closed: boolean
   /** Seen open since acquisition; until then its pinch does not count. */
@@ -126,7 +171,19 @@ interface HandState {
 
 type Mode =
   | { kind: 'idle' }
-  | { kind: 'pinch'; hand: string; ox: number; oy: number; dragging: boolean; lx: number; ly: number }
+  | {
+      kind: 'pinch'
+      hand: string
+      /** Smoothed pointer at pinch start (tap position, drag origin). */
+      ox: number
+      oy: number
+      /** Raw pointer at pinch start (drag threshold reference). */
+      rox: number
+      roy: number
+      dragging: boolean
+      lx: number
+      ly: number
+    }
   | { kind: 'zoom'; a: string; b: string; startSep: number; x: number; y: number; sep: number }
   /** After a zoom: ignore single-hand pinches until no hand is down. */
   | { kind: 'latched' }
@@ -201,7 +258,8 @@ export function createGestureRecognizer(): GestureRecognizer {
         }
         if (!seen.has(h.id)) return
         if (!m.dragging) {
-          if (Math.hypot(h.x - m.ox, h.y - m.oy) > DRAG_THRESHOLD_PX) {
+          // Raw travel: smoothing lag after a fast move must not turn a still pinch into a drag.
+          if (Math.hypot(h.rx - m.rox, h.ry - m.roy) > DRAG_THRESHOLD_PX) {
             m.dragging = true
             m.lx = h.x
             m.ly = h.y
@@ -225,50 +283,85 @@ export function createGestureRecognizer(): GestureRecognizer {
         if (down.length >= 2) startZoom(out, down[0], down[1])
         else if (down.length === 1) {
           const h = down[0]
-          mode = { kind: 'pinch', hand: h.id, ox: h.x, oy: h.y, dragging: false, lx: h.x, ly: h.y }
+          mode = { kind: 'pinch', hand: h.id, ox: h.x, oy: h.y, rox: h.rx, roy: h.ry, dragging: false, lx: h.x, ly: h.y }
           out.push({ type: 'pinchStart', hand: h.id, x: h.x, y: h.y })
         }
         return
     }
   }
 
+  /**
+   * Drops a hand (lost, or reacquired after a jump) and ends whatever gesture
+   * it drove through the abnormal paths: cancel for a pinch, zoomEnd for a zoom.
+   */
+  function forget(out: GestureAction[], id: string) {
+    hands.delete(id)
+    out.push({ type: 'cursorLost', hand: id })
+    if (mode.kind === 'pinch' && mode.hand === id) {
+      out.push({ type: 'cancel', hand: id, reason: 'trackingLost', dragging: mode.dragging })
+      mode = anyDown() ? { kind: 'latched' } : { kind: 'idle' }
+    } else if (mode.kind === 'zoom' && (mode.a === id || mode.b === id)) {
+      out.push({ type: 'zoomEnd', x: mode.x, y: mode.y, separation: mode.sep, scale: zoomScale(mode) })
+      mode = anyDown() ? { kind: 'latched' } : { kind: 'idle' }
+    }
+  }
+
+  /** Whether this hand currently drives the active gesture. */
+  function drives(h: HandState) {
+    if (!isDown(h)) return false
+    if (mode.kind === 'pinch') return mode.hand === h.id
+    if (mode.kind === 'zoom') return mode.a === h.id || mode.b === h.id
+    return false
+  }
+
+  let lastT = -Infinity
+
   function update(frame: GestureFrame): GestureAction[] {
     const out: GestureAction[] = []
     const seen = new Set<string>()
+    const t = Math.max(frame.t, lastT)
+    lastT = t
 
     for (const raw of frame.hands) {
       if (seen.size >= MAX_HANDS) break
       if (seen.has(raw.id)) continue
       seen.add(raw.id)
       let h = hands.get(raw.id)
+      if (h && Math.hypot(raw.x - h.x, raw.y - h.y) > REACQUIRE_JUMP_PX) {
+        forget(out, raw.id)
+        h = undefined
+      }
       if (!h) {
         // New or reacquired: smoothing restarts; ambiguous ratios count as closed,
         // so the hand must be seen clearly open before a pinch is accepted.
         const closed = !(raw.pinch > PINCH_RELEASE_RATIO)
-        h = { id: raw.id, x: raw.x, y: raw.y, closed, armed: !closed, lastSeen: frame.t }
+        h = { id: raw.id, x: raw.x, y: raw.y, rx: raw.x, ry: raw.y, closed, armed: !closed, lastSeen: t }
         hands.set(raw.id, h)
       } else {
         h.x += POINTER_SMOOTHING * (raw.x - h.x)
         h.y += POINTER_SMOOTHING * (raw.y - h.y)
+        h.rx = raw.x
+        h.ry = raw.y
         if (h.closed) {
           if (raw.pinch > PINCH_RELEASE_RATIO) h.closed = false
         } else if (raw.pinch < PINCH_CLOSE_RATIO) {
           h.closed = true
         }
         if (!h.closed) h.armed = true
-        h.lastSeen = frame.t
+        h.lastSeen = t
       }
-      out.push({ type: 'cursor', hand: h.id, x: h.x, y: h.y, pinched: isDown(h) })
     }
 
     for (const h of [...hands.values()]) {
-      if (!seen.has(h.id) && frame.t - h.lastSeen > TRACKING_LOSS_MS) {
-        hands.delete(h.id)
-        out.push({ type: 'cursorLost', hand: h.id })
-      }
+      if (!seen.has(h.id) && t - h.lastSeen > TRACKING_LOSS_MS) forget(out, h.id)
     }
 
     step(out, seen)
+
+    for (const id of seen) {
+      const h = hands.get(id)!
+      out.push({ type: 'cursor', hand: h.id, x: h.x, y: h.y, pinched: drives(h) })
+    }
     return out
   }
 
@@ -282,6 +375,7 @@ export function createGestureRecognizer(): GestureRecognizer {
     for (const id of hands.keys()) out.push({ type: 'cursorLost', hand: id })
     hands.clear()
     mode = { kind: 'idle' }
+    lastT = -Infinity
     return out
   }
 
