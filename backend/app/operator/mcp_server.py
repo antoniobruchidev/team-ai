@@ -93,6 +93,20 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
         _schema({"path": _STR, "title": _STR}, ("path",)),
         False,
     ),
+    "open_shell_command": (
+        "Hand the owner a command you cannot run yourself (sudo, an interactive program such as eas "
+        "build). It opens in a terminal window in TeamAI with your reason; nothing runs until they "
+        "press Enter, and it runs as them in cwd (inside their home). You are woken when it ends: "
+        "then read the last lines with get_shell_command. Never put secrets in the command.",
+        _schema({"command": _STR, "reason": _STR, "cwd": _STR}, ("command", "reason", "cwd")),
+        False,
+    ),
+    "get_shell_command": (
+        "A handed-over shell command's state, exit code and last output lines. Informative only: "
+        "the wake tells you when it ended.",
+        _schema({"id": _STR}, ("id",)),
+        False,
+    ),
     "add_node": (
         "Add a node of a registered type; returns its new id.",
         _schema({"type": _STR, "config": {"type": "object"}, "title": _STR,
@@ -865,6 +879,26 @@ class HarnessMcp:
         return await self._req("POST", f"{self._wf_path}/files", json={
             "path": path, "title": title or os.path.basename(path),
             "content_b64": base64.b64encode(data).decode("ascii")})
+
+    async def _shell_req(self, method: str, path: str, **kw) -> dict:
+        try:
+            return await self._req(method, path, **kw)
+        except ApiError as exc:
+            detail = exc.body.get("detail") if isinstance(exc.body, dict) else None
+            if isinstance(detail, dict) and detail.get("message"):
+                raise ToolError(str(detail["message"])) from None
+            if exc.status == 422 and isinstance(detail, str):
+                raise ToolError(detail) from None
+            raise
+
+    async def tool_open_shell_command(self, command: str, reason: str, cwd: str) -> dict:
+        return await self._shell_req("POST", f"{self._wf_path}/shell",
+                                     json={"command": command, "reason": reason, "cwd": cwd})
+
+    async def tool_get_shell_command(self, id: str) -> dict:
+        if not isinstance(id, str) or id in ("", ".", ".."):
+            raise ToolError(f"invalid id {id!r}")
+        return await self._shell_req("GET", f"{self._wf_path}/shell/{_p(id)}")
 
     async def tool_get_mode(self) -> dict:
         return {"mode": await self._mode()}
