@@ -67,7 +67,7 @@ export function ShellWindow({ slug, h }: { slug: string; h: Handoff }) {
       (e) => {
         if (!on) return
         if (isShellLocked(e)) lapsed()
-        else setNote(shellMessage(e))
+        else setNote(`Could not load the command, so it cannot be run here: ${shellMessage(e)}`)
       },
     )
     return () => {
@@ -152,15 +152,20 @@ export function ShellWindow({ slug, h }: { slug: string; h: Handoff }) {
         </div>
       ) : (
         <>
-          {detail && <Detail d={detail} />}
           {note && <p className="file-note" role="status">{note}</p>}
-          <XtermView
-            key={String(stream)}
-            className="shell-term"
-            onOpen={attach}
-            onBoxResize={() => fitRef.current()}
-            readOnly={!live}
-          />
+          {/* The terminal (and so Enter) only once the whole command is on screen to read. */}
+          {detail && (
+            <>
+              <Detail d={detail} />
+              <XtermView
+                key={String(stream)}
+                className="shell-term"
+                onOpen={attach}
+                onBoxResize={() => fitRef.current()}
+                readOnly={!live}
+              />
+            </>
+          )}
         </>
       )}
     </FloatingWindow>

@@ -129,6 +129,7 @@ describe('DevicesTab', () => {
     render(<DevicesTab />)
     await userEvent.click(await screen.findByRole('button', { name: 'Clear lockout' }))
     await waitFor(() => expect(fetchMock.mock.calls.some((c) => c[0] === '/api/devices/a/clear-lockout' && c[1]?.method === 'POST')).toBe(true))
+    expect(await screen.findByText('Lockout cleared.')).toBeTruthy()
   })
   it('Deny, Forget and Cancel on the Rotate confirm', async () => {
     fetchMock.mockImplementation(async (_u: string, init?: RequestInit) =>

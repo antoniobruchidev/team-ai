@@ -26,7 +26,7 @@ function Pending({ d, run }: { d: Device; run: (f: () => Promise<unknown>) => vo
   )
 }
 
-function Known({ d, run }: { d: Device; run: (f: () => Promise<unknown>) => void }) {
+function Known({ d, run }: { d: Device; run: (f: () => Promise<unknown>, done?: string) => void }) {
   return (
     <div className="settings-prov" data-testid="device-row" data-status={d.status}>
       <div className="settings-prov-h">
@@ -47,7 +47,7 @@ function Known({ d, run }: { d: Device; run: (f: () => Promise<unknown>) => void
             type="button"
             className="settings-ghost"
             title="After five wrong shell passwords a device is locked out; clear it here"
-            onClick={() => run(() => devicesApi.clearLockout(d.id))}
+            onClick={() => run(() => devicesApi.clearLockout(d.id), 'Lockout cleared.')}
           >
             Clear lockout
           </button>
@@ -72,6 +72,7 @@ export function DevicesTab() {
   const [token, setToken] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   // a refused action waiting for the shell password, run again after the unlock
+  const [notice, setNotice] = useState<string | null>(null)
   const [retry, setRetry] = useState<(() => void) | null>(null)
 
   const load = useCallback(async () => {
@@ -91,9 +92,16 @@ export function DevicesTab() {
     else setErr(shellMessage(e))
   }
 
-  const run = (f: () => Promise<unknown>) => {
+  const run = (f: () => Promise<unknown>, done?: string) => {
     setErr(null)
-    f().then(load, (e) => refused(e, () => run(f)))
+    setNotice(null)
+    f().then(
+      () => {
+        if (done) setNotice(done)
+        return load()
+      },
+      (e) => refused(e, () => run(f, done)),
+    )
   }
 
   const rotate = async () => {
@@ -114,6 +122,7 @@ export function DevicesTab() {
   return (
     <div className="settings-devices">
       {err && <div className="settings-err" role="alert">{err}</div>}
+      {notice && <div className="settings-hint" role="status">{notice}</div>}
       {retry && (
         <ShellUnlock
           onUnlocked={() => {

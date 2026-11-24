@@ -49,7 +49,13 @@ export const useShell = create<ShellStore>((set) => ({
   handoffs: [],
   open: [],
   status: null,
-  setUnlock: (unlock) => set({ unlock }),
+  // Locked means the command is not in page memory either: a lock strips what the unlock fetched.
+  setUnlock: (unlock) =>
+    set((s) =>
+      unlock !== null
+        ? { unlock }
+        : { unlock, handoffs: s.handoffs.map((h) => ({ ...h, command: null, reason: null, cwd: null, tail: null })) },
+    ),
   setStatus: (status) => set({ status }),
   loaded: (handoffs) =>
     set((s) => {

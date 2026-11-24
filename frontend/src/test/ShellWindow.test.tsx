@@ -67,6 +67,8 @@ let list: Handoff[]
 let handoff: Handoff
 let unlockAnswer: { status: number; body: unknown }
 let fetchMock: ReturnType<typeof vi.fn>
+/** When set, the full GET of h1 waits for it (or answers with it). */
+let getGate: Promise<Response> | null
 
 const headerOf = (init?: RequestInit) => (init?.headers as Record<string, string> | undefined)?.['X-Shell-Unlock']
 
@@ -76,6 +78,7 @@ beforeEach(() => {
   list = []
   handoff = full()
   unlockAnswer = { status: 200, body: { unlock: 'tok-1' } }
+  getGate = null
   FakeSocket.instances = []
   vi.stubGlobal('WebSocket', FakeSocket)
   vi.spyOn(window, 'confirm').mockReturnValue(true)
@@ -93,6 +96,7 @@ beforeEach(() => {
         if (!allowed) return json({ detail: { error: 'shell_locked' } }, 403)
         return json({ ...handoff, state: 'closed' })
       }
+      if (getGate) return getGate
       return json(allowed ? handoff : { ...bare(handoff), locked: true })
     }
     return json({ detail: 'unexpected' }, 404)
@@ -151,6 +155,45 @@ describe('Shell windows', () => {
     expect(within(win).queryByText('Locked')).toBeNull()
   })
 
+  it('no shell socket is opened until the full command has loaded', async () => {
+    local = true
+    let release!: (r: Response) => void
+    getGate = new Promise((r) => { release = r })
+    await mount()
+    await send(bare())
+    await screen.findByRole('dialog', { name: 'Command from the Operator' })
+    await waitFor(() => expect(fetchMock.mock.calls.some((c) => c[0] === '/api/workflows/wf/shell/h1')).toBe(true))
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    expect(shellSockets()).toHaveLength(0)
+    expect(screen.queryByTestId('shell-command')).toBeNull()
+    await act(async () => release(json(handoff)))
+    expect(await screen.findByTestId('shell-command')).toHaveTextContent(COMMAND)
+    await waitFor(() => expect(shellSockets()).toHaveLength(1))
+  })
+
+  it('a failed GET shows a note and no terminal at all', async () => {
+    local = true
+    getGate = Promise.resolve(json({ detail: 'boom' }, 500))
+    await mount()
+    await send(bare())
+    expect(await screen.findByRole('status')).toHaveTextContent('Could not load the command')
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    expect(shellSockets()).toHaveLength(0)
+    expect(screen.queryByTestId('shell-command')).toBeNull()
+  })
+
+  it('dropping the unlock strips command, reason, cwd and tail from every handoff in the store', async () => {
+    useShell.setState({ unlock: 'tok-1' })
+    list = [full({ tail: 'done' }), full({ id: 'h2', state: 'exited', exit: 0, tail: 'out' })]
+    await mount()
+    await waitFor(() => expect(useShell.getState().handoffs.some((h) => h.command === COMMAND)).toBe(true))
+    act(() => useShell.getState().setUnlock(null))
+    for (const h of useShell.getState().handoffs) {
+      expect(h).toMatchObject({ command: null, reason: null, cwd: null, tail: null })
+    }
+    expect(useShell.getState().handoffs.map((h) => h.state)).toEqual(['waiting', 'exited'])
+  })
+
   it('a 3000-character command appears in full in the text panel', async () => {
     local = true
     const long = `echo ${'abcdefghij'.repeat(300)}`.slice(0, 3000)
@@ -186,7 +229,7 @@ describe('Shell windows', () => {
 
   it.each([
     [403, 'shell_wrong', 'Wrong password.'],
-    [423, 'shell_locked_out', 'Too many wrong passwords: clear it from this machine or another unlocked device.'],
+    [423, 'shell_locked_out', 'Too many wrong passwords: clear it in Settings → Devices from this machine or another unlocked device.'],
     [429, 'shell_host_limit', 'Too many wrong passwords on this machine in the last hour.'],
     [409, 'shell_no_password', 'No shell password is set: run scripts/shell-password.sh on this machine.'],
   ])('a %s %s on unlock says: %s', async (status, error, text) => {

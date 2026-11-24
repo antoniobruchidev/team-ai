@@ -6,7 +6,8 @@ import { message } from '../settings/WebhooksTab'
 /** Every shell refusal, in plain words. */
 export const SHELL_MESSAGES: Record<string, string> = {
   shell_wrong: 'Wrong password.',
-  shell_locked_out: 'Too many wrong passwords: clear it from this machine or another unlocked device.',
+  shell_locked_out:
+    'Too many wrong passwords: clear it in Settings → Devices from this machine or another unlocked device.',
   shell_host_limit: 'Too many wrong passwords on this machine in the last hour.',
   shell_no_password: 'No shell password is set: run scripts/shell-password.sh on this machine.',
   shell_off: 'Shell handoffs are off: set HARNESS_SHELL_HANDOFF=1 in .env and restart TeamAI.',
@@ -15,7 +16,8 @@ export const SHELL_MESSAGES: Record<string, string> = {
   shell_counters_unwritable:
     'The wrong-password counter in ~/.config/harness cannot be saved, so remote unlocks are refused: fix that folder on this machine.',
   shell_no_device: 'This browser has no device record (device approval is off), so it cannot unlock the shell.',
-  shell_own_lockout: 'A device cannot clear its own lockout: clear it from this machine or another unlocked device.',
+  shell_own_lockout:
+    'A device cannot clear its own lockout: clear it in Settings → Devices from this machine or another unlocked device.',
   shell_locked: 'Unlock the shell first.',
 }
 
