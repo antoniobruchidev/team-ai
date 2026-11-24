@@ -1,3 +1,4 @@
+import type { HandedFile } from '../store/handed'
 import type {
   AgentProfile,
   Webhook,
@@ -308,6 +309,9 @@ export const api = {
   replies: (slug: string) => request<OperatorReply[]>('GET', `/api/workflows/${enc(slug)}/operator/replies`),
   sendKey: (slug: string, key: string) =>
     request<void>('POST', `/api/workflows/${enc(slug)}/operator/key`, { key }),
+  handedFiles: (slug: string) => request<HandedFile[]>('GET', `/api/workflows/${enc(slug)}/files`),
+  removeHandedFile: (slug: string, id: string) =>
+    request<void>('DELETE', `/api/workflows/${enc(slug)}/files/${enc(id)}`),
   operator: (slug: string) => request<OperatorStatus>('GET', `/api/workflows/${enc(slug)}/operator`),
   startOperator: (slug: string) =>
     request<OperatorStatus>('POST', `/api/workflows/${enc(slug)}/operator/start`),
@@ -365,6 +369,9 @@ export const storageFileUrl = (slug: string, nodeId: string, path: string) =>
 /** A small JPEG of any stored file (image, video poster, or an icon), for previews; the file itself loads on click. */
 export const storageThumbUrl = (slug: string, nodeId: string, path: string) =>
   `${storageBase(slug, nodeId).replace(/\/files$/, '/thumbs')}/${path.split('/').map(enc).join('/')}`
+
+/** Where a file the Operator handed over is served. */
+export const handedFileUrl = (slug: string, id: string) => `/api/workflows/${enc(slug)}/files/${enc(id)}`
 
 export const getSandbox = () => request<SandboxStatus>('GET', '/api/sandbox')
 export const listLeftoverStorage = () => request<LeftoverStorage[]>('GET', '/api/storage/leftover')

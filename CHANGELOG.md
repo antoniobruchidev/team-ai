@@ -8,6 +8,8 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Added
 
+- The Operator can show you a file it wrote: it opens from the new Files button,
+  with no sudo or copying.
 - The Display node shows an HTML page wired into its new `html` input, closed
   off from TeamAI and with no network.
 - DeepSeek V4 Pro (through DeepInfra) is in the model list with its prices.

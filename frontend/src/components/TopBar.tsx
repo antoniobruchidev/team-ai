@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { isLive, useRun } from '../store/run'
 import { boxKey, boxName, useWorkflow } from '../store/workflow'
+import FilesButton from './files/FilesButton'
 import ProposalsBadge from './Proposals'
 import { SettingsWindow } from './settings/SettingsWindow'
 import SandboxNotice from './SandboxNotice'
@@ -252,6 +253,7 @@ export default function TopBar() {
         {slug && <RunsMenu slug={slug} onError={setError} />}
         <ProposalsBadge />
         <TicketsBadge />
+        {slug && <FilesButton slug={slug} />}
         <button type="button" onClick={() => setSettingsOpen(true)} aria-haspopup="dialog">
           Settings
         </button>

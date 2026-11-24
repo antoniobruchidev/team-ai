@@ -38,6 +38,9 @@ export default function FloatingWindow({
   onClose,
   className,
   collapse,
+  actions,
+  closeLabel = 'Close',
+  closeTitle,
   children,
 }: {
   title: string
@@ -46,6 +49,12 @@ export default function FloatingWindow({
   className?: string
   /** Phone only: adds a Collapse/Expand button; collapsed, the window shrinks to its header bar (the body stays mounted). */
   collapse?: { collapsed: boolean; onToggle: () => void; marked?: boolean }
+  /** Extra header buttons, placed before the close button. */
+  actions?: ReactNode
+  /** The close button's text. */
+  closeLabel?: string
+  /** Tooltip for the close button. */
+  closeTitle?: string
   children: ReactNode
 }) {
   const [pos, setPos] = useState(() => nextOpenPosition())
@@ -100,7 +109,8 @@ export default function FloatingWindow({
             {collapse.collapsed ? 'Expand' : 'Collapse'}
           </button>
         )}
-        <button type="button" onClick={onClose}>Close</button>
+        {actions}
+        <button type="button" title={closeTitle} onClick={onClose}>{closeLabel}</button>
       </header>
       <div className="fw-body">{children}</div>
     </div>,

@@ -123,6 +123,16 @@ The Operator has no sudo rights. Every sudo rule here lets you run one command a
 
 A repo's content is still written by the Operator. Running its scripts or installing its dependencies in your clone runs that code as you: read it first.
 
+## Files the Operator shows you
+
+When the Operator writes a file you should read (a report, a page, a picture), it calls `show_file` instead of asking you to copy it out from under its own OS user. The file appears in the **Files** button, left of Settings, with a count of how many are kept; a new one also opens in a window at once.
+
+- The list shows each file's title, path and kind (`md`, `text`, `html` or `image`), newest first. Click one to open it in a window: Markdown is rendered, text is shown as is, an image is shown, and an HTML page is rendered in a sandboxed frame with no network and no access to TeamAI.
+- In a window, `_` closes it and the file stays in the list. `×` removes the file from Files for good.
+- Files are kept per workflow, at most 50 (the oldest go first), each up to 2 MB.
+- What you see is a copy taken when the Operator handed it over, not the live file: if the Operator changes the original, hand it over again.
+- The phone browser has no Files button.
+
 ## Related
 
 The Operator can notify you over Telegram, files tickets for changes to TeamAI itself, and proposes code and nodes that you approve. See the Telegram, Tickets and Approvals pages.

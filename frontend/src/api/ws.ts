@@ -1,4 +1,5 @@
 import type { OperatorReply } from './client'
+import type { HandedFile } from '../store/handed'
 import type { RunEvent, WorkflowChanged } from '../types'
 
 /** `eof`: the server finished the stream; `gave_up`: reconnecting failed too many times. */
@@ -184,6 +185,29 @@ export function connectReplies(
     onData: (data) => {
       const m = data as { type?: string; reply?: OperatorReply }
       if (m.type === 'operator_reply' && m.reply && typeof m.reply.id === 'number') onReply(m.reply)
+      return true
+    },
+    onClose: (reason) => onClose?.(reason),
+    pongIsHealthy: true,
+    onOpen: (reconnect) => {
+      if (reconnect) onReconnect?.()
+    },
+  })
+}
+
+/** Streams `file_handed` messages (a file the Operator shows the owner) from the workflow socket.
+ * Like `connectReplies`, it opens its own socket; `onReconnect` fires after a drop, since there is no replay. */
+export function connectHanded(
+  slug: string,
+  onFile: (f: HandedFile) => void,
+  onReconnect?: () => void,
+  onClose?: (reason: CloseReason) => void,
+): RunConnection {
+  return connectSocket({
+    url: () => workflowSocketUrl(slug),
+    onData: (data) => {
+      const m = data as { type?: string; file?: HandedFile }
+      if (m.type === 'file_handed' && m.file && typeof m.file.id === 'string') onFile(m.file)
       return true
     },
     onClose: (reason) => onClose?.(reason),

@@ -1421,3 +1421,15 @@ img.dw-clip { object-fit: contain; }
 .deployed-addr { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; min-width: 0; }
 .deployed-addr code { font: 12px ui-monospace, monospace; overflow-wrap: anywhere; }
 /* ---------------------------------------------------------------- end Settings → Deployed: packages */
+
+.files-count { margin-left: 6px; background: var(--panel2); border: 1px solid var(--line); border-radius: 9px; padding: 0 6px; font-size: 11px; }
+.files-list { min-width: 340px; }
+.topbar-actions .files-item { justify-content: space-between; }
+.files-main { display: flex; flex-direction: column; min-width: 0; }
+.files-title { font-weight: 600; }
+.files-path { color: var(--mut); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-window { width: 640px; height: 480px; }
+.file-window .html-frame { height: 100%; margin-top: 0; }
+.file-img { max-width: 100%; }
+.file-text { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, monospace; font-size: 12px; }
+.file-note { color: var(--mut); }
