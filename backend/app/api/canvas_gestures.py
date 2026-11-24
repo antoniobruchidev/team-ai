@@ -1,0 +1,252 @@
+"""Voice gesture commands for the desktop canvas.
+
+The phone says "start gestures" or "stop gestures"; the voice endpoint hands the command to the
+broker, which gives it to exactly one desktop canvas tab for that workflow. Desktop tabs poll about
+once a second; each poll refreshes a five-second presence lease. Everything is in memory: a restart
+forgets every lease, and tabs make new ones on their next poll.
+"""
+
+import asyncio
+import re
+import secrets
+import time
+from dataclasses import dataclass, field
+from typing import Callable, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
+from pydantic import BaseModel
+
+from app.api.identity import Principal, require_owner
+
+router = APIRouter()
+
+Action = Literal["start", "stop"]
+Status = Literal["active", "stopped", "permission_required", "unavailable"]
+
+LEASE_S = 5.0  # a tab that has not polled for this long is gone
+DELIVERY_S = 3.0  # a command not picked up by then is never handed out
+ACK_WAIT_S = 8.0  # how long the phone waits for the tab's answer
+MAX_TABS = 32
+TAB_ID = r"^[A-Za-z0-9_-]{16,64}$"
+
+NO_TAB = "No desktop tab has this workflow open: open it on the computer and say it again."
+AMBIGUOUS = "More than one desktop tab has this workflow open: close the extra ones and say it again."
+NOT_PICKED = "The desktop tab did not pick up the command: check the computer and say it again."
+NO_ANSWER = "The desktop tab did not answer: check the computer and say it again."
+REPLACED = "A newer gesture command replaced this one."
+
+_COMMAND = re.compile(r"(start|stop) gestures[.!?…]*")
+
+
+def parse_gesture_command(text: str) -> Action | None:
+    """"start gestures" / "stop gestures", any case, with surrounding whitespace and trailing
+    sentence punctuation; anything else is ordinary dictation."""
+    m = _COMMAND.fullmatch(" ".join(text.split()).lower())
+    return m.group(1) if m else None  # type: ignore[return-value]
+
+
+class GestureRefused(Exception):
+    def __init__(self, status_code: int, detail: str):
+        super().__init__(detail)
+        self.status_code, self.detail = status_code, detail
+
+
+@dataclass
+class _Command:
+    id: str
+    action: Action
+    deadline: float  # monotonic: not handed out after this
+    outcome: asyncio.Future
+    picked: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+@dataclass
+class _Tab:
+    device: str | None
+    expires: float
+    session: Literal["idle", "starting", "active"] = "idle"
+    pending: _Command | None = None
+    last_id: str | None = None  # the last command handed out: later acks still update the session
+
+
+def _settle(cmd: _Command, value) -> None:
+    if not cmd.outcome.done():
+        cmd.outcome.set_result(value)
+
+
+class GestureBroker:
+    """Desktop presence leases and the gesture commands for them, per app, on a monotonic clock."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self._clock = clock
+        self._tabs: dict[tuple[str, str], _Tab] = {}
+        self.lease, self.delivery, self.ack_wait, self.max_tabs = LEASE_S, DELIVERY_S, ACK_WAIT_S, MAX_TABS
+
+    def tab_count(self) -> int:
+        self._sweep()
+        return len(self._tabs)
+
+    # --- desktop side --------------------------------------------------------------------------
+
+    def poll(self, slug: str, tab_id: str, device: str | None) -> dict | None:
+        """Refresh the tab's lease; the command waiting for it, if any (the same one until acked)."""
+        self._sweep()
+        tab = self._tabs.get((slug, tab_id))
+        if tab is None:
+            if len(self._tabs) >= self.max_tabs:
+                raise GestureRefused(429, "too many desktop tabs are connected")
+            tab = self._tabs[(slug, tab_id)] = _Tab(device, 0.0)
+        self._own(tab, device)
+        now = self._clock()
+        tab.expires = now + self.lease
+        self._cancel_ambiguous_starts(slug)
+        cmd = tab.pending
+        if cmd is None or now > cmd.deadline:
+            return None
+        if not cmd.picked.is_set():
+            cmd.picked.set()
+            tab.last_id = cmd.id
+            if cmd.action == "start" and tab.session == "idle":
+                tab.session = "starting"
+        return {"id": cmd.id, "action": cmd.action}
+
+    def ack(self, slug: str, tab_id: str, device: str | None, command_id: str, status: Status) -> None:
+        self._sweep()
+        tab = self._tabs.get((slug, tab_id))
+        if tab is None:
+            raise GestureRefused(404, "this tab has no such command")
+        self._own(tab, device)
+        tab.expires = self._clock() + self.lease
+        cmd = tab.pending
+        if cmd is not None and cmd.id == command_id and cmd.picked.is_set():
+            tab.pending = None
+            _settle(cmd, ("acked", status))
+        elif tab.last_id != command_id:
+            raise GestureRefused(404, "this tab has no such command")
+        tab.session = {"active": "active", "permission_required": "starting"}.get(status, "idle")
+
+    def disconnect(self, slug: str, tab_id: str, device: str | None) -> None:
+        tab = self._tabs.get((slug, tab_id))
+        if tab is None:
+            return
+        self._own(tab, device)
+        self._drop((slug, tab_id))
+
+    # --- phone side ----------------------------------------------------------------------------
+
+    async def dispatch(self, slug: str, action: Action) -> Status:
+        """Hand `action` to the one tab it is for and wait (bounded) for that tab's answer."""
+        self._sweep()
+        live = [t for (s, _), t in self._tabs.items() if s == slug]
+        if action == "start":
+            tab = self._only(live)
+        else:
+            holders = [t for t in live if t.session != "idle" or (t.pending and t.pending.action == "start")]
+            tab = holders[0] if holders else self._only(live)
+            if tab.pending and tab.pending.action == "start" and not tab.pending.picked.is_set():
+                start, tab.pending = tab.pending, None
+                _settle(start, ("refused", 409, REPLACED))
+                if tab.session == "idle":  # it never started: nothing to stop
+                    return "stopped"
+        if tab.pending is not None:
+            _settle(tab.pending, ("refused", 409, REPLACED))
+        loop = asyncio.get_running_loop()
+        cmd = _Command(secrets.token_urlsafe(12), action, self._clock() + self.delivery, loop.create_future())
+        tab.pending = cmd
+        try:
+            done, _ = await asyncio.wait({cmd.outcome}, timeout=self.ack_wait)
+        finally:
+            if tab.pending is cmd:
+                tab.pending = None
+        if not done:
+            raise GestureRefused(504, NO_ANSWER if cmd.picked.is_set() else NOT_PICKED)
+        result = cmd.outcome.result()
+        if result[0] == "refused":
+            raise GestureRefused(result[1], result[2])
+        return result[1]
+
+    # --- internals -----------------------------------------------------------------------------
+
+    @staticmethod
+    def _only(live: list[_Tab]) -> _Tab:
+        if not live:
+            raise GestureRefused(409, NO_TAB)
+        if len(live) > 1:
+            raise GestureRefused(409, AMBIGUOUS)
+        return live[0]
+
+    @staticmethod
+    def _own(tab: _Tab, device: str | None) -> None:
+        if tab.device != device:
+            raise GestureRefused(403, "this tab belongs to another device")
+
+    def _drop(self, key: tuple[str, str]) -> None:
+        tab = self._tabs.pop(key)
+        if tab.pending is not None:
+            _settle(tab.pending, ("refused", 504, NO_ANSWER if tab.pending.picked.is_set() else NOT_PICKED))
+
+    def _sweep(self) -> None:
+        now = self._clock()
+        for key, tab in list(self._tabs.items()):
+            if now > tab.expires:
+                self._drop(key)
+            elif tab.pending and not tab.pending.picked.is_set() and now > tab.pending.deadline:
+                cmd, tab.pending = tab.pending, None
+                _settle(cmd, ("refused", 504, NOT_PICKED))
+
+    def _cancel_ambiguous_starts(self, slug: str) -> None:
+        live = [t for (s, _), t in self._tabs.items() if s == slug]
+        if len(live) < 2:
+            return
+        for tab in live:
+            cmd = tab.pending
+            if cmd and cmd.action == "start" and not cmd.picked.is_set():
+                tab.pending = None
+                _settle(cmd, ("refused", 409, AMBIGUOUS))
+
+
+# --- routes ------------------------------------------------------------------------------------
+
+TabId = Path(pattern=TAB_ID)
+
+
+class AckRequest(BaseModel):
+    id: str
+    status: Status
+
+
+def _broker(request: Request) -> GestureBroker:
+    return request.app.state.canvas_gestures
+
+
+def _refused(e: GestureRefused) -> HTTPException:
+    return HTTPException(e.status_code, e.detail)
+
+
+@router.post("/workflows/{slug}/canvas-gestures/{tab_id}/poll")
+async def poll(slug: str, request: Request, tab_id: str = TabId, p: Principal = Depends(require_owner)) -> dict:
+    try:
+        return {"command": _broker(request).poll(slug, tab_id, p.device)}
+    except GestureRefused as e:
+        raise _refused(e) from None
+
+
+@router.post("/workflows/{slug}/canvas-gestures/{tab_id}/ack", status_code=204)
+async def ack(slug: str, body: AckRequest, request: Request, tab_id: str = TabId,
+              p: Principal = Depends(require_owner)) -> Response:
+    try:
+        _broker(request).ack(slug, tab_id, p.device, body.id, body.status)
+    except GestureRefused as e:
+        raise _refused(e) from None
+    return Response(status_code=204)
+
+
+@router.post("/workflows/{slug}/canvas-gestures/{tab_id}/disconnect", status_code=204)
+async def disconnect(slug: str, request: Request, tab_id: str = TabId,
+                     p: Principal = Depends(require_owner)) -> Response:
+    """The tab is closing (or leaving the workflow): its lease goes now, not in five seconds."""
+    try:
+        _broker(request).disconnect(slug, tab_id, p.device)
+    except GestureRefused as e:
+        raise _refused(e) from None
+    return Response(status_code=204)

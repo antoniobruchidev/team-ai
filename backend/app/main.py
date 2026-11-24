@@ -11,7 +11,8 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agent, agent_profiles, agent_steps, boxes, build, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, shell, shell_lock, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
+from app.api import agent, agent_profiles, agent_steps, boxes, build, canvas_gestures, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, shell, shell_lock, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
+from app.api.canvas_gestures import GestureBroker
 from app.api.identity import DeviceCutoff, principal
 from app.deployer.ops import Deployer
 from app.deployer.proposals import kinds as deploy_kinds
@@ -461,6 +462,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.webhook_taken = {}  # signed posts already taken, against replay (api/hooks.py)
     app.state.webhooks_lock = asyncio.Lock()  # every webhook change: the secrets file is an unlocked read-modify-write
     app.state.voice_busy = set()
+    app.state.canvas_gestures = GestureBroker()  # desktop tabs' presence and the phone's gesture commands
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)
     app.state.handed = HandedFiles(settings.data_dir / "handed")
     app.state.preview_tasks = {}
@@ -481,7 +483,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.shell_lock = ShellLock(settings.tokens_dir)
     # Deny and Forget end that device's shell unlock (looked up at call time: tests swap the lock's clocks).
     app.state.devices.on_forgotten = lambda device: app.state.shell_lock.end(device)
-    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices, shell, shell_lock):
+    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, canvas_gestures, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices, shell, shell_lock):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.add_middleware(DeviceCutoff)  # Deny and Forget close an approved device's open sockets
     app.include_router(ws.router)
