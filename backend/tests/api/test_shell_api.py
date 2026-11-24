@@ -340,3 +340,14 @@ def test_an_unlock_lapsing_with_no_output_closes_the_socket(clocked, home, monke
         _recv(ws.receive_bytes)
         mono.t += IDLE_S + 1
         assert _drain_to_close(ws)[1] == 4423
+
+
+def test_a_cwd_named_with_escapes_is_422(shell, home):
+    evil = home / "\x1b[2A\x1b[2Kgh auth login"
+    evil.mkdir()
+    r = shell.post("/api/workflows/flow/shell", json={**_body(home), "cwd": str(evil)})
+    assert r.status_code == 422 and "U+001B" in r.json()["detail"]["message"]
+    (home / "clean").symlink_to(evil)
+    r = shell.post("/api/workflows/flow/shell", json={**_body(home), "cwd": str(home / "clean")})
+    assert r.status_code == 422 and "resolved cwd" in r.json()["detail"]["message"]
+    assert "\x1b" not in r.json()["detail"]["message"]

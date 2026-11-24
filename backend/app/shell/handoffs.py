@@ -36,6 +36,9 @@ STOP_GRACE_S = 5.0  # between the hang-up and the SIGKILL of the group
 KILL_WAIT_S = 5.0
 ENTER_ARM_S = 0.4  # an Enter from a viewer this soon after it attached is ignored
 MAX_SPACES = 4  # a longer run of spaces could push the real command out of sight
+STARTS_CHARS = 60  # the start of the command, repeated above the prompt
+WINDOW_COLS, WINDOW_ROWS = 80, 10  # a command taller than this at this width gets TOO_LONG
+TOO_LONG = "This command is longer than the window: scroll up and read all of it before pressing Enter."
 PROMPT = "Enter to run, Ctrl-C to cancel"
 REMINDER = "Only Enter on its own runs the command."
 SHELL_OFF = "Shell handoffs are off: set HARNESS_SHELL_HANDOFF=1 in .env and restart TeamAI."
@@ -83,13 +86,10 @@ def visible_tail(raw: bytes, lines: int = TAIL_LINES) -> str:
     return "\n".join(out[-lines:])
 
 
-def _check_text(name: str, value: str, limit: int) -> str:
-    """The NFC form of `value`, refused unless what the owner is shown is exactly what runs."""
-    value = unicodedata.normalize("NFC", value)
-    if not value.strip():
-        raise HandoffRefused(f"The {name} is empty.")
-    if len(value) > limit:
-        raise HandoffRefused(f"The {name} is over {limit} characters.")
+def _check_chars(name: str, value: str, spaces: bool = True) -> None:
+    """Refused unless every character draws as itself: no control, invisible, combining or
+    blank-looking one, and (with `spaces`) no run of spaces long enough to hide what follows.
+    The messages never quote `value`, so they are safe to draw."""
     for ch in value:
         cat = unicodedata.category(ch)
         if cat in _REFUSED_CATEGORIES:
@@ -100,10 +100,36 @@ def _check_text(name: str, value: str, limit: int) -> str:
             raise HandoffRefused(f"The {name} has a space other than a plain one (U+{ord(ch):04X}).")
         if ch in _BLANK_LOOKING:
             raise HandoffRefused(f"The {name} has a character that draws as blank (U+{ord(ch):04X}).")
-    if _SPACE_RUN.search(value):
+    if spaces and _SPACE_RUN.search(value):
         raise HandoffRefused(f"The {name} has a run of more than {MAX_SPACES} spaces, which could push "
                              "part of it out of sight.")
+
+
+def _check_text(name: str, value: str, limit: int) -> str:
+    """The NFC form of `value`, refused unless what the owner is shown is exactly what runs."""
+    value = unicodedata.normalize("NFC", value)
+    if not value.strip():
+        raise HandoffRefused(f"The {name} is empty.")
+    if len(value) > limit:
+        raise HandoffRefused(f"The {name} is over {limit} characters.")
+    _check_chars(name, value)
     return value
+
+
+def _cells(text: str) -> int:
+    """Terminal columns: East Asian wide and fullwidth characters take two."""
+    return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in text)
+
+
+def _header(reason: str, command: str, where: Path) -> bytes:
+    """What the owner reads before the Enter. The start of the command is repeated right above the
+    prompt, so padding can never push it out of sight, and a command taller than the window says so."""
+    start = command[:STARTS_CHARS] + ("\u2026" if len(command) > STARTS_CHARS else "")
+    lines = [reason, command, f"in {where} \u00b7 {len(command)} characters", f"starts: {start}"]
+    if -(-_cells(command) // WINDOW_COLS) > WINDOW_ROWS:
+        lines.append(TOO_LONG)
+    lines.append(PROMPT)
+    return "".join(line + "\r\n" for line in lines).encode()
 
 
 @dataclass
@@ -169,6 +195,9 @@ class HandoffService:
     # Making one.
 
     def _check_cwd(self, cwd: str) -> Path:
+        """The resolved cwd. Both the given and the resolved path are drawn for the owner: a folder
+        named with escape sequences (the Operator can make one in its work dir) is refused."""
+        _check_chars("cwd", cwd, spaces=False)
         p = Path(cwd)
         if not p.is_absolute():
             raise HandoffRefused(f"The cwd must be an absolute path inside {self.home}.")
@@ -176,6 +205,7 @@ class HandoffService:
             resolved = p.resolve(strict=True)
         except (OSError, RuntimeError, ValueError):  # ValueError: a NUL in the path
             raise HandoffRefused(f"The cwd {cwd} does not exist.") from None
+        _check_chars("resolved cwd", str(resolved), spaces=False)  # before any message quotes it
         if not resolved.is_dir():
             raise HandoffRefused(f"The cwd {cwd} is not a directory.")
         home = self.home.resolve()
@@ -200,8 +230,7 @@ class HandoffService:
         self._make_room()
         h = _Handoff(id=secrets.token_hex(6), slug=slug, command=command, reason=reason, cwd=where,
                      created_at=time.time(), born=self.clock())
-        h.scrollback += (f"{reason}\r\n{command}\r\n"
-                         f"in {where} \u00b7 {len(command)} characters\r\n{PROMPT}\r\n").encode()
+        h.scrollback += _header(reason, command, where)
         self._handoffs[h.id] = h
         self._announce(h)
         return h.as_dict()
@@ -356,19 +385,23 @@ class HandoffService:
                 await asyncio.gather(h.drain, return_exceptions=True)
 
     async def _stop(self, proc: PtyProcess) -> None:
-        """Hang up the PTY (the kernel's SIGHUP reaches even a root-owned sudo in it), SIGKILL the
-        group if its leader is still alive after the grace period, and SIGKILL whatever is left
-        of the group (a background child) either way."""
+        """Hang up first: SIGHUP to the group and the PTY's master closed (the kernel's hang-up
+        reaches even a root-owned sudo in it). SIGKILL the group if its leader is still alive
+        after the grace period, and whatever is left of it (a background child) either way."""
 
-        async def kill() -> None:
+        def signal_group(sig: int) -> None:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
+                os.killpg(proc.pid, sig)
             except ProcessLookupError:
                 pass
             except PermissionError:
-                log.warning("shell handoff pid %s: SIGKILL of the group not permitted", proc.pid)
+                log.warning("shell handoff pid %s: signal %s to the group not permitted", proc.pid, sig)
 
-        await proc.terminate(STOP_GRACE_S, kill=kill, kill_wait_s=KILL_WAIT_S)  # `kill` implies the hang-up
+        async def kill() -> None:
+            signal_group(signal.SIGKILL)
+
+        signal_group(signal.SIGHUP)  # a shell defers its own hang-up while a foreground child runs
+        await proc.terminate(STOP_GRACE_S, kill=kill, kill_wait_s=KILL_WAIT_S)  # `kill`: close the master first
         await kill()
 
     async def expire_pass(self) -> None:
