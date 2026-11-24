@@ -1,4 +1,4 @@
-# Operator files and shell handoff: design
+# Operator files, shell handoff and device approval: design
 
 Date: 2026-11-24. Branch: `spec/operator-file-and-shell`.
 
@@ -23,6 +23,7 @@ The Display node also gains an HTML input. With it, a workflow can show a render
 - The Display node renders HTML as well as markdown.
 - The Operator hands over a command, with a reason and a working directory. A floating terminal window opens with it. Only a bare Enter runs it. The Operator learns how it ended.
 - The shell is safe to have on a server reachable over Tailscale. It is off unless the owner turns it on outside the web. A remote device has to unlock it with a second password.
+- Every remote device must be approved by the owner before it reaches anything in TeamAI, as in eyeball. A stolen sign-in link or token alone gets nothing. The owner chose this for the whole app, not only the shell.
 
 ## Non-goals
 
@@ -41,12 +42,14 @@ The Display node also gains an HTML input. With it, a workflow can show a render
 - A handed-over command runs without the owner's bare Enter.
 - The command that runs differs from the one shown.
 - A device reaching TeamAI over the network gets a shell as the owner without the second password.
+- A remote device the owner never allowed reaches any owner page or API.
+- A remote device approves itself, or approves another device, without the shell unlock (when the shell is on).
 - Anything reachable over HTTP can switch the shell on, or set, read or clear its password.
 - A handed-over file lets the web read anything the Operator's user couldn't read already, or lets the owner's browser run the file's scripts with TeamAI's privileges.
 
 ## Prior art: eyeball
 
-The shell part follows eyeball's terminal and interactive commands. Its docs are in `/media/dev/eyeball_tracker/docs/terminal.md` (the "remote lock" section) and `/media/dev/eyeball_tracker/docs/interactive-commands.md`. The specs are under that repo's `docs/superpowers/specs/` (`2026-10-21-interactive-commands-design.md`, `2026-11-14-terminal-lock-design.md`). Where this document is silent on the shell, copy eyeball's behaviour.
+The shell part follows eyeball's terminal and interactive commands, and device approval follows eyeball's (`/media/dev/eyeball_tracker/docs/remote-access.md`, "Approving devices", and `docs/security.md`). Its docs are in `/media/dev/eyeball_tracker/docs/terminal.md` (the "remote lock" section) and `/media/dev/eyeball_tracker/docs/interactive-commands.md`. The specs are under that repo's `docs/superpowers/specs/` (`2026-10-21-interactive-commands-design.md`, `2026-11-14-terminal-lock-design.md`). Where this document is silent on the shell, copy eyeball's behaviour.
 
 ## Part 1: handing over a file
 
@@ -169,7 +172,9 @@ The same rules as eyeball. These are the parts that must hold:
   - is stored as a scrypt hash in the token folder (`~/.config/harness`), mode 600;
   - must be at least 8 characters;
   - when unset, remote devices are refused, not let in.
-- **What needs an unlock on a remote device:** seeing a waiting handoff's window, running or cancelling it, closing its session, and attaching to its terminal.
+- **What needs an unlock on a remote device:**
+  - seeing a waiting handoff's window, running or cancelling it, closing its session, and attaching to its terminal;
+  - when the shell is on: Allow on a pending device, Connect phone, and Rotate (Part 4). Otherwise a locked-out device could approve new devices to get more password tries.
 - **An unlock ends after:**
   - 10 minutes without terminal activity;
   - a page reload;
@@ -179,11 +184,61 @@ The same rules as eyeball. These are the parts that must hold:
   
   A session whose unlock ends keeps running. Its window shows Locked and the unlock prompt.
 - **Wrong passwords:**
-  - 5 wrong passwords lock that device out. It's cleared from this machine.
+  - 5 wrong passwords lock that device out. A device is an approved device from Part 4, so a fresh id buys no more tries: a new device must first be allowed. The lockout is cleared from this machine, or from another device that is unlocked. A device can't clear its own.
   - More than 20 in a rolling hour across the host refuse every remote unlock.
   - The counters survive restarts.
-  - *Builder's call:* what "device" means here, since TeamAI has one owner token and no device pairing. One option is a random id the browser keeps for its signed-in session. A new id dodges the 5-per-device lockout, so the host-wide 20-per-hour cap is the real protection: it must hold even when every try comes with a fresh id.
 - **Phone browser:** a handoff opened there says to open it on the desktop. The mobile app, later, uses the same API and the same unlock.
+
+## Part 4: device approval
+
+This is eyeball's device approval, applied to the whole app. *The owner chose the whole app.*
+
+### Who it applies to
+
+- **Owner sign-in from any request that isn't from this machine**, by `from_this_machine()`. That covers both the owner token and the phone's remote token (`~/.config/harness/remote_token`), whether it's a cookie or a `token=`.
+- **Not to this machine.** This machine's browser and scripts are never asked.
+- **Not to callers that don't use owner sign-in:**
+  - signed webhook posts (`/hooks/...`);
+  - deployed packages' signed health posts (`/package-health/...`);
+  - Operator and box agent tokens, which already work only from this machine.
+  
+  The builder checks every route mounted without the owner check, and every token kind, and lists them in the plan.
+
+### A new device
+
+- **Recognising a device.** The first time a remote browser shows a good owner token, TeamAI gives it a device cookie: a random id, `httponly`, `samesite=lax`, long-lived. It records the device as **pending**, with:
+  - first and last seen;
+  - the user agent;
+  - the Tailscale login when `tailscale serve` passes `Tailscale-User-Login`.
+- **Waiting.** A pending device gets a "Waiting for the owner" page on any page load. Its API calls and WebSockets are refused (403) until it's allowed.
+- **Telling the owner** (*my call*): one Telegram line when a device starts waiting, if Telegram is set up. It isn't repeated for the same device.
+- **The Devices section.** A new section in Settings lists devices: pending first, then allowed ones with their name and last seen. The owner names a pending device and chooses **Allow** or **Deny**.
+  - **Deny** keeps it out. It is never gated.
+  - **Allow** from a remote device needs the shell unlock when the shell is on.
+- **A device that returns after 10 minutes of silence** is marked in the list, as in eyeball.
+
+### Forget and rotate
+
+- **Forget** removes a device, closes its open WebSockets, and ends its shell unlock. It must be approved again to return. Forget is never gated.
+- **Rotate** makes a new remote token, shows it once, and forgets every remote device except the one that rotated. TeamAI already has `rotate_remote`, and Rotate is the web's way to it. The old phone sign-in stops working.
+  - The owner token isn't rotated from the web (*my call*): it's this machine's, and rotating it stays a command-line step.
+
+### Connect phone
+
+*My call*, since it fits and the app will need it:
+
+- **The QR code.** The Devices section has **Connect phone**. It shows a QR code and a link carrying the remote token and a one-time pair code. The code works once and expires after 10 minutes, and it approves the device that uses it with no Allow step.
+- **Minting a pair code** is allowed only from this machine, or from an unlocked remote device when the shell is on.
+- **The sign-in script.** `scripts/login.sh --remote` gains the same pair code, so its link approves the phone too.
+
+### Codespaces
+
+The Codespaces "Open preview" link signs the phone into a branch's TeamAI running in a Codespace, where nobody is at that TeamAI's own screen to press Allow. Its link must carry a pair code from that TeamAI, or the Codespace runs with approval off. *Builder's call:* which, with a reason in the plan. Its eyeball tasks (#100, #101) must still pass.
+
+### Where the records live
+
+- **Devices:** a file in the token folder (`~/.config/harness`), mode 600, holding ids, names, status and times. A device id is a secret, like a token.
+- **Pair codes:** in memory only.
 
 ## Constraints
 
@@ -199,6 +254,6 @@ The same rules as eyeball. These are the parts that must hold:
 - Tool names, API routes, storage layout.
 - How the terminal window reuses `TerminalPane` and the Operator pane's PTY plumbing (`backend/app/api/operator.py`).
 - Where the behaviour rule lives for each Operator kind (Claude Code, OpenCode, Codex).
-- What "device" means for the lockout.
+- The device cookie's name and lifetime, and the waiting page's look.
 - Whether to keep the full session log.
-- How the two parts are split into plan tasks. Files and the Display node HTML are independent of the shell and can land first.
+- How the parts are split into plan tasks. Files and the Display node HTML are independent of the shell and can land first. Device approval comes before the shell's remote unlock, which counts against approved devices.
