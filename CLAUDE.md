@@ -37,4 +37,4 @@ Stage 2a plan to a local session. (That plan is a historical record; the Operato
 
 ## Current work
 
-Part 3 (the deployer) of the 2026-11-22 spec is on branch spec/deployer, waiting for the owner's live check, then the PR. Packager (#42) and webhooks (#41) merged.
+Part 3 (the deployer) of the 2026-11-22 spec is in PR #43 (branch spec/deployer), live-checked, waiting for the owner's merge. Packager (#42) and webhooks (#41) merged.
