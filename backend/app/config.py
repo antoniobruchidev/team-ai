@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     ]
     # Client hosts an operator token is accepted from (never through a proxy).
     operator_hosts: list[str] = ["127.0.0.1", "::1"]
+    # An owner sign-in from any other device must be allowed once in Settings → Devices (spec Part 4).
+    device_approval: bool = True
     tokens_dir: Path = Path.home() / ".config" / "harness"
     # Tickets the operators file (markdown, one per file), outside the repo.
     tickets_dir: Path = Path.home() / ".local" / "share" / "harness" / "tickets"

@@ -19,8 +19,7 @@ async def _answer_pings(ws: WebSocket, lock: asyncio.Lock) -> None:
 async def run_events(ws: WebSocket, run_id: str, after: int = -1) -> None:
     await ws.accept()
     who = await principal_ws(ws)
-    if who is None:
-        await ws.close(code=4401)
+    if who is None:  # refused, and already closed
         return
     if who.kind == "operator":
         try:
@@ -72,8 +71,7 @@ async def run_events(ws: WebSocket, run_id: str, after: int = -1) -> None:
 async def workflow_events(ws: WebSocket, slug: str) -> None:
     await ws.accept()
     who = await principal_ws(ws)
-    if who is None:
-        await ws.close(code=4401)
+    if who is None:  # refused, and already closed
         return
     if who.kind == "operator" and who.slug != slug:
         await ws.close(code=4403)

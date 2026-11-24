@@ -170,8 +170,7 @@ async def _client_to_pty(ws: WebSocket, service, slug: str) -> None:
 async def terminal(ws: WebSocket, slug: str) -> None:
     await ws.accept()
     who = await principal_ws(ws)
-    if who is None:
-        await ws.close(code=4401)
+    if who is None:  # refused, and already closed
         return
     if who.kind != "owner":
         await ws.close(code=4403)
@@ -236,8 +235,7 @@ async def channel(ws: WebSocket, slug: str) -> None:
     """The harness MCP server's feed of wakes: the open ones on connect, then each new one."""
     await ws.accept()
     who = await principal_ws(ws)
-    if who is None:
-        await ws.close(code=4401)
+    if who is None:  # refused, and already closed
         return
     if who.kind != "operator" or who.slug != slug:
         await ws.close(code=4403)

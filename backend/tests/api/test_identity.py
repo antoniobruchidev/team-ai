@@ -1,6 +1,7 @@
 import logging
 
 import pytest
+from fastapi import Depends
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -47,6 +48,8 @@ def test_websocket_accepts_query_token(settings):
     ("logger", "msg", "args"),
     [  # the shapes uvicorn logs an HTTP request and a WebSocket connection in
         ("uvicorn.access", '%s - "%s %s HTTP/%s" %d', ("1.2.3.4:5", "GET", "/login?token=SECRET", "1.1", 303)),
+        ("uvicorn.access", '%s - "%s %s HTTP/%s" %d',
+         ("192.0.2.4:5", "GET", "/login?token=SECRET&pair=SECRET", "1.1", 303)),
         ("uvicorn.error", '%s - "WebSocket %s" [accepted]', ("1.2.3.4:5", "/ws/runs/r?x=1&token=SECRET")),
     ],
 )
@@ -138,6 +141,11 @@ def test_operator_token_refused_from_another_host(settings):
         op = c.app.state.tokens.issue_operator("flow")
         assert c.get("/api/workflows/flow/operator", headers={"Authorization": f"Bearer {op}"}).status_code == 401
         owner = c.app.state.tokens.owner_token()
+        # The owner token from another host is an owner on another device: it waits for Allow.
+        r = c.get("/api/workflows", headers={"Authorization": f"Bearer {owner}"})
+        assert r.status_code == 403 and r.json()["detail"] == {"error": "device_pending"}
+        device = r.cookies["harness_device"]
+        c.app.state.devices.allow(device, "Laptop")
         assert c.get("/api/workflows", headers={"Authorization": f"Bearer {owner}"}).status_code == 200
 
 
@@ -217,7 +225,67 @@ def test_origin_matching_host_ignores_scheme(settings, origin, extra):
         assert r.status_code != 403
 
 
+def _no_backend(url, token, body):
+    raise OSError("connection refused")
+
+
 def test_cli_prints_the_remote_url(settings, capsys):
-    main(["url", "--remote", "--base", "https://b.ts.net"], settings)
+    main(["url", "--remote", "--base", "https://b.example.ts.net"], settings, ask=_no_backend)
     token = TokenStore(settings.tokens_dir).remote_token()
-    assert capsys.readouterr().out.strip() == f"https://b.ts.net/login?token={token}"
+    assert capsys.readouterr().out.splitlines() == [
+        f"https://b.example.ts.net/login?token={token}",
+        "The backend is not running: this link will need Allow in Settings → Devices.",
+    ]
+
+
+def test_cli_remote_url_carries_a_pair_code_from_the_backend(settings, capsys):
+    asked = []
+
+    def ask(url, token, body):
+        asked.append((url, token, body))
+        return {"code": "c0de", "url": f"{body['base']}/login?token=r&pair=c0de"}
+
+    main(["url", "--remote", "--base", "https://b.example.ts.net/"], settings, ask=ask)
+    owner = TokenStore(settings.tokens_dir).owner_token()
+    assert asked == [(f"http://127.0.0.1:{settings.port}/api/devices/pair-code", owner,
+                      {"base": "https://b.example.ts.net"})]
+    assert capsys.readouterr().out.strip() == "https://b.example.ts.net/login?token=r&pair=c0de"
+
+
+def test_cli_owner_url_asks_no_backend(settings, capsys):
+    main(["url", "--port", "7441"], settings, ask=_no_backend)
+    token = TokenStore(settings.tokens_dir).owner_token()
+    assert capsys.readouterr().out.strip() == f"http://localhost:7441/login?token={token}"
+
+
+def test_cli_pair_code_against_the_real_route(client, capsys):
+    """The CLI's request, as the route answers it from this machine."""
+    def ask(url, token, body):
+        assert url.endswith("/api/devices/pair-code")
+        r = client.post("/api/devices/pair-code", json=body, headers={"Authorization": f"Bearer {token}"})
+        r.raise_for_status()
+        return r.json()
+
+    main(["url", "--remote", "--base", "https://b.example.ts.net"], client.app.state.settings, ask=ask)
+    link = capsys.readouterr().out.strip()
+    remote = client.app.state.tokens.remote_token()
+    assert link.startswith(f"https://b.example.ts.net/login?token={remote}&pair=")
+
+
+def test_an_allowed_remote_principal_carries_its_device(client, allowed_remote):
+    from app.api.identity import principal
+
+    seen = []
+
+    @client.app.get("/api/_who")
+    async def who(p: Principal = Depends(principal)):
+        seen.append(p)
+        return {}
+
+    routes = client.app.router.routes
+    routes.insert(0, routes.pop())  # ahead of the SPA's catch-all
+
+    assert allowed_remote.get("/api/_who").status_code == 200
+    assert seen == [Principal(kind="owner", via="remote", device=allowed_remote.device)]
+    assert client.get("/api/_who").status_code == 200
+    assert seen[-1] == Principal(kind="owner")

@@ -8,6 +8,8 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Added
 
+- Every device that reaches TeamAI over the network must be allowed once in
+  Settings → Devices; this machine never asks.
 - The Operator can show you a file it wrote: it opens from the new Files button,
   with no sudo or copying.
 - The Display node shows an HTML page wired into its new `html` input, closed
@@ -62,6 +64,8 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Security
 
+- A stolen sign-in link or token alone no longer reaches TeamAI from another
+  device.
 - Sandboxed code can no longer reach reserved, benchmarking or broadcast
   addresses, or private addresses hidden inside IPv6 (NAT64, 6to4, Teredo).
 

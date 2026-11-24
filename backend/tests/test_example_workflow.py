@@ -25,7 +25,7 @@ def test_example_workflow_runs_to_completion_with_fake_provider(tmp_path, monkey
     data_dir = tmp_path / "data"
     monkeypatch.setenv("HARNESS_DATA_DIR", str(data_dir))
     settings = Settings(workflows_dir=wf_dir, data_dir=data_dir, env_file=tmp_path / ".env",
-                        tokens_dir=tmp_path / "tokens")
+                        tokens_dir=tmp_path / "tokens", operator_hosts=["testclient"])  # this machine
     with TestClient(create_app(settings)) as client:
         client.headers["Authorization"] = f"Bearer {client.app.state.tokens.owner_token()}"
         loaded = client.get("/api/workflows/example-loop").json()

@@ -10,14 +10,15 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agent, agent_profiles, agent_steps, boxes, build, codespaces, deployer, destinations, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
-from app.api.identity import principal
+from app.api import agent, agent_profiles, agent_steps, boxes, build, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
+from app.api.identity import DeviceCutoff, principal
 from app.deployer.ops import Deployer
 from app.deployer.proposals import kinds as deploy_kinds
 from app.deployer.listener import ServerListener
 from app.deployer.settings import DeployerSettings, DeploySecrets
 from app.deployer.transport import DeployKey
 from app.config import Settings, get_settings
+from app.devices import DeviceStore, PairCodes
 from app.engine.codegate import CodeGate, node_texts
 from app.engine.limits import RunLimits
 from app.engine.runner import RunManager, RunNotLive
@@ -435,8 +436,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)
     app.state.handed = HandedFiles(settings.data_dir / "handed")
     app.state.preview_tasks = {}
-    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed):
+    app.state.devices = DeviceStore(settings.tokens_dir / "devices.json")
+    app.state.pair_codes = PairCodes()
+    app.state.device_notices = set()  # the Telegram lines in flight, so none is collected early
+
+    def device_waiting(row: dict) -> None:
+        escalations = getattr(app.state, "escalations", None)
+        if escalations is None:  # before startup: nobody to tell
+            return
+        text = f"A new device is waiting for approval in Settings → Devices: {row['user_agent'][:80]}"
+        task = asyncio.get_running_loop().create_task(escalations.say("TeamAI", text))
+        app.state.device_notices.add(task)
+        task.add_done_callback(app.state.device_notices.discard)
+
+    app.state.devices.on_waiting = device_waiting
+    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
+    app.add_middleware(DeviceCutoff)  # Deny and Forget close an approved device's open sockets
     app.include_router(ws.router)
     app.include_router(operator.ws_router)
     app.include_router(login.router)
