@@ -9,11 +9,12 @@ from app.api.identity import DEVICE_COOKIE, DEVICE_COOKIE_MAX_AGE, OWNER_COOKIE,
 
 router = APIRouter()
 
-_TOKEN_IN_URL = re.compile(r"((?:token|pair)=)[^&\s\"]*")
+_TOKEN_IN_URL = re.compile(r"((?:token|pair|unlock)=)[^&\s\"]*")
 
 
 class HideUrlTokens(logging.Filter):
-    """Masks `token=` and `pair=` in the URLs uvicorn logs (the sign-in link, WebSocket query tokens)."""
+    """Masks `token=`, `pair=` and `unlock=` in the URLs uvicorn logs (the sign-in link, WebSocket
+    query tokens, the shell unlock)."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.args, tuple):

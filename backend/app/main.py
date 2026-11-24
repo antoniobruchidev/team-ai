@@ -462,7 +462,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.state.devices.on_waiting = device_waiting
     app.state.shell_lock = ShellLock(settings.tokens_dir)
-    # Forget ends that device's shell unlock (looked up at call time: tests swap the lock's clocks).
+    # Deny and Forget end that device's shell unlock (looked up at call time: tests swap the lock's clocks).
     app.state.devices.on_forgotten = lambda device: app.state.shell_lock.end(device)
     for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices, shell_lock):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])

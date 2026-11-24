@@ -5,9 +5,11 @@ import stat
 
 import pytest
 
+from app.shell import lock as lock_mod
 from app.shell import password as password_cli
 from app.shell.lock import (
-    FAILURES_FILE, PASSWORD_FILE, HostLimit, Locked, LockedOut, NoPassword, ShellLock,
+    FAILURES_FILE, PASSWORD_FILE, CountersCorrupt, CountersUnwritable, HostLimit, Locked, LockedOut,
+    NoPassword, ShellLock,
 )
 
 PW = "correct horse"
@@ -112,13 +114,40 @@ def test_counters_survive_a_new_lock(tmp_path, lock, clocks):
 
 def test_corrupt_counters_refuse_every_unlock_until_deleted(tmp_path, lock):
     (tmp_path / FAILURES_FILE).write_text("{not json")
-    with pytest.raises(HostLimit):
+    with pytest.raises(CountersCorrupt):
         lock.unlock("dev-a", PW)
     (tmp_path / FAILURES_FILE).write_text(json.dumps({"devices": [], "host": "x"}))
-    with pytest.raises(HostLimit):
+    with pytest.raises(CountersCorrupt):
         lock.unlock("dev-a", PW)
     (tmp_path / FAILURES_FILE).unlink()
     assert lock.unlock("dev-a", PW)
+
+
+def test_a_failure_that_cannot_be_written_refuses_before_any_guess_is_checked(lock, monkeypatch):
+    def full_disk(path, text):
+        raise OSError(28, "No space left on device")
+
+    def never(stored, pw):
+        raise AssertionError("the password was checked although the try could not be counted")
+
+    monkeypatch.setattr(lock_mod, "_write_private", full_disk)
+    monkeypatch.setattr(lock_mod, "_verify", never)
+    for pw in (PW, "wrong password"):
+        with pytest.raises(CountersUnwritable):
+            lock.unlock("dev-a", pw)
+
+
+def test_a_success_takes_back_only_its_own_host_entry(tmp_path, lock):
+    for i in range(20):
+        with pytest.raises(Locked):
+            lock.unlock(f"fresh-{i}", "wrong password")
+    for i in range(30):  # successes never count towards the host limit
+        assert lock.unlock(f"good-{i}", PW)
+    assert len(_failures(tmp_path)["host"]) == 20  # and never take the wrong tries back
+    with pytest.raises(Locked):
+        lock.unlock("fresh-21", "wrong password")
+    with pytest.raises(HostLimit):
+        lock.unlock("fresh-22", PW)
 
 
 def test_ten_minutes_without_touch_ends_an_unlock(lock, clocks):

@@ -44,8 +44,8 @@ class DeviceStore:
         self._watches: dict[str, asyncio.Event] = {}
         # Called with the new record when a device starts waiting (not for a quiet seen).
         self.on_waiting: Callable[[dict], None] | None = None
-        # Called with the id when a device is forgotten (also by Rotate's forget_others): its shell
-        # unlock ends with it.
+        # Called with the id when a device is denied or forgotten (also by Rotate's forget_others):
+        # its shell unlock ends with it.
         self.on_forgotten: Callable[[str], None] | None = None
 
     def _load(self) -> dict[str, dict]:
@@ -133,6 +133,7 @@ class DeviceStore:
 
     def deny(self, device_id: str) -> None:
         self._set(device_id, status=DENIED, returned_after_silence=False)
+        self._forgotten(device_id)
         self._fire(device_id)
 
     def rename(self, device_id: str, name: str) -> None:

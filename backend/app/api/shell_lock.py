@@ -7,7 +7,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.api.identity import Principal, from_this_machine, require_owner
-from app.shell.lock import HostLimit, LockedOut, Locked, NoPassword, shell_allowed
+from app.shell.lock import (
+    CountersCorrupt, CountersUnwritable, HostLimit, LockedOut, Locked, NoPassword, shell_allowed,
+)
 
 router = APIRouter(prefix="/shell", dependencies=[Depends(require_owner)])
 
@@ -34,6 +36,10 @@ async def unlock(request: Request, body: UnlockBody, p: Principal = Depends(requ
         token = await asyncio.to_thread(lock.unlock, p.device, body.password)
     except NoPassword:
         raise _refuse(409, "shell_no_password")
+    except CountersCorrupt:
+        raise _refuse(409, "shell_counters_corrupt")
+    except CountersUnwritable:
+        raise _refuse(409, "shell_counters_unwritable")
     except LockedOut:
         raise _refuse(423, "shell_locked_out")
     except Locked:

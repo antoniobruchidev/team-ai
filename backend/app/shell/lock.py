@@ -55,11 +55,15 @@ class LockedOut(Locked):
 
 
 class HostLimit(LockError):
-    """More than HOST_MAX wrong passwords on this host in the last hour, or unreadable counters."""
+    """More than HOST_MAX wrong passwords on this host in the last hour."""
 
 
-class CountersCorrupt(HostLimit):
+class CountersCorrupt(LockError):
     """The counters file cannot be read: every remote unlock is refused until it is deleted."""
+
+
+class CountersUnwritable(LockError):
+    """The counters file cannot be written: no guess is checked while a failure could not be counted."""
 
 
 class NoPassword(LockError):
@@ -155,7 +159,11 @@ class ShellLock:
         return data
 
     def _write_failures(self, data: dict) -> None:
-        _write_private(self._failures_file, json.dumps(data))
+        try:
+            _write_private(self._failures_file, json.dumps(data))
+        except OSError as e:
+            log.error("shell unlock counters %s cannot be written: %s", self._failures_file, e)
+            raise CountersUnwritable(str(self._failures_file)) from e
 
     # Unlocks.
 
@@ -175,17 +183,26 @@ class ShellLock:
                 raise LockedOut()
             if len(failures["host"]) > HOST_MAX:
                 raise HostLimit()
+            # The try counts as a failure on disk before the guess is checked: if that write fails,
+            # no guess is checked at all, so a full or read-only disk never means unlimited guesses.
+            count = failures["devices"].get(device_id, 0) + 1
+            stamp = self._clock()
+            failures["devices"][device_id] = count
+            failures["host"].append(stamp)
+            self._write_failures(failures)  # CountersUnwritable: refused
             if not _verify(stored, pw):
-                count = failures["devices"].get(device_id, 0) + 1
-                failures["devices"][device_id] = count
-                failures["host"].append(self._clock())
-                self._write_failures(failures)
                 log.warning("wrong shell password from device %s… (%d of %d)", device_id[:6], count,
                             DEVICE_MAX)
                 raise LockedOut() if count >= DEVICE_MAX else Locked()
-            if device_id in failures["devices"]:
-                del failures["devices"][device_id]
+            # Right: undo this try. A success resets the device's count and takes back only its own
+            # host entry; the earlier wrong tries stay in the host window, so the host limit still
+            # holds against fresh device ids.
+            del failures["devices"][device_id]
+            failures["host"].remove(stamp)
+            try:
                 self._write_failures(failures)
+            except CountersUnwritable:
+                pass  # the password was right; the try stays counted, which errs on the safe side
             token = secrets.token_urlsafe(32)
             with self._lock:
                 self._unlocks[device_id] = (token, self._mono(), stored)
@@ -218,6 +235,7 @@ class ShellLock:
             self._unlocks.pop(device_id, None)
 
     def clear_lockout(self, device_id: str) -> None:
+        """Takes the try lock, which an unlock holds across scrypt: call it in a thread."""
         with self._tries:
             failures = self._read_failures()  # CountersCorrupt: deleting the file is the way out
             if failures["devices"].pop(device_id, None) is not None:

@@ -3,11 +3,13 @@ reach TeamAI over the network, rotates the phone's remote token, and mints Conne
 code. Owner only. With the shell on, Allow, pair-code and Rotate from a remote device need the shell
 unlock (spec Part 3): otherwise a locked-out device could approve new devices for more password tries."""
 
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from app.api.identity import OWNER_COOKIE, Principal, from_this_machine, require_owner
-from app.shell.lock import CountersCorrupt, shell_allowed
+from app.shell.lock import CountersCorrupt, CountersUnwritable, shell_allowed
 
 router = APIRouter(prefix="/devices", dependencies=[Depends(require_owner)])
 
@@ -89,9 +91,12 @@ async def clear_lockout(request: Request, device_id: str, p: Principal = Depends
     if not from_this_machine(request) and device_id == p.device:
         raise HTTPException(403, {"error": "shell_own_lockout"})
     try:
-        request.app.state.shell_lock.clear_lockout(device_id)
+        # In a thread: it waits for any unlock in flight, which holds the try lock across scrypt.
+        await asyncio.to_thread(request.app.state.shell_lock.clear_lockout, device_id)
     except CountersCorrupt:
         raise HTTPException(409, {"error": "shell_counters_corrupt"})
+    except CountersUnwritable:
+        raise HTTPException(409, {"error": "shell_counters_unwritable"})
     return {"cleared": device_id}
 
 

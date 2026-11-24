@@ -226,3 +226,17 @@ def test_without_device_approval_a_remote_cannot_unlock(settings):
         c.app.state.shell_lock.set_password(PW)
         r = _unlock(RemoteClient(c))
         assert r.status_code == 409 and r.json()["detail"] == {"error": "shell_no_device"}
+
+
+def test_corrupt_counters_have_their_own_detail(shell, settings):
+    (settings.tokens_dir / "shell_unlock_failures.json").write_text("{not json")
+    r = _unlock(_remote(shell))
+    assert r.status_code == 409 and r.json()["detail"] == {"error": "shell_counters_corrupt"}
+
+
+def test_deny_ends_the_unlock(shell):
+    phone = _remote(shell)
+    token = _unlock(phone).json()["unlock"]
+    lock = shell.app.state.shell_lock
+    assert shell.post(f"/api/devices/{phone.device}/deny").status_code == 200
+    assert not lock.check(phone.device, token)

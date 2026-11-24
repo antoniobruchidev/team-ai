@@ -51,6 +51,8 @@ def test_websocket_accepts_query_token(settings):
         ("uvicorn.access", '%s - "%s %s HTTP/%s" %d',
          ("192.0.2.4:5", "GET", "/login?token=SECRET&pair=SECRET", "1.1", 303)),
         ("uvicorn.error", '%s - "WebSocket %s" [accepted]', ("1.2.3.4:5", "/ws/runs/r?x=1&token=SECRET")),
+        ("uvicorn.error", '%s - "WebSocket %s" [accepted]',
+         ("192.0.2.4:5", "/ws/shell/h?token=SECRET&unlock=SECRET")),  # the shell unlock (spec Part 3)
     ],
 )
 def test_tokens_in_urls_are_hidden_from_the_server_logs(settings, logger, msg, args):
