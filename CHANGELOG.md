@@ -8,6 +8,9 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Added
 
+- Say "start gestures" on the phone to work the desktop canvas with your hands
+  in front of the webcam: pinch to select, pinch twice to open, pinch and move
+  to drag, pinch with both hands to zoom. "Stop gestures" turns the camera off.
 - The Operator can hand you a command it can't run itself (sudo, an interactive
   build): it opens in a terminal window and runs as you only when you press
   Enter. Off unless HARNESS_SHELL_HANDOFF=1.

@@ -1,0 +1,64 @@
+# Hand gestures on the canvas
+
+You can work the desktop canvas with your hands in front of the computer's webcam: select a node, open it, drag it, and zoom. You turn gestures on and off by voice from the phone. This page covers starting and stopping, the camera, each gesture, and what to do when a start is refused.
+
+## Start and stop
+
+On the phone, open the workflow, tap the record button and say only **"start gestures"**. Say **"stop gestures"** to turn them off. The clip must hold just the phrase. Any case works, and a final full stop or question mark is fine. Anything longer goes to the Operator as a normal message.
+
+Both commands work while the Operator is stopped. The record button stays on, and its hint reads "The operator is not running: only “start gestures” and “stop gestures” work now." Other messages need a running Operator.
+
+The phone shows the outcome:
+
+- "Gestures on: the computer's camera is tracking" means gestures are working.
+- "Allow the camera on the computer: click Enable camera there" means the browser on the computer is waiting for you. See the camera section below.
+- "The computer's camera is unavailable: check it and say it again" means no camera could be opened.
+- "Gestures off: the computer's camera is released" confirms a stop.
+
+On the computer, a status chip at the top of the canvas reads `Gestures on` while the camera is tracking.
+
+## One desktop tab
+
+A start goes to the one desktop tab that has this workflow open on screen. Two cases are refused:
+
+- "No desktop tab has this workflow open: open it on the computer and say it again." Open TeamAI on the computer, open the same workflow, keep the tab in front, and say the command again.
+- "More than one desktop tab has this workflow open: close the extra ones and say it again." Close the other tabs or windows that show this workflow, or switch them to another workflow, and say it again. A tab hidden in the background does not count.
+
+A stop reaches every tab whose camera is on, however many tabs are open.
+
+## The camera
+
+- The first start asks the browser for camera permission on the computer. Allow it there. If you blocked it once, the chip reads "Camera blocked: allow it for this site, then" with an `Enable camera` button. Allow the camera in the browser's site settings, then click the button.
+- The camera works only on a secure page: https, or `localhost` on the computer itself. On a plain http address the chip reads "The camera needs HTTPS or localhost".
+- Video stays in the browser. Hand tracking runs locally in the page, and frames are never sent to TeamAI, stored or logged.
+- The camera turns off when you say "stop gestures", switch to another workflow, hide or close the tab, or when the tab loses contact with TeamAI. If the camera is unplugged or its permission is taken away, gestures stop by themselves.
+
+## The gestures
+
+Hold your hand up with the palm toward the camera. A round cursor follows the point between your thumb and index fingertips. The view is mirrored, so moving your hand right moves the cursor right. A pinch means touching your thumb and index fingertips together.
+
+- **Select**: pinch briefly over a node and let go. The node is selected, as with a mouse click.
+- **Open**: pinch twice quickly on the same node. The second must come within 350 ms of the first. A box opens to show its inside, and a Display or Picker node opens its window. This is the same thing a double click or a click does.
+- **Drag**: pinch on a node, hold the pinch, and move. The node follows your hand. Let go to drop it. It snaps to the canvas grid and the new position is saved once, as with a mouse drag.
+- **Zoom**: pinch with both hands. Move them apart to zoom in or together to zoom out. The canvas zooms around the point between your hands and stops at the canvas's usual zoom limits. Zooming never moves nodes. While both hands are pinched, nothing is selected or dragged.
+
+Pinching over empty canvas, the zoom buttons or the minimap does nothing.
+
+## When a gesture is cut short
+
+A drag ends without saving, and the node goes back to where it was, if any of these happens:
+
+- your hand leaves the camera's view, or the tracker loses it;
+- you start a two-hand zoom;
+- you click or touch the canvas with the mouse or a finger (the real pointer always wins);
+- gestures are stopped, or the canvas changes (another workflow, or a box opened or closed).
+
+A pinch that starts while you are holding the mouse button down on the canvas is ignored.
+
+## Inside an open box
+
+An open box is read-only. Gestures there select nodes, open nested boxes and windows, and zoom. Dragging moves nothing.
+
+## Mouse and keyboard
+
+The mouse and keyboard work as usual while gestures are on.

@@ -15,7 +15,18 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type
 import { useRun } from '../store/run'
 import { useWindows } from '../store/windows'
 import { createFlowNodeMapper, isBox, toFlowEdges, type HarnessFlowNode, type Measured } from '../store/flow'
-import { isValidToolConnection, useWorkflow, type Position } from '../store/workflow'
+import { boxKey, isValidToolConnection, useWorkflow, type Position } from '../store/workflow'
+import {
+  createGestureApplier,
+  GestureCanvasSlot,
+  nodeAtPoint,
+  SNAP_GRID,
+  useGestureCanvas,
+  type GestureBounds,
+  type GestureCanvas,
+} from '../gestures/canvasActions'
+import type { GestureAction } from '../gestures/recognizer'
+import CanvasGestures from './CanvasGestures'
 import { LIBRARY_SEARCH_ID, NODE_DRAG_MIME } from './Library'
 import HarnessEdge from './edges/HarnessEdge'
 import BaseNode from './nodes/BaseNode'
@@ -60,6 +71,7 @@ export default function Canvas() {
   const portsByNode = useWorkflow((s) => s.portsByNode)
   const selectedId = useWorkflow((s) => s.selectedId)
   const boxOpen = useWorkflow((s) => s.openPath.length > 0)
+  const openKey = useWorkflow((s) => boxKey(s.openPath))
   const { screenToFlowPosition, getViewport } = useReactFlow()
   // The canvas's viewport when a box was opened from it: the canvas comes back to it on close.
   const [outerView, setOuterView] = useState<{ slug: string; viewport: Viewport } | null>(null)
@@ -265,13 +277,119 @@ export default function Canvas() {
     }
   }, [])
 
+  // ---- Hand gestures: one controller, applied to the canvas on screen (this one or an open box).
+  const flowRef = useRef<HTMLDivElement>(null)
+  const nodesRef = useRef(nodes)
+  useEffect(() => {
+    nodesRef.current = nodes
+  })
+  const slug = workflow?.slug ?? ''
+  const rootCanvas = useGestureCanvas(slug, {
+    element: () => flowRef.current,
+    nodeAt: (x, y) => nodeAtPoint(flowRef.current, x, y, (id) => nodesRef.current.some((n) => n.id === id)),
+    // As a plain click: this node selected, every other one not.
+    select: (id) =>
+      onNodesChange([
+        ...[...pickedRef.current].filter((p) => p !== id).map((p) => ({ type: 'select' as const, id: p, selected: false })),
+        { type: 'select', id, selected: true },
+      ]),
+    // As a double click opens a box, and a click a Display or Picker window.
+    open: (id) => {
+      const node = nodesRef.current.find((n) => n.id === id)
+      if (!node || openBoxNode(node)) return
+      if (node.data.node.type === 'display' || node.data.node.type === 'picker') useWindows.getState().openDisplay(id)
+    },
+    movable: (id) => {
+      const s = useWorkflow.getState()
+      if (s.openPath.length || s.workflow?.slug !== slug) return null
+      const n = s.workflow.nodes.find((x) => x.id === id)
+      return n ? { position: n.position, kind: n.type } : null
+    },
+    preview: (id, p) =>
+      setDragging((d) => {
+        if (p) return { ...d, [id]: p }
+        if (!(id in d)) return d
+        const next = { ...d }
+        delete next[id]
+        return next
+      }),
+    commit: (id, p) => useWorkflow.getState().moveNode(id, p),
+  })
+  const [boxCanvas, setBoxCanvas] = useState<GestureCanvas | null>(null)
+  const offerBoxCanvas = useCallback(
+    (c: GestureCanvas, present: boolean) => setBoxCanvas((cur) => (present ? c : cur === c ? null : cur)),
+    [],
+  )
+  const active = !workflow ? null : boxOpen ? boxCanvas : rootCanvas
+  const [applier] = useState(() => createGestureApplier())
+  // The on-screen canvas's area, as last measured; another canvas has none until it is measured.
+  const [area, setArea] = useState<{ canvas: GestureCanvas; bounds: GestureBounds } | null>(null)
+  const bounds = active && area?.canvas === active ? area.bounds : null
+  const live = useRef({ active, bounds })
+  useEffect(() => {
+    live.current = { active, bounds }
+  })
+  // Another canvas on screen: whatever a hand was doing on the old one is reverted.
+  useEffect(() => () => applier.abort(), [applier, active])
+  useEffect(() => {
+    const el = active?.element()
+    if (!active || !el) return
+    const measure = () => {
+      const r = el.getBoundingClientRect()
+      setArea((m) => {
+        const b = m?.canvas === active ? m.bounds : null
+        return b && b.left === r.left && b.top === r.top && b.width === r.width && b.height === r.height
+          ? m
+          : { canvas: active, bounds: { left: r.left, top: r.top, width: r.width, height: r.height } }
+      })
+    }
+    measure()
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
+    ro?.observe(el)
+    window.addEventListener('resize', measure)
+    window.addEventListener('scroll', measure, true)
+    return () => {
+      ro?.disconnect()
+      window.removeEventListener('resize', measure)
+      window.removeEventListener('scroll', measure, true)
+    }
+  }, [active])
+  // A real pointer on the canvas wins over a hand: it ends a gesture drag or zoom and blocks new ones.
+  useEffect(() => {
+    const up = () => applier.pointer(false)
+    window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
+    window.addEventListener('blur', up) // a button released outside the window never reports it
+    return () => {
+      window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
+      window.removeEventListener('blur', up)
+    }
+  }, [applier])
+  const onPointerDownCapture = useCallback(() => applier.pointer(true), [applier])
+  const onGestures = useCallback(
+    (actions: GestureAction[]) => applier.apply(actions, live.current.active, live.current.bounds),
+    [applier],
+  )
+
   const restored = outerView && outerView.slug === workflow?.slug ? outerView.viewport : undefined
 
   return (
-    <div className="canvas" onDragOver={onDragOver} onDrop={onDrop} onDoubleClick={onDoubleClick}>
-      {workflow && boxOpen && <BoxView />}
+    <div
+      className="canvas"
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+      onDoubleClick={onDoubleClick}
+      onPointerDownCapture={onPointerDownCapture}
+    >
+      {workflow && boxOpen && (
+        <GestureCanvasSlot.Provider value={offerBoxCanvas}>
+          <BoxView />
+        </GestureCanvasSlot.Provider>
+      )}
       {workflow && !boxOpen && (
         <ReactFlow
+          ref={flowRef}
           key={workflow.slug}
           nodes={nodes}
           edges={edges}
@@ -289,7 +407,7 @@ export default function Canvas() {
           isValidConnection={isValidConnection}
           deleteKeyCode={['Delete', 'Backspace']}
           snapToGrid
-          snapGrid={[8, 8]}
+          snapGrid={SNAP_GRID}
           zoomOnDoubleClick={false}
           colorMode="dark"
           {...(restored ? { defaultViewport: restored } : { fitView: true })}
@@ -302,6 +420,7 @@ export default function Canvas() {
       )}
       {edgeMenu && <EdgeMenu {...edgeMenu} onClose={closeEdgeMenu} />}
       {canvasMenu && <CanvasMenu {...canvasMenu} onClose={closeCanvasMenu} />}
+      {workflow && <CanvasGestures slug={workflow.slug} bounds={bounds} canvasKey={openKey} onActions={onGestures} />}
     </div>
   )
 }
