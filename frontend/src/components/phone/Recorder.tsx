@@ -9,6 +9,7 @@ type Clip = { blob: Blob; url: string; secs: number }
 function gestureOutcome(g: NonNullable<VoiceReply['gesture']>): { ok: boolean; text: string } {
   if (g.action === 'start') {
     if (g.status === 'active') return { ok: true, text: "Gestures on: the computer's camera is tracking" }
+    if (g.status === 'stopped') return { ok: false, text: 'Gestures were stopped before they started.' }
     if (g.status === 'permission_required')
       return { ok: false, text: 'Allow the camera on the computer: click Enable camera there' }
     return { ok: false, text: "The computer's camera is unavailable: check it and say it again" }
@@ -51,7 +52,11 @@ export default function Recorder({
   const audio = useRef<HTMLAudioElement>(null)
 
   const secure = window.isSecureContext
-  const reason = !secure ? 'HTTPS is needed for the microphone' : !running ? 'the operator is not running' : ''
+  const reason = !secure ? 'HTTPS is needed for the microphone' : ''
+  // Gesture commands go to the desktop, not the Operator: they work while it is stopped.
+  const hint = running
+    ? 'Tap to talk · keyboard off'
+    : 'The operator is not running: only \u201cstart gestures\u201d and \u201cstop gestures\u201d work now.'
 
   const busyCb = useRef(onBusy)
   useEffect(() => {
@@ -211,7 +216,7 @@ export default function Recorder({
       {note && <div className="rec-hint">{note}</div>}
       {error && <div className="opnode-error">{error}</div>}
       <button type="button" className="rec" aria-label="Record" disabled={!!reason} onClick={start} />
-      <div className="rec-hint">{reason || 'Tap to talk · keyboard off'}</div>
+      <div className="rec-hint">{reason || hint}</div>
       {onCancel && (
         <button type="button" onClick={onCancel}>
           Back

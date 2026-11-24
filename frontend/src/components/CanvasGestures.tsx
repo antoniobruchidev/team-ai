@@ -40,7 +40,7 @@ const ackOf = (s: CameraStatus): GestureStatus | null =>
     ? 'active'
     : s === 'permission-required'
       ? 'permission_required'
-      : s === 'unavailable'
+      : s === 'unavailable' || s === 'insecure'
         ? 'unavailable'
         : null
 
@@ -115,7 +115,7 @@ export default function CanvasGestures({
     setCursors({})
   }, [deliver])
 
-  const { start, stop, status, current } = useCameraGestures({ onFrame, onReset, deps: camera })
+  const { start, stop, status, current, permission } = useCameraGestures({ onFrame, onReset, deps: camera })
 
   const seenKey = useRef(canvasKey)
   useEffect(() => {
@@ -171,11 +171,18 @@ export default function CanvasGestures({
       }
       const pending = start()
       // A browser prompt can stay open for long: tell the phone now, keep waiting for the owner.
-      const early = setTimeout(() => {
+      // The permission query says whether a prompt is showing; when it cannot say, a camera request
+      // still unanswered after PROMPT_ACK_MS is taken for one.
+      const askPhone = () => {
         if (dead || scope.lastId !== cmd.id || scope.lastStatus !== null || current() !== 'requesting') return
         setPrompting(true)
         ack(cmd.id, 'permission_required')
-      }, PROMPT_ACK_MS)
+      }
+      let early: ReturnType<typeof setTimeout> | undefined
+      void permission().then((state) => {
+        if (state === 'prompt') askPhone()
+        else if (state === null) early = setTimeout(askPhone, PROMPT_ACK_MS)
+      })
       const st = await pending
       clearTimeout(early)
       if (dead || scope.lastId !== cmd.id) return // a newer command or another scope took over
@@ -186,7 +193,7 @@ export default function CanvasGestures({
 
     const leaseLost = () => {
       const c = current()
-      if (c === 'idle' || c === 'unavailable' || now() - lastContact <= LEASE_MS) return
+      if (c === 'idle' || c === 'unavailable' || c === 'insecure' || now() - lastContact <= LEASE_MS) return
       stop()
       setPrompting(false)
       setNotice('Lost contact with TeamAI: gestures stopped')
@@ -232,7 +239,14 @@ export default function CanvasGestures({
       setPrompting(false)
       gesturesApi.disconnect(slug, tab)
     }
-  }, [slug, phone, visible, start, stop, current])
+  }, [slug, phone, visible, start, stop, current, permission])
+
+  // The camera ended by itself (unplugged, permission revoked): tell the backend the session is over.
+  useEffect(() => {
+    const scope = scopeRef.current
+    if (status !== 'unavailable' || !scope?.lastId || scope.lastStatus !== 'active') return
+    scope.ack(scope.lastId, 'unavailable')
+  }, [status])
 
   const enable = async () => {
     const scope = scopeRef.current
@@ -259,6 +273,8 @@ export default function CanvasGestures({
           Enable camera
         </button>
       </>
+    ) : status === 'insecure' ? (
+      <span>The camera needs HTTPS or localhost</span>
     ) : status === 'unavailable' ? (
       <span>Camera unavailable: check that a camera is connected and not in use</span>
     ) : notice ? (

@@ -5,6 +5,7 @@ import CanvasGestures from '../components/CanvasGestures'
 import type { GestureAction } from '../gestures/recognizer'
 import {
   assignHandIds,
+  attachVideo,
   PROMPT_ACK_MS,
   type CameraDeps,
   type HandTracker,
@@ -13,9 +14,17 @@ import {
 
 // ---- fakes ---------------------------------------------------------------------------------------
 
-type Track = { stop: ReturnType<typeof vi.fn> }
+type Track = { stop: ReturnType<typeof vi.fn>; addEventListener: (ev: string, fn: () => void) => void; fire: (ev: string) => void }
+const fakeTrack = (): Track => {
+  const on: Record<string, (() => void)[]> = {}
+  return {
+    stop: vi.fn(),
+    addEventListener: (ev, fn) => void (on[ev] ??= []).push(fn),
+    fire: (ev) => on[ev]?.forEach((fn) => fn()),
+  }
+}
 const stream = (n = 1) => {
-  const tracks: Track[] = Array.from({ length: n }, () => ({ stop: vi.fn() }))
+  const tracks: Track[] = Array.from({ length: n }, fakeTrack)
   return { tracks, stream: { getTracks: () => tracks } as unknown as MediaStream }
 }
 
@@ -37,7 +46,9 @@ let frameCbs: (() => void)[]
 let tracker: { detect: Mock<(v: HTMLVideoElement, t: number) => TrackerHand[] | Promise<TrackerHand[]>>; close: Mock<() => void> }
 let hands: TrackerHand[]
 let detach: Mock<() => void>
-let deps: CameraDeps & {
+// cameraPermission left out: the browser default (no Permissions API in jsdom) answers null
+let deps: Omit<CameraDeps, 'cameraPermission'> & {
+  cameraPermission?: CameraDeps['cameraPermission']
   getUserMedia: Mock<(c: MediaStreamConstraints) => Promise<MediaStream>>
   loadTracker: Mock<() => Promise<HandTracker>>
 }
@@ -310,6 +321,118 @@ describe('CanvasGestures permissions', () => {
     await answer({ id: 'c1', action: 'start' })
     expect(acks).toEqual([expect.objectContaining({ id: 'c1', status: 'unavailable' })])
     expect(s.tracks[0].stop).toHaveBeenCalled()
+  })
+})
+
+describe('CanvasGestures fix round', () => {
+  it('tells an insecure page apart and reports unavailable to the phone', async () => {
+    const saved = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices')
+    Object.defineProperty(navigator, 'mediaDevices', { value: undefined, configurable: true })
+    const { getUserMedia: _drop, ...rest } = deps
+    void _drop
+    render(<CanvasGestures slug="wf" bounds={bounds} onActions={vi.fn()} camera={rest} />)
+    await flush()
+    await answer({ id: 'c1', action: 'start' })
+    expect(acks).toEqual([expect.objectContaining({ id: 'c1', status: 'unavailable' })])
+    expect(screen.getByText('The camera needs HTTPS or localhost')).toBeTruthy()
+    if (saved) Object.defineProperty(navigator, 'mediaDevices', saved)
+    else delete (navigator as { mediaDevices?: unknown }).mediaDevices
+  })
+
+  it('acks permission_required at once when the permission query says prompt', async () => {
+    deps.getUserMedia.mockImplementationOnce(() => new Promise(() => {}))
+    deps.cameraPermission = async () => 'prompt'
+    mount()
+    await flush()
+    await answer({ id: 'c1', action: 'start' })
+    await flush()
+    expect(acks).toEqual([expect.objectContaining({ id: 'c1', status: 'permission_required' })])
+    expect(screen.getByText(/Allow the camera in the browser/)).toBeTruthy()
+  })
+
+  it('does not ack early when the permission query says granted, even if the camera is slow', async () => {
+    let allow!: (s: MediaStream) => void
+    deps.getUserMedia.mockImplementationOnce(() => new Promise((r) => (allow = r)))
+    deps.cameraPermission = async () => 'granted'
+    mount()
+    await flush()
+    await answer({ id: 'c1', action: 'start' })
+    await advance(PROMPT_ACK_MS * 3)
+    expect(acks).toEqual([])
+    await act(async () => {
+      allow(stream().stream)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(acks).toEqual([expect.objectContaining({ id: 'c1', status: 'active' })])
+  })
+
+  it('falls back to the timer when the permission query throws', async () => {
+    deps.getUserMedia.mockImplementationOnce(() => new Promise(() => {}))
+    deps.cameraPermission = async () => {
+      throw new TypeError('camera is not a valid permission name')
+    }
+    mount()
+    await flush()
+    await answer({ id: 'c1', action: 'start' })
+    await flush()
+    expect(acks).toEqual([])
+    await advance(PROMPT_ACK_MS)
+    expect(acks).toEqual([expect.objectContaining({ id: 'c1', status: 'permission_required' })])
+  })
+
+  it('a camera that ends by itself closes the session as unavailable', async () => {
+    const s = stream(2)
+    deps.getUserMedia.mockResolvedValueOnce(s.stream)
+    hands = [hand(0.5, 0.5)]
+    const { onActions } = await startActive()
+    await pump()
+    onActions.mockClear()
+    await act(async () => {
+      s.tracks[0].fire('ended')
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    s.tracks.forEach((t) => expect(t.stop).toHaveBeenCalled())
+    expect(tracker.close).toHaveBeenCalled()
+    expect(onActions.mock.calls.flat(2)).toContainEqual(expect.objectContaining({ type: 'cursorLost' }))
+    expect(screen.getByText(/Camera unavailable/)).toBeTruthy()
+    expect(acks.at(-1)).toMatchObject({ id: 'c1', status: 'unavailable' })
+  })
+
+  it('drops a tracker result that is not newer than the last emitted frame', async () => {
+    let finish!: (h: TrackerHand[]) => void
+    tracker.detect.mockImplementation(() => new Promise((r) => (finish = r)))
+    const { onActions } = await startActive()
+    await pump() // inference starts at t0
+    await advance(400) // the watchdog emits empty frames stamped later than t0
+    onActions.mockClear()
+    await act(async () => {
+      finish([hand(0.5, 0.5)])
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(onActions.mock.calls.flat(2).filter((a: GestureAction) => a.type === 'cursor')).toEqual([])
+  })
+})
+
+describe('attachVideo', () => {
+  it('keeps the capture video in the DOM, hidden but not display:none, and removes it on detach', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    const { video, detach: off } = await attachVideo({} as MediaStream)
+    expect(document.body.contains(video)).toBe(true)
+    expect(video.getAttribute('aria-hidden')).toBe('true')
+    expect(video.style.display).not.toBe('none')
+    expect(video.style.opacity).toBe('0')
+    expect(video.style.pointerEvents).toBe('none')
+    expect(video.style.position).toBe('fixed')
+    off()
+    expect(document.body.contains(video)).toBe(false)
+  })
+
+  it('removes the video when play is refused', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockRejectedValue(new DOMException('gesture', 'NotAllowedError'))
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    await expect(attachVideo({} as MediaStream)).rejects.toThrow()
+    expect(document.querySelector('video')).toBeNull()
   })
 })
 

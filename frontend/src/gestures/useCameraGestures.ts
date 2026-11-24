@@ -16,7 +16,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { TRACKING_LOSS_MS } from './recognizer'
 
-export type CameraStatus = 'idle' | 'requesting' | 'loading' | 'active' | 'permission-required' | 'unavailable'
+export type CameraStatus =
+  | 'idle'
+  | 'requesting'
+  | 'loading'
+  | 'active'
+  | 'permission-required'
+  | 'unavailable'
+  /** No camera API at all: the page is not a secure context (HTTPS or localhost). */
+  | 'insecure'
 
 /** One hand as the tracker reports it: 21 landmarks in normalized image coordinates (unmirrored). */
 export interface TrackerHand {
@@ -53,6 +61,8 @@ export interface CameraDeps {
   /** Calls `cb` once at the next video frame; returns a cancel. */
   requestFrame: (video: HTMLVideoElement, cb: () => void) => () => void
   now: () => number
+  /** The camera permission's state, or null when the browser cannot say (query missing or throwing). */
+  cameraPermission: () => Promise<PermissionState | null>
 }
 
 /** How long a camera request may stay unanswered before the phone is told permission is needed. */
@@ -127,14 +137,29 @@ async function loadMediaPipe(): Promise<HandTracker> {
   }
 }
 
-async function attachVideo(stream: MediaStream) {
+/** Plays the stream in a video kept in the DOM but invisible: a detached or display:none video may
+ *  stop producing frames (requestVideoFrameCallback) in Chrome. detach() removes it. */
+export async function attachVideo(stream: MediaStream) {
   const video = document.createElement('video')
   video.muted = true
   video.playsInline = true
+  video.setAttribute('aria-hidden', 'true')
+  video.tabIndex = -1
+  Object.assign(video.style, {
+    position: 'fixed',
+    left: '0',
+    top: '0',
+    width: '1px',
+    height: '1px',
+    opacity: '0',
+    pointerEvents: 'none',
+  })
   video.srcObject = stream
+  document.body.appendChild(video)
   const detach = () => {
     video.pause()
     video.srcObject = null
+    video.remove()
   }
   try {
     await video.play()
@@ -156,13 +181,21 @@ function requestFrame(video: HTMLVideoElement, cb: () => void): () => void {
 
 const browserDeps: CameraDeps = {
   getUserMedia: (c) => {
-    if (!navigator.mediaDevices?.getUserMedia) return Promise.reject(new DOMException('no camera API', 'NotFoundError'))
+    // Browsers only expose the camera API to secure contexts (HTTPS or localhost).
+    if (!navigator.mediaDevices?.getUserMedia) return Promise.reject(new DOMException('no camera API', INSECURE))
     return navigator.mediaDevices.getUserMedia(c)
   },
   loadTracker: loadMediaPipe,
   attachVideo,
   requestFrame,
   now: () => performance.now(),
+  cameraPermission: async () => {
+    try {
+      return (await navigator.permissions.query({ name: 'camera' as PermissionName })).state
+    } catch {
+      return null // no Permissions API, or 'camera' unknown to it (Firefox)
+    }
+  },
 }
 
 const VIDEO_ONLY: MediaStreamConstraints = {
@@ -170,9 +203,12 @@ const VIDEO_ONLY: MediaStreamConstraints = {
   video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
 }
 
-/** A refused camera: permission (the owner can allow it) or no usable camera. */
+const INSECURE = 'InsecureContextError'
+
+/** A refused camera: permission (the owner can allow it), an insecure page, or no usable camera. */
 function failureStatus(e: unknown): CameraStatus {
   const name = e instanceof DOMException || e instanceof Error ? e.name : ''
+  if (name === INSECURE) return 'insecure'
   return name === 'NotAllowedError' || name === 'SecurityError' ? 'permission-required' : 'unavailable'
 }
 
@@ -215,6 +251,8 @@ export function useCameraGestures({
   status: CameraStatus
   /** The status right now, for callers that cannot wait for a render. */
   current: () => CameraStatus
+  /** The browser's camera permission state, or null when it cannot say. */
+  permission: () => Promise<PermissionState | null>
 } {
   const [status, setStatusState] = useState<CameraStatus>('idle')
   const statusRef = useRef<CameraStatus>('idle')
@@ -250,12 +288,14 @@ export function useCameraGestures({
       const { requestFrame: next, now } = d()
       let busy = false
       let lastT = -Infinity
+      let lastEmitted = -Infinity
       let lastResult = now()
       let prev: TrackedHand[] = []
       let ids = 0
       const live = () => session.current === s && s.token === tokens.current
       const emit = (frame: TrackedFrame) => {
         lastResult = frame.t
+        lastEmitted = frame.t
         cb.current.onFrame(frame)
       }
       const tick = () => {
@@ -277,6 +317,7 @@ export function useCameraGestures({
           .then((result) => {
             busy = false
             if (!live()) return // a result from a closed session
+            if (t <= lastEmitted) return // the watchdog already reported a later moment: stale
             const aspect = video.videoWidth && video.videoHeight ? video.videoWidth / video.videoHeight : 4 / 3
             const measured = result.flatMap((h) => measureHand(h, aspect) ?? [])
             prev = assignHandIds(prev, measured, () => `h${++ids}`)
@@ -321,6 +362,12 @@ export function useCameraGestures({
         return statusRef.current
       }
       s.stream = stream
+      // Unplugged camera, permission revoked: the session ends as unavailable.
+      for (const track of stream.getTracks()) {
+        track.addEventListener('ended', () => {
+          if (live()) close('unavailable')
+        })
+      }
       setStatus('loading')
       try {
         const tracker = await deps.loadTracker()
@@ -362,5 +409,6 @@ export function useCameraGestures({
   )
 
   const current = useCallback(() => statusRef.current, [])
-  return { start, stop, status, current }
+  const permission = useCallback(() => d().cameraPermission().catch(() => null), [d])
+  return { start, stop, status, current, permission }
 }

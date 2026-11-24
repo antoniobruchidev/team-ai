@@ -132,10 +132,31 @@ describe('Recorder', () => {
     expect(screen.getByText('HTTPS is needed for the microphone')).toBeTruthy()
   })
 
-  it('disables when the operator is not running', () => {
+  it('stays enabled for gesture commands when the operator is not running', () => {
     render(<Recorder slug="wf" running={false} />)
-    expect((screen.getByRole('button', { name: 'Record' }) as HTMLButtonElement).disabled).toBe(true)
-    expect(screen.getByText('the operator is not running')).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Record' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(
+      screen.getByText('The operator is not running: only \u201cstart gestures\u201d and \u201cstop gestures\u201d work now.'),
+    ).toBeTruthy()
+  })
+
+  it('sends a gesture clip while the operator is not running', async () => {
+    vi.spyOn(api, 'sendVoice').mockResolvedValue({ text: 'start gestures', gesture: { action: 'start', status: 'active' } })
+    render(<Recorder slug="wf" running={false} />)
+    await record()
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Send' }))
+    expect(await screen.findByText("Gestures on: the computer's camera is tracking")).toBeTruthy()
+  })
+
+  it('shows the refusal for dictation while the operator is not running, keeping the clip', async () => {
+    vi.spyOn(api, 'sendVoice').mockRejectedValue(new ApiError(409, 'the operator is not running'))
+    render(<Recorder slug="wf" running={false} />)
+    await record()
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Send' }))
+    expect(await screen.findByText('the operator is not running')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy()
   })
 
   it('shows a message and returns to idle when the microphone is refused', async () => {
@@ -297,6 +318,12 @@ describe('gesture commands', () => {
   it('says the desktop camera is unavailable', async () => {
     await say({ text: 'start gestures', gesture: { action: 'start', status: 'unavailable' } })
     expect(screen.getByText("The computer's camera is unavailable: check it and say it again")).toBeTruthy()
+  })
+
+  it('says a start that was stopped before it began', async () => {
+    await say({ text: 'start gestures', gesture: { action: 'start', status: 'stopped' } })
+    expect(screen.getByText('Gestures were stopped before they started.')).toBeTruthy()
+    expect(screen.queryByText(/unavailable/)).toBeNull()
   })
 
   it('shows the refusal text when no single desktop tab has the workflow open', async () => {
