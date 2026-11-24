@@ -1446,3 +1446,7 @@ img.dw-clip { object-fit: contain; }
 .shell-locked { font-weight: 600; margin: 0; }
 .shell-unlock { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
 .shell-phone-note { flex: none; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+
+/* Connect phone: the scalable SVG would fill the whole panel; keep it a scannable square */
+.connect-qr { width: min(220px, 100%); margin: 8px 0; background: #fff; padding: 8px; border-radius: 6px; box-sizing: border-box; }
+.connect-qr svg { display: block; width: 100%; height: auto; }
