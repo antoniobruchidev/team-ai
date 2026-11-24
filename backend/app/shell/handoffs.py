@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import secrets
+import signal
 import time
 import unicodedata
 from collections.abc import Callable
@@ -31,14 +32,21 @@ MAX_COMMAND = 4096
 MAX_REASON = 300
 TAIL_LINES = 40
 SCROLLBACK_BYTES = 64 * 1024
-STOP_GRACE_S = 5.0
+STOP_GRACE_S = 5.0  # between the hang-up and the SIGKILL of the group
+KILL_WAIT_S = 5.0
+ENTER_ARM_S = 0.4  # an Enter from a viewer this soon after it attached is ignored
+MAX_SPACES = 4  # a longer run of spaces could push the real command out of sight
 PROMPT = "Enter to run, Ctrl-C to cancel"
 REMINDER = "Only Enter on its own runs the command."
 SHELL_OFF = "Shell handoffs are off: set HARNESS_SHELL_HANDOFF=1 in .env and restart TeamAI."
 UNKNOWN = "No such handoff: TeamAI restarted or it was dropped."
 LIVE = ("waiting", "running")
 _ENTERS = (b"\r", b"\n", b"\r\n")
-_REFUSED_CATEGORIES = {"Cc", "Cf", "Zl", "Zp"}  # control, invisible formatting, line and paragraph separators
+# Control, formatting, surrogates, private use, unassigned, separators and combining marks: anything
+# that could make what is shown differ from what runs.
+_REFUSED_CATEGORIES = {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp", "Mn", "Me"}
+_BLANK_LOOKING = {"\u2800", "\u3164", "\u115f", "\u1160", "\uffa0"}  # letters and symbols drawn as nothing
+_SPACE_RUN = re.compile(" {%d,}" % (MAX_SPACES + 1))
 _KEPT_ENV = ("LANG", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK")
 
 _OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?")
@@ -75,15 +83,27 @@ def visible_tail(raw: bytes, lines: int = TAIL_LINES) -> str:
     return "\n".join(out[-lines:])
 
 
-def _check_text(name: str, value: str, limit: int) -> None:
-    if not value or not value.strip():
+def _check_text(name: str, value: str, limit: int) -> str:
+    """The NFC form of `value`, refused unless what the owner is shown is exactly what runs."""
+    value = unicodedata.normalize("NFC", value)
+    if not value.strip():
         raise HandoffRefused(f"The {name} is empty.")
     if len(value) > limit:
         raise HandoffRefused(f"The {name} is over {limit} characters.")
     for ch in value:
-        if unicodedata.category(ch) in _REFUSED_CATEGORIES:
-            raise HandoffRefused(f"The {name} has a control or invisible character (U+{ord(ch):04X}): "
-                                 "what the owner is shown must be what runs. Put it on one line.")
+        cat = unicodedata.category(ch)
+        if cat in _REFUSED_CATEGORIES:
+            raise HandoffRefused(f"The {name} has a control, invisible or combining character "
+                                 f"(U+{ord(ch):04X}, {cat}): what the owner is shown must be what runs. "
+                                 "Put it on one line of plain characters.")
+        if cat == "Zs" and ch != " ":
+            raise HandoffRefused(f"The {name} has a space other than a plain one (U+{ord(ch):04X}).")
+        if ch in _BLANK_LOOKING:
+            raise HandoffRefused(f"The {name} has a character that draws as blank (U+{ord(ch):04X}).")
+    if _SPACE_RUN.search(value):
+        raise HandoffRefused(f"The {name} has a run of more than {MAX_SPACES} spaces, which could push "
+                             "part of it out of sight.")
+    return value
 
 
 @dataclass
@@ -103,6 +123,7 @@ class _Handoff:
     output: bytearray = field(default_factory=bytearray)  # the process's own output, for the tail
     line: bytearray = field(default_factory=bytearray)  # typed at the Enter prompt
     attached: bool = False  # keys before the first viewer are dropped
+    viewers: dict = field(default_factory=dict)  # a viewer's queue -> service clock when armed, or None
     size: tuple[int, int] | None = None
     proc: PtyProcess | None = None
     drain: asyncio.Task | None = None
@@ -116,7 +137,7 @@ class _Handoff:
 
 def without_command(h: dict) -> dict:
     """What a viewer without the unlock (or the bus, which locked devices hear) may see."""
-    return {**h, "command": None, "reason": None}
+    return {**h, "command": None, "reason": None, "cwd": None, "tail": None}
 
 
 class HandoffService:
@@ -153,7 +174,7 @@ class HandoffService:
             raise HandoffRefused(f"The cwd must be an absolute path inside {self.home}.")
         try:
             resolved = p.resolve(strict=True)
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError):  # ValueError: a NUL in the path
             raise HandoffRefused(f"The cwd {cwd} does not exist.") from None
         if not resolved.is_dir():
             raise HandoffRefused(f"The cwd {cwd} is not a directory.")
@@ -173,13 +194,14 @@ class HandoffService:
     def create(self, slug: str, command: str, reason: str, cwd: str) -> dict:
         if not self.on():
             raise ShellOff()
-        _check_text("command", command, MAX_COMMAND)
-        _check_text("reason", reason, MAX_REASON)
+        command = _check_text("command", command, MAX_COMMAND)
+        reason = _check_text("reason", reason, MAX_REASON)
         where = self._check_cwd(cwd)
         self._make_room()
         h = _Handoff(id=secrets.token_hex(6), slug=slug, command=command, reason=reason, cwd=where,
                      created_at=time.time(), born=self.clock())
-        h.scrollback += f"{reason}\r\n{command}\r\n{PROMPT}\r\n".encode()
+        h.scrollback += (f"{reason}\r\n{command}\r\n"
+                         f"in {where} \u00b7 {len(command)} characters\r\n{PROMPT}\r\n").encode()
         self._handoffs[h.id] = h
         self._announce(h)
         return h.as_dict()
@@ -190,10 +212,21 @@ class HandoffService:
         """The scrollback and a queue of what follows, taken in one step so nothing is lost or doubled."""
         h = self._get(id)
         h.attached = True
-        return bytes(h.scrollback), self.terminal_bus.subscribe(id)
+        queue = self.terminal_bus.subscribe(id)
+        h.viewers[queue] = None
+        return bytes(h.scrollback), queue
+
+    def arm(self, id: str, queue: asyncio.Queue) -> None:
+        """The viewer's backlog has been sent: its keys count from now (an Enter after ENTER_ARM_S)."""
+        h = self._handoffs.get(id)  # dropped since the attach: nothing to arm
+        if h is not None and queue in h.viewers:
+            h.viewers[queue] = self.clock()
 
     def detach(self, id: str, queue: asyncio.Queue) -> None:
         self.terminal_bus.unsubscribe(id, queue)
+        h = self._handoffs.get(id)
+        if h is not None:
+            h.viewers.pop(queue, None)
 
     def size(self, id: str) -> tuple[int, int] | None:
         return self._get(id).size
@@ -204,8 +237,18 @@ class HandoffService:
         if h.proc is not None:
             h.proc.resize(cols, rows)
 
-    async def keys(self, id: str, data: bytes) -> None:
+    async def keys(self, id: str, data: bytes, viewer: asyncio.Queue | None = None) -> None:
+        """Keystrokes. From a `viewer` (a socket's queue), they count only once it is armed, and
+        an Enter at the prompt only ENTER_ARM_S after that: a keystroke meant for something else
+        as the window appeared never runs the command."""
         h = self._get(id)
+        if viewer is not None:
+            armed = h.viewers.get(viewer)
+            if armed is None:
+                return
+            if (h.state == "waiting" and self.clock() - armed < ENTER_ARM_S
+                    and (b"\r" in data or b"\n" in data)):
+                return
         if h.state == "running":
             if h.proc is not None:
                 h.proc.write(data)
@@ -242,6 +285,12 @@ class HandoffService:
         return env
 
     async def _spawn(self, h: _Handoff) -> None:
+        try:
+            h.cwd = self._check_cwd(str(h.cwd))  # an hour may have passed since it was checked
+        except HandoffRefused as e:
+            self._draw(h, f"Not run: {e}\r\n".encode())
+            await self._end(h, "cancelled")
+            return
         shell = os.environ.get("SHELL") or "/bin/bash"
         spec = SpawnSpec(slug=h.slug, cwd=h.cwd, env=self._env(shell), argv=[shell, "-lc", h.command])
         try:
@@ -302,9 +351,25 @@ class HandoffService:
         elif h.state == "running" and h.proc is not None:
             if h.proc.alive():
                 h.closing = True
-                await h.proc.terminate(STOP_GRACE_S)
+                await self._stop(h.proc)
             if h.drain is not None:
                 await asyncio.gather(h.drain, return_exceptions=True)
+
+    async def _stop(self, proc: PtyProcess) -> None:
+        """Hang up the PTY (the kernel's SIGHUP reaches even a root-owned sudo in it), SIGKILL the
+        group if its leader is still alive after the grace period, and SIGKILL whatever is left
+        of the group (a background child) either way."""
+
+        async def kill() -> None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                log.warning("shell handoff pid %s: SIGKILL of the group not permitted", proc.pid)
+
+        await proc.terminate(STOP_GRACE_S, kill=kill, kill_wait_s=KILL_WAIT_S)  # `kill` implies the hang-up
+        await kill()
 
     async def expire_pass(self) -> None:
         now = self.clock()

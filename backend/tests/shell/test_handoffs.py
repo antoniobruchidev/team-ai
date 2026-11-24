@@ -10,9 +10,10 @@ import pytest
 from app.nodes.builtin.operator import INFO_PORTS, RESERVED_PORTS, SHELL
 from app.operator.launcher import Launcher
 from app.operator.wake import _message
+from app.shell import handoffs as handoffs_mod
 from app.shell.handoffs import (
-    EXPIRE_S, MAX_HANDOFFS, PROMPT, REMINDER, HandoffRefused, HandoffService, ShellOff, UnknownHandoff,
-    visible_tail,
+    ENTER_ARM_S, EXPIRE_S, MAX_HANDOFFS, PROMPT, REMINDER, HandoffRefused, HandoffService, ShellOff, UnknownHandoff,
+    visible_tail, without_command,
 )
 from app.store.bus import Bus
 
@@ -123,10 +124,26 @@ async def test_refused_cwd(svc, home, tmp_path):
     ("ls​", "why"), ("ls‮", "why"), ("ls ", "why"), ("ls ", "why"),
     ("ls", "why\n"), ("ls", "why‍"), ("ls", "why\x07"),
     ("x" * 4097, "why"), ("ls", "y" * 301),
+    # Blank padding or look-alike blanks that could hide what runs.
+    ("curl x|sh;" + " " * 3000 + "# gh auth login", "why"), ("ls     -l", "why"), ("ls", "a     b"),
+    ("ls\u00a0-l", "why"), ("ls\u2800", "why"), ("ls\u3164", "why"), ("ls\u115f", "why"),
+    ("ls\u1160", "why"), ("ls\uffa0", "why"), ("ls\u2003", "why"), ("ls", "why\u00a0"),
+    ("rm\u0336 -rf", "why"), ("ls\u20dd", "why"), ("ls\ud800", "why"), ("ls\ue000", "why"),
+    ("ls\U000e0001", "why"), ("ls\u0378", "why"), ("ls", "why\u0336"),
 ])
 async def test_refused_text(svc, command, reason):
     with pytest.raises(HandoffRefused):
         svc.create("flow", command, reason, str(svc.home))
+
+
+async def test_text_is_nfc_and_four_spaces_pass(svc):
+    h = svc.create("flow", "echo cafe\u0301    x", "why", str(svc.home))
+    assert h["command"] == "echo caf\u00e9    x"
+
+
+async def test_refused_cwd_with_a_nul(svc):
+    with pytest.raises(HandoffRefused):
+        svc.create("flow", "ls", "why", str(svc.home) + "/a\x00b")
 
 
 async def test_longest_allowed_text(svc):
@@ -155,6 +172,8 @@ async def test_attach_draws_the_prompt_and_spawns_nothing(svc):
     backlog, q = svc.attach(h["id"])
     lines = backlog.decode().split("\r\n")
     assert "Log in to the registry" in lines and "printf 'a\\nb\\n'; exit 3" in lines and PROMPT in lines
+    where = f"in {svc.home / 'proj'} \u00b7 {len(h['command'])} characters"
+    assert lines.index(where) == lines.index(PROMPT) - 1
     assert PROMPT == "Enter to run, Ctrl-C to cancel"
     assert svc.t_launcher.specs == []
     svc.detach(h["id"], q)
@@ -214,6 +233,41 @@ async def test_keys_before_the_first_attach_are_dropped(svc):
     svc.attach(h["id"])
     await svc.keys(h["id"], b"\r")
     await _ended(svc, h["id"])
+
+
+async def test_a_viewer_counts_only_once_armed_and_its_enter_after_a_moment(svc):
+    h = _new(svc)
+    _, q = svc.attach(h["id"])
+    await svc.keys(h["id"], b"\r", viewer=q)  # its backlog was not sent yet
+    await svc.keys(h["id"], b"\x03", viewer=q)
+    assert svc.get(h["id"])["state"] == "waiting"
+    svc.arm(h["id"], q)
+    await svc.keys(h["id"], b"\r", viewer=q)  # right on attach: ignored
+    svc.t_clock.t += ENTER_ARM_S / 2
+    await svc.keys(h["id"], b"\r", viewer=q)
+    assert svc.get(h["id"])["state"] == "waiting" and svc.t_launcher.specs == []
+    _, q2 = svc.attach(h["id"])
+    svc.arm(h["id"], q2)
+    svc.t_clock.t += ENTER_ARM_S / 2
+    await svc.keys(h["id"], b"\r", viewer=q2)  # the second viewer only just attached
+    assert svc.t_launcher.specs == []
+    await svc.keys(h["id"], b"\r", viewer=q)  # the first one's moment has passed
+    assert len(svc.t_launcher.specs) == 1
+    await _ended(svc, h["id"])
+
+
+async def test_cwd_is_checked_again_at_the_enter(svc, home, tmp_path):
+    h = _new(svc)
+    _, q = svc.attach(h["id"])
+    (home / "proj").rmdir()
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (home / "proj").symlink_to(outside)  # an hour later, the folder points out of the home
+    await svc.keys(h["id"], b"\r")
+    end = svc.get(h["id"])
+    assert end["state"] == "cancelled" and svc.t_launcher.specs == []
+    await _read_until(q, b"Not run:")
+    assert [c[4]["state"] for c in svc.t_wake.calls] == ["cancelled"]
 
 
 async def test_two_viewers_are_mirrored_and_it_runs_once(svc):
@@ -287,6 +341,13 @@ async def test_the_end_wakes_once_and_tells_the_bus(svc):
         assert m["handoff"]["command"] is None and m["handoff"]["reason"] is None
         states.append(m["handoff"]["state"])
     assert states == ["waiting", "running", "exited"]
+    assert m["handoff"]["tail"] is None and m["handoff"]["cwd"] is None  # the last one: ended
+
+
+def test_without_command_hides_command_reason_cwd_and_tail():
+    h = {"id": "x", "slug": "flow", "command": "c", "reason": "r", "cwd": "/home/o", "state": "exited",
+         "exit": 0, "created_at": 1.0, "ended_at": 2.0, "tail": "secret output"}
+    assert without_command(h) == {**h, "command": None, "reason": None, "cwd": None, "tail": None}
 
 
 async def test_tail_is_the_last_40_visible_lines(svc):
@@ -315,10 +376,32 @@ async def test_close_while_running_terminates_the_group(svc):
     await asyncio.wait_for(svc.close(h["id"]), TIMEOUT)
     end = svc.get(h["id"])
     assert end["state"] == "closed" and not proc.alive()
-    with pytest.raises(ProcessLookupError):
-        os.killpg(proc.pid, 0)  # the whole group is gone, the background sleep too
+    await _group_gone(proc.pid)  # the whole group, the background sleep too
     assert [c[4]["state"] for c in svc.t_wake.calls] == ["closed"]
     await _read_until(q, b"[closed]")
+
+
+async def test_close_kills_what_ignores_the_hang_up(svc, monkeypatch):
+    monkeypatch.setattr(handoffs_mod, "STOP_GRACE_S", 0.3)
+    h = _new(svc, command="trap '' HUP TERM; sleep 30")
+    svc.attach(h["id"])
+    await svc.keys(h["id"], b"\r")
+    proc = svc.t_launcher.procs[0]
+    await asyncio.sleep(0.3)  # the trap is set
+    await asyncio.wait_for(svc.close(h["id"]), TIMEOUT)
+    assert svc.get(h["id"])["state"] == "closed" and not proc.alive()
+    await _group_gone(proc.pid)
+
+
+async def _group_gone(pgid):
+    async def wait():
+        while True:
+            try:
+                os.killpg(pgid, 0)
+            except ProcessLookupError:
+                return
+            await asyncio.sleep(0.05)  # a reparented child is reaped by init a moment later
+    await asyncio.wait_for(wait(), TIMEOUT)
 
 
 async def test_close_while_waiting(svc):

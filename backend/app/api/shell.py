@@ -19,6 +19,7 @@ router = APIRouter()
 ws_router = APIRouter()
 _same_slug = require_same_slug()
 WS_LOCKED = 4423
+CHECK_S = 5.0  # how often an open socket with no output re-checks its unlock
 
 
 class HandoffBody(BaseModel):
@@ -50,6 +51,9 @@ def _shown(request: Request, p: Principal, h: dict) -> dict:
 
 @router.post("/workflows/{slug}/shell", status_code=201)
 async def create(slug: str, body: HandoffBody, request: Request, p: Principal = Depends(_same_slug)) -> dict:
+    # A locked device must not fill the handoff slots: the owner makes one only where the shell is allowed.
+    if p.kind == "owner" and not shell_allowed(request, p, request.app.state.shell_lock):
+        raise HTTPException(403, {"error": "shell_locked"})
     try:
         return request.app.state.shell_handoffs.create(slug, body.command, body.reason, body.cwd)
     except ShellOff:
@@ -78,7 +82,7 @@ async def close_handoff(slug: str, id: str, request: Request, p: Principal = Dep
     return service.get(id)
 
 
-async def _client_to_pty(ws: WebSocket, who: Principal, service, id: str) -> None:
+async def _client_to_pty(ws: WebSocket, who: Principal, service, id: str, queue) -> None:
     """Binary frames are keystrokes; text frames `{"resize": [cols, rows]}`. Runs until disconnect.
     Each keystroke is activity on the unlock, and is refused once the unlock has ended."""
     lock = ws.app.state.shell_lock
@@ -91,7 +95,7 @@ async def _client_to_pty(ws: WebSocket, who: Principal, service, id: str) -> Non
                 if not shell_allowed(ws, who, lock):
                     await ws.close(code=WS_LOCKED)
                     return
-                await service.keys(id, msg["bytes"])
+                await service.keys(id, msg["bytes"], viewer=queue)
             elif msg.get("text"):
                 try:
                     cols, rows = json.loads(msg["text"])["resize"]
@@ -121,21 +125,33 @@ async def terminal(ws: WebSocket, id: str) -> None:
         await ws.close(code=4404)
         return
     size = service.size(id)
-    receiver = asyncio.create_task(_client_to_pty(ws, who, service, id))
+    lock = ws.app.state.shell_lock
+    receiver = asyncio.create_task(_client_to_pty(ws, who, service, id, queue))
+    getter: asyncio.Task | None = None
     try:
         if size:  # the scrollback was drawn for this size: the viewer replays it at that size first
             await ws.send_text(json.dumps({"size": list(size)}))
         await ws.send_bytes(backlog)
+        service.arm(id, queue)  # its keys count from now
         while True:
-            getter = asyncio.create_task(queue.get())
-            await asyncio.wait({getter, receiver}, return_when=asyncio.FIRST_COMPLETED)
-            if not getter.done():  # the client went away
-                getter.cancel()
+            if getter is None:
+                getter = asyncio.create_task(queue.get())
+            await asyncio.wait({getter, receiver}, timeout=CHECK_S, return_when=asyncio.FIRST_COMPLETED)
+            if receiver.done():  # the client went away, or was closed for a lapsed unlock
                 return
-            await ws.send_bytes(getter.result()["data"])
+            # Watching is not activity: the check does not keep the unlock alive, and a lapsed one
+            # ends the socket before anything more is sent.
+            if not shell_allowed(ws, who, lock, refresh=False):
+                await ws.close(code=WS_LOCKED)
+                return
+            if getter.done():
+                await ws.send_bytes(getter.result()["data"])
+                getter = None
     except WebSocketDisconnect:
         pass
     finally:
+        if getter is not None:
+            getter.cancel()
         receiver.cancel()
         await asyncio.gather(receiver, return_exceptions=True)
         service.detach(id, queue)
