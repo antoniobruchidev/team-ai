@@ -44,6 +44,9 @@ class DeviceStore:
         self._watches: dict[str, asyncio.Event] = {}
         # Called with the new record when a device starts waiting (not for a quiet seen).
         self.on_waiting: Callable[[dict], None] | None = None
+        # Called with the id when a device is forgotten (also by Rotate's forget_others): its shell
+        # unlock ends with it.
+        self.on_forgotten: Callable[[str], None] | None = None
 
     def _load(self) -> dict[str, dict]:
         try:
@@ -139,6 +142,7 @@ class DeviceStore:
         with self._lock:
             del self._devices[device_id]  # KeyError: no such device
             self._save()
+        self._forgotten(device_id)
         self._fire(device_id)
 
     def forget_others(self, keep_id: str | None) -> None:
@@ -148,6 +152,7 @@ class DeviceStore:
                 del self._devices[i]
             self._save()
         for i in gone:
+            self._forgotten(i)
             self._fire(i)
 
     def list(self) -> list[dict]:
@@ -162,6 +167,10 @@ class DeviceStore:
         if event is None:
             event = self._watches[device_id] = asyncio.Event()
         return event
+
+    def _forgotten(self, device_id: str) -> None:
+        if self.on_forgotten is not None:
+            self.on_forgotten(device_id)
 
     def _fire(self, device_id: str) -> None:
         event = self._watches.pop(device_id, None)

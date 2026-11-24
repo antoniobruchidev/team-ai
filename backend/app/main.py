@@ -10,7 +10,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agent, agent_profiles, agent_steps, boxes, build, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
+from app.api import agent, agent_profiles, agent_steps, boxes, build, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, shell_lock, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
 from app.api.identity import DeviceCutoff, principal
 from app.deployer.ops import Deployer
 from app.deployer.proposals import kinds as deploy_kinds
@@ -71,6 +71,7 @@ from app.store.secrets import SecretStore
 from app.store.destinations import DestinationStore
 from app.store.webhook_secrets import WebhookSecrets
 from app.store.workflows import WorkflowStore
+from app.shell.lock import ShellLock
 from app.tokens import TokenStore
 from app.voice.transcriber import Transcriber
 
@@ -83,6 +84,12 @@ async def _cancel(task: asyncio.Task | None) -> None:
         await asyncio.gather(task, return_exceptions=True)
 
 
+SHELL_ON_WARNING = ("Shell handoffs are on: the Operator can hand you commands that run as you. "
+                    "Remote devices need the shell password (scripts/shell-password.sh).")
+SHELL_NO_PASSWORD_WARNING = ("No shell password is set: remote devices are refused shell handoffs "
+                             "until you set one with scripts/shell-password.sh.")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = app.state.settings
@@ -91,6 +98,10 @@ async def lifespan(app: FastAPI):
     app.state.sandbox = box
     if not box.available:
         log.warning("code sandbox unavailable: %s", box.reason)
+    if settings.shell_handoff:
+        log.warning(SHELL_ON_WARNING)
+        if not app.state.shell_lock.has_password():
+            log.warning(SHELL_NO_PASSWORD_WARNING)
     run_store = RunStore(settings.data_dir / "runs.sqlite")
     await run_store.open()
     try:
@@ -450,7 +461,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         task.add_done_callback(app.state.device_notices.discard)
 
     app.state.devices.on_waiting = device_waiting
-    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices):
+    app.state.shell_lock = ShellLock(settings.tokens_dir)
+    # Forget ends that device's shell unlock (looked up at call time: tests swap the lock's clocks).
+    app.state.devices.on_forgotten = lambda device: app.state.shell_lock.end(device)
+    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices, shell_lock):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.add_middleware(DeviceCutoff)  # Deny and Forget close an approved device's open sockets
     app.include_router(ws.router)

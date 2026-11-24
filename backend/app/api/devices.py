@@ -1,11 +1,13 @@
 """Settings → Devices (spec Part 4): the owner allows, denies, renames and forgets the devices that
 reach TeamAI over the network, rotates the phone's remote token, and mints Connect phone's pair
-code. Owner only. (Task 7 adds the shell unlock to Allow, pair-code and Rotate from a remote device.)"""
+code. Owner only. With the shell on, Allow, pair-code and Rotate from a remote device need the shell
+unlock (spec Part 3): otherwise a locked-out device could approve new devices for more password tries."""
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from app.api.identity import OWNER_COOKIE, Principal, require_owner
+from app.api.identity import OWNER_COOKIE, Principal, from_this_machine, require_owner
+from app.shell.lock import CountersCorrupt, shell_allowed
 
 router = APIRouter(prefix="/devices", dependencies=[Depends(require_owner)])
 
@@ -24,6 +26,13 @@ def _store(request: Request):
     return request.app.state.devices
 
 
+def shell_gate(request: Request, p: Principal = Depends(require_owner)) -> Principal:
+    """With the shell on, a remote device needs its shell unlock; with it off, nothing changes."""
+    if request.app.state.settings.shell_handoff and not shell_allowed(request, p, request.app.state.shell_lock):
+        raise HTTPException(403, {"error": "shell_locked"})
+    return p
+
+
 def _known(request: Request, device_id: str) -> None:
     if _store(request).get(device_id) is None:
         raise HTTPException(404, "no such device")
@@ -37,7 +46,7 @@ async def list_devices(request: Request) -> list[dict]:
     return _store(request).list()
 
 
-@router.post("/pair-code")
+@router.post("/pair-code", dependencies=[Depends(shell_gate)])
 async def pair_code(request: Request, body: PairBody | None = None) -> dict:
     host = request.headers.get("x-forwarded-host")
     if host:
@@ -55,7 +64,7 @@ async def pair_code(request: Request, body: PairBody | None = None) -> dict:
 
 
 @router.post("/rotate")
-async def rotate(request: Request, response: Response, p: Principal = Depends(require_owner)) -> dict:
+async def rotate(request: Request, response: Response, p: Principal = Depends(shell_gate)) -> dict:
     """A new remote token, shown once; every remote device but the caller's is forgotten."""
     token = request.app.state.tokens.rotate_remote()
     _store(request).forget_others(p.device)
@@ -64,11 +73,26 @@ async def rotate(request: Request, response: Response, p: Principal = Depends(re
     return {"remote_token": token}
 
 
-@router.post("/{device_id}/allow")
+@router.post("/{device_id}/allow", dependencies=[Depends(shell_gate)])
 async def allow(request: Request, device_id: str, body: Named) -> dict:
     _known(request, device_id)
     _store(request).allow(device_id, body.name)
     return _store(request).get(device_id)
+
+
+@router.post("/{device_id}/clear-lockout")
+async def clear_lockout(request: Request, device_id: str, p: Principal = Depends(require_owner)) -> dict:
+    """Five wrong shell passwords lock a device out; this machine or another unlocked device clears
+    it. A device never clears its own. Works with the shell off too, from this machine."""
+    if not shell_allowed(request, p, request.app.state.shell_lock):
+        raise HTTPException(403, {"error": "shell_locked"})
+    if not from_this_machine(request) and device_id == p.device:
+        raise HTTPException(403, {"error": "shell_own_lockout"})
+    try:
+        request.app.state.shell_lock.clear_lockout(device_id)
+    except CountersCorrupt:
+        raise HTTPException(409, {"error": "shell_counters_corrupt"})
+    return {"cleared": device_id}
 
 
 @router.post("/{device_id}/deny")
