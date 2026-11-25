@@ -11,11 +11,12 @@
  *   frames compare at the same rate whatever the camera's frame rate. A hand lost for up to
  *   HAND_HOLD_STEPS keeps its last values. Frames without a pose are left out of examples and end
  *   any live alignment in progress.
- * - Each example becomes a template: its steps' feature vectors (features.ts). A move uses the
- *   body, each hand its examples show in at least PART_USE_FRACTION of their steps, and the two
- *   hands' spacing when it uses both. Frame distance is the mean over those parts of the part's
- *   weighted Euclidean distance (positions weigh POSITION_WEIGHT: where a move is done matters
- *   less than its shape), MISSING_COST when one side lacks the part.
+ * - Each example becomes a template: its steps' feature vectors (features.ts). A move uses each
+ *   hand its examples show in at least PART_USE_FRACTION of their steps, and the two hands'
+ *   spacing when it uses both, always with the body joints. Frame distance is the mean over those
+ *   parts of the part's weighted Euclidean distance (positions weigh POSITION_WEIGHT, and
+ *   HAND_POSITION_WEIGHT in a move that uses a hand: where a move is done matters less than its
+ *   shape), MISSING_COST when one side lacks the part.
  * - Live matching is open-begin DTW (SPRING): for each template, one DP column per live step gives
  *   the best alignment of the whole template ending now, starting anywhere; a non-diagonal step
  *   costs WARP_PENALTY extra. The cost is the path sum over the template length. An alignment
@@ -23,7 +24,7 @@
  * - A move's threshold comes from leave-one-out: each example matched against the others. The
  *   base is the second-worst of those nearest distances, at most LOO_MEDIAN_CAP times their median,
  *   so one sloppy example does not set it; the threshold is the base times LOO_SLACK. An example
- *   that threshold would not accept is reported (outlierExample) and is not used as a template.
+ *   that threshold would not accept is reported (outlierExamples) and is not used as a template.
  *   With an idle ("not a move") recording, the threshold is also capped at IDLE_GUARD times the
  *   move's nearest idle stretch, and the IDLE_WINDOWS_PER_MOVE idle stretches nearest to the move
  *   become its rival templates. Without one, the threshold is multiplied by NO_IDLE_STRICTNESS.
@@ -31,12 +32,14 @@
  *   parts compare fairly. report() tells the owner's UI what training made of each move.
  * - A move arms when its distance is under its threshold, the frame shows the hands it uses and its
  *   cooldown (MATCH_COOLDOWN_MS) is over; it fires once its distance has not fallen for
- *   FIRE_SETTLE_STEPS steps (features are smoothed by SMOOTHING per frame first),
+ *   FIRE_SETTLE_STEPS steps (features are smoothed over SMOOTHING_TAU_MS first),
  *   if that best distance is at most MATCH_MARGIN times the second best: the lowest of every other
  *   move and of its own idle rivals over the last MARGIN_SPAN_STEPS. Firing restarts every
- *   alignment, so one performance fires one move once. After a fire no alignment starts for
- *   ANY_MOVE_REFRACTORY_MS and then until the parts that made the move come to rest (at most
- *   RETURN_MAX_MS), so the return stroke of a turn does not fire the opposite turn.
+ *   alignment, so one performance fires one move once. After a fire no other move starts an
+ *   alignment for ANY_MOVE_REFRACTORY_MS; the fired move's reverses (moves whose examples match it
+ *   played backwards) also wait until it has come to rest on the dims that change most in its
+ *   examples, never wrist translation (at most RETURN_MAX_MS), so the return stroke of a turn does
+ *   not fire the opposite turn while a hand dragging something can still release it at once.
  */
 import type { BodyFrame, Side } from './bodyTracker'
 import { BODY_LEN, BODY_OFFSET, FEATURE_LEN, features, HAND_BLOCK, HAND_F, LEFT_OFFSET, PAIR_LEN, PAIR_OFFSET, RIGHT_OFFSET, SHAPE_OFFSETS } from './features'
@@ -45,8 +48,9 @@ import { BODY_LEN, BODY_OFFSET, FEATURE_LEN, features, HAND_BLOCK, HAND_F, LEFT_
 export const STEP_MS = 1000 / 15
 /** A gap of up to this many steps repeats the last frame; a longer one starts over. */
 export const MAX_FILL_STEPS = 4
-/** Feature smoothing: each frame moves the running value this fraction of the way to itself. */
-export const SMOOTHING = 0.5
+/** Feature smoothing time constant: a frame dt ms after the last moves the running value
+ *  1 − exp(−dt / SMOOTHING_TAU_MS) of the way to itself, the same over time at any frame rate. */
+export const SMOOTHING_TAU_MS = 50
 /** A hand lost for up to this many steps keeps its last values (tracking flickers). */
 export const HAND_HOLD_STEPS = 3
 /** A live stretch may be this much shorter or longer than the template it matches. */
@@ -59,14 +63,19 @@ export const MATCH_MARGIN = 0.8
 export const MARGIN_SPAN_STEPS = 8
 /** The same move cannot fire again within this long. */
 export const MATCH_COOLDOWN_MS = 1500
-/** After any fire, nothing fires and no alignment starts for at least this long... */
+/** After any fire, no other move fires or starts an alignment for this long... */
 export const ANY_MOVE_REFRACTORY_MS = 700
-/** ...and then until the parts that made it rest (the return stroke is over), at most this long. */
+/** ...and its reverse moves wait, as well, until it has come to rest (the return stroke is over), at
+ *  most this long. */
 export const RETURN_MAX_MS = 2500
 /** Rest: motion over REST_LAG_STEPS steps under REST_MOTION, for REST_STEPS steps in a row. */
 export const REST_LAG_STEPS = 3
 export const REST_MOTION = 0.07
 export const REST_STEPS = 2
+/** findReverses: B reverses A when A played backwards is within this many of B's thresholds. */
+export const REVERSE_SLACK = 1.5
+/** A dim counts toward rest when its change across the move's examples is this share of the most. */
+export const REST_DIM_SHARE = 0.5
 /** The threshold base is the second-worst leave-one-out distance, at most the median times this... */
 export const LOO_MEDIAN_CAP = 1.75
 /** ...and the threshold is that base times this. */
@@ -83,6 +92,11 @@ export const PART_USE_FRACTION = 0.75
 export const MISSING_COST = 1.5
 /** Where things are (body joints, wrists) weighs this much against hand shape and roll. */
 export const POSITION_WEIGHT = 0.3
+/** In a move that uses a hand, where the hands and arms are weighs only this much: a drag can carry
+ *  the hand anywhere before the release. */
+export const HAND_POSITION_WEIGHT = 0.3
+/** The arm of a hand a move does not use weighs this much (that hand may be busy elsewhere). */
+export const OTHER_ARM_WEIGHT = 0
 /** The palm's roll (cos, sin) weighs this much: it tells a turn's direction and size. */
 export const ROLL_WEIGHT = 4
 /** Extra cost of a DTW step that holds one side still. */
@@ -111,10 +125,14 @@ export interface MoveReport {
   looWorst: number
   /** The move's best match anywhere in the idle recording; null without one. */
   idleNearest: number | null
-  /** idleNearest × IDLE_GUARD < looWorst: the idle recording looks like the move, so it rarely fires. */
+  /** idleNearest × IDLE_GUARD < the kept examples' worst leave-one-out distance: the idle recording
+   *  looks like the move, so it rarely fires. */
   conflictsWithIdle: boolean
-  /** Index (into the examples given) of the worst example the threshold does not accept; it is not used. */
-  outlierExample: number | null
+  /** Indexes (into the examples given) of the examples the threshold does not accept; not used. */
+  outlierExamples: number[]
+  /** Moves this one undoes: its examples match theirs played backwards. After one of those fires,
+   *  this one waits for the body to rest (the return stroke) as well as ANY_MOVE_REFRACTORY_MS. */
+  reverseOf: string[]
 }
 
 export interface MoveMatcher {
@@ -152,17 +170,32 @@ const PART_BLOCKS: [number, number, number][] = [
 /** Blocks that keep their last values for HAND_HOLD_STEPS when lost. */
 const HELD_BLOCKS = [1, 2, 3]
 
-const WEIGHTS = (() => {
+/**
+ * Per-dim weights for a move's parts. A move that uses a hand weighs where the arms and hands are
+ * less (HAND_POSITION_WEIGHT: a drag can carry the hand anywhere before the release) and the arm
+ * of a hand it does not use least (OTHER_ARM_WEIGHT: that hand may be busy with something else).
+ */
+const WEIGHTS = new Map<string, Float32Array>()
+function weightsFor(parts: Parts): Float32Array {
+  const key = parts.join()
+  const known = WEIGHTS.get(key)
+  if (known) return known
+  const handMove = parts[1] || parts[2]
   const w = new Float32Array(FEATURE_LEN).fill(1)
-  for (let i = BODY_OFFSET; i < BODY_OFFSET + BODY_LEN; i++) w[i] = POSITION_WEIGHT
+  // body block: left elbow, right elbow, left wrist, right wrist (x y z each)
+  for (let j = 0; j < 4; j++) {
+    const used = !handMove || parts[j % 2 === 0 ? 1 : 2]
+    for (let k = 0; k < 3; k++) w[BODY_OFFSET + j * 3 + k] = !used ? OTHER_ARM_WEIGHT : handMove ? HAND_POSITION_WEIGHT : POSITION_WEIGHT
+  }
   for (const o of [LEFT_OFFSET, RIGHT_OFFSET]) {
-    w[o + HAND_F.wrist] = w[o + HAND_F.wrist + 1] = POSITION_WEIGHT
+    w[o + HAND_F.wrist] = w[o + HAND_F.wrist + 1] = handMove ? HAND_POSITION_WEIGHT : POSITION_WEIGHT
     w[o + HAND_F.roll] = w[o + HAND_F.roll + 1] = ROLL_WEIGHT
   }
+  WEIGHTS.set(key, w)
   return w
-})()
+}
 
-function frameDist(a: Float32Array, b: Float32Array, parts: Parts): number {
+function frameDist(a: Float32Array, b: Float32Array, parts: Parts, w: Float32Array): number {
   let sum = 0
   let n = 0
   for (let p = 0; p < 4; p++) {
@@ -174,7 +207,7 @@ function frameDist(a: Float32Array, b: Float32Array, parts: Parts): number {
     if (pa && pb) {
       let s = 0
       for (let i = from; i < from + len; i++) {
-        const d = (a[i] - b[i]) * WEIGHTS[i]
+        const d = (a[i] - b[i]) * w[i]
         s += d * d
       }
       sum += Math.sqrt(s)
@@ -190,32 +223,47 @@ function frameDist(a: Float32Array, b: Float32Array, parts: Parts): number {
  * step, else the step's features (lost hands held for HAND_HOLD_STEPS), the raw features, how many
  * steps it fills, and whether the stream starts over (a long gap or time going back).
  */
+/**
+ * Time-based exponential smoothing of feature vectors, part by part: a part that appears or goes
+ * takes the new values at once. push returns the running value (kept; copy it to keep it).
+ */
+export class Smoother {
+  private v: Float32Array | null = null
+  private t = 0
+  reset() {
+    this.v = null
+  }
+  push(raw: Float32Array, t: number): Float32Array {
+    const prev = this.v
+    const dt = t - this.t
+    this.t = t
+    if (!prev) return (this.v = raw.slice())
+    const a = dt > 0 ? 1 - Math.exp(-dt / SMOOTHING_TAU_MS) : 0
+    for (const [flag, from, len] of PART_BLOCKS) {
+      if (raw[flag] > 0 && prev[flag] > 0) {
+        for (let i = from; i < from + len; i++) prev[i] += a * (raw[i] - prev[i])
+      } else prev.set(raw.subarray(flag, flag + len + 1), flag)
+    }
+    return prev
+  }
+}
+
 class Track {
   private last: number | null = null
   private held: (Float32Array | null)[] = [null, null, null, null]
   private age = [0, 0, 0, 0]
-  private smooth: Float32Array | null = null
+  private readonly smoother = new Smoother()
   reset() {
     this.last = null
     this.held = [null, null, null, null]
-    this.smooth = null
-  }
-  /** Every frame feeds the smoothing, also those inside an already filled step. */
-  private blend(raw: Float32Array): Float32Array {
-    const prev = this.smooth
-    if (!prev) return (this.smooth = raw.slice())
-    for (const [flag, from, len] of PART_BLOCKS) {
-      if (raw[flag] > 0 && prev[flag] > 0) {
-        for (let i = from; i < from + len; i++) prev[i] += SMOOTHING * (raw[i] - prev[i])
-      } else prev.set(raw.subarray(flag, flag + len + 1), flag) // appeared or gone: no blending
-    }
-    return prev
+    this.smoother.reset()
   }
   push(f: BodyFrame): { v: Float32Array; raw: Float32Array; copies: number; restart: boolean } | null {
     const raw = features(f)
     const slot = Math.floor(f.t / STEP_MS)
-    if (this.last !== null && (slot - this.last > MAX_FILL_STEPS || slot < this.last)) this.smooth = null
-    const smooth = this.blend(raw)
+    if (this.last !== null && (slot - this.last > MAX_FILL_STEPS || slot < this.last)) this.smoother.reset()
+    // every frame feeds the smoothing, also those inside an already filled step
+    const smooth = this.smoother.push(raw, f.t)
     let copies = 1
     let restart = false
     if (this.last !== null) {
@@ -288,9 +336,11 @@ class Spring {
   private readonly s: Float64Array
   readonly tpl: Template
   private readonly parts: Parts
+  private readonly weights: Float32Array
   constructor(tpl: Template, parts: Parts) {
     this.tpl = tpl
     this.parts = parts
+    this.weights = weightsFor(parts)
     this.d = new Float64Array(tpl.feats.length).fill(Infinity)
     this.s = new Float64Array(tpl.feats.length)
   }
@@ -326,7 +376,7 @@ class Spring {
           st = s[i - 1]
         }
       }
-      d[i] = best + frameDist(feats[i], v, this.parts)
+      d[i] = best + frameDist(feats[i], v, this.parts, this.weights)
       s[i] = st
       diagD = oldD
       diagS = oldS
@@ -359,6 +409,12 @@ interface Move {
   rivals: Spring[]
   shapes: ShapeModel[]
   report: MoveReport
+  /** The example nearest the others (null when the move cannot fire). */
+  medoid: Template | null
+  /** The feature dims that change most across the move's examples: its rest is measured on them. */
+  restDims: number[]
+  /** Moves whose fire makes this one wait for rest too (see MoveReport.reverseOf). */
+  reverseOf: Set<string>
 }
 
 const SIDES: [Side, number, number][] = [
@@ -404,9 +460,10 @@ function train(m: MoveExamples, idleRuns: Float32Array[][] | null): Move {
     looWorst: 0,
     idleNearest: null,
     conflictsWithIdle: false,
-    outlierExample: null,
+    outlierExamples: [],
+    reverseOf: [],
   }
-  const move: Move = { id: m.id, parts, threshold: Infinity, springs: [], rivals: [], shapes: [], report }
+  const move: Move = { id: m.id, parts, threshold: Infinity, springs: [], rivals: [], shapes: [], report, medoid: null, restDims: [], reverseOf: new Set() }
   if (exs.length < MIN_EXAMPLES) return move
 
   // leave-one-out: each example against the others, the whole template ending at its end
@@ -436,13 +493,18 @@ function train(m: MoveExamples, idleRuns: Float32Array[][] | null): Move {
   const base = Math.min(sorted[1], median(loo) * LOO_MEDIAN_CAP)
   let threshold = base * LOO_SLACK
   // an example the threshold would not accept does not look like the others: not a template
-  let worstOut = -1
-  loo.forEach((d, k) => {
-    if (d > threshold && (worstOut < 0 || d > loo[worstOut])) worstOut = k
-  })
-  const kept = templates.filter((_, k) => !(loo[k] > threshold))
-  if (worstOut >= 0) report.outlierExample = exs[worstOut].index
+  const keep = loo.map((d) => !(d > threshold))
+  report.outlierExamples = exs.filter((_, k) => !keep[k]).map((e) => e.index)
+  const kept = templates.filter((_, k) => keep[k])
+  const keptWorst = Math.max(...loo.filter((_, k) => keep[k]))
   move.springs = kept.map((t) => new Spring(t, parts))
+  // the example nearest the others stands for the move when looking for its reverse
+  let medoid = -1
+  loo.forEach((d, k) => {
+    if (keep[k] && (medoid < 0 || d < loo[medoid])) medoid = k
+  })
+  move.medoid = medoid >= 0 ? templates[medoid] : null
+  move.restDims = restDims(kept, parts)
 
   if (idleRuns) {
     // the move's templates over the idle stream: the nearest idle stretches become its rivals
@@ -459,7 +521,7 @@ function train(m: MoveExamples, idleRuns: Float32Array[][] | null): Move {
     found.sort((a, b) => a.cost - b.cost)
     if (found.length) {
       report.idleNearest = found[0].cost
-      report.conflictsWithIdle = found[0].cost * IDLE_GUARD < report.looWorst
+      report.conflictsWithIdle = found[0].cost * IDLE_GUARD < keptWorst
       threshold = Math.min(threshold, found[0].cost * IDLE_GUARD)
     }
     const picked: typeof found = []
@@ -565,25 +627,75 @@ class Recent {
 }
 
 /**
- * How far the parts moved between two steps: hand roll (cos, sin), palm size and wrist for each
- * hand used, the body joints for a body-only move. Hand shape is left out (it is the noisiest).
+ * The dims a move's rest is measured on: of the parts it uses (the hands and their spacing, or the
+ * body joints for a body-only move), never wrist translation, the dims whose change across its
+ * examples is at least REST_DIM_SHARE of the largest. For a turn that is the palm roll.
  */
-function motion(a: Float32Array, b: Float32Array, parts: Parts): number {
-  let s = 0
-  const add = (i: number) => (s += (a[i] - b[i]) ** 2)
-  let hands = false
+function restDims(templates: Template[], parts: Parts): number[] {
+  const dims: number[] = []
   for (const [, offset, part] of SIDES) {
-    if (!parts[part] || !(a[offset] > 0 && b[offset] > 0)) continue
-    hands = true
-    for (const k of [HAND_F.roll, HAND_F.roll + 1, HAND_F.size, HAND_F.wrist, HAND_F.wrist + 1]) add(offset + k)
+    if (!parts[part]) continue
+    for (let k = 1; k < HAND_BLOCK; k++) if (k !== HAND_F.wrist && k !== HAND_F.wrist + 1) dims.push(offset + k)
   }
-  if (!hands && a[0] > 0 && b[0] > 0) for (let i = BODY_OFFSET; i < BODY_OFFSET + BODY_LEN; i++) add(i)
+  if (parts[3]) dims.push(PAIR_OFFSET + 1, PAIR_OFFSET + 2)
+  if (!dims.length) for (let i = BODY_OFFSET; i < BODY_OFFSET + BODY_LEN; i++) dims.push(i)
+  const change = dims.map((d) => {
+    let sum = 0
+    for (const t of templates) {
+      let lo = Infinity
+      let hi = -Infinity
+      for (const v of t.feats) {
+        lo = Math.min(lo, v[d])
+        hi = Math.max(hi, v[d])
+      }
+      sum += hi - lo
+    }
+    return templates.length ? sum / templates.length : 0
+  })
+  const most = Math.max(0, ...change)
+  return most > 0 ? dims.filter((_, k) => change[k] >= REST_DIM_SHARE * most) : []
+}
+
+/** How far a move's rest dims moved between two steps. */
+function motion(a: Float32Array, b: Float32Array, dims: number[]): number {
+  let s = 0
+  for (const d of dims) s += (a[d] - b[d]) ** 2
   return Math.sqrt(s)
+}
+
+/**
+ * Marks B as a reverse of A when A's medoid example, played backwards, matches B's medoid within
+ * REVERSE_SLACK × B's threshold (one example against one is as far apart as leave-one-out, and the
+ * smoothing lags the other way when played backwards; too many reverses only make a move wait).
+ */
+function findReverses(trained: Move[]): void {
+  for (const a of trained) {
+    if (!a.medoid) continue
+    const backwards = template([...a.medoid.feats].reverse())
+    for (const b of trained) {
+      if (b === a || !b.medoid || !Number.isFinite(b.threshold) || b.parts.some((p, i) => p !== a.parts[i])) continue
+      for (const tpl of [b.medoid]) {
+        const probe = new Spring(tpl, b.parts)
+        let cost = Infinity
+        backwards.feats.forEach((v, j) => (cost = probe.stepValid(v, j)))
+        if (cost === Infinity) {
+          probe.reset()
+          backwards.feats.forEach((v, j) => (cost = probe.step(v, j)))
+        }
+        if (cost <= b.threshold * REVERSE_SLACK) {
+          b.reverseOf.add(a.id)
+          b.report.reverseOf.push(a.id)
+          break
+        }
+      }
+    }
+  }
 }
 
 export function createMoveMatcher(moves: MoveExamples[], idle: BodyFrame[] | null): MoveMatcher {
   const runs = idle ? toRuns(idle).map((r) => r.v) : []
   const trained = moves.map((m) => train(m, runs.length ? runs : null))
+  findReverses(trained)
   const capacity = Math.max(2, ...trained.flatMap((m) => m.springs.map((s) => s.tpl.maxLen + 1)))
   const track = new Track()
   const history: BodyFrame[] = new Array(capacity)
@@ -594,9 +706,9 @@ export function createMoveMatcher(moves: MoveExamples[], idle: BodyFrame[] | nul
   const starts = new Float64Array(trained.length)
   const lastFire = new Map<string, number>()
   const lastMatch = new Map<string, Held[]>()
-  // after a fire: nothing starts until ANY_MOVE_REFRACTORY_MS has passed and the parts that made
-  // the move have come to rest (the return stroke is over), or RETURN_MAX_MS has passed
-  let fired: { t: number; parts: Parts; rest: number } | null = null
+  // the last fire: every other move waits ANY_MOVE_REFRACTORY_MS; its reverses also wait until it
+  // has come to rest on its own rest dims (the return stroke is over), at most RETURN_MAX_MS
+  let fired: { t: number; move: Move; rest: number } | null = null
   const lag: Float32Array[] = []
   let j = -1
 
@@ -626,23 +738,32 @@ export function createMoveMatcher(moves: MoveExamples[], idle: BodyFrame[] | nul
       if (step.restart) restartAlignments()
       lag.push(step.v)
       if (lag.length > REST_LAG_STEPS + 1) lag.shift()
+      let gated: ((m: Move) => boolean) | null = null
       if (fired) {
-        const moving = lag.length > REST_LAG_STEPS && motion(lag[0], step.v, fired.parts) > REST_MOTION
-        fired.rest = moving ? 0 : fired.rest + step.copies
-        const since = f.t - fired.t
-        if (since >= RETURN_MAX_MS || (since >= ANY_MOVE_REFRACTORY_MS && fired.rest >= REST_STEPS)) fired = null
-        else {
-          // just after a fire: what the body does now (the return stroke) starts no alignment
-          for (let k = 0; k < step.copies; k++) history[++j % capacity] = f
-          restartAlignments()
-          return null
-        }
+        const last = fired
+        const moving = lag.length > REST_LAG_STEPS && motion(lag[0], step.v, last.move.restDims) > REST_MOTION
+        last.rest = moving ? 0 : last.rest + step.copies
+        const since = f.t - last.t
+        const resting = last.rest >= REST_STEPS
+        if (since >= RETURN_MAX_MS || (since >= ANY_MOVE_REFRACTORY_MS && resting)) fired = null
+        else
+          gated = (m) => since < ANY_MOVE_REFRACTORY_MS || (m.reverseOf.has(last.move.id) && !resting)
       }
       for (let k = 0; k < step.copies; k++) {
         j++
         history[j % capacity] = f
         for (let mi = 0; mi < trained.length; mi++) {
           const m = trained[mi]
+          if (gated?.(m)) {
+            // just after a fire: what the body does now (a return stroke) starts no alignment here
+            for (const sp of m.springs) sp.reset()
+            for (const sp of m.rivals) sp.reset()
+            armed[mi] = null
+            rs[mi] = Infinity
+            recent[mi].push(Infinity)
+            recentRival[mi].push(Infinity)
+            continue
+          }
           let best = Infinity
           let start = j
           for (const sp of m.springs) {
@@ -695,9 +816,12 @@ export function createMoveMatcher(moves: MoveExamples[], idle: BodyFrame[] | nul
         if (!(a.r <= MATCH_MARGIN * second)) continue
         // one performance fires one move: every alignment so far is spent
         restartAlignments()
+        // and the fired move's low distances no longer stand in the way of the next move's margin
+        for (const r of recent) r.reset()
+        for (const r of recentRival) r.reset()
         lastFire.set(a.match.moveId, f.t)
         lastMatch.set(a.match.moveId, a.hands)
-        fired = { t: f.t, parts: trained[mi].parts, rest: 0 }
+        fired = { t: f.t, move: trained[mi], rest: 0 }
         return a.match
       }
       return null

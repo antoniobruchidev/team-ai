@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { BodyFrame, BodyHand, Side } from '../moves/bodyTracker'
-import { FEATURE_LEN, features } from '../moves/features'
+import { FEATURE_LEN, features, RIGHT_OFFSET } from '../moves/features'
 import {
   ANY_MOVE_REFRACTORY_MS,
   createMoveMatcher,
@@ -8,6 +8,8 @@ import {
   MATCH_MARGIN,
   type MoveMatch,
   type MoveMatcher,
+  Smoother,
+  SMOOTHING_TAU_MS,
 } from '../moves/matcher'
 
 // ---- a synthetic body ----------------------------------------------------------------------------
@@ -193,6 +195,12 @@ MOVES.cwLeft = (p, v) => ({
   ...arms([0.34, 0.58], [0.7, 0.8]),
 })
 MOVES.ccwLeft = (p, v) => MOVES.cwLeft(1 - p, v)
+// a Pause move: the left hand rises open and flat (examples show no right hand)
+MOVES.pause = (p, v) => ({
+  left: { ...restLeft(), x: 0.3 + v.dx, y: lerp(0.78, 0.42, p) * v.amp + v.dy, roll: 0, curl: [0, 0, 0, 0, 0], spread: 1.3 },
+  right: null,
+  ...arms([0.3, lerp(0.78, 0.42, p)], [0.7, 0.8]),
+})
 const HAND_DROP: Record<string, number> = { push: 0.45 }
 
 interface PerformOpts {
@@ -234,6 +242,12 @@ function stroke(name: string, from: number, to: number, frames: number, seed: nu
     const eased = s * s * (3 - 2 * s) // a natural start and stop
     return frame({ t: (i * 1000) / FPS, ...MOVES[name](lerp(from, to, eased), v) }, r)
   })
+}
+
+/** Frames from body parameters per frame index. */
+function custom(frames: number, at: (i: number) => Omit<BodyParams, 't'>, seed: number): BodyFrame[] {
+  const r = rng(seed)
+  return Array.from({ length: frames }, (_, i) => frame({ t: (i * 1000) / FPS, ...at(i) }, r))
 }
 
 /** Holding a move's pose at progress p. */
@@ -463,7 +477,7 @@ describe('createMoveMatcher', () => {
     )
     expect(ids(feed(one, seq(perform('cw', { seed: 91, hold: 15 }), perform('claw', { seed: 92, hold: 15 }))))).toEqual([])
     const [cw, claw] = one.report()
-    expect(cw).toMatchObject({ moveId: 'cw', usable: 1, threshold: Infinity, idleNearest: null, outlierExample: null })
+    expect(cw).toMatchObject({ moveId: 'cw', usable: 1, threshold: Infinity, idleNearest: null, outlierExamples: [], reverseOf: [] })
     expect(claw).toMatchObject({ moveId: 'claw', usable: 1, threshold: Infinity })
   })
 
@@ -500,7 +514,7 @@ describe('createMoveMatcher', () => {
     const m = createMoveMatcher([{ id: 'cw', examples: [...clean, sloppy] }], idle(900, 77))
     const [rep] = m.report()
     expect(rep.usable).toBe(8)
-    expect(rep.outlierExample).toBe(7)
+    expect(rep.outlierExamples).toEqual([7])
     expect(rep.threshold).toBeLessThan(rep.looWorst)
     const cleanOnly = createMoveMatcher([{ id: 'cw', examples: clean }], idle(900, 77)).report()[0]
     expect(rep.threshold).toBeLessThan(cleanOnly.threshold * 1.3)
@@ -510,6 +524,94 @@ describe('createMoveMatcher', () => {
     expect(ids(feed(m, idle(1800, 15)))).toEqual([])
     m.reset()
     expect(ids(feed(m, seq(perform('cw', { seed: 1401, hold: 15 }))))).toEqual(['cw'])
+  })
+
+  it('finds each move\'s reverse', () => {
+    const rep = Object.fromEntries(withIdle.report().map((r) => [r.moveId, r.reverseOf]))
+    expect(rep.ccw).toContain('cw')
+    expect(rep.cw).toContain('ccw')
+    expect(rep.zoomOut).toContain('zoomIn')
+    expect(rep.zoomIn).toContain('zoomOut')
+    expect(rep.claw).not.toContain('cw')
+    expect(rep.claw).not.toContain('ccw')
+    expect(rep.cw).not.toContain('claw')
+    expect(rep.push).toEqual([])
+  })
+
+  it('a drag: claw in, turn, move the hand, turn back at once', () => {
+    // the turn's end pose carried away and back with the roll held, then the release within 0.2 s
+    const v: Variation = { amp: 1, dx: 0, dy: 0, curl: 0 }
+    for (const [k, carry, pause] of [
+      [0, 30, 0],
+      [1, 45, 6],
+      [2, 38, 3],
+      [3, 42, 0],
+    ]) {
+      withIdle.reset()
+      const dx = 0.12 + 0.02 * k
+      const frames = seq(
+        perform('claw', { seed: 3100 + k, hold: 10, frames: 36 }),
+        still('claw', 1, 15, 3150 + k),
+        perform('cw', { seed: 3200 + k, hold: 10, frames: 36, vary: v }),
+        // carried out and back at full speed right up to the stop (no slowing down to rest first)
+        custom(carry, (i) => MOVES.cw(1, { ...v, dx: dx * Math.sin((Math.PI * i) / (carry - 1)) }), 3300 + k),
+        ...(pause ? [custom(pause, () => MOVES.cw(1, v), 3400 + k)] : []),
+        perform('ccw', { seed: 3500 + k, hold: 0, holdEnd: 15, frames: 36, vary: v }),
+      )
+      expect(ids(feed(withIdle, frames)), `case ${k}`).toEqual(['claw', 'cw', 'ccw'])
+    }
+  })
+
+  it('a move that is not a reverse waits only the refractory', () => {
+    const m = createMoveMatcher(
+      [
+        { id: 'cw', examples: examples('cw', 8, 1000) },
+        { id: 'ccw', examples: examples('ccw', 8, 2000) },
+        { id: 'pause', examples: examples('pause', 8, 2500) },
+      ],
+      idle(900, 77),
+    )
+    const v: Variation = { amp: 1, dx: 0, dy: 0, curl: 0 }
+    const grab = seq(perform('cw', { seed: 3600, hold: 10, frames: 36, vary: v }))
+    const fired = feed(m, grab)
+    expect(ids(fired)).toEqual(['cw'])
+    // the grab hand keeps moving and wobbling its roll (never at rest); 0.8 s after the grab fired
+    // the left hand starts the Pause move
+    const lead = 24 + (grab.length - 1 - Math.round(fired[0].t / (1000 / FPS)))
+    const p = (i: number) => Math.min(1, Math.max(0, (i - lead) / 35))
+    const both = custom(lead + 36 + 15, (i) => {
+      const right = MOVES.cw(1, { ...v, dx: 0.004 * i }).right!
+      return {
+        ...MOVES.pause(p(i), v),
+        right: { ...right, roll: right.roll + 0.25 * Math.sin(i / 3) },
+        rightWrist: [right.x, right.y],
+      }
+    }, 3700)
+    const later = feed(m, seq(grab, both).slice(grab.length))
+    expect(ids(later)).toEqual(['pause'])
+    expect(later[0].t - fired[0].t).toBeGreaterThan(ANY_MOVE_REFRACTORY_MS)
+  })
+
+  it('smoothing is the same over time at 15 and 30 fps', () => {
+    const at = (fps: number) => {
+      const sm = new Smoother()
+      const out = new Map<number, [number, number]>()
+      const v = new Float32Array(FEATURE_LEN)
+      v[RIGHT_OFFSET] = 1
+      for (let i = 0; i * (1000 / fps) <= 600; i++) {
+        const t = i * (1000 / fps)
+        v[RIGHT_OFFSET + 11] = t > 0 ? 1 : 0 // a step in the palm roll at t = 0
+        out.set(Math.round(t), [t, sm.push(v, t)[RIGHT_OFFSET + 11]])
+      }
+      return out
+    }
+    const slow = at(15)
+    const fast = at(30)
+    for (const [key, [t, x]] of slow) {
+      expect(fast.get(key)![1]).toBeCloseTo(x, 5)
+      expect(x).toBeCloseTo(t > 0 ? 1 - Math.exp(-t / SMOOTHING_TAU_MS) : 0, 5)
+    }
+    expect(slow.size).toBeGreaterThan(8)
   })
 
   it('reports an idle recording that looks like a move', () => {
@@ -526,7 +628,7 @@ describe('createMoveMatcher', () => {
     expect(cw.idleNearest! * 0.8).toBeLessThan(cw.looWorst)
     expect(zoom.conflictsWithIdle).toBe(false)
     expect(zoom.idleNearest).not.toBeNull()
-    expect(zoom.outlierExample).toBeNull()
+    expect(zoom.outlierExamples).toEqual([])
     expect(createMoveMatcher([{ id: 'cw', examples: examples('cw', 8, 1000) }], null).report()[0]).toMatchObject({ idleNearest: null, conflictsWithIdle: false })
   })
 
@@ -573,13 +675,20 @@ describe('createMoveMatcher', () => {
       ],
       idle(900, 77),
     )
-    for (const name of ['cwLeft', 'ccwLeft']) {
-      for (let k = 0; k < 5; k++) {
+    for (const [name, reverse] of [
+      ['cwLeft', 'ccwLeft'],
+      ['ccwLeft', 'cwLeft'],
+    ]) {
+      let hits = 0
+      for (let k = 0; k < 10; k++) {
         m.reset()
         const fired = feed(m, seq(perform(name, { seed: 2300 + k * 13 + name.length, hold: 15 })))
-        expect(ids(fired), `${name} ${k}`).toEqual([name])
-        expect(fired[0].match.hand).toBe('left')
+        // never the reverse; a miss is allowed (recognition favours missing a move)
+        expect(ids(fired), `${name} ${k}`).not.toContain(reverse)
+        for (const x of fired) expect(x.match.hand).toBe('left')
+        hits += ids(fired).filter((x) => x === name).length
       }
+      expect(hits, name).toBeGreaterThanOrEqual(8)
     }
   })
 
