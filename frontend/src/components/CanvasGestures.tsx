@@ -14,6 +14,7 @@ import {
 } from '../gestures/useCameraGestures'
 import type { BodyFrame } from '../moves/bodyTracker'
 import { usePhone } from './phone/usePhone'
+import { useGestureSession } from '../store/gestureSession'
 
 /** How often the tab polls for commands (one request in flight at a time). */
 export const POLL_MS = 1000
@@ -266,6 +267,18 @@ export default function CanvasGestures({
     stopHereRef.current()
     setNotice('Gestures stopped: set Pause and Resume in Settings → Moves')
   }, [])
+  // The Moves tab reads these: whether the camera is in use, the last session's speed, and a way to
+  // end the session when Pause or Resume is unlinked.
+  useEffect(() => {
+    useGestureSession.setState({ on: status === 'requesting' || status === 'loading' || status === 'active' })
+  }, [status])
+  useEffect(() => {
+    if (stats.delegate) useGestureSession.setState({ last: stats })
+  }, [stats])
+  useEffect(() => {
+    useGestureSession.setState({ stopWithMessage: noMoves })
+    return () => useGestureSession.setState({ stopWithMessage: null, on: false })
+  }, [noMoves])
   useEffect(() => {
     if (status !== 'active') return
     const token = sessionToken.current

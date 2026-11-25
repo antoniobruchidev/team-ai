@@ -8,6 +8,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Added
 
+- Teach TeamAI your own body moves in Settings → Moves and link them to canvas actions; they run on the GPU.
 - Say "start gestures" on the phone to work the desktop canvas with your hands
   in front of the webcam: pinch to select, pinch twice to open, pinch and move
   to drag, pinch with both hands to zoom. "Stop gestures", or Stop on the

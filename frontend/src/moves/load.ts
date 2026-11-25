@@ -28,6 +28,21 @@ export function toBodyFrames(example: MoveExampleData): BodyFrame[] {
   }))
 }
 
+/** The inverse of toBodyFrames, for saving: plain number arrays, times from 0, the aspect kept.
+ *  Hands go without their tracker id (the backend stores side and points only). */
+export function toExampleData(frames: BodyFrame[]): MoveExampleData {
+  const t0 = frames[0]?.t ?? 0
+  return {
+    frames: frames.map((f) => ({
+      t: f.t - t0,
+      pose: f.pose ? Array.from(f.pose) : null,
+      world: f.world ? Array.from(f.world) : null,
+      hands: f.hands.map((h) => ({ side: h.side, pts: Array.from(h.pts) }) as MoveExampleData['frames'][number]['hands'][number]),
+    })),
+    aspect: frames[0]?.aspect ?? DEFAULT_ASPECT,
+  }
+}
+
 export async function loadMoveSet(): Promise<MoveSet> {
   const list = await movesApi.list()
   const desktop = list.moves.filter((m) => m.place === 'desktop')

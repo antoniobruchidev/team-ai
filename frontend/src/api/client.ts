@@ -609,6 +609,7 @@ export interface MoveExampleData {
   /** The camera image's width over height when it was recorded. */
   aspect?: number
 }
+export type MovePlace = 'desktop' | 'mobile'
 export interface MoveSummary {
   id: string
   name: string
@@ -630,4 +631,15 @@ export const movesApi = {
   /** The place's idle recording, or null when it has none. */
   idle: async (place: 'desktop' | 'mobile'): Promise<MoveExampleData | null> =>
     (await request<{ example: MoveExampleData | null }>('GET', `/api/moves/idle/${place}`)).example ?? null,
+  /** Saves a taught move (5 to 10 examples of numbers); the answer is its summary. */
+  create: (name: string, place: MovePlace, examples: MoveExampleData[]) =>
+    request<MoveSummary>('POST', '/api/moves', { name, place, examples }),
+  /** Deletes the move and every link to it. */
+  remove: (id: string) => request<void>('DELETE', `/api/moves/${enc(id)}`),
+  /** Links the function to a move at the place, or unlinks it with null. */
+  link: (place: MovePlace, fn: string, moveId: string | null) =>
+    request<void>('PUT', `/api/moves/links/${place}/${enc(fn)}`, { move_id: moveId }),
+  /** Stores the place's idle ("ordinary movement") recording, or clears it with null. */
+  setIdle: (place: MovePlace, example: MoveExampleData | null) =>
+    request<void>('PUT', `/api/moves/idle/${place}`, { example }),
 }
