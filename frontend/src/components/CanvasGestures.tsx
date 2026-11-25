@@ -305,7 +305,14 @@ export default function CanvasGestures({
   const chip =
     status === 'active' ? (
       <>
-        <span>{['Gestures on', stats.delegate, stats.fps > 0 ? `${stats.fps} fps` : null].filter(Boolean).join(' · ')}</span>
+        <span>{[
+            'Gestures on',
+            stats.delegate,
+            stats.fps > 0 ? `${stats.fps} fps` : null,
+            stats.msPerFrame !== null ? `${stats.msPerFrame} ms` : null,
+          ]
+            .filter(Boolean)
+            .join(' · ')}</span>
         {stopButton}
       </>
     ) : status === 'requesting' ? (
@@ -315,7 +322,7 @@ export default function CanvasGestures({
       </>
     ) : status === 'loading' ? (
       <>
-        <span>Loading hand tracking…</span>
+        <span>Loading body and hand tracking…</span>
         {stopButton}
       </>
     ) : status === 'tracker-failed' ? (
