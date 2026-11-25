@@ -108,12 +108,12 @@ beforeEach(() => {
   resumeAtOnce = true
   vi.spyOn(movesApi, 'list').mockResolvedValue({
     functions: [],
-    moves: ['mp', 'mr'].map((id) => ({ id, name: id, place: 'desktop' as const, created_at: '', example_count: 1 })),
+    moves: ['mp', 'mr'].map((id) => ({ id, name: id, place: 'desktop' as const, created_at: 1764000000.5, example_count: 1 })),
     links: { desktop: { pause: 'mp', resume: 'mr' }, mobile: {} },
     idle: { desktop: false, mobile: false },
   })
   vi.spyOn(movesApi, 'get').mockImplementation(async (id) => ({
-    id, name: id, place: 'desktop' as const, created_at: '', example_count: 1, examples: [],
+    id, name: id, place: 'desktop' as const, created_at: 1764000000.5, example_count: 1, examples: [],
   }))
   vi.spyOn(gesturesApi, 'poll').mockImplementation(
     (slug, tab, session) =>

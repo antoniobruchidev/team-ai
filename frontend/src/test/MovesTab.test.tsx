@@ -27,8 +27,15 @@ import { MovesTab } from '../components/settings/MovesTab'
 import { SettingsWindow } from '../components/settings/SettingsWindow'
 import { useGestureSession } from '../store/gestureSession'
 
-const FUNCTIONS = ['pause', 'resume', 'change_workflow', 'focus', 'zoom']
-const mv = (id: string, name: string, n = 6): MoveSummary => ({ id, name, place: 'desktop', created_at: '', example_count: n })
+// The backend's exact shape (backend/app/moves.py list()): ids with their kind.
+const FUNCTIONS: MoveList['functions'] = [
+  { id: 'pause', kind: 'trigger' },
+  { id: 'resume', kind: 'trigger' },
+  { id: 'change_workflow', kind: 'trigger' },
+  { id: 'focus', kind: 'trigger' },
+  { id: 'zoom', kind: 'continuous' },
+]
+const mv = (id: string, name: string, n = 6): MoveSummary => ({ id, name, place: 'desktop', created_at: 1764000000.5, example_count: n })
 let state: MoveList
 let created: unknown[] = []
 const user = userEvent.setup()

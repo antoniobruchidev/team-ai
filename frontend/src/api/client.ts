@@ -616,11 +616,17 @@ export interface MoveSummary {
   id: string
   name: string
   place: 'desktop' | 'mobile'
-  created_at: string
+  /** Seconds since the epoch, as the backend's clock gives it. */
+  created_at: number
   example_count: number
 }
+/** One canvas function a move can be linked to, in the backend's order. */
+export interface MoveFunction {
+  id: string
+  kind: 'trigger' | 'continuous'
+}
 export interface MoveList {
-  functions: string[]
+  functions: MoveFunction[]
   moves: MoveSummary[]
   links: Record<'desktop' | 'mobile', Record<string, string>>
   idle: Record<'desktop' | 'mobile', boolean>

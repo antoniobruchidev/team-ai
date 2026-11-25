@@ -191,9 +191,9 @@ export function MovesTab({ camera }: { camera?: Partial<CameraDeps> }) {
   if (!list) return <div className="settings-hint">Loading…</div>
 
   const q = query.trim().toLowerCase()
-  const fns = list.functions.filter((f) => {
-    const i = FUNCTION_INFO[f]
-    return !q || `${i?.label ?? f} ${i?.description ?? ''}`.toLowerCase().includes(q)
+  const fns = list.functions.filter(({ id }) => {
+    const i = FUNCTION_INFO[id]
+    return !q || `${i?.label ?? id} ${i?.description ?? ''}`.toLowerCase().includes(q)
   })
   const unready = !list.links.desktop?.pause || !list.links.desktop?.resume
   const nameOf = (place: MovePlace, id: string | undefined) => (id ? list.moves.find((m) => m.id === id && m.place === place)?.name : undefined)
@@ -222,7 +222,7 @@ export function MovesTab({ camera }: { camera?: Partial<CameraDeps> }) {
             </tr>
           </thead>
           <tbody>
-            {fns.map((f) => {
+            {fns.map(({ id: f, kind }) => {
               const info = FUNCTION_INFO[f]
               const desk = nameOf('desktop', list.links.desktop?.[f])
               const mob = nameOf('mobile', list.links.mobile?.[f])
@@ -232,7 +232,7 @@ export function MovesTab({ camera }: { camera?: Partial<CameraDeps> }) {
                   <td className="moves-fn">
                     <b>
                       {info?.label ?? f}
-                      <span className="settings-chip">{info?.kind ?? ''}</span>
+                      <span className="settings-chip">{kind}</span>
                     </b>
                     <span className="settings-hint">{info?.description}</span>
                   </td>

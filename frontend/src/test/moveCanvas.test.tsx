@@ -421,7 +421,7 @@ describe('a gestures session driven by moves', () => {
   let onMoves: Mock<(a: MoveAction[]) => void>
 
   const LINKS = { pause: 'mp', resume: 'mr', change_workflow: 'mw' }
-  const summary = (id: string) => ({ id, name: id, place: 'desktop' as const, created_at: '', example_count: 1 })
+  const summary = (id: string) => ({ id, name: id, place: 'desktop' as const, created_at: 1764000000.5, example_count: 1 })
   const poseWith = (x: number) => ({
     pose: Array.from({ length: 33 }, (_, i) => ({ x: i === 15 || i === 16 ? x : 0.5, y: 0.5, z: 0, visibility: 1 })),
     world: null,
