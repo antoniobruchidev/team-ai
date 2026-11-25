@@ -10,6 +10,7 @@
 import type { BodyFrame, Side } from './bodyTracker'
 import type { MoveMatch } from './matcher'
 import type { GestureAction } from '../gestures/recognizer'
+import { FUNCTION_INFO } from './functions'
 
 /** The push direction is the wrist midpoint's displacement over this long before the match. */
 export const MATCH_SPAN_MS = 1000
@@ -38,7 +39,9 @@ export type MoveAction =
   | { type: 'pan'; dx: number; dy: number }
   | { type: 'centreToggle' }
   | { type: 'stopGestures' }
-  | { type: 'pinch'; actions: GestureAction[] }
+  /** `linked`: the pinch functions that have a linked move, so the canvas can drop the half of a
+   *  pinch drag (canvas pan or node drag, known after hit-testing) whose function is linked. */
+  | { type: 'pinch'; actions: GestureAction[]; linked: string[] }
 
 export interface MoveControllerDeps {
   /** The matcher's stillHeld: the hands that made the move are tracked and in its hand shape. */
@@ -56,6 +59,9 @@ export interface MoveController {
 const PINCH_TAP = ['select', 'open']
 const PINCH_DRAG = ['pan', 'start_drag']
 const PINCH_ZOOM = ['zoom']
+const PINCH_FUNCTIONS = [...PINCH_TAP, ...PINCH_DRAG, ...PINCH_ZOOM]
+/** Pose landmarks count as seen above this visibility. */
+const WRIST_VISIBLE = 0.5
 
 const LEFT_WRIST = 15
 const RIGHT_WRIST = 16
@@ -74,23 +80,15 @@ function handPointer(f: BodyFrame, side: Side): Point | null {
   return h ? pointerOf(h.pts) : null
 }
 
-/** The midpoint of the two wrists: the pose's, else the hands' own. */
+/** The midpoint of the two pose wrists when both are visible; null otherwise (one source only). */
 function wristMid(f: BodyFrame): Point | null {
   const p = f.pose
-  if (p && p.length >= RIGHT_WRIST * 4 + 2) {
-    return {
-      x: (p[LEFT_WRIST * 4] + p[RIGHT_WRIST * 4]) / 2,
-      y: (p[LEFT_WRIST * 4 + 1] + p[RIGHT_WRIST * 4 + 1]) / 2,
-    }
+  if (!p || p.length < RIGHT_WRIST * 4 + 4) return null
+  if (p[LEFT_WRIST * 4 + 3] < WRIST_VISIBLE || p[RIGHT_WRIST * 4 + 3] < WRIST_VISIBLE) return null
+  return {
+    x: (p[LEFT_WRIST * 4] + p[RIGHT_WRIST * 4]) / 2,
+    y: (p[LEFT_WRIST * 4 + 1] + p[RIGHT_WRIST * 4 + 1]) / 2,
   }
-  if (f.hands.length === 0) return null
-  let x = 0
-  let y = 0
-  for (const h of f.hands) {
-    x += h.pts[0]
-    y += h.pts[1]
-  }
-  return { x: x / f.hands.length, y: y / f.hands.length }
 }
 
 export function createMoveController(
@@ -102,14 +100,29 @@ export function createMoveController(
   let focused = false
   let drag: { hand: Side; seen: number } | null = null
   let zoom: { moveId: string } | null = null
-  let pan: { moveId: string; hand: Side | null; last: Point | null } | null = null
+  let pan: { moveId: string; hand: Side; last: Point | null } | null = null
+  /** What the canvas has been given of a #48 pinch, so a pause can close it. */
+  let openPinch: { hand: string; dragging: boolean } | null = null
+  let openZoom: { x: number; y: number; separation: number } | null = null
   let trail: { t: number; p: Point }[] = []
 
   const linked = (fn: string, moveId: string) => links[fn] === moveId
   const free = (fns: string[]) => fns.every((fn) => links[fn] === undefined)
+  const linkedPinch = () => PINCH_FUNCTIONS.filter((fn) => links[fn] !== undefined)
+  const busy = () => drag !== null || zoom !== null || pan !== null
 
   /** Ends what is in progress, reverted. */
   function endActive(out: MoveAction[]) {
+    // Nothing is sent for a body action that ends in the frame it was followed.
+    for (let i = out.length - 1; i >= 0; i--) {
+      if (out[i].type === 'dragMove' || out[i].type === 'zoomUpdate') out.splice(i, 1)
+    }
+    const close: GestureAction[] = []
+    if (openPinch) close.push({ type: 'cancel', hand: openPinch.hand, reason: 'reset', dragging: openPinch.dragging })
+    if (openZoom) close.push({ type: 'zoomEnd', ...openZoom, scale: 1 })
+    openPinch = null
+    openZoom = null
+    if (close.length) out.push({ type: 'pinch', actions: close, linked: linkedPinch() })
     if (drag) out.push({ type: 'dragEnd', commit: false })
     if (zoom) out.push({ type: 'zoomEnd' })
     drag = null
@@ -145,9 +158,9 @@ export function createMoveController(
     return { separation: Math.hypot(b.x - a.x, b.y - a.y), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } }
   }
 
-  /** The turning hand, or the pan hand: the match's, else the only hand in view. */
-  function pickHand(f: BodyFrame, match: MoveMatch): Side | null {
-    return match.hand ?? f.hands[0]?.side ?? null
+  /** The turning hand, or the pan hand: the match's; a match with no hand has none. */
+  function pickHand(match: MoveMatch): Side | null {
+    return match.hand
   }
 
   function follow(f: BodyFrame, out: MoveAction[]) {
@@ -170,10 +183,10 @@ export function createMoveController(
         if (g) out.push({ type: 'zoomUpdate', ...g })
       }
     }
-    if (pan) {
+    if (pan && !drag) {
       if (!deps.stillHeld(pan.moveId, f)) {
         pan = null
-      } else if (pan.hand) {
+      } else {
         const at = handPointer(f, pan.hand)
         if (at) {
           if (pan.last) out.push({ type: 'pan', dx: at.x - pan.last.x, dy: at.y - pan.last.y })
@@ -189,6 +202,7 @@ export function createMoveController(
         if (wasPaused) return
         endActive(out)
         isPaused = true
+        focused = false
         out.push({ type: 'pause' })
         return
       case 'resume':
@@ -198,7 +212,7 @@ export function createMoveController(
         return
     }
     // Only the state the match found counts: one match never pauses and resumes, nor acts on resume.
-    if (wasPaused) return
+    if (wasPaused || isPaused) return
     switch (fn) {
       case 'change_workflow': {
         if (drag) return
@@ -212,8 +226,8 @@ export function createMoveController(
         out.push({ type: 'focus', at: match.at })
         return
       case 'start_drag': {
-        if (drag || !focused) return
-        const hand = pickHand(f, match)
+        if (busy() || !focused) return
+        const hand = pickHand(match)
         if (!hand) return
         focused = false
         drag = { hand, seen: f.t }
@@ -226,7 +240,7 @@ export function createMoveController(
         out.push({ type: 'dragEnd', commit: true })
         return
       case 'zoom': {
-        if (drag || zoom) return
+        if (busy()) return
         const g = zoomGeometry(f)
         if (!g) return
         zoom = { moveId: match.moveId }
@@ -241,9 +255,10 @@ export function createMoveController(
         if (match.at) out.push({ type: fn, at: match.at })
         return
       case 'pan': {
-        if (pan) return
-        const hand = pickHand(f, match)
-        pan = { moveId: match.moveId, hand, last: hand ? handPointer(f, hand) : null }
+        if (busy()) return
+        const hand = pickHand(match)
+        if (!hand) return
+        pan = { moveId: match.moveId, hand, last: handPointer(f, hand) }
         return
       }
       case 'stop_gestures':
@@ -253,12 +268,13 @@ export function createMoveController(
     }
   }
 
-  /** The #48 pinch actions the canvas should still see. */
+  /** The #48 pinch actions the canvas should still see; remembers what it has been given. */
   function passPinch(pinch: GestureAction[]): GestureAction[] {
     const tap = free(PINCH_TAP)
-    const dragFree = free(PINCH_DRAG)
+    // A pinch drag is a canvas pan or a node drag; the canvas drops the linked half (`linked`).
+    const dragFree = PINCH_DRAG.some((fn) => links[fn] === undefined)
     const zoomFree = free(PINCH_ZOOM)
-    return pinch.filter((a) => {
+    const passed = pinch.filter((a) => {
       switch (a.type) {
         case 'cursor':
         case 'cursorLost':
@@ -279,13 +295,34 @@ export function createMoveController(
           return zoomFree
       }
     })
+    for (const a of passed) {
+      switch (a.type) {
+        case 'pinchStart':
+          openPinch = { hand: a.hand, dragging: false }
+          break
+        case 'dragStart':
+          if (openPinch) openPinch.dragging = true
+          break
+        case 'tap':
+        case 'drop':
+        case 'pinchRelease':
+        case 'cancel':
+          openPinch = null
+          break
+        case 'zoomStart':
+        case 'zoomUpdate':
+          openZoom = { x: a.x, y: a.y, separation: a.separation }
+          break
+        case 'zoomEnd':
+          openZoom = null
+          break
+      }
+    }
+    return passed
   }
 
   // The function ids in the backend's order, so one move linked to several acts in a fixed order.
-  const ORDER = [
-    'pause', 'resume', 'change_workflow', 'focus', 'start_drag', 'stop_drag', 'zoom',
-    'centre_on_focus', 'select', 'open', 'pan', 'stop_gestures',
-  ]
+  const ORDER = Object.keys(FUNCTION_INFO)
 
   return {
     update(f, match, pinch) {
@@ -299,13 +336,9 @@ export function createMoveController(
         const wasPaused = isPaused
         for (const fn of ORDER) if (linked(fn, match.moveId)) act(fn, f, match, wasPaused, out)
       }
-      if (!isPaused) {
-        const passed = passPinch(pinch)
-        if (passed.length) out.push({ type: 'pinch', actions: passed })
-      } else {
-        const cursors = pinch.filter((a) => a.type === 'cursor' || a.type === 'cursorLost')
-        if (cursors.length) out.push({ type: 'pinch', actions: cursors })
-      }
+      // While paused only the pointer shows.
+      const passed = isPaused ? pinch.filter((a) => a.type === 'cursor' || a.type === 'cursorLost') : passPinch(pinch)
+      if (passed.length) out.push({ type: 'pinch', actions: passed, linked: linkedPinch() })
       return out
     },
     paused: () => isPaused,

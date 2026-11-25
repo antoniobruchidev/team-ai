@@ -23,6 +23,8 @@ function frame(t: number, o: { wrists?: [P, P]; left?: P; right?: P } = {}): Bod
   pose[15 * 4 + 1] = l[1]
   pose[16 * 4] = r[0]
   pose[16 * 4 + 1] = r[1]
+  pose[15 * 4 + 3] = 1
+  pose[16 * 4 + 3] = 1
   const hands = []
   if (o.left) hands.push(hand('left', o.left))
   if (o.right) hands.push(hand('right', o.right))
@@ -61,7 +63,7 @@ describe('move controller', () => {
     expect(c.update(frame(0), match('mf'), [tap])).toEqual([])
     expect(c.update(frame(10), match('ms'), [tap])).toEqual([])
     expect(c.update(frame(20), match('mx'), [])).toEqual([])
-    expect(c.update(frame(30), null, [cursor, tap])).toEqual([{ type: 'pinch', actions: [cursor] }])
+    expect(c.update(frame(30), null, [cursor, tap])).toEqual([{ type: 'pinch', actions: [cursor], linked: ['select', 'pan', 'start_drag', 'zoom'] }])
     expect(c.update(frame(40), match('mr'), [])).toEqual([{ type: 'resume' }])
     expect(c.paused()).toBe(false)
     expect(types(c.update(frame(50), match('mf'), []))).toEqual(['focus'])
@@ -157,17 +159,17 @@ describe('move controller', () => {
     const zoom: GestureAction = { type: 'zoomStart', x: 1, y: 2, separation: 3 }
     const cur: GestureAction = { type: 'cursor', hand: 'a', x: 1, y: 2, pinched: true }
     const all = [cur, tap, drop, zoom]
+    const pinchOf = (links: Record<string, string>) => running(() => false, { resume: 'mr', ...links }).update(frame(10), null, all)
 
-    const none = running(() => false, { resume: 'mr' })
-    expect(none.update(frame(10), null, all)).toEqual([{ type: 'pinch', actions: all }])
-
-    // zoom, pan and start_drag linked: no zoom or drag pinch, the tap still passes.
-    const some = running(() => false, { resume: 'mr', zoom: 'z', pan: 'p' })
-    expect(some.update(frame(10), null, all)).toEqual([{ type: 'pinch', actions: [cur, tap] }])
-
+    expect(pinchOf({})).toEqual([{ type: 'pinch', actions: all, linked: [] }])
+    // zoom linked: no pinch zoom. pan linked: node drag by pinch still passes (the canvas drops the pan half).
+    expect(pinchOf({ zoom: 'z', pan: 'p' })).toEqual([{ type: 'pinch', actions: [cur, tap, drop], linked: ['pan', 'zoom'] }])
+    // start_drag linked: pinch pan still passes.
+    expect(pinchOf({ start_drag: 's' })).toEqual([{ type: 'pinch', actions: all, linked: ['start_drag'] }])
+    // both drag halves linked: no pinch drag.
+    expect(pinchOf({ pan: 'p', start_drag: 's' })).toEqual([{ type: 'pinch', actions: [cur, tap, zoom], linked: ['pan', 'start_drag'] }])
     // select linked: a tap no longer passes (it would select), the others do.
-    const sel = running(() => false, { resume: 'mr', select: 's' })
-    expect(sel.update(frame(10), null, all)).toEqual([{ type: 'pinch', actions: [cur, drop, zoom] }])
+    expect(pinchOf({ select: 's' })).toEqual([{ type: 'pinch', actions: [cur, drop, zoom], linked: ['select'] }])
   })
 
   it('losing_the_body_mid_drag_ends_the_drag_reverted', () => {
@@ -186,7 +188,6 @@ describe('move controller', () => {
     c.update(frame(100), match('mf'), [])
     c.update(frame(200, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])
     expect(c.update(frame(300, { right: [0.5, 0.5] }), match('mp'), [])).toEqual([
-      { type: 'dragMove', at: { x: 0.5, y: 0.5 } },
       { type: 'dragEnd', commit: false },
       { type: 'pause' },
     ])
@@ -212,5 +213,70 @@ describe('move controller', () => {
     ])
     expect(FUNCTION_INFO.change_workflow.label).toBe('Change workflow')
     expect(FUNCTION_INFO.change_workflow.description).toBe('Switch to the next workflow')
+  })
+
+  it('a_pause_match_stops_the_other_functions_on_the_move', () => {
+    const c = running(() => true, { resume: 'mr', pause: 'mx', zoom: 'mx' })
+    expect(c.update(frame(100, { left: [0.2, 0.5], right: [0.4, 0.5] }), match('mx'), [])).toEqual([{ type: 'pause' }])
+    expect(c.paused()).toBe(true)
+    const z = running(() => true, { resume: 'mr', pause: 'mx', zoom: 'mz', focus: 'mx' })
+    z.update(frame(100, { left: [0.2, 0.5], right: [0.4, 0.5] }), match('mz'), [])
+    expect(types(z.update(frame(200, { left: [0.2, 0.5], right: [0.4, 0.5] }), match('mx'), []))).toEqual(['zoomEnd', 'pause'])
+  })
+
+  it('a_pause_clears_the_focus', () => {
+    const c = running(undefined, { resume: 'mr', pause: 'mp', focus: 'mf', start_drag: 'mturn' })
+    c.update(frame(100), match('mf'), [])
+    c.update(frame(200), match('mp'), [])
+    c.update(frame(300), match('mr'), [])
+    expect(c.update(frame(400, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])).toEqual([])
+  })
+
+  it('only_one_of_drag_zoom_and_pan_runs_at_a_time', () => {
+    // A match during a zoom starts neither a drag nor a pan.
+    const z = running(() => true)
+    z.update(frame(100), match('mf'), [])
+    z.update(frame(200, { left: [0.2, 0.5], right: [0.4, 0.5] }), match('mzoom'), [])
+    expect(types(z.update(frame(300, { left: [0.2, 0.5], right: [0.4, 0.5] }), match('mturn', { hand: 'right' }), []))).toEqual(['zoomUpdate'])
+    expect(types(z.update(frame(400, { left: [0.2, 0.5], right: [0.4, 0.5] }), match('mpan', { hand: 'right' }), []))).toEqual(['zoomUpdate'])
+    // A pan during a drag does nothing, and neither does a zoom or a drag during a pan.
+    const d = running(() => true)
+    d.update(frame(100), match('mf'), [])
+    d.update(frame(200, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])
+    expect(types(d.update(frame(300, { right: [0.5, 0.5] }), match('mpan', { hand: 'right' }), []))).toEqual(['dragMove'])
+    expect(types(d.update(frame(400, { right: [0.6, 0.5] }), null, []))).toEqual(['dragMove'])
+    const p = running(() => true)
+    p.update(frame(100), match('mf'), [])
+    p.update(frame(200, { right: [0.5, 0.5] }), match('mpan', { hand: 'right' }), [])
+    expect(types(p.update(frame(300, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), []))).toEqual(['pan'])
+    expect(types(p.update(frame(400, { left: [0.2, 0.5], right: [0.5, 0.5] }), match('mzoom'), []))).toEqual(['pan'])
+  })
+
+  it('a_pause_during_a_pinch_drag_or_zoom_closes_it', () => {
+    const c = running(undefined, { resume: 'mr', pause: 'mp', stop_gestures: 'mx' })
+    c.update(frame(100), null, [
+      { type: 'pinchStart', hand: 'a', x: 1, y: 1 },
+      { type: 'dragStart', hand: 'a', x: 2, y: 2, originX: 1, originY: 1 },
+    ])
+    expect(c.update(frame(200), match('mp'), [])).toEqual([
+      { type: 'pinch', actions: [{ type: 'cancel', hand: 'a', reason: 'reset', dragging: true }], linked: [] },
+      { type: 'pause' },
+    ])
+    // A closed pinch is not closed twice.
+    c.update(frame(300), match('mr'), [])
+    expect(c.update(frame(400), match('mp'), [])).toEqual([{ type: 'pause' }])
+
+    const z = running(undefined, { resume: 'mr', pause: 'mp', stop_gestures: 'mx' })
+    z.update(frame(100), null, [{ type: 'zoomStart', x: 1, y: 2, separation: 3 }, { type: 'zoomUpdate', x: 1, y: 2, separation: 4, scale: 1.3 }])
+    const out = z.update(frame(200), match('mx'), [])
+    expect(out[0]).toEqual({ type: 'pinch', actions: [{ type: 'zoomEnd', x: 1, y: 2, separation: 4, scale: 1 }], linked: [] })
+    expect(out[1]).toEqual({ type: 'stopGestures' })
+  })
+
+  it('a_match_with_no_hand_skips_actions_that_need_one', () => {
+    const c = running()
+    c.update(frame(100), match('mf'), [])
+    expect(c.update(frame(200, { right: [0.5, 0.5] }), match('mturn'), [])).toEqual([])
+    expect(c.update(frame(300, { right: [0.5, 0.5] }), match('mpan'), [])).toEqual([])
   })
 })

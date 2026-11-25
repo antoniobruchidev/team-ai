@@ -9,7 +9,7 @@ export interface FunctionInfo {
 }
 
 export const FUNCTION_INFO: Record<string, FunctionInfo> = {
-  pause: { label: 'Pause', description: 'Stop acting on moves and pinches until Resume', kind: 'trigger' },
+  pause: { label: 'Pause', description: 'Stop acting on moves and pinches until Resume; the pointer still shows', kind: 'trigger' },
   resume: { label: 'Resume', description: 'Start acting on moves and pinches again', kind: 'trigger' },
   change_workflow: { label: 'Change workflow', description: 'Switch to the next workflow', kind: 'trigger' },
   focus: { label: 'Focus', description: 'Focus the box under your hand', kind: 'trigger' },
