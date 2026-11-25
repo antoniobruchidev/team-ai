@@ -562,6 +562,44 @@ describe('createMoveMatcher', () => {
     }
   })
 
+  it('a release done far from where it was recorded still fires', () => {
+    for (const [dx, dy] of [
+      [-0.1, 0],
+      [-0.2, 0],
+      [-0.3, 0],
+      [0, -0.15],
+    ]) {
+      let hits = 0
+      for (let k = 0; k < 10; k++) {
+        withIdle.reset()
+        const fired = ids(feed(withIdle, seq(perform('ccw', { seed: 4100 + k * 17, hold: 15, vary: { dx, dy } }))))
+        expect(fired, `${dx},${dy} ${k}`).not.toContain('cw')
+        hits += fired.filter((x) => x === 'ccw').length
+      }
+      expect(hits, `${dx},${dy}`).toBeGreaterThanOrEqual(9)
+    }
+  })
+
+  it('claw, turn, drag 0.3 of the width in about a second, release at once', () => {
+    const v: Variation = { amp: 1, dx: 0, dy: 0, curl: 0 }
+    for (const [k, pause] of [
+      [0, 0],
+      [1, 3],
+      [2, 6],
+    ]) {
+      withIdle.reset()
+      const frames = seq(
+        perform('claw', { seed: 4300 + k, hold: 10, frames: 36 }),
+        still('claw', 1, 15, 4350 + k),
+        perform('cw', { seed: 4400 + k, hold: 10, frames: 36, vary: v }),
+        custom(30, (i) => MOVES.cw(1, { ...v, dx: (-0.3 * i) / 29 }), 4500 + k),
+        ...(pause ? [custom(pause, () => MOVES.cw(1, { ...v, dx: -0.3 }), 4600 + k)] : []),
+        perform('ccw', { seed: 4700 + k, hold: 0, holdEnd: 15, frames: 36, vary: { ...v, dx: -0.3 } }),
+      )
+      expect(ids(feed(withIdle, frames)), `case ${k}`).toEqual(['claw', 'cw', 'ccw'])
+    }
+  })
+
   it('a move that is not a reverse waits only the refractory', () => {
     const m = createMoveMatcher(
       [

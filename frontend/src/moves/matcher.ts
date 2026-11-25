@@ -15,8 +15,11 @@
  *   hand its examples show in at least PART_USE_FRACTION of their steps, and the two hands'
  *   spacing when it uses both, always with the body joints. Frame distance is the mean over those
  *   parts of the part's weighted Euclidean distance (positions weigh POSITION_WEIGHT, and
- *   HAND_POSITION_WEIGHT in a move that uses a hand: where a move is done matters less than its
- *   shape), MISSING_COST when one side lacks the part.
+ *   HAND_POSITION_WEIGHT in a move that uses a hand), MISSING_COST when one side lacks the part.
+ *   In a move that uses a hand, the place dims (its wrists, and its arms' elbows and wrists)
+ *   compare as change since the alignment's first step, so the move matches wherever it is done:
+ *   a release after a drag is far from where it was recorded. Hand shape, roll, palm size and z
+ *   compare as they are; so do a body-only move's joints (relative to the shoulders: posture).
  * - Live matching is open-begin DTW (SPRING): for each template, one DP column per live step gives
  *   the best alignment of the whole template ending now, starting anywhere; a non-diagonal step
  *   costs WARP_PENALTY extra. The cost is the path sum over the template length. An alignment
@@ -92,8 +95,7 @@ export const PART_USE_FRACTION = 0.75
 export const MISSING_COST = 1.5
 /** Where things are (body joints, wrists) weighs this much against hand shape and roll. */
 export const POSITION_WEIGHT = 0.3
-/** In a move that uses a hand, where the hands and arms are weighs only this much: a drag can carry
- *  the hand anywhere before the release. */
+/** In a move that uses a hand, its place dims (compared as change since the start) weigh this much. */
 export const HAND_POSITION_WEIGHT = 0.3
 /** The arm of a hand a move does not use weighs this much (that hand may be busy elsewhere). */
 export const OTHER_ARM_WEIGHT = 0
@@ -171,6 +173,33 @@ const PART_BLOCKS: [number, number, number][] = [
 const HELD_BLOCKS = [1, 2, 3]
 
 /**
+ * The dims that say where a hand move is done: each used hand's wrist x, y and its arm's elbow
+ * and wrist (x y z). They are compared as change since the start of the alignment, so a move
+ * matches wherever it is done (a release after a drag). A body-only move has none: its body
+ * joints (relative to the shoulders) are its posture, compared as they are.
+ */
+const PLACE = new Map<string, Uint8Array | null>()
+function placeDims(parts: Parts): Uint8Array | null {
+  const key = parts.join()
+  const known = PLACE.get(key)
+  if (known !== undefined) return known
+  const dims: number[] = []
+  for (const [, offset, part] of SIDES) {
+    if (!parts[part]) continue
+    dims.push(offset + HAND_F.wrist, offset + HAND_F.wrist + 1)
+    const side = part - 1 // 0 left, 1 right
+    for (const j of [side, side + 2]) for (let k = 0; k < 3; k++) dims.push(BODY_OFFSET + j * 3 + k)
+  }
+  let out: Uint8Array | null = null
+  if (dims.length) {
+    out = new Uint8Array(FEATURE_LEN)
+    for (const d of dims) out[d] = 1
+  }
+  PLACE.set(key, out)
+  return out
+}
+
+/**
  * Per-dim weights for a move's parts. A move that uses a hand weighs where the arms and hands are
  * less (HAND_POSITION_WEIGHT: a drag can carry the hand anywhere before the release) and the arm
  * of a hand it does not use least (OTHER_ARM_WEIGHT: that hand may be busy with something else).
@@ -195,7 +224,21 @@ function weightsFor(parts: Parts): Float32Array {
   return w
 }
 
-function frameDist(a: Float32Array, b: Float32Array, parts: Parts, w: Float32Array): number {
+/**
+ * The distance between template step a and live step b. Place dims (`place`, 1 where a dim is
+ * one) compare as change since the alignment's start: a − first against b − start, where first
+ * is the template's first step and start the live step the alignment began at (when both show
+ * the part; else as they are).
+ */
+function frameDist(
+  a: Float32Array,
+  b: Float32Array,
+  parts: Parts,
+  w: Float32Array,
+  place: Uint8Array | null,
+  first: Float32Array,
+  start: Float32Array | undefined,
+): number {
   let sum = 0
   let n = 0
   for (let p = 0; p < 4; p++) {
@@ -205,9 +248,10 @@ function frameDist(a: Float32Array, b: Float32Array, parts: Parts, w: Float32Arr
     const pa = a[flag] > 0
     const pb = b[flag] > 0
     if (pa && pb) {
+      const rel = place !== null && start !== undefined && start[flag] > 0 && first[flag] > 0
       let s = 0
       for (let i = from; i < from + len; i++) {
-        const d = (a[i] - b[i]) * w[i]
+        const d = (rel && place![i] ? a[i] - first[i] - b[i] + start![i] : a[i] - b[i]) * w[i]
         s += d * d
       }
       sum += Math.sqrt(s)
@@ -330,6 +374,9 @@ const template = (feats: Float32Array[]): Template => ({
   maxLen: Math.floor(feats.length * (1 + WINDOW_SLACK)),
 })
 
+/** Live step k of a stream, if still known. */
+type StepAt = (k: number) => Float32Array | undefined
+
 /** One template's DP column over a live stream (SPRING). */
 class Spring {
   private readonly d: Float64Array
@@ -337,10 +384,12 @@ class Spring {
   readonly tpl: Template
   private readonly parts: Parts
   private readonly weights: Float32Array
+  private readonly place: Uint8Array | null
   constructor(tpl: Template, parts: Parts) {
     this.tpl = tpl
     this.parts = parts
     this.weights = weightsFor(parts)
+    this.place = placeDims(parts)
     this.d = new Float64Array(tpl.feats.length).fill(Infinity)
     this.s = new Float64Array(tpl.feats.length)
   }
@@ -349,8 +398,11 @@ class Spring {
   }
   /** The live step the last step()'s alignment started at. */
   start = 0
-  /** Advances by live step j; returns the cost of the whole template ending here (start: start). */
-  step(v: Float32Array, j: number): number {
+  /**
+   * Advances by live step j (at(k) gives live step k, at(j) being v); returns the cost of the
+   * whole template ending here (start: start).
+   */
+  step(v: Float32Array, j: number, at: StepAt): number {
     const { d, s } = this
     const feats = this.tpl.feats
     const L = feats.length
@@ -376,7 +428,7 @@ class Spring {
           st = s[i - 1]
         }
       }
-      d[i] = best + frameDist(feats[i], v, this.parts, this.weights)
+      d[i] = best + frameDist(feats[i], v, this.parts, this.weights, this.place, feats[0], this.place ? at(st) : undefined)
       s[i] = st
       diagD = oldD
       diagS = oldS
@@ -385,8 +437,8 @@ class Spring {
     return d[L - 1] / L
   }
   /** Like step, but Infinity when the live stretch is outside the template's length window. */
-  stepValid(v: Float32Array, j: number): number {
-    const cost = this.step(v, j)
+  stepValid(v: Float32Array, j: number, at: StepAt): number {
+    const cost = this.step(v, j, at)
     const len = j - this.start + 1
     return len >= this.tpl.minLen && len <= this.tpl.maxLen ? cost : Infinity
   }
@@ -474,14 +526,15 @@ function train(m: MoveExamples, idleRuns: Float32Array[][] | null): Move {
       const sp = new Spring(tpl, parts)
       let cost = Infinity
       let valid = Infinity
+      const at = (k: number) => query.v[k]
       query.v.forEach((v, j) => {
-        valid = sp.stepValid(v, j)
+        valid = sp.stepValid(v, j, at)
         cost = valid
       })
       // a query outside the template's length window still has a distance: the plain one
       if (valid === Infinity) {
         sp.reset()
-        query.v.forEach((v, j) => (cost = sp.step(v, j)))
+        query.v.forEach((v, j) => (cost = sp.step(v, j, at)))
       }
       nearest = Math.min(nearest, cost)
     })
@@ -512,8 +565,9 @@ function train(m: MoveExamples, idleRuns: Float32Array[][] | null): Move {
     idleRuns.forEach((run, ri) => {
       for (const tpl of kept) {
         const sp = new Spring(tpl, parts)
+        const at = (k: number) => run[k]
         run.forEach((v, j) => {
-          const cost = sp.stepValid(v, j)
+          const cost = sp.stepValid(v, j, at)
           if (cost < Infinity) found.push({ cost, start: sp.start, end: j, run: ri })
         })
       }
@@ -677,10 +731,11 @@ function findReverses(trained: Move[]): void {
       for (const tpl of [b.medoid]) {
         const probe = new Spring(tpl, b.parts)
         let cost = Infinity
-        backwards.feats.forEach((v, j) => (cost = probe.stepValid(v, j)))
+        const at = (k: number) => backwards.feats[k]
+        backwards.feats.forEach((v, j) => (cost = probe.stepValid(v, j, at)))
         if (cost === Infinity) {
           probe.reset()
-          backwards.feats.forEach((v, j) => (cost = probe.step(v, j)))
+          backwards.feats.forEach((v, j) => (cost = probe.step(v, j, at)))
         }
         if (cost <= b.threshold * REVERSE_SLACK) {
           b.reverseOf.add(a.id)
@@ -699,6 +754,12 @@ export function createMoveMatcher(moves: MoveExamples[], idle: BodyFrame[] | nul
   const capacity = Math.max(2, ...trained.flatMap((m) => m.springs.map((s) => s.tpl.maxLen + 1)))
   const track = new Track()
   const history: BodyFrame[] = new Array(capacity)
+  // live step vectors, for the place an alignment started at; an alignment longer than a
+  // template's maxLen is never valid, so twice that is plenty
+  const stepRing = 2 * capacity + 4
+  const steps: Float32Array[] = new Array(stepRing)
+  let j = -1
+  const at: StepAt = (k) => (k >= 0 && j - k < stepRing ? steps[k % stepRing] : undefined)
   const recent = trained.map(() => new Recent())
   const recentRival = trained.map(() => new Recent())
   const armed: (Armed | null)[] = trained.map(() => null)
@@ -710,7 +771,6 @@ export function createMoveMatcher(moves: MoveExamples[], idle: BodyFrame[] | nul
   // has come to rest on its own rest dims (the return stroke is over), at most RETURN_MAX_MS
   let fired: { t: number; move: Move; rest: number } | null = null
   const lag: Float32Array[] = []
-  let j = -1
 
   const restartAlignments = () => {
     for (const m of trained) {
@@ -752,6 +812,7 @@ export function createMoveMatcher(moves: MoveExamples[], idle: BodyFrame[] | nul
       for (let k = 0; k < step.copies; k++) {
         j++
         history[j % capacity] = f
+        steps[j % stepRing] = step.v
         for (let mi = 0; mi < trained.length; mi++) {
           const m = trained[mi]
           if (gated?.(m)) {
@@ -767,14 +828,14 @@ export function createMoveMatcher(moves: MoveExamples[], idle: BodyFrame[] | nul
           let best = Infinity
           let start = j
           for (const sp of m.springs) {
-            const c = sp.stepValid(step.v, j)
+            const c = sp.stepValid(step.v, j, at)
             if (c < best) {
               best = c
               start = sp.start
             }
           }
           let rival = Infinity
-          for (const sp of m.rivals) rival = Math.min(rival, sp.stepValid(step.v, j))
+          for (const sp of m.rivals) rival = Math.min(rival, sp.stepValid(step.v, j, at))
           // a move without a threshold (too few examples) never comes near a match
           const scale = Number.isFinite(m.threshold) ? m.threshold : 0
           rs[mi] = best / scale
