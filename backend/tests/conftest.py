@@ -191,3 +191,18 @@ def allowed_remote(client):
     device, _ = devices.seen(None, REMOTE_HEADERS["User-Agent"], None, quiet=True)
     devices.allow(device, "Test phone")
     return RemoteClient(client, device)
+
+
+def link_pause_and_resume(client, resume: bool = True) -> list[str]:
+    """Teach two desktop moves and link them to Pause and (unless told not to) Resume, so a voice
+    "start gestures" is not refused. Returns [pause move id, resume move id]."""
+    example = {"frames": [{"t": 0.0, "pose": None, "hands": [{"side": "right", "pts": [0.5] * 63}]}]}
+    ids = []
+    for name in ("pause", "resume"):
+        r = client.post("/api/moves", json={"name": name, "place": "desktop", "examples": [example] * 5})
+        assert r.status_code == 201, r.text
+        ids.append(r.json()["id"])
+    for fn, move in zip(("pause", "resume") if resume else ("pause",), ids):
+        r = client.put(f"/api/moves/links/desktop/{fn}", json={"move_id": move})
+        assert r.status_code == 204, r.text
+    return ids

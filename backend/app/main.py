@@ -11,7 +11,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agent, agent_profiles, agent_steps, boxes, build, canvas_gestures, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, shell, shell_lock, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
+from app.api import agent, agent_profiles, agent_steps, boxes, build, canvas_gestures, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, moves, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, shell, shell_lock, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
 from app.api.canvas_gestures import GestureBroker
 from app.api.identity import DeviceCutoff, principal
 from app.deployer.ops import Deployer
@@ -21,6 +21,7 @@ from app.deployer.settings import DeployerSettings, DeploySecrets
 from app.deployer.transport import DeployKey
 from app.config import Settings, get_settings
 from app.devices import DeviceStore, PairCodes
+from app.moves import MoveStore
 from app.engine.codegate import CodeGate, node_texts
 from app.engine.limits import RunLimits
 from app.engine.runner import RunManager, RunNotLive
@@ -482,6 +483,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.webhooks_lock = asyncio.Lock()  # every webhook change: the secrets file is an unlocked read-modify-write
     app.state.voice_busy = set()
     app.state.canvas_gestures = GestureBroker()  # desktop tabs' presence and the phone's gesture commands
+    app.state.moves = MoveStore(settings.data_dir / "moves.json")  # the owner's taught body moves
+    # "start gestures" waits for Pause and Resume on desktop; losing either stops the running camera.
+    app.state.canvas_gestures.ready = lambda: app.state.moves.ready("desktop")
+
+    def moves_unready(place: str) -> None:
+        if place == "desktop":
+            app.state.canvas_gestures.stop_all()
+
+    app.state.moves.on_unready = moves_unready
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)
     app.state.handed = HandedFiles(settings.data_dir / "handed")
     app.state.preview_tasks = {}
@@ -507,7 +517,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.canvas_gestures.forget_device(device)
 
     app.state.devices.on_forgotten = device_forgotten
-    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, canvas_gestures, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices, shell, shell_lock):
+    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, canvas_gestures, moves, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices, shell, shell_lock):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.add_middleware(DeviceCutoff)  # Deny and Forget close an approved device's open sockets
     app.include_router(ws.router)

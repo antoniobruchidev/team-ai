@@ -7,6 +7,7 @@ forgets every lease, and tabs make new ones on their next poll.
 """
 
 import asyncio
+import logging
 import re
 import secrets
 import time
@@ -17,6 +18,8 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
 from pydantic import BaseModel
 
 from app.api.identity import Principal, require_owner
+
+log = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -38,6 +41,7 @@ AMBIGUOUS = "More than one desktop tab has this workflow open: close the extra o
 NOT_PICKED = "The desktop tab did not pick up the command: check the computer and say it again."
 NO_ANSWER = "The desktop tab did not answer: check the computer and say it again."
 REPLACED = "A newer gesture command replaced this one."
+NOT_READY = "Set Pause and Resume moves in Settings → Moves first."
 
 _COMMAND = re.compile(r"(start|stop) gestures[.!?…]*")
 
@@ -86,6 +90,9 @@ class GestureBroker:
         self._tabs: dict[tuple[str, str], _Tab] = {}
         self.lease, self.delivery, self.ack_wait = LEASE_S, DELIVERY_S, ACK_WAIT_S
         self.max_tabs, self.max_per_slug = MAX_TABS, MAX_PER_SLUG
+        # Whether a start may go out: the app sets it to "Pause and Resume are linked on desktop".
+        self.ready: Callable[[], bool] = lambda: True
+        self._stopping: set[asyncio.Task] = set()  # stop_all's dispatches, held until done
 
     def tab_count(self) -> int:
         self._sweep()
@@ -154,7 +161,9 @@ class GestureBroker:
     async def dispatch(self, slug: str, action: Action) -> Status:
         """Hand `action` to the tab(s) it is for and wait (bounded) for their answer. A start goes
         to the one tab with the workflow open; a stop goes to every tab whose camera is (or may be
-        coming) on, else to the one tab."""
+        coming) on, else to the one tab. A start is refused while Pause and Resume are not linked."""
+        if action == "start" and not self.ready():
+            raise GestureRefused(409, NOT_READY)
         self._sweep()
         live = self._live(slug)
         if action == "start":
@@ -200,6 +209,27 @@ class GestureBroker:
             raise refusal
         # Several stops: "stopped" only when every tab says so; otherwise the first other answer.
         return next((a for a in answers if a != "stopped"), answers[0])
+
+    def stop_all(self) -> None:
+        """Pause or Resume came unlinked on desktop: every workflow with a tab whose camera is (or
+        may be coming) on gets a stop, the same one a voice "stop gestures" sends. Fire and forget:
+        call it on the running loop."""
+        self._sweep()
+        slugs = {s for (s, _), t in self._tabs.items()
+                 if t.session != "idle" or (t.pending and t.pending.action == "start")}
+        if not slugs:
+            return
+        loop = asyncio.get_running_loop()
+        for slug in sorted(slugs):
+            task = loop.create_task(self._stop_quietly(slug))
+            self._stopping.add(task)
+            task.add_done_callback(self._stopping.discard)
+
+    async def _stop_quietly(self, slug: str) -> None:
+        try:
+            await self.dispatch(slug, "stop")
+        except GestureRefused as e:  # nobody is waiting for this answer: the log is where it goes
+            log.warning("gestures for %s: the stop after Pause or Resume was unlinked failed: %s", slug, e.detail)
 
     # --- internals -----------------------------------------------------------------------------
 
