@@ -679,3 +679,29 @@ def test_relinking_or_other_functions_do_not_stop_a_session(client):
     # stop_all would have queued its stop before the request answered: nothing is in flight or waiting.
     broker = client.app.state.canvas_gestures
     assert not broker._stopping and broker.waiting("flow", TAB_A) is None
+
+
+async def test_a_voice_stop_reaches_the_tab_a_move_carried_to_another_workflow(broker):
+    # Gestures started on A; a change_workflow move carried the tab to B (it leaves A and polls B
+    # with its camera on). The phone still says "stop gestures" on A, which has no holder now.
+    broker.poll("flow-a", TAB_A, None, session="active")
+    broker.disconnect("flow-a", TAB_A, None)
+    broker.poll("flow-b", TAB_A, None, session="active")
+    broker.poll("flow-c", TAB_B, None)  # idle elsewhere: gets nothing
+    voice = asyncio.create_task(broker.dispatch("flow-a", "stop"))
+    got = None
+    for _ in range(100):
+        await asyncio.sleep(0)
+        if (got := broker.poll("flow-b", TAB_A, None)) is not None:
+            break
+    assert got is not None and got["action"] == "stop"
+    assert broker.poll("flow-c", TAB_B, None) is None
+    broker.ack("flow-b", TAB_A, None, got["id"], "stopped")
+    assert await voice == "stopped"
+
+
+async def test_a_voice_stop_with_nothing_running_anywhere_is_still_no_tab(broker):
+    broker.poll("flow-b", TAB_A, None)  # idle on another workflow
+    with pytest.raises(GestureRefused) as e:
+        await broker.dispatch("flow-a", "stop")
+    assert e.value.detail == NO_TAB

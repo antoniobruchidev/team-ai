@@ -165,7 +165,10 @@ class GestureBroker:
     async def dispatch(self, slug: str, action: Action, reason: str | None = None) -> Status:
         """Hand `action` to the tab(s) it is for and wait (bounded) for their answer. A start goes
         to the one tab with the workflow open; a stop goes to every tab whose camera is (or may be
-        coming) on, else to the one tab. A start is refused while Pause and Resume are not linked."""
+        coming) on, else to the one tab. A stop for a workflow with no such tab goes to every tab
+        whose camera is on anywhere, as stop_all's does: a change_workflow move carries the running
+        tab to another workflow, and the phone still names the one it started on. A start is
+        refused while Pause and Resume are not linked."""
         if action == "start" and not self.ready():
             raise GestureRefused(409, NOT_READY)
         self._sweep()
@@ -173,7 +176,7 @@ class GestureBroker:
         if action == "start":
             targets = [self._only(live)]
         else:
-            holders = [t for t in live if t.session != "idle" or (t.pending and t.pending.action == "start")]
+            holders = self._holders(live) or self._holders(list(self._tabs.values()))
             targets = []
             for tab in holders:
                 if tab.pending and tab.pending.action == "start" and not tab.pending.picked.is_set():
@@ -220,8 +223,7 @@ class GestureBroker:
         call it on the running loop. Its stop can replace a voice stop still in flight to the same
         tab (that voice request then hears REPLACED); harmless, as both stop the same camera."""
         self._sweep()
-        slugs = {s for (s, _), t in self._tabs.items()
-                 if t.session != "idle" or (t.pending and t.pending.action == "start")}
+        slugs = {s for (s, _), t in self._tabs.items() if self._holders([t])}
         if not slugs:
             return
         loop = asyncio.get_running_loop()
@@ -264,6 +266,11 @@ class GestureBroker:
             elif tab.pending and not tab.pending.picked.is_set() and now > tab.pending.deadline:
                 cmd, tab.pending = tab.pending, None
                 _settle(cmd, ("refused", 504, NOT_PICKED))
+
+    @staticmethod
+    def _holders(tabs: list[_Tab]) -> list[_Tab]:
+        """The tabs whose camera is (or may be coming) on."""
+        return [t for t in tabs if t.session != "idle" or (t.pending and t.pending.action == "start")]
 
     def _live(self, slug: str) -> list[_Tab]:
         return [t for (s, _), t in self._tabs.items() if s == slug]
