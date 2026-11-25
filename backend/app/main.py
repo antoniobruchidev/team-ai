@@ -483,7 +483,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.webhooks_lock = asyncio.Lock()  # every webhook change: the secrets file is an unlocked read-modify-write
     app.state.voice_busy = set()
     app.state.canvas_gestures = GestureBroker()  # desktop tabs' presence and the phone's gesture commands
-    app.state.moves = MoveStore(settings.data_dir / "moves.json")  # the owner's taught body moves
+    app.state.moves = MoveStore(settings.data_dir)  # the owner's taught body moves
     # "start gestures" waits for Pause and Resume on desktop; losing either stops the running camera.
     app.state.canvas_gestures.ready = lambda: app.state.moves.ready("desktop")
 

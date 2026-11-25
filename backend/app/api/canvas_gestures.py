@@ -213,7 +213,8 @@ class GestureBroker:
     def stop_all(self) -> None:
         """Pause or Resume came unlinked on desktop: every workflow with a tab whose camera is (or
         may be coming) on gets a stop, the same one a voice "stop gestures" sends. Fire and forget:
-        call it on the running loop."""
+        call it on the running loop. Its stop can replace a voice stop still in flight to the same
+        tab (that voice request then hears REPLACED); harmless, as both stop the same camera."""
         self._sweep()
         slugs = {s for (s, _), t in self._tabs.items()
                  if t.session != "idle" or (t.pending and t.pending.action == "start")}

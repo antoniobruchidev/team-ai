@@ -654,5 +654,6 @@ def test_relinking_or_other_functions_do_not_stop_a_session(client):
     assert client.put("/api/moves/links/desktop/pause", json={"move_id": resume}).status_code == 204
     assert client.put("/api/moves/links/desktop/zoom", json={"move_id": pause}).status_code == 204
     assert client.put("/api/moves/links/desktop/zoom", json={"move_id": None}).status_code == 204
-    time.sleep(0.05)
-    assert _poll(client).json()["command"] is None
+    # stop_all would have queued its stop before the request answered: nothing is in flight or waiting.
+    broker = client.app.state.canvas_gestures
+    assert not broker._stopping and broker.waiting("flow", TAB_A) is None
