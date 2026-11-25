@@ -26,6 +26,9 @@
  *   +16        mean hand z
  *   +17..18    wrist x, y from the image shoulder midpoint, in image shoulder widths
  *   +19        thumb tip to index tip over palm size
+ * Image points are 0..1 of each side of the camera image; x and z are multiplied by the frame's
+ * aspect (width over height, DEFAULT_ASPECT when missing) so angles and distances are the same
+ * whatever the camera's shape. World points are metres and need no correction.
  * Without a pose the hand's size and position use a nominal shoulder (FALLBACK_SHOULDER at the
  * image centre); the matcher never matches a frame without a pose anyway.
  */
@@ -44,8 +47,10 @@ export const HAND_F = { present: 0, curl: 1, spread: 6, roll: 10, normal: 12, si
 /** The hand-shape values (curl, spread, pinch) the matcher's stillHeld compares. */
 export const SHAPE_OFFSETS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 19] as const
 
-/** Shoulder width (image units) assumed without a pose. */
-export const FALLBACK_SHOULDER = 0.3
+/** Shoulder width (image heights) assumed without a pose. */
+export const FALLBACK_SHOULDER = 0.4
+/** The camera aspect (width over height) assumed when a frame does not say. */
+export const DEFAULT_ASPECT = 4 / 3
 
 const L_SHOULDER = 11
 const R_SHOULDER = 12
@@ -59,11 +64,19 @@ const PINKY_MCP = 17
 const THUMB_TIP = 4
 const INDEX_TIP = 8
 
-function bodyBlock(f: BodyFrame, out: Float32Array): void {
+/** The frame's camera width over height; DEFAULT_ASPECT when it is missing or not a number. */
+export function aspectOf(f: BodyFrame): number {
+  const a = (f as { aspect?: unknown }).aspect
+  return typeof a === 'number' && Number.isFinite(a) && a > 0 ? a : DEFAULT_ASPECT
+}
+
+function bodyBlock(f: BodyFrame, out: Float32Array, aspect: number): void {
   const src = f.world ?? f.pose
   if (!src) return
   const stride = f.world ? 3 : 4
-  const px = (i: number, k: number) => src[i * stride + k]
+  // image x and z are fractions of the width: times the aspect, they share y's unit
+  const sx = f.world ? 1 : aspect
+  const px = (i: number, k: number) => src[i * stride + k] * (k === 1 ? 1 : sx)
   const mx = (px(L_SHOULDER, 0) + px(R_SHOULDER, 0)) / 2
   const my = (px(L_SHOULDER, 1) + px(R_SHOULDER, 1)) / 2
   const mz = (px(L_SHOULDER, 2) + px(R_SHOULDER, 2)) / 2
@@ -77,10 +90,10 @@ function bodyBlock(f: BodyFrame, out: Float32Array): void {
   })
 }
 
-function handBlock(pts: Float32Array, shoulder: { x: number; y: number; w: number }, out: Float32Array, o: number): void {
-  const x = (i: number) => pts[i * 3]
+function handBlock(pts: Float32Array, shoulder: { x: number; y: number; w: number }, out: Float32Array, o: number, aspect: number): void {
+  const x = (i: number) => pts[i * 3] * aspect
   const y = (i: number) => pts[i * 3 + 1]
-  const z = (i: number) => pts[i * 3 + 2]
+  const z = (i: number) => pts[i * 3 + 2] * aspect
   const d3 = (a: number, b: number) => Math.hypot(x(a) - x(b), y(a) - y(b), z(a) - z(b))
   const d2 = (a: number, b: number) => Math.hypot(x(a) - x(b), y(a) - y(b))
   out[o] = 1
@@ -123,31 +136,37 @@ function handBlock(pts: Float32Array, shoulder: { x: number; y: number; w: numbe
   out[o + HAND_F.pinch] = palm > 1e-9 ? d2(THUMB_TIP, INDEX_TIP) / palm : 0
 }
 
-/** The image-space shoulder midpoint and width (FALLBACK_SHOULDER at the centre without a pose). */
-export function imageShoulder(f: BodyFrame): { x: number; y: number; w: number } {
+/**
+ * The image-space shoulder midpoint and width, x in units of the image height (x times the
+ * aspect); FALLBACK_SHOULDER at the centre without a pose.
+ */
+export function imageShoulder(f: BodyFrame, aspect = aspectOf(f)): { x: number; y: number; w: number } {
   const p = f.pose
   if (p) {
-    const w = Math.hypot(p[L_SHOULDER * 4] - p[R_SHOULDER * 4], p[L_SHOULDER * 4 + 1] - p[R_SHOULDER * 4 + 1])
-    if (w > 1e-6) return { x: (p[L_SHOULDER * 4] + p[R_SHOULDER * 4]) / 2, y: (p[L_SHOULDER * 4 + 1] + p[R_SHOULDER * 4 + 1]) / 2, w }
+    const lx = p[L_SHOULDER * 4] * aspect
+    const rx = p[R_SHOULDER * 4] * aspect
+    const w = Math.hypot(lx - rx, p[L_SHOULDER * 4 + 1] - p[R_SHOULDER * 4 + 1])
+    if (w > 1e-6) return { x: (lx + rx) / 2, y: (p[L_SHOULDER * 4 + 1] + p[R_SHOULDER * 4 + 1]) / 2, w }
   }
-  return { x: 0.5, y: 0.5, w: FALLBACK_SHOULDER }
+  return { x: 0.5 * aspect, y: 0.5, w: FALLBACK_SHOULDER }
 }
 
 /** The feature vector of one frame (layout in the header). Missing parts leave zeros. */
 export function features(f: BodyFrame): Float32Array {
   const out = new Float32Array(FEATURE_LEN)
-  bodyBlock(f, out)
-  const shoulder = imageShoulder(f)
+  const aspect = aspectOf(f)
+  bodyBlock(f, out, aspect)
+  const shoulder = imageShoulder(f, aspect)
   let seenLeft = false
   let seenRight = false
   for (const h of f.hands) {
     if (h.pts.length < 63) continue
     if (h.side === 'left' && !seenLeft) {
       seenLeft = true
-      handBlock(h.pts, shoulder, out, LEFT_OFFSET)
+      handBlock(h.pts, shoulder, out, LEFT_OFFSET, aspect)
     } else if (h.side === 'right' && !seenRight) {
       seenRight = true
-      handBlock(h.pts, shoulder, out, RIGHT_OFFSET)
+      handBlock(h.pts, shoulder, out, RIGHT_OFFSET, aspect)
     }
   }
   if (seenLeft && seenRight) {

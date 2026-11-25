@@ -145,6 +145,31 @@ def test_an_example_is_numbers_only(client, bad):
     assert client.get("/api/moves").json()["moves"] == []
 
 
+def test_an_example_may_keep_the_camera_aspect(client):
+    sent = _move()
+    sent["examples"][0]["aspect"] = 16 / 9
+    sent["examples"][1]["aspect"] = 4
+    sent["examples"][2]["aspect"] = 0.25
+    r = client.post("/api/moves", json=sent)
+    assert r.status_code == 201, r.text
+    full = client.get(f"/api/moves/{r.json()['id']}").json()
+    assert [e.get("aspect") for e in full["examples"]] == [16 / 9, 4, 0.25, None, None]
+    assert "aspect" not in full["examples"][3]  # none sent, none stored
+    for bad in (0.2, 4.5, 0, -1, "1.5", True, None):
+        body = _move()
+        body["examples"][0]["aspect"] = bad
+        if bad is None:
+            assert client.post("/api/moves", json=body).status_code == 201
+            continue
+        assert client.post("/api/moves", json=body).status_code == 422, bad
+    raw = json.dumps(_move() | {"examples": [_example() | {"aspect": 1.5}] * 5}).replace("1.5", "NaN")
+    assert _json(client, "POST", "/api/moves", raw.encode()).status_code == 422
+    idle = _example(frames=4) | {"aspect": 4 / 3}
+    assert client.put("/api/moves/idle/desktop", json={"example": idle}).status_code == 204
+    assert client.get("/api/moves/idle/desktop").json() == {"example": idle}
+    assert client.put("/api/moves/idle/desktop", json={"example": idle | {"aspect": 9}}).status_code == 422
+
+
 def test_an_example_has_one_to_120_frames(client):
     assert client.post("/api/moves", json=_move(frames=0)).status_code == 422
     assert client.post("/api/moves", json=_move(frames=121)).status_code == 422

@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import type { BodyFrame, BodyHand, Side } from '../moves/bodyTracker'
 import { FEATURE_LEN, features } from '../moves/features'
-import { createMoveMatcher, MATCH_COOLDOWN_MS, MATCH_MARGIN, type MoveMatch, type MoveMatcher } from '../moves/matcher'
+import {
+  ANY_MOVE_REFRACTORY_MS,
+  createMoveMatcher,
+  MATCH_COOLDOWN_MS,
+  MATCH_MARGIN,
+  type MoveMatch,
+  type MoveMatcher,
+} from '../moves/matcher'
 
 // ---- a synthetic body ----------------------------------------------------------------------------
 //
@@ -119,7 +126,7 @@ function frame(b: BodyParams, r: Rng, jitter = 0.003, handDrop = 0): BodyFrame {
   const hands: BodyHand[] = []
   if (b.left && r.next() >= handDrop) hands.push({ id: 'h1', side: 'left', pts: handPts(b.left, 'left', r, jitter) })
   if (b.right && r.next() >= handDrop) hands.push({ id: 'h2', side: 'right', pts: handPts(b.right, 'right', r, jitter) })
-  return { t: b.t, pose, world, hands }
+  return { t: b.t, pose, world, hands, aspect: 4 / 3 }
 }
 
 const OPEN: HandParams['curl'] = [0.1, 0.15, 0.15, 0.2, 0.2]
@@ -178,12 +185,22 @@ const MOVES: Record<string, MoveShape> = {
     }
   },
 }
+// the same turns with the left hand: its index-to-pinky line points left, so its roll runs
+// through ±π, where the angle wraps
+MOVES.cwLeft = (p, v) => ({
+  left: { ...restLeft(), x: 0.34 + v.dx, y: 0.58 + v.dy, roll: lerp(-0.7, 0.7, p) * v.amp, curl: CLAW.map((c) => c + v.curl) as HandParams['curl'], spread: 1.4 },
+  right: null,
+  ...arms([0.34, 0.58], [0.7, 0.8]),
+})
+MOVES.ccwLeft = (p, v) => MOVES.cwLeft(1 - p, v)
 const HAND_DROP: Record<string, number> = { push: 0.45 }
 
 interface PerformOpts {
   frames?: number
   t0?: number
   hold?: number
+  /** Frames held at the end (default: hold). */
+  holdEnd?: number
   vary?: Partial<Variation>
   seed: number
   fps?: number
@@ -199,13 +216,24 @@ function perform(name: string, o: PerformOpts): BodyFrame[] {
   const hold = o.hold ?? 0
   const dt = 1000 / (o.fps ?? FPS)
   const out: BodyFrame[] = []
-  const total = hold * 2 + n
+  const total = hold + n + (o.holdEnd ?? hold)
   for (let i = 0; i < total; i++) {
     const s = Math.min(1, Math.max(0, (i - hold) / (n - 1)))
     const p = s ** gamma
     out.push(frame({ t: (o.t0 ?? 0) + i * dt, ...shape(p, v) }, r, 0.003, HAND_DROP[name] ?? 0.03))
   }
   return out
+}
+
+/** A move's poses from progress `from` to `to` over `frames` (a return stroke, for one). */
+function stroke(name: string, from: number, to: number, frames: number, seed: number): BodyFrame[] {
+  const r = rng(seed)
+  const v: Variation = { amp: 1, dx: 0, dy: 0, curl: 0 }
+  return Array.from({ length: frames }, (_, i) => {
+    const s = i / (frames - 1)
+    const eased = s * s * (3 - 2 * s) // a natural start and stop
+    return frame({ t: (i * 1000) / FPS, ...MOVES[name](lerp(from, to, eased), v) }, r)
+  })
 }
 
 /** Holding a move's pose at progress p. */
@@ -248,7 +276,7 @@ function idle(frames: number, seed: number, t0 = 0): BodyFrame[] {
 const examples = (name: string, count: number, seed: number, frames?: number) =>
   Array.from({ length: count }, (_, k) => perform(name, { seed: seed + k * 101, frames }))
 
-const ALL = Object.keys(MOVES)
+const ALL = ['cw', 'ccw', 'claw', 'zoomIn', 'zoomOut', 'push']
 const trainAll = (withIdle: boolean, count = 8) =>
   createMoveMatcher(
     ALL.map((id, i) => ({ id, examples: examples(id, count, 1000 * (i + 1)) })),
@@ -283,7 +311,7 @@ describe('features', () => {
   it('has one fixed length and survives missing parts', () => {
     const f = perform('zoomIn', { seed: 3 })[10]
     expect(features(f)).toHaveLength(FEATURE_LEN)
-    const bare = features({ t: 0, pose: null, world: null, hands: [] })
+    const bare = features({ t: 0, pose: null, world: null, hands: [], aspect: 4 / 3 })
     expect(bare).toHaveLength(FEATURE_LEN)
     expect(Array.from(bare).every(Number.isFinite)).toBe(true)
     const noWorld = features({ ...f, world: null })
@@ -411,7 +439,7 @@ describe('createMoveMatcher', () => {
     const noBody = perf.map((f) => ({ ...f, pose: null, world: null }))
     expect(ids(feed(withIdle, noBody))).toEqual([])
     withIdle.reset()
-    expect(feed(withIdle, perf.map((f) => ({ t: f.t, pose: null, world: null, hands: [] })))).toEqual([])
+    expect(feed(withIdle, perf.map((f) => ({ t: f.t, pose: null, world: null, hands: [], aspect: 4 / 3 })))).toEqual([])
   })
 
   it('examples with different hand counts per frame still train', () => {
@@ -434,6 +462,125 @@ describe('createMoveMatcher', () => {
       idle(900, 77),
     )
     expect(ids(feed(one, seq(perform('cw', { seed: 91, hold: 15 }), perform('claw', { seed: 92, hold: 15 }))))).toEqual([])
+    const [cw, claw] = one.report()
+    expect(cw).toMatchObject({ moveId: 'cw', usable: 1, threshold: Infinity, idleNearest: null, outlierExample: null })
+    expect(claw).toMatchObject({ moveId: 'claw', usable: 1, threshold: Infinity })
+  })
+
+  it('the return stroke after a turn does not fire the opposite turn', () => {
+    expect(ANY_MOVE_REFRACTORY_MS).toBe(700)
+    for (const [turn, back] of [
+      ['cw', 'ccw'],
+      ['ccw', 'cw'],
+    ]) {
+      for (const to of [0.5, 0]) {
+        // back to neutral (half the range) or all the way, as fast as the turn or 1.5 times slower
+        for (const slow of [1, 1.25, 1.5]) {
+          withIdle.reset()
+          const seed = 6000 + to * 10 + slow * 100
+          const frames = seq(
+            idle(30, seed),
+            perform(turn, { seed, hold: 15, holdEnd: 2, frames: 36 }),
+            stroke(turn, 1, to, Math.round(36 * slow), seed + 1),
+            still(turn, to, 30, seed + 2),
+          )
+          expect(ids(feed(withIdle, frames)), `${turn} back ${to} x${slow}`).toEqual([turn])
+        }
+      }
+      // the opposite turn done on purpose, after a pause, still fires
+      withIdle.reset()
+      const frames = seq(perform(turn, { seed: 6500, hold: 15, frames: 36 }), still(turn, 1, 30, 6501), perform(back, { seed: 6502, hold: 15, frames: 36 }))
+      expect(ids(feed(withIdle, frames))).toEqual([turn, back])
+    }
+  })
+
+  it('one sloppy example does not set the threshold', () => {
+    const clean = examples('cw', 7, 1300)
+    const sloppy = perform('cw', { seed: 1399, vary: { amp: 0.5 } })
+    const m = createMoveMatcher([{ id: 'cw', examples: [...clean, sloppy] }], idle(900, 77))
+    const [rep] = m.report()
+    expect(rep.usable).toBe(8)
+    expect(rep.outlierExample).toBe(7)
+    expect(rep.threshold).toBeLessThan(rep.looWorst)
+    const cleanOnly = createMoveMatcher([{ id: 'cw', examples: clean }], idle(900, 77)).report()[0]
+    expect(rep.threshold).toBeLessThan(cleanOnly.threshold * 1.3)
+    // a turn as small as the sloppy one is a near miss, and idle stays quiet
+    expect(ids(feed(m, seq(perform('cw', { seed: 1400, hold: 15, vary: { amp: 0.5 } }))))).toEqual([])
+    m.reset()
+    expect(ids(feed(m, idle(1800, 15)))).toEqual([])
+    m.reset()
+    expect(ids(feed(m, seq(perform('cw', { seed: 1401, hold: 15 }))))).toEqual(['cw'])
+  })
+
+  it('reports an idle recording that looks like a move', () => {
+    const busy = seq(idle(200, 21), perform('cw', { seed: 22 }), idle(200, 23), perform('cw', { seed: 24 }), idle(200, 25))
+    const m = createMoveMatcher(
+      [
+        { id: 'cw', examples: examples('cw', 8, 1000) },
+        { id: 'zoomIn', examples: examples('zoomIn', 8, 4000) },
+      ],
+      busy,
+    )
+    const [cw, zoom] = m.report()
+    expect(cw.conflictsWithIdle).toBe(true)
+    expect(cw.idleNearest! * 0.8).toBeLessThan(cw.looWorst)
+    expect(zoom.conflictsWithIdle).toBe(false)
+    expect(zoom.idleNearest).not.toBeNull()
+    expect(zoom.outlierExample).toBeNull()
+    expect(createMoveMatcher([{ id: 'cw', examples: examples('cw', 8, 1000) }], null).report()[0]).toMatchObject({ idleNearest: null, conflictsWithIdle: false })
+  })
+
+  it('the same physical turn matches at 16:9 and 4:3', () => {
+    // a 16:9 camera sees the same body narrower in x (as a fraction of the width)
+    const squeeze = (f: BodyFrame, aspect: number, k = (4 / 3) / (16 / 9)): BodyFrame => {
+      const pose = f.pose!.slice()
+      for (let i = 0; i < 33; i++) {
+        pose[i * 4] = 0.5 + (pose[i * 4] - 0.5) * k
+        pose[i * 4 + 2] *= k
+      }
+      const hands = f.hands.map((h) => {
+        const pts = h.pts.slice()
+        for (let i = 0; i < 21; i++) {
+          pts[i * 3] = 0.5 + (pts[i * 3] - 0.5) * k
+          pts[i * 3 + 2] *= k
+        }
+        return { ...h, pts }
+      })
+      return { ...f, pose, hands, aspect }
+    }
+    const perf = seq(perform('cw', { seed: 1500, hold: 15 }))
+    const wide = perf.map((f) => squeeze(f, 16 / 9))
+    const a = features(perf[30])
+    const b = features(wide[30])
+    const c = features({ ...wide[30], aspect: 4 / 3 }) // the same frame read with the wrong aspect
+    const gap = (x: Float32Array, y: Float32Array) => Math.max(...Array.from(x, (v, i) => Math.abs(v - y[i])))
+    expect(gap(a, b)).toBeLessThan(1e-4)
+    expect(gap(a, c)).toBeGreaterThan(0.05)
+    withIdle.reset()
+    expect(ids(feed(withIdle, wide))).toEqual(['cw'])
+    // a frame without an aspect reads as 4:3
+    const { aspect: _, ...bare } = perf[30]
+    void _
+    expect(gap(features(bare as BodyFrame), a)).toBe(0)
+  })
+
+  it('a left-hand turn is told from its reverse across the angle wrap', () => {
+    const m = createMoveMatcher(
+      [
+        { id: 'cwLeft', examples: examples('cwLeft', 8, 2100) },
+        { id: 'ccwLeft', examples: examples('ccwLeft', 8, 2200) },
+        { id: 'cw', examples: examples('cw', 8, 1000) },
+      ],
+      idle(900, 77),
+    )
+    for (const name of ['cwLeft', 'ccwLeft']) {
+      for (let k = 0; k < 5; k++) {
+        m.reset()
+        const fired = feed(m, seq(perform(name, { seed: 2300 + k * 13 + name.length, hold: 15 })))
+        expect(ids(fired), `${name} ${k}`).toEqual([name])
+        expect(fired[0].match.hand).toBe('left')
+      }
+    }
   })
 
   it('is not fooled by the frame rate', () => {
@@ -450,13 +597,22 @@ describe('createMoveMatcher', () => {
     const last = perf[perf.length - 1]
     expect(withIdle.stillHeld('zoomIn', last)).toBe(true)
     expect(withIdle.stillHeld('cw', last)).toBe(false)
-    // one hand gone
-    expect(withIdle.stillHeld('zoomIn', { ...last, hands: last.hands.filter((h) => h.side === 'left') })).toBe(false)
+    const at = (dt: number, hands = last.hands) => ({ ...last, t: last.t + dt, hands })
+    // a one-frame dropout of a hand is still held
+    expect(withIdle.stillHeld('zoomIn', at(33, last.hands.filter((h) => h.side === 'left')))).toBe(true)
+    // back with a new tracker id: found by its side
+    const renamed = last.hands.map((h) => ({ ...h, id: h.id + 'x' }))
+    expect(withIdle.stillHeld('zoomIn', at(66, renamed))).toBe(true)
+    // gone for longer than HAND_HOLD_STEPS steps: no longer held
+    expect(withIdle.stillHeld('zoomIn', at(400, renamed.filter((h) => h.side === 'left')))).toBe(false)
     // the hands open flat: no longer the corners of a square
-    const open = frame({ t: last.t + 33, left: restLeft(), right: restRight(), ...arms([0.34, 0.6], [0.66, 0.6]) }, rng(1))
+    const open = frame({ t: last.t + 433, left: restLeft(), right: restRight(), ...arms([0.34, 0.6], [0.66, 0.6]) }, rng(1))
     expect(withIdle.stillHeld('zoomIn', open)).toBe(false)
-    // another tracked hand in the same shape is not the one that made the move
-    expect(withIdle.stillHeld('zoomIn', { ...last, hands: last.hands.map((h) => ({ ...h, id: h.id + 'x' })) })).toBe(false)
+    // a body-only move is never held
+    withIdle.reset()
+    const push = seq(perform('push', { seed: 81, hold: 15 }))
+    expect(ids(feed(withIdle, push))).toEqual(['push'])
+    expect(withIdle.stillHeld('push', push[push.length - 1])).toBe(false)
     withIdle.reset()
     expect(withIdle.stillHeld('zoomIn', last)).toBe(false)
   })

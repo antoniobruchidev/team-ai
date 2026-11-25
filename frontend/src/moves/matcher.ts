@@ -20,17 +20,23 @@
  *   the best alignment of the whole template ending now, starting anywhere; a non-diagonal step
  *   costs WARP_PENALTY extra. The cost is the path sum over the template length. An alignment
  *   counts only when the live stretch is within ±WINDOW_SLACK of the template's length.
- * - A move's threshold comes from leave-one-out: each example matched against the others; the
- *   worst of those nearest distances times LOO_SLACK. With an idle ("not a move") recording, it is
- *   also capped at IDLE_GUARD times the move's nearest idle stretch, and the IDLE_WINDOWS_PER_MOVE
- *   idle stretches nearest to the move become its rival templates. Without one, the threshold is
- *   multiplied by NO_IDLE_STRICTNESS. Distances are then compared divided by their own move's
- *   threshold, so moves using different parts compare fairly.
+ * - A move's threshold comes from leave-one-out: each example matched against the others. The
+ *   base is the second-worst of those nearest distances, at most LOO_MEDIAN_CAP times their median,
+ *   so one sloppy example does not set it; the threshold is the base times LOO_SLACK. An example
+ *   that threshold would not accept is reported (outlierExample) and is not used as a template.
+ *   With an idle ("not a move") recording, the threshold is also capped at IDLE_GUARD times the
+ *   move's nearest idle stretch, and the IDLE_WINDOWS_PER_MOVE idle stretches nearest to the move
+ *   become its rival templates. Without one, the threshold is multiplied by NO_IDLE_STRICTNESS.
+ *   Distances are then compared divided by their own move's threshold, so moves using different
+ *   parts compare fairly. report() tells the owner's UI what training made of each move.
  * - A move arms when its distance is under its threshold, the frame shows the hands it uses and its
- *   cooldown (MATCH_COOLDOWN_MS) is over; it fires on the first step its distance stops falling,
+ *   cooldown (MATCH_COOLDOWN_MS) is over; it fires once its distance has not fallen for
+ *   FIRE_SETTLE_STEPS steps (features are smoothed by SMOOTHING per frame first),
  *   if that best distance is at most MATCH_MARGIN times the second best: the lowest of every other
  *   move and of its own idle rivals over the last MARGIN_SPAN_STEPS. Firing restarts every
- *   alignment, so one performance fires one move once.
+ *   alignment, so one performance fires one move once. After a fire no alignment starts for
+ *   ANY_MOVE_REFRACTORY_MS and then until the parts that made the move come to rest (at most
+ *   RETURN_MAX_MS), so the return stroke of a turn does not fire the opposite turn.
  */
 import type { BodyFrame, Side } from './bodyTracker'
 import { BODY_LEN, BODY_OFFSET, FEATURE_LEN, features, HAND_BLOCK, HAND_F, LEFT_OFFSET, PAIR_LEN, PAIR_OFFSET, RIGHT_OFFSET, SHAPE_OFFSETS } from './features'
@@ -39,17 +45,31 @@ import { BODY_LEN, BODY_OFFSET, FEATURE_LEN, features, HAND_BLOCK, HAND_F, LEFT_
 export const STEP_MS = 1000 / 15
 /** A gap of up to this many steps repeats the last frame; a longer one starts over. */
 export const MAX_FILL_STEPS = 4
+/** Feature smoothing: each frame moves the running value this fraction of the way to itself. */
+export const SMOOTHING = 0.5
 /** A hand lost for up to this many steps keeps its last values (tracking flickers). */
 export const HAND_HOLD_STEPS = 3
 /** A live stretch may be this much shorter or longer than the template it matches. */
 export const WINDOW_SLACK = 0.3
+/** A move fires once its distance has not fallen for this many steps (or leaves its threshold). */
+export const FIRE_SETTLE_STEPS = 2
 /** Best distance over second best (other moves and idle stretches) must be at most this. */
 export const MATCH_MARGIN = 0.8
 /** The second best is the lowest over this many recent steps, not just this one. */
 export const MARGIN_SPAN_STEPS = 8
 /** The same move cannot fire again within this long. */
 export const MATCH_COOLDOWN_MS = 1500
-/** The threshold is the worst leave-one-out distance times this. */
+/** After any fire, nothing fires and no alignment starts for at least this long... */
+export const ANY_MOVE_REFRACTORY_MS = 700
+/** ...and then until the parts that made it rest (the return stroke is over), at most this long. */
+export const RETURN_MAX_MS = 2500
+/** Rest: motion over REST_LAG_STEPS steps under REST_MOTION, for REST_STEPS steps in a row. */
+export const REST_LAG_STEPS = 3
+export const REST_MOTION = 0.07
+export const REST_STEPS = 2
+/** The threshold base is the second-worst leave-one-out distance, at most the median times this... */
+export const LOO_MEDIAN_CAP = 1.75
+/** ...and the threshold is that base times this. */
 export const LOO_SLACK = 1.25
 /** Without an idle recording the threshold is multiplied by this. */
 export const NO_IDLE_STRICTNESS = 0.8
@@ -63,6 +83,8 @@ export const PART_USE_FRACTION = 0.75
 export const MISSING_COST = 1.5
 /** Where things are (body joints, wrists) weighs this much against hand shape and roll. */
 export const POSITION_WEIGHT = 0.3
+/** The palm's roll (cos, sin) weighs this much: it tells a turn's direction and size. */
+export const ROLL_WEIGHT = 4
 /** Extra cost of a DTW step that holds one side still. */
 export const WARP_PENALTY = 0.05
 /** A move needs this many usable examples (at least 3 steps each, with a pose) to fire at all. */
@@ -78,11 +100,35 @@ export interface MoveMatch {
   at: { x: number; y: number } | null
 }
 
+/** How a move trained, for the owner: what the matcher made of its examples. */
+export interface MoveReport {
+  moveId: string
+  /** Examples with at least 3 steps that have a pose; under MIN_EXAMPLES the move cannot fire. */
+  usable: number
+  /** The final threshold (Infinity when the move cannot fire). */
+  threshold: number
+  /** The worst leave-one-out distance (0 when not usable). */
+  looWorst: number
+  /** The move's best match anywhere in the idle recording; null without one. */
+  idleNearest: number | null
+  /** idleNearest × IDLE_GUARD < looWorst: the idle recording looks like the move, so it rarely fires. */
+  conflictsWithIdle: boolean
+  /** Index (into the examples given) of the worst example the threshold does not accept; it is not used. */
+  outlierExample: number | null
+}
+
 export interface MoveMatcher {
   /** Feeds one frame; returns the move it completes, if any. */
   update(f: BodyFrame): MoveMatch | null
-  /** True while the hands that made the last match of moveId are tracked and still in its shape. */
+  /**
+   * True while the hands that made the last match of moveId are tracked and still in its hand
+   * shape (curl, spread, pinch within the examples' own spread). A hand is found by its tracker id,
+   * else by its side; one missing for up to HAND_HOLD_STEPS steps still counts as held. A move that
+   * uses no hands (body only) is never held. Remembers where it last saw each hand.
+   */
   stillHeld(moveId: string, f: BodyFrame): boolean
+  /** One entry per move, in the order given. */
+  report(): MoveReport[]
   /** Forgets the live stream, cooldowns and last matches. */
   reset(): void
 }
@@ -109,7 +155,10 @@ const HELD_BLOCKS = [1, 2, 3]
 const WEIGHTS = (() => {
   const w = new Float32Array(FEATURE_LEN).fill(1)
   for (let i = BODY_OFFSET; i < BODY_OFFSET + BODY_LEN; i++) w[i] = POSITION_WEIGHT
-  for (const o of [LEFT_OFFSET, RIGHT_OFFSET]) w[o + HAND_F.wrist] = w[o + HAND_F.wrist + 1] = POSITION_WEIGHT
+  for (const o of [LEFT_OFFSET, RIGHT_OFFSET]) {
+    w[o + HAND_F.wrist] = w[o + HAND_F.wrist + 1] = POSITION_WEIGHT
+    w[o + HAND_F.roll] = w[o + HAND_F.roll + 1] = ROLL_WEIGHT
+  }
   return w
 })()
 
@@ -145,12 +194,28 @@ class Track {
   private last: number | null = null
   private held: (Float32Array | null)[] = [null, null, null, null]
   private age = [0, 0, 0, 0]
+  private smooth: Float32Array | null = null
   reset() {
     this.last = null
     this.held = [null, null, null, null]
+    this.smooth = null
+  }
+  /** Every frame feeds the smoothing, also those inside an already filled step. */
+  private blend(raw: Float32Array): Float32Array {
+    const prev = this.smooth
+    if (!prev) return (this.smooth = raw.slice())
+    for (const [flag, from, len] of PART_BLOCKS) {
+      if (raw[flag] > 0 && prev[flag] > 0) {
+        for (let i = from; i < from + len; i++) prev[i] += SMOOTHING * (raw[i] - prev[i])
+      } else prev.set(raw.subarray(flag, flag + len + 1), flag) // appeared or gone: no blending
+    }
+    return prev
   }
   push(f: BodyFrame): { v: Float32Array; raw: Float32Array; copies: number; restart: boolean } | null {
+    const raw = features(f)
     const slot = Math.floor(f.t / STEP_MS)
+    if (this.last !== null && (slot - this.last > MAX_FILL_STEPS || slot < this.last)) this.smooth = null
+    const smooth = this.blend(raw)
     let copies = 1
     let restart = false
     if (this.last !== null) {
@@ -163,12 +228,11 @@ class Track {
       }
     }
     this.last = slot
-    const raw = features(f)
-    const v = raw.slice()
+    const v = smooth.slice()
     for (const p of HELD_BLOCKS) {
       const [flag, , len] = PART_BLOCKS[p]
       if (v[flag] > 0) {
-        this.held[p] = raw.slice(flag, flag + len + 1)
+        this.held[p] = v.slice(flag, flag + len + 1)
         this.age[p] = 0
       } else if (this.held[p] && this.age[p] < HAND_HOLD_STEPS) {
         v.set(this.held[p]!, flag)
@@ -233,8 +297,10 @@ class Spring {
   reset() {
     this.d.fill(Infinity)
   }
-  /** Advances by live step j; returns the cost of the whole template ending here and its start. */
-  step(v: Float32Array, j: number): { cost: number; start: number } {
+  /** The live step the last step()'s alignment started at. */
+  start = 0
+  /** Advances by live step j; returns the cost of the whole template ending here (start: start). */
+  step(v: Float32Array, j: number): number {
     const { d, s } = this
     const feats = this.tpl.feats
     const L = feats.length
@@ -265,13 +331,14 @@ class Spring {
       diagD = oldD
       diagS = oldS
     }
-    return { cost: d[L - 1] / L, start: s[L - 1] }
+    this.start = s[L - 1]
+    return d[L - 1] / L
   }
   /** Like step, but Infinity when the live stretch is outside the template's length window. */
-  stepValid(v: Float32Array, j: number): { cost: number; start: number } {
-    const r = this.step(v, j)
-    const len = j - r.start + 1
-    return len >= this.tpl.minLen && len <= this.tpl.maxLen ? r : { cost: Infinity, start: r.start }
+  stepValid(v: Float32Array, j: number): number {
+    const cost = this.step(v, j)
+    const len = j - this.start + 1
+    return len >= this.tpl.minLen && len <= this.tpl.maxLen ? cost : Infinity
   }
 }
 
@@ -291,6 +358,7 @@ interface Move {
   springs: Spring[]
   rivals: Spring[]
   shapes: ShapeModel[]
+  report: MoveReport
 }
 
 const SIDES: [Side, number, number][] = [
@@ -309,12 +377,18 @@ const dist = (a: Float32Array, b: Float32Array) => {
   return Math.sqrt(s)
 }
 
+const median = (xs: number[]) => {
+  const v = [...xs].sort((a, b) => a - b)
+  const h = v.length >> 1
+  return v.length % 2 ? v[h] : (v[h - 1] + v[h]) / 2
+}
+
 function train(m: MoveExamples, idleRuns: Float32Array[][] | null): Move {
   // an example's runs are joined: a frame without a pose is left out, not a reason to drop it
   const exs = m.examples
-    .map((e) => {
+    .map((e, index) => {
       const runs = toRuns(e)
-      return { v: runs.flatMap((r) => r.v), raw: runs.flatMap((r) => r.raw) }
+      return { index, v: runs.flatMap((r) => r.v), raw: runs.flatMap((r) => r.raw) }
     })
     .filter((e) => e.v.length >= 3)
   const raw = exs.flatMap((e) => e.raw)
@@ -323,38 +397,71 @@ function train(m: MoveExamples, idleRuns: Float32Array[][] | null): Move {
   const right = share(RIGHT_OFFSET) >= PART_USE_FRACTION
   const parts: Parts = [true, left, right, left && right]
   const templates = exs.map((e) => template(e.v))
-  const move: Move = { id: m.id, parts, threshold: Infinity, springs: templates.map((t) => new Spring(t, parts)), rivals: [], shapes: [] }
+  const report: MoveReport = {
+    moveId: m.id,
+    usable: exs.length,
+    threshold: Infinity,
+    looWorst: 0,
+    idleNearest: null,
+    conflictsWithIdle: false,
+    outlierExample: null,
+  }
+  const move: Move = { id: m.id, parts, threshold: Infinity, springs: [], rivals: [], shapes: [], report }
   if (exs.length < MIN_EXAMPLES) return move
 
   // leave-one-out: each example against the others, the whole template ending at its end
-  let worst = 0
-  exs.forEach((query, qi) => {
+  const loo = exs.map((query, qi) => {
     let nearest = Infinity
     templates.forEach((tpl, ti) => {
       if (ti === qi) return
       const sp = new Spring(tpl, parts)
       let cost = Infinity
-      query.v.forEach((v, j) => (cost = sp.step(v, j).cost))
+      let valid = Infinity
+      query.v.forEach((v, j) => {
+        valid = sp.stepValid(v, j)
+        cost = valid
+      })
+      // a query outside the template's length window still has a distance: the plain one
+      if (valid === Infinity) {
+        sp.reset()
+        query.v.forEach((v, j) => (cost = sp.step(v, j)))
+      }
       nearest = Math.min(nearest, cost)
     })
-    worst = Math.max(worst, nearest)
+    return nearest
   })
-  let threshold = worst * LOO_SLACK
+  const sorted = [...loo].sort((a, b) => b - a)
+  report.looWorst = sorted[0]
+  // one sloppy example does not set the threshold: the second worst, at most 1.75 × the median
+  const base = Math.min(sorted[1], median(loo) * LOO_MEDIAN_CAP)
+  let threshold = base * LOO_SLACK
+  // an example the threshold would not accept does not look like the others: not a template
+  let worstOut = -1
+  loo.forEach((d, k) => {
+    if (d > threshold && (worstOut < 0 || d > loo[worstOut])) worstOut = k
+  })
+  const kept = templates.filter((_, k) => !(loo[k] > threshold))
+  if (worstOut >= 0) report.outlierExample = exs[worstOut].index
+  move.springs = kept.map((t) => new Spring(t, parts))
 
   if (idleRuns) {
     // the move's templates over the idle stream: the nearest idle stretches become its rivals
     const found: { cost: number; start: number; end: number; run: number }[] = []
     idleRuns.forEach((run, ri) => {
-      for (const tpl of templates) {
+      for (const tpl of kept) {
         const sp = new Spring(tpl, parts)
         run.forEach((v, j) => {
-          const r = sp.stepValid(v, j)
-          if (r.cost < Infinity) found.push({ cost: r.cost, start: r.start, end: j, run: ri })
+          const cost = sp.stepValid(v, j)
+          if (cost < Infinity) found.push({ cost, start: sp.start, end: j, run: ri })
         })
       }
     })
     found.sort((a, b) => a.cost - b.cost)
-    if (found.length) threshold = Math.min(threshold, found[0].cost * IDLE_GUARD)
+    if (found.length) {
+      report.idleNearest = found[0].cost
+      report.conflictsWithIdle = found[0].cost * IDLE_GUARD < report.looWorst
+      threshold = Math.min(threshold, found[0].cost * IDLE_GUARD)
+    }
     const picked: typeof found = []
     for (const c of found) {
       if (picked.length >= IDLE_WINDOWS_PER_MOVE) break
@@ -364,6 +471,7 @@ function train(m: MoveExamples, idleRuns: Float32Array[][] | null): Move {
     move.rivals = picked.map((p) => new Spring(template(idleRuns[p.run].slice(p.start, p.end + 1)), parts))
   } else threshold *= NO_IDLE_STRICTNESS
   move.threshold = Math.max(threshold, 1e-6)
+  report.threshold = move.threshold
 
   for (const [side, offset, part] of SIDES) {
     if (!parts[part]) continue
@@ -426,8 +534,17 @@ function mover(window: BodyFrame[], parts: Parts): Pick<MoveMatch, 'hand' | 'at'
 /** A move under its threshold, waiting for its distance to stop falling before it fires. */
 interface Armed {
   r: number
+  /** Steps since r last fell. */
+  stale: number
   match: MoveMatch
-  hands: { side: Side; id: string }[]
+  hands: Held[]
+}
+
+/** A hand that made a match: its side, its tracker id, and when it was last seen in shape. */
+interface Held {
+  side: Side
+  id: string
+  seen: number
 }
 
 /** The lowest of the last MARGIN_SPAN_STEPS values. */
@@ -447,6 +564,23 @@ class Recent {
   }
 }
 
+/**
+ * How far the parts moved between two steps: hand roll (cos, sin), palm size and wrist for each
+ * hand used, the body joints for a body-only move. Hand shape is left out (it is the noisiest).
+ */
+function motion(a: Float32Array, b: Float32Array, parts: Parts): number {
+  let s = 0
+  const add = (i: number) => (s += (a[i] - b[i]) ** 2)
+  let hands = false
+  for (const [, offset, part] of SIDES) {
+    if (!parts[part] || !(a[offset] > 0 && b[offset] > 0)) continue
+    hands = true
+    for (const k of [HAND_F.roll, HAND_F.roll + 1, HAND_F.size, HAND_F.wrist, HAND_F.wrist + 1]) add(offset + k)
+  }
+  if (!hands && a[0] > 0 && b[0] > 0) for (let i = BODY_OFFSET; i < BODY_OFFSET + BODY_LEN; i++) add(i)
+  return Math.sqrt(s)
+}
+
 export function createMoveMatcher(moves: MoveExamples[], idle: BodyFrame[] | null): MoveMatcher {
   const runs = idle ? toRuns(idle).map((r) => r.v) : []
   const trained = moves.map((m) => train(m, runs.length ? runs : null))
@@ -456,18 +590,29 @@ export function createMoveMatcher(moves: MoveExamples[], idle: BodyFrame[] | nul
   const recent = trained.map(() => new Recent())
   const recentRival = trained.map(() => new Recent())
   const armed: (Armed | null)[] = trained.map(() => null)
+  const rs = new Float64Array(trained.length)
+  const starts = new Float64Array(trained.length)
   const lastFire = new Map<string, number>()
-  const lastMatch = new Map<string, { side: Side; id: string }[]>()
+  const lastMatch = new Map<string, Held[]>()
+  // after a fire: nothing starts until ANY_MOVE_REFRACTORY_MS has passed and the parts that made
+  // the move have come to rest (the return stroke is over), or RETURN_MAX_MS has passed
+  let fired: { t: number; parts: Parts; rest: number } | null = null
+  const lag: Float32Array[] = []
   let j = -1
 
   const restartAlignments = () => {
-    for (const m of trained) for (const sp of [...m.springs, ...m.rivals]) sp.reset()
+    for (const m of trained) {
+      for (const sp of m.springs) sp.reset()
+      for (const sp of m.rivals) sp.reset()
+    }
     armed.fill(null)
   }
   const resetLive = () => {
     restartAlignments()
-    for (const r of [...recent, ...recentRival]) r.reset()
+    for (const r of recent) r.reset()
+    for (const r of recentRival) r.reset()
     track.reset()
+    lag.length = 0
   }
 
   return {
@@ -479,24 +624,43 @@ export function createMoveMatcher(moves: MoveExamples[], idle: BodyFrame[] | nul
       const step = track.push(f)
       if (!step) return null
       if (step.restart) restartAlignments()
-      const r = trained.map(() => ({ r: Infinity, start: 0 }))
+      lag.push(step.v)
+      if (lag.length > REST_LAG_STEPS + 1) lag.shift()
+      if (fired) {
+        const moving = lag.length > REST_LAG_STEPS && motion(lag[0], step.v, fired.parts) > REST_MOTION
+        fired.rest = moving ? 0 : fired.rest + step.copies
+        const since = f.t - fired.t
+        if (since >= RETURN_MAX_MS || (since >= ANY_MOVE_REFRACTORY_MS && fired.rest >= REST_STEPS)) fired = null
+        else {
+          // just after a fire: what the body does now (the return stroke) starts no alignment
+          for (let k = 0; k < step.copies; k++) history[++j % capacity] = f
+          restartAlignments()
+          return null
+        }
+      }
       for (let k = 0; k < step.copies; k++) {
         j++
         history[j % capacity] = f
-        trained.forEach((m, mi) => {
-          let best = { cost: Infinity, start: j }
+        for (let mi = 0; mi < trained.length; mi++) {
+          const m = trained[mi]
+          let best = Infinity
+          let start = j
           for (const sp of m.springs) {
             const c = sp.stepValid(step.v, j)
-            if (c.cost < best.cost) best = c
+            if (c < best) {
+              best = c
+              start = sp.start
+            }
           }
           let rival = Infinity
-          for (const sp of m.rivals) rival = Math.min(rival, sp.stepValid(step.v, j).cost)
+          for (const sp of m.rivals) rival = Math.min(rival, sp.stepValid(step.v, j))
           // a move without a threshold (too few examples) never comes near a match
           const scale = Number.isFinite(m.threshold) ? m.threshold : 0
-          r[mi] = { r: best.cost / scale, start: best.start }
-          recent[mi].push(r[mi].r)
+          rs[mi] = best / scale
+          starts[mi] = start
+          recent[mi].push(rs[mi])
           recentRival[mi].push(rival / scale)
-        })
+        }
       }
 
       // arm moves under their threshold; a move whose distance stopped falling is ready
@@ -504,20 +668,21 @@ export function createMoveMatcher(moves: MoveExamples[], idle: BodyFrame[] | nul
       trained.forEach((m, mi) => {
         const fired = lastFire.get(m.id)
         const ok =
-          r[mi].r <= 1 &&
+          rs[mi] <= 1 &&
           (!m.parts[1] || handOf(f, 'left') !== undefined) &&
           (!m.parts[2] || handOf(f, 'right') !== undefined) &&
           (fired === undefined || f.t - fired >= MATCH_COOLDOWN_MS)
         const a = armed[mi]
-        if (ok && (!a || r[mi].r < a.r)) {
+        if (ok && (!a || rs[mi] < a.r)) {
           const window: BodyFrame[] = []
-          for (let i = Math.max(r[mi].start, j - capacity + 1); i <= j; i++) window.push(history[i % capacity])
+          for (let i = Math.max(starts[mi], j - capacity + 1); i <= j; i++) window.push(history[i % capacity])
           armed[mi] = {
-            r: r[mi].r,
+            r: rs[mi],
+            stale: 0,
             match: { moveId: m.id, ...mover(window, m.parts) },
-            hands: m.shapes.map((s) => ({ side: s.side, id: handOf(f, s.side)!.id })),
+            hands: m.shapes.map((s) => ({ side: s.side, id: handOf(f, s.side)!.id, seen: f.t })),
           }
-        } else if (a) ready.push(mi)
+        } else if (a && (!ok || ++a.stale >= FIRE_SETTLE_STEPS)) ready.push(mi)
       })
       ready.sort((a, b) => armed[a]!.r - armed[b]!.r)
       for (const mi of ready) {
@@ -532,6 +697,7 @@ export function createMoveMatcher(moves: MoveExamples[], idle: BodyFrame[] | nul
         restartAlignments()
         lastFire.set(a.match.moveId, f.t)
         lastMatch.set(a.match.moveId, a.hands)
+        fired = { t: f.t, parts: trained[mi].parts, rest: 0 }
         return a.match
       }
       return null
@@ -541,18 +707,30 @@ export function createMoveMatcher(moves: MoveExamples[], idle: BodyFrame[] | nul
       const held = lastMatch.get(moveId)
       const move = trained.find((m) => m.id === moveId)
       if (!held || !held.length || !move) return false
-      return held.every(({ side, id }) => {
-        const h = f.hands.find((x) => x.id === id && x.side === side && x.pts.length >= 63)
-        const model = move.shapes.find((s) => s.side === side)
-        if (!h || !model) return false
-        const offset = side === 'left' ? LEFT_OFFSET : RIGHT_OFFSET
-        return dist(shapeOf(features({ ...f, hands: [h] }), offset), model.centroid) <= model.radius
+      return held.every((h) => {
+        const model = move.shapes.find((s) => s.side === h.side)
+        if (!model) return false
+        // the same tracker id, else the hand on that side (ids can change after a dropout)
+        const hand =
+          f.hands.find((x) => x.id === h.id && x.side === h.side && x.pts.length >= 63) ?? handOf(f, h.side)
+        if (!hand) return f.t - h.seen <= HAND_HOLD_STEPS * STEP_MS
+        const offset = h.side === 'left' ? LEFT_OFFSET : RIGHT_OFFSET
+        if (dist(shapeOf(features({ ...f, hands: [hand] }), offset), model.centroid) > model.radius) return false
+        h.id = hand.id
+        h.seen = f.t
+        return true
       })
+    },
+
+    report() {
+      return trained.map((m) => ({ ...m.report }))
     },
 
     reset() {
       resetLive()
       j = -1
+      fired = null
+      lag.length = 0
       lastFire.clear()
       lastMatch.clear()
     },

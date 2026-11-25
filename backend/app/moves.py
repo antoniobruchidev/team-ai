@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Annotated, Any, Callable, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_serializer
 
 from app.store.private_file import write_private_json
 
@@ -68,6 +68,7 @@ MAX_IDLE_FRAMES = 900  # the "not a move" recording, about 30 s at 30 fps
 MIN_EXAMPLES, MAX_EXAMPLES = 5, 10
 NAME_MAX = 60
 MAX_MOVES = 40  # every place together
+MIN_ASPECT, MAX_ASPECT = 0.25, 4.0
 
 Num = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 
@@ -88,11 +89,27 @@ class Frame(_Strict):
     hands: Annotated[list[Hand], Field(max_length=MAX_HANDS)]
 
 
-class Example(_Strict):
+# The camera's width over height when the example was recorded (image x and y are each 0..1 of
+# their own side). Optional: examples recorded before it was kept have none and store none.
+Aspect = Annotated[float, Field(strict=True, allow_inf_nan=False, ge=MIN_ASPECT, le=MAX_ASPECT)]
+
+
+class _Recording(_Strict):
+    aspect: Aspect | None = None
+
+    @model_serializer(mode="wrap")
+    def _drop_missing_aspect(self, handler):
+        out = handler(self)
+        if out.get("aspect") is None:
+            out.pop("aspect", None)
+        return out
+
+
+class Example(_Recording):
     frames: Annotated[list[Frame], Field(min_length=1, max_length=MAX_FRAMES)]
 
 
-class IdleExample(_Strict):
+class IdleExample(_Recording):
     frames: Annotated[list[Frame], Field(min_length=1, max_length=MAX_IDLE_FRAMES)]
 
 

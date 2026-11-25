@@ -50,6 +50,8 @@ export interface BodyFrame {
   /** Pose world landmarks: 33×[x,y,z] metres, hip-centred, x mirrored; null without a body. */
   world: Float32Array | null
   hands: BodyHand[]
+  /** The camera image's width over height (x and y are each 0..1 of their own side). */
+  aspect: number
 }
 
 export const POSE_LEN = 132
@@ -280,7 +282,7 @@ function handArray(lm: TrackerHand['landmarks']): Float32Array {
   return out
 }
 
-export const emptyBodyFrame = (t: number): BodyFrame => ({ t, pose: null, world: null, hands: [] })
+export const emptyBodyFrame = (t: number, aspect = 4 / 3): BodyFrame => ({ t, pose: null, world: null, hands: [], aspect })
 
 /**
  * Shapes raw detections into a BodyFrame and the #48 TrackedFrame, with the same hand ids in both
@@ -311,6 +313,7 @@ export function createFrameBuilder() {
             side: a.hand.side ?? (a.x >= 0.5 ? 'right' : 'left'),
             pts: handArray(a.hand.landmarks),
           })),
+          aspect,
         },
       }
     },
