@@ -40,3 +40,36 @@ def test_no_spa_when_dist_missing(tmp_path):
                  env_file=tmp_path / ".env", tokens_dir=tmp_path / "tokens", frontend_dist=tmp_path / "none")
     with TestClient(create_app(s)) as c:
         assert c.get("/").status_code == 404
+
+
+def test_spa_serves_gesture_assets_same_origin_and_its_csp_lets_them_run(tmp_path):
+    """Hand gestures load MediaPipe's WASM and model from /assets/gestures/; the SPA's CSP must not
+    name any external origin, and must not block WASM, workers or the camera."""
+    import re
+
+    from fastapi.testclient import TestClient
+
+    from app.config import Settings
+    from app.main import SPA_CSP, create_app
+
+    dist = tmp_path / "dist"
+    (dist / "assets" / "gestures" / "wasm").mkdir(parents=True)
+    (dist / "index.html").write_text("<html>APP</html>")
+    (dist / "assets" / "gestures" / "wasm" / "vision_wasm_internal.wasm").write_bytes(b"\0asm")
+    (dist / "assets" / "gestures" / "wasm" / "vision_wasm_internal.js").write_text("var x")
+    (dist / "assets" / "gestures" / "hand_landmarker.task").write_bytes(b"PK")
+    s = Settings(workflows_dir=tmp_path / "wf", data_dir=tmp_path / "d",
+                 env_file=tmp_path / ".env", tokens_dir=tmp_path / "tokens", frontend_dist=dist)
+    with TestClient(create_app(s)) as c:
+        wasm = c.get("/assets/gestures/wasm/vision_wasm_internal.wasm")
+        assert wasm.status_code == 200 and wasm.headers["content-type"] == "application/wasm"
+        assert c.get("/assets/gestures/wasm/vision_wasm_internal.js").status_code == 200
+        assert c.get("/assets/gestures/hand_landmarker.task").content == b"PK"
+        page = c.get("/")
+        csp = page.headers["content-security-policy"]
+        assert "permissions-policy" not in page.headers  # nothing blocks the camera
+    assert csp == SPA_CSP
+    assert not re.search(r"https?:|wss?:|//|\*", csp), csp  # no external origin, no wildcard
+    directives = {d.split()[0] for d in csp.split(";") if d.strip()}
+    # script-src / default-src / worker-src would need 'wasm-unsafe-eval' and a worker source
+    assert not directives & {"default-src", "script-src", "worker-src", "child-src", "connect-src"}, directives

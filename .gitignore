@@ -11,3 +11,6 @@ __pycache__/
 config/local-models.yaml
 config/local-external-resources.yaml
 .claude/agents/teamai/
+# the gesture model is downloaded and verified by frontend/scripts/prepare-gesture-model.mjs
+frontend/public/assets/gestures/hand_landmarker.task
+frontend/public/assets/gestures/.hand_landmarker.task.*.tmp

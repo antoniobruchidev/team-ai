@@ -1,4 +1,5 @@
 import threading
+import time
 
 import pytest
 
@@ -147,6 +148,7 @@ def test_voice_concurrent_409(client, proc):
 
 
 def test_voice_not_running_409(client):
+    client.app.state.transcriber = FakeTranscriber("ciao")
     r = client.post("/api/workflows/flow/operator/voice", files=_clip())
     assert r.status_code == 409 and r.json()["detail"] == "the operator is not running"
 
@@ -156,6 +158,7 @@ def test_voice_send_without_2b_is_not_running(client):
     stopped Operator."""
     assert client.app.state.settings.operator_os_user is None
     assert client.post("/api/workflows/flow/operator/start").status_code == 409
+    client.app.state.transcriber = FakeTranscriber("ciao")
     r = client.post("/api/workflows/flow/operator/voice", files=_clip())
     assert r.status_code == 409 and r.json()["detail"] == "the operator is not running"
 
@@ -465,3 +468,274 @@ def test_voice_codex_refusal_is_502_and_notes_no_cause(codex_client):
     assert r.status_code == 502
     assert codex_client.app.state.replies.pending_causes("wf") == set()
     codex_client.post("/api/workflows/wf/operator/stop")
+
+
+# --- gesture commands (canvas-gestures plan, Task 1) ------------------------------------------
+
+TAB = "tab-voice-aaaaaaaaaa"
+TAB_2 = "tab-voice-bbbbbbbbbb"
+
+
+def _desktop_poll(client, tab=TAB, slug="flow"):
+    r = client.post(f"/api/workflows/{slug}/canvas-gestures/{tab}/poll")
+    assert r.status_code == 200, r.text
+    return r.json()["command"]
+
+
+def _voice_answered(client, status="active", tab=TAB, slug="flow"):
+    """Post a clip while a desktop tab polls and answers the command it gets: (response, command)."""
+    out = {}
+    t = threading.Thread(target=lambda: out.update(r=client.post(f"/api/workflows/{slug}/operator/voice",
+                                                                 files=_clip())))
+    t.start()
+    cmd = None
+    end = time.monotonic() + 10
+    while cmd is None and time.monotonic() < end and t.is_alive():
+        cmd = _desktop_poll(client, tab, slug)
+    if cmd is not None:
+        assert client.post(f"/api/workflows/{slug}/canvas-gestures/{tab}/ack",
+                           json={"id": cmd["id"], "status": status}).status_code == 204
+    t.join(10)
+    return out["r"], cmd
+
+
+def test_gesture_start_works_with_the_operator_stopped(client):
+    assert client.app.state.operator.process("flow") is None
+    client.app.state.transcriber = FakeTranscriber("Start gestures.")
+    _desktop_poll(client)
+    r, cmd = _voice_answered(client)
+    assert cmd["action"] == "start"
+    assert r.status_code == 200, r.text
+    assert r.json() == {"text": "Start gestures.", "gesture": {"action": "start", "status": "active"}}
+    assert list(_voice_dir(client).iterdir()) == []
+    assert not client.app.state.replies.pending_causes("flow")
+
+
+def test_gesture_stop_reports_the_desktop_status(client):
+    client.app.state.transcriber = FakeTranscriber("stop gestures")
+    _desktop_poll(client)
+    r, cmd = _voice_answered(client, status="stopped")
+    assert cmd["action"] == "stop"
+    assert r.json()["gesture"] == {"action": "stop", "status": "stopped"}
+
+
+def test_gesture_permission_required_is_reported(client):
+    client.app.state.transcriber = FakeTranscriber("start gestures")
+    _desktop_poll(client)
+    r, _ = _voice_answered(client, status="permission_required")
+    assert r.status_code == 200 and r.json()["gesture"] == {"action": "start", "status": "permission_required"}
+
+
+@pytest.mark.parametrize("status", ["tracking_failed", "tracking_slow"])
+def test_gesture_tracking_statuses_reach_the_phone(client, status):
+    client.app.state.transcriber = FakeTranscriber("start gestures")
+    _desktop_poll(client)
+    r, _ = _voice_answered(client, status=status)
+    assert r.status_code == 200 and r.json()["gesture"] == {"action": "start", "status": status}
+
+
+def test_gesture_never_reaches_the_operator(client, proc):
+    client.app.state.transcriber = FakeTranscriber("START GESTURES")
+    _desktop_poll(client)
+    r, _ = _voice_answered(client)
+    assert r.status_code == 200 and r.json()["gesture"]["status"] == "active"
+    assert proc.writes == []
+    assert not client.app.state.replies.pending_causes("flow")
+
+
+def test_gesture_works_when_the_operator_restarts_during_transcription(client, proc):
+    t = FakeTranscriber("stop gestures")
+    real = t.transcribe
+
+    async def gone(path):
+        text = await real(path)
+        client.app.state.operator.process = lambda slug: None
+        return text
+
+    t.transcribe = gone
+    client.app.state.transcriber = t
+    _desktop_poll(client)
+    r, _ = _voice_answered(client, status="stopped")
+    assert r.status_code == 200 and r.json()["gesture"]["status"] == "stopped"
+    assert proc.writes == []
+
+
+def test_gesture_with_no_desktop_tab_409(client, proc):
+    from app.api.canvas_gestures import NO_TAB
+
+    client.app.state.transcriber = FakeTranscriber("start gestures")
+    r = client.post("/api/workflows/flow/operator/voice", files=_clip())
+    assert r.status_code == 409 and r.json()["detail"] == NO_TAB
+    assert proc.writes == []
+    assert _desktop_poll(client) is None  # nothing was queued for a tab that opens later
+    assert list(_voice_dir(client).iterdir()) == []
+    # The busy slot is free again: the next clip is dictation for the Operator.
+    client.app.state.transcriber = FakeTranscriber("ciao")
+    assert client.post("/api/workflows/flow/operator/voice", files=_clip()).status_code == 200
+    assert proc.writes == [b"\x1b[200~ciao\x1b[201~", b"\r"]
+
+
+def test_gesture_with_two_desktop_tabs_409_and_neither_starts(client):
+    from app.api.canvas_gestures import AMBIGUOUS
+
+    client.app.state.transcriber = FakeTranscriber("Start gestures!")
+    _desktop_poll(client, TAB)
+    _desktop_poll(client, TAB_2)
+    r = client.post("/api/workflows/flow/operator/voice", files=_clip())
+    assert r.status_code == 409 and r.json()["detail"] == AMBIGUOUS
+    assert _desktop_poll(client, TAB) is None and _desktop_poll(client, TAB_2) is None
+
+
+def test_gesture_goes_to_this_workflows_tab_only(client):
+    client.app.state.transcriber = FakeTranscriber("start gestures")
+    _desktop_poll(client, TAB_2, slug="other")
+    _desktop_poll(client, TAB)
+    r, cmd = _voice_answered(client)
+    assert r.status_code == 200
+    assert _desktop_poll(client, TAB_2, slug="other") is None
+
+
+def test_gesture_from_an_allowed_phone_reaches_this_machines_tab(client, allowed_remote):
+    client.app.state.transcriber = FakeTranscriber("start gestures")
+    _desktop_poll(client)
+    out = {}
+    t = threading.Thread(target=lambda: out.update(r=allowed_remote.post("/api/workflows/flow/operator/voice",
+                                                                         files=_clip())))
+    t.start()
+    cmd = None
+    end = time.monotonic() + 10
+    while cmd is None and time.monotonic() < end and t.is_alive():
+        cmd = _desktop_poll(client)
+    assert client.post(f"/api/workflows/flow/canvas-gestures/{TAB}/ack",
+                       json={"id": cmd["id"], "status": "active"}).status_code == 204
+    t.join(10)
+    assert out["r"].status_code == 200 and out["r"].json()["gesture"]["status"] == "active"
+
+
+def test_dictation_with_the_words_still_goes_to_the_operator(client, proc):
+    client.app.state.transcriber = FakeTranscriber("please start gestures now")
+    _desktop_poll(client)
+    r = client.post("/api/workflows/flow/operator/voice", files=_clip())
+    assert r.status_code == 200 and r.json() == {"text": "please start gestures now"}
+    assert proc.writes == [b"\x1b[200~please start gestures now\x1b[201~", b"\r"]
+    assert _desktop_poll(client) is None
+
+
+def test_dictation_needs_the_process_that_was_live_at_upload(client):
+    """Started while the clip was transcribed: the clip was not for that process."""
+    p = FakeProc()
+    t = FakeTranscriber("ciao")
+    real = t.transcribe
+
+    async def started(path):
+        text = await real(path)
+        client.app.state.operator.process = lambda slug: p
+        return text
+
+    t.transcribe = started
+    client.app.state.transcriber = t
+    r = client.post("/api/workflows/flow/operator/voice", files=_clip())
+    assert r.status_code == 409 and r.json()["detail"] == "the operator is not running"
+    assert p.writes == []
+
+
+class SeqTranscriber(FakeTranscriber):
+    """Each clip gets the next text."""
+
+    def __init__(self, *texts):
+        super().__init__()
+        self.texts = list(texts)
+
+    async def transcribe(self, path):
+        assert path.is_file()
+        self.paths.append(path)
+        return self.texts.pop(0)
+
+
+def _post_in_thread(client, out, key):
+    t = threading.Thread(target=lambda: out.update({key: client.post("/api/workflows/flow/operator/voice",
+                                                                     files=_clip())}))
+    t.start()
+    return t
+
+
+def _until(check, timeout=10):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if (got := check()):
+            return got
+    raise AssertionError("timed out")
+
+
+def test_stop_clip_cancels_a_start_the_tab_has_not_picked_up(client):
+    from app.api.canvas_gestures import REPLACED
+
+    broker = client.app.state.canvas_gestures
+    client.app.state.transcriber = SeqTranscriber("start gestures", "stop gestures")
+    _desktop_poll(client)  # the tab is there; it does not poll again until the stop is answered
+    out = {}
+    t = _post_in_thread(client, out, "start")
+    _until(lambda: broker.waiting("flow", TAB) == "start")
+    # The busy slot was freed once the start was transcribed: the stop clip gets through.
+    r = client.post("/api/workflows/flow/operator/voice", files=_clip())
+    assert r.status_code == 200, r.text
+    assert r.json() == {"text": "stop gestures", "gesture": {"action": "stop", "status": "stopped"}}
+    t.join(10)
+    assert out["start"].status_code == 409 and out["start"].json()["detail"] == REPLACED
+    assert _desktop_poll(client) is None  # the start never reaches the tab
+    assert list(_voice_dir(client).iterdir()) == []
+    assert client.app.state.voice_busy == set()
+
+
+def test_stop_clip_replaces_a_picked_up_start(client):
+    from app.api.canvas_gestures import REPLACED
+
+    client.app.state.transcriber = SeqTranscriber("start gestures", "stop gestures")
+    _desktop_poll(client)
+    out = {}
+    t1 = _post_in_thread(client, out, "start")
+    start = _until(lambda: _desktop_poll(client))
+    assert start["action"] == "start"  # picked up, not answered: the camera may be coming on
+    t2 = _post_in_thread(client, out, "stop")
+    stop = _until(lambda: (c := _desktop_poll(client)) and c["action"] == "stop" and c)
+    assert client.post(f"/api/workflows/flow/canvas-gestures/{TAB}/ack",
+                       json={"id": stop["id"], "status": "stopped"}).status_code == 204
+    t1.join(10)
+    t2.join(10)
+    assert out["start"].status_code == 409 and out["start"].json()["detail"] == REPLACED
+    assert out["stop"].status_code == 200
+    assert out["stop"].json()["gesture"] == {"action": "stop", "status": "stopped"}
+    assert client.app.state.voice_busy == set()
+
+
+def test_a_slow_gesture_does_not_free_a_later_clips_slot(client, proc):
+    """The gesture request freed its slot early; when it ends it must not free the next clip's."""
+    gate, entered = threading.Event(), threading.Event()
+    broker = client.app.state.canvas_gestures
+    broker.ack_wait = 0.3
+    texts = ["start gestures", "ciao"]
+
+    class Mixed(FakeTranscriber):
+        async def transcribe(self, path):
+            text = texts.pop(0)
+            if text == "ciao":
+                entered.set()
+                import asyncio
+                await asyncio.get_running_loop().run_in_executor(None, gate.wait, 10)
+            return text
+
+    client.app.state.transcriber = Mixed()
+    _desktop_poll(client)
+    out = {}
+    t1 = _post_in_thread(client, out, "gesture")
+    _until(lambda: broker.waiting("flow", TAB) == "start")
+    t2 = _post_in_thread(client, out, "dictation")
+    try:
+        assert entered.wait(10)
+        t1.join(10)  # the gesture times out (504) while the dictation is still transcribing
+        assert out["gesture"].status_code == 504
+        assert "flow" in client.app.state.voice_busy
+    finally:
+        gate.set()
+        t2.join(10)
+    assert out["dictation"].status_code == 200

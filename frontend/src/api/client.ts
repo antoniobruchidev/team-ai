@@ -141,6 +141,12 @@ const encPath = (id: string) => id.split('/').map(encodeURIComponent).join('/')
 const SM = '/api/settings/models'
 const SS = '/api/settings/services'
 
+/** The voice endpoint's success body; `gesture` is set when the clip was a gesture command. */
+export interface VoiceReply {
+  text: string
+  gesture?: { action: GestureVerb; status: GestureStatus }
+}
+
 export const api = {
   nodes: () => request<NodeTypeInfo[]>('GET', '/api/nodes'),
   ports: (type: string, config: Record<string, unknown>) =>
@@ -311,12 +317,13 @@ export const api = {
     request<NodeHistoryEntry[]>('GET', `/api/workflows/${enc(slug)}/nodes/${enc(nodeId)}/history`),
   nodeLastRun: (slug: string, nodeId: string) =>
     request<LastRun | null>('GET', `/api/workflows/${enc(slug)}/nodes/${enc(nodeId)}/last-run`),
-  /** Sends a recorded clip to the operator; answers the text that was heard ('' when nothing was). */
+  /** Sends a recorded clip to the operator; answers the text that was heard ('' when nothing was), and the
+   *  desktop's answer when the clip was a "start gestures" / "stop gestures" command. */
   sendVoice: async (slug: string, blob: Blob) => {
     const form = new FormData()
     form.append('audio', blob, clipName(blob))
     const res = await fetch(`/api/workflows/${enc(slug)}/operator/voice`, { method: 'POST', body: form })
-    return parse<{ text: string }>(res)
+    return parse<VoiceReply>(res)
   },
   /** Presses a menu key in the operator's terminal: '1'-'9' or 'esc'. */
   replies: (slug: string) => request<OperatorReply[]>('GET', `/api/workflows/${enc(slug)}/operator/replies`),
@@ -545,4 +552,47 @@ export function isShellLocked(err: unknown): boolean {
   if (!(err instanceof ApiError) || err.status !== 403) return false
   const d = err.detail
   return !!d && typeof d === 'object' && (d as { error?: unknown }).error === 'shell_locked'
+}
+
+// ---------------------------------------------------------------- canvas gestures (desktop tab ↔ phone voice)
+
+export type GestureVerb = 'start' | 'stop'
+/** The desktop tab's answer to a command; the phone shows it. */
+/** tracking_failed / tracking_slow: hand tracking could not load, or not in time (no camera was asked). */
+export type GestureStatus =
+  | 'active'
+  | 'stopped'
+  | 'permission_required'
+  | 'unavailable'
+  | 'tracking_failed'
+  | 'tracking_slow'
+/** The tab's own camera state, sent with every poll so a new lease starts from it. */
+export type GestureSession = 'idle' | 'starting' | 'active'
+export interface GestureCommand {
+  id: string
+  action: GestureVerb
+}
+
+const gestureBase = (slug: string, tab: string) => `/api/workflows/${enc(slug)}/canvas-gestures/${enc(tab)}`
+
+/** The desktop canvas's gesture routes. A poll refreshes the tab's five-second lease and hands out the
+ *  waiting command (the same id until it is acked). */
+export const gesturesApi = {
+  poll: async (slug: string, tab: string, session: GestureSession, signal?: AbortSignal) => {
+    const res = await fetch(`${gestureBase(slug, tab)}/poll`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session }),
+      signal,
+    })
+    return parse<{ command: GestureCommand | null }>(res)
+  },
+  ack: (slug: string, tab: string, id: string, status: GestureStatus) =>
+    request<void>('POST', `${gestureBase(slug, tab)}/ack`, { id, status }),
+  /** Drops the tab's lease now. Fire and forget; a beacon when the page is going away. */
+  disconnect: (slug: string, tab: string, leaving = false) => {
+    const url = `${gestureBase(slug, tab)}/disconnect`
+    if (leaving && typeof navigator.sendBeacon === 'function' && navigator.sendBeacon(url)) return
+    void fetch(url, { method: 'POST', keepalive: true }).catch(() => undefined)
+  },
 }

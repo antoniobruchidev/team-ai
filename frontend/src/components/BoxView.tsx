@@ -11,7 +11,7 @@ import {
   type NodeChange,
   type NodeProps,
 } from '@xyflow/react'
-import { memo, useCallback, useEffect, useMemo, useState, type MouseEvent } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { api } from '../api/client'
 import { GROUP_TYPE, isBox, toFlowEdges, type HarnessFlowNode } from '../store/flow'
 import { useWindows } from '../store/windows'
@@ -20,6 +20,7 @@ import type { InnerGraph, NodeTypeInfo, WfNode, Workflow } from '../types'
 import HarnessEdge from './edges/HarnessEdge'
 import BaseNode from './nodes/BaseNode'
 import CanvasMenu from './CanvasMenu'
+import { nodeAtPoint, useGestureCanvas, useOfferGestureCanvas } from '../gestures/canvasActions'
 
 /** Whether a click came from a finger: on a touch screen a tap opens a box (no double-click there). */
 export function isTap(e: MouseEvent): boolean {
@@ -182,10 +183,39 @@ function Inside() {
     setMenu({ x: e.clientX, y: e.clientY })
   }, [])
 
+  // Gestures here navigate as the mouse does: select, open, zoom. Nothing inside moves.
+  const flowRef = useRef<HTMLDivElement>(null)
+  const nodesRef = useRef(nodes)
+  useEffect(() => {
+    nodesRef.current = nodes
+  })
+  const flowEl = () => flowRef.current
+  const gestureCanvas = useGestureCanvas(key, {
+    element: flowEl,
+    nodeAt: (x, y) => nodeAtPoint(flowEl(), x, y, (id) => nodesRef.current.some((n) => n.id === id && n.type === 'harness')),
+    select: (id) => {
+      const was = useWorkflow.getState().selectedId
+      onNodesChange([
+        ...(was && was !== id ? [{ type: 'select' as const, id: was, selected: false }] : []),
+        { type: 'select', id, selected: true },
+      ])
+    },
+    open: (id) => {
+      const node = nodesRef.current.find((n) => n.id === id)
+      if (!node || openInner(node)) return
+      if (node.type === 'harness' && ['display', 'picker'].includes(node.data.node.type)) useWindows.getState().openDisplay(id)
+    },
+    movable: () => null,
+    preview: () => {},
+    commit: () => {},
+  })
+  useOfferGestureCanvas(gestureCanvas, !!box)
+
   if (!box) return <div className="box-view-loading insp-muted">opening…</div>
   return (
     <>
       <ReactFlow
+        ref={flowRef}
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}

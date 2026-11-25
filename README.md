@@ -71,6 +71,8 @@ The phone always gets this layout; the canvas is for the desktop. The `Display` 
 
 The microphone needs https, so use the Tailscale address above (`tailscale serve --bg --https=7443 7440`). Rebuild the frontend after pulling (`cd frontend && npm run build`). Restart a running operator once so it picks up the Stop hook that reports its replies.
 
+To work the desktop canvas with your hands in front of the webcam, started and stopped by saying "start gestures" or "stop gestures" on the phone, see `docs/guide/gestures.md`.
+
 Transcription runs faster-whisper in a separate Python. The defaults reuse Eyeball's GPU environment and the model already in the Hugging Face cache, which loads offline. Override any of these in `.env`:
 
 | Setting | Default |

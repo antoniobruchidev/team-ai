@@ -11,7 +11,8 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agent, agent_profiles, agent_steps, boxes, build, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, shell, shell_lock, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
+from app.api import agent, agent_profiles, agent_steps, boxes, build, canvas_gestures, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, shell, shell_lock, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
+from app.api.canvas_gestures import GestureBroker
 from app.api.identity import DeviceCutoff, principal
 from app.deployer.ops import Deployer
 from app.deployer.proposals import kinds as deploy_kinds
@@ -80,6 +81,24 @@ from app.voice.transcriber import Transcriber
 log = logging.getLogger(__name__)
 # On the SPA's index.html (and in Vite dev): what the app's frames may load or navigate to.
 SPA_CSP = "frame-src 'self' blob: data:"
+
+
+class QuietGesturePolls(logging.Filter):
+    """Drops uvicorn's access line for a desktop tab's gesture poll: every open canvas sends one a
+    second. Acks, disconnects and every other request are still logged."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
+            path = args[2].split("?", 1)[0]
+            return not ("/canvas-gestures/" in path and path.endswith("/poll"))
+        return True
+
+
+def _quiet_gesture_polls() -> None:
+    access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, QuietGesturePolls) for f in access.filters):
+        access.addFilter(QuietGesturePolls())
 
 
 async def _cancel(task: asyncio.Task | None) -> None:
@@ -429,6 +448,7 @@ async def lifespan(app: FastAPI):
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Harness Canvas", lifespan=lifespan)
+    _quiet_gesture_polls()  # uvicorn configured its loggers before importing the app
     app.state.settings = settings or get_settings()
     app.state.registry = Registry()
     settings = app.state.settings
@@ -461,6 +481,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.webhook_taken = {}  # signed posts already taken, against replay (api/hooks.py)
     app.state.webhooks_lock = asyncio.Lock()  # every webhook change: the secrets file is an unlocked read-modify-write
     app.state.voice_busy = set()
+    app.state.canvas_gestures = GestureBroker()  # desktop tabs' presence and the phone's gesture commands
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)
     app.state.handed = HandedFiles(settings.data_dir / "handed")
     app.state.preview_tasks = {}
@@ -479,9 +500,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.state.devices.on_waiting = device_waiting
     app.state.shell_lock = ShellLock(settings.tokens_dir)
-    # Deny and Forget end that device's shell unlock (looked up at call time: tests swap the lock's clocks).
-    app.state.devices.on_forgotten = lambda device: app.state.shell_lock.end(device)
-    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices, shell, shell_lock):
+    # Deny and Forget end that device's shell unlock (looked up at call time: tests swap the lock's clocks)
+    # and drop its desktop tabs' gesture leases at once.
+    def device_forgotten(device: str) -> None:
+        app.state.shell_lock.end(device)
+        app.state.canvas_gestures.forget_device(device)
+
+    app.state.devices.on_forgotten = device_forgotten
+    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, canvas_gestures, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices, shell, shell_lock):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.add_middleware(DeviceCutoff)  # Deny and Forget close an approved device's open sockets
     app.include_router(ws.router)

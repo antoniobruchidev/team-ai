@@ -1,9 +1,25 @@
 import { useEffect, useRef, useState } from 'react'
-import { api } from '../../api/client'
+import { api, type VoiceReply } from '../../api/client'
 import { ClipRecorder } from './recorder'
 
 type Phase = 'idle' | 'recording' | 'review' | 'sending'
 type Clip = { blob: Blob; url: string; secs: number }
+
+/** What the phone shows for a gesture command's outcome: `ok` copy goes in the note, the rest is an error. */
+function gestureOutcome(g: NonNullable<VoiceReply['gesture']>): { ok: boolean; text: string } {
+  if (g.action === 'start') {
+    if (g.status === 'active') return { ok: true, text: "Gestures on: the computer's camera is tracking" }
+    if (g.status === 'stopped') return { ok: false, text: 'Gestures were stopped before they started.' }
+    if (g.status === 'permission_required')
+      return { ok: false, text: "Allow the camera on the computer, in the browser's prompt or with Enable camera" }
+    if (g.status === 'tracking_failed') return { ok: false, text: 'Hand tracking could not load on the computer' }
+    if (g.status === 'tracking_slow')
+      return { ok: false, text: 'Hand tracking is still loading on the computer: say it again in a moment' }
+    return { ok: false, text: "The computer's camera is unavailable: check it and say it again" }
+  }
+  if (g.status === 'stopped') return { ok: true, text: "Gestures off: the computer's camera is released" }
+  return { ok: false, text: 'Gestures may still be on: check the computer' }
+}
 
 const fmt = (secs: number) => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`
 
@@ -39,7 +55,11 @@ export default function Recorder({
   const audio = useRef<HTMLAudioElement>(null)
 
   const secure = window.isSecureContext
-  const reason = !secure ? 'HTTPS is needed for the microphone' : !running ? 'the operator is not running' : ''
+  const reason = !secure ? 'HTTPS is needed for the microphone' : ''
+  // Gesture commands go to the desktop, not the Operator: they work while it is stopped.
+  const hint = running
+    ? 'Tap to talk · keyboard off'
+    : 'The operator is not running: only \u201cstart gestures\u201d and \u201cstop gestures\u201d work now.'
 
   const busyCb = useRef(onBusy)
   useEffect(() => {
@@ -135,10 +155,12 @@ export default function Recorder({
     setPhase('sending')
     try {
       await before?.()
-      const { text } = await api.sendVoice(slug, clip.blob)
+      const { text, gesture } = await api.sendVoice(slug, clip.blob)
       drop()
-      const sent = text ? `sent: "${text}"` : 'nothing heard'
-      setNote(sent)
+      const outcome = gesture ? gestureOutcome(gesture) : null
+      const sent = outcome ? outcome.text : text ? `sent: "${text}"` : 'nothing heard'
+      if (outcome && !outcome.ok) setError(sent)
+      else setNote(sent)
       setPhase('idle')
       onDone?.(sent)
     } catch (e) {
@@ -197,7 +219,7 @@ export default function Recorder({
       {note && <div className="rec-hint">{note}</div>}
       {error && <div className="opnode-error">{error}</div>}
       <button type="button" className="rec" aria-label="Record" disabled={!!reason} onClick={start} />
-      <div className="rec-hint">{reason || 'Tap to talk · keyboard off'}</div>
+      <div className="rec-hint">{reason || hint}</div>
       {onCancel && (
         <button type="button" onClick={onCancel}>
           Back
