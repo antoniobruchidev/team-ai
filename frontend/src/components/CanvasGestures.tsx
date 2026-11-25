@@ -140,7 +140,7 @@ export default function CanvasGestures({
     setCursors({})
   }, [deliver])
 
-  const { start, stop, status, current, permission } = useCameraGestures({ onFrame, onReset, deps: camera })
+  const { start, stop, status, current, permission, stats } = useCameraGestures({ onFrame, onReset, deps: camera })
 
   const seenKey = useRef(canvasKey)
   useEffect(() => {
@@ -305,7 +305,7 @@ export default function CanvasGestures({
   const chip =
     status === 'active' ? (
       <>
-        <span>Gestures on</span>
+        <span>{['Gestures on', stats.delegate, stats.fps > 0 ? `${stats.fps} fps` : null].filter(Boolean).join(' · ')}</span>
         {stopButton}
       </>
     ) : status === 'requesting' ? (

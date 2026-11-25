@@ -1,7 +1,7 @@
 # Third-party notices: hand gestures
 
-TeamAI's desktop hand gestures run Google's MediaPipe in the browser. Both pieces below are
-served from TeamAI's own origin; nothing is fetched from Google at run time.
+TeamAI's desktop hand gestures and body moves run Google's MediaPipe in the browser. Every piece
+below is served from TeamAI's own origin; nothing is fetched from Google at run time.
 
 ## MediaPipe Tasks Vision runtime
 
@@ -33,6 +33,22 @@ served from TeamAI's own origin; nothing is fetched from Google at run time.
     `license: apache-2.0`, lists the same SHA-256 and size, and states that the file is
     byte-identical to the one Google serves from `storage.googleapis.com/mediapipe-models`.
   - Guide: <https://ai.google.dev/edge/mediapipe/solutions/vision/hand_landmarker>
+
+## MediaPipe Pose Landmarker model
+
+- File: `pose_landmarker_full.task` (Pose Landmarker (full), float16, version 1), unmodified.
+- Source: <https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task>
+- SHA-256: `5134a3aad27a58b93da0088d431f366da362b44e3ccfbe3462b3827a839011b1`
+- Size: 9,398,198 bytes
+- It is not stored in TeamAI's repository: `frontend/scripts/prepare-gesture-model.mjs`
+  downloads it before every dev start and build and refuses any file whose size or digest differ.
+- License: Apache License, Version 2.0:
+  - The model card that Google's Pose Landmarker guide links for "Pose Landmarker (full)",
+    <https://huggingface.co/litert-community/MediaPipe-PoseLandmarker-Full>, declares
+    `license: apache-2.0` and states that this is the license in Google's upstream model card.
+    (It lists the same size; the SHA-256 it lists differs from the one pinned here, which is the
+    digest of the file Google serves at the source above.)
+  - Guide: <https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker>
 
 ## Apache License 2.0 (MediaPipe `LICENSE`, tag `v0.10.32`)
 

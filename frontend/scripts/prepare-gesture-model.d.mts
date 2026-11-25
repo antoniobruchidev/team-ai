@@ -12,3 +12,20 @@ export function prepareModel(opts?: {
   fetchImpl?: (url: string) => Promise<Response>
   log?: (message: string) => void
 }): Promise<'cached' | 'downloaded'>
+export const POSE_MODEL_URL: string
+export const POSE_MODEL_SHA256: string
+export const POSE_MODEL_SIZE: number
+export const POSE_MODEL_PATH: string
+export interface ModelPin {
+  name: string
+  url: string
+  sha256: string
+  size: number
+  dest: string
+}
+export const MODELS: ModelPin[]
+export function prepareModels(opts?: {
+  models?: ModelPin[]
+  fetchImpl?: (url: string) => Promise<Response>
+  log?: (message: string) => void
+}): Promise<('cached' | 'downloaded')[]>
