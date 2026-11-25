@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { gesturesApi, type GestureCommand, type GestureSession, type GestureStatus } from '../api/client'
 import { createGestureRecognizer, type GestureAction } from '../gestures/recognizer'
+import { createMoveController, type MoveAction, type MoveController } from '../moves/controller'
+import { loadMoveSet } from '../moves/load'
+import { createMoveMatcher, type MoveMatcher } from '../moves/matcher'
+import { stepWorkflow, switchWorkflow } from './workflowActions'
 import {
   PROMPT_ACK_MS,
   useCameraGestures,
@@ -8,6 +12,7 @@ import {
   type CameraStatus,
   type TrackedFrame,
 } from '../gestures/useCameraGestures'
+import type { BodyFrame } from '../moves/bodyTracker'
 import { usePhone } from './phone/usePhone'
 
 /** How often the tab polls for commands (one request in flight at a time). */
@@ -66,7 +71,12 @@ const ackOf = (s: CameraStatus): GestureStatus | null =>
             ? 'tracking_slow'
             : null
 
+/** What the session does with what the camera sees: off (no camera), learning the owner's moves,
+ *  moves (the controller decides what acts), or plain (the pinch gestures alone: no moves to use). */
+type Phase = 'off' | 'training' | 'moves' | 'plain'
+
 interface Scope {
+  /** The workflow the session is polled under; a move-made workflow change moves it. */
   slug: string
   tab: string
   /** The last command handled, and the answer already sent for it (null while it is in progress). */
@@ -87,6 +97,7 @@ export default function CanvasGestures({
   bounds,
   canvasKey,
   onActions,
+  onMoves,
   camera,
 }: {
   slug: string
@@ -94,6 +105,8 @@ export default function CanvasGestures({
   /** The canvas shown inside the workflow (a box path, say): a change ends any gesture, camera stays on. */
   canvasKey?: string
   onActions: (actions: GestureAction[]) => void
+  /** The body moves' canvas actions (a pinch's actions among them) once the moves are learned. */
+  onMoves?: (actions: MoveAction[]) => void
   /** Browser pieces to replace (tests). */
   camera?: Partial<CameraDeps>
 }) {
@@ -106,13 +119,39 @@ export default function CanvasGestures({
   const [notice, setNotice] = useState('')
   const recognizer = useRef(createGestureRecognizer())
   const scopeRef = useRef<Scope | null>(null)
-  const latest = useRef({ bounds, onActions, camera })
+  const [phase, setPhaseState] = useState<Phase>('off')
+  const [paused, setPaused] = useState(true)
+  const phaseRef = useRef<Phase>('off')
+  const brain = useRef<{ matcher: MoveMatcher; controller: MoveController } | null>(null)
+  const pinches = useRef<GestureAction[]>([])
+  const latest = useRef({ bounds, onActions, onMoves, camera })
   useEffect(() => {
-    latest.current = { bounds, onActions, camera }
+    latest.current = { bounds, onActions, onMoves, camera }
   })
+  const setPhase = useCallback((p: Phase) => {
+    phaseRef.current = p
+    setPhaseState(p)
+  }, [])
 
-  const deliver = useCallback((actions: GestureAction[]) => {
-    if (!actions.length) return
+  // A move-made workflow change keeps the session: the slug it is heading to, and a session id that
+  // only changes when the slug changes any other way.
+  const carrying = useRef<string | null>(null)
+  const scopeSeen = useRef({ slug, id: 0 })
+  if (scopeSeen.current.slug !== slug) {
+    scopeSeen.current = { slug, id: carrying.current === slug ? scopeSeen.current.id : scopeSeen.current.id + 1 }
+  }
+  const scopeId = scopeSeen.current.id
+  const slugNow = useRef(slug)
+  useEffect(() => {
+    slugNow.current = slug
+    const scope = scopeRef.current
+    if (!scope || scope.slug === slug || carrying.current !== slug) return
+    gesturesApi.disconnect(scope.slug, scope.tab)
+    scope.slug = slug
+    carrying.current = null
+  }, [slug])
+
+  const showCursors = useCallback((actions: GestureAction[]) => {
     setCursors((prev) => {
       let next = prev
       for (const a of actions) {
@@ -124,23 +163,122 @@ export default function CanvasGestures({
       }
       return next
     })
-    latest.current.onActions(actions)
   }, [])
+
+  const deliver = useCallback(
+    (actions: GestureAction[]) => {
+      if (!actions.length) return
+      showCursors(actions)
+      // Once the moves are learned the canvas hears everything as moves (the pinch among them).
+      if (phaseRef.current === 'moves' && latest.current.onMoves)
+        latest.current.onMoves([{ type: 'pinch', actions, linked: [] }])
+      else latest.current.onActions(actions)
+    },
+    [showCursors],
+  )
+
+  // The moves that go to the canvas; the session's own (workflow, stop) are done here.
+  const stopHereRef = useRef<() => void>(() => undefined)
+  const changing = useRef(false)
+  const changeWorkflow = useCallback(async (step: 1 | -1) => {
+    const scope = scopeRef.current
+    if (!scope || changing.current) return
+    changing.current = true
+    try {
+      const next = await stepWorkflow(scope.slug, step)
+      if (!next || scopeRef.current !== scope) return // at either end nothing happens
+      carrying.current = next
+      if (!(await switchWorkflow(next))) carrying.current = null
+    } catch {
+      carrying.current = null
+    } finally {
+      changing.current = false
+    }
+  }, [])
+  const perform = useCallback(
+    (acts: MoveAction[]) => {
+      if (!acts.length) return
+      for (const a of acts) if (a.type === 'pinch') showCursors(a.actions)
+      const canvas = acts.filter((a) => a.type !== 'workflow' && a.type !== 'stopGestures')
+      if (canvas.length) latest.current.onMoves?.(canvas)
+      for (const a of acts) {
+        if (a.type === 'workflow') void changeWorkflow(a.step)
+        else if (a.type === 'stopGestures') stopHereRef.current()
+      }
+    },
+    [showCursors, changeWorkflow],
+  )
+
+  const onBody = useCallback(
+    (f: BodyFrame) => {
+      const b = brain.current
+      const pinch = pinches.current
+      pinches.current = []
+      if (phaseRef.current !== 'moves' || !b) return
+      const acts = b.controller.update(f, b.matcher.update(f), pinch)
+      // A pause ends the hands' pinch as well: the recognizer starts over (the pointer stays).
+      if (acts.some((a) => a.type === 'pause')) acts.push({ type: 'pinch', actions: recognizer.current.reset(), linked: [] })
+      perform(acts)
+      setPaused(b.controller.paused())
+    },
+    [perform],
+  )
 
   const onFrame = useCallback(
     (f: TrackedFrame) => {
       const b = latest.current.bounds
       const hands = b ? f.hands.map((h) => ({ id: h.id, x: h.x * b.width, y: h.y * b.height, pinch: h.pinch })) : []
-      deliver(recognizer.current.update({ t: f.t, hands }))
+      const phaseNow = phaseRef.current
+      if (phaseNow === 'training') return // nothing acts until the moves are learned
+      const actions = recognizer.current.update({ t: f.t, hands })
+      if (phaseNow === 'moves') {
+        pinches.current.push(...actions) // the controller gets them with this frame's body
+        return
+      }
+      deliver(actions)
     },
     [deliver],
   )
   const onReset = useCallback(() => {
+    const b = brain.current
+    brain.current = null
+    pinches.current = []
+    if (b) perform(b.controller.reset())
     deliver(recognizer.current.reset())
     setCursors({})
-  }, [deliver])
+    setPhase('off')
+    setPaused(true)
+  }, [deliver, perform, setPhase])
 
-  const { start, stop, status, current, permission, stats } = useCameraGestures({ onFrame, onReset, deps: camera })
+  const { start, stop, status, current, permission, stats } = useCameraGestures({ onFrame, onBody, onReset, deps: camera })
+
+  // The camera is up: learn the owner's desktop moves (the session starts paused anyway).
+  useEffect(() => {
+    if (status !== 'active') return
+    let dead = false
+    setPhase('training')
+    const learn = async () => {
+      let moves: Awaited<ReturnType<typeof loadMoveSet>>
+      try {
+        moves = await loadMoveSet()
+      } catch {
+        return void (dead || setPhase('plain'))
+      }
+      if (dead) return
+      if (!moves.links.pause || !moves.links.resume) return setPhase('plain') // nothing could resume
+      await new Promise((r) => setTimeout(r, 0)) // let "Learning your moves…" show before the work
+      if (dead) return
+      const matcher = createMoveMatcher(moves.moves, moves.idle)
+      brain.current = { matcher, controller: createMoveController(moves.links, { stillHeld: (id, f) => matcher.stillHeld(id, f) }) }
+      pinches.current = []
+      setPaused(true)
+      setPhase('moves')
+    }
+    void learn()
+    return () => {
+      dead = true
+    }
+  }, [status, setPhase])
 
   const seenKey = useRef(canvasKey)
   useEffect(() => {
@@ -170,14 +308,14 @@ export default function CanvasGestures({
       if (dead) return
       scope.lastId = id
       scope.lastStatus = st
-      gesturesApi.ack(slug, tab, id, st).then(
+      gesturesApi.ack(scope.slug, tab, id, st).then(
         () => {
           if (!dead) lastContact = now()
         },
         () => undefined, // the same id comes back on the next poll and is acked again
       )
     }
-    const scope: Scope = { slug, tab, lastId: null, lastAction: null, lastStatus: null, ack }
+    const scope: Scope = { slug: slugNow.current, tab, lastId: null, lastAction: null, lastStatus: null, ack }
     scopeRef.current = scope
 
     const handle = async (cmd: GestureCommand) => {
@@ -229,15 +367,16 @@ export default function CanvasGestures({
 
     const loop = async () => {
       if (dead) return
+      const polled = scope.slug
       const one = new AbortController()
       const onAbort = () => one.abort()
       abort.signal.addEventListener('abort', onAbort)
       const giveUp = setTimeout(() => one.abort(), POLL_TIMEOUT_MS)
       try {
-        const { command } = await gesturesApi.poll(slug, tab, sessionOf(current()), one.signal)
+        const { command } = await gesturesApi.poll(polled, tab, sessionOf(current()), one.signal)
         if (dead) return
         lastContact = now()
-        if (command) void handle(command)
+        if (command && polled === scope.slug) void handle(command) // not an old workflow's
       } catch {
         if (dead) return
         leaseLost()
@@ -252,7 +391,7 @@ export default function CanvasGestures({
 
     const onLeave = () => {
       stop()
-      gesturesApi.disconnect(slug, tab, true)
+      gesturesApi.disconnect(scope.slug, tab, true)
     }
     window.addEventListener('pagehide', onLeave)
 
@@ -265,15 +404,16 @@ export default function CanvasGestures({
       if (scopeRef.current === scope) scopeRef.current = null
       stop()
       setPrompting(false)
-      gesturesApi.disconnect(slug, tab)
+      gesturesApi.disconnect(scope.slug, tab)
     }
-  }, [slug, desktop, visible, start, stop, current, permission])
+  }, [scopeId, desktop, visible, start, stop, current, permission])
 
-  // The camera ended by itself (unplugged, permission revoked): tell the backend the session is over.
+  // The camera ended by itself (unplugged, permission revoked) or the tracker died mid-session: tell
+  // the backend the session is over.
   useEffect(() => {
     const scope = scopeRef.current
-    if (status !== 'unavailable' || !scope?.lastId || scope.lastStatus !== 'active') return
-    scope.ack(scope.lastId, 'unavailable')
+    if ((status !== 'unavailable' && status !== 'tracker-failed') || !scope?.lastId || scope.lastStatus !== 'active') return
+    scope.ack(scope.lastId, status === 'unavailable' ? 'unavailable' : 'tracking_failed')
   }, [status])
 
   const enable = async () => {
@@ -294,6 +434,9 @@ export default function CanvasGestures({
     if (scope && scopeRef.current === scope && scope.lastId && scope.lastAction === 'start' && scope.lastStatus !== 'stopped')
       scope.ack(scope.lastId, 'stopped')
   }
+  useEffect(() => {
+    stopHereRef.current = stopHere
+  })
   const stopButton = (
     <button type="button" onClick={stopHere}>
       Stop
@@ -303,7 +446,17 @@ export default function CanvasGestures({
   if (!desktop) return null
 
   const chip =
-    status === 'active' ? (
+    status === 'active' && phase === 'training' ? (
+      <>
+        <span>Learning your moves…</span>
+        {stopButton}
+      </>
+    ) : status === 'active' && phase === 'moves' && paused ? (
+      <>
+        <span>Paused — do your Resume move</span>
+        {stopButton}
+      </>
+    ) : status === 'active' ? (
       <>
         <span>{[
             'Gestures on',

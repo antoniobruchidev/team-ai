@@ -18,9 +18,15 @@
  *   a wheel on the canvas interrupts a gesture drag or zoom the same way, but blocks nothing after;
  * - zoom keeps the flow point under the hands' midpoint, clamps to the canvas's own limits, sets
  *   the viewport at most once per animation frame and never moves nodes.
+ *
+ * Body moves (applyMoves) use the same paths: a pinch's actions pass through (minus a node drag
+ * when start_drag has a linked move); focus is a select that is remembered, and with Centre on
+ * focus on it also centres the node; a move drag carries the focused node and a move zoom is the
+ * zoom above; real pointer input ends both, as it does a pinch's.
  */
 import { useReactFlow, useStoreApi } from '@xyflow/react'
 import { createContext, useContext, useEffect, useMemo, useRef } from 'react'
+import type { MoveAction } from '../moves/controller'
 import type { GestureAction } from './recognizer'
 
 export interface Point {
@@ -63,6 +69,8 @@ export interface GestureCanvas {
   nodeAt(clientX: number, clientY: number): NodeHit | null
   /** Selects the node as a plain mouse click does. */
   select(id: string): void
+  /** Focuses the node: the same path as `select`. */
+  focus(id: string): void
   /** Opens the node as the existing double click (or click, for a window) does. */
   open(id: string): void
   /**
@@ -76,6 +84,8 @@ export interface GestureCanvas {
   commit(id: string, p: Point): void
   getViewport(): CanvasViewport
   setViewport(v: CanvasViewport): void
+  /** Sets the viewport so the node's centre is the canvas's centre, at the same zoom, no animation. */
+  centreOn(id: string): void
   zoomLimits(): { min: number; max: number }
   screenToFlow(p: Point): Point
 }
@@ -107,6 +117,8 @@ interface Zoom {
 }
 
 export interface GestureApplierDeps {
+  /** Centre on focus was switched by a move (the canvas shows it on its button). */
+  onCentre?: (on: boolean) => void
   now?: () => number
   raf?: (cb: () => void) => number
   cancelRaf?: (id: number) => void
@@ -114,7 +126,17 @@ export interface GestureApplierDeps {
 
 export interface GestureApplier {
   /** Applies one batch, in order, to `target` (the canvas on screen; null while none is). */
-  apply(actions: GestureAction[], target: GestureCanvas | null, bounds: GestureBounds | null): void
+  apply(
+    actions: GestureAction[],
+    target: GestureCanvas | null,
+    bounds: GestureBounds | null,
+    /** Pinch functions that have a linked move: a node drag is dropped when start_drag is one. */
+    linked?: readonly string[],
+  ): void
+  /** Applies the body moves' canvas actions (pause, resume, workflow and stop are not the canvas's). */
+  applyMoves(actions: MoveAction[], target: GestureCanvas | null, bounds: GestureBounds | null): void
+  /** Centre on focus on or off (the canvas's button); on, it centres on the focused node at once. */
+  setCentre(on: boolean, target: GestureCanvas | null): void
   /** A real pointer went down (true) or up (false) on the canvas. Down ends any gesture drag or zoom. */
   pointer(down: boolean): void
   /** Real input that holds nothing down (a wheel): ends any gesture drag (reverted) or zoom. */
@@ -142,6 +164,11 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
   let pointerDown = false
   let pending: { target: GestureCanvas; v: CanvasViewport } | null = null
   let frame: number | null = null
+  /** The node a move focused, on the canvas it was on screen. */
+  let focused: { target: GestureCanvas; id: string } | null = null
+  let centre = false
+  /** A node a move is carrying; `from` is where the hand was at the first follow. */
+  let carry: { target: GestureCanvas; node: string; base: Point; kind: string; from: Point | null; last: Point | null } | null = null
 
   const revert = (g: Grip | null) => {
     if (g?.target && g.drag && g.node && g.drag.last) g.target.preview(g.node, null)
@@ -164,6 +191,17 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
     zoom = null
   }
 
+  const endCarry = () => {
+    if (carry?.last) carry.target.preview(carry.node, null)
+    carry = null
+  }
+
+  const focusOn = (target: GestureCanvas, id: string) => {
+    focused = { target, id }
+    target.focus(id)
+    if (centre) target.centreOn(id)
+  }
+
   const dragTo = (g: Grip & { target: GestureCanvas }, dx: number, dy: number): Point => {
     const z = g.target.getViewport().zoom || 1
     return snapToGrid({ x: g.drag!.base.x + dx / z, y: g.drag!.base.y + dy / z })
@@ -181,7 +219,12 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
       ? (grip as Grip & { target: GestureCanvas })
       : null
 
-  const one = (a: GestureAction, target: GestureCanvas | null, bounds: GestureBounds | null) => {
+  const one = (
+    a: GestureAction,
+    target: GestureCanvas | null,
+    bounds: GestureBounds | null,
+    linked: readonly string[] = [],
+  ) => {
     switch (a.type) {
       case 'pinchStart': {
         revert(grip)
@@ -222,6 +265,7 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
         if (!g || !g.node) return
         lastTap = null
         if (!g.grab) return // a control inside the node: as with the mouse, it does not drag
+        if (linked.includes('start_drag')) return // a move picks nodes up, not a pinch
         const m = g.target.movable(g.node)
         if (!m) return
         g.target.select(g.node)
@@ -288,7 +332,97 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
     }
   }
 
+  const setCentre = (on: boolean, target: GestureCanvas | null) => {
+    centre = on
+    if (on && target && focused && focused.target === target) target.centreOn(focused.id)
+  }
+
+  /** The move-given point (mirrored 0..1 of the canvas) as a viewport point. */
+  const client = (b: GestureBounds, p: Point): Point => ({ x: b.left + p.x * b.width, y: b.top + p.y * b.height })
+
+  const oneMove = (a: MoveAction, target: GestureCanvas | null, bounds: GestureBounds | null) => {
+    switch (a.type) {
+      case 'pinch':
+        for (const g of a.actions) one(g, target, bounds, a.linked)
+        return
+      case 'focus':
+      case 'select':
+      case 'open': {
+        if (!target || !bounds) return
+        const p = client(bounds, a.at)
+        const hit = target.nodeAt(p.x, p.y)
+        if (!hit) return
+        if (a.type === 'focus') focusOn(target, hit.id)
+        else if (a.type === 'select') target.select(hit.id)
+        else target.open(hit.id)
+        return
+      }
+      case 'dragStart': {
+        endCarry()
+        if (!target || pointerDown || zoom || grip?.drag || !focused || focused.target !== target) return
+        const m = target.movable(focused.id)
+        if (!m) return
+        carry = { target, node: focused.id, base: m.position, kind: m.kind, from: null, last: null }
+        return
+      }
+      case 'dragMove': {
+        if (!carry || !bounds) return
+        const at = { x: a.at.x * bounds.width, y: a.at.y * bounds.height }
+        carry.from ??= at
+        const z = carry.target.getViewport().zoom || 1
+        const p = snapToGrid({ x: carry.base.x + (at.x - carry.from.x) / z, y: carry.base.y + (at.y - carry.from.y) / z })
+        carry.last = p
+        carry.target.preview(carry.node, p)
+        return
+      }
+      case 'dragEnd': {
+        const c = carry
+        if (!c) return
+        if (a.commit && c.last) {
+          const m = c.target.movable(c.node)
+          if (m && m.kind === c.kind) c.target.commit(c.node, c.last)
+        }
+        endCarry()
+        return
+      }
+      case 'zoomStart': {
+        endZoom()
+        if (!target || !bounds || pointerDown) return
+        zoom = {
+          target,
+          baseSep: a.separation,
+          baseZoom: target.getViewport().zoom,
+          flow: target.screenToFlow(client(bounds, a.mid)),
+        }
+        return
+      }
+      case 'zoomUpdate': {
+        if (!zoom || zoom.target !== target || !bounds) return
+        pending = { target: zoom.target, v: zoomTo(zoom, a.mid.x * bounds.width, a.mid.y * bounds.height, a.separation) }
+        if (frame === null) frame = raf(flush)
+        return
+      }
+      case 'zoomEnd': {
+        if (!zoom) return
+        const p = pending
+        dropFrame()
+        if (p && zoom.target === target) p.target.setViewport(p.v)
+        endZoom()
+        return
+      }
+      case 'pan': {
+        if (!target || !bounds || pointerDown) return
+        const v = target.getViewport()
+        target.setViewport({ ...v, x: v.x + a.dx * bounds.width, y: v.y + a.dy * bounds.height })
+        return
+      }
+      default:
+        return // pause, resume, workflow, centreToggle (the applier's own: see below), stopGestures
+    }
+  }
+
   const interrupt = () => {
+    endCarry()
     if (grip) {
       revert(grip)
       grip = { ...grip, ignored: true, drag: null }
@@ -298,7 +432,19 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
   }
 
   return {
-    apply(actions, target, bounds) {
+    applyMoves(actions, target, bounds) {
+      if (carry && carry.target !== target) endCarry()
+      if (focused && focused.target !== target) focused = null
+      if (zoom && zoom.target !== target) endZoom()
+      for (const a of actions) {
+        if (a.type === 'centreToggle') {
+          setCentre(!centre, target)
+          deps.onCentre?.(centre)
+        } else oneMove(a, target, bounds)
+      }
+    },
+    setCentre,
+    apply(actions, target, bounds, linked) {
       // A gesture begun on another canvas never lands on this one.
       if (grip && grip.target !== target && !grip.ignored) {
         revert(grip)
@@ -306,7 +452,7 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
       }
       if (zoom && zoom.target !== target) endZoom()
       if (lastTap && lastTap.target !== target) lastTap = null
-      for (const a of actions) one(a, target, bounds)
+      for (const a of actions) one(a, target, bounds, linked)
     },
     pointer(down) {
       pointerDown = down
@@ -315,6 +461,8 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
     interrupt,
     abort() {
       revert(grip)
+      endCarry()
+      focused = null
       grip = null
       endZoom()
       lastTap = null
@@ -385,12 +533,27 @@ export function useGestureCanvas(identity: string, handlers: GestureNodeHandlers
         element: () => latest.current.element(),
         nodeAt: (x, y) => latest.current.nodeAt(x, y),
         select: (id) => latest.current.select(id),
+        focus: (id) => latest.current.select(id),
         open: (id) => latest.current.open(id),
         movable: (id) => latest.current.movable(id),
         preview: (id, p) => latest.current.preview(id, p),
         commit: (id, p) => latest.current.commit(id, p),
         getViewport: () => flow.getViewport(),
         setViewport: (v) => void flow.setViewport(v, { duration: 0 }),
+        centreOn: (id) => {
+          const n = store.getState().nodeLookup.get(id)
+          const el = latest.current.element()
+          if (!n || !el) return
+          const r = el.getBoundingClientRect()
+          const w = n.measured.width ?? n.width ?? 0
+          const h = n.measured.height ?? n.height ?? 0
+          const { zoom } = flow.getViewport()
+          const at = n.internals.positionAbsolute
+          void flow.setViewport(
+            { x: r.width / 2 - (at.x + w / 2) * zoom, y: r.height / 2 - (at.y + h / 2) * zoom, zoom },
+            { duration: 0 },
+          )
+        },
         zoomLimits: () => {
           const { minZoom, maxZoom } = store.getState()
           return { min: minZoom, max: maxZoom }

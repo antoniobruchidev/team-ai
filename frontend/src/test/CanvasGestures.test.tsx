@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
-import { gesturesApi, type GestureCommand } from '../api/client'
+import { gesturesApi, movesApi, type GestureCommand } from '../api/client'
 import CanvasGestures from '../components/CanvasGestures'
 import type { GestureAction } from '../gestures/recognizer'
 import {
@@ -81,6 +81,8 @@ beforeEach(() => {
   disconnects = []
   frameCbs = []
   hands = []
+  // No moves to learn: these tests are about the pinch gestures alone.
+  vi.spyOn(movesApi, 'list').mockRejectedValue(new Error('no moves'))
   vi.spyOn(gesturesApi, 'poll').mockImplementation(
     (slug, tab, session) =>
       new Promise((resolve, reject) => {

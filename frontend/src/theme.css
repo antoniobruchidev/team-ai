@@ -1468,3 +1468,5 @@ img.dw-clip { object-fit: contain; }
   pointer-events: none;
 }
 .gesture-cursor.pinched { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 45%, transparent); }
+
+.react-flow__controls-button.centre-on { background: var(--ok); color: #fff; }

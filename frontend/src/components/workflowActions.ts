@@ -1,5 +1,5 @@
 import { ApiError, api } from '../api/client'
-import { useRun } from '../store/run'
+import { initialRunData, isLive, useRun } from '../store/run'
 import { useToasts } from '../store/toasts'
 import { useWorkflow } from '../store/workflow'
 import type { Workflow } from '../types'
@@ -18,6 +18,45 @@ export function openWorkflow(slug: string) {
 export async function openRun(slug: string, runId: string): Promise<void> {
   if (useWorkflow.getState().workflow?.slug === slug) await useRun.getState().attach(runId)
   else nav.go(`/?workflow=${encodeURIComponent(slug)}&run=${encodeURIComponent(runId)}`)
+}
+
+/**
+ * The neighbour of `current` in the sidebar's order (api.workflows()): the next for step 1, the
+ * previous for -1. Null at either end (no wrap) and when `current` is not listed.
+ */
+export async function stepWorkflow(current: string, step: 1 | -1): Promise<string | null> {
+  const rows = await api.workflows()
+  const at = rows.findIndex((r) => r.slug === current)
+  return at < 0 ? null : (rows[at + step]?.slug ?? null)
+}
+
+/**
+ * Opens a workflow in place, without a page load (a body move changes workflow with the camera
+ * on): the editor, the address and the run list follow, a run still in progress is attached.
+ * Edits waiting for autosave are saved first; when they cannot be, nothing changes.
+ */
+export async function switchWorkflow(slug: string): Promise<boolean> {
+  const edits = useWorkflow.getState()
+  if (edits.dirty) {
+    await edits.save()
+    if (useWorkflow.getState().dirty) return false
+  }
+  await useWorkflow.getState().open(slug)
+  const params = new URLSearchParams(window.location.search)
+  params.set('workflow', slug)
+  params.delete('run')
+  window.history.replaceState(null, '', `${window.location.pathname}?${params}`)
+  const run = useRun.getState()
+  run.detach()
+  useRun.setState({ ...initialRunData() })
+  try {
+    await run.loadRuns(slug)
+    const latest = useRun.getState().runs[0]
+    if (latest && isLive(latest.status)) await run.attach(latest.id)
+  } catch {
+    // run history is optional; the editor still works
+  }
+  return true
 }
 
 const toast = (text: string) => useToasts.getState().push(text)

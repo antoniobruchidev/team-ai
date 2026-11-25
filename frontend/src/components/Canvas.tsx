@@ -1,6 +1,7 @@
 import {
   Background,
   BackgroundVariant,
+  ControlButton,
   Controls,
   MiniMap,
   ReactFlow,
@@ -26,6 +27,7 @@ import {
   type GestureCanvas,
 } from '../gestures/canvasActions'
 import type { GestureAction } from '../gestures/recognizer'
+import type { MoveAction } from '../moves/controller'
 import CanvasGestures from './CanvasGestures'
 import { LIBRARY_SEARCH_ID, NODE_DRAG_MIME } from './Library'
 import HarnessEdge from './edges/HarnessEdge'
@@ -321,7 +323,9 @@ export default function Canvas() {
     [],
   )
   const active = !workflow ? null : boxOpen ? boxCanvas : rootCanvas
-  const [applier] = useState(() => createGestureApplier())
+  // Centre on focus: per tab, not saved; a move or the button flips it.
+  const [centred, setCentred] = useState(false)
+  const [applier] = useState(() => createGestureApplier({ onCentre: setCentred }))
   // The on-screen canvas's area, as last measured; another canvas has none until it is measured.
   const [area, setArea] = useState<{ canvas: GestureCanvas; bounds: GestureBounds } | null>(null)
   const bounds = active && area?.canvas === active ? area.bounds : null
@@ -375,6 +379,18 @@ export default function Canvas() {
     [applier],
   )
 
+  const onMoves = useCallback(
+    (actions: MoveAction[]) => applier.applyMoves(actions, live.current.active, live.current.bounds),
+    [applier],
+  )
+  const toggleCentre = useCallback(() => {
+    setCentred((on) => !on)
+  }, [])
+  // The button and a move's toggle share one state: the applier follows it.
+  useEffect(() => {
+    applier.setCentre(centred, live.current.active)
+  }, [applier, centred])
+
   const restored = outerView && outerView.slug === workflow?.slug ? outerView.viewport : undefined
 
   return (
@@ -419,12 +435,22 @@ export default function Canvas() {
         >
           <Background variant={BackgroundVariant.Lines} gap={24} color="#20232a" bgColor="#191b21" />
           <MiniMap pannable zoomable nodeColor={(n) => nodeColor(n as HarnessFlowNode)} />
-          <Controls />
+          <Controls>
+            <ControlButton
+              title="Centre on focus"
+              aria-label="Centre on focus"
+              aria-pressed={centred}
+              className={centred ? 'centre-on' : undefined}
+              onClick={toggleCentre}
+            >
+              <span aria-hidden="true">&#9678;</span>
+            </ControlButton>
+          </Controls>
         </ReactFlow>
       )}
       {edgeMenu && <EdgeMenu {...edgeMenu} onClose={closeEdgeMenu} />}
       {canvasMenu && <CanvasMenu {...canvasMenu} onClose={closeCanvasMenu} />}
-      {workflow && <CanvasGestures slug={workflow.slug} bounds={bounds} canvasKey={openKey} onActions={onGestures} />}
+      {workflow && <CanvasGestures slug={workflow.slug} bounds={bounds} canvasKey={openKey} onActions={onGestures} onMoves={onMoves} />}
     </div>
   )
 }

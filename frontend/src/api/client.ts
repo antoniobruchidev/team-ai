@@ -596,3 +596,38 @@ export const gesturesApi = {
     void fetch(url, { method: 'POST', keepalive: true }).catch(() => undefined)
   },
 }
+
+/** One recorded frame of a move, as the backend stores it (flat arrays; null when not seen). */
+export interface MoveFrameData {
+  t: number
+  pose: number[] | null
+  world: number[] | null
+  hands: { id: string; side: 'left' | 'right'; pts: number[] }[]
+}
+export interface MoveExampleData {
+  frames: MoveFrameData[]
+  /** The camera image's width over height when it was recorded. */
+  aspect?: number
+}
+export interface MoveSummary {
+  id: string
+  name: string
+  place: 'desktop' | 'mobile'
+  created_at: string
+  example_count: number
+}
+export interface MoveList {
+  functions: string[]
+  moves: MoveSummary[]
+  links: Record<'desktop' | 'mobile', Record<string, string>>
+  idle: Record<'desktop' | 'mobile', boolean>
+}
+
+/** The body moves the owner taught: read side (the canvas builds its matcher from these). */
+export const movesApi = {
+  list: () => request<MoveList>('GET', '/api/moves'),
+  get: (id: string) => request<MoveSummary & { examples: MoveExampleData[] }>('GET', `/api/moves/${enc(id)}`),
+  /** The place's idle recording, or null when it has none. */
+  idle: async (place: 'desktop' | 'mobile'): Promise<MoveExampleData | null> =>
+    (await request<{ example: MoveExampleData | null }>('GET', `/api/moves/idle/${place}`)).example ?? null,
+}
