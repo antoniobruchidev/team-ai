@@ -1,5 +1,6 @@
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
+import { useGestureSession } from '../store/gestureSession'
 import { useCapture, type CaptureResult } from '../moves/capture'
 import type { RawBody } from '../moves/bodyTracker'
 import type { CameraDeps, CameraTracker } from '../gestures/useCameraGestures'
@@ -60,6 +61,37 @@ afterEach(() => {
 })
 
 describe('recording with a camera of its own', () => {
+  it('keeps at most 30 frames in any second, and keeps a 30 ms camera nearly whole', async () => {
+    render(<Host />)
+    await act(async () => {
+      result = api.record({ countdown: 0, ms: 3000, max: 900 })
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    for (let i = 0; i < 100; i++) {
+      await advance(30)
+      await videoFrame()
+    }
+    await advance(200)
+    const r = await act(async () => result)
+    if (!('frames' in r)) throw new Error('no frames')
+    const ts = r.frames.map((x) => x.t)
+    for (let i = 0; i < ts.length; i++) expect(ts.filter((t) => t >= ts[i] && t < ts[i] + 1000).length).toBeLessThanOrEqual(30)
+    expect(ts.length).toBeGreaterThan(80) // 3 s at 33 fps in, 30 fps out: not a halved 15 fps
+  })
+
+  it('a gestures start while recording aborts it, says why and releases the camera', async () => {
+    render(<Host />)
+    await act(async () => {
+      result = api.record({ countdown: 0, ms: 3000, max: 120 })
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await advance(100)
+    act(() => useGestureSession.setState({ on: true }))
+    expect(await act(async () => result)).toEqual({ error: 'Gestures started, so recording stopped' })
+    expect(stopTrack).toHaveBeenCalled()
+    act(() => useGestureSession.setState({ on: false }))
+  })
+
   it('counts 3-2-1, records for the time given at most 30 fps, and releases the camera', async () => {
     render(<Host />)
     await act(async () => {

@@ -16,6 +16,8 @@ import type { BodyFrame } from '../moves/bodyTracker'
 import { usePhone } from './phone/usePhone'
 import { useGestureSession } from '../store/gestureSession'
 
+const NO_MOVES = 'Gestures stopped: set Pause and Resume in Settings → Moves'
+
 /** How often the tab polls for commands (one request in flight at a time). */
 export const POLL_MS = 1000
 /** A poll that has not answered by then is abandoned; the next one follows. */
@@ -265,20 +267,16 @@ export default function CanvasGestures({
   // pinch gestures alone.
   const noMoves = useCallback(() => {
     stopHereRef.current()
-    setNotice('Gestures stopped: set Pause and Resume in Settings → Moves')
+    setNotice(NO_MOVES)
   }, [])
-  // The Moves tab reads these: whether the camera is in use, the last session's speed, and a way to
-  // end the session when Pause or Resume is unlinked.
+  // The Moves tab reads these: whether the camera is in use and the last session's speed.
   useEffect(() => {
     useGestureSession.setState({ on: status === 'requesting' || status === 'loading' || status === 'active' })
   }, [status])
   useEffect(() => {
     if (stats.delegate) useGestureSession.setState({ last: stats })
   }, [stats])
-  useEffect(() => {
-    useGestureSession.setState({ stopWithMessage: noMoves })
-    return () => useGestureSession.setState({ stopWithMessage: null, on: false })
-  }, [noMoves])
+  useEffect(() => () => useGestureSession.setState({ on: false }), [])
   useEffect(() => {
     if (status !== 'active') return
     const token = sessionToken.current
@@ -362,6 +360,8 @@ export default function CanvasGestures({
       if (cmd.action === 'stop') {
         stop()
         setPrompting(false)
+        // Pause or Resume was unlinked in Settings: say why the camera went off
+        if (cmd.reason === 'unready') setNotice(NO_MOVES)
         ack(cmd.id, 'stopped')
         return
       }

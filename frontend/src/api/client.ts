@@ -571,6 +571,8 @@ export type GestureSession = 'idle' | 'starting' | 'active'
 export interface GestureCommand {
   id: string
   action: GestureVerb
+  /** Why a stop was sent when the owner did not ask: Pause or Resume was unlinked. */
+  reason?: 'unready'
 }
 
 const gestureBase = (slug: string, tab: string) => `/api/workflows/${enc(slug)}/canvas-gestures/${enc(tab)}`
@@ -602,7 +604,7 @@ export interface MoveFrameData {
   t: number
   pose: number[] | null
   world: number[] | null
-  hands: { id: string; side: 'left' | 'right'; pts: number[] }[]
+  hands: { id?: string; side: 'left' | 'right'; pts: number[] }[]
 }
 export interface MoveExampleData {
   frames: MoveFrameData[]

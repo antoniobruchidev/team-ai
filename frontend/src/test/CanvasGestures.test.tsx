@@ -274,6 +274,24 @@ describe('CanvasGestures start and stop', () => {
   })
 })
 
+describe('CanvasGestures unready stop', () => {
+  it('a stop that says Pause or Resume went unlinked keeps its message on the chip', async () => {
+    const { onActions } = await startActive()
+    expect(onActions).toBeDefined()
+    await advance(1000)
+    await answer({ id: 'u1', action: 'stop', reason: 'unready' })
+    expect(acks.at(-1)).toMatchObject({ id: 'u1', status: 'stopped' })
+    expect(screen.getByText('Gestures stopped: set Pause and Resume in Settings → Moves')).toBeTruthy()
+  })
+
+  it('an ordinary stop shows no message', async () => {
+    await startActive()
+    await advance(1000)
+    await answer({ id: 'u2', action: 'stop' })
+    expect(screen.queryByText(/Gestures stopped/)).toBeNull()
+  })
+})
+
 describe('CanvasGestures permissions', () => {
   it('acks permission_required while the browser prompt is open, then active once allowed', async () => {
     let allow!: (s: MediaStream) => void

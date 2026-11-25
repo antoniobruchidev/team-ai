@@ -106,6 +106,7 @@ export function MovesTab({ camera }: { camera?: Partial<CameraDeps> }) {
   const [open, setOpen] = useState<{ fn: string; place: MovePlace } | null>(null)
   const [notes, setNotes] = useState<Record<string, string[]>>({})
   const [training, setTraining] = useState(false)
+  const [trainFailed, setTrainFailed] = useState(false)
   const [idleVersion, setIdleVersion] = useState(0)
   const gesturesOn = useGestureSession((s) => s.on)
   const examples = useRef(new Map<string, MoveExampleData[]>())
@@ -136,7 +137,9 @@ export function MovesTab({ camera }: { camera?: Partial<CameraDeps> }) {
     if (!now) return
     let dead = false
     setTraining(true)
-    const h = setTimeout(async () => {
+    setTrainFailed(false)
+    let h: ReturnType<typeof setTimeout> | undefined
+    const run = async () => {
       try {
         const next: Record<string, string[]> = {}
         for (const place of PLACES) {
@@ -153,36 +156,35 @@ export function MovesTab({ camera }: { camera?: Partial<CameraDeps> }) {
         }
         if (!dead) setNotes(next)
       } catch {
-        if (!dead) setNotes({})
+        if (!dead) {
+          setNotes({})
+          setTrainFailed(true)
+        }
       } finally {
         if (!dead) setTraining(false)
       }
-    }, 0)
+    }
+    // after paint, so "Checking your moves…" shows before the main thread is busy
+    const raf = requestAnimationFrame(() => {
+      h = setTimeout(() => void run(), 0)
+    })
     return () => {
       dead = true
+      cancelAnimationFrame(raf)
       clearTimeout(h)
     }
   }, [key, loadExamples])
 
-  /** Pause or Resume going unlinked ends a running session here, with the reason. */
-  const maybeStop = (fns: string[], place: MovePlace) => {
-    const g = useGestureSession.getState()
-    if (place === 'desktop' && g.on && fns.some((f) => f === 'pause' || f === 'resume')) g.stopWithMessage?.()
-  }
-
+  // Deleting or unlinking Pause or Resume while gestures run: the backend sends the running
+  // session a stop that says why (the canvas shows "Gestures stopped: set Pause and Resume ...").
   const onDelete = async (id: string) => {
-    const l = listRef.current
-    const m = l?.moves.find((x) => x.id === id)
-    const fns = m ? Object.entries(l?.links[m.place] ?? {}).filter(([, v]) => v === id).map(([f]) => f) : []
     await movesApi.remove(id)
     examples.current.delete(id)
     await refresh()
-    if (m) maybeStop(fns, m.place)
   }
   const onLink = async (place: MovePlace, fn: string, id: string | null) => {
     await movesApi.link(place, fn, id)
     await refresh()
-    if (id === null) maybeStop([fn], place)
   }
 
   if (err && !list) return <div className="settings-err" role="alert">{err}</div>
@@ -208,6 +210,7 @@ export function MovesTab({ camera }: { camera?: Partial<CameraDeps> }) {
         <span className="settings-hint">Each function can have one move per place.</span>
       </div>
       {training && <div className="settings-hint">Checking your moves…</div>}
+      {trainFailed && !training && <div className="settings-err">Couldn't check your moves</div>}
       {err && <div className="settings-err" role="alert">{err}</div>}
       <div className="settings-scroll">
         <table className="settings-table moves-table">

@@ -54,7 +54,7 @@ beforeEach(() => {
     links: { desktop: { pause: 'm1', resume: 'm2', change_workflow: 'm1' }, mobile: {} },
     idle: { desktop: false, mobile: false },
   }
-  useGestureSession.setState({ on: false, last: null, stopWithMessage: null })
+  useGestureSession.setState({ on: false, last: null })
   vi.spyOn(movesApi, 'list').mockImplementation(async () => structuredClone(state))
   vi.spyOn(movesApi, 'get').mockImplementation(async (id) => ({
     ...state.moves.find((m) => m.id === id)!,
@@ -211,8 +211,6 @@ describe('Settings Moves tab', () => {
   })
 
   it('delete_clears_every_link_to_the_move', async () => {
-    const stop = vi.fn()
-    useGestureSession.setState({ on: true, stopWithMessage: stop })
     const modal = await open('focus')
     const item = within(modal).getAllByTestId('stored-move')[0]
     await user.click(within(item).getByRole('button', { name: 'Delete' }))
@@ -220,28 +218,27 @@ describe('Settings Moves tab', () => {
     await waitFor(() => expect(within(modal).getAllByTestId('stored-move')).toHaveLength(1))
     expect(within(desk('pause')).getByText('not set')).toBeTruthy()
     expect(within(desk('change_workflow')).getByText('not set')).toBeTruthy()
-    // Pause was linked to it and gestures are on: the canvas ends the session with its message
-    expect(stop).toHaveBeenCalledTimes(1)
+    // (a running session is stopped by the backend, with the reason: see CanvasGestures.test)
     expect(screen.getByText('Gestures need a Pause and a Resume move before they can start.')).toBeTruthy()
   })
 
-  it('deleting_a_move_that_is_neither_pause_nor_resume_leaves_gestures_running', async () => {
-    const stop = vi.fn()
-    useGestureSession.setState({ on: true, stopWithMessage: stop })
-    state.links.desktop = { pause: 'm1', resume: 'm1', focus: 'm2' }
-    const modal = await open('zoom')
-    await user.click(within(within(modal).getAllByTestId('stored-move')[1]).getByRole('button', { name: 'Delete' }))
-    await waitFor(() => expect(movesApi.remove).toHaveBeenCalledWith('m2'))
-    expect(stop).not.toHaveBeenCalled()
-  })
-
-  it('unlinking_resume_while_gestures_are_on_stops_them', async () => {
-    const stop = vi.fn()
-    useGestureSession.setState({ on: true, stopWithMessage: stop })
+  it('unlinking_a_function_sends_a_null_link', async () => {
     const modal = await open('resume')
     await user.click(within(modal).getByRole('button', { name: 'Unlink' }))
     await waitFor(() => expect(movesApi.link).toHaveBeenCalledWith('desktop', 'resume', null))
-    await waitFor(() => expect(stop).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByText('Gestures need a Pause and a Resume move before they can start.')).toBeTruthy())
+  })
+
+  it('focuses_the_modal_so_Escape_closes_only_the_modal', async () => {
+    const onClose = vi.fn()
+    render(<SettingsWindow onClose={onClose} initialTab="moves" />)
+    await screen.findByText('Focus')
+    await user.click(within(row('focus')).getAllByRole('button', { name: 'Set' })[0])
+    const modal = screen.getByRole('dialog', { name: /Move for/ })
+    expect(document.activeElement).toBe(modal)
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog', { name: /Move for/ })).toBeNull()
+    expect(onClose).not.toHaveBeenCalled()
   })
 
   it('without_Pause_and_Resume_a_banner_says_so', async () => {
@@ -309,6 +306,13 @@ describe('the training report', () => {
     const [moves, idle] = trained.mock.calls[0]
     expect((moves as { id: string }[]).map((m) => m.id)).toEqual(['m1', 'm2'])
     expect(idle).toBeNull()
+  })
+
+  it('says so when the check fails, instead of silently showing nothing', async () => {
+    vi.spyOn(movesApi, 'get').mockRejectedValue(new Error('down'))
+    render(<MovesTab />)
+    expect(await screen.findByText("Couldn't check your moves")).toBeTruthy()
+    expect(screen.queryByText('Checking your moves…')).toBeNull()
   })
 
   it('trains after a save, but not after a link', async () => {

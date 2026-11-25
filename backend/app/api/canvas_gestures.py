@@ -66,6 +66,7 @@ class _Command:
     deadline: float  # monotonic: not handed out after this
     outcome: asyncio.Future
     picked: asyncio.Event = field(default_factory=asyncio.Event)
+    reason: str | None = None  # why a stop was sent when it is not the owner's own: "unready"
 
 
 @dataclass
@@ -127,7 +128,10 @@ class GestureBroker:
             tab.last_id = cmd.id
             if cmd.action == "start" and tab.session == "idle":
                 tab.session = "starting"
-        return {"id": cmd.id, "action": cmd.action}
+        out = {"id": cmd.id, "action": cmd.action}
+        if cmd.reason:
+            out["reason"] = cmd.reason
+        return out
 
     def ack(self, slug: str, tab_id: str, device: str | None, command_id: str, status: Status) -> None:
         self._sweep()
@@ -158,7 +162,7 @@ class GestureBroker:
 
     # --- phone side ----------------------------------------------------------------------------
 
-    async def dispatch(self, slug: str, action: Action) -> Status:
+    async def dispatch(self, slug: str, action: Action, reason: str | None = None) -> Status:
         """Hand `action` to the tab(s) it is for and wait (bounded) for their answer. A start goes
         to the one tab with the workflow open; a stop goes to every tab whose camera is (or may be
         coming) on, else to the one tab. A start is refused while Pause and Resume are not linked."""
@@ -187,7 +191,7 @@ class GestureBroker:
         for tab in targets:
             if tab.pending is not None:
                 _settle(tab.pending, ("refused", 409, REPLACED))
-            cmd = _Command(secrets.token_urlsafe(12), action, self._clock() + self.delivery, loop.create_future())
+            cmd = _Command(secrets.token_urlsafe(12), action, self._clock() + self.delivery, loop.create_future(), reason=reason)
             tab.pending = cmd
             sent.append((tab, cmd))
         try:
@@ -222,13 +226,13 @@ class GestureBroker:
             return
         loop = asyncio.get_running_loop()
         for slug in sorted(slugs):
-            task = loop.create_task(self._stop_quietly(slug))
+            task = loop.create_task(self._stop_quietly(slug, "unready"))
             self._stopping.add(task)
             task.add_done_callback(self._stopping.discard)
 
-    async def _stop_quietly(self, slug: str) -> None:
+    async def _stop_quietly(self, slug: str, reason: str) -> None:
         try:
-            await self.dispatch(slug, "stop")
+            await self.dispatch(slug, "stop", reason)
         except GestureRefused as e:  # nobody is waiting for this answer: the log is where it goes
             log.warning("gestures for %s: the stop after Pause or Resume was unlinked failed: %s", slug, e.detail)
 

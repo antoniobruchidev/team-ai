@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { MoveExampleData, MoveList, MovePlace, MoveSummary } from '../../api/client'
 import type { CameraDeps } from '../../gestures/useCameraGestures'
 import { useCapture } from '../../moves/capture'
@@ -45,6 +45,8 @@ export function MoveModal(p: ModalProps) {
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
   const { phase, record, stop } = useCapture(p.camera)
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => box.current?.focus(), []) // Escape then reaches this dialog, not Settings
   const stored = list.moves.filter((m) => m.place === place)
   const recording = phase !== 'idle'
 
@@ -105,6 +107,8 @@ export function MoveModal(p: ModalProps) {
   return (
     <div className="moves-shade">
       <div
+        ref={box}
+        tabIndex={-1}
         className="moves-modal"
         role="dialog"
         aria-modal="true"

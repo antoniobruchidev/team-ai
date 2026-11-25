@@ -23,10 +23,15 @@ export function toBodyFrames(example: MoveExampleData): BodyFrame[] {
     t: f.t,
     pose: f.pose ? Float32Array.from(f.pose) : null,
     world: f.world ? Float32Array.from(f.world) : null,
-    hands: f.hands.map((h) => ({ id: h.id, side: h.side, pts: Float32Array.from(h.pts) })),
+    hands: f.hands.map((h) => ({ id: h.id ?? '', side: h.side, pts: Float32Array.from(h.pts) })),
     aspect,
   }))
 }
+
+/** 4 decimals: far finer than the tracker's own noise, and ten examples of 120 frames stay
+ *  well under the backend's 4 MB cap (a full-precision float is about 19 characters). */
+const q = (v: number): number => Math.round(v * 1e4) / 1e4
+const qs = (a: ArrayLike<number>): number[] => Array.from(a, q)
 
 /** The inverse of toBodyFrames, for saving: plain number arrays, times from 0, the aspect kept.
  *  Hands go without their tracker id (the backend stores side and points only). */
@@ -34,12 +39,12 @@ export function toExampleData(frames: BodyFrame[]): MoveExampleData {
   const t0 = frames[0]?.t ?? 0
   return {
     frames: frames.map((f) => ({
-      t: f.t - t0,
-      pose: f.pose ? Array.from(f.pose) : null,
-      world: f.world ? Array.from(f.world) : null,
-      hands: f.hands.map((h) => ({ side: h.side, pts: Array.from(h.pts) }) as MoveExampleData['frames'][number]['hands'][number]),
+      t: q(f.t - t0),
+      pose: f.pose ? qs(f.pose) : null,
+      world: f.world ? qs(f.world) : null,
+      hands: f.hands.map((h) => ({ side: h.side, pts: qs(h.pts) })),
     })),
-    aspect: frames[0]?.aspect ?? DEFAULT_ASPECT,
+    aspect: q(frames[0]?.aspect ?? DEFAULT_ASPECT),
   }
 }
 

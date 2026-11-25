@@ -611,6 +611,28 @@ async def test_stop_all_stops_every_holder_everywhere(broker):
     await asyncio.sleep(0.01)
 
 
+async def test_stop_all_says_why_and_a_voice_stop_does_not(broker):
+    broker.poll("flow", TAB_A, None, session="active")
+    broker.stop_all()
+    cmd = None
+    for _ in range(100):
+        await asyncio.sleep(0)
+        if (cmd := broker.poll("flow", TAB_A, None)) is not None:
+            break
+    assert cmd is not None and cmd["action"] == "stop" and cmd["reason"] == "unready"
+    broker.ack("flow", TAB_A, None, cmd["id"], "stopped")
+    await asyncio.sleep(0.01)
+    voice = asyncio.create_task(broker.dispatch("flow", "stop"))
+    got = None
+    for _ in range(100):
+        await asyncio.sleep(0)
+        if (got := broker.poll("flow", TAB_A, None)) is not None:
+            break
+    assert got is not None and "reason" not in got
+    broker.ack("flow", TAB_A, None, got["id"], "stopped")
+    await voice
+
+
 async def test_stop_all_without_a_running_session_sends_nothing(broker):
     broker.poll("flow", TAB_A, None)
     broker.stop_all()
