@@ -19,6 +19,7 @@ import { createFlowNodeMapper, isBox, toFlowEdges, type HarnessFlowNode, type Me
 import { boxKey, isValidToolConnection, useWorkflow, type Position } from '../store/workflow'
 import {
   createGestureApplier,
+  CentreOnFocus,
   GestureCanvasSlot,
   nodeAtPoint,
   SNAP_GRID,
@@ -374,6 +375,8 @@ export default function Canvas() {
   const onPointerDownCapture = useCallback(() => applier.pointer(true), [applier])
   // A wheel zoom or scroll ends a gesture drag or zoom, but holds nothing down.
   const onWheelCapture = useCallback(() => applier.interrupt(), [applier])
+  // The keyboard wins too: a key on the canvas ends a gesture drag or zoom.
+  const onKeyDownCapture = onWheelCapture
   const onGestures = useCallback(
     (actions: GestureAction[]) => applier.apply(actions, live.current.active, live.current.bounds),
     [applier],
@@ -383,13 +386,19 @@ export default function Canvas() {
     (actions: MoveAction[]) => applier.applyMoves(actions, live.current.active, live.current.bounds),
     [applier],
   )
-  const toggleCentre = useCallback(() => {
-    setCentred((on) => !on)
-  }, [])
-  // The button and a move's toggle share one state: the applier follows it.
-  useEffect(() => {
-    applier.setCentre(centred, live.current.active)
-  }, [applier, centred])
+  // The one path for the button: the applier centres once and the state follows (a move's toggle
+  // reaches setCentred through the applier's onCentre).
+  const centreOffer = useMemo(
+    () => ({
+      on: centred,
+      toggle: () => {
+        applier.setCentre(!centred, live.current.active)
+        setCentred(!centred)
+      },
+    }),
+    [applier, centred],
+  )
+  const toggleCentre = centreOffer.toggle
 
   const restored = outerView && outerView.slug === workflow?.slug ? outerView.viewport : undefined
 
@@ -401,10 +410,13 @@ export default function Canvas() {
       onDoubleClick={onDoubleClick}
       onPointerDownCapture={onPointerDownCapture}
       onWheelCapture={onWheelCapture}
+      onKeyDownCapture={onKeyDownCapture}
     >
       {workflow && boxOpen && (
         <GestureCanvasSlot.Provider value={offerBoxCanvas}>
-          <BoxView />
+          <CentreOnFocus.Provider value={centreOffer}>
+            <BoxView />
+          </CentreOnFocus.Provider>
         </GestureCanvasSlot.Provider>
       )}
       {workflow && !boxOpen && (

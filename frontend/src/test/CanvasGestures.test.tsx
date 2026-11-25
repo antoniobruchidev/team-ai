@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { gesturesApi, movesApi, type GestureCommand } from '../api/client'
+import type { MoveAction } from '../moves/controller'
 import CanvasGestures from '../components/CanvasGestures'
 import type { GestureAction } from '../gestures/recognizer'
 import {
@@ -22,6 +23,27 @@ import {
   type Point,
   type RawBody,
 } from '../moves/bodyTracker'
+
+let resumeAtOnce = true
+vi.mock('../moves/matcher', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../moves/matcher')>()
+  return {
+    ...actual,
+    createMoveMatcher: () => ({
+      update: () => {
+        if (!resumeAtOnce) return null
+        resumeAtOnce = false
+        return { moveId: 'mr', hand: null, at: null }
+      },
+      stillHeld: () => false,
+      report: () => [],
+      reset: () => undefined,
+    }),
+  }
+})
+/** The canvas side of the moves: a pinch's actions reach the same recorder as before. */
+const sink = (onActions: (a: GestureAction[]) => void) => (moves: MoveAction[]) =>
+  moves.forEach((m) => m.type === 'pinch' && onActions(m.actions))
 
 // ---- fakes ---------------------------------------------------------------------------------------
 
@@ -81,8 +103,18 @@ beforeEach(() => {
   disconnects = []
   frameCbs = []
   hands = []
-  // No moves to learn: these tests are about the pinch gestures alone.
-  vi.spyOn(movesApi, 'list').mockRejectedValue(new Error('no moves'))
+  // A move set with Pause and Resume, and a matcher that answers Resume at once: the session runs
+  // and these tests exercise the pinch path through the controller.
+  resumeAtOnce = true
+  vi.spyOn(movesApi, 'list').mockResolvedValue({
+    functions: [],
+    moves: ['mp', 'mr'].map((id) => ({ id, name: id, place: 'desktop' as const, created_at: '', example_count: 1 })),
+    links: { desktop: { pause: 'mp', resume: 'mr' }, mobile: {} },
+    idle: { desktop: false, mobile: false },
+  })
+  vi.spyOn(movesApi, 'get').mockImplementation(async (id) => ({
+    id, name: id, place: 'desktop' as const, created_at: '', example_count: 1, examples: [],
+  }))
   vi.spyOn(gesturesApi, 'poll').mockImplementation(
     (slug, tab, session) =>
       new Promise((resolve, reject) => {
@@ -144,7 +176,7 @@ const pump = () => act(async () => {
 })
 
 function mount(slug = 'wf', onActions = vi.fn<(a: GestureAction[]) => void>()) {
-  const r = render(<CanvasGestures slug={slug} bounds={bounds} onActions={onActions} camera={deps} />)
+  const r = render(<CanvasGestures slug={slug} bounds={bounds} onActions={onActions} onMoves={sink(onActions)} camera={deps} />)
   return { ...r, onActions }
 }
 
@@ -190,6 +222,7 @@ describe('CanvasGestures start and stop', () => {
     expect(deps.getUserMedia.mock.calls[0][0]).toMatchObject({ audio: false })
     expect(deps.loadTracker).toHaveBeenCalledTimes(1)
     expect(acks).toEqual([expect.objectContaining({ slug: 'wf', id: 'c1', status: 'active' })])
+    await pump() // the first frame: the Resume move
     expect(screen.getByText('Gestures on')).toBeTruthy()
     await advance(1000)
     expect(polls[0].session).toBe('active')
@@ -311,6 +344,8 @@ describe('CanvasGestures permissions', () => {
     })
     expect(deps.getUserMedia).toHaveBeenCalledTimes(2)
     expect(acks.at(-1)).toMatchObject({ id: 'c1', status: 'active' })
+    await flush() // the moves are learned
+    await pump()
     expect(screen.getByText('Gestures on')).toBeTruthy()
   })
 
@@ -469,7 +504,7 @@ describe('CanvasGestures scope changes', () => {
     const oldTab = acks[0].tab
     await advance(1000)
     const oldPoll = polls.shift()!
-    rerender(<CanvasGestures slug="other" bounds={bounds} onActions={onActions} camera={deps} />)
+    rerender(<CanvasGestures slug="other" bounds={bounds} onActions={onActions} onMoves={sink(onActions)} camera={deps} />)
     await flush()
     expect(s.tracks[0].stop).toHaveBeenCalled()
     expect(disconnects).toContainEqual({ slug: 'wf', tab: oldTab })
@@ -513,13 +548,13 @@ describe('CanvasGestures scope changes', () => {
     deps.getUserMedia.mockResolvedValueOnce(s.stream)
     hands = [hand(0.5, 0.5)]
     const onActions = vi.fn<(a: GestureAction[]) => void>()
-    const { rerender } = render(<CanvasGestures slug="wf" bounds={bounds} canvasKey="root" onActions={onActions} camera={deps} />)
+    const { rerender } = render(<CanvasGestures slug="wf" bounds={bounds} canvasKey="root" onActions={onActions} onMoves={sink(onActions)} camera={deps} />)
     await flush()
     await answer({ id: 'c1', action: 'start' })
     await flush()
     await pump()
     onActions.mockClear()
-    rerender(<CanvasGestures slug="wf" bounds={bounds} canvasKey="box-1" onActions={onActions} camera={deps} />)
+    rerender(<CanvasGestures slug="wf" bounds={bounds} canvasKey="box-1" onActions={onActions} onMoves={sink(onActions)} camera={deps} />)
     await flush()
     expect(onActions.mock.calls.flat(2)).toContainEqual(expect.objectContaining({ type: 'cursorLost' }))
     expect(s.tracks[0].stop).not.toHaveBeenCalled()
@@ -621,6 +656,7 @@ describe('CanvasGestures tracking stats', () => {
     Object.assign(tracker, { delegate: 'GPU', msPerFrame: 21.4 })
     hands = [hand(0.5, 0.5)]
     await startActive()
+    await pump()
     expect(screen.getByText('Gestures on · GPU · 21 ms')).toBeTruthy() // no rate before a whole window
     for (let i = 0; i < 80; i++) {
       await advance(35)

@@ -1,6 +1,7 @@
 import {
   Background,
   BackgroundVariant,
+  ControlButton,
   Controls,
   Handle,
   Position,
@@ -11,7 +12,7 @@ import {
   type NodeChange,
   type NodeProps,
 } from '@xyflow/react'
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { api } from '../api/client'
 import { GROUP_TYPE, isBox, toFlowEdges, type HarnessFlowNode } from '../store/flow'
 import { useWindows } from '../store/windows'
@@ -20,7 +21,7 @@ import type { InnerGraph, NodeTypeInfo, WfNode, Workflow } from '../types'
 import HarnessEdge from './edges/HarnessEdge'
 import BaseNode from './nodes/BaseNode'
 import CanvasMenu from './CanvasMenu'
-import { nodeAtPoint, useGestureCanvas, useOfferGestureCanvas } from '../gestures/canvasActions'
+import { CentreOnFocus, nodeAtPoint, useGestureCanvas, useOfferGestureCanvas } from '../gestures/canvasActions'
 
 /** Whether a click came from a finger: on a touch screen a tap opens a box (no double-click there). */
 export function isTap(e: MouseEvent): boolean {
@@ -210,6 +211,7 @@ function Inside() {
     commit: () => {},
   })
   useOfferGestureCanvas(gestureCanvas, !!box)
+  const centre = useContext(CentreOnFocus)
 
   if (!box) return <div className="box-view-loading insp-muted">opening…</div>
   return (
@@ -236,7 +238,19 @@ function Inside() {
         fitViewOptions={{ maxZoom: 1 }}
       >
         <Background variant={BackgroundVariant.Lines} gap={24} color="#20232a" bgColor="#191b21" />
-        <Controls showInteractive={false} />
+        <Controls showInteractive={false}>
+          {centre && (
+            <ControlButton
+              title="Centre on focus"
+              aria-label="Centre on focus"
+              aria-pressed={centre.on}
+              className={centre.on ? 'centre-on' : undefined}
+              onClick={centre.toggle}
+            >
+              <span aria-hidden="true">&#9678;</span>
+            </ControlButton>
+          )}
+        </Controls>
       </ReactFlow>
       {menu && <CanvasMenu x={menu.x} y={menu.y} nodeId={null} readOnly onClose={closeMenu} />}
     </>

@@ -2,7 +2,7 @@ import { ApiError, api } from '../api/client'
 import { initialRunData, isLive, useRun } from '../store/run'
 import { useToasts } from '../store/toasts'
 import { useWorkflow } from '../store/workflow'
-import type { Workflow } from '../types'
+import type { Workflow, WorkflowListItem } from '../types'
 
 /** Page navigation, behind an object so tests can replace it (jsdom cannot navigate). */
 export const nav = {
@@ -21,11 +21,17 @@ export async function openRun(slug: string, runId: string): Promise<void> {
 }
 
 /**
- * The neighbour of `current` in the sidebar's order (api.workflows()): the next for step 1, the
+ * The neighbour of `current` in the picker's order (pickerOrder): the next for step 1, the
  * previous for -1. Null at either end (no wrap) and when `current` is not listed.
  */
+/** The picker's visible order: the workflows with a live operator or run first, then the rest. */
+export function pickerOrder(rows: WorkflowListItem[]): WorkflowListItem[] {
+  const live = (w: WorkflowListItem) => w.operator || w.run !== null
+  return [...rows.filter(live), ...rows.filter((w) => !live(w))]
+}
+
 export async function stepWorkflow(current: string, step: 1 | -1): Promise<string | null> {
-  const rows = await api.workflows()
+  const rows = pickerOrder(await api.workflows())
   const at = rows.findIndex((r) => r.slug === current)
   return at < 0 ? null : (rows[at + step]?.slug ?? null)
 }

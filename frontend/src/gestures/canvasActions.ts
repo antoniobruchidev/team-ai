@@ -348,7 +348,7 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
       case 'focus':
       case 'select':
       case 'open': {
-        if (!target || !bounds) return
+        if (!target || !bounds || pointerDown) return
         const p = client(bounds, a.at)
         const hit = target.nodeAt(p.x, p.y)
         if (!hit) return
@@ -471,6 +471,9 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
 }
 
 /** Where an inner canvas (an open box) offers itself to the root canvas's gesture controller. */
+/** Centre on focus as the canvas shows it: a control inside an open box offers the same button. */
+export const CentreOnFocus = createContext<{ on: boolean; toggle: () => void } | null>(null)
+
 export const GestureCanvasSlot = createContext<((canvas: GestureCanvas, present: boolean) => void) | null>(null)
 
 /** Offers `canvas` to the gesture controller while mounted and `ready`; keep it stable across renders. */

@@ -7,7 +7,8 @@ vi.mock('../api/client', async (importOriginal) => {
   return { ...actual, api: { workflows: vi.fn() } }
 })
 
-vi.mock('../components/workflowActions', () => ({
+vi.mock('../components/workflowActions', async (importOriginal) => ({
+  pickerOrder: (await importOriginal<typeof import('../components/workflowActions')>()).pickerOrder,
   openWorkflow: vi.fn(),
   newWorkflow: vi.fn(),
   openWorkflowFromDisk: vi.fn(),

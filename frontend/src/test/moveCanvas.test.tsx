@@ -208,11 +208,14 @@ describe('focus and centre on focus', () => {
     await moves({ type: 'focus', at: { x: 0.3, y: 0.3 } })
     expect(flow!.getViewport()).toEqual({ x: 0, y: 0, zoom: 1.5 }) // off: the camera stays
 
+    const rects = () => vi.mocked(HTMLElement.prototype.getBoundingClientRect).mock.contexts.filter((c) => (c as HTMLElement).classList.contains('react-flow')).length
+    const before = rects()
     fireEvent.click(centreButton()) // on: the focused node comes to the middle at once
     expect(centreButton().getAttribute('aria-pressed')).toBe('true')
     await waitFor(() => expect(flow!.getViewport().x).toBeCloseTo(centred('b').x))
     expect(flow!.getViewport().y).toBeCloseTo(centred('b').y)
     expect(flow!.getViewport().zoom).toBe(1.5)
+    expect(rects() - before).toBe(1) // one path: centred once (each centring measures the canvas), not twice
 
     hit = flowNode('a') // every focus change centres
     await moves({ type: 'focus', at: { x: 0.1, y: 0.1 } })
@@ -292,6 +295,32 @@ describe('move drag', () => {
   })
 })
 
+describe('real input wins over moves', () => {
+  it('a focus, select or open is ignored while the real pointer is down', async () => {
+    await canvas()
+    act(() => useWorkflow.getState().select('b'))
+    hit = flowNode('a')
+    fireEvent.pointerDown(document.querySelector('.react-flow__pane')!)
+    await moves({ type: 'focus', at: { x: 0.1, y: 0.1 } }, { type: 'select', at: { x: 0.1, y: 0.1 } }, { type: 'open', at: { x: 0.1, y: 0.1 } })
+    expect(useWorkflow.getState().selectedId).toBe('b')
+    fireEvent.pointerUp(window)
+    await moves({ type: 'focus', at: { x: 0.1, y: 0.1 } })
+    expect(useWorkflow.getState().selectedId).toBe('a')
+  })
+
+  it('a key pressed on the canvas ends a move drag, reverted', async () => {
+    await canvas()
+    hit = flowNode('a')
+    await moves({ type: 'focus', at: { x: 0.1, y: 0.1 } }, { type: 'dragStart', hand: 'right' })
+    await moves({ type: 'dragMove', at: { x: 0.1, y: 0.1 } }, { type: 'dragMove', at: { x: 0.2, y: 0.1 } })
+    expect(shown('a')).toBe('translate(80px,0px)')
+    fireEvent.keyDown(document.querySelector('.react-flow__pane')!, { key: 'a' })
+    expect(shown('a')).toBe('translate(0px,0px)')
+    await moves({ type: 'dragEnd', commit: true })
+    expect(moveNode).not.toHaveBeenCalled()
+  })
+})
+
 describe('move zoom and pan', () => {
   it('move_zoom_keeps_the_midpoint_and_clamps', async () => {
     await canvas()
@@ -345,7 +374,19 @@ describe('a pinch while moves are linked', () => {
 // ---- the session -----------------------------------------------------------------------------------
 
 describe('stepWorkflow', () => {
-  const rows = (...slugs: string[]) => slugs.map((slug) => ({ slug })) as unknown as WorkflowListItem[]
+  const rows = (...slugs: string[]) =>
+    slugs.map((slug) => ({ slug, operator: false, run: null })) as unknown as WorkflowListItem[]
+  it('follows the picker order: a live workflow in the middle of the raw list comes first', async () => {
+    const raw = rows('a', 'b', 'c', 'd')
+    raw[2] = { ...raw[2], run: 'running' } // c is live: the picker shows c, a, b, d
+    vi.spyOn(api, 'workflows').mockResolvedValue(raw)
+    expect(await stepWorkflow('c', 1)).toBe('a')
+    expect(await stepWorkflow('c', -1)).toBeNull() // the live one is the start of the order
+    expect(await stepWorkflow('a', -1)).toBe('c')
+    expect(await stepWorkflow('b', 1)).toBe('d')
+    expect(await stepWorkflow('d', 1)).toBeNull() // the end of the order, not of the raw list
+  })
+
   it('opens the neighbour in the sidebar order and never wraps', async () => {
     vi.spyOn(api, 'workflows').mockResolvedValue(rows('a', 'b', 'c'))
     expect(await stepWorkflow('b', 1)).toBe('c')
@@ -357,6 +398,15 @@ describe('stepWorkflow', () => {
 })
 
 const hand0: TrackerHand[] = []
+/** A hand with thumb and index tips at (x, y) in camera coordinates, meeting when closed (a pinch). */
+const handAt = (x: number, y: number, closed: boolean): TrackerHand => {
+  const lm = Array.from({ length: 21 }, () => ({ x, y }))
+  lm[0] = { x, y: y + 0.2 }
+  const half = closed ? 0.005 : 0.08
+  lm[4] = { x: x - half, y }
+  lm[8] = { x: x + half, y }
+  return { landmarks: lm }
+}
 const flush = () => act(async () => void (await vi.advanceTimersByTimeAsync(0)))
 const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
 
@@ -367,6 +417,8 @@ describe('a gestures session driven by moves', () => {
   let camera: CameraDeps
   let frameCbs: (() => void)[]
   let listing: Promise<MoveList> | null
+  let onActions: Mock<(a: GestureAction[]) => void>
+  let onMoves: Mock<(a: MoveAction[]) => void>
 
   const LINKS = { pause: 'mp', resume: 'mr', change_workflow: 'mw' }
   const summary = (id: string) => ({ id, name: id, place: 'desktop' as const, created_at: '', example_count: 1 })
@@ -378,7 +430,7 @@ describe('a gestures session driven by moves', () => {
 
   function Host() {
     const slug = useWorkflow((s) => s.workflow?.slug) ?? 'b'
-    return <CanvasGestures slug={slug} bounds={{ left: LEFT, top: TOP, width: W, height: H }} onActions={vi.fn()} onMoves={vi.fn()} camera={camera} />
+    return <CanvasGestures slug={slug} bounds={{ left: LEFT, top: TOP, width: W, height: H }} onActions={onActions} onMoves={onMoves} camera={camera} />
   }
 
   beforeEach(() => {
@@ -402,6 +454,8 @@ describe('a gestures session driven by moves', () => {
       cameraPermission: async () => null,
     }
     listing = null
+    onActions = vi.fn()
+    onMoves = vi.fn()
     vi.spyOn(movesApi, 'list').mockImplementation(
       () =>
         listing ??
@@ -484,6 +538,21 @@ describe('a gestures session driven by moves', () => {
     expect(screen.getByText(/^Gestures on/)).toBeTruthy()
   })
 
+  it('a training run that finishes after the session closed is dropped', async () => {
+    let release!: (l: MoveList) => void
+    listing = new Promise((r) => (release = r))
+    render(<Host />)
+    await flush()
+    await answer({ id: 'c1', action: 'start' })
+    await flush()
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    await flush()
+    release({ functions: [], moves: ['mp', 'mr'].map(summary), links: { desktop: LINKS, mobile: {} }, idle: { desktop: false, mobile: false } })
+    await flush()
+    expect(trainedOn).toBeNull()
+    expect(screen.queryByText('Paused — do your Resume move')).toBeNull()
+  })
+
   it('a_workflow_move_opens_the_sidebar_neighbour_and_keeps_the_camera_on', async () => {
     await start()
     await resume()
@@ -542,6 +611,88 @@ describe('a gestures session driven by moves', () => {
     expect(fresh.slug).toBe('c')
     expect(fresh.tab).not.toBe(first.tab)
     expect(fresh.session).toBe('idle')
+  })
+
+  describe.each([
+    ['the list cannot be read', () => vi.spyOn(movesApi, 'list').mockRejectedValue(new Error('down'))],
+    ['one move cannot be read', () => vi.spyOn(movesApi, 'get').mockRejectedValue(new Error('down'))],
+    [
+      'Resume has no move',
+      () =>
+        vi.spyOn(movesApi, 'list').mockResolvedValue({
+          functions: [], moves: ['mp'].map(summary), links: { desktop: { pause: 'mp' }, mobile: {} }, idle: { desktop: false, mobile: false },
+        }),
+    ],
+    [
+      'Pause has no move',
+      () =>
+        vi.spyOn(movesApi, 'list').mockResolvedValue({
+          functions: [], moves: ['mr'].map(summary), links: { desktop: { resume: 'mr' }, mobile: {} }, idle: { desktop: false, mobile: false },
+        }),
+    ],
+  ])('without Pause and Resume (%s)', (_why, breakIt) => {
+    it('ends the session, tells the owner and never runs the pinch gestures alone', async () => {
+      breakIt()
+      await start()
+      expect(tracker.close).toHaveBeenCalled()
+      expect(acks[acks.length - 1]).toMatchObject({ slug: 'b', id: 'c1', status: 'stopped' })
+      expect(screen.getByText('Gestures stopped: set Pause and Resume in Settings → Moves')).toBeTruthy()
+      rawBody = { ...poseWith(0.5), hands: [handAt(0.5, 0.5, true)] }
+      await frame()
+      await frame()
+      expect(onActions).not.toHaveBeenCalled()
+      expect(onMoves).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('closing what a hand was doing', () => {
+    const pinchActions = () => onMoves.mock.calls.flatMap(([a]) => a).flatMap((a) => (a.type === 'pinch' ? a.actions : []))
+    const holdPinch = async () => {
+      await resume()
+      rawBody = { ...poseWith(0.5), hands: [handAt(0.5, 0.5, false)] }
+      for (let i = 0; i < 2; i++) await frame() // a hand already closed when it appears is not a pinch
+      rawBody = { ...poseWith(0.5), hands: [handAt(0.5, 0.5, true)] }
+      for (let i = 0; i < 4; i++) await frame()
+      expect(pinchActions().some((a) => a.type === 'pinchStart')).toBe(true)
+    }
+    const kinds = () => onMoves.mock.calls.flatMap(([a]) => a.map((m) => m.type))
+
+    it('a pause closes the open pinch and resets the recognizer, telling the canvas which pinches have moves', async () => {
+      await start()
+      await holdPinch()
+      onMoves.mockClear()
+      await frame({ moveId: 'mp', hand: null, at: null })
+      expect(kinds()).toContain('pause')
+      expect(pinchActions().some((a) => a.type === 'cancel')).toBe(true)
+      const batch = onMoves.mock.calls.flatMap(([a]) => a).filter((a) => a.type === 'pinch')
+      expect(batch.length).toBeGreaterThan(0)
+      expect(batch.every((a) => a.type === 'pinch' && a.linked.length === 0)).toBe(true) // none of select/open/pan/start_drag/zoom is linked here
+      expect(screen.getByText('Paused — do your Resume move')).toBeTruthy()
+    })
+
+    it('stop_gestures applies the closing actions, then acks stopped', async () => {
+      vi.spyOn(movesApi, 'list').mockResolvedValue({
+        functions: [], moves: ['mp', 'mr', 'ms'].map(summary),
+        links: { desktop: { ...LINKS, stop_gestures: 'ms' }, mobile: {} }, idle: { desktop: false, mobile: false },
+      })
+      await start()
+      await holdPinch()
+      onMoves.mockClear()
+      await frame({ moveId: 'ms', hand: null, at: null })
+      expect(pinchActions().some((a) => a.type === 'cancel')).toBe(true)
+      expect(acks[acks.length - 1]).toMatchObject({ id: 'c1', status: 'stopped' })
+      expect(tracker.close).toHaveBeenCalled()
+    })
+
+    it('the end of the session closes the open pinch', async () => {
+      await start()
+      await holdPinch()
+      onMoves.mockClear()
+      fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+      await flush()
+      expect(pinchActions().some((a) => a.type === 'cancel')).toBe(true)
+      expect(tracker.close).toHaveBeenCalled()
+    })
   })
 
   it('a tracker that dies mid-session is acknowledged to the backend', async () => {
