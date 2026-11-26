@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
- * Puts Google's MediaPipe Hand Landmarker model (float16, version 1) at
- * public/assets/gestures/hand_landmarker.task, the path the gesture tracker loads it from.
- * Runs before `npm run dev` and `npm run build`. The file is not committed (it is git-ignored).
+ * Puts Google's MediaPipe models where the gesture tracker loads them from: the Hand Landmarker
+ * (float16, version 1) at public/assets/gestures/hand_landmarker.task and the Pose Landmarker
+ * (full, float16, version 1) at public/assets/gestures/pose_landmarker_full.task.
+ * Runs before `npm run dev` and `npm run build`. The files are not committed (they are git-ignored).
  *
- * The expected size and SHA-256 are fixed here and checked on every run, cached file included.
+ * Each model's expected size and SHA-256 are fixed here and checked on every run, cached file included.
  * They are never taken from a download: if Google's file ever changes, setup fails and a person
  * decides. The download goes to a temporary file beside the target and is moved into place only
  * after it matches.
@@ -12,7 +13,7 @@
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 export const MODEL_URL =
@@ -20,6 +21,18 @@ export const MODEL_URL =
 export const MODEL_SHA256 = 'fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1'
 export const MODEL_SIZE = 7819105
 export const MODEL_PATH = fileURLToPath(new URL('../public/assets/gestures/hand_landmarker.task', import.meta.url))
+
+export const POSE_MODEL_URL =
+  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task'
+export const POSE_MODEL_SHA256 = '5134a3aad27a58b93da0088d431f366da362b44e3ccfbe3462b3827a839011b1'
+export const POSE_MODEL_SIZE = 9398198
+export const POSE_MODEL_PATH = fileURLToPath(new URL('../public/assets/gestures/pose_landmarker_full.task', import.meta.url))
+
+/** Every model the tracker loads, in the order they are prepared. */
+export const MODELS = [
+  { name: 'hand', url: MODEL_URL, sha256: MODEL_SHA256, size: MODEL_SIZE, dest: MODEL_PATH },
+  { name: 'pose', url: POSE_MODEL_URL, sha256: POSE_MODEL_SHA256, size: POSE_MODEL_SIZE, dest: POSE_MODEL_PATH },
+]
 
 const sha256File = (path) =>
   new Promise((resolve, reject) => {
@@ -57,7 +70,7 @@ export async function prepareModel({
     if (e?.code !== 'ENOENT') log(`gesture model: cached file rejected (${e.message}); downloading again`)
   }
   await mkdir(dirname(dest), { recursive: true })
-  const tmp = join(dirname(dest), `.hand_landmarker.task.${process.pid}.tmp`)
+  const tmp = join(dirname(dest), `.${basename(dest)}.${process.pid}.tmp`)
   try {
     let res
     try {
@@ -85,9 +98,19 @@ export async function prepareModel({
   }
 }
 
+/** Prepares every model in turn (the first failure stops it); returns how each one went. */
+export async function prepareModels({ models = MODELS, fetchImpl = globalThis.fetch, log = (m) => console.log(m) } = {}) {
+  const out = []
+  for (const { url, sha256, size, dest } of models) out.push(await prepareModel({ dest, url, sha256, size, fetchImpl, log }))
+  return out
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  prepareModel().then(
-    (how) => console.log(`gesture model: ${how === 'cached' ? 'verified' : 'downloaded and verified'}`),
+  prepareModels().then(
+    (how) =>
+      MODELS.forEach((m, i) =>
+        console.log(`gesture model (${m.name}): ${how[i] === 'cached' ? 'verified' : 'downloaded and verified'}`),
+      ),
     (e) => {
       console.error(e.message)
       process.exit(1)

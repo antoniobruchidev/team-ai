@@ -9,7 +9,13 @@ import {
   MODEL_SHA256,
   MODEL_SIZE,
   MODEL_URL,
+  MODELS,
+  POSE_MODEL_PATH,
+  POSE_MODEL_SHA256,
+  POSE_MODEL_SIZE,
+  POSE_MODEL_URL,
   prepareModel,
+  prepareModels,
   verifyModel,
 } from '../../scripts/prepare-gesture-model.mjs'
 
@@ -90,5 +96,43 @@ describe('prepare-gesture-model', () => {
       /could not download[\s\S]*Check the network/,
     )
     expect(existsSync(dest)).toBe(false)
+  })
+
+  it('pins the pose model from the plan next to the hand model', () => {
+    expect(POSE_MODEL_URL).toBe(
+      'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task',
+    )
+    expect(POSE_MODEL_SHA256).toBe('5134a3aad27a58b93da0088d431f366da362b44e3ccfbe3462b3827a839011b1')
+    expect(POSE_MODEL_SIZE).toBe(9398198)
+    expect(POSE_MODEL_PATH.replace(/\\/g, '/')).toMatch(/\/public\/assets\/gestures\/pose_landmarker_full\.task$/)
+    expect(MODELS.map((m) => m.url)).toEqual([MODEL_URL, POSE_MODEL_URL])
+    expect(MODELS[1]).toMatchObject({ sha256: POSE_MODEL_SHA256, size: POSE_MODEL_SIZE, dest: POSE_MODEL_PATH })
+  })
+
+  it('verifies the pose model like the hand model: corrupt and wrong-size files are rejected', async () => {
+    const poseDest = join(dir, 'assets', 'pose_landmarker_full.task')
+    const models = [
+      { name: 'hand', url: MODEL_URL, dest, ...pin },
+      { name: 'pose', url: POSE_MODEL_URL, dest: poseDest, ...pin },
+    ]
+    const bad = Buffer.from(good)
+    bad[2] ^= 0xff
+    // the hand file is good, the pose one corrupt
+    const corrupt = vi.fn(async (url: string) => new Response(new Uint8Array(url === POSE_MODEL_URL ? bad : good)))
+    await expect(prepareModels({ models, fetchImpl: corrupt, log: () => {} })).rejects.toThrow(
+      /does not match the pinned digest[\s\S]*pose_landmarker_full/,
+    )
+    expect(existsSync(poseDest)).toBe(false)
+    const short = vi.fn(async (url: string) => new Response(new Uint8Array(url === POSE_MODEL_URL ? good.subarray(2) : good)))
+    await expect(prepareModels({ models, fetchImpl: short, log: () => {} })).rejects.toThrow(/bytes, expected/)
+    expect(existsSync(poseDest)).toBe(false)
+    // the real pin refuses bytes that are not Google's file
+    await expect(
+      prepareModel({ dest: poseDest, url: POSE_MODEL_URL, sha256: POSE_MODEL_SHA256, size: POSE_MODEL_SIZE, fetchImpl: ok(good), log: () => {} }),
+    ).rejects.toThrow(/expected 9398198/)
+    // both good: both in place, no temporary files left
+    expect(await prepareModels({ models, fetchImpl: ok(good), log: () => {} })).toEqual(['cached', 'downloaded'])
+    expect(await readFile(poseDest)).toEqual(good)
+    expect((await readdir(join(dir, 'assets'))).filter((f) => f.endsWith('.tmp'))).toEqual([])
   })
 })

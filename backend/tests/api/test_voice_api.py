@@ -5,6 +5,7 @@ import pytest
 
 from app.api.voice import paste_bytes
 from app.voice.transcriber import TranscribeError, TranscribeTimeout
+from conftest import link_pause_and_resume
 from test_operator_opencode_api import (  # noqa: F401  (fake_log is a fixture)
     _app as _opencode_app,
     _start as _opencode_start,
@@ -476,6 +477,13 @@ TAB = "tab-voice-aaaaaaaaaa"
 TAB_2 = "tab-voice-bbbbbbbbbb"
 
 
+@pytest.fixture
+def moves_ready(client):
+    """Pause and Resume are linked on desktop, so a voice "start gestures" is not refused."""
+
+    link_pause_and_resume(client)
+
+
 def _desktop_poll(client, tab=TAB, slug="flow"):
     r = client.post(f"/api/workflows/{slug}/canvas-gestures/{tab}/poll")
     assert r.status_code == 200, r.text
@@ -499,7 +507,7 @@ def _voice_answered(client, status="active", tab=TAB, slug="flow"):
     return out["r"], cmd
 
 
-def test_gesture_start_works_with_the_operator_stopped(client):
+def test_gesture_start_works_with_the_operator_stopped(client, moves_ready):
     assert client.app.state.operator.process("flow") is None
     client.app.state.transcriber = FakeTranscriber("Start gestures.")
     _desktop_poll(client)
@@ -519,7 +527,7 @@ def test_gesture_stop_reports_the_desktop_status(client):
     assert r.json()["gesture"] == {"action": "stop", "status": "stopped"}
 
 
-def test_gesture_permission_required_is_reported(client):
+def test_gesture_permission_required_is_reported(client, moves_ready):
     client.app.state.transcriber = FakeTranscriber("start gestures")
     _desktop_poll(client)
     r, _ = _voice_answered(client, status="permission_required")
@@ -527,14 +535,14 @@ def test_gesture_permission_required_is_reported(client):
 
 
 @pytest.mark.parametrize("status", ["tracking_failed", "tracking_slow"])
-def test_gesture_tracking_statuses_reach_the_phone(client, status):
+def test_gesture_tracking_statuses_reach_the_phone(client, moves_ready, status):
     client.app.state.transcriber = FakeTranscriber("start gestures")
     _desktop_poll(client)
     r, _ = _voice_answered(client, status=status)
     assert r.status_code == 200 and r.json()["gesture"] == {"action": "start", "status": status}
 
 
-def test_gesture_never_reaches_the_operator(client, proc):
+def test_gesture_never_reaches_the_operator(client, moves_ready, proc):
     client.app.state.transcriber = FakeTranscriber("START GESTURES")
     _desktop_poll(client)
     r, _ = _voice_answered(client)
@@ -560,7 +568,7 @@ def test_gesture_works_when_the_operator_restarts_during_transcription(client, p
     assert proc.writes == []
 
 
-def test_gesture_with_no_desktop_tab_409(client, proc):
+def test_gesture_with_no_desktop_tab_409(client, moves_ready, proc):
     from app.api.canvas_gestures import NO_TAB
 
     client.app.state.transcriber = FakeTranscriber("start gestures")
@@ -575,7 +583,7 @@ def test_gesture_with_no_desktop_tab_409(client, proc):
     assert proc.writes == [b"\x1b[200~ciao\x1b[201~", b"\r"]
 
 
-def test_gesture_with_two_desktop_tabs_409_and_neither_starts(client):
+def test_gesture_with_two_desktop_tabs_409_and_neither_starts(client, moves_ready):
     from app.api.canvas_gestures import AMBIGUOUS
 
     client.app.state.transcriber = FakeTranscriber("Start gestures!")
@@ -586,7 +594,7 @@ def test_gesture_with_two_desktop_tabs_409_and_neither_starts(client):
     assert _desktop_poll(client, TAB) is None and _desktop_poll(client, TAB_2) is None
 
 
-def test_gesture_goes_to_this_workflows_tab_only(client):
+def test_gesture_goes_to_this_workflows_tab_only(client, moves_ready):
     client.app.state.transcriber = FakeTranscriber("start gestures")
     _desktop_poll(client, TAB_2, slug="other")
     _desktop_poll(client, TAB)
@@ -595,7 +603,7 @@ def test_gesture_goes_to_this_workflows_tab_only(client):
     assert _desktop_poll(client, TAB_2, slug="other") is None
 
 
-def test_gesture_from_an_allowed_phone_reaches_this_machines_tab(client, allowed_remote):
+def test_gesture_from_an_allowed_phone_reaches_this_machines_tab(client, moves_ready, allowed_remote):
     client.app.state.transcriber = FakeTranscriber("start gestures")
     _desktop_poll(client)
     out = {}
@@ -667,7 +675,7 @@ def _until(check, timeout=10):
     raise AssertionError("timed out")
 
 
-def test_stop_clip_cancels_a_start_the_tab_has_not_picked_up(client):
+def test_stop_clip_cancels_a_start_the_tab_has_not_picked_up(client, moves_ready):
     from app.api.canvas_gestures import REPLACED
 
     broker = client.app.state.canvas_gestures
@@ -687,7 +695,7 @@ def test_stop_clip_cancels_a_start_the_tab_has_not_picked_up(client):
     assert client.app.state.voice_busy == set()
 
 
-def test_stop_clip_replaces_a_picked_up_start(client):
+def test_stop_clip_replaces_a_picked_up_start(client, moves_ready):
     from app.api.canvas_gestures import REPLACED
 
     client.app.state.transcriber = SeqTranscriber("start gestures", "stop gestures")
@@ -708,7 +716,7 @@ def test_stop_clip_replaces_a_picked_up_start(client):
     assert client.app.state.voice_busy == set()
 
 
-def test_a_slow_gesture_does_not_free_a_later_clips_slot(client, proc):
+def test_a_slow_gesture_does_not_free_a_later_clips_slot(client, moves_ready, proc):
     """The gesture request freed its slot early; when it ends it must not free the next clip's."""
     gate, entered = threading.Event(), threading.Event()
     broker = client.app.state.canvas_gestures

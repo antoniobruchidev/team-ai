@@ -7,6 +7,7 @@ forgets every lease, and tabs make new ones on their next poll.
 """
 
 import asyncio
+import logging
 import re
 import secrets
 import time
@@ -17,6 +18,8 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
 from pydantic import BaseModel
 
 from app.api.identity import Principal, require_owner
+
+log = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -38,6 +41,7 @@ AMBIGUOUS = "More than one desktop tab has this workflow open: close the extra o
 NOT_PICKED = "The desktop tab did not pick up the command: check the computer and say it again."
 NO_ANSWER = "The desktop tab did not answer: check the computer and say it again."
 REPLACED = "A newer gesture command replaced this one."
+NOT_READY = "Set Pause and Resume moves in Settings → Moves first."
 
 _COMMAND = re.compile(r"(start|stop) gestures[.!?…]*")
 
@@ -62,6 +66,7 @@ class _Command:
     deadline: float  # monotonic: not handed out after this
     outcome: asyncio.Future
     picked: asyncio.Event = field(default_factory=asyncio.Event)
+    reason: str | None = None  # why a stop was sent when it is not the owner's own: "unready"
 
 
 @dataclass
@@ -86,6 +91,9 @@ class GestureBroker:
         self._tabs: dict[tuple[str, str], _Tab] = {}
         self.lease, self.delivery, self.ack_wait = LEASE_S, DELIVERY_S, ACK_WAIT_S
         self.max_tabs, self.max_per_slug = MAX_TABS, MAX_PER_SLUG
+        # Whether a start may go out: the app sets it to "Pause and Resume are linked on desktop".
+        self.ready: Callable[[], bool] = lambda: True
+        self._stopping: set[asyncio.Task] = set()  # stop_all's dispatches, held until done
 
     def tab_count(self) -> int:
         self._sweep()
@@ -101,13 +109,18 @@ class GestureBroker:
     def poll(self, slug: str, tab_id: str, device: str | None, session: Session = "idle") -> dict | None:
         """Refresh the tab's lease; the command waiting for it, if any (the same one until acked).
         `session` is the tab's own camera state: a new lease (first poll, or after a lapse or a
-        backend restart) starts from it, so a tab whose camera is on is still the one stop reaches."""
+        backend restart) starts from it, and so does an existing one with no command in flight, so
+        a tab whose camera is on is still the one stop reaches."""
         self._sweep()  # expired leases go first, so they make room
         tab = self._tabs.get((slug, tab_id))
         if tab is None:
             if len(self._tabs) >= self.max_tabs or len(self._live(slug)) >= self.max_per_slug:
                 raise GestureRefused(429, "too many desktop tabs are connected")
             tab = self._tabs[(slug, tab_id)] = _Tab(device, 0.0, session)
+        elif tab.pending is None:
+            # no command in flight: the tab's own camera state stands (the canvas's Start button
+            # turns it on with no command, and a stop must still reach it)
+            tab.session = session
         self._own(tab, device)
         now = self._clock()
         tab.expires = now + self.lease
@@ -120,7 +133,10 @@ class GestureBroker:
             tab.last_id = cmd.id
             if cmd.action == "start" and tab.session == "idle":
                 tab.session = "starting"
-        return {"id": cmd.id, "action": cmd.action}
+        out = {"id": cmd.id, "action": cmd.action}
+        if cmd.reason:
+            out["reason"] = cmd.reason
+        return out
 
     def ack(self, slug: str, tab_id: str, device: str | None, command_id: str, status: Status) -> None:
         self._sweep()
@@ -151,16 +167,21 @@ class GestureBroker:
 
     # --- phone side ----------------------------------------------------------------------------
 
-    async def dispatch(self, slug: str, action: Action) -> Status:
+    async def dispatch(self, slug: str, action: Action, reason: str | None = None) -> Status:
         """Hand `action` to the tab(s) it is for and wait (bounded) for their answer. A start goes
         to the one tab with the workflow open; a stop goes to every tab whose camera is (or may be
-        coming) on, else to the one tab."""
+        coming) on, else to the one tab. A stop for a workflow with no such tab goes to every tab
+        whose camera is on anywhere, as stop_all's does: a change_workflow move carries the running
+        tab to another workflow, and the phone still names the one it started on. A start is
+        refused while Pause and Resume are not linked."""
+        if action == "start" and not self.ready():
+            raise GestureRefused(409, NOT_READY)
         self._sweep()
         live = self._live(slug)
         if action == "start":
             targets = [self._only(live)]
         else:
-            holders = [t for t in live if t.session != "idle" or (t.pending and t.pending.action == "start")]
+            holders = self._holders(live) or self._holders(list(self._tabs.values()))
             targets = []
             for tab in holders:
                 if tab.pending and tab.pending.action == "start" and not tab.pending.picked.is_set():
@@ -178,7 +199,7 @@ class GestureBroker:
         for tab in targets:
             if tab.pending is not None:
                 _settle(tab.pending, ("refused", 409, REPLACED))
-            cmd = _Command(secrets.token_urlsafe(12), action, self._clock() + self.delivery, loop.create_future())
+            cmd = _Command(secrets.token_urlsafe(12), action, self._clock() + self.delivery, loop.create_future(), reason=reason)
             tab.pending = cmd
             sent.append((tab, cmd))
         try:
@@ -200,6 +221,27 @@ class GestureBroker:
             raise refusal
         # Several stops: "stopped" only when every tab says so; otherwise the first other answer.
         return next((a for a in answers if a != "stopped"), answers[0])
+
+    def stop_all(self) -> None:
+        """Pause or Resume came unlinked on desktop: every workflow with a tab whose camera is (or
+        may be coming) on gets a stop, the same one a voice "stop gestures" sends. Fire and forget:
+        call it on the running loop. Its stop can replace a voice stop still in flight to the same
+        tab (that voice request then hears REPLACED); harmless, as both stop the same camera."""
+        self._sweep()
+        slugs = {s for (s, _), t in self._tabs.items() if self._holders([t])}
+        if not slugs:
+            return
+        loop = asyncio.get_running_loop()
+        for slug in sorted(slugs):
+            task = loop.create_task(self._stop_quietly(slug, "unready"))
+            self._stopping.add(task)
+            task.add_done_callback(self._stopping.discard)
+
+    async def _stop_quietly(self, slug: str, reason: str) -> None:
+        try:
+            await self.dispatch(slug, "stop", reason)
+        except GestureRefused as e:  # nobody is waiting for this answer: the log is where it goes
+            log.warning("gestures for %s: the stop after Pause or Resume was unlinked failed: %s", slug, e.detail)
 
     # --- internals -----------------------------------------------------------------------------
 
@@ -229,6 +271,11 @@ class GestureBroker:
             elif tab.pending and not tab.pending.picked.is_set() and now > tab.pending.deadline:
                 cmd, tab.pending = tab.pending, None
                 _settle(cmd, ("refused", 504, NOT_PICKED))
+
+    @staticmethod
+    def _holders(tabs: list[_Tab]) -> list[_Tab]:
+        """The tabs whose camera is (or may be coming) on."""
+        return [t for t in tabs if t.session != "idle" or (t.pending and t.pending.action == "start")]
 
     def _live(self, slug: str) -> list[_Tab]:
         return [t for (s, _), t in self._tabs.items() if s == slug]

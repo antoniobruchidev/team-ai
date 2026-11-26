@@ -43,6 +43,11 @@ export interface WorkflowState {
   dirty: boolean
   saving: boolean
   portsByNode: Record<string, NodePorts>
+  /** There is an edit of this canvas to undo. */
+  canUndo: boolean
+  /** Puts the workflow back as it was before the last edit made here (Ctrl+Z, the Undo button or
+   *  move). Edits by others, a group or ungroup, and opening a workflow clear what can be undone. */
+  undo: () => void
   loadRegistry: () => Promise<void>
   /** Re-reads which nodes' code waits for approval and updates their notices. */
   refreshWaiting: () => Promise<void>
@@ -64,6 +69,8 @@ export interface WorkflowState {
   /** Removes the agent of a box inside groups, by its path id (`outer.inner`), through each group's
    * config; works while a box is open. False when a step of the path is not a group or has no agent. */
   removeInnerAgent: (path: string) => boolean
+  /** True exactly when `connect(edge)` would add an edge now; changes nothing. */
+  canConnect: (edge: EdgeRequest) => boolean
   connect: (edge: EdgeRequest) => boolean
   removeEdge: (id: string) => void
   toggleBack: (id: string) => void
@@ -87,6 +94,10 @@ export interface WorkflowState {
 
 const SAVE_DEBOUNCE_MS = 500
 export const GROUP_TITLE = 'Group' // a new box's title; the owner renames it like any node
+/** Edits kept for undo. */
+export const UNDO_LIMIT = 100
+/** Edits of one field closer together than this are one undo step. */
+export const UNDO_MERGE_MS = 1000
 const CONFLICT_RETRY_MS = 2000 // after two 409s in a row: back off, then save the merge again
 const PORTS_DEBOUNCE_MS = 300
 
@@ -272,6 +283,10 @@ let localIssues: ValidationIssue[] = []
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 let saveChain: Promise<void> = Promise.resolve() // serializes PUTs so they land in order
 let editSeq = 0 // bumps on every edit; lets save() know whether it saved the latest state
+/** The workflow before each edit made here, newest last; at most UNDO_LIMIT. */
+let undoStack: Workflow[] = []
+/** The last edit's merge key and time: typing into one field is one step. */
+let lastStep: { key: string; at: number } | null = null
 const portsSeq: Record<string, number> = {} // latest ports request per node
 const portsTimers: Record<string, ReturnType<typeof setTimeout>> = {} // pending refresh per node
 // The last document the server acknowledged (open, a successful PUT, a 409 or a remote change):
@@ -336,19 +351,39 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
   }
 
   /** A tool edge: `tool` handle into a `tools` handle of a node type that accepts tools. */
-  const connectTool = (req: EdgeRequest): boolean => {
+  const toolEdgeFor = (req: EdgeRequest): WfEdge | null => {
     const wf = get().workflow
-    if (!wf || req.source_port !== TOOL_OUT || req.target_port !== TOOL_IN) return false
+    if (!wf || req.source_port !== TOOL_OUT || req.target_port !== TOOL_IN) return null
     const src = wf.nodes.find((n) => n.id === req.source)
     const tgt = wf.nodes.find((n) => n.id === req.target)
-    if (!src || !tgt || src.id === tgt.id) return false
-    if (src.type === 'goal' || src.type === 'operator') return false
-    if (!get().registry.find((t) => t.name === tgt.type)?.accepts_tools) return false
+    if (!src || !tgt || src.id === tgt.id) return null
+    if (src.type === 'goal' || src.type === 'operator') return null
+    if (!get().registry.find((t) => t.name === tgt.type)?.accepts_tools) return null
     const id = `${req.source}:${req.source_port}->${req.target}:${req.target_port}`
-    if (wf.edges.some((e) => e.id === id)) return false
-    if (reachesByTool(wf.edges, req.target, req.source)) return false
-    edit((w) => ({ ...w, edges: [...w.edges, { id, ...req, kind: 'tool', back: false }] }))
-    return true
+    if (wf.edges.some((e) => e.id === id)) return null
+    if (reachesByTool(wf.edges, req.target, req.source)) return null
+    return { id, ...req, kind: 'tool', back: false }
+  }
+
+  /** The edge `connect` would add for this request right now, or null. No side effects. */
+  const edgeFor = (req: EdgeRequest): WfEdge | null => {
+    const wf = get().workflow
+    if (!wf || locked()) return null
+    if (req.source_port === TOOL_OUT || req.target_port === TOOL_IN) return toolEdgeFor(req)
+    const src = portsOf(req.source)?.outputs.find((p) => p.name === req.source_port)
+    const tgt = portsOf(req.target)?.inputs.find((p) => p.name === req.target_port)
+    if (!src || !tgt) return null
+    const anyOk = src.type !== 'storage' && tgt.type !== 'storage'
+    if (src.type !== tgt.type && !(anyOk && (src.type === 'any' || tgt.type === 'any'))) return null
+    const id = `${req.source}:${req.source_port}->${req.target}:${req.target_port}`
+    if (wf.edges.some((e) => e.id === id)) return null
+    const edge: WfEdge = { id, ...req, kind: 'data', back: false }
+    // Like the backend (graph.validate), back-edges never count toward fan-in.
+    const forwardTaken = wf.edges.some(
+      (e) => e.target === req.target && e.target_port === req.target_port && !isBackEdge(e, wf),
+    )
+    if (forwardTaken && !tgt.many && !isBackEdge(edge, wf)) return null
+    return edge
   }
 
   const scheduleSave = (delayMs = SAVE_DEBOUNCE_MS) => {
@@ -359,19 +394,38 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     }, delayMs)
   }
 
-  const edit = (fn: (wf: Workflow) => Workflow) => {
+  /**
+   * `step`: undefined, a step of its own; a key, merged into the last step when that had the same
+   * key less than UNDO_MERGE_MS ago; null, no step (a consequence of the edit before it).
+   */
+  const edit = (fn: (wf: Workflow) => Workflow, step?: string | null) => {
     const wf = get().workflow
     if (!wf) return
     editSeq++
-    set({ workflow: fn(wf), dirty: true })
+    if (step !== null) {
+      const now = Date.now()
+      const merge = step !== undefined && lastStep?.key === step && now - lastStep.at < UNDO_MERGE_MS
+      if (!merge) {
+        undoStack.push(wf)
+        if (undoStack.length > UNDO_LIMIT) undoStack.shift()
+      }
+      lastStep = step === undefined ? null : { key: step, at: now }
+    }
+    set({ workflow: fn(wf), dirty: true, canUndo: undoStack.length > 0 })
     scheduleSave()
+  }
+
+  const clearUndo = () => {
+    undoStack = []
+    lastStep = null
+    if (get().canUndo) set({ canUndo: false })
   }
 
   const patchNode = (id: string, patch: Partial<Pick<WfNode, 'title' | 'notes'>>) => {
     if (locked()) return
     const node = get().workflow?.nodes.find((n) => n.id === id)
     if (!node || Object.entries(patch).every(([k, v]) => node[k as keyof WfNode] === v)) return
-    edit((w) => ({ ...w, nodes: w.nodes.map((n) => (n.id === id ? { ...n, ...patch } : n)) }))
+    edit((w) => ({ ...w, nodes: w.nodes.map((n) => (n.id === id ? { ...n, ...patch } : n)) }), `${id}:${Object.keys(patch).join()}`)
   }
 
   const refreshPorts = async (node: WfNode) => {
@@ -390,7 +444,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     if (pruned.length) {
       localIssues = [...localIssues, ...pruned]
       set({ issues: [...get().issues, ...pruned] })
-      edit((w) => ({ ...w, edges: kept }))
+      edit((w) => ({ ...w, edges: kept }), null) // part of the config edit that caused it
     }
   }
 
@@ -417,6 +471,8 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
    * keeping view state: the selection (if its node survived) and ports of untouched nodes.
    */
   const adoptRemote = (local: Workflow, remote: Workflow) => {
+    // undoing past someone else's change (or a group) would undo theirs too
+    clearUndo()
     const prev = get().workflow
     const merged = baseline ? mergeWorkflows(baseline, local, remote) : remote
     baseline = remote
@@ -544,8 +600,34 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
     dirty: false,
     saving: false,
     portsByNode: {},
+    canUndo: false,
     openPath: [],
     openBoxes: {},
+
+    undo: () => {
+      const wf = get().workflow
+      if (!wf || locked() || !undoStack.length) return
+      const prev = undoStack.pop()!
+      lastStep = null
+      editSeq++
+      const restored: Workflow = { ...prev, revision: wf.revision }
+      const now = new Map(wf.nodes.map((n) => [n.id, n]))
+      const kept = new Set(restored.nodes.map((n) => n.id))
+      const portsByNode = Object.fromEntries(Object.entries(get().portsByNode).filter(([id]) => kept.has(id)))
+      const selectedId = get().selectedId
+      set({
+        workflow: restored,
+        dirty: true,
+        canUndo: undoStack.length > 0,
+        portsByNode,
+        selectedId: selectedId !== null && kept.has(selectedId) ? selectedId : null,
+      })
+      scheduleSave()
+      for (const n of restored.nodes) {
+        const o = now.get(n.id)
+        if (!portsByNode[n.id] || !o || o.type !== n.type || !deepEqual(o.config, n.config)) void refreshPorts(n)
+      }
+    },
 
     loadRegistry: async () => {
       set({ registry: await api.nodes() })
@@ -571,6 +653,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
 
     open: async (slug) => {
       cancelPendingSave()
+      clearUndo()
       cancelPortsRefresh()
       localIssues = []
       const { workflow, issues } = await api.workflow(slug)
@@ -658,7 +741,7 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
       edit((w) => ({
         ...w,
         nodes: w.nodes.map((n) => (n.id === id ? { ...n, config: { ...n.config, ...patch } } : n)),
-      }))
+      }), `${id}:config:${Object.keys(patch).join()}`)
       schedulePortsRefresh(id)
     },
 
@@ -724,23 +807,11 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
       return true
     },
 
+    canConnect: (req) => edgeFor(req) !== null,
+
     connect: (req) => {
-      const wf = get().workflow
-      if (!wf || locked()) return false
-      if (req.source_port === TOOL_OUT || req.target_port === TOOL_IN) return connectTool(req)
-      const src = portsOf(req.source)?.outputs.find((p) => p.name === req.source_port)
-      const tgt = portsOf(req.target)?.inputs.find((p) => p.name === req.target_port)
-      if (!src || !tgt) return false
-      const anyOk = src.type !== 'storage' && tgt.type !== 'storage'
-      if (src.type !== tgt.type && !(anyOk && (src.type === 'any' || tgt.type === 'any'))) return false
-      const id = `${req.source}:${req.source_port}->${req.target}:${req.target_port}`
-      if (wf.edges.some((e) => e.id === id)) return false
-      const edge: WfEdge = { id, ...req, kind: 'data', back: false }
-      // Like the backend (graph.validate), back-edges never count toward fan-in.
-      const forwardTaken = wf.edges.some(
-        (e) => e.target === req.target && e.target_port === req.target_port && !isBackEdge(e, wf),
-      )
-      if (forwardTaken && !tgt.many && !isBackEdge(edge, wf)) return false
+      const edge = edgeFor(req)
+      if (!edge) return false
       edit((w) => ({ ...w, edges: [...w.edges, edge] }))
       return true
     },

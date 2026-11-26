@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
-import { gesturesApi, type GestureCommand } from '../api/client'
+import { gesturesApi, movesApi, type GestureCommand } from '../api/client'
+import type { MoveAction } from '../moves/controller'
 import CanvasGestures from '../components/CanvasGestures'
 import type { GestureAction } from '../gestures/recognizer'
 import {
@@ -9,9 +10,42 @@ import {
   PROMPT_ACK_MS,
   TRACKER_LOAD_MS,
   type CameraDeps,
-  type HandTracker,
+  type CameraTracker,
   type TrackerHand,
 } from '../gestures/useCameraGestures'
+import {
+  borrowBodyTracker,
+  loadBodyRuntime,
+  TrackingLost,
+  type Delegate,
+  type LandmarkerFactory,
+  type PageLandmarkers,
+  type Point,
+  type RawBody,
+} from '../moves/bodyTracker'
+
+let resumeAtOnce = true
+let nearNow: { moveId: string; ratio: number; next: { moveId: string; ratio: number } | null } | null = null
+vi.mock('../moves/matcher', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../moves/matcher')>()
+  return {
+    ...actual,
+    createMoveMatcher: () => ({
+      update: () => {
+        if (!resumeAtOnce) return null
+        resumeAtOnce = false
+        return { moveId: 'mr', hand: null, at: null }
+      },
+      stillHeld: () => false,
+      report: () => [],
+      reset: () => undefined,
+      nearest: () => nearNow,
+    }),
+  }
+})
+/** The canvas side of the moves: a pinch's actions reach the same recorder as before. */
+const sink = (onActions: (a: GestureAction[]) => void) => (moves: MoveAction[]) =>
+  moves.forEach((m) => m.type === 'pinch' && onActions(m.actions))
 
 // ---- fakes ---------------------------------------------------------------------------------------
 
@@ -39,12 +73,19 @@ const hand = (x: number, y: number, pinched = false): TrackerHand => {
   lm[8] = { x: x + half, y } // index tip
   return { landmarks: lm }
 }
+/** What the tracker reports for a frame with only these hands (no body). */
+const body = (h: TrackerHand[]): RawBody => ({ pose: null, world: null, hands: h })
 
 let polls: { slug: string; tab: string; session: string; resolve: (c: GestureCommand | null) => void; reject: (e: unknown) => void }[]
 let acks: { slug: string; tab: string; id: string; status: string }[]
 let disconnects: { slug: string; tab: string }[]
 let frameCbs: (() => void)[]
-let tracker: { detect: Mock<(v: HTMLVideoElement, t: number) => TrackerHand[] | Promise<TrackerHand[]>>; close: Mock<() => void> }
+let tracker: {
+  detect: Mock<(v: HTMLVideoElement, t: number) => RawBody | Promise<RawBody>>
+  close: Mock<() => void>
+  delegate?: 'GPU' | 'CPU'
+  msPerFrame?: number | null
+}
 let hands: TrackerHand[]
 let detach: Mock<() => void>
 // cameraPermission left out: the browser default (no Permissions API in jsdom) answers null
@@ -52,18 +93,33 @@ let deps: Omit<CameraDeps, 'cameraPermission'> & {
   cameraPermission?: CameraDeps['cameraPermission']
   getUserMedia: Mock<(c: MediaStreamConstraints) => Promise<MediaStream>>
   loadRuntime: Mock<() => Promise<unknown>>
-  loadTracker: Mock<(runtime: unknown) => Promise<HandTracker>>
+  loadTracker: Mock<(runtime: unknown) => Promise<CameraTracker>>
 }
 
 const bounds = { left: 100, top: 50, width: 800, height: 600 }
 
 beforeEach(() => {
   vi.useFakeTimers()
+  // a paint comes at once here: training waits for one (moveCanvas.test.tsx checks that)
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => queueMicrotask(() => cb(0)))
   polls = []
   acks = []
   disconnects = []
   frameCbs = []
   hands = []
+  // A move set with Pause and Resume, and a matcher that answers Resume at once: the session runs
+  // and these tests exercise the pinch path through the controller.
+  resumeAtOnce = true
+  nearNow = null
+  vi.spyOn(movesApi, 'list').mockResolvedValue({
+    functions: [],
+    moves: ['mp', 'mr'].map((id) => ({ id, name: id, place: 'desktop' as const, created_at: 1764000000.5, example_count: 1 })),
+    links: { desktop: { pause: 'mp', resume: 'mr' }, mobile: {} },
+    idle: { desktop: false, mobile: false },
+  })
+  vi.spyOn(movesApi, 'get').mockImplementation(async (id) => ({
+    id, name: id, place: 'desktop' as const, created_at: 1764000000.5, example_count: 1, examples: [],
+  }))
   vi.spyOn(gesturesApi, 'poll').mockImplementation(
     (slug, tab, session) =>
       new Promise((resolve, reject) => {
@@ -76,12 +132,12 @@ beforeEach(() => {
   vi.spyOn(gesturesApi, 'disconnect').mockImplementation((slug, tab) => {
     disconnects.push({ slug, tab })
   })
-  tracker = { detect: vi.fn((_v: HTMLVideoElement, _t: number): TrackerHand[] | Promise<TrackerHand[]> => hands), close: vi.fn() }
+  tracker = { detect: vi.fn((_v: HTMLVideoElement, _t: number): RawBody | Promise<RawBody> => body(hands)), close: vi.fn() }
   detach = vi.fn()
   deps = {
     getUserMedia: vi.fn(async (_c: MediaStreamConstraints) => stream().stream),
     loadRuntime: vi.fn(async (): Promise<unknown> => 'runtime'),
-    loadTracker: vi.fn(async (_runtime: unknown): Promise<HandTracker> => tracker),
+    loadTracker: vi.fn(async (_runtime: unknown): Promise<CameraTracker> => tracker),
     attachVideo: async () => ({ video: { videoWidth: 640, videoHeight: 480 } as HTMLVideoElement, detach }),
     requestFrame: (_video, cb) => {
       frameCbs.push(cb)
@@ -125,7 +181,7 @@ const pump = () => act(async () => {
 })
 
 function mount(slug = 'wf', onActions = vi.fn<(a: GestureAction[]) => void>()) {
-  const r = render(<CanvasGestures slug={slug} bounds={bounds} onActions={onActions} camera={deps} />)
+  const r = render(<CanvasGestures slug={slug} bounds={bounds} onActions={onActions} onMoves={sink(onActions)} camera={deps} />)
   return { ...r, onActions }
 }
 
@@ -171,9 +227,30 @@ describe('CanvasGestures start and stop', () => {
     expect(deps.getUserMedia.mock.calls[0][0]).toMatchObject({ audio: false })
     expect(deps.loadTracker).toHaveBeenCalledTimes(1)
     expect(acks).toEqual([expect.objectContaining({ slug: 'wf', id: 'c1', status: 'active' })])
+    await pump() // the first frame: the Resume move
     expect(screen.getByText('Gestures on')).toBeTruthy()
     await advance(1000)
     expect(polls[0].session).toBe('active')
+  })
+
+  it('a Start gestures button sits where Stop is while gestures are off, and starts them here', async () => {
+    mount()
+    await flush()
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Start gestures' }))
+    await flush()
+    expect(deps.getUserMedia).toHaveBeenCalledTimes(1)
+    expect(acks).toEqual([]) // no phone command to answer
+    await pump()
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Start gestures' })).toBeNull()
+    // the backend hears the camera is on, so a spoken stop reaches this tab
+    await answer(null)
+    await advance(1000)
+    expect(polls[0].session).toBe('active')
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    await flush()
+    expect(screen.getByRole('button', { name: 'Start gestures' })).toBeTruthy()
   })
 
   it('acks a repeated id again without restarting the camera', async () => {
@@ -219,6 +296,24 @@ describe('CanvasGestures start and stop', () => {
     await answer({ id: 's1', action: 'stop' })
     expect(deps.getUserMedia).not.toHaveBeenCalled()
     expect(acks).toEqual([expect.objectContaining({ id: 's1', status: 'stopped' })])
+  })
+})
+
+describe('CanvasGestures unready stop', () => {
+  it('a stop that says Pause or Resume went unlinked keeps its message on the chip', async () => {
+    const { onActions } = await startActive()
+    expect(onActions).toBeDefined()
+    await advance(1000)
+    await answer({ id: 'u1', action: 'stop', reason: 'unready' })
+    expect(acks.at(-1)).toMatchObject({ id: 'u1', status: 'stopped' })
+    expect(screen.getByText('Gestures stopped: set Pause and Resume in Settings → Moves')).toBeTruthy()
+  })
+
+  it('an ordinary stop shows no message', async () => {
+    await startActive()
+    await advance(1000)
+    await answer({ id: 'u2', action: 'stop' })
+    expect(screen.queryByText(/Gestures stopped/)).toBeNull()
   })
 })
 
@@ -292,6 +387,8 @@ describe('CanvasGestures permissions', () => {
     })
     expect(deps.getUserMedia).toHaveBeenCalledTimes(2)
     expect(acks.at(-1)).toMatchObject({ id: 'c1', status: 'active' })
+    await flush() // the moves are learned
+    await pump()
     expect(screen.getByText('Gestures on')).toBeTruthy()
   })
 
@@ -405,14 +502,14 @@ describe('CanvasGestures fix round', () => {
   })
 
   it('drops a tracker result that is not newer than the last emitted frame', async () => {
-    let finish!: (h: TrackerHand[]) => void
+    let finish!: (b: RawBody) => void
     tracker.detect.mockImplementation(() => new Promise((r) => (finish = r)))
     const { onActions } = await startActive()
     await pump() // inference starts at t0
     await advance(400) // the watchdog emits empty frames stamped later than t0
     onActions.mockClear()
     await act(async () => {
-      finish([hand(0.5, 0.5)])
+      finish(body([hand(0.5, 0.5)]))
       await vi.advanceTimersByTimeAsync(0)
     })
     expect(onActions.mock.calls.flat(2).filter((a: GestureAction) => a.type === 'cursor')).toEqual([])
@@ -450,7 +547,7 @@ describe('CanvasGestures scope changes', () => {
     const oldTab = acks[0].tab
     await advance(1000)
     const oldPoll = polls.shift()!
-    rerender(<CanvasGestures slug="other" bounds={bounds} onActions={onActions} camera={deps} />)
+    rerender(<CanvasGestures slug="other" bounds={bounds} onActions={onActions} onMoves={sink(onActions)} camera={deps} />)
     await flush()
     expect(s.tracks[0].stop).toHaveBeenCalled()
     expect(disconnects).toContainEqual({ slug: 'wf', tab: oldTab })
@@ -494,13 +591,13 @@ describe('CanvasGestures scope changes', () => {
     deps.getUserMedia.mockResolvedValueOnce(s.stream)
     hands = [hand(0.5, 0.5)]
     const onActions = vi.fn<(a: GestureAction[]) => void>()
-    const { rerender } = render(<CanvasGestures slug="wf" bounds={bounds} canvasKey="root" onActions={onActions} camera={deps} />)
+    const { rerender } = render(<CanvasGestures slug="wf" bounds={bounds} canvasKey="root" onActions={onActions} onMoves={sink(onActions)} camera={deps} />)
     await flush()
     await answer({ id: 'c1', action: 'start' })
     await flush()
     await pump()
     onActions.mockClear()
-    rerender(<CanvasGestures slug="wf" bounds={bounds} canvasKey="box-1" onActions={onActions} camera={deps} />)
+    rerender(<CanvasGestures slug="wf" bounds={bounds} canvasKey="box-1" onActions={onActions} onMoves={sink(onActions)} camera={deps} />)
     await flush()
     expect(onActions.mock.calls.flat(2)).toContainEqual(expect.objectContaining({ type: 'cursorLost' }))
     expect(s.tracks[0].stop).not.toHaveBeenCalled()
@@ -554,8 +651,36 @@ describe('CanvasGestures frames', () => {
     expect(el.closest('.gesture-layer')).toBeTruthy()
   })
 
+  it('in moves mode the cursor is the pointer, and pinch cursors are not drawn', async () => {
+    hands = [hand(0.25, 0.5)]
+    const seen: MoveAction[] = []
+    const r = render(
+      <CanvasGestures
+        slug="wf"
+        bounds={bounds}
+        onActions={vi.fn()}
+        onMoves={(m) => void seen.push(...m)}
+        camera={deps}
+      />,
+    )
+    await flush()
+    await answer({ id: 'c1', action: 'start' })
+    await flush()
+    await pump()
+    const pointer = seen.filter((m): m is Extract<MoveAction, { type: 'pointer' }> => m.type === 'pointer').at(-1)!
+    expect(pointer.at).not.toBeNull()
+    const cursors = [...document.querySelectorAll<HTMLElement>('.gesture-cursor')]
+    expect(cursors).toHaveLength(1)
+    expect(cursors[0].style.transform).toBe(`translate(${pointer.at!.x * bounds.width}px, ${pointer.at!.y * bounds.height}px)`)
+    // the pinch cursor (thumb and index midpoint) would sit elsewhere: the fingertip is not it
+    const pc = seen.flatMap((m) => (m.type === 'pinch' ? m.actions : [])).find((a) => a.type === 'cursor') as Extract<GestureAction, { type: 'cursor' }> | undefined
+    expect(pc).toBeDefined() // the canvas was given a pinch cursor...
+    expect(cursors[0].style.transform).not.toBe(`translate(${pc!.x}px, ${pc!.y}px)`) // ...and does not draw it
+    r.unmount()
+  })
+
   it('runs one inference at a time and drops results from a stopped session', async () => {
-    let finish!: (h: TrackerHand[]) => void
+    let finish!: (b: RawBody) => void
     tracker.detect.mockImplementation(() => new Promise((r) => (finish = r)))
     const { onActions } = await startActive()
     await pump()
@@ -566,7 +691,7 @@ describe('CanvasGestures frames', () => {
     await answer({ id: 'c2', action: 'stop' })
     onActions.mockClear()
     await act(async () => {
-      finish([hand(0.5, 0.5)])
+      finish(body([hand(0.5, 0.5)]))
       await vi.advanceTimersByTimeAsync(0)
     })
     expect(onActions.mock.calls.flat(2).filter((a: GestureAction) => a.type === 'cursor')).toEqual([])
@@ -597,15 +722,175 @@ describe('assignHandIds', () => {
   })
 })
 
+describe('CanvasGestures tracking stats', () => {
+  it('test_the_chip_shows_delegate_and_fps', async () => {
+    Object.assign(tracker, { delegate: 'GPU', msPerFrame: 21.4 })
+    hands = [hand(0.5, 0.5)]
+    await startActive()
+    await pump()
+    expect(screen.getByText('Gestures on · GPU · 21 ms')).toBeTruthy() // no rate before a whole window
+    for (let i = 0; i < 80; i++) {
+      await advance(35)
+      await pump()
+    }
+    expect(screen.getByText(/^Gestures on · GPU · (2[6-9]|30) fps · 21 ms$/)).toBeTruthy()
+    // The delegate the tracker ends up on is the one named (a GPU failure falls back to the CPU).
+    tracker.delegate = 'CPU'
+    for (let i = 0; i < 20; i++) {
+      await advance(35)
+      await pump()
+    }
+    expect(screen.getByText(/^Gestures on · CPU · \d+ fps · 21 ms$/)).toBeTruthy()
+  })
+
+  it('the paused chip shows the same delegate and rate', async () => {
+    resumeAtOnce = false
+    Object.assign(tracker, { delegate: 'GPU', msPerFrame: 21.4 })
+    hands = [hand(0.5, 0.5)]
+    await startActive()
+    await pump()
+    expect(screen.getByText('Paused — do your Resume move · GPU · 21 ms')).toBeTruthy()
+    for (let i = 0; i < 80; i++) {
+      await advance(35)
+      await pump()
+    }
+    expect(screen.getByText(/^Paused — do your Resume move · GPU · (2[6-9]|30) fps · 21 ms$/)).toBeTruthy()
+  })
+
+  it('the chip names the closest move and how far it is from its limit', async () => {
+    resumeAtOnce = false
+    hands = [hand(0.5, 0.5)]
+    await startActive()
+    await pump()
+    expect(screen.queryByText(/closest:/)).toBeNull()
+    nearNow = { moveId: 'mr', ratio: 0.93, next: { moveId: 'mp', ratio: 1.02 } }
+    for (let i = 0; i < 10; i++) {
+      await advance(35)
+      await pump()
+    }
+    // a move fires under 1× and when it is under 0.8 of the runner-up: 0.9 against 1.0 is not
+    expect(screen.getByText('closest: mr 0.9× its limit · next: mp 1.0× (a move needs to be under 1.0× and 0.8× of the next)')).toBeTruthy()
+  })
+
+  it('failed detections are not counted as frames', async () => {
+    tracker.delegate = 'GPU'
+    tracker.detect.mockImplementation(() => {
+      throw new Error('WebGL: CONTEXT_LOST_WEBGL')
+    })
+    await startActive()
+    for (let i = 0; i < 80; i++) {
+      await advance(35)
+      await pump()
+    }
+    expect(screen.getByText('Gestures on · GPU')).toBeTruthy() // no "30 fps" from failures
+  })
+
+  it('a tracker whose tracking is lost ends the session as tracker-failed, camera released', async () => {
+    const s = stream(1)
+    deps.getUserMedia.mockResolvedValueOnce(s.stream)
+    tracker.delegate = 'CPU'
+    await startActive()
+    tracker.detect.mockImplementation(() => {
+      throw new TrackingLost('gone')
+    })
+    await pump()
+    expect(screen.getByText(/Hand tracking could not load/)).toBeTruthy()
+    s.tracks.forEach((t) => expect(t.stop).toHaveBeenCalled())
+    expect(detach).toHaveBeenCalled()
+    expect(tracker.close).toHaveBeenCalled()
+  })
+
+  it('test_gpu_then_cpu_dying_ends_the_session_and_the_next_start_is_tracker_failed', async () => {
+    // The real body tracker on fake MediaPipe landmarkers.
+    const made: { kind: string; delegate: Delegate; closed: boolean }[] = []
+    const failing = new Set<Delegate>()
+    let cpuCreates = true
+    const pose: Point[] = Array.from({ length: 33 }, () => ({ x: 0.5, y: 0.5, z: 0, visibility: 0.9 }))
+    const factory: LandmarkerFactory = {
+      pose: async (delegate) => {
+        if (delegate === 'CPU' && !cpuCreates) throw new Error('no CPU')
+        const m = { kind: 'pose', delegate, closed: false }
+        made.push(m)
+        return {
+          detectForVideo: () => {
+            if (failing.has(delegate)) throw new Error('WebGL: CONTEXT_LOST_WEBGL')
+            return { landmarks: [pose], worldLandmarks: [pose] }
+          },
+          close: () => void (m.closed = true),
+        }
+      },
+      hands: async (delegate) => {
+        const m = { kind: 'hands', delegate, closed: false }
+        made.push(m)
+        return { detectForVideo: () => ({ landmarks: [] }), close: () => void (m.closed = true) }
+      },
+    }
+    const loadRuntime = vi.fn(() => loadBodyRuntime('GPU', { factory, report: () => {} }))
+    deps.loadRuntime = loadRuntime
+    deps.loadTracker = vi.fn(async (rt: unknown) => borrowBodyTracker(rt as PageLandmarkers, { report: () => {} }))
+    const s = stream(1)
+    deps.getUserMedia.mockResolvedValueOnce(s.stream)
+    await startActive()
+    await pump()
+    expect(screen.getByText(/^Gestures on · GPU/)).toBeTruthy()
+    // GPU dies after its first frames: three failures in a row switch to the CPU.
+    failing.add('GPU')
+    for (let i = 0; i < 3; i++) {
+      await advance(35)
+      await pump()
+    }
+    await advance(600)
+    await pump()
+    expect(screen.getByText(/^Gestures on · CPU/)).toBeTruthy()
+    // The CPU dies too: the session ends as tracker-failed, camera released.
+    failing.add('CPU')
+    for (let i = 0; i < 3; i++) {
+      await advance(35)
+      await pump()
+    }
+    expect(screen.getByText(/Hand tracking could not load/)).toBeTruthy()
+    s.tracks.forEach((t) => expect(t.stop).toHaveBeenCalled())
+    expect(made.filter((m) => !m.closed)).toEqual([])
+    // The next start does not pretend: tracker-failed, and the camera is never asked.
+    cpuCreates = false
+    deps.getUserMedia.mockClear()
+    await advance(1000)
+    await answer({ id: 'c2', action: 'start' })
+    await flush()
+    expect(acks.at(-1)).toMatchObject({ id: 'c2', status: expect.stringMatching(/fail/) })
+    expect(deps.getUserMedia).not.toHaveBeenCalled()
+    expect(screen.queryByText(/^Gestures on/)).toBeNull()
+  })
+
+  it('passes every body frame to onBody, empty ones from the watchdog included', async () => {
+    const { renderHook } = await import('@testing-library/react')
+    const { useCameraGestures } = await import('../gestures/useCameraGestures')
+    const onBody = vi.fn()
+    hands = [hand(0.5, 0.5)]
+    const h = renderHook(() => useCameraGestures({ onFrame: () => {}, onReset: () => {}, onBody, deps }))
+    await act(async () => {
+      await h.result.current.start()
+    })
+    await pump()
+    expect(onBody).toHaveBeenCalledTimes(1)
+    const f = onBody.mock.calls[0][0]
+    expect(f.hands).toHaveLength(1)
+    expect(f.hands[0].pts).toBeInstanceOf(Float32Array)
+    await advance(2000)
+    expect(onBody.mock.calls.at(-1)![0]).toMatchObject({ pose: null, world: null, hands: [] })
+    h.unmount()
+  })
+})
+
 describe('CanvasGestures final fix wave', () => {
   it('loads hand tracking before it asks for the camera', async () => {
-    let ready!: (t: HandTracker) => void
+    let ready!: (t: CameraTracker) => void
     deps.loadTracker.mockImplementationOnce(() => new Promise((r) => (ready = r)))
     mount()
     await flush()
     await answer({ id: 'c1', action: 'start' })
     expect(deps.loadRuntime).toHaveBeenCalledTimes(1)
-    expect(screen.getByText('Loading hand tracking…')).toBeTruthy()
+    expect(screen.getByText('Loading body and hand tracking…')).toBeTruthy()
     expect(deps.getUserMedia).not.toHaveBeenCalled()
     await advance(1000)
     expect(polls[0].session).toBe('starting')
@@ -618,7 +903,7 @@ describe('CanvasGestures final fix wave', () => {
   })
 
   it('a prompt shown after the tracker loaded is still reported to the phone', async () => {
-    let ready!: (t: HandTracker) => void
+    let ready!: (t: CameraTracker) => void
     deps.loadTracker.mockImplementationOnce(() => new Promise((r) => (ready = r)))
     deps.getUserMedia.mockImplementationOnce(() => new Promise(() => {}))
     deps.cameraPermission = async () => 'prompt'
@@ -635,7 +920,7 @@ describe('CanvasGestures final fix wave', () => {
   })
 
   it('a tracker slower than the wait tells the phone so, and the camera never turns on for it', async () => {
-    let ready!: (t: HandTracker) => void
+    let ready!: (t: CameraTracker) => void
     deps.loadTracker.mockImplementationOnce(() => new Promise((r) => (ready = r)))
     mount()
     await flush()
@@ -726,13 +1011,13 @@ describe('CanvasGestures final fix wave', () => {
     deps.loadTracker.mockImplementationOnce(() => new Promise(() => {}))
     await advance(1000)
     await answer({ id: 'c2', action: 'start' })
-    expect(screen.getByText('Loading hand tracking…')).toBeTruthy()
+    expect(screen.getByText('Loading body and hand tracking…')).toBeTruthy()
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
       await vi.advanceTimersByTimeAsync(0)
     })
     expect(acks.at(-1)).toMatchObject({ id: 'c2', status: 'stopped' })
-    expect(screen.queryByText('Loading hand tracking…')).toBeNull()
+    expect(screen.queryByText('Loading body and hand tracking…')).toBeNull()
   })
 
   it('Stop after a voice stop sends no second answer', async () => {

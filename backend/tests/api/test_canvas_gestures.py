@@ -13,7 +13,7 @@ from app.api.canvas_gestures import (
     GestureRefused,
     parse_gesture_command,
 )
-from conftest import RemoteClient
+from conftest import RemoteClient, link_pause_and_resume
 
 TAB_A = "tab-aaaaaaaaaaaaaaaa"
 TAB_B = "tab-bbbbbbbbbbbbbbbb"
@@ -349,6 +349,20 @@ async def test_an_existing_lease_keeps_the_brokers_session(broker):
     assert await task == "stopped"
 
 
+async def test_a_camera_started_on_the_desktop_is_reached_by_stop(broker):
+    """The canvas's own Start button turns the camera on with no command: the tab's polls say so,
+    and a voice stop then reaches it rather than finding only idle tabs."""
+    broker.poll("flow", TAB_A, None)
+    broker.poll("flow", TAB_B, None)
+    broker.poll("flow", TAB_A, None, session="active")
+    task, stop = await _dispatch_until_queued(broker, "flow", "stop")
+    broker.ack("flow", TAB_A, None, stop["id"], "stopped")
+    assert await task == "stopped"
+    # and once its camera is off again, a poll says idle and a start goes nowhere ambiguous
+    broker.poll("flow", TAB_A, None, session="idle")
+    assert broker._tabs[("flow", TAB_A)].session == "idle"
+
+
 async def test_stop_goes_to_every_holder(broker):
     broker.poll("flow", TAB_A, None, session="active")
     broker.poll("flow", TAB_B, None, session="starting")
@@ -442,6 +456,8 @@ def test_disconnect_route(client):
 
 def test_ack_route_answers_a_dispatch(client):
     """A dispatch on the app's loop, answered through the HTTP poll and ack."""
+
+    link_pause_and_resume(client)
     broker = client.app.state.canvas_gestures
     _poll(client)
     out = {}
@@ -534,3 +550,168 @@ def test_access_log_filter_is_installed_once(client):
     create_app(client.app.state.settings)
     access = logging.getLogger("uvicorn.access")
     assert sum(type(f).__name__ == "QuietGesturePolls" for f in access.filters) == 1
+
+
+# --- Pause and Resume must be linked (body-moves plan, Task 1) ----------------------------------
+
+
+async def test_the_broker_refuses_a_start_while_not_ready(broker):
+    from app.api.canvas_gestures import NOT_READY
+
+    broker.ready = lambda: False
+    broker.poll("flow", TAB_A, None)
+    with pytest.raises(GestureRefused) as e:
+        await broker.dispatch("flow", "start")
+    assert (e.value.status_code, e.value.detail) == (409, NOT_READY)
+    assert broker.poll("flow", TAB_A, None) is None  # nothing was queued
+    task, cmd = await _dispatch_until_queued(broker, "flow", "stop")  # a stop still goes out
+    broker.ack("flow", TAB_A, None, cmd["id"], "stopped")
+    assert await task == "stopped"
+
+
+def test_start_is_refused_until_pause_and_resume_are_linked(client):
+    from app.api.canvas_gestures import NOT_READY
+    from test_voice_api import FakeTranscriber
+    from test_voice_api import _clip as voice_clip
+
+    assert NOT_READY == "Set Pause and Resume moves in Settings → Moves first."
+    _poll(client)
+    client.app.state.transcriber = FakeTranscriber("start gestures")
+    r = client.post("/api/workflows/flow/operator/voice", files=voice_clip())
+    assert r.status_code == 409 and r.json()["detail"] == NOT_READY
+    assert _poll(client).json()["command"] is None
+    client.app.state.transcriber = FakeTranscriber("stop gestures")  # a stop still reaches the tab
+    out = {}
+    t = threading.Thread(target=lambda: out.update(r=client.post("/api/workflows/flow/operator/voice",
+                                                                 files=voice_clip())))
+    t.start()
+    cmd = None
+    end = time.monotonic() + 5
+    while cmd is None and time.monotonic() < end:
+        cmd = _poll(client).json()["command"]
+    assert cmd and cmd["action"] == "stop"
+    assert _ack(client, cmd["id"], "stopped").status_code == 204
+    t.join(5)
+    assert out["r"].status_code == 200 and out["r"].json()["gesture"]["status"] == "stopped"
+    # Pause alone is not enough; Pause and Resume are.
+    moves = link_pause_and_resume(client, resume=False)
+    assert not client.app.state.moves.ready("desktop")
+    assert client.put("/api/moves/links/desktop/resume", json={"move_id": moves[0]}).status_code == 204
+    assert client.app.state.moves.ready("desktop")
+    assert client.app.state.canvas_gestures.ready()
+
+
+async def test_stop_all_stops_every_holder_everywhere(broker):
+    broker.poll("flow", TAB_A, None, session="active")
+    broker.poll("other", TAB_B, None, session="starting")
+    broker.poll("flow", "tab-cccccccccccccccc", None)  # idle: gets nothing
+    broker.poll("third", "tab-dddddddddddddddd", None)  # idle and alone: gets nothing either
+    broker.stop_all()
+    got = {}
+    for _ in range(100):
+        await asyncio.sleep(0)
+        for slug, tab in (("flow", TAB_A), ("other", TAB_B)):
+            if tab not in got and (cmd := broker.poll(slug, tab, None)) is not None:
+                got[tab] = (slug, cmd)
+        if len(got) == 2:
+            break
+    assert {c["action"] for _, c in got.values()} == {"stop"}
+    assert broker.poll("flow", "tab-cccccccccccccccc", None) is None
+    assert broker.poll("third", "tab-dddddddddddddddd", None) is None
+    for tab, (slug, cmd) in got.items():
+        broker.ack(slug, tab, None, cmd["id"], "stopped")
+    await asyncio.sleep(0.01)
+
+
+async def test_stop_all_says_why_and_a_voice_stop_does_not(broker):
+    broker.poll("flow", TAB_A, None, session="active")
+    broker.stop_all()
+    cmd = None
+    for _ in range(100):
+        await asyncio.sleep(0)
+        if (cmd := broker.poll("flow", TAB_A, None)) is not None:
+            break
+    assert cmd is not None and cmd["action"] == "stop" and cmd["reason"] == "unready"
+    broker.ack("flow", TAB_A, None, cmd["id"], "stopped")
+    await asyncio.sleep(0.01)
+    voice = asyncio.create_task(broker.dispatch("flow", "stop"))
+    got = None
+    for _ in range(100):
+        await asyncio.sleep(0)
+        if (got := broker.poll("flow", TAB_A, None)) is not None:
+            break
+    assert got is not None and "reason" not in got
+    broker.ack("flow", TAB_A, None, got["id"], "stopped")
+    await voice
+
+
+async def test_stop_all_without_a_running_session_sends_nothing(broker):
+    broker.poll("flow", TAB_A, None)
+    broker.stop_all()
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert broker.poll("flow", TAB_A, None) is None
+
+
+def _stop_reaches(client, change) -> None:
+    """With the tab's camera on, `change()` (a Moves request) makes the broker send it a stop."""
+    assert client.post(f"/api/workflows/flow/canvas-gestures/{TAB_A}/poll",
+                       json={"session": "active"}).status_code == 200
+    assert change().status_code == 204
+    cmd = None
+    end = time.monotonic() + 5
+    while cmd is None and time.monotonic() < end:
+        cmd = client.post(f"/api/workflows/flow/canvas-gestures/{TAB_A}/poll",
+                          json={"session": "active"}).json()["command"]
+    assert cmd and cmd["action"] == "stop"
+    assert _ack(client, cmd["id"], "stopped").status_code == 204
+    assert client.post(f"/api/workflows/flow/canvas-gestures/{TAB_A}/disconnect").status_code == 204
+
+
+def test_unlinking_pause_or_resume_stops_a_running_session(client):
+
+    pause, resume = link_pause_and_resume(client)
+    _stop_reaches(client, lambda: client.put("/api/moves/links/desktop/pause", json={"move_id": None}))
+    assert not client.app.state.moves.ready("desktop")
+    _, resume = link_pause_and_resume(client)
+    _stop_reaches(client, lambda: client.delete(f"/api/moves/{resume}"))
+    assert not client.app.state.moves.ready("desktop")
+
+
+def test_relinking_or_other_functions_do_not_stop_a_session(client):
+
+    pause, resume = link_pause_and_resume(client)
+    assert client.post(f"/api/workflows/flow/canvas-gestures/{TAB_A}/poll",
+                       json={"session": "active"}).status_code == 200
+    assert client.put("/api/moves/links/desktop/pause", json={"move_id": resume}).status_code == 204
+    assert client.put("/api/moves/links/desktop/zoom", json={"move_id": pause}).status_code == 204
+    assert client.put("/api/moves/links/desktop/zoom", json={"move_id": None}).status_code == 204
+    # stop_all would have queued its stop before the request answered: nothing is in flight or waiting.
+    broker = client.app.state.canvas_gestures
+    assert not broker._stopping and broker.waiting("flow", TAB_A) is None
+
+
+async def test_a_voice_stop_reaches_the_tab_a_move_carried_to_another_workflow(broker):
+    # Gestures started on A; a change_workflow move carried the tab to B (it leaves A and polls B
+    # with its camera on). The phone still says "stop gestures" on A, which has no holder now.
+    broker.poll("flow-a", TAB_A, None, session="active")
+    broker.disconnect("flow-a", TAB_A, None)
+    broker.poll("flow-b", TAB_A, None, session="active")
+    broker.poll("flow-c", TAB_B, None)  # idle elsewhere: gets nothing
+    voice = asyncio.create_task(broker.dispatch("flow-a", "stop"))
+    got = None
+    for _ in range(100):
+        await asyncio.sleep(0)
+        if (got := broker.poll("flow-b", TAB_A, None)) is not None:
+            break
+    assert got is not None and got["action"] == "stop"
+    assert broker.poll("flow-c", TAB_B, None) is None
+    broker.ack("flow-b", TAB_A, None, got["id"], "stopped")
+    assert await voice == "stopped"
+
+
+async def test_a_voice_stop_with_nothing_running_anywhere_is_still_no_tab(broker):
+    broker.poll("flow-b", TAB_A, None)  # idle on another workflow
+    with pytest.raises(GestureRefused) as e:
+        await broker.dispatch("flow-a", "stop")
+    assert e.value.detail == NO_TAB

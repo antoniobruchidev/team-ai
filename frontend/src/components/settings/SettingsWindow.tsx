@@ -9,9 +9,10 @@ import { ServicesTab } from './ServicesTab'
 import { PackagesTab } from './PackagesTab'
 import { DeployedTab } from './DeployedTab'
 import { DevicesTab } from './DevicesTab'
+import { MovesTab } from './MovesTab'
 import { WebhooksTab } from './WebhooksTab'
 
-export type SettingsTab = 'models' | 'services' | 'agents' | 'webhooks' | 'packages' | 'deployed' | 'devices' | 'telegram' | 'github' | 'routine' | 'codespaces'
+export type SettingsTab = 'models' | 'services' | 'agents' | 'webhooks' | 'packages' | 'deployed' | 'devices' | 'moves' | 'telegram' | 'github' | 'routine' | 'codespaces'
 
 const TABS: { id: SettingsTab; label: string }[] = [
   { id: 'models', label: 'Models' },
@@ -21,6 +22,7 @@ const TABS: { id: SettingsTab; label: string }[] = [
   { id: 'packages', label: 'Packages' },
   { id: 'deployed', label: 'Deployed' },
   { id: 'devices', label: 'Devices' },
+  { id: 'moves', label: 'Moves' },
   { id: 'telegram', label: 'Telegram' },
   { id: 'github', label: 'GitHub' },
   { id: 'routine', label: 'Routine' },
@@ -97,6 +99,7 @@ export function SettingsWindow({ onClose, initialTab }: { onClose: () => void; i
           {tab === 'packages' && <PackagesTab />}
           {tab === 'deployed' && <DeployedTab />}
           {tab === 'devices' && <DevicesTab />}
+          {tab === 'moves' && <MovesTab />}
           {tab === 'telegram' && <TelegramPanel onClose={onClose} />}
           {tab === 'github' && <GitHubPanel onClose={onClose} />}
           {tab === 'routine' && <RoutinePanel onClose={onClose} />}

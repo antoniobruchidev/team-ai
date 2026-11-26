@@ -571,6 +571,8 @@ export type GestureSession = 'idle' | 'starting' | 'active'
 export interface GestureCommand {
   id: string
   action: GestureVerb
+  /** Why a stop was sent when the owner did not ask: Pause or Resume was unlinked. */
+  reason?: 'unready'
 }
 
 const gestureBase = (slug: string, tab: string) => `/api/workflows/${enc(slug)}/canvas-gestures/${enc(tab)}`
@@ -595,4 +597,57 @@ export const gesturesApi = {
     if (leaving && typeof navigator.sendBeacon === 'function' && navigator.sendBeacon(url)) return
     void fetch(url, { method: 'POST', keepalive: true }).catch(() => undefined)
   },
+}
+
+/** One recorded frame of a move, as the backend stores it (flat arrays; null when not seen). */
+export interface MoveFrameData {
+  t: number
+  pose: number[] | null
+  world: number[] | null
+  hands: { id?: string; side: 'left' | 'right'; pts: number[] }[]
+}
+export interface MoveExampleData {
+  frames: MoveFrameData[]
+  /** The camera image's width over height when it was recorded. */
+  aspect?: number
+}
+export type MovePlace = 'desktop' | 'mobile'
+export interface MoveSummary {
+  id: string
+  name: string
+  place: 'desktop' | 'mobile'
+  /** Seconds since the epoch, as the backend's clock gives it. */
+  created_at: number
+  example_count: number
+}
+/** One canvas function a move can be linked to, in the backend's order. */
+export interface MoveFunction {
+  id: string
+  kind: 'trigger' | 'continuous'
+}
+export interface MoveList {
+  functions: MoveFunction[]
+  moves: MoveSummary[]
+  links: Record<'desktop' | 'mobile', Record<string, string>>
+  idle: Record<'desktop' | 'mobile', boolean>
+}
+
+/** The body moves the owner taught: read side (the canvas builds its matcher from these). */
+export const movesApi = {
+  list: () => request<MoveList>('GET', '/api/moves'),
+  get: (id: string) => request<MoveSummary & { examples: MoveExampleData[] }>('GET', `/api/moves/${enc(id)}`),
+  /** The place's idle recording, or null when it has none. */
+  idle: async (place: 'desktop' | 'mobile'): Promise<MoveExampleData | null> =>
+    (await request<{ example: MoveExampleData | null }>('GET', `/api/moves/idle/${place}`)).example ?? null,
+  /** Saves a taught move (5 to 10 examples of numbers); the answer is its summary. */
+  create: (name: string, place: MovePlace, examples: MoveExampleData[]) =>
+    request<MoveSummary>('POST', '/api/moves', { name, place, examples }),
+  /** Deletes the move and every link to it. */
+  remove: (id: string) => request<void>('DELETE', `/api/moves/${enc(id)}`),
+  /** Links the function to a move at the place, or unlinks it with null. */
+  link: (place: MovePlace, fn: string, moveId: string | null) =>
+    request<void>('PUT', `/api/moves/links/${place}/${enc(fn)}`, { move_id: moveId }),
+  /** Stores the place's idle ("ordinary movement") recording, or clears it with null. */
+  setIdle: (place: MovePlace, example: MoveExampleData | null) =>
+    request<void>('PUT', `/api/moves/idle/${place}`, { example }),
 }

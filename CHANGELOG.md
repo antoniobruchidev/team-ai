@@ -8,10 +8,15 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Added
 
+- Teach TeamAI your own body moves in Settings → Moves and link them to canvas actions; they run on the GPU.
 - Say "start gestures" on the phone to work the desktop canvas with your hands
   in front of the webcam: pinch to select, pinch twice to open, pinch and move
   to drag, pinch with both hands to zoom. "Stop gestures", or Stop on the
   computer, turns the camera off.
+- A Start gestures button on the canvas, where Stop is, turns gestures on from
+  the computer without the phone.
+- Undo on the canvas: a button beside Centre on focus, Ctrl+Z, or a move you
+  link to Undo takes back the last change you made there.
 - The Operator can hand you a command it can't run itself (sudo, an interactive
   build): it opens in a terminal window and runs as you only when you press
   Enter. Off unless HARNESS_SHELL_HANDOFF=1.

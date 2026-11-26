@@ -1,23 +1,40 @@
 /**
  * The desktop webcam and the local hand tracker, for CanvasGestures.
  *
- * Everything stays in the browser: frames go from the camera to MediaPipe's Hand Landmarker
- * (served from this origin, CPU delegate) and only hand positions come out. Each start() opens a
+ * Everything stays in the browser: frames go from the camera to MediaPipe's Pose and Hand
+ * Landmarkers (served from this origin, GPU delegate first, CPU fallback: moves/bodyTracker) and
+ * only body and hand positions come out. Each start() opens a
  * session: it loads hand tracking first (the runtime once per page, then a tracker) and only then
  * asks for the camera, so the camera light never comes on for a tracker that cannot run. A tracker
  * not ready within TRACKER_LOAD_MS ends that start ('tracker-slow'; the load goes on in the
- * background for the next start), one that fails ends it as 'tracker-failed'. stop(), a failed
+ * background for the next start), one that fails ends it as 'tracker-failed'; so does a tracker
+ * whose tracking dies mid-session (TrackingLost: GPU and CPU both failed), camera released. stop(), a failed
  * start and unmount close the session. Anything that resolves for a closed session
  * (a late permission, a late model load, a late inference) is released and ignored, so a camera
  * permission granted after "stop gestures" still has every one of its tracks stopped.
  *
  * Output: onFrame gets one TrackedFrame per processed video frame (zero hands included), with hand
  * ids kept by nearest neighbour, x already mirrored once, and both axes normalized to 0..1 of the
- * usable camera area. No smoothing here: the recognizer smooths. A watchdog sends an empty frame
- * when no tracker result has arrived for TRACKING_LOSS_MS. onReset is called whenever the session
- * closes, so the caller can reset its recognizer.
+ * usable camera area. onBody gets the same frame's BodyFrame (pose, world, hands with the same
+ * ids). No smoothing here: the recognizer smooths. A watchdog sends an empty frame (to both) when
+ * no tracker result has arrived for TRACKING_LOSS_MS. onReset is called whenever the session
+ * closes, so the caller can reset its recognizer. `stats` gives the frame rate over the last
+ * FPS_WINDOW_MS and the delegate in use, for the chip.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  borrowBodyTracker,
+  createFrameBuilder,
+  emptyBodyFrame,
+  loadBodyRuntime,
+  RateMeter,
+  TrackingLost,
+  type BodyFrame,
+  type Delegate,
+  type PageLandmarkers,
+  type RawBody,
+} from '../moves/bodyTracker'
+import type { TrackedFrame } from './hands'
 import { TRACKING_LOSS_MS } from './recognizer'
 
 export type CameraStatus =
@@ -34,30 +51,31 @@ export type CameraStatus =
   /** Hand tracking was not ready within TRACKER_LOAD_MS; the camera was never asked. */
   | 'tracker-slow'
 
-/** One hand as the tracker reports it: 21 landmarks in normalized image coordinates (unmirrored). */
-export interface TrackerHand {
-  landmarks: { x: number; y: number }[]
-}
+export { assignHandIds, CAMERA_MARGIN, measureHand } from './hands'
+export type { TrackedFrame, TrackedHand, TrackerHand } from './hands'
 
-export interface HandTracker {
+/** A session's tracker: body and hands of one video frame, before mirroring. */
+export interface CameraTracker {
   /** One inference on the current video frame; `t` is a strictly increasing ms timestamp. */
-  detect(video: HTMLVideoElement, t: number): TrackerHand[] | Promise<TrackerHand[]>
-  /** Frees the model. */
+  detect(video: HTMLVideoElement, t: number): RawBody | Promise<RawBody>
+  /** Ends the session's use of the model. */
   close(): void
+  /** The delegate it runs on, when it can say (it may change once, GPU to CPU). */
+  readonly delegate?: Delegate
+  /** Average detection time in ms over the last couple of seconds, when it can say. */
+  readonly msPerFrame?: number | null
 }
 
-/** A hand in a tracked frame: id by spatial continuity, mirrored, 0..1 of the usable camera area. */
-export interface TrackedHand {
-  id: string
-  x: number
-  y: number
-  /** Thumb-tip to index-tip distance over palm size. */
-  pinch: number
-}
-
-export interface TrackedFrame {
-  t: number
-  hands: TrackedHand[]
+/** Tracking speed for the chip: frames per second over the last FPS_WINDOW_MS (0 until a whole
+ *  window has been seen) and the delegate in use. */
+export interface TrackingStats {
+  fps: number
+  delegate: Delegate | null
+  /** Average detection time per frame in ms (rounded), null when unknown. */
+  msPerFrame: number | null
+  /** Frames per second the camera delivers, tracked or dropped (0 until a whole window is seen):
+   *  beside `fps`, it says whether the camera or the tracking is the slow part. */
+  cameraFps: number
 }
 
 /** What the hook needs from the browser; tests inject fakes. */
@@ -67,7 +85,7 @@ export interface CameraDeps {
    *  cached; a failed load is tried again on the next start. */
   loadRuntime: () => Promise<unknown>
   /** A tracker for one session, from the loaded runtime. */
-  loadTracker: (runtime: unknown) => Promise<HandTracker>
+  loadTracker: (runtime: unknown) => Promise<CameraTracker>
   /** Plays the stream in a (detached) video element; detach() clears it. */
   attachVideo: (stream: MediaStream) => Promise<{ video: HTMLVideoElement; detach: () => void }>
   /** Calls `cb` once at the next video frame; returns a cancel. */
@@ -82,88 +100,17 @@ export const PROMPT_ACK_MS = 1000
 /** How long hand tracking may take to load before a start gives up: the phone waits 8 s for an
  *  answer, and the command can take a poll interval to arrive. */
 export const TRACKER_LOAD_MS = 5000
-/** The outer fraction of the camera image on each side that maps outside the canvas. */
-export const CAMERA_MARGIN = 0.1
 const WATCHDOG_MS = 50
 
-export const MODEL_URL = '/assets/gestures/hand_landmarker.task'
-export const WASM_URL = '/assets/gestures/wasm'
-
-// Landmark indices (MediaPipe hand model).
-const WRIST = 0
-const THUMB_TIP = 4
-const INDEX_TIP = 8
-const MIDDLE_MCP = 9
-
-const clamp01 = (v: number) => Math.min(1, Math.max(0, v))
-
-/** The pointer (between thumb and index tips, mirrored once) and the pinch ratio of one hand. */
-export function measureHand(h: TrackerHand, aspect: number): { x: number; y: number; pinch: number } | null {
-  const lm = h.landmarks
-  if (lm.length <= MIDDLE_MCP) return null
-  const d = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot((a.x - b.x) * aspect, a.y - b.y)
-  const palm = d(lm[WRIST], lm[MIDDLE_MCP])
-  if (!(palm > 0)) return null
-  const px = (lm[THUMB_TIP].x + lm[INDEX_TIP].x) / 2
-  const py = (lm[THUMB_TIP].y + lm[INDEX_TIP].y) / 2
-  const span = 1 - 2 * CAMERA_MARGIN
-  return {
-    x: clamp01((1 - px - CAMERA_MARGIN) / span),
-    y: clamp01((py - CAMERA_MARGIN) / span),
-    pinch: d(lm[THUMB_TIP], lm[INDEX_TIP]) / palm,
-  }
-}
-
-/**
- * Gives each hand the id of the nearest hand in the previous frame (closest pairs first), and a
- * fresh id when there is none left. Never uses handedness or result order.
- */
-export function assignHandIds<T extends { x: number; y: number }>(
-  prev: readonly { id: string; x: number; y: number }[],
-  hands: readonly T[],
-  nextId: () => string,
-): (T & { id: string })[] {
-  const pairs: { i: number; j: number; d: number }[] = []
-  hands.forEach((h, i) => prev.forEach((p, j) => pairs.push({ i, j, d: Math.hypot(h.x - p.x, h.y - p.y) })))
-  pairs.sort((a, b) => a.d - b.d)
-  const ids: (string | undefined)[] = hands.map(() => undefined)
-  const used = new Set<number>()
-  for (const { i, j } of pairs) {
-    if (ids[i] !== undefined || used.has(j)) continue
-    ids[i] = prev[j].id
-    used.add(j)
-  }
-  return hands.map((h, i) => ({ ...h, id: ids[i] ?? nextId() }))
-}
+export { HAND_MODEL_URL as MODEL_URL, WASM_URL } from '../moves/bodyTracker'
+/** How often the chip's frame rate may change. */
+const STATS_MS = 500
 
 // ---- browser defaults -------------------------------------------------------------------------
 
-type Landmarker = import('@mediapipe/tasks-vision').HandLandmarker
-
-/**
- * The page's one Hand Landmarker. Every HandLandmarker.createFromOptions appends MediaPipe's WASM
- * loader <script> to the page and compiles a fresh module, so the landmarker is made once and kept
- * for the page's life; a session only borrows it (its close() frees nothing), and the camera is
- * still released on every stop. detectForVideo timestamps keep increasing across sessions: they
- * come from performance.now().
- */
-async function loadMediaPipe(): Promise<Landmarker> {
-  const { FilesetResolver, HandLandmarker } = await import('@mediapipe/tasks-vision')
-  const fileset = await FilesetResolver.forVisionTasks(WASM_URL)
-  return HandLandmarker.createFromOptions(fileset, {
-    baseOptions: { modelAssetPath: MODEL_URL, delegate: 'CPU' },
-    runningMode: 'VIDEO',
-    numHands: 2,
-  })
-}
-
-async function borrowLandmarker(runtime: unknown): Promise<HandTracker> {
-  const marker = runtime as Landmarker
-  return {
-    detect: (video, t) => marker.detectForVideo(video, t).landmarks.map((landmarks) => ({ landmarks })),
-    close: () => undefined,
-  }
-}
+/** The page's body landmarkers (pose and hands, GPU first): see moves/bodyTracker. */
+const loadBodyLandmarkers = (): Promise<unknown> => loadBodyRuntime('GPU')
+const borrowBody = async (runtime: unknown): Promise<CameraTracker> => borrowBodyTracker(runtime as PageLandmarkers)
 
 /** Loaded runtimes, by loader: one load per page (a failed one is forgotten, to be tried again). */
 const runtimes = new WeakMap<() => Promise<unknown>, Promise<unknown>>()
@@ -180,6 +127,12 @@ function runtimeOf(load: () => Promise<unknown>): Promise<unknown> {
     runtimes.set(load, p)
   }
   return p
+}
+
+/** Forgets a loaded runtime, if it is still the one cached for `load`. */
+function forgetRuntime(load: () => Promise<unknown>, rt: unknown) {
+  const p = runtimes.get(load)
+  if (p) void p.then((cur) => cur === rt && runtimes.get(load) === p && runtimes.delete(load), () => undefined)
 }
 
 /** Plays the stream in a video kept in the DOM but invisible: a detached or display:none video may
@@ -230,8 +183,8 @@ const browserDeps: CameraDeps = {
     if (!navigator.mediaDevices?.getUserMedia) return Promise.reject(new DOMException('no camera API', INSECURE))
     return navigator.mediaDevices.getUserMedia(c)
   },
-  loadRuntime: loadMediaPipe,
-  loadTracker: borrowLandmarker,
+  loadRuntime: loadBodyLandmarkers,
+  loadTracker: borrowBody,
   attachVideo,
   requestFrame,
   now: () => performance.now(),
@@ -251,6 +204,10 @@ const VIDEO_ONLY: MediaStreamConstraints = {
 
 const INSECURE = 'InsecureContextError'
 
+const NO_STATS: TrackingStats = { fps: 0, delegate: null, msPerFrame: null, cameraFps: 0 }
+/** A frame the tracker could not read: no body, no hands. */
+const NOTHING: RawBody = { pose: null, world: null, hands: [] }
+
 /** A refused camera: permission (the owner can allow it), an insecure page, or no usable camera. */
 function failureStatus(e: unknown): CameraStatus {
   const name = e instanceof DOMException || e instanceof Error ? e.name : ''
@@ -268,8 +225,10 @@ export interface StartOptions {
 interface Session {
   token: number
   stream?: MediaStream
-  tracker?: HandTracker
+  tracker?: CameraTracker
   detach?: () => void
+  /** The playing (hidden) video, for a live view that draws it. */
+  video?: HTMLVideoElement
   cancelFrame?: () => void
   watchdog?: ReturnType<typeof setInterval>
 }
@@ -284,16 +243,19 @@ const release = (s: Session) => {
   } catch {
     // a model that failed half way may throw on close: it is gone either way
   }
-  s.cancelFrame = s.watchdog = s.detach = s.stream = s.tracker = undefined
+  s.cancelFrame = s.watchdog = s.detach = s.stream = s.tracker = s.video = undefined
 }
 
 export function useCameraGestures({
   onFrame,
   onReset,
+  onBody,
   deps,
 }: {
   onFrame: (frame: TrackedFrame) => void
   onReset: () => void
+  /** Every frame's body and hands (empty ones from the watchdog included), for the moves. */
+  onBody?: (frame: BodyFrame) => void
   /** Browser pieces to replace (tests). */
   deps?: Partial<CameraDeps>
 }): {
@@ -305,6 +267,10 @@ export function useCameraGestures({
   current: () => CameraStatus
   /** The browser's camera permission state, or null when it cannot say. */
   permission: () => Promise<PermissionState | null>
+  /** Tracking speed and delegate of the active session (0 and null otherwise). */
+  stats: TrackingStats
+  /** The active session's video, to draw on screen (never stored); null without one. */
+  video: () => HTMLVideoElement | null
 } {
   const [status, setStatusState] = useState<CameraStatus>('idle')
   const statusRef = useRef<CameraStatus>('idle')
@@ -312,15 +278,21 @@ export function useCameraGestures({
   const tokens = useRef(0)
   const inflight = useRef<Promise<CameraStatus> | null>(null)
   const requestCbs = useRef<(() => void)[]>([])
-  const cb = useRef({ onFrame, onReset, deps })
+  const [stats, setStatsState] = useState<TrackingStats>(NO_STATS)
+  const statsRef = useRef<TrackingStats>(NO_STATS)
+  const cb = useRef({ onFrame, onReset, onBody, deps })
   useEffect(() => {
-    cb.current = { onFrame, onReset, deps }
+    cb.current = { onFrame, onReset, onBody, deps }
   })
   const d = useCallback((): CameraDeps => ({ ...browserDeps, ...cb.current.deps }), [])
 
   const setStatus = useCallback((s: CameraStatus) => {
     statusRef.current = s
     setStatusState(s)
+  }, [])
+  const setStats = useCallback((s: TrackingStats) => {
+    statsRef.current = s
+    setStatsState(s)
   }, [])
 
   /** Closes the session (if any) and invalidates everything still pending for it. */
@@ -332,8 +304,9 @@ export function useCameraGestures({
     session.current = null
     if (s) release(s)
     setStatus(next)
+    setStats(NO_STATS)
     cb.current.onReset()
-  }, [setStatus])
+  }, [setStatus, setStats])
 
   const stop = useCallback(() => close('idle'), [close])
 
@@ -344,38 +317,61 @@ export function useCameraGestures({
       let lastT = -Infinity
       let lastEmitted = -Infinity
       let lastResult = now()
-      let prev: TrackedHand[] = []
-      let ids = 0
+      let lastStats = -Infinity
+      const builder = createFrameBuilder()
+      const meter = new RateMeter()
+      const camMeter = new RateMeter()
       const live = () => session.current === s && s.token === tokens.current
-      const emit = (frame: TrackedFrame) => {
+      const showStats = (t: number) => {
+        const fps = Math.round(meter.rate(t) ?? 0)
+        const cameraFps = Math.round(camMeter.rate(t) ?? 0)
+        const delegate = s.tracker?.delegate ?? null
+        const ms = s.tracker?.msPerFrame
+        const msPerFrame = ms === null || ms === undefined ? null : Math.round(ms)
+        const cur = statsRef.current
+        if (cur.fps === fps && cur.delegate === delegate && cur.msPerFrame === msPerFrame && cur.cameraFps === cameraFps) return
+        if (cur.delegate === delegate && t - lastStats < STATS_MS) return
+        lastStats = t
+        setStats({ fps, delegate, msPerFrame, cameraFps })
+      }
+      const emit = (frame: TrackedFrame, body: BodyFrame) => {
         lastResult = frame.t
         lastEmitted = frame.t
         cb.current.onFrame(frame)
+        cb.current.onBody?.(body)
       }
       const tick = () => {
         s.cancelFrame = undefined
         if (!live()) return
         s.cancelFrame = next(video, tick)
+        camMeter.push(now())
         if (busy || !s.tracker) return // one inference at a time: this frame is dropped
         const t = Math.max(now(), lastT + 1)
         lastT = t
         busy = true
-        let out: TrackerHand[] | Promise<TrackerHand[]>
+        let out: RawBody | Promise<RawBody>
         try {
           out = s.tracker.detect(video, t)
-        } catch {
-          out = []
+        } catch (e) {
+          out = Promise.reject(e)
         }
+        let ok = true
         void Promise.resolve(out)
-          .catch(() => [] as TrackerHand[])
+          .catch((e: unknown) => {
+            ok = false
+            if (e instanceof TrackingLost && live()) close('tracker-failed') // both delegates gone
+            return NOTHING
+          })
           .then((result) => {
             busy = false
             if (!live()) return // a result from a closed session
             if (t <= lastEmitted) return // the watchdog already reported a later moment: stale
             const aspect = video.videoWidth && video.videoHeight ? video.videoWidth / video.videoHeight : 4 / 3
-            const measured = result.flatMap((h) => measureHand(h, aspect) ?? [])
-            prev = assignHandIds(prev, measured, () => `h${++ids}`)
-            emit({ t, hands: prev })
+            // The #48 path: measureHand and assignHandIds on the tracker's hand landmarks.
+            const { tracked, body } = builder.build(t, result, aspect)
+            if (ok) meter.push(t) // a failed detection is no frame for the rate
+            emit(tracked, body)
+            showStats(t)
           })
       }
       s.cancelFrame = next(video, tick)
@@ -383,12 +379,14 @@ export function useCameraGestures({
         if (!live()) return
         const t = now()
         if (t - lastResult >= TRACKING_LOSS_MS) {
-          prev = []
-          emit({ t, hands: [] })
+          builder.reset()
+          emit({ t, hands: [] }, emptyBodyFrame(t))
+          showStats(t)
         }
       }, WATCHDOG_MS)
+      showStats(now())
     },
-    [d],
+    [close, d, setStats],
   )
 
   const start = useCallback(
@@ -411,10 +409,17 @@ export function useCameraGestures({
       const live = () => session.current === s && tokens.current === token
       const attempt = (async (): Promise<CameraStatus> => {
         // Hand tracking first: the camera is asked for only once tracking can start.
-        const ready = runtimeOf(deps.loadRuntime).then((rt) => deps.loadTracker(rt))
+        const ready = runtimeOf(deps.loadRuntime).then((rt) =>
+          deps.loadTracker(rt).catch((e: unknown) => {
+            // A runtime that cannot lend a tracker (its tracking died) is asked for again next
+            // time; the body tracker keeps its own page cache and says whether it can track.
+            forgetRuntime(deps.loadRuntime, rt)
+            throw e
+          }),
+        )
         let timer: ReturnType<typeof setTimeout> | undefined
         const slow = new Promise<'slow'>((r) => (timer = setTimeout(() => r('slow'), TRACKER_LOAD_MS)))
-        let got: HandTracker | 'slow'
+        let got: CameraTracker | 'slow'
         try {
           got = await Promise.race([ready, slow])
         } catch {
@@ -466,6 +471,7 @@ export function useCameraGestures({
             return statusRef.current
           }
           s.detach = detach
+          s.video = video
           run(s, video)
         } catch (e) {
           if (!live()) return statusRef.current
@@ -496,5 +502,6 @@ export function useCameraGestures({
 
   const current = useCallback(() => statusRef.current, [])
   const permission = useCallback(() => d().cameraPermission().catch(() => null), [d])
-  return { start, stop, status, current, permission }
+  const video = useCallback(() => session.current?.video ?? null, [])
+  return { start, stop, status, current, permission, stats, video }
 }

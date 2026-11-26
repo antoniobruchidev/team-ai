@@ -1468,3 +1468,42 @@ img.dw-clip { object-fit: contain; }
   pointer-events: none;
 }
 .gesture-cursor.pinched { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 45%, transparent); }
+
+/* The moves' pointer marks: the blinking candidate, the focused dot, the wire and its lit port */
+.gesture-marks { position: fixed; z-index: 41; pointer-events: none; overflow: hidden; }
+.gesture-candidate { position: absolute; border: 2px solid var(--acc); border-radius: 6px; box-sizing: border-box; animation: gesture-blink 0.8s ease-in-out infinite; }
+@keyframes gesture-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.15; } }
+.gesture-focus-port { position: absolute; border: 2px solid var(--acc); border-radius: 50%; box-sizing: border-box; box-shadow: 0 0 0 3px color-mix(in srgb, var(--acc) 30%, transparent); transform: scale(1.8); }
+.gesture-wire-svg { position: absolute; left: 0; top: 0; }
+.gesture-wire { stroke: var(--acc); stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 6 4; }
+.gesture-wire-lit { position: absolute; border: 2px solid var(--ok); border-radius: 50%; box-sizing: border-box; background: color-mix(in srgb, var(--ok) 40%, transparent); transform: scale(1.8); }
+@media (prefers-reduced-motion: reduce) { .gesture-candidate { animation: none; } }
+
+.react-flow__controls-button.centre-on { background: var(--ok); color: #fff; }
+
+/* Settings → Moves */
+.moves-table th { text-align: left; }
+.moves-table td { text-align: left; vertical-align: middle; }
+.moves-fn b { display: block; }
+.moves-fn .settings-chip { margin-left: 6px; }
+.moves-cell { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.moves-none { color: var(--mut); font-style: italic; }
+.moves-idle { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+.moves-shade { position: fixed; inset: 0; z-index: 60; background: rgba(0, 0, 0, 0.55); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.moves-modal { width: min(720px, 100%); max-height: 90vh; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.moves-body { display: grid; gap: 14px; padding: 14px; }
+.moves-list { display: grid; gap: 6px; margin-top: 6px; }
+.moves-item { display: grid; grid-template-columns: 22px 1fr auto; gap: 10px; align-items: center; padding: 8px 10px; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; }
+.moves-item-sel { border-color: var(--acc); }
+.moves-acts { display: flex; gap: 6px; }
+.moves-rec { border: 1px dashed var(--line); border-radius: 6px; padding: 10px; display: grid; gap: 8px; }
+.moves-rec input { width: 100%; }
+.moves-recrow { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.moves-dots { display: flex; gap: 5px; }
+.moves-dot { width: 12px; height: 12px; border-radius: 50%; border: 1px solid var(--mut); }
+.moves-dot-on { background: var(--ok); border-color: var(--ok); }
+.moves-stage { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; height: 220px; display: flex; align-items: center; justify-content: center; position: relative; }
+.moves-figure { background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; }
+.moves-stage-lab { position: absolute; top: 8px; left: 10px; color: var(--mut); font-size: 12px; }
+.moves-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); }
+@media (max-width: 640px) { .moves-item { grid-template-columns: 22px 1fr; } .moves-acts { grid-column: 2; } }

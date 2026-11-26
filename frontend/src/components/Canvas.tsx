@@ -1,6 +1,7 @@
 import {
   Background,
   BackgroundVariant,
+  ControlButton,
   Controls,
   MiniMap,
   ReactFlow,
@@ -18,15 +19,24 @@ import { createFlowNodeMapper, isBox, toFlowEdges, type HarnessFlowNode, type Me
 import { boxKey, isValidToolConnection, useWorkflow, type Position } from '../store/workflow'
 import {
   createGestureApplier,
+  createMarksSink,
+  CentreOnFocus,
   GestureCanvasSlot,
   nodeAtPoint,
+  orientWire,
+  portsIn,
+  rectOfTarget,
+  targetAtPoint,
   SNAP_GRID,
   useGestureCanvas,
   type GestureBounds,
   type GestureCanvas,
+  type GesturePort,
 } from '../gestures/canvasActions'
 import type { GestureAction } from '../gestures/recognizer'
+import type { MoveAction } from '../moves/controller'
 import CanvasGestures from './CanvasGestures'
+import GestureMarksLayer from './GestureMarks'
 import { LIBRARY_SEARCH_ID, NODE_DRAG_MIME } from './Library'
 import HarnessEdge from './edges/HarnessEdge'
 import BaseNode from './nodes/BaseNode'
@@ -71,6 +81,7 @@ export default function Canvas() {
   const portsByNode = useWorkflow((s) => s.portsByNode)
   const selectedId = useWorkflow((s) => s.selectedId)
   const boxOpen = useWorkflow((s) => s.openPath.length > 0)
+  const canUndo = useWorkflow((s) => s.canUndo)
   const openKey = useWorkflow((s) => boxKey(s.openPath))
   const { screenToFlowPosition, getViewport } = useReactFlow()
   // The canvas's viewport when a box was opened from it: the canvas comes back to it on close.
@@ -101,6 +112,18 @@ export default function Canvas() {
   const selection = useMemo(() => (picked.size ? picked : selectedId), [picked, selectedId])
   const selectedNodes = useCallback(() => selectedNodesOf(pickedRef.current), [])
   const closeCanvasMenu = useCallback(() => setCanvasMenu(null), [])
+
+  // Ctrl+Z (Cmd+Z) undoes the last canvas edit; a text field keeps its own undo.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.key !== 'z' && e.key !== 'Z') || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return
+      if (isEditable(e.target)) return
+      e.preventDefault()
+      useWorkflow.getState().undo()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   // B toggles the back-edge flag of every selected edge.
   useEffect(() => {
@@ -284,9 +307,26 @@ export default function Canvas() {
     nodesRef.current = nodes
   })
   const slug = workflow?.slug ?? ''
+  /** The edge a gesture wire would ask for, while this canvas is the one being edited. */
+  const wireRequest = (from: GesturePort, to: GesturePort) => {
+    const s = useWorkflow.getState()
+    return s.openPath.length || s.workflow?.slug !== slug ? null : orientWire(from, to)
+  }
   const rootCanvas = useGestureCanvas(slug, {
     element: () => flowRef.current,
     nodeAt: (x, y) => nodeAtPoint(flowRef.current, x, y, (id) => nodesRef.current.some((n) => n.id === id)),
+    targetAt: (x, y) => targetAtPoint(flowRef.current, x, y, (id) => nodesRef.current.some((n) => n.id === id)),
+    rectOf: (t) => rectOfTarget(flowRef.current, t),
+    ports: () => portsIn(flowRef.current, (id) => nodesRef.current.some((n) => n.id === id)),
+    canWire: (from, to) => {
+      const req = wireRequest(from, to)
+      return !!req && useWorkflow.getState().canConnect(req)
+    },
+    wire: (from, to) => {
+      const req = wireRequest(from, to)
+      return !!req && useWorkflow.getState().connect(req)
+    },
+    remove: (id) => useWorkflow.getState().removeNode(id),
     // As a plain click: this node selected, every other one not.
     select: (id) =>
       onNodesChange([
@@ -321,7 +361,11 @@ export default function Canvas() {
     [],
   )
   const active = !workflow ? null : boxOpen ? boxCanvas : rootCanvas
-  const [applier] = useState(() => createGestureApplier())
+  // Centre on focus: per tab, not saved; a move or the button flips it.
+  const [centred, setCentred] = useState(false)
+  // The marks go straight to their layer: a mark that changes every frame re-renders only it.
+  const [marksSink] = useState(createMarksSink)
+  const [applier] = useState(() => createGestureApplier({ onCentre: setCentred, onMarks: marksSink.set, onUndo: () => useWorkflow.getState().undo() }))
   // The on-screen canvas's area, as last measured; another canvas has none until it is measured.
   const [area, setArea] = useState<{ canvas: GestureCanvas; bounds: GestureBounds } | null>(null)
   const bounds = active && area?.canvas === active ? area.bounds : null
@@ -370,10 +414,30 @@ export default function Canvas() {
   const onPointerDownCapture = useCallback(() => applier.pointer(true), [applier])
   // A wheel zoom or scroll ends a gesture drag or zoom, but holds nothing down.
   const onWheelCapture = useCallback(() => applier.interrupt(), [applier])
+  // The keyboard wins too: a key on the canvas ends a gesture drag or zoom.
+  const onKeyDownCapture = onWheelCapture
   const onGestures = useCallback(
     (actions: GestureAction[]) => applier.apply(actions, live.current.active, live.current.bounds),
     [applier],
   )
+
+  const onMoves = useCallback(
+    (actions: MoveAction[]) => applier.applyMoves(actions, live.current.active, live.current.bounds),
+    [applier],
+  )
+  // The one path for the button: the applier centres once and the state follows (a move's toggle
+  // reaches setCentred through the applier's onCentre).
+  const centreOffer = useMemo(
+    () => ({
+      on: centred,
+      toggle: () => {
+        applier.setCentre(!centred, live.current.active)
+        setCentred(!centred)
+      },
+    }),
+    [applier, centred],
+  )
+  const toggleCentre = centreOffer.toggle
 
   const restored = outerView && outerView.slug === workflow?.slug ? outerView.viewport : undefined
 
@@ -385,10 +449,13 @@ export default function Canvas() {
       onDoubleClick={onDoubleClick}
       onPointerDownCapture={onPointerDownCapture}
       onWheelCapture={onWheelCapture}
+      onKeyDownCapture={onKeyDownCapture}
     >
       {workflow && boxOpen && (
         <GestureCanvasSlot.Provider value={offerBoxCanvas}>
-          <BoxView />
+          <CentreOnFocus.Provider value={centreOffer}>
+            <BoxView />
+          </CentreOnFocus.Provider>
         </GestureCanvasSlot.Provider>
       )}
       {workflow && !boxOpen && (
@@ -419,12 +486,26 @@ export default function Canvas() {
         >
           <Background variant={BackgroundVariant.Lines} gap={24} color="#20232a" bgColor="#191b21" />
           <MiniMap pannable zoomable nodeColor={(n) => nodeColor(n as HarnessFlowNode)} />
-          <Controls />
+          <Controls>
+            <ControlButton
+              title="Centre on focus"
+              aria-label="Centre on focus"
+              aria-pressed={centred}
+              className={centred ? 'centre-on' : undefined}
+              onClick={toggleCentre}
+            >
+              <span aria-hidden="true">&#9678;</span>
+            </ControlButton>
+            <ControlButton title="Undo (Ctrl+Z)" aria-label="Undo" disabled={!canUndo || boxOpen} onClick={() => useWorkflow.getState().undo()}>
+              <span aria-hidden="true">&#8630;</span>
+            </ControlButton>
+          </Controls>
         </ReactFlow>
       )}
       {edgeMenu && <EdgeMenu {...edgeMenu} onClose={closeEdgeMenu} />}
       {canvasMenu && <CanvasMenu {...canvasMenu} onClose={closeCanvasMenu} />}
-      {workflow && <CanvasGestures slug={workflow.slug} bounds={bounds} canvasKey={openKey} onActions={onGestures} />}
+      {bounds && <GestureMarksLayer sink={marksSink} bounds={bounds} />}
+      {workflow && <CanvasGestures slug={workflow.slug} bounds={bounds} canvasKey={openKey} onActions={onGestures} onMoves={onMoves} />}
     </div>
   )
 }

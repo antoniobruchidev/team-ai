@@ -386,6 +386,107 @@ describe('storage ports', () => {
   })
 })
 
+describe('canConnect', () => {
+  const extra: NodeTypeInfo[] = [
+    {
+      name: 'store', family: 'io', title: 'Storage', description: '',
+      inputs: [], outputs: [port('files', 'storage')], config_schema: { properties: {} }, ui: { color: '#fff' },
+    },
+    {
+      name: 'sink', family: 'code', title: 'Sink', description: '',
+      inputs: [port('any_in', 'any'), port('vault', 'storage')], outputs: [port('out', 'any')],
+      config_schema: { properties: {} }, ui: { color: '#fff' },
+    },
+    {
+      name: 'tool', family: 'code', title: 'Tool', description: '',
+      inputs: [], outputs: [port('out', 'text')], config_schema: { properties: {} }, ui: { color: '#fff' },
+    },
+    {
+      name: 'agent', family: 'agent', title: 'Agent', description: '', accepts_tools: true,
+      inputs: [port('prompt', 'text', false)], outputs: [port('out', 'text')],
+      config_schema: { properties: {} }, ui: { color: '#fff' },
+    },
+  ]
+
+  async function arrange() {
+    const all = [...REGISTRY, ...extra]
+    mocked.nodes.mockResolvedValue(all)
+    mocked.workflow.mockResolvedValue({ workflow: baseWorkflow(), issues: [] })
+    mocked.ports.mockImplementation(async (type) => {
+      const t = all.find((r) => r.name === type)!
+      return { inputs: t.inputs, outputs: t.outputs }
+    })
+    await useWorkflow.getState().loadRegistry()
+    await useWorkflow.getState().open('w')
+    const s = useWorkflow.getState()
+    const ids = {
+      tx: s.addNode('text', { x: 0, y: 0 }),
+      tx2: s.addNode('text', { x: 0, y: 0 }),
+      nm: s.addNode('num', { x: 0, y: 0 }),
+      st: s.addNode('store', { x: 0, y: 0 }),
+      sk: s.addNode('sink', { x: 0, y: 0 }),
+      t1: s.addNode('tool', { x: 0, y: 0 }),
+      a1: s.addNode('agent', { x: 0, y: 0 }),
+      a2: s.addNode('agent', { x: 0, y: 0 }),
+    }
+    await flush()
+    return ids
+  }
+
+  const e = (source: string, source_port: string, target: string, target_port: string) => ({
+    source, source_port, target, target_port,
+  })
+
+  it('agrees with connect and changes nothing', async () => {
+    const cases = (i: Record<string, string>) => [
+      e(i.nm, 'n', i.nm, 'text'), // number -> text
+      e(i.tx, 'text', i.nm, 'text'), // fine
+      e(i.tx, 'text', i.sk, 'any_in'), // any
+      e(i.tx, 'text', i.sk, 'vault'), // storage mismatch
+      e(i.st, 'files', i.sk, 'vault'), // storage
+      e(i.t1, 'tool', i.a1, 'tools'), // tool -> tools
+      e(i.t1, 'tool', i.t1, 'tools'), // self
+      e('goal', 'tool', i.a1, 'tools'), // goal source
+      e(i.t1, 'tool', i.tx, 'tools'), // target takes no tools
+    ]
+    for (let k = 0; k < 9; k++) {
+      useWorkflow.setState(useWorkflow.getInitialState(), true)
+      const req = cases(await arrange())[k]
+      const before = useWorkflow.getState().workflow!.edges
+      const undo = useWorkflow.getState().canUndo
+      const can = useWorkflow.getState().canConnect(req)
+      expect(useWorkflow.getState().workflow!.edges).toBe(before)
+      expect(useWorkflow.getState().canUndo).toBe(undo)
+      expect(useWorkflow.getState().connect(req)).toBe(can)
+    }
+  })
+
+  it('refuses duplicates, a taken single input and a tool cycle, like connect', async () => {
+    const i = await arrange()
+    const s = useWorkflow.getState()
+    const w = e(i.tx, 'text', i.nm, 'text')
+    expect(s.canConnect(w)).toBe(true)
+    expect(s.connect(w)).toBe(true)
+    expect(useWorkflow.getState().canConnect(w)).toBe(false) // duplicate
+    expect(useWorkflow.getState().canConnect(e(i.tx2, 'text', i.nm, 'text'))).toBe(false) // taken
+    expect(useWorkflow.getState().connect(e(i.tx2, 'text', i.nm, 'text'))).toBe(false)
+    const ab = e(i.a1, 'tool', i.a2, 'tools')
+    expect(useWorkflow.getState().canConnect(ab)).toBe(true)
+    expect(useWorkflow.getState().connect(ab)).toBe(true)
+    const ba = e(i.a2, 'tool', i.a1, 'tools')
+    expect(useWorkflow.getState().canConnect(ba)).toBe(false) // cycle
+    expect(useWorkflow.getState().connect(ba)).toBe(false)
+  })
+
+  it('is false while a box is open', async () => {
+    const i = await arrange()
+    const w = e(i.tx, 'text', i.nm, 'text')
+    expect(useWorkflow.getState().canConnect(w)).toBe(true)
+    useWorkflow.setState({ openPath: ['b1'] })
+    expect(useWorkflow.getState().canConnect(w)).toBe(false)
+  })
+})
+
 describe('group and ungroup', () => {
   const boxed = (): Workflow => ({
     ...baseWorkflow(),
@@ -484,5 +585,69 @@ describe('group and ungroup', () => {
       expect(sent.some((wf) => wf.revision === 5 && wf.nodes.find((n) => n.id === 'goal')!.position.x === 9 &&
         wf.nodes.some((n) => n.id === 'b1'))).toBe(true)
     }, { timeout: 2000 })
+  })
+})
+
+describe('undo', () => {
+  it('brings back a removed box with its wires, and saves it', async () => {
+    await setup()
+    const s = useWorkflow.getState()
+    expect(s.canUndo).toBe(false)
+    const n1 = s.addNode('num', { x: 0, y: 0 })
+    s.connect({ source: n1, source_port: 'n', target: 'goal', target_port: 'result' })
+    s.removeNode(n1)
+    expect(useWorkflow.getState().canUndo).toBe(true)
+    useWorkflow.getState().undo()
+    const wf = useWorkflow.getState().workflow!
+    expect(wf.nodes.map((n) => n.id)).toEqual(['goal', n1])
+    expect(wf.edges).toHaveLength(1)
+    expect(useWorkflow.getState().dirty).toBe(true)
+    // two more steps back: the wire, then the box itself; then nothing is left to undo
+    useWorkflow.getState().undo()
+    expect(useWorkflow.getState().workflow!.edges).toHaveLength(0)
+    useWorkflow.getState().undo()
+    expect(useWorkflow.getState().workflow!.nodes.map((n) => n.id)).toEqual(['goal'])
+    expect(useWorkflow.getState().canUndo).toBe(false)
+    useWorkflow.getState().undo() // a no-op
+    expect(useWorkflow.getState().workflow!.nodes.map((n) => n.id)).toEqual(['goal'])
+  })
+
+  it('a restored box gets its ports back', async () => {
+    await setup()
+    const s = useWorkflow.getState()
+    const n1 = s.addNode('num', { x: 0, y: 0 })
+    await flush()
+    s.removeNode(n1)
+    expect(useWorkflow.getState().portsByNode[n1]).toBeUndefined()
+    useWorkflow.getState().undo()
+    await flush()
+    expect(useWorkflow.getState().portsByNode[n1]).toEqual(staticPorts('num'))
+  })
+
+  it('typing into one box is one step, not one per key', async () => {
+    await setup()
+    const s = useWorkflow.getState()
+    const n1 = s.addNode('num', { x: 0, y: 0 })
+    s.updateConfig(n1, { k: 4 })
+    s.updateConfig(n1, { k: 45 })
+    s.updateConfig(n1, { k: 456 })
+    useWorkflow.getState().undo()
+    expect(useWorkflow.getState().workflow!.nodes.find((n) => n.id === n1)!.config.k).toBe(3)
+  })
+
+  it('a change made by someone else clears what can be undone', async () => {
+    await setup()
+    useWorkflow.getState().moveNode('goal', { x: 5, y: 5 })
+    await useWorkflow.getState().save()
+    const other = { ...useWorkflow.getState().workflow!, name: 'Other', revision: 9 }
+    useWorkflow.getState().applyRemote({ type: 'workflow_changed', revision: 9, by: 'operator', workflow: other })
+    expect(useWorkflow.getState().canUndo).toBe(false)
+  })
+
+  it('opening a workflow starts with nothing to undo', async () => {
+    await setup()
+    useWorkflow.getState().moveNode('goal', { x: 5, y: 5 })
+    await setup()
+    expect(useWorkflow.getState().canUndo).toBe(false)
   })
 })
