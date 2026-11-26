@@ -75,6 +75,16 @@ export const RETURN_MAX_MS = 2500
 export const REST_LAG_STEPS = 3
 export const REST_MOTION = 0.07
 export const REST_STEPS = 2
+/**
+ * Training trims each example to its moving part (the recorder keeps a fixed 3 s window, still
+ * before and after the move; stored recordings stay whole). See activeSpan for how the constants
+ * below are used.
+ */
+export const TRIM_MARGIN_STEPS = 2
+export const TRIM_MIN_STEPS = 3
+export const TRIM_SHARE = 0.1
+export const TRIM_SMOOTH_STEPS = 2
+export const TRIM_STILL_STEPS = 4
 /** findReverses: B reverses A when A played backwards is within this many of B's thresholds. */
 export const REVERSE_SLACK = 1.5
 /** A dim counts toward rest when its change across the move's examples is this share of the most. */
@@ -499,11 +509,19 @@ function train(m: MoveExamples, idleRuns: Float32Array[][] | null): Move {
       return { index, v: runs.flatMap((r) => r.v), raw: runs.flatMap((r) => r.raw) }
     })
     .filter((e) => e.v.length >= 3)
-  const raw = exs.flatMap((e) => e.raw)
-  const share = (flag: number) => (raw.length ? raw.filter((v) => v[flag] > 0).length / raw.length : 0)
+  const all = exs.flatMap((e) => e.raw)
+  const share = (flag: number) => (all.length ? all.filter((v) => v[flag] > 0).length / all.length : 0)
   const left = share(LEFT_OFFSET) >= PART_USE_FRACTION
   const right = share(RIGHT_OFFSET) >= PART_USE_FRACTION
   const parts: Parts = [true, left, right, left && right]
+  // the dims the move changes, from the whole recordings (stillness does not widen a range), then
+  // each example trimmed to the part that moves on them
+  const changing = restDims(exs.map((e) => template(e.v)), parts)
+  for (const e of exs) {
+    const [from, to] = activeSpan(e.v, changing, parts)
+    e.v = e.v.slice(from, to)
+    e.raw = e.raw.slice(from, to)
+  }
   const templates = exs.map((e) => template(e.v))
   const report: MoveReport = {
     moveId: m.id,
@@ -591,7 +609,7 @@ function train(m: MoveExamples, idleRuns: Float32Array[][] | null): Move {
 
   for (const [side, offset, part] of SIDES) {
     if (!parts[part]) continue
-    const shapes = raw.filter((v) => v[offset] > 0).map((v) => shapeOf(v, offset))
+    const shapes = exs.flatMap((e) => e.raw).filter((v) => v[offset] > 0).map((v) => shapeOf(v, offset))
     const centroid = new Float32Array(SHAPE_OFFSETS.length)
     for (const sh of shapes) sh.forEach((x, k) => (centroid[k] += x / shapes.length))
     const spread = shapes.reduce((mx, sh) => Math.max(mx, dist(sh, centroid)), 0)
@@ -708,6 +726,47 @@ function restDims(templates: Template[], parts: Parts): number[] {
   })
   const most = Math.max(0, ...change)
   return most > 0 ? dims.filter((_, k) => change[k] >= REST_DIM_SHARE * most) : []
+}
+
+/**
+ * The [from, to) span of an example's steps that moves on `dims`. Steps are averaged over
+ * TRIM_SMOOTH_STEPS on each side first (tracking noise alone can pass REST_MOTION on a hand with
+ * many rest dims). The lead-in is the steps still near where the example starts: under
+ * REST_MOTION or TRIM_SHARE of the farthest the example gets from there, the larger; the tail
+ * likewise from where it ends. A side is trimmed only when it is still for TRIM_STILL_STEPS or
+ * more, and keeps TRIM_MARGIN_STEPS; the span is never under TRIM_MIN_STEPS. Steps where a hand
+ * the move uses is lost are left out of the measuring.
+ */
+function activeSpan(v: Float32Array[], dims: number[], parts: Parts): [number, number] {
+  const n = v.length
+  if (!dims.length || n <= TRIM_MIN_STEPS) return [0, n]
+  const seen = (x: Float32Array) => (!parts[1] || x[LEFT_OFFSET] > 0) && (!parts[2] || x[RIGHT_OFFSET] > 0)
+  const ks = v.map((_, k) => k).filter((k) => seen(v[k]))
+  if (ks.length <= TRIM_MIN_STEPS) return [0, n]
+  const smooth = ks.map((_, i) => {
+    const out = new Float32Array(v[0].length)
+    const near = ks.slice(Math.max(0, i - TRIM_SMOOTH_STEPS), i + TRIM_SMOOTH_STEPS + 1)
+    for (const k of near) for (const d of dims) out[d] += v[k][d] / near.length
+    return out
+  })
+  /** How many of the seen steps, from the first in `order`, stay near the first. */
+  const stillRun = (order: number[]) => {
+    const far = order.map((i) => motion(smooth[order[0]], smooth[i], dims))
+    const limit = Math.max(REST_MOTION, TRIM_SHARE * Math.max(...far))
+    const i = far.findIndex((x) => x >= limit)
+    return i < 0 ? order.length : i
+  }
+  const idx = ks.map((_, i) => i)
+  const lead = stillRun(idx)
+  const tail = stillRun([...idx].reverse())
+  if (lead + tail >= ks.length) return [0, n]
+  let a = lead >= TRIM_STILL_STEPS ? Math.max(0, ks[lead] - TRIM_MARGIN_STEPS) : 0
+  let b = tail >= TRIM_STILL_STEPS ? Math.min(n, ks[ks.length - 1 - tail] + 1 + TRIM_MARGIN_STEPS) : n
+  while (b - a < TRIM_MIN_STEPS) {
+    if (a > 0) a--
+    if (b - a < TRIM_MIN_STEPS && b < n) b++
+  }
+  return [a, b]
 }
 
 /** How far a move's rest dims moved between two steps. */

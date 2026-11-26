@@ -10,6 +10,8 @@ import {
   type MoveMatcher,
   Smoother,
   SMOOTHING_TAU_MS,
+  TRIM_MARGIN_STEPS,
+  TRIM_MIN_STEPS,
 } from '../moves/matcher'
 
 // ---- a synthetic body ----------------------------------------------------------------------------
@@ -776,5 +778,144 @@ describe('createMoveMatcher', () => {
     const s2 = performance.now()
     feed(m, live)
     expect((performance.now() - s2) / live.length).toBeLessThan(5)
+  })
+})
+
+// ---- examples as the recorder stores them --------------------------------------------------------
+//
+// The recorder keeps a fixed 3 s window: the owner stands still, does the move, stands still again.
+// Training trims each example to its moving part, so these give what trimmed examples give.
+
+/** Recorded examples: still for `hold` frames, the move, still for `holdEnd` frames. */
+const heldExamples = (name: string, count: number, seed: number, hold = 15, holdEnd = 20) =>
+  Array.from({ length: count }, (_, k) => perform(name, { seed: seed + k * 101, hold, holdEnd }))
+const trainHeld = (withIdle: boolean, count = 8) =>
+  createMoveMatcher(
+    ALL.map((id, i) => ({ id, examples: heldExamples(id, count, 1000 * (i + 1)) })),
+    withIdle ? idle(900, 77) : null,
+  )
+
+/**
+ * Fire time minus the end of the move's motion, in ms, over 30 performances of the six moves
+ * (null: it did not fire), with how many fired and the median and p90 of those that did.
+ */
+function latency(m: MoveMatcher) {
+  const out: (number | null)[] = []
+  for (let k = 0; k < 30; k++) {
+    const name = ALL[k % ALL.length]
+    m.reset()
+    const hold = 15
+    const frames = perform(name, { seed: 5200 + k * 7, hold, holdEnd: 30, frames: 36 })
+    const end = ((hold + 36 - 1) * 1000) / FPS
+    const hit = feed(m, frames).find((x) => x.match.moveId === name)
+    out.push(hit ? hit.t - end : null)
+  }
+  const got = out.filter((x): x is number => x !== null).sort((a, b) => a - b)
+  const q = (p: number) => got[Math.min(got.length - 1, Math.floor(p * got.length))]
+  return { fired: got.length, median: q(0.5), p90: q(0.9) }
+}
+
+describe('trained on examples with stillness before and after', () => {
+  const held = trainHeld(true)
+
+  it('trimming keeps a margin and never cuts below its floor', () => {
+    expect(TRIM_MARGIN_STEPS).toBeGreaterThanOrEqual(1)
+    expect(TRIM_MARGIN_STEPS).toBeLessThanOrEqual(2)
+    expect(TRIM_MIN_STEPS).toBe(3)
+  })
+
+  it('each move fires once on a performance like its examples', () => {
+    for (const [i, name] of ALL.entries()) {
+      held.reset()
+      const fired = feed(held, seq(idle(60, 500 + i), perform(name, { seed: 9000 + i, hold: 15 }), idle(60, 600 + i)))
+      expect(ids(fired), name).toEqual([name])
+    }
+  })
+
+  it('idle movement fires nothing, with an idle recording or without', () => {
+    for (const seed of [11, 12, 13]) {
+      held.reset()
+      expect(ids(feed(held, idle(1800, seed))), `seed ${seed}`).toEqual([])
+    }
+    expect(ids(feed(trainHeld(false), idle(1800, 14)))).toEqual([])
+  })
+
+  it('clockwise and counter-clockwise are never confused', () => {
+    let cw = 0
+    let ccw = 0
+    for (let k = 0; k < 10; k++) {
+      held.reset()
+      const a = ids(feed(held, seq(perform('cw', { seed: 7000 + k, hold: 15 }))))
+      expect(a, `cw ${k}`).not.toContain('ccw')
+      cw += a.filter((x) => x === 'cw').length
+      held.reset()
+      const b = ids(feed(held, seq(perform('ccw', { seed: 7100 + k, hold: 15 }))))
+      expect(b, `ccw ${k}`).not.toContain('cw')
+      ccw += b.filter((x) => x === 'ccw').length
+    }
+    expect(cw).toBeGreaterThanOrEqual(8)
+    expect(ccw).toBeGreaterThanOrEqual(8)
+  })
+
+  it('the return stroke after a turn fires nothing', () => {
+    for (const [turn] of [['cw'], ['ccw']]) {
+      for (const to of [0.5, 0]) {
+        for (const slow of [1, 1.25, 1.5]) {
+          held.reset()
+          const seed = 6000 + to * 10 + slow * 100
+          const frames = seq(
+            idle(30, seed),
+            perform(turn, { seed, hold: 15, holdEnd: 2, frames: 36 }),
+            stroke(turn, 1, to, Math.round(36 * slow), seed + 1),
+            still(turn, to, 30, seed + 2),
+          )
+          expect(ids(feed(held, frames)), `${turn} back ${to} x${slow}`).toEqual([turn])
+        }
+      }
+    }
+  })
+
+  it('claw, turn, drag, release fires in order', () => {
+    const v: Variation = { amp: 1, dx: 0, dy: 0, curl: 0 }
+    for (const [k, pause] of [
+      [0, 0],
+      [1, 3],
+      [2, 6],
+    ]) {
+      held.reset()
+      const frames = seq(
+        perform('claw', { seed: 4300 + k, hold: 10, frames: 36 }),
+        still('claw', 1, 15, 4350 + k),
+        perform('cw', { seed: 4400 + k, hold: 10, frames: 36, vary: v }),
+        custom(30, (i) => MOVES.cw(1, { ...v, dx: (-0.3 * i) / 29 }), 4500 + k),
+        ...(pause ? [custom(pause, () => MOVES.cw(1, { ...v, dx: -0.3 }), 4600 + k)] : []),
+        perform('ccw', { seed: 4700 + k, hold: 0, holdEnd: 15, frames: 36, vary: { ...v, dx: -0.3 } }),
+      )
+      expect(ids(feed(held, frames)), `case ${k}`).toEqual(['claw', 'cw', 'ccw'])
+    }
+  })
+
+  it('fires as soon after the move as trimmed examples do', () => {
+    // trimmed examples (hold 0): median +67 ms, p90 +200 ms at 30 fps; untrimmed held ones were
+    // +533 and +733
+    for (const [label, m] of [
+      ['held', held],
+      ['hold 0', trainAll(true)],
+    ] as const) {
+      const l = latency(m)
+      expect(l.fired, label).toBe(30)
+      expect(l.median, label).toBeLessThanOrEqual(70)
+      expect(l.p90, label).toBeLessThanOrEqual(205)
+    }
+  })
+
+  it('zoomOut still fires most of the time without an idle recording', () => {
+    const m = trainHeld(false)
+    let hits = 0
+    for (let k = 0; k < 20; k++) {
+      m.reset()
+      hits += ids(feed(m, seq(perform('zoomOut', { seed: 9300 + k * 11, hold: 15 })))).filter((x) => x === 'zoomOut').length
+    }
+    expect(hits).toBeGreaterThanOrEqual(15) // 17 of 20 (untrimmed held examples: 4)
   })
 })
