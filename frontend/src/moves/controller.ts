@@ -58,7 +58,8 @@ export type MoveAction =
 
 /** What the canvas did with a batch of actions, told back so the controller's state follows it. */
 export interface MoveOutcome {
-  /** What is focused now (a box, a connection, or nothing), sent whenever it changed. */
+  /** What is focused now (a box, a connection, or nothing): sent on every focus that hit and on
+   *  every drop of the focus, changed or not; absent when the batch left the focus alone. */
   focus?: 'node' | 'port' | null
   /** No move drag carries a box: the batch's dragStart was refused, or real input ended the carry. */
   dragEnded?: boolean

@@ -98,6 +98,29 @@ export interface GestureMarks {
   wire: { from: Point; to: Point; lit: DOMRect | null } | null
 }
 
+/** Where the applier's marks go: only the layer subscribes, so a change re-renders it alone. */
+export interface MarksSink {
+  set(m: GestureMarks): void
+  get(): GestureMarks | null
+  subscribe(listener: () => void): () => void
+}
+
+export function createMarksSink(): MarksSink {
+  let marks: GestureMarks | null = null
+  const listeners = new Set<() => void>()
+  return {
+    set(m) {
+      marks = m
+      for (const l of listeners) l()
+    },
+    get: () => marks,
+    subscribe(l) {
+      listeners.add(l)
+      return () => listeners.delete(l)
+    },
+  }
+}
+
 /** One React Flow canvas, as gestures see it. */
 export interface GestureCanvas {
   /** The React Flow element: gesture positions are relative to its top left. */
@@ -306,10 +329,14 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
   const samePoint = (a: Point, b: Point) => a.x === b.x && a.y === b.y
   const sameWire = (a: GestureMarks['wire'], b: GestureMarks['wire']) =>
     a === b || (!!a && !!b && samePoint(a.from, b.from) && samePoint(a.to, b.to) && sameRect(a.lit, b.lit))
+  const sameTarget = (a: GestureTarget, b: GestureTarget) =>
+    a.kind === 'node' ? b.kind === 'node' && a.id === b.id : b.kind === 'port' && a.node === b.node && a.port === b.port && a.side === b.side
   const showMarks = () => {
     const w = wireCarry
+    // the focused thing shows as focused, never also as the blinking candidate
+    const blink = candidate && !(focused?.target === candidate.target && sameTarget(focused.what, candidate.what)) ? candidate : null
     const next: GestureMarks = {
-      candidate: candidate ? candidate.target.rectOf(candidate.what) : null,
+      candidate: blink ? blink.target.rectOf(blink.what) : null,
       focusedPort: focused?.what.kind === 'port' ? focused.target.rectOf(focused.what) : null,
       wire: w ? { from: w.start, to: w.at ?? w.start, lit: w.lit ? w.target.rectOf(w.lit) : null } : null,
     }
@@ -630,7 +657,9 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
       focusLost = false
       if (carry && carry.target !== target) endCarry()
       if (wireCarry && wireCarry.target !== target) endWire()
-      if (focused && (focused.target !== target || !focused.target.rectOf(focused.what))) dropFocus() // another canvas, or the box gone
+      // another canvas, or the box gone (rectOf finds every node: React Flow renders them all, as
+      // the canvases do not set onlyRenderVisibleElements)
+      if (focused && (focused.target !== target || !focused.target.rectOf(focused.what))) dropFocus()
       if (candidate && candidate.target !== target) candidate = null
       if (zoom && zoom.target !== target) endZoom()
       for (const a of actions) {

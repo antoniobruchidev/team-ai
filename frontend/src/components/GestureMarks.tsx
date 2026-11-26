@@ -1,4 +1,5 @@
-import type { GestureMarks } from '../gestures/canvasActions'
+import { useSyncExternalStore } from 'react'
+import type { MarksSink } from '../gestures/canvasActions'
 import type { CanvasBounds } from './CanvasGestures'
 
 const box = (r: DOMRect, b: CanvasBounds) => ({ left: r.left - b.left, top: r.top - b.top, width: r.width, height: r.height })
@@ -8,7 +9,9 @@ const box = (r: DOMRect, b: CanvasBounds) => ({ left: r.left - b.left, top: r.to
  * dot, and the wire being pulled with the dot it would connect to lit. The marks are in viewport
  * pixels; this layer sits on the canvas bounds.
  */
-export default function GestureMarksLayer({ marks, bounds }: { marks: GestureMarks; bounds: CanvasBounds }) {
+export default function GestureMarksLayer({ sink, bounds }: { sink: MarksSink; bounds: CanvasBounds }) {
+  const marks = useSyncExternalStore(sink.subscribe, sink.get)
+  if (!marks) return null
   const { candidate, focusedPort, wire } = marks
   if (!candidate && !focusedPort && !wire) return null
   return (

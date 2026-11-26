@@ -467,6 +467,27 @@ describe('the held point: candidates and a focus that stays', () => {
     expect(useWorkflow.getState().workflow!.nodes.map((n) => n.id)).toEqual(['a', 'b'])
   })
 
+  it('the focused thing is not also the candidate: its blink stops when it is focused', async () => {
+    await canvas()
+    placeBox('a', 120, 70, 50, 30)
+    addPort('a', 'out', 'source', 300, 200)
+    hit = flowNode('a')
+    const dot = { x: (300 - LEFT) / W, y: (200 - TOP) / H }
+    await moves(pointerAt(dot))
+    expect(rectOf(lastMarks().candidate)).toEqual([296, 196, 8, 8])
+    // focused while still held (the grace): the dot shows as focused, not blinking
+    await moves(pointerAt(dot), { type: 'focus', at: dot })
+    expect(lastMarks()).toMatchObject({ candidate: null, focusedPort: expect.anything() })
+    await moves(pointerAt(dot))
+    expect(lastMarks().candidate).toBeNull()
+    // a box focused while held: no blink on it either
+    await moves(pointerAt({ x: 0.05, y: 0.05 }), { type: 'focus', at: { x: 0.05, y: 0.05 } })
+    expect(lastMarks().candidate).toBeNull()
+    // another thing held blinks as before
+    await moves(pointerAt(dot))
+    expect(rectOf(lastMarks().candidate)).toEqual([296, 196, 8, 8])
+  })
+
   it('the session end clears the marks and the focus: nothing is focused on either side after', async () => {
     await canvas()
     placeBox('a', 120, 70, 50, 30)

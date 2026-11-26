@@ -673,9 +673,9 @@ describe('CanvasGestures frames', () => {
     expect(cursors).toHaveLength(1)
     expect(cursors[0].style.transform).toBe(`translate(${pointer.at!.x * bounds.width}px, ${pointer.at!.y * bounds.height}px)`)
     // the pinch cursor (thumb and index midpoint) would sit elsewhere: the fingertip is not it
-    const pinch = seen.find((m) => m.type === 'pinch') as Extract<MoveAction, { type: 'pinch' }> | undefined
-    const pc = pinch?.actions.find((a) => a.type === 'cursor') as Extract<GestureAction, { type: 'cursor' }> | undefined
-    if (pc) expect(cursors[0].style.transform).not.toBe(`translate(${pc.x}px, ${pc.y}px)`)
+    const pc = seen.flatMap((m) => (m.type === 'pinch' ? m.actions : [])).find((a) => a.type === 'cursor') as Extract<GestureAction, { type: 'cursor' }> | undefined
+    expect(pc).toBeDefined() // the canvas was given a pinch cursor...
+    expect(cursors[0].style.transform).not.toBe(`translate(${pc!.x}px, ${pc!.y}px)`) // ...and does not draw it
     r.unmount()
   })
 
