@@ -78,6 +78,15 @@ describe('move controller', () => {
     expect(types(c.update(frame(50), match('mf'), []))).toEqual(['focus'])
   })
 
+  it('a focus aims where the cursor is (between thumb and index), not at the wrist', () => {
+    const c = running()
+    const acts = c.update(frame(500, { right: [0.6, 0.7] }), match('mf', { hand: 'right', at: { x: 0.1, y: 0.9 } }), [])
+    expect(acts.find((a) => a.type === 'focus')).toMatchObject({ at: { x: expect.closeTo(0.6), y: expect.closeTo(0.7) } })
+    // without that hand in the frame, the match's own point
+    const d = running()
+    expect(d.update(frame(500), match('mf', { hand: 'right' }), []).find((a) => a.type === 'focus')).toMatchObject({ at: { x: 0.3, y: 0.4 } })
+  })
+
   it('a_move_linked_to_pause_and_resume_toggles', () => {
     const c = createMoveController({ pause: 'm', resume: 'm' })
     expect(c.update(frame(0), match('m'), [])).toEqual([{ type: 'resume' }])

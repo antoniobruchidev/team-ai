@@ -247,11 +247,15 @@ export function createMoveController(
         if (step) out.push({ type: 'workflow', step })
         return
       }
-      case 'focus':
-        if (drag || !match.at) return
+      case 'focus': {
+        // where the owner sees the hand's cursor (between thumb and index tips), which is also the
+        // point a drag then follows; the match's own point only when that hand is not in the frame
+        const at = (match.hand && handPointer(f, match.hand)) || match.at
+        if (drag || !at) return
         focused = true
-        out.push({ type: 'focus', at: match.at })
+        out.push({ type: 'focus', at })
         return
+      }
       case 'start_drag': {
         if (busy() || !focused) return
         const hand = pickHand(match)
