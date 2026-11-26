@@ -3,6 +3,7 @@
  * the hands' points, from a recorded example's numbers. Platform-free; StickFigure draws it.
  */
 import type { MoveExampleData, MoveFrameData } from '../api/client'
+import { CAMERA_MARGIN } from '../gestures/hands'
 
 /** The pose connections worth drawing: face to shoulders, arms, torso, legs (indexes into the 33 points). */
 export const POSE_LINES: [number, number][] = [
@@ -37,13 +38,28 @@ export function frameAt(frames: MoveFrameData[], t: number): MoveFrameData | nul
 /** How long one playback of the example lasts, ms. */
 export const durationOf = (e: MoveExampleData): number => e.frames[e.frames.length - 1]?.t ?? 0
 
-/** The figure for one frame inside a `width`×`height` box, kept at the example's aspect and centred. */
-export function figureOf(frame: MoveFrameData, aspect: number, width: number, height: number): Figure {
+/** Frames are in 0..1 of the usable area, which leaves CAMERA_MARGIN of the image on each side;
+ *  the figure maps them back onto the whole (mirrored) camera image, so nothing the camera saw is cut off. */
+const SPAN = 1 - 2 * CAMERA_MARGIN
+const whole = (v: number) => CAMERA_MARGIN + v * SPAN
+
+/** The figure for one frame inside a `width`×`height` box showing the whole camera image, kept at
+ *  the example's aspect and centred. */
+/** A frame's points: a stored example's or the tracker's live one. */
+export interface FigureFrame {
+  pose: ArrayLike<number> | null
+  hands: { pts: ArrayLike<number> }[]
+}
+
+export function figureOf(frame: FigureFrame, aspect: number, width: number, height: number): Figure {
   const w = Math.min(width, height * aspect)
   const h = w / aspect
   const ox = (width - w) / 2
   const oy = (height - h) / 2
-  const at = (a: ArrayLike<number>, i: number, stride: number): [number, number] => [ox + a[i * stride] * w, oy + a[i * stride + 1] * h]
+  const at = (a: ArrayLike<number>, i: number, stride: number): [number, number] => [
+    ox + whole(a[i * stride]) * w,
+    oy + whole(a[i * stride + 1]) * h,
+  ]
   const lines: Figure['lines'] = []
   const dots: Figure['dots'] = []
   const pose = frame.pose

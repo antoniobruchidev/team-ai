@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import type { MoveExampleData, MoveList, MovePlace, MoveSummary } from '../../api/client'
-import type { CameraDeps } from '../../gestures/useCameraGestures'
+import type { CameraDeps, TrackingStats } from '../../gestures/useCameraGestures'
 import { useCapture } from '../../moves/capture'
 import { FUNCTION_INFO } from '../../moves/functions'
 import { toExampleData } from '../../moves/load'
-import { StickFigure } from './StickFigure'
+import { LiveCamera, StickFigure } from './StickFigure'
 
 export const MIN_EXAMPLES = 5
 export const MAX_EXAMPLES = 10
@@ -14,6 +14,8 @@ export const EXAMPLE_MS = 3000
 export const EXAMPLE_FRAMES = 120
 
 const PLACE_NAME: Record<MovePlace, string> = { desktop: 'desktop webcam', mobile: 'phone camera' }
+/** The live view's label: the camera, and once tracking runs, its delegate and speed. */
+const cameraLabel = (s: TrackingStats) => (s.fps ? `Camera · ${s.delegate ? `${s.delegate} · ` : ''}${s.fps} fps` : 'Camera')
 const failed = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong')
 
 export interface ModalProps {
@@ -44,7 +46,7 @@ export function MoveModal(p: ModalProps) {
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
-  const { phase, record, stop } = useCapture(p.camera)
+  const { phase, record, stop, live, stats } = useCapture(p.camera)
   const box = useRef<HTMLDivElement>(null)
   useEffect(() => box.current?.focus(), []) // Escape then reaches this dialog, not Settings
   const stored = list.moves.filter((m) => m.place === place)
@@ -233,8 +235,8 @@ export function MoveModal(p: ModalProps) {
           </div>
 
           <div className="moves-stage">
-            <span className="moves-stage-lab">{preview.title ? `Preview: ${preview.title}` : 'Preview'}</span>
-            <StickFigure example={preview.example} />
+            <span className="moves-stage-lab">{recording ? cameraLabel(stats) : preview.title ? `Preview: ${preview.title}` : 'Preview'}</span>
+            {recording ? <LiveCamera live={live} /> : <StickFigure example={preview.example} />}
           </div>
           {err && (
             <div className="settings-err" role="alert">

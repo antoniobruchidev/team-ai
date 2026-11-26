@@ -6,7 +6,8 @@ import type { BodyFrame } from '../moves/bodyTracker'
 // Recording is the camera's business (moveCapture.test.tsx): here a recording gives what the test says.
 let recorded: { frames: BodyFrame[] } | { error: string } | { cancelled: true }
 const record = vi.fn(async () => recorded)
-vi.mock('../moves/capture', () => ({ useCapture: () => ({ phase: 'idle', record, stop: vi.fn() }) }))
+let phaseNow: 'idle' | 'starting' | 'recording' | number = 'idle'
+vi.mock('../moves/capture', () => ({ useCapture: () => ({ phase: phaseNow, record, stop: vi.fn(), live: () => null, stats: { fps: phaseNow === 'idle' ? 0 : 28, delegate: phaseNow === 'idle' ? null : 'GPU', msPerFrame: 21 } }) }))
 
 // Training is Task 3's: here it reports what the test says, and remembers what it was given.
 let reports: unknown[] = []
@@ -50,6 +51,7 @@ const frame = (t: number): BodyFrame => ({
 const take = () => (recorded = { frames: [frame(1000), frame(1033), frame(1066)] })
 
 beforeEach(() => {
+  phaseNow = 'idle'
   recorded = { frames: [] }
   reports = []
   created = []
@@ -110,6 +112,19 @@ const recordFive = async (modal: HTMLElement) => {
 }
 
 describe('Settings Moves tab', () => {
+  it('shows the live camera while counting down and recording, and the stick figure otherwise', async () => {
+    phaseNow = 3
+    const modal = await open('focus')
+    expect(within(modal).getByRole('img', { name: 'Live camera with your tracked points' })).toBeTruthy()
+    expect(within(modal).queryByRole('img', { name: 'Stick figure of the move' })).toBeNull()
+    expect(within(modal).getByText('Camera · GPU · 28 fps')).toBeTruthy()
+    cleanup()
+    phaseNow = 'idle'
+    const again = await open('focus')
+    expect(within(again).queryByRole('img', { name: 'Live camera with your tracked points' })).toBeNull()
+    expect(within(again).getByRole('img', { name: 'Stick figure of the move' })).toBeTruthy()
+  })
+
   it('is a tab after Devices', async () => {
     render(<SettingsWindow onClose={() => undefined} initialTab="devices" />)
     const tabs = screen.getAllByRole('tab').map((t) => t.textContent)

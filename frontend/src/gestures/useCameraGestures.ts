@@ -224,6 +224,8 @@ interface Session {
   stream?: MediaStream
   tracker?: CameraTracker
   detach?: () => void
+  /** The playing (hidden) video, for a live view that draws it. */
+  video?: HTMLVideoElement
   cancelFrame?: () => void
   watchdog?: ReturnType<typeof setInterval>
 }
@@ -238,7 +240,7 @@ const release = (s: Session) => {
   } catch {
     // a model that failed half way may throw on close: it is gone either way
   }
-  s.cancelFrame = s.watchdog = s.detach = s.stream = s.tracker = undefined
+  s.cancelFrame = s.watchdog = s.detach = s.stream = s.tracker = s.video = undefined
 }
 
 export function useCameraGestures({
@@ -264,6 +266,8 @@ export function useCameraGestures({
   permission: () => Promise<PermissionState | null>
   /** Tracking speed and delegate of the active session (0 and null otherwise). */
   stats: TrackingStats
+  /** The active session's video, to draw on screen (never stored); null without one. */
+  video: () => HTMLVideoElement | null
 } {
   const [status, setStatusState] = useState<CameraStatus>('idle')
   const statusRef = useRef<CameraStatus>('idle')
@@ -461,6 +465,7 @@ export function useCameraGestures({
             return statusRef.current
           }
           s.detach = detach
+          s.video = video
           run(s, video)
         } catch (e) {
           if (!live()) return statusRef.current
@@ -491,5 +496,6 @@ export function useCameraGestures({
 
   const current = useCallback(() => statusRef.current, [])
   const permission = useCallback(() => d().cameraPermission().catch(() => null), [d])
-  return { start, stop, status, current, permission, stats }
+  const video = useCallback(() => session.current?.video ?? null, [])
+  return { start, stop, status, current, permission, stats, video }
 }

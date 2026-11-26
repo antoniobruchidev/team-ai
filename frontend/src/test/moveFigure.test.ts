@@ -20,7 +20,16 @@ describe('the stick figure', () => {
     const fig = figureOf(f(0, { hands: [hand as never] }), 1, 100, 100)
     expect(fig.lines).toHaveLength(POSE_LINES.length + HAND_LINES.length)
     expect(fig.dots).toHaveLength(21)
-    expect(fig.dots[0]).toEqual([40, 40])
+    // 0.4 of the usable area is 0.1 + 0.4 * 0.8 = 0.42 of the whole camera image
+    expect(fig.dots[0][0]).toBeCloseTo(42)
+    expect(fig.dots[0][1]).toBeCloseTo(42)
+  })
+
+  it('draws the whole camera image, so arms in its outer margin stay in view', () => {
+    // the usable area leaves 10% of the image on each side: its edges are -0.125 and 1.125
+    const edge = (v: number) => figureOf(f(0, { pose: pose(v, 1, v) }), 1, 100, 100).lines.flat()
+    expect(Math.min(...edge(-0.125))).toBeCloseTo(0)
+    expect(Math.max(...edge(1.125))).toBeCloseTo(100)
   })
 
   it('leaves out unseen pose points, and a frame without a body draws only the hands', () => {
@@ -30,10 +39,12 @@ describe('the stick figure', () => {
 
   it('keeps the camera aspect, centred', () => {
     // the bottom edge of a 2:1 image in a 100x100 box is 25 + 50 = 75 down, the right edge 100 across
-    const fig = figureOf(f(0, { pose: pose(1, 1, 1) }), 2, 100, 100)
-    expect(new Set(fig.lines.flatMap((l) => [l[1], l[3]]))).toEqual(new Set([75]))
-    expect(new Set(fig.lines.flatMap((l) => [l[0], l[2]]))).toEqual(new Set([100]))
+    const fig = figureOf(f(0, { pose: pose(1.125, 1, 1.125) }), 2, 100, 100)
+    for (const l of fig.lines) {
+      expect(l[1]).toBeCloseTo(75)
+      expect(l[0]).toBeCloseTo(100)
+    }
     // a 1:2 image is 50 wide, 25 in from the left
-    expect(figureOf(f(0, { pose: pose(1, 1, 1) }), 0.5, 100, 100).lines[0][0]).toBe(75)
+    expect(figureOf(f(0, { pose: pose(1.125, 1, 1.125) }), 0.5, 100, 100).lines[0][0]).toBeCloseTo(75)
   })
 })

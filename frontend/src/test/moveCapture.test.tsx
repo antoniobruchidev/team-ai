@@ -197,3 +197,21 @@ describe('recording with a camera of its own', () => {
     expect(await result).toEqual({ cancelled: true })
   })
 })
+
+describe('the live view while recording', () => {
+  it('has the camera video and the latest body during the countdown, and nothing once the recording ends', async () => {
+    render(<Host />)
+    expect(api.live()).toBeNull()
+    await act(async () => {
+      result = api.record({ countdown: 3, ms: 1000, max: 120 })
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await videoFrame()
+    const during = api.live()
+    expect(during?.video.videoWidth).toBe(640)
+    expect(during?.frame?.pose).not.toBeNull()
+    await advance(5000)
+    await act(async () => void (await result))
+    expect(api.live()).toBeNull()
+  })
+})

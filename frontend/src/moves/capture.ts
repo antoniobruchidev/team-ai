@@ -17,6 +17,11 @@ const GESTURES_STARTED = 'Gestures started, so recording stopped'
 /** Fewer frames with a body than this is a recording of nothing. */
 const MIN_BODY_FRAMES = 3
 
+export interface LiveView {
+  video: HTMLVideoElement
+  frame: BodyFrame | null
+}
+
 export type CapturePhase = 'idle' | 'starting' | 'recording' | number
 
 export type CaptureResult = { frames: BodyFrame[] } | { error: string } | { cancelled: true }
@@ -45,7 +50,9 @@ export function useCapture(camera?: Partial<CameraDeps>) {
   const kept = useRef<{ frames: BodyFrame[]; last: number; max: number; recent: number[] } | null>(null)
   const aborted = useRef(false)
   const ending = useRef<((cancel: boolean) => void) | null>(null)
+  const latest = useRef<BodyFrame | null>(null)
   const onBody = useCallback((f: BodyFrame) => {
+    latest.current = f
     const k = kept.current
     if (!k || k.frames.length >= k.max || f.t - k.last < MIN_GAP_MS) return
     while (k.recent.length && k.recent[0] <= f.t - 1000) k.recent.shift()
@@ -102,6 +109,7 @@ export function useCapture(camera?: Partial<CameraDeps>) {
       return { frames: frames.map((f) => ({ ...f, t: f.t - t0 })) }
     } finally {
       kept.current = null
+      latest.current = null
       ending.current = null
       camRef.current.stop()
       setPhase('idle')
@@ -119,5 +127,11 @@ export function useCapture(camera?: Partial<CameraDeps>) {
       ending.current(true)
     }
   }, [gesturesOn])
-  return { phase, record, stop }
+  /** What the camera sees right now, for a live view drawn on screen only (never kept): the
+   *  video and the latest body frame; null while no camera is on. */
+  const live = useCallback((): LiveView | null => {
+    const video = camRef.current.video()
+    return video ? { video, frame: latest.current } : null
+  }, [])
+  return { phase, record, stop, live, stats: cam.stats }
 }
