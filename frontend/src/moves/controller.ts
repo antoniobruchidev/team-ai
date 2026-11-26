@@ -14,6 +14,8 @@ import { FUNCTION_INFO } from './functions'
 
 /** The push direction is the wrist midpoint's displacement over this long before the match. */
 export const MATCH_SPAN_MS = 1000
+/** A push must move the wrist midpoint this many shoulder widths, or change_workflow does nothing. */
+export const PUSH_MIN_SHOULDERS = 0.25
 /** A drag whose turning hand is missing for longer than this ends reverted. */
 export const DRAG_LOST_MS = 500
 
@@ -63,6 +65,8 @@ const PINCH_FUNCTIONS = [...PINCH_TAP, ...PINCH_DRAG, ...PINCH_ZOOM]
 /** Pose landmarks count as seen above this visibility. */
 const WRIST_VISIBLE = 0.5
 
+const LEFT_SHOULDER = 11
+const RIGHT_SHOULDER = 12
 const LEFT_WRIST = 15
 const RIGHT_WRIST = 16
 const THUMB_TIP = 4
@@ -89,6 +93,15 @@ function wristMid(f: BodyFrame): Point | null {
     x: (p[LEFT_WRIST * 4] + p[RIGHT_WRIST * 4]) / 2,
     y: (p[LEFT_WRIST * 4 + 1] + p[RIGHT_WRIST * 4 + 1]) / 2,
   }
+}
+
+/** The shoulders' distance (in the frame's x units, aspect-corrected) when both are visible. */
+function shoulderWidth(f: BodyFrame): number | null {
+  const p = f.pose
+  if (!p || p.length < RIGHT_SHOULDER * 4 + 4) return null
+  if (p[LEFT_SHOULDER * 4 + 3] < WRIST_VISIBLE || p[RIGHT_SHOULDER * 4 + 3] < WRIST_VISIBLE) return null
+  const w = Math.hypot((p[RIGHT_SHOULDER * 4] - p[LEFT_SHOULDER * 4]) * f.aspect, p[RIGHT_SHOULDER * 4 + 1] - p[LEFT_SHOULDER * 4 + 1])
+  return w > 0 ? w : null
 }
 
 export function createMoveController(
@@ -130,14 +143,18 @@ export function createMoveController(
     pan = null
   }
 
-  /** The workflow step from the wrist midpoint's displacement over the last MATCH_SPAN_MS. */
+  /**
+   * The workflow step from the wrist midpoint's displacement over the last MATCH_SPAN_MS; none
+   * under PUSH_MIN_SHOULDERS shoulder widths (or with no shoulders to measure by).
+   */
   function pushStep(f: BodyFrame): 1 | -1 | null {
     const first = trail.find((s) => s.t >= f.t - MATCH_SPAN_MS)
     const last = trail[trail.length - 1]
     if (!first || !last || first === last) return null
     const dx = (last.p.x - first.p.x) * f.aspect
     const dy = last.p.y - first.p.y
-    if (dx === 0 && dy === 0) return null
+    const width = shoulderWidth(f)
+    if (width === null || Math.hypot(dx, dy) < PUSH_MIN_SHOULDERS * width) return null
     // Mirrored x grows toward the owner's right; y grows downward.
     if (Math.abs(dx) >= Math.abs(dy)) return dx < 0 ? 1 : -1
     return dy > 0 ? 1 : -1

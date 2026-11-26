@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { BodyFrame, Side } from '../moves/bodyTracker'
-import { createMoveController, DRAG_LOST_MS, MATCH_SPAN_MS, type MoveAction } from '../moves/controller'
+import { createMoveController, DRAG_LOST_MS, MATCH_SPAN_MS, type MoveAction, PUSH_MIN_SHOULDERS } from '../moves/controller'
 import { FUNCTION_INFO } from '../moves/functions'
 import type { MoveMatch } from '../moves/matcher'
 import type { GestureAction } from '../gestures/recognizer'
@@ -16,8 +16,17 @@ function hand(side: Side, at: P): BodyFrame['hands'][number] {
   return { id: side, side, pts }
 }
 
-function frame(t: number, o: { wrists?: [P, P]; left?: P; right?: P } = {}): BodyFrame {
+function frame(t: number, o: { wrists?: [P, P]; left?: P; right?: P; shoulders?: [P, P] | null } = {}): BodyFrame {
   const pose = new Float32Array(132)
+  const sh = o.shoulders === undefined ? ([[0.4, 0.3], [0.6, 0.3]] as [P, P]) : o.shoulders
+  if (sh) {
+    pose[11 * 4] = sh[0][0]
+    pose[11 * 4 + 1] = sh[0][1]
+    pose[12 * 4] = sh[1][0]
+    pose[12 * 4 + 1] = sh[1][1]
+    pose[11 * 4 + 3] = 1
+    pose[12 * 4 + 3] = 1
+  }
   const [l, r] = o.wrists ?? [[0.4, 0.5], [0.6, 0.5]]
   pose[15 * 4] = l[0]
   pose[15 * 4 + 1] = l[1]
@@ -90,6 +99,23 @@ describe('move controller', () => {
       const out = c.update(frame(10_000 + MATCH_SPAN_MS, { wrists: to }), match('mw'), [])
       expect(out, name).toEqual([{ type: 'workflow', step }])
     }
+  })
+
+  it('a_push_under_a_quarter_of_the_shoulder_width_changes_nothing', () => {
+    expect(PUSH_MIN_SHOULDERS).toBe(0.25)
+    // shoulders 0.2 apart: a push needs 0.05
+    const push = (d: number, shoulders?: [P, P] | null) => {
+      const c = running()
+      c.update(frame(10_000, { wrists: [[0.4, 0.5], [0.6, 0.5]], shoulders }), null, [])
+      return c.update(frame(10_000 + MATCH_SPAN_MS, { wrists: [[0.4 - d, 0.5], [0.6 - d, 0.5]], shoulders }), match('mw'), [])
+    }
+    expect(push(0.04)).toEqual([])
+    expect(push(0.06)).toEqual([{ type: 'workflow', step: 1 }])
+    // wider shoulders (nearer the camera) need a longer push
+    expect(push(0.06, [[0.3, 0.3], [0.7, 0.3]])).toEqual([])
+    expect(push(0.11, [[0.3, 0.3], [0.7, 0.3]])).toEqual([{ type: 'workflow', step: 1 }])
+    // no shoulders seen: no way to tell a push from a twitch
+    expect(push(0.3, null)).toEqual([])
   })
 
   it('motion_older_than_the_span_does_not_count', () => {
