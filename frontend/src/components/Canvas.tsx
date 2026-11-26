@@ -22,6 +22,8 @@ import {
   CentreOnFocus,
   GestureCanvasSlot,
   nodeAtPoint,
+  rectOfTarget,
+  targetAtPoint,
   SNAP_GRID,
   useGestureCanvas,
   type GestureBounds,
@@ -303,6 +305,9 @@ export default function Canvas() {
   const rootCanvas = useGestureCanvas(slug, {
     element: () => flowRef.current,
     nodeAt: (x, y) => nodeAtPoint(flowRef.current, x, y, (id) => nodesRef.current.some((n) => n.id === id)),
+    targetAt: (x, y) => targetAtPoint(flowRef.current, x, y, (id) => nodesRef.current.some((n) => n.id === id)),
+    rectOf: (t) => rectOfTarget(flowRef.current, t),
+    remove: (id) => useWorkflow.getState().removeNode(id),
     // As a plain click: this node selected, every other one not.
     select: (id) =>
       onNodesChange([

@@ -317,6 +317,17 @@ describe('move controller', () => {
     expect(c.update(frame(400, { left: [0.25, 0.3] }), match('mf'), [])).toEqual([{ type: 'dragMove', at: { x: expect.closeTo(0.25), y: expect.closeTo(0.3) } }])
   })
 
+  it('the carried box follows the index fingertip, not the thumb-index midpoint', () => {
+    const c = running()
+    c.canvasSaid({ focus: 'node' })
+    c.update(frame(200, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])
+    const f = frame(300, { right: [0.6, 0.4] })
+    const pts = f.hands[0].pts
+    pts[4 * 3] = 0.2 // the thumb tip away from the index tip
+    pts[4 * 3 + 1] = 0.8
+    expect(c.update(f, null, [])).toEqual([{ type: 'dragMove', at: { x: expect.closeTo(0.6), y: expect.closeTo(0.4) } }])
+  })
+
   it('zoom_follows_the_hands_that_made_it', () => {
     let held = true
     const c = running(() => held)

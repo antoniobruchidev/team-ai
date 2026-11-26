@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { useEffect, type ReactNode } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import type { GestureAction } from '../gestures/recognizer'
-import type { MoveAction } from '../moves/controller'
+import { createGestureApplier, type GestureApplierDeps, type GestureCanvas, type GestureMarks } from '../gestures/canvasActions'
+import type { MoveAction, MoveOutcome } from '../moves/controller'
 import type { MoveMatch } from '../moves/matcher'
 
 // The real CanvasGestures, with its props kept: the canvas tests feed `onMoves` as it would.
@@ -49,6 +50,17 @@ vi.mock('../moves/matcher', async (importOriginal) => {
         reset: () => undefined,
       }
     },
+  }
+})
+
+// The canvas passes no onMarks yet (drawing them is the next task's): here every applier reports them to the test.
+let marks: GestureMarks[] = []
+vi.mock('../gestures/canvasActions', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../gestures/canvasActions')>()
+  return {
+    ...actual,
+    createGestureApplier: (deps: GestureApplierDeps = {}) =>
+      actual.createGestureApplier({ ...deps, onMarks: (m) => void marks.push(m) }),
   }
 })
 
@@ -119,10 +131,13 @@ beforeEach(() => {
   disconnects = []
   scripted = null
   trainedOn = null
+  marks = []
   vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(() => cb(0)))
   vi.stubGlobal('cancelAnimationFrame', () => {})
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-    return this.classList.contains('react-flow') ? new DOMRect(LEFT, TOP, W, H) : new DOMRect(0, 0, 0, 0)
+    if (this.classList.contains('react-flow')) return new DOMRect(LEFT, TOP, W, H)
+    const r = this.dataset.rect?.split(',').map(Number) // a test's own geometry for a box or a dot
+    return r ? new DOMRect(r[0], r[1], r[2], r[3]) : new DOMRect(0, 0, 0, 0)
   })
   document.elementFromPoint = vi.fn(() => hit)
   vi.spyOn(gesturesApi, 'poll').mockImplementation(
@@ -163,6 +178,31 @@ const canvas = async () => {
 }
 const flowNode = (id: string) => document.querySelector(`.react-flow__node[data-id="${id}"]`) as HTMLElement
 const moves = (...a: MoveAction[]) => act(() => props!.onMoves!(a))
+/** Applies a batch and returns what the canvas told the controller. */
+const said = (...a: MoveAction[]): MoveOutcome => {
+  let out: unknown
+  act(() => {
+    out = props!.onMoves!(a)
+  })
+  return out as MoveOutcome
+}
+const pointerAt = (held: { x: number; y: number } | null): MoveAction => ({ type: 'pointer', at: held, held })
+/** Gives a box its on-screen rectangle (viewport px). */
+const placeBox = (id: string, x: number, y: number, w: number, h: number) => {
+  flowNode(id).dataset.rect = `${x},${y},${w},${h}`
+}
+/** A connection dot on a box, as React Flow renders one, centred at (cx, cy) viewport px. */
+const addPort = (id: string, port: string, side: 'source' | 'target', cx: number, cy: number) => {
+  const el = document.createElement('div')
+  el.className = `react-flow__handle ${side}`
+  el.dataset.nodeid = id
+  el.dataset.handleid = port
+  el.dataset.rect = `${cx - 4},${cy - 4},8,8`
+  flowNode(id).appendChild(el)
+  return el
+}
+const lastMarks = () => marks[marks.length - 1]
+const rectOf = (r: DOMRect | null | undefined) => (r ? [r.x, r.y, r.width, r.height] : null)
 const runFrames = () =>
   act(() => {
     const now = frames
@@ -276,15 +316,29 @@ describe('move drag', () => {
     expect(moveNode).not.toHaveBeenCalled()
   })
 
-  it('a focus that misses forgets the box focused before, so a drag after it carries nothing', async () => {
+  it('a focus over empty canvas keeps the focus there was', async () => {
     await canvas()
     hit = flowNode('a')
     await moves({ type: 'focus', at: { x: 0.1, y: 0.1 } })
     hit = null
-    await moves({ type: 'focus', at: { x: 0.5, y: 0.5 } }, { type: 'dragStart', hand: 'right' })
+    expect(said({ type: 'focus', at: { x: 0.5, y: 0.5 } })).toEqual({}) // nothing for the controller's focus
+    await moves({ type: 'dragStart', hand: 'right' })
     await moves({ type: 'dragMove', at: { x: 0.5, y: 0.5 } }, { type: 'dragMove', at: { x: 0.6, y: 0.5 } })
     await moves({ type: 'dragEnd', commit: true })
-    expect(moveNode).not.toHaveBeenCalled()
+    expect(moveNode).toHaveBeenCalledWith('a', { x: 80, y: 0 })
+  })
+
+  it('the grab carries the focused box from anywhere', async () => {
+    await canvas()
+    hit = flowNode('a')
+    await moves({ type: 'focus', at: { x: 0.1, y: 0.1 } })
+    hit = null // the hand is far from the box
+    expect(said({ type: 'dragStart', hand: 'right' })).toEqual({})
+    await moves({ type: 'dragMove', at: { x: 0.95, y: 0.95 } }, { type: 'dragMove', at: { x: 0.95 - 40 / W, y: 0.95 - 16 / H } })
+    expect(shown('a')).toBe('translate(-40px,-16px)')
+    await moves({ type: 'dragEnd', commit: true })
+    expect(moveNode).toHaveBeenCalledTimes(1)
+    expect(moveNode).toHaveBeenCalledWith('a', { x: -40, y: -16 })
   })
 
   it('the Undo button sits beside Centre on focus, is off with nothing to undo, and undoes', async () => {
@@ -354,6 +408,146 @@ describe('move drag', () => {
     runFrames()
     expect(flow!.getViewport().zoom).toBe(1)
     fireEvent.pointerUp(window)
+  })
+})
+
+describe('the held point: candidates and a focus that stays', () => {
+  it('a held point over a box makes it the candidate, and moving off clears it', async () => {
+    await canvas()
+    placeBox('a', 120, 70, 50, 30)
+    hit = flowNode('a')
+    await moves(pointerAt({ x: 0.05, y: 0.05 }))
+    expect(document.elementFromPoint).toHaveBeenCalledWith(LEFT + 0.05 * W, TOP + 0.05 * H)
+    expect(rectOf(lastMarks().candidate)).toEqual([120, 70, 50, 30])
+    expect(lastMarks().focusedPort).toBeNull()
+    const n = marks.length
+    await moves(pointerAt({ x: 0.05, y: 0.05 })) // the same marks are not told again
+    expect(marks).toHaveLength(n)
+    await moves(pointerAt(null))
+    expect(lastMarks().candidate).toBeNull()
+  })
+
+  it('a held point near a connection dot makes the dot the candidate, not its box', async () => {
+    await canvas()
+    placeBox('a', 120, 70, 50, 30)
+    addPort('a', 'out', 'source', LEFT + 0.05 * W + 12, TOP + 0.05 * H + 6) // ~13 px away
+    addPort('b', 'in', 'target', LEFT + 0.05 * W + 30, TOP + 0.05 * H) // 30 px: too far
+    hit = flowNode('a')
+    await moves(pointerAt({ x: 0.05, y: 0.05 }))
+    expect(rectOf(lastMarks().candidate)).toEqual([LEFT + 0.05 * W + 8, TOP + 0.05 * H + 2, 8, 8])
+  })
+
+  it('focus focuses the target under the held point and reports its kind', async () => {
+    await canvas()
+    act(() => useWorkflow.getState().select('b'))
+    hit = flowNode('a')
+    expect(said({ type: 'focus', at: { x: 0.1, y: 0.2 } })).toEqual({ focus: 'node' })
+    expect(useWorkflow.getState().selectedId).toBe('a')
+    expect(marks.every((m) => m.focusedPort === null)).toBe(true) // a focused box shows as the selection
+
+    addPort('b', 'in', 'target', LEFT + 0.5 * W, TOP + 0.5 * H)
+    hit = flowNode('b')
+    expect(said({ type: 'focus', at: { x: 0.5, y: 0.5 } })).toEqual({ focus: 'port' })
+    expect(useWorkflow.getState().selectedId).toBe('a') // the selection stays
+    expect(rectOf(lastMarks().focusedPort)).toEqual([LEFT + 0.5 * W - 4, TOP + 0.5 * H - 4, 8, 8])
+    // pulling a wire is the next task's: a grab of a connection ends at once
+    expect(said({ type: 'dragStart', hand: 'right' })).toEqual({ dragEnded: true })
+    expect(said({ type: 'open' }, { type: 'remove' })).toEqual({})
+    expect(useWorkflow.getState().workflow!.nodes.map((n) => n.id)).toEqual(['a', 'b'])
+  })
+
+  it('open opens the focused box; remove removes it and clears the focus', async () => {
+    const wf = workflow()
+    useWorkflow.setState({ registry: [info('text'), info('display')], workflow: { ...wf, nodes: [...wf.nodes, { ...node('d', 320, 0), type: 'display' }] } })
+    await canvas()
+    hit = flowNode('d')
+    await moves({ type: 'focus', at: { x: 0.1, y: 0.2 } })
+    hit = null
+    await moves({ type: 'open' })
+    expect(useWindows.getState().openDisplay).toHaveBeenCalledWith('d')
+    expect(said({ type: 'remove' })).toEqual({ focus: null })
+    expect(useWorkflow.getState().workflow!.nodes.map((n) => n.id)).toEqual(['a', 'b'])
+    expect(said({ type: 'dragStart', hand: 'right' })).toEqual({ dragEnded: true })
+  })
+
+  it('remove of the goal box does nothing and keeps the focus', async () => {
+    const wf = workflow()
+    useWorkflow.setState({ registry: [info('text'), info('goal')], workflow: { ...wf, nodes: [...wf.nodes, { ...node('g', 320, 0), type: 'goal' }] } })
+    await canvas()
+    hit = flowNode('g')
+    await moves({ type: 'focus', at: { x: 0.1, y: 0.2 } })
+    expect(said({ type: 'remove' })).toEqual({})
+    expect(said({ type: 'pointer', at: null, held: null })).toEqual({})
+    expect(useWorkflow.getState().workflow!.nodes.map((n) => n.id)).toContain('g')
+    expect(said({ type: 'dragStart', hand: 'right' })).toEqual({}) // still focused: it carries
+  })
+
+  it('remove inside an open box does nothing and keeps the focus', () => {
+    // An open box's canvas refuses removal (BoxView's remove does nothing); the focus stays on it.
+    const el = document.createElement('div')
+    const box = document.createElement('div')
+    box.className = 'react-flow__node'
+    box.dataset.id = 'inner'
+    el.appendChild(box)
+    document.body.appendChild(el)
+    const remove = vi.fn()
+    const open = vi.fn()
+    const inner: GestureCanvas = {
+      element: () => el,
+      nodeAt: () => ({ id: 'inner', grab: true }),
+      targetAt: () => ({ kind: 'node', id: 'inner' }),
+      rectOf: () => new DOMRect(1, 2, 3, 4),
+      select: () => {},
+      focus: () => {},
+      open,
+      remove,
+      movable: () => null,
+      preview: () => {},
+      commit: () => {},
+      getViewport: () => ({ x: 0, y: 0, zoom: 1 }),
+      setViewport: () => {},
+      centreOn: () => {},
+      zoomLimits: () => ({ min: 0.5, max: 2 }),
+      screenToFlow: (p) => p,
+    }
+    const applier = createGestureApplier()
+    const b = { left: 0, top: 0, width: 100, height: 100 }
+    expect(applier.applyMoves([{ type: 'focus', at: { x: 0.5, y: 0.5 } }], inner, b)).toEqual({ focus: 'node' })
+    expect(applier.applyMoves([{ type: 'remove' }], inner, b)).toEqual({})
+    expect(remove).toHaveBeenCalledWith('inner')
+    applier.applyMoves([{ type: 'open' }], inner, b)
+    expect(open).toHaveBeenCalledWith('inner')
+    el.remove()
+  })
+
+  it('the canvas tells the controller when the focus goes by itself', async () => {
+    await canvas()
+    hit = flowNode('a')
+    await moves({ type: 'focus', at: { x: 0.1, y: 0.1 } })
+    act(() => useWorkflow.getState().removeNode('a')) // the mouse deleted it
+    expect(said(pointerAt(null))).toEqual({ focus: null })
+    expect(said(pointerAt(null))).toEqual({})
+  })
+
+  it('abort drops the focus and the next outcome says so', () => {
+    const inner = { targetAt: () => ({ kind: 'node', id: 'x' }), rectOf: () => new DOMRect(0, 0, 1, 1), focus: () => {} } as unknown as GestureCanvas
+    const applier = createGestureApplier()
+    const b = { left: 0, top: 0, width: 100, height: 100 }
+    applier.applyMoves([{ type: 'focus', at: { x: 0.5, y: 0.5 } }], inner, b)
+    applier.abort()
+    expect(applier.applyMoves([{ type: 'pointer', at: null, held: null }], inner, b)).toEqual({ focus: null })
+    expect(applier.applyMoves([{ type: 'pointer', at: null, held: null }], inner, b)).toEqual({})
+  })
+
+  it('a focus while the real pointer is down keeps the focus and says nothing', async () => {
+    await canvas()
+    hit = flowNode('a')
+    await moves({ type: 'focus', at: { x: 0.1, y: 0.1 } })
+    fireEvent.pointerDown(document.querySelector('.react-flow__pane')!)
+    hit = flowNode('b')
+    expect(said({ type: 'focus', at: { x: 0.3, y: 0.3 } })).toEqual({})
+    fireEvent.pointerUp(window)
+    expect(useWorkflow.getState().selectedId).toBe('a')
   })
 })
 

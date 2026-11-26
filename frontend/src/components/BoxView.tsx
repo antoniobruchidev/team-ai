@@ -21,7 +21,7 @@ import type { InnerGraph, NodeTypeInfo, WfNode, Workflow } from '../types'
 import HarnessEdge from './edges/HarnessEdge'
 import BaseNode from './nodes/BaseNode'
 import CanvasMenu from './CanvasMenu'
-import { CentreOnFocus, nodeAtPoint, useGestureCanvas, useOfferGestureCanvas } from '../gestures/canvasActions'
+import { CentreOnFocus, nodeAtPoint, rectOfTarget, useGestureCanvas, useOfferGestureCanvas } from '../gestures/canvasActions'
 
 /** Whether a click came from a finger: on a touch screen a tap opens a box (no double-click there). */
 export function isTap(e: MouseEvent): boolean {
@@ -194,6 +194,13 @@ function Inside() {
   const gestureCanvas = useGestureCanvas(key, {
     element: flowEl,
     nodeAt: (x, y) => nodeAtPoint(flowEl(), x, y, (id) => nodesRef.current.some((n) => n.id === id && n.type === 'harness')),
+    // Boxes only here: nothing inside is wired or removed by a gesture.
+    targetAt: (x, y) => {
+      const hit = nodeAtPoint(flowEl(), x, y, (id) => nodesRef.current.some((n) => n.id === id && n.type === 'harness'))
+      return hit ? { kind: 'node', id: hit.id } : null
+    },
+    rectOf: (t) => rectOfTarget(flowEl(), t),
+    remove: () => {},
     select: (id) => {
       const was = useWorkflow.getState().selectedId
       onNodesChange([

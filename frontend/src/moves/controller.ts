@@ -108,6 +108,12 @@ function handPointer(f: BodyFrame, side: Side): Point | null {
   return h ? pointerOf(h.pts) : null
 }
 
+/** The hand's index fingertip: what a carried box follows, as the pointer does. */
+function indexTip(f: BodyFrame, side: Side): Point | null {
+  const h = f.hands.find((x) => x.side === side)
+  return h ? { x: h.pts[INDEX_TIP * 3], y: h.pts[INDEX_TIP * 3 + 1] } : null
+}
+
 /** The midpoint of the two pose wrists when both are visible; null otherwise (one source only). */
 function wristMid(f: BodyFrame): Point | null {
   const p = f.pose
@@ -208,7 +214,7 @@ export function createMoveController(
 
   function follow(f: BodyFrame, out: MoveAction[]) {
     if (drag) {
-      const at = handPointer(f, drag.hand)
+      const at = indexTip(f, drag.hand)
       if (at) {
         drag.seen = f.t
         out.push({ type: 'dragMove', at })
