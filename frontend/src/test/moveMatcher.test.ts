@@ -377,6 +377,10 @@ describe('createMoveMatcher', () => {
     expect(hit.match.at!.x).toBeGreaterThan(0.5)
     expect(hit.match.at!.y).toBeGreaterThan(0.2)
     expect(hit.match.at!.y).toBeLessThan(0.8)
+    // and where that hand's cursor was when the move began
+    expect(hit.match.from!.x).toBeGreaterThan(0.5)
+    expect(hit.match.from!.y).toBeGreaterThan(0.2)
+    expect(hit.match.from!.y).toBeLessThan(0.8)
   })
 
   it('clockwise_never_fires_counter_clockwise', () => {
@@ -444,6 +448,30 @@ describe('createMoveMatcher', () => {
       idle(900, 77),
     )
     expect(ids(feed(twins, perf))).toEqual([])
+  })
+
+  it('a move left out of the allowed set neither fires nor stands in the way of the others', () => {
+    const perf = seq(perform('cw', { seed: 5150, hold: 15 }))
+    const twins = createMoveMatcher(
+      [
+        { id: 'a', examples: examples('cw', 8, 300) },
+        { id: 'b', examples: examples('cw', 8, 400) },
+      ],
+      idle(900, 77),
+    )
+    const fired: string[] = []
+    for (const f of perf) {
+      const match = twins.update(f, new Set(['a']))
+      if (match) fired.push(match.moveId)
+    }
+    expect(fired).toEqual(['a'])
+    // and the readout names only the allowed moves
+    expect(twins.nearest()?.next?.moveId ?? null).not.toBe('b')
+    twins.reset()
+    let any = false
+    for (const f of perf) if (twins.update(f, new Set())) any = true
+    expect(any).toBe(false)
+    expect(twins.nearest()).toBeNull()
   })
 
   it('the_cooldown_stops_a_double_fire', () => {

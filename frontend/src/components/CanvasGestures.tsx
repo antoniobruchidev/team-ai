@@ -237,7 +237,7 @@ export default function CanvasGestures({
       const pinch = pinches.current
       pinches.current = []
       if (phaseRef.current !== 'moves' || !b) return
-      const acts = b.controller.update(f, b.matcher.update(f), pinch)
+      const acts = b.controller.update(f, b.matcher.update(f, b.controller.allowed()), pinch)
       // A pause ends the hands' pinch as well: the recognizer starts over (the pointer stays).
       if (acts.some((a) => a.type === 'pause')) acts.push({ type: 'pinch', actions: recognizer.current.reset(), linked: b.linked })
       perform(acts)

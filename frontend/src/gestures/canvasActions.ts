@@ -365,7 +365,11 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
         const p = client(bounds, a.at)
         const hit = target.nodeAt(p.x, p.y)
         if (!hit) {
-          if (a.type === 'focus') said.focusMissed = true
+          if (a.type === 'focus') {
+            said.focusMissed = true
+            // a drag after this focus must not carry the box focused before it
+            focused = null
+          }
           return
         }
         if (a.type === 'focus') focusOn(target, hit.id)

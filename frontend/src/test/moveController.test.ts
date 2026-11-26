@@ -40,7 +40,7 @@ function frame(t: number, o: { wrists?: [P, P]; left?: P; right?: P; shoulders?:
   return { t, pose, world: null, hands, aspect: 1 }
 }
 
-const match = (moveId: string, extra: Partial<MoveMatch> = {}): MoveMatch => ({ moveId, hand: null, at: { x: 0.3, y: 0.4 }, ...extra })
+const match = (moveId: string, extra: Partial<MoveMatch> = {}): MoveMatch => ({ moveId, hand: null, at: { x: 0.3, y: 0.4 }, from: null, ...extra })
 const types = (a: MoveAction[]) => a.map((x) => x.type)
 
 const LINKS = {
@@ -146,6 +146,57 @@ describe('move controller', () => {
     c.update(frame(3500, { wrists: [[0.35, 0.5], [0.35, 0.5]] }), null, [])
     // Within the last second the wrists moved right (0.3 -> 0.5), whatever came before.
     expect(c.update(frame(4000, { wrists: [[0.5, 0.5], [0.5, 0.5]] }), match('mw'), [])).toEqual([{ type: 'workflow', step: -1 }])
+  })
+
+  it('only the moves that can act now are allowed to match', () => {
+    const c = createMoveController({ ...LINKS, select: 'ms' }, { stillHeld: () => false })
+    const sorted = () => [...c.allowed()].sort()
+    // paused: resume does not compete with anything
+    expect(sorted()).toEqual(['mr'])
+    c.update(frame(0), match('mr'), [])
+    // running, no focus: no start or stop of a drag, no resume
+    expect(sorted()).toEqual(['mc', 'mf', 'mp', 'ms', 'mw', 'mx', 'mzoom', 'mpan'].sort())
+    c.update(frame(100), match('mf'), [])
+    expect(sorted()).toContain('mturn')
+    c.update(frame(200, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])
+    // dragging: only the release
+    expect(sorted()).toEqual(['mstop'])
+    c.update(frame(300, { right: [0.5, 0.5] }), match('mstop'), [])
+    expect(sorted()).not.toContain('mstop')
+    expect(sorted()).not.toContain('mturn')
+  })
+
+  it('a move linked to several functions is allowed when any of them can act', () => {
+    const c = createMoveController({ pause: 'm', resume: 'm' }, { stillHeld: () => false })
+    expect([...c.allowed()]).toEqual(['m'])
+    c.update(frame(0), match('m'), [])
+    expect(c.paused()).toBe(false)
+    expect([...c.allowed()]).toEqual(['m'])
+  })
+
+  it('with no focus move, a drag picks up the box under the hand cursor', () => {
+    const { focus: _, ...noFocus } = LINKS
+    const c = running(() => false, noFocus)
+    expect([...c.allowed()]).toContain('mturn')
+    // the cursor drifts while the claw turns: the grab aims where it was when the turn began
+    const out = c.update(frame(100, { right: [0.5, 0.5] }), match('mturn', { hand: 'right', from: { x: 0.2, y: 0.3 } }), [])
+    expect(out).toEqual([{ type: 'focus', at: { x: 0.2, y: 0.3 } }, { type: 'dragStart', hand: 'right' }])
+    expect([...c.allowed()]).toEqual(['mstop'])
+    // nothing under the cursor: the canvas refuses the carry, and the drag is over
+    c.canvasSaid({ focusMissed: true, dragEnded: true })
+    expect([...c.allowed()]).toContain('mturn')
+  })
+
+  it('the release drops the box where the cursor was when the release turn began', () => {
+    const c = running()
+    c.update(frame(100), match('mf'), [])
+    c.update(frame(200, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])
+    const out = c.update(frame(300, { right: [0.7, 0.6] }), match('mstop', { hand: 'right', from: { x: 0.6, y: 0.55 } }), [])
+    expect(out).toEqual([
+      { type: 'dragMove', at: { x: expect.closeTo(0.7), y: expect.closeTo(0.6) } },
+      { type: 'dragMove', at: { x: 0.6, y: 0.55 } },
+      { type: 'dragEnd', commit: true },
+    ])
   })
 
   it('start_drag_needs_a_focus_and_stop_drag_needs_a_drag', () => {

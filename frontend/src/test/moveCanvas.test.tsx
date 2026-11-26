@@ -265,6 +265,17 @@ describe('move drag', () => {
     expect(moveNode).not.toHaveBeenCalled()
   })
 
+  it('a focus that misses forgets the box focused before, so a drag after it carries nothing', async () => {
+    await canvas()
+    hit = flowNode('a')
+    await moves({ type: 'focus', at: { x: 0.1, y: 0.1 } })
+    hit = null
+    await moves({ type: 'focus', at: { x: 0.5, y: 0.5 } }, { type: 'dragStart', hand: 'right' })
+    await moves({ type: 'dragMove', at: { x: 0.5, y: 0.5 } }, { type: 'dragMove', at: { x: 0.6, y: 0.5 } })
+    await moves({ type: 'dragEnd', commit: true })
+    expect(moveNode).not.toHaveBeenCalled()
+  })
+
   it('nothing is carried without a focused node', async () => {
     await canvas()
     await moves({ type: 'dragStart', hand: 'right' }, { type: 'dragMove', at: { x: 0.1, y: 0.1 } }, { type: 'dragMove', at: { x: 0.3, y: 0.3 } })
@@ -520,14 +531,14 @@ describe('a gestures session driven by moves', () => {
     await answer({ id: 'c1', action: 'start' })
     await flush()
   }
-  const resume = () => frame({ moveId: 'mr', hand: null, at: null })
+  const resume = () => frame({ moveId: 'mr', hand: null, at: null, from: null })
   /** The wrists travel across the image, then the change-workflow move fires. */
   const pushAcross = async (from: number, to: number) => {
     for (let i = 0; i <= 5; i++) {
       rawBody = poseWith(from + ((to - from) * i) / 5)
       await frame()
     }
-    await frame({ moveId: 'mw', hand: null, at: null })
+    await frame({ moveId: 'mw', hand: null, at: null, from: null })
   }
 
   it('learns the desktop moves once the camera is up, from Float32Array frames with their aspect', async () => {
@@ -538,7 +549,7 @@ describe('a gestures session driven by moves', () => {
     await answer({ id: 'c1', action: 'start' })
     await flush()
     expect(screen.getByText('Learning your moves…')).toBeTruthy()
-    await frame({ moveId: 'mr', hand: null, at: null }) // nothing acts until training ends
+    await frame({ moveId: 'mr', hand: null, at: null, from: null }) // nothing acts until training ends
     expect(screen.getByText('Learning your moves…')).toBeTruthy()
     release({ functions: [], moves: ['mp', 'mr', 'mw'].map(summary), links: { desktop: LINKS, mobile: {} }, idle: { desktop: true, mobile: false } })
     await flush()
@@ -615,9 +626,9 @@ describe('a gestures session driven by moves', () => {
       world: null,
       hands: [handAt(x, 0.5, false)],
     })
-    const claw = () => frame({ moveId: 'mclaw', hand: 'right', at: { x: 0.1, y: 0.1 } })
-    const cw = () => frame({ moveId: 'mcw', hand: 'right', at: { x: 0.1, y: 0.1 } })
-    const ccw = () => frame({ moveId: 'mccw', hand: 'right', at: { x: 0.1, y: 0.1 } })
+    const claw = () => frame({ moveId: 'mclaw', hand: 'right', at: { x: 0.1, y: 0.1 }, from: null })
+    const cw = () => frame({ moveId: 'mcw', hand: 'right', at: { x: 0.1, y: 0.1 }, from: null })
+    const ccw = () => frame({ moveId: 'mccw', hand: 'right', at: { x: 0.1, y: 0.1 }, from: null })
     const onCanvas = async () => {
       listing = Promise.resolve({
         functions: [],
@@ -773,7 +784,7 @@ describe('a gestures session driven by moves', () => {
       await start()
       await holdPinch()
       onMoves.mockClear()
-      await frame({ moveId: 'mp', hand: null, at: null })
+      await frame({ moveId: 'mp', hand: null, at: null, from: null })
       expect(kinds()).toContain('pause')
       expect(pinchActions().some((a) => a.type === 'cancel')).toBe(true)
       const batch = onMoves.mock.calls.flatMap(([a]) => a).filter((a) => a.type === 'pinch')
@@ -790,7 +801,7 @@ describe('a gestures session driven by moves', () => {
       await start()
       await holdPinch()
       onMoves.mockClear()
-      await frame({ moveId: 'ms', hand: null, at: null })
+      await frame({ moveId: 'ms', hand: null, at: null, from: null })
       expect(pinchActions().some((a) => a.type === 'cancel')).toBe(true)
       expect(acks[acks.length - 1]).toMatchObject({ id: 'c1', status: 'stopped' })
       expect(tracker.close).toHaveBeenCalled()

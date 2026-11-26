@@ -124,6 +124,9 @@ export interface MoveMatch {
   moveId: string
   hand: Side | null
   at: { x: number; y: number } | null
+  /** Where that hand's cursor (between thumb and index tips) was when the move began: the cursor
+   *  drifts while a hand turns. Null for a match made without hands. */
+  from: { x: number; y: number } | null
 }
 
 /** How a move trained, for the owner: what the matcher made of its examples. */
@@ -148,8 +151,12 @@ export interface MoveReport {
 }
 
 export interface MoveMatcher {
-  /** Feeds one frame; returns the move it completes, if any. */
-  update(f: BodyFrame): MoveMatch | null
+  /**
+   * Feeds one frame; returns the move it completes, if any. `allowed`: the moves that may match
+   * now (what can act in the canvas's state); the others neither fire nor count as a rival for
+   * the margin, nor show in nearest(). Leaving it out allows every move.
+   */
+  update(f: BodyFrame, allowed?: ReadonlySet<string>): MoveMatch | null
   /**
    * True while the hands that made the last match of moveId are tracked and still in its hand
    * shape (curl, spread, pinch within the examples' own spread). A hand is found by its tracker id,
@@ -630,13 +637,13 @@ const POSE_WRIST: Record<Side, number> = { left: 15, right: 16 }
 const BOTH: Side[] = ['left', 'right']
 
 /** The hand that travelled most over the matched frames, and where it is now. */
-function mover(window: BodyFrame[], parts: Parts): Pick<MoveMatch, 'hand' | 'at'> {
+function mover(window: BodyFrame[], parts: Parts): Pick<MoveMatch, 'hand' | 'at' | 'from'> {
   const now = window[window.length - 1]
   const used = BOTH.filter((_, i) => parts[i + 1])
   let sides = (used.length ? used : BOTH).filter((s) => handOf(now, s))
   const fromHands = sides.length > 0
   if (!fromHands) sides = now.pose ? BOTH : []
-  if (!sides.length) return { hand: null, at: null }
+  if (!sides.length) return { hand: null, at: null, from: null }
   const pos = (f: BodyFrame, s: Side): [number, number] | null => {
     if (fromHands) {
       const h = handOf(f, s)
@@ -661,12 +668,13 @@ function mover(window: BodyFrame[], parts: Parts): Pick<MoveMatch, 'hand' | 'at'
     }
   }
   if (fromHands) {
-    const h = handOf(now, best)!.pts
     // the #48 pointer: between the thumb and index tips
-    return { hand: best, at: { x: clamp01((h[4 * 3] + h[8 * 3]) / 2), y: clamp01((h[4 * 3 + 1] + h[8 * 3 + 1]) / 2) } }
+    const cursor = (h: Float32Array) => ({ x: clamp01((h[4 * 3] + h[8 * 3]) / 2), y: clamp01((h[4 * 3 + 1] + h[8 * 3 + 1]) / 2) })
+    const first = window.map((f) => handOf(f, best)).find((h) => h !== undefined)!
+    return { hand: best, at: cursor(handOf(now, best)!.pts), from: cursor(first.pts) }
   }
   const p = pos(now, best)!
-  return { hand: best, at: { x: clamp01(p[0]), y: clamp01(p[1]) } }
+  return { hand: best, at: { x: clamp01(p[0]), y: clamp01(p[1]) }, from: null }
 }
 
 /** A move under its threshold, waiting for its distance to stop falling before it fires. */
@@ -851,7 +859,7 @@ export function createMoveMatcher(moves: MoveExamples[], idle: BodyFrame[] | nul
   }
 
   return {
-    update(f) {
+    update(f, allowed) {
       if (!f.pose) {
         resetLive()
         return null
@@ -878,8 +886,9 @@ export function createMoveMatcher(moves: MoveExamples[], idle: BodyFrame[] | nul
         steps[j % stepRing] = step.v
         for (let mi = 0; mi < trained.length; mi++) {
           const m = trained[mi]
-          if (gated?.(m)) {
-            // just after a fire: what the body does now (a return stroke) starts no alignment here
+          if (gated?.(m) || (allowed && !allowed.has(m.id))) {
+            // just after a fire: what the body does now (a return stroke) starts no alignment here;
+            // a move that cannot act in this state does not compete at all
             for (const sp of m.springs) sp.reset()
             for (const sp of m.rivals) sp.reset()
             armed[mi] = null

@@ -61,6 +61,12 @@ export interface MoveControllerDeps {
 export interface MoveController {
   update(f: BodyFrame, match: MoveMatch | null, pinch: GestureAction[]): MoveAction[]
   paused(): boolean
+  /**
+   * The linked moves that can act in the current state, for the matcher: only these compete.
+   * Paused: resume only. Dragging: stop_drag only. Otherwise every function that would do
+   * something now (start_drag only after a focus, zoom and pan only when nothing is in progress).
+   */
+  allowed(): ReadonlySet<string>
   /** What the canvas did with the actions update gave (a focus that hit nothing, a drag it ended). */
   canvasSaid(outcome: MoveOutcome): void
   /** Back to paused with nothing in progress; returns the ends (reverted) of what was. */
@@ -257,9 +263,17 @@ export function createMoveController(
         return
       }
       case 'start_drag': {
-        if (busy() || !focused) return
+        // with no move linked to focus, the drag picks up the box under the hand's cursor
+        const aimed = links.focus === undefined
+        if (busy() || !(focused || aimed)) return
         const hand = pickHand(match)
         if (!hand) return
+        if (aimed) {
+          // where the cursor was when the turn began: it drifts while the claw turns
+          const at = match.from || handPointer(f, hand) || match.at
+          if (!at) return
+          out.push({ type: 'focus', at })
+        }
         focused = false
         drag = { hand, seen: f.t }
         out.push({ type: 'dragStart', hand })
@@ -267,6 +281,8 @@ export function createMoveController(
       }
       case 'stop_drag':
         if (!drag) return
+        // the release turn drifts the cursor too: drop the box where it was when the turn began
+        if (match.from) out.push({ type: 'dragMove', at: match.from })
         drag = null
         out.push({ type: 'dragEnd', commit: true })
         return
@@ -352,6 +368,24 @@ export function createMoveController(
     return passed
   }
 
+  /** Whether the function would do something in the current state (as act() decides). */
+  function canAct(fn: string): boolean {
+    if (isPaused) return fn === 'resume'
+    if (drag) return fn === 'stop_drag'
+    switch (fn) {
+      case 'resume':
+      case 'stop_drag':
+        return false
+      case 'start_drag':
+        return (focused || links.focus === undefined) && !busy()
+      case 'zoom':
+      case 'pan':
+        return !busy()
+      default:
+        return true
+    }
+  }
+
   // The function ids in the backend's order, so one move linked to several acts in a fixed order.
   const ORDER = Object.keys(FUNCTION_INFO)
 
@@ -373,6 +407,11 @@ export function createMoveController(
       return out
     },
     paused: () => isPaused,
+    allowed() {
+      const ids = new Set<string>()
+      for (const [fn, moveId] of Object.entries(links)) if (canAct(fn)) ids.add(moveId)
+      return ids
+    },
     canvasSaid(outcome) {
       // A focus that hit nothing arms no drag; a drag the canvas is not carrying is over (it was
       // reverted there), so focus, zoom and workflow changes work again.
