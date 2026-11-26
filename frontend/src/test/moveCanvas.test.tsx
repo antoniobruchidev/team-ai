@@ -196,6 +196,17 @@ describe('focus and centre on focus', () => {
     expect(flowNode('b').classList.contains('selected')).toBe(false)
   })
 
+  it('open opens the focused box, and nothing with no box focused', async () => {
+    const wf = workflow()
+    useWorkflow.setState({ registry: [info('text'), info('display')], workflow: { ...wf, nodes: [...wf.nodes, { ...node('d', 320, 0), type: 'display' }] } })
+    await canvas()
+    await moves({ type: 'open' })
+    expect(useWindows.getState().openDisplay).not.toHaveBeenCalled()
+    hit = flowNode('d')
+    await moves({ type: 'focus', at: { x: 0.1, y: 0.2 } }, { type: 'open' })
+    expect(useWindows.getState().openDisplay).toHaveBeenCalledWith('d')
+  })
+
   it('a focus over empty canvas changes nothing', async () => {
     await canvas()
     act(() => useWorkflow.getState().select('b'))
@@ -352,7 +363,7 @@ describe('real input wins over moves', () => {
     act(() => useWorkflow.getState().select('b'))
     hit = flowNode('a')
     fireEvent.pointerDown(document.querySelector('.react-flow__pane')!)
-    await moves({ type: 'focus', at: { x: 0.1, y: 0.1 } }, { type: 'select', at: { x: 0.1, y: 0.1 } }, { type: 'open', at: { x: 0.1, y: 0.1 } })
+    await moves({ type: 'focus', at: { x: 0.1, y: 0.1 } }, { type: 'select', at: { x: 0.1, y: 0.1 } }, { type: 'open' })
     expect(useWorkflow.getState().selectedId).toBe('b')
     fireEvent.pointerUp(window)
     await moves({ type: 'focus', at: { x: 0.1, y: 0.1 } })
@@ -662,7 +673,11 @@ describe('a gestures session driven by moves', () => {
       world: null,
       hands: [handAt(x, 0.5, false)],
     })
-    const claw = () => frame({ moveId: 'mclaw', hand: 'right', at: { x: 0.1, y: 0.1 }, from: null })
+    /** The pointing finger holds still (POINT_HOLD_MS and more), then the claw focuses there. */
+    const claw = async () => {
+      for (let i = 0; i < 7; i++) await frame()
+      await frame({ moveId: 'mclaw', hand: 'right', at: { x: 0.1, y: 0.1 }, from: null })
+    }
     const cw = () => frame({ moveId: 'mcw', hand: 'right', at: { x: 0.1, y: 0.1 }, from: null })
     const ccw = () => frame({ moveId: 'mccw', hand: 'right', at: { x: 0.1, y: 0.1 }, from: null })
     const onCanvas = async () => {

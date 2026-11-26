@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { BodyFrame, Side } from '../moves/bodyTracker'
-import { createMoveController, DRAG_LOST_MS, MATCH_SPAN_MS, type MoveAction, PUSH_MIN_SHOULDERS } from '../moves/controller'
+import { createMoveController, DRAG_LOST_MS, MATCH_SPAN_MS, type MoveAction, type MoveControllerDeps, PUSH_MIN_SHOULDERS } from '../moves/controller'
+import { POINT_HOLD_MS } from '../moves/pointer'
 import { FUNCTION_INFO } from '../moves/functions'
 import type { MoveMatch } from '../moves/matcher'
 import type { GestureAction } from '../gestures/recognizer'
@@ -13,6 +14,11 @@ function hand(side: Side, at: P): BodyFrame['hands'][number] {
     pts[i * 3] = at[0]
     pts[i * 3 + 1] = at[1]
   }
+  // index extended: the wrist (0) below, the PIP (6) between it and the tip (8)
+  pts[0] = at[0]
+  pts[1] = at[1] + 0.2
+  pts[6 * 3] = at[0]
+  pts[6 * 3 + 1] = at[1] + 0.1
   return { id: side, side, pts }
 }
 
@@ -42,6 +48,20 @@ function frame(t: number, o: { wrists?: [P, P]; left?: P; right?: P; shoulders?:
 
 const match = (moveId: string, extra: Partial<MoveMatch> = {}): MoveMatch => ({ moveId, hand: null, at: { x: 0.3, y: 0.4 }, from: null, ...extra })
 const types = (a: MoveAction[]) => a.map((x) => x.type)
+const noPointer = (a: MoveAction[]) => a.filter((x) => x.type !== 'pointer')
+
+/** The controller with the every-frame pointer action left out, for the tests about the rest. */
+function ctl(links: Record<string, string>, deps?: MoveControllerDeps) {
+  const c = createMoveController(links, deps)
+  return { ...c, update: (...args: Parameters<typeof c.update>) => noPointer(c.update(...args)) }
+}
+
+/** Holds the right index tip still at `at` from t0 until it is held; returns the time after. */
+function hold(c: { update: (f: BodyFrame, m: MoveMatch | null, p: GestureAction[]) => MoveAction[] }, t0: number, at: P): number {
+  let t = t0
+  for (; t <= t0 + POINT_HOLD_MS + 33; t += 33) c.update(frame(t, { right: at }), null, [])
+  return t
+}
 
 const LINKS = {
   pause: 'mp',
@@ -57,7 +77,7 @@ const LINKS = {
 }
 
 function running(held: (id: string) => boolean = () => false, links: Record<string, string> = LINKS) {
-  const c = createMoveController(links, { stillHeld: (id) => held(id) })
+  const c = ctl(links, { stillHeld: (id) => held(id) })
   c.update(frame(0), match('mr'), [])
   expect(c.paused()).toBe(false)
   return c
@@ -65,7 +85,7 @@ function running(held: (id: string) => boolean = () => false, links: Record<stri
 
 describe('move controller', () => {
   it('starts_paused_and_only_resume_acts', () => {
-    const c = createMoveController({ ...LINKS, select: 'ms' }, { stillHeld: () => false })
+    const c = ctl({ ...LINKS, select: 'ms' }, { stillHeld: () => false })
     expect(c.paused()).toBe(true)
     const tap: GestureAction = { type: 'tap', hand: 'a', x: 1, y: 2 }
     const cursor: GestureAction = { type: 'cursor', hand: 'a', x: 1, y: 2, pinched: false }
@@ -75,20 +95,87 @@ describe('move controller', () => {
     expect(c.update(frame(30), null, [cursor, tap])).toEqual([{ type: 'pinch', actions: [cursor], linked: ['select', 'pan', 'start_drag', 'zoom'] }])
     expect(c.update(frame(40), match('mr'), [])).toEqual([{ type: 'resume' }])
     expect(c.paused()).toBe(false)
-    expect(types(c.update(frame(50), match('mf'), []))).toEqual(['focus'])
+    const t = hold(c, 50, [0.5, 0.5])
+    expect(types(c.update(frame(t, { right: [0.5, 0.5] }), match('mf'), []))).toEqual(['focus'])
   })
 
-  it('a focus aims where the cursor is (between thumb and index), not at the wrist', () => {
+  it('sends the pointer every frame, paused too, with no held point while paused', () => {
+    const c = createMoveController(LINKS, { stillHeld: () => false })
+    // paused: the tip shows, but a steady tip never holds
+    let out: MoveAction[] = []
+    for (let t = 0; t <= POINT_HOLD_MS + 100; t += 33) {
+      out = c.update(frame(t, { right: [0.4, 0.3] }), null, [])
+      expect(out[0]).toMatchObject({ type: 'pointer', held: null })
+    }
+    expect(out[0]).toMatchObject({ type: 'pointer', at: { x: expect.closeTo(0.4), y: expect.closeTo(0.3) }, held: null })
+    // no hand: still sent, with nothing
+    expect(c.update(frame(1000), null, [])).toEqual([{ type: 'pointer', at: null, held: null }])
+    // running: the pointer comes first, before the other actions
+    c.update(frame(1100), match('mr'), [])
+    const run = c.update(frame(1200), match('mc'), [])
+    expect(types(run)).toEqual(['pointer', 'centreToggle'])
+    let t = 1233
+    for (; t <= 1233 + POINT_HOLD_MS + 33; t += 33) out = c.update(frame(t, { right: [0.4, 0.3] }), null, [])
+    expect(out[0]).toMatchObject({ type: 'pointer', held: { x: expect.closeTo(0.4), y: expect.closeTo(0.3) } })
+  })
+
+  it('focus aims at the held point and is offered only while one is held', () => {
     const c = running()
-    const acts = c.update(frame(500, { right: [0.6, 0.7] }), match('mf', { hand: 'right', at: { x: 0.1, y: 0.9 } }), [])
-    expect(acts.find((a) => a.type === 'focus')).toMatchObject({ at: { x: expect.closeTo(0.6), y: expect.closeTo(0.7) } })
-    // without that hand in the frame, the match's own point
+    expect(c.allowed().has('mf')).toBe(false)
+    expect(c.update(frame(10, { right: [0.6, 0.7] }), match('mf', { hand: 'right' }), [])).toEqual([])
+    const t = hold(c, 20, [0.6, 0.7])
+    expect(c.allowed().has('mf')).toBe(true)
+    // the match's own point and the hand's thumb do not matter: the held tip does
+    const out = c.update(frame(t, { right: [0.6, 0.7] }), match('mf', { hand: 'right', at: { x: 0.1, y: 0.9 } }), [])
+    expect(out).toEqual([{ type: 'focus', at: { x: expect.closeTo(0.6), y: expect.closeTo(0.7) } }])
+  })
+
+  it('start_drag grabs whatever the canvas says is focused, wherever the hand is', () => {
+    const c = running()
+    c.canvasSaid({ focus: 'node' })
+    expect(c.allowed().has('mturn')).toBe(true)
+    expect(c.update(frame(100, { right: [0.9, 0.9] }), match('mturn', { hand: 'right' }), [])).toEqual([{ type: 'dragStart', hand: 'right' }])
     const d = running()
-    expect(d.update(frame(500), match('mf', { hand: 'right' }), []).find((a) => a.type === 'focus')).toMatchObject({ at: { x: 0.3, y: 0.4 } })
+    d.canvasSaid({ focus: 'node' })
+    d.canvasSaid({ focus: null })
+    expect(d.allowed().has('mturn')).toBe(false)
+    expect(d.update(frame(100, { right: [0.9, 0.9] }), match('mturn', { hand: 'right' }), [])).toEqual([])
+  })
+
+  it('the focus outlives a drag, a pause and a resume', () => {
+    const c = running()
+    c.canvasSaid({ focus: 'port' })
+    c.update(frame(100, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])
+    c.update(frame(200, { right: [0.5, 0.5] }), match('mstop'), [])
+    expect(c.allowed().has('mturn')).toBe(true)
+    c.update(frame(300), match('mp'), [])
+    c.update(frame(400), match('mr'), [])
+    expect(c.allowed().has('mturn')).toBe(true)
+    expect(types(c.update(frame(500, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), []))).toEqual(['dragStart'])
+    // reset forgets it
+    c.reset()
+    c.update(frame(600), match('mr'), [])
+    expect(c.allowed().has('mturn')).toBe(false)
+  })
+
+  it('open and remove act on a focused box only', () => {
+    const c = running(() => false, { ...LINKS, open: 'mo', remove: 'mrm' })
+    expect(c.allowed().has('mo')).toBe(false)
+    expect(c.allowed().has('mrm')).toBe(false)
+    c.canvasSaid({ focus: 'port' })
+    expect(c.allowed().has('mo')).toBe(false)
+    expect(c.allowed().has('mrm')).toBe(false)
+    expect(c.update(frame(50), match('mo'), [])).toEqual([])
+    expect(c.update(frame(60), match('mrm'), [])).toEqual([])
+    c.canvasSaid({ focus: 'node' })
+    expect(c.allowed().has('mo')).toBe(true)
+    expect(c.allowed().has('mrm')).toBe(true)
+    expect(c.update(frame(100), match('mo'), [])).toEqual([{ type: 'open' }])
+    expect(c.update(frame(200), match('mrm'), [])).toEqual([{ type: 'remove' }])
   })
 
   it('a_move_linked_to_pause_and_resume_toggles', () => {
-    const c = createMoveController({ pause: 'm', resume: 'm' })
+    const c = ctl({ pause: 'm', resume: 'm' })
     expect(c.update(frame(0), match('m'), [])).toEqual([{ type: 'resume' }])
     expect(c.update(frame(2000), match('m'), [])).toEqual([{ type: 'pause' }])
     expect(c.update(frame(4000), match('m'), [])).toEqual([{ type: 'resume' }])
@@ -129,14 +216,17 @@ describe('move controller', () => {
 
   it('the_canvas_outcome_disarms_a_missed_focus_and_ends_a_drag_it_is_not_carrying', () => {
     const c = running()
-    c.update(frame(100), match('mf'), [])
-    c.canvasSaid({ focusMissed: true })
+    c.canvasSaid({ focus: 'node' })
+    c.canvasSaid({ focus: null }) // the focus found nothing
     expect(c.update(frame(200, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])).toEqual([])
-    c.update(frame(300), match('mf'), [])
+    c.canvasSaid({ focus: 'node' })
+    // an outcome that does not mention the focus leaves it
+    c.canvasSaid({})
     expect(types(c.update(frame(400, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), []))).toEqual(['dragStart'])
     c.canvasSaid({ dragEnded: true }) // refused, or the mouse took over
-    expect(types(c.update(frame(500, { right: [0.5, 0.5] }), match('mf'), []))).toEqual(['focus'])
-    expect(c.update(frame(600), match('mstop'), [])).toEqual([]) // nothing to drop
+    const t = hold(c, 500, [0.5, 0.5])
+    expect(types(c.update(frame(t, { right: [0.5, 0.5] }), match('mf'), []))).toEqual(['focus'])
+    expect(c.update(frame(t + 100), match('mstop'), [])).toEqual([]) // nothing to drop
   })
 
   it('motion_older_than_the_span_does_not_count', () => {
@@ -149,47 +239,41 @@ describe('move controller', () => {
   })
 
   it('only the moves that can act now are allowed to match', () => {
-    const c = createMoveController({ ...LINKS, select: 'ms' }, { stillHeld: () => false })
+    const c = ctl({ ...LINKS, select: 'ms' }, { stillHeld: () => false })
     const sorted = () => [...c.allowed()].sort()
     // paused: resume does not compete with anything
     expect(sorted()).toEqual(['mr'])
     c.update(frame(0), match('mr'), [])
-    // running, no focus: no start or stop of a drag, no resume
-    expect(sorted()).toEqual(['mc', 'mf', 'mp', 'ms', 'mw', 'mx', 'mzoom', 'mpan'].sort())
-    c.update(frame(100), match('mf'), [])
+    // running, nothing held or focused: no focus, no start or stop of a drag, no resume
+    expect(sorted()).toEqual(['mc', 'mp', 'ms', 'mw', 'mx', 'mzoom', 'mpan'].sort())
+    c.canvasSaid({ focus: 'node' })
     expect(sorted()).toContain('mturn')
     c.update(frame(200, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])
     // dragging: only the release
     expect(sorted()).toEqual(['mstop'])
     c.update(frame(300, { right: [0.5, 0.5] }), match('mstop'), [])
     expect(sorted()).not.toContain('mstop')
-    expect(sorted()).not.toContain('mturn')
+    expect(sorted()).toContain('mturn') // the focus outlives the drag
   })
 
   it('a move linked to several functions is allowed when any of them can act', () => {
-    const c = createMoveController({ pause: 'm', resume: 'm' }, { stillHeld: () => false })
+    const c = ctl({ pause: 'm', resume: 'm' }, { stillHeld: () => false })
     expect([...c.allowed()]).toEqual(['m'])
     c.update(frame(0), match('m'), [])
     expect(c.paused()).toBe(false)
     expect([...c.allowed()]).toEqual(['m'])
   })
 
-  it('with no focus move, a drag picks up the box under the hand cursor', () => {
+  it('with nothing focused, the claw does nothing', () => {
     const { focus: _, ...noFocus } = LINKS
     const c = running(() => false, noFocus)
-    expect([...c.allowed()]).toContain('mturn')
-    // the cursor drifts while the claw turns: the grab aims where it was when the turn began
-    const out = c.update(frame(100, { right: [0.5, 0.5] }), match('mturn', { hand: 'right', from: { x: 0.2, y: 0.3 } }), [])
-    expect(out).toEqual([{ type: 'focus', at: { x: 0.2, y: 0.3 } }, { type: 'dragStart', hand: 'right' }])
-    expect([...c.allowed()]).toEqual(['mstop'])
-    // nothing under the cursor: the canvas refuses the carry, and the drag is over
-    c.canvasSaid({ focusMissed: true, dragEnded: true })
-    expect([...c.allowed()]).toContain('mturn')
+    expect([...c.allowed()]).not.toContain('mturn')
+    expect(c.update(frame(100, { right: [0.5, 0.5] }), match('mturn', { hand: 'right', from: { x: 0.2, y: 0.3 } }), [])).toEqual([])
   })
 
   it('the release drops the box where the cursor was when the release turn began', () => {
     const c = running()
-    c.update(frame(100), match('mf'), [])
+    c.canvasSaid({ focus: 'node' })
     c.update(frame(200, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])
     const out = c.update(frame(300, { right: [0.7, 0.6] }), match('mstop', { hand: 'right', from: { x: 0.6, y: 0.55 } }), [])
     expect(out).toEqual([
@@ -200,12 +284,12 @@ describe('move controller', () => {
   })
 
   it('undo acts while running, and is not offered while paused or dragging', () => {
-    const c = createMoveController({ ...LINKS, undo: 'mu' }, { stillHeld: () => false })
+    const c = ctl({ ...LINKS, undo: 'mu' }, { stillHeld: () => false })
     expect(c.allowed().has('mu')).toBe(false)
     c.update(frame(0), match('mr'), [])
     expect(c.allowed().has('mu')).toBe(true)
     expect(c.update(frame(100), match('mu'), [])).toEqual([{ type: 'undo' }])
-    c.update(frame(200), match('mf'), [])
+    c.canvasSaid({ focus: 'node' })
     c.update(frame(300, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])
     expect(c.allowed().has('mu')).toBe(false)
   })
@@ -214,16 +298,19 @@ describe('move controller', () => {
     const c = running()
     expect(c.update(frame(100, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])).toEqual([])
     expect(c.update(frame(200), match('mstop'), [])).toEqual([])
-    expect(types(c.update(frame(300), match('mf'), []))).toEqual(['focus'])
-    expect(c.update(frame(400, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])).toEqual([{ type: 'dragStart', hand: 'right' }])
-    // The drag used the focus: a second start needs a new focus.
-    expect(c.update(frame(500), match('mstop'), [])).toEqual([{ type: 'dragEnd', commit: true }])
-    expect(c.update(frame(600, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])).toEqual([])
+    // a focus move alone arms nothing: the canvas's outcome does
+    const t = hold(c, 250, [0.5, 0.5])
+    expect(types(c.update(frame(t, { right: [0.5, 0.5] }), match('mf'), []))).toEqual(['focus'])
+    expect(c.update(frame(t + 10, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])).toEqual([])
+    c.canvasSaid({ focus: 'node' })
+    expect(c.update(frame(t + 20, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])).toEqual([{ type: 'dragStart', hand: 'right' }])
+    expect(c.update(frame(t + 30), match('mstop'), [])).toEqual([{ type: 'dragEnd', commit: true }])
+    expect(c.update(frame(t + 40), match('mstop'), [])).toEqual([])
   })
 
   it('the_node_follows_the_turning_hand', () => {
     const c = running()
-    c.update(frame(100), match('mf'), [])
+    c.canvasSaid({ focus: 'node' })
     c.update(frame(200, { left: [0.1, 0.1], right: [0.7, 0.6] }), match('mturn', { hand: 'left' }), [])
     expect(c.update(frame(300, { left: [0.2, 0.3], right: [0.9, 0.9] }), null, [])).toEqual([{ type: 'dragMove', at: { x: expect.closeTo(0.2), y: expect.closeTo(0.3) } }])
     // A focus while dragging is ignored.
@@ -254,7 +341,7 @@ describe('move controller', () => {
 
   it('no_zoom_or_workflow_change_while_dragging', () => {
     const c = running()
-    c.update(frame(100), match('mf'), [])
+    c.canvasSaid({ focus: 'node' })
     c.update(frame(200, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])
     const out1 = c.update(frame(300, { left: [0.2, 0.5], right: [0.5, 0.5] }), match('mzoom'), [])
     expect(types(out1)).toEqual(['dragMove'])
@@ -283,7 +370,7 @@ describe('move controller', () => {
 
   it('losing_the_body_mid_drag_ends_the_drag_reverted', () => {
     const c = running()
-    c.update(frame(100), match('mf'), [])
+    c.canvasSaid({ focus: 'node' })
     c.update(frame(200, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])
     expect(types(c.update(frame(300, { right: [0.5, 0.5] }), null, []))).toEqual(['dragMove'])
     expect(c.update(frame(400), null, [])).toEqual([])
@@ -294,7 +381,7 @@ describe('move controller', () => {
 
   it('a_pause_ends_a_drag_and_a_zoom_reverted', () => {
     const c = running(() => true)
-    c.update(frame(100), match('mf'), [])
+    c.canvasSaid({ focus: 'node' })
     c.update(frame(200, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])
     expect(c.update(frame(300, { right: [0.5, 0.5] }), match('mp'), [])).toEqual([
       { type: 'dragEnd', commit: false },
@@ -309,7 +396,7 @@ describe('move controller', () => {
     const c = running()
     expect(c.update(frame(10), match('mc'), [])).toEqual([{ type: 'centreToggle' }])
     expect(c.update(frame(20), match('mx'), [])).toEqual([{ type: 'stopGestures' }])
-    c.update(frame(30), match('mf'), [])
+    c.canvasSaid({ focus: 'node' })
     c.update(frame(40, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])
     expect(c.reset()).toEqual([{ type: 'dragEnd', commit: false }])
     expect(c.paused()).toBe(true)
@@ -318,10 +405,15 @@ describe('move controller', () => {
   it('every_backend_function_has_copy', () => {
     expect(Object.keys(FUNCTION_INFO)).toEqual([
       'pause', 'resume', 'change_workflow', 'focus', 'start_drag', 'stop_drag', 'zoom',
-      'centre_on_focus', 'select', 'open', 'undo', 'pan', 'stop_gestures',
+      'centre_on_focus', 'select', 'open', 'remove', 'undo', 'pan', 'stop_gestures',
     ])
     expect(FUNCTION_INFO.change_workflow.label).toBe('Change workflow')
     expect(FUNCTION_INFO.change_workflow.description).toBe('Push left or down for the next workflow, right or up for the previous one')
+    expect(FUNCTION_INFO.remove).toEqual({ label: 'Remove', description: 'Remove the focused box from the canvas; Undo brings it back', kind: 'trigger' })
+    expect(FUNCTION_INFO.focus.description).toBe('Focus the box or connection your pointing finger holds on')
+    expect(FUNCTION_INFO.start_drag.description).toBe('Grab the focused box, or pull a wire from the focused connection, wherever your hand is')
+    expect(FUNCTION_INFO.stop_drag.description).toBe('Drop what you are carrying; a wire connects to the connection that lights up')
+    expect(FUNCTION_INFO.open.description).toBe('Open the focused box')
   })
 
   it('a_pause_match_stops_the_other_functions_on_the_move', () => {
@@ -333,29 +425,22 @@ describe('move controller', () => {
     expect(types(z.update(frame(200, { left: [0.2, 0.5], right: [0.4, 0.5] }), match('mx'), []))).toEqual(['zoomEnd', 'pause'])
   })
 
-  it('a_pause_clears_the_focus', () => {
-    const c = running(undefined, { resume: 'mr', pause: 'mp', focus: 'mf', start_drag: 'mturn' })
-    c.update(frame(100), match('mf'), [])
-    c.update(frame(200), match('mp'), [])
-    c.update(frame(300), match('mr'), [])
-    expect(c.update(frame(400, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])).toEqual([])
-  })
 
   it('only_one_of_drag_zoom_and_pan_runs_at_a_time', () => {
     // A match during a zoom starts neither a drag nor a pan.
     const z = running(() => true)
-    z.update(frame(100), match('mf'), [])
+    z.canvasSaid({ focus: 'node' })
     z.update(frame(200, { left: [0.2, 0.5], right: [0.4, 0.5] }), match('mzoom'), [])
     expect(types(z.update(frame(300, { left: [0.2, 0.5], right: [0.4, 0.5] }), match('mturn', { hand: 'right' }), []))).toEqual(['zoomUpdate'])
     expect(types(z.update(frame(400, { left: [0.2, 0.5], right: [0.4, 0.5] }), match('mpan', { hand: 'right' }), []))).toEqual(['zoomUpdate'])
     // A pan during a drag does nothing, and neither does a zoom or a drag during a pan.
     const d = running(() => true)
-    d.update(frame(100), match('mf'), [])
+    d.canvasSaid({ focus: 'node' })
     d.update(frame(200, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])
     expect(types(d.update(frame(300, { right: [0.5, 0.5] }), match('mpan', { hand: 'right' }), []))).toEqual(['dragMove'])
     expect(types(d.update(frame(400, { right: [0.6, 0.5] }), null, []))).toEqual(['dragMove'])
     const p = running(() => true)
-    p.update(frame(100), match('mf'), [])
+    p.canvasSaid({ focus: 'node' })
     p.update(frame(200, { right: [0.5, 0.5] }), match('mpan', { hand: 'right' }), [])
     expect(types(p.update(frame(300, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), []))).toEqual(['pan'])
     expect(types(p.update(frame(400, { left: [0.2, 0.5], right: [0.5, 0.5] }), match('mzoom'), []))).toEqual(['pan'])
@@ -384,7 +469,7 @@ describe('move controller', () => {
 
   it('a_match_with_no_hand_skips_actions_that_need_one', () => {
     const c = running()
-    c.update(frame(100), match('mf'), [])
+    c.canvasSaid({ focus: 'node' })
     expect(c.update(frame(200, { right: [0.5, 0.5] }), match('mturn'), [])).toEqual([])
     expect(c.update(frame(300, { right: [0.5, 0.5] }), match('mpan'), [])).toEqual([])
   })

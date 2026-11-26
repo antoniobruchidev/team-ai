@@ -358,27 +358,30 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
         for (const g of a.actions) one(g, target, bounds, a.linked)
         return
       case 'focus':
-      case 'select':
-      case 'open': {
+      case 'select': {
         if (!target || !bounds || pointerDown) {
-          if (a.type === 'focus') said.focusMissed = true
+          if (a.type === 'focus') said.focus = null
           return
         }
         const p = client(bounds, a.at)
         const hit = target.nodeAt(p.x, p.y)
         if (!hit) {
           if (a.type === 'focus') {
-            said.focusMissed = true
+            said.focus = null
             // a drag after this focus must not carry the box focused before it
             focused = null
           }
           return
         }
-        if (a.type === 'focus') focusOn(target, hit.id)
-        else if (a.type === 'select') target.select(hit.id)
-        else target.open(hit.id)
+        if (a.type === 'focus') {
+          focusOn(target, hit.id)
+          said.focus = 'node'
+        } else target.select(hit.id)
         return
       }
+      case 'open':
+        if (target && !pointerDown && focused?.target === target) target.open(focused.id)
+        return
       case 'dragStart': {
         endCarry(false)
         carryLost = false // this drag is the controller's latest: what ended before is old news
@@ -445,7 +448,7 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
         deps.onUndo?.()
         return
       default:
-        return // pause, resume, workflow, centreToggle (the applier's own: see below), stopGestures
+        return // pointer, remove, pause, resume, workflow, centreToggle (the applier's own: see below), stopGestures
     }
   }
 

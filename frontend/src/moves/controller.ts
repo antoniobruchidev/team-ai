@@ -1,8 +1,9 @@
 /**
  * Turns the matcher's matches into canvas actions: the functions a move is linked to, with their
- * context (paused, focus before drag, no zoom or workflow change while dragging) and what each one
- * follows (the turning hand, the two hands' distance, the arms' push). Also passes #48's pinch
- * actions for the functions that have no linked move.
+ * context (paused, a held point to focus, what the canvas focused before a drag, open or remove,
+ * no zoom or workflow change while dragging) and what each one follows (the turning hand, the two
+ * hands' distance, the arms' push). Also passes #48's pinch actions for the functions that have
+ * no linked move, and sends the index-tip pointer every frame.
  *
  * Platform-free (no DOM, React or clock; time comes from the frames) so a native app can port it.
  * Coordinates are the frame's: mirrored 0..1 of the usable camera area; the caller maps them.
@@ -11,6 +12,7 @@ import type { BodyFrame, Side } from './bodyTracker'
 import type { MoveMatch } from './matcher'
 import type { GestureAction } from '../gestures/recognizer'
 import { FUNCTION_INFO } from './functions'
+import { createPointer, type PointerState } from './pointer'
 
 /** The push direction is the wrist midpoint's displacement over this long before the match. */
 export const MATCH_SPAN_MS = 1000
@@ -23,12 +25,18 @@ import type { Point } from './pointer'
 export type { Point }
 
 export type MoveAction =
+  /** The index-tip pointer, sent first in every batch; `held` is null while paused. */
+  | { type: 'pointer'; at: Point | null; held: Point | null }
   | { type: 'pause' }
   | { type: 'resume' }
   | { type: 'workflow'; step: 1 | -1 }
+  /** At the pointer's held point. */
   | { type: 'focus'; at: Point }
   | { type: 'select'; at: Point }
-  | { type: 'open'; at: Point }
+  /** Opens the focused box. */
+  | { type: 'open' }
+  /** Removes the focused box. */
+  | { type: 'remove' }
   | { type: 'dragStart'; hand: Side }
   | { type: 'dragMove'; at: Point }
   /** commit false: revert (lost hand or body, pause, stop gestures, reset), as #48's cancel. */
@@ -46,8 +54,8 @@ export type MoveAction =
 
 /** What the canvas did with a batch of actions, told back so the controller's state follows it. */
 export interface MoveOutcome {
-  /** A focus in the batch found no box. */
-  focusMissed?: boolean
+  /** What is focused now (a box, a connection, or nothing), sent whenever it changed. */
+  focus?: 'node' | 'port' | null
   /** No move drag carries a box: the batch's dragStart was refused, or real input ended the carry. */
   dragEnded?: boolean
 }
@@ -63,10 +71,11 @@ export interface MoveController {
   /**
    * The linked moves that can act in the current state, for the matcher: only these compete.
    * Paused: resume only. Dragging: stop_drag only. Otherwise every function that would do
-   * something now (start_drag only after a focus, zoom and pan only when nothing is in progress).
+   * something now (focus only on a held point, start_drag only with something focused, open and
+   * remove only with a box focused, zoom and pan only when nothing is in progress).
    */
   allowed(): ReadonlySet<string>
-  /** What the canvas did with the actions update gave (a focus that hit nothing, a drag it ended). */
+  /** What the canvas did with the actions update gave (what is focused now, a drag it ended). */
   canvasSaid(outcome: MoveOutcome): void
   /** Back to paused with nothing in progress; returns the ends (reverted) of what was. */
   reset(): MoveAction[]
@@ -124,8 +133,10 @@ export function createMoveController(
   deps: MoveControllerDeps = { stillHeld: () => false },
 ): MoveController {
   let isPaused = true
-  /** A focus happened, it is the latest, and no drag has started since. */
-  let focused = false
+  /** What the canvas says is focused; kept across pause and resume, cleared by reset. */
+  let focusKind: 'node' | 'port' | null = null
+  const pointer = createPointer()
+  let point: PointerState = { at: null, held: null }
   let drag: { hand: Side; seen: number } | null = null
   let zoom: { moveId: string } | null = null
   let pan: { moveId: string; hand: Side; last: Point | null } | null = null
@@ -234,7 +245,6 @@ export function createMoveController(
         if (wasPaused) return
         endActive(out)
         isPaused = true
-        focused = false
         out.push({ type: 'pause' })
         return
       case 'resume':
@@ -253,27 +263,17 @@ export function createMoveController(
         return
       }
       case 'focus': {
-        // where the owner sees the hand's cursor (between thumb and index tips), which is also the
-        // point a drag then follows; the match's own point only when that hand is not in the frame
-        const at = (match.hand && handPointer(f, match.hand)) || match.at
+        // where the pointing finger held still; the canvas tells back what it focused
+        const at = point.held
         if (drag || !at) return
-        focused = true
         out.push({ type: 'focus', at })
         return
       }
       case 'start_drag': {
-        // with no move linked to focus, the drag picks up the box under the hand's cursor
-        const aimed = links.focus === undefined
-        if (busy() || !(focused || aimed)) return
+        // grabs what the canvas focused, wherever the hand is now
+        if (busy() || focusKind === null) return
         const hand = pickHand(match)
         if (!hand) return
-        if (aimed) {
-          // where the cursor was when the turn began: it drifts while the claw turns
-          const at = match.from || handPointer(f, hand) || match.at
-          if (!at) return
-          out.push({ type: 'focus', at })
-        }
-        focused = false
         drag = { hand, seen: f.t }
         out.push({ type: 'dragStart', hand })
         return
@@ -300,8 +300,11 @@ export function createMoveController(
         out.push({ type: 'undo' })
         return
       case 'select':
+        if (match.at) out.push({ type: 'select', at: match.at })
+        return
       case 'open':
-        if (match.at) out.push({ type: fn, at: match.at })
+      case 'remove':
+        if (focusKind === 'node') out.push({ type: fn })
         return
       case 'pan': {
         if (busy()) return
@@ -378,8 +381,13 @@ export function createMoveController(
       case 'resume':
       case 'stop_drag':
         return false
+      case 'focus':
+        return point.held !== null
       case 'start_drag':
-        return (focused || links.focus === undefined) && !busy()
+        return focusKind !== null && !busy()
+      case 'open':
+      case 'remove':
+        return focusKind === 'node'
       case 'zoom':
       case 'pan':
         return !busy()
@@ -393,7 +401,8 @@ export function createMoveController(
 
   return {
     update(f, match, pinch) {
-      const out: MoveAction[] = []
+      point = pointer.update(f, !isPaused)
+      const out: MoveAction[] = [{ type: 'pointer', at: point.at, held: point.held }]
       const mid = wristMid(f)
       if (mid) trail.push({ t: f.t, p: mid })
       while (trail.length > 1 && trail[0].t < f.t - MATCH_SPAN_MS * 2) trail.shift()
@@ -415,16 +424,18 @@ export function createMoveController(
       return ids
     },
     canvasSaid(outcome) {
-      // A focus that hit nothing arms no drag; a drag the canvas is not carrying is over (it was
-      // reverted there), so focus, zoom and workflow changes work again.
-      if (outcome.focusMissed) focused = false
+      // What the canvas focused is what a drag, open or remove acts on; a drag the canvas is not
+      // carrying is over (it was reverted there), so focus, zoom and workflow changes work again.
+      if (outcome.focus !== undefined) focusKind = outcome.focus
       if (outcome.dragEnded) drag = null
     },
     reset() {
       const out: MoveAction[] = []
       endActive(out)
       isPaused = true
-      focused = false
+      focusKind = null
+      pointer.reset()
+      point = { at: null, held: null }
       trail = []
       return out
     },

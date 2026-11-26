@@ -63,7 +63,7 @@ def test_a_move_round_trips(client):
     assert got["functions"] == [{"id": f, "kind": k} for f, k in FUNCTIONS]
     assert [f["id"] for f in got["functions"]] == [
         "pause", "resume", "change_workflow", "focus", "start_drag", "stop_drag", "zoom",
-        "centre_on_focus", "select", "open", "undo", "pan", "stop_gestures"]
+        "centre_on_focus", "select", "open", "remove", "undo", "pan", "stop_gestures"]
     kinds = {f["id"]: f["kind"] for f in got["functions"]}
     assert {f for f, k in kinds.items() if k == "continuous"} == {"zoom", "pan"}
     assert got["links"] == {"desktop": {}, "mobile": {}}
