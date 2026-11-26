@@ -37,4 +37,4 @@ Stage 2a plan to a local session. (That plan is a historical record; the Operato
 
 ## Current work
 
-Done and merged: webhooks (#41), packager (#42), deployer (#43), Operator files, shell handoffs and device approval (#47). Hand gestures on the desktop canvas are PR #48 (spec/canvas-gestures). Now, on branch spec/body-moves (built on it): full-body moves the owner teaches by showing, linked to canvas functions, on the GPU (docs/superpowers/plans/2026-11-25-body-moves.md).
+Done and merged: webhooks (#41), packager (#42), deployer (#43), Operator files, shell handoffs and device approval (#47). Hand gestures on the desktop canvas (#48) are merged. Now, on branch spec/body-moves: full-body moves the owner teaches by showing, linked to canvas functions, on the GPU (docs/superpowers/plans/2026-11-25-body-moves.md).
