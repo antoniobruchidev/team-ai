@@ -20,6 +20,8 @@ export const MATCH_SPAN_MS = 1000
 export const PUSH_MIN_SHOULDERS = 0.25
 /** A drag whose turning hand is missing for longer than this ends reverted. */
 export const DRAG_LOST_MS = 500
+/** How far back the carrying hand's index tip is kept, for where the release turn began. */
+export const RELEASE_SPAN_MS = 5000
 
 import type { Point } from './pointer'
 export type { Point }
@@ -114,6 +116,16 @@ function indexTip(f: BodyFrame, side: Side): Point | null {
   return h ? { x: h.pts[INDEX_TIP * 3], y: h.pts[INDEX_TIP * 3 + 1] } : null
 }
 
+/** The sample at `t` or the nearest before it; the first one when all are later. */
+function tipAt(tips: { t: number; p: Point }[], t: number): Point | null {
+  let at: Point | null = tips.length ? tips[0].p : null
+  for (const s of tips) {
+    if (s.t > t) break
+    at = s.p
+  }
+  return at
+}
+
 /** The midpoint of the two pose wrists when both are visible; null otherwise (one source only). */
 function wristMid(f: BodyFrame): Point | null {
   const p = f.pose
@@ -143,7 +155,8 @@ export function createMoveController(
   let focusKind: 'node' | 'port' | null = null
   const pointer = createPointer()
   let point: PointerState = { at: null, held: null }
-  let drag: { hand: Side; seen: number } | null = null
+  /** `tips`: the turning hand's index tip over the drag, so the release finds where it was. */
+  let drag: { hand: Side; seen: number; tips: { t: number; p: Point }[] } | null = null
   let zoom: { moveId: string } | null = null
   let pan: { moveId: string; hand: Side; last: Point | null } | null = null
   /** What the canvas has been given of a #48 pinch, so a pause can close it. */
@@ -217,6 +230,8 @@ export function createMoveController(
       const at = indexTip(f, drag.hand)
       if (at) {
         drag.seen = f.t
+        drag.tips.push({ t: f.t, p: at })
+        while (drag.tips.length > 1 && drag.tips[0].t < f.t - RELEASE_SPAN_MS) drag.tips.shift()
         out.push({ type: 'dragMove', at })
       } else if (f.t - drag.seen > DRAG_LOST_MS) {
         out.push({ type: 'dragEnd', commit: false })
@@ -280,17 +295,20 @@ export function createMoveController(
         if (busy() || focusKind === null) return
         const hand = pickHand(match)
         if (!hand) return
-        drag = { hand, seen: f.t }
+        drag = { hand, seen: f.t, tips: [] }
         out.push({ type: 'dragStart', hand })
         return
       }
-      case 'stop_drag':
+      case 'stop_drag': {
         if (!drag) return
-        // the release turn drifts the cursor too: drop the box where it was when the turn began
-        if (match.from) out.push({ type: 'dragMove', at: match.from })
+        // the release turn drifts the fingertip too: drop the box where it was when the turn began
+        // (the same unclamped index tip the carry followed; only the carrying hand's turn counts)
+        const at = match.hand === drag.hand && match.fromT !== null ? tipAt(drag.tips, match.fromT) : null
+        if (at) out.push({ type: 'dragMove', at })
         drag = null
         out.push({ type: 'dragEnd', commit: true })
         return
+      }
       case 'zoom': {
         if (busy()) return
         const g = zoomGeometry(f)

@@ -960,14 +960,14 @@ describe('a gestures session driven by moves', () => {
     await answer({ id: 'c1', action: 'start' })
     await flush()
   }
-  const resume = () => frame({ moveId: 'mr', hand: null, at: null, from: null })
+  const resume = () => frame({ moveId: 'mr', hand: null, at: null, fromT: null })
   /** The wrists travel across the image, then the change-workflow move fires. */
   const pushAcross = async (from: number, to: number) => {
     for (let i = 0; i <= 5; i++) {
       rawBody = poseWith(from + ((to - from) * i) / 5)
       await frame()
     }
-    await frame({ moveId: 'mw', hand: null, at: null, from: null })
+    await frame({ moveId: 'mw', hand: null, at: null, fromT: null })
   }
 
   it('learns the desktop moves once the camera is up, from Float32Array frames with their aspect', async () => {
@@ -978,7 +978,7 @@ describe('a gestures session driven by moves', () => {
     await answer({ id: 'c1', action: 'start' })
     await flush()
     expect(screen.getByText('Learning your moves…')).toBeTruthy()
-    await frame({ moveId: 'mr', hand: null, at: null, from: null }) // nothing acts until training ends
+    await frame({ moveId: 'mr', hand: null, at: null, fromT: null }) // nothing acts until training ends
     expect(screen.getByText('Learning your moves…')).toBeTruthy()
     release({ functions: [], moves: ['mp', 'mr', 'mw'].map(summary), links: { desktop: LINKS, mobile: {} }, idle: { desktop: true, mobile: false } })
     await flush()
@@ -1058,10 +1058,10 @@ describe('a gestures session driven by moves', () => {
     /** The pointing finger holds still (POINT_HOLD_MS and more), then the claw focuses there. */
     const claw = async () => {
       for (let i = 0; i < 7; i++) await frame()
-      await frame({ moveId: 'mclaw', hand: 'right', at: { x: 0.1, y: 0.1 }, from: null })
+      await frame({ moveId: 'mclaw', hand: 'right', at: { x: 0.1, y: 0.1 }, fromT: null })
     }
-    const cw = () => frame({ moveId: 'mcw', hand: 'right', at: { x: 0.1, y: 0.1 }, from: null })
-    const ccw = () => frame({ moveId: 'mccw', hand: 'right', at: { x: 0.1, y: 0.1 }, from: null })
+    const cw = () => frame({ moveId: 'mcw', hand: 'right', at: { x: 0.1, y: 0.1 }, fromT: null })
+    const ccw = () => frame({ moveId: 'mccw', hand: 'right', at: { x: 0.1, y: 0.1 }, fromT: null })
     const onCanvas = async () => {
       listing = Promise.resolve({
         functions: [],
@@ -1217,7 +1217,7 @@ describe('a gestures session driven by moves', () => {
       await start()
       await holdPinch()
       onMoves.mockClear()
-      await frame({ moveId: 'mp', hand: null, at: null, from: null })
+      await frame({ moveId: 'mp', hand: null, at: null, fromT: null })
       expect(kinds()).toContain('pause')
       expect(pinchActions().some((a) => a.type === 'cancel')).toBe(true)
       const batch = onMoves.mock.calls.flatMap(([a]) => a).filter((a) => a.type === 'pinch')
@@ -1234,7 +1234,7 @@ describe('a gestures session driven by moves', () => {
       await start()
       await holdPinch()
       onMoves.mockClear()
-      await frame({ moveId: 'ms', hand: null, at: null, from: null })
+      await frame({ moveId: 'ms', hand: null, at: null, fromT: null })
       expect(pinchActions().some((a) => a.type === 'cancel')).toBe(true)
       expect(acks[acks.length - 1]).toMatchObject({ id: 'c1', status: 'stopped' })
       expect(tracker.close).toHaveBeenCalled()

@@ -46,7 +46,7 @@ function frame(t: number, o: { wrists?: [P, P]; left?: P; right?: P; shoulders?:
   return { t, pose, world: null, hands, aspect: 1 }
 }
 
-const match = (moveId: string, extra: Partial<MoveMatch> = {}): MoveMatch => ({ moveId, hand: null, at: { x: 0.3, y: 0.4 }, from: null, ...extra })
+const match = (moveId: string, extra: Partial<MoveMatch> = {}): MoveMatch => ({ moveId, hand: null, at: { x: 0.3, y: 0.4 }, fromT: null, ...extra })
 const types = (a: MoveAction[]) => a.map((x) => x.type)
 const noPointer = (a: MoveAction[]) => a.filter((x) => x.type !== 'pointer')
 
@@ -268,17 +268,43 @@ describe('move controller', () => {
     const { focus: _, ...noFocus } = LINKS
     const c = running(() => false, noFocus)
     expect([...c.allowed()]).not.toContain('mturn')
-    expect(c.update(frame(100, { right: [0.5, 0.5] }), match('mturn', { hand: 'right', from: { x: 0.2, y: 0.3 } }), [])).toEqual([])
+    expect(c.update(frame(100, { right: [0.5, 0.5] }), match('mturn', { hand: 'right', fromT: 50 }), [])).toEqual([])
   })
 
-  it('the release drops the box where the cursor was when the release turn began', () => {
+  it('the release drops the box where the index tip was when the release turn began', () => {
+    const c = running()
+    c.canvasSaid({ focus: 'node' })
+    // the thumb tip stays away from the index tip all along: only the index tip counts
+    const f = (t: number, at: P) => {
+      const fr = frame(t, { right: at })
+      fr.hands[0].pts[4 * 3] = at[0] - 0.1
+      fr.hands[0].pts[4 * 3 + 1] = at[1] + 0.15
+      return fr
+    }
+    c.update(f(200, [0.5, 0.5]), match('mturn', { hand: 'right' }), [])
+    c.update(f(233, [0.55, 0.52]), null, [])
+    c.update(f(266, [0.6, 0.55]), null, []) // the release turn begins here
+    c.update(f(300, [0.65, 0.58]), null, [])
+    const out = c.update(f(333, [0.7, 0.6]), match('mstop', { hand: 'right', fromT: 280 }), [])
+    expect(out).toEqual([
+      { type: 'dragMove', at: { x: expect.closeTo(0.7), y: expect.closeTo(0.6) } },
+      { type: 'dragMove', at: { x: expect.closeTo(0.6), y: expect.closeTo(0.55) } },
+      { type: 'dragEnd', commit: true },
+    ])
+  })
+
+  it('a release made by the other hand, or with no start time, adds no extra move', () => {
     const c = running()
     c.canvasSaid({ focus: 'node' })
     c.update(frame(200, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])
-    const out = c.update(frame(300, { right: [0.7, 0.6] }), match('mstop', { hand: 'right', from: { x: 0.6, y: 0.55 } }), [])
-    expect(out).toEqual([
-      { type: 'dragMove', at: { x: expect.closeTo(0.7), y: expect.closeTo(0.6) } },
-      { type: 'dragMove', at: { x: 0.6, y: 0.55 } },
+    c.update(frame(233, { right: [0.6, 0.5] }), null, [])
+    expect(c.update(frame(266, { right: [0.7, 0.5] }), match('mstop', { hand: 'left', fromT: 233 }), [])).toEqual([
+      { type: 'dragMove', at: { x: expect.closeTo(0.7), y: expect.closeTo(0.5) } },
+      { type: 'dragEnd', commit: true },
+    ])
+    c.update(frame(300, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])
+    expect(c.update(frame(333, { right: [0.7, 0.5] }), match('mstop', { hand: 'right', fromT: null }), [])).toEqual([
+      { type: 'dragMove', at: { x: expect.closeTo(0.7), y: expect.closeTo(0.5) } },
       { type: 'dragEnd', commit: true },
     ])
   })

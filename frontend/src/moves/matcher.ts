@@ -124,9 +124,10 @@ export interface MoveMatch {
   moveId: string
   hand: Side | null
   at: { x: number; y: number } | null
-  /** Where that hand's cursor (between thumb and index tips) was when the move began: the cursor
-   *  drifts while a hand turns. Null for a match made without hands. */
-  from: { x: number; y: number } | null
+  /** When the matched stretch began (the first frame of it with that hand): a hand's cursor
+   *  drifts while it turns, so a caller can look up where it was then. Null for a match made
+   *  without hands. */
+  fromT: number | null
 }
 
 /** How a move trained, for the owner: what the matcher made of its examples. */
@@ -637,13 +638,13 @@ const POSE_WRIST: Record<Side, number> = { left: 15, right: 16 }
 const BOTH: Side[] = ['left', 'right']
 
 /** The hand that travelled most over the matched frames, and where it is now. */
-function mover(window: BodyFrame[], parts: Parts): Pick<MoveMatch, 'hand' | 'at' | 'from'> {
+function mover(window: BodyFrame[], parts: Parts): Pick<MoveMatch, 'hand' | 'at' | 'fromT'> {
   const now = window[window.length - 1]
   const used = BOTH.filter((_, i) => parts[i + 1])
   let sides = (used.length ? used : BOTH).filter((s) => handOf(now, s))
   const fromHands = sides.length > 0
   if (!fromHands) sides = now.pose ? BOTH : []
-  if (!sides.length) return { hand: null, at: null, from: null }
+  if (!sides.length) return { hand: null, at: null, fromT: null }
   const pos = (f: BodyFrame, s: Side): [number, number] | null => {
     if (fromHands) {
       const h = handOf(f, s)
@@ -670,11 +671,11 @@ function mover(window: BodyFrame[], parts: Parts): Pick<MoveMatch, 'hand' | 'at'
   if (fromHands) {
     // the #48 pointer: between the thumb and index tips
     const cursor = (h: Float32Array) => ({ x: clamp01((h[4 * 3] + h[8 * 3]) / 2), y: clamp01((h[4 * 3 + 1] + h[8 * 3 + 1]) / 2) })
-    const first = window.map((f) => handOf(f, best)).find((h) => h !== undefined)!
-    return { hand: best, at: cursor(handOf(now, best)!.pts), from: cursor(first.pts) }
+    const first = window.find((f) => handOf(f, best) !== undefined)!
+    return { hand: best, at: cursor(handOf(now, best)!.pts), fromT: first.t }
   }
   const p = pos(now, best)!
-  return { hand: best, at: { x: clamp01(p[0]), y: clamp01(p[1]) }, from: null }
+  return { hand: best, at: { x: clamp01(p[0]), y: clamp01(p[1]) }, fromT: null }
 }
 
 /** A move under its threshold, waiting for its distance to stop falling before it fires. */

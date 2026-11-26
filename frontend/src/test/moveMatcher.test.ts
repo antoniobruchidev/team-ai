@@ -377,10 +377,10 @@ describe('createMoveMatcher', () => {
     expect(hit.match.at!.x).toBeGreaterThan(0.5)
     expect(hit.match.at!.y).toBeGreaterThan(0.2)
     expect(hit.match.at!.y).toBeLessThan(0.8)
-    // and where that hand's cursor was when the move began
-    expect(hit.match.from!.x).toBeGreaterThan(0.5)
-    expect(hit.match.from!.y).toBeGreaterThan(0.2)
-    expect(hit.match.from!.y).toBeLessThan(0.8)
+    // and when the matched stretch began: before the fire, after the idle-free start
+    expect(hit.match.fromT).not.toBeNull()
+    expect(hit.match.fromT!).toBeGreaterThanOrEqual(0)
+    expect(hit.match.fromT!).toBeLessThan(hit.t)
   })
 
   it('clockwise_never_fires_counter_clockwise', () => {
