@@ -13,7 +13,7 @@ from app.api.canvas_gestures import (
     GestureRefused,
     parse_gesture_command,
 )
-from conftest import RemoteClient
+from conftest import RemoteClient, link_pause_and_resume
 
 TAB_A = "tab-aaaaaaaaaaaaaaaa"
 TAB_B = "tab-bbbbbbbbbbbbbbbb"
@@ -456,7 +456,6 @@ def test_disconnect_route(client):
 
 def test_ack_route_answers_a_dispatch(client):
     """A dispatch on the app's loop, answered through the HTTP poll and ack."""
-    from conftest import link_pause_and_resume
 
     link_pause_and_resume(client)
     broker = client.app.state.canvas_gestures
@@ -572,7 +571,6 @@ async def test_the_broker_refuses_a_start_while_not_ready(broker):
 
 def test_start_is_refused_until_pause_and_resume_are_linked(client):
     from app.api.canvas_gestures import NOT_READY
-    from conftest import link_pause_and_resume
     from test_voice_api import FakeTranscriber
     from test_voice_api import _clip as voice_clip
 
@@ -671,7 +669,6 @@ def _stop_reaches(client, change) -> None:
 
 
 def test_unlinking_pause_or_resume_stops_a_running_session(client):
-    from conftest import link_pause_and_resume
 
     pause, resume = link_pause_and_resume(client)
     _stop_reaches(client, lambda: client.put("/api/moves/links/desktop/pause", json={"move_id": None}))
@@ -682,7 +679,6 @@ def test_unlinking_pause_or_resume_stops_a_running_session(client):
 
 
 def test_relinking_or_other_functions_do_not_stop_a_session(client):
-    from conftest import link_pause_and_resume
 
     pause, resume = link_pause_and_resume(client)
     assert client.post(f"/api/workflows/flow/canvas-gestures/{TAB_A}/poll",

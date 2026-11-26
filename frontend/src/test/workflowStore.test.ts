@@ -486,3 +486,67 @@ describe('group and ungroup', () => {
     }, { timeout: 2000 })
   })
 })
+
+describe('undo', () => {
+  it('brings back a removed box with its wires, and saves it', async () => {
+    await setup()
+    const s = useWorkflow.getState()
+    expect(s.canUndo).toBe(false)
+    const n1 = s.addNode('num', { x: 0, y: 0 })
+    s.connect({ source: n1, source_port: 'n', target: 'goal', target_port: 'result' })
+    s.removeNode(n1)
+    expect(useWorkflow.getState().canUndo).toBe(true)
+    useWorkflow.getState().undo()
+    const wf = useWorkflow.getState().workflow!
+    expect(wf.nodes.map((n) => n.id)).toEqual(['goal', n1])
+    expect(wf.edges).toHaveLength(1)
+    expect(useWorkflow.getState().dirty).toBe(true)
+    // two more steps back: the wire, then the box itself; then nothing is left to undo
+    useWorkflow.getState().undo()
+    expect(useWorkflow.getState().workflow!.edges).toHaveLength(0)
+    useWorkflow.getState().undo()
+    expect(useWorkflow.getState().workflow!.nodes.map((n) => n.id)).toEqual(['goal'])
+    expect(useWorkflow.getState().canUndo).toBe(false)
+    useWorkflow.getState().undo() // a no-op
+    expect(useWorkflow.getState().workflow!.nodes.map((n) => n.id)).toEqual(['goal'])
+  })
+
+  it('a restored box gets its ports back', async () => {
+    await setup()
+    const s = useWorkflow.getState()
+    const n1 = s.addNode('num', { x: 0, y: 0 })
+    await flush()
+    s.removeNode(n1)
+    expect(useWorkflow.getState().portsByNode[n1]).toBeUndefined()
+    useWorkflow.getState().undo()
+    await flush()
+    expect(useWorkflow.getState().portsByNode[n1]).toEqual(staticPorts('num'))
+  })
+
+  it('typing into one box is one step, not one per key', async () => {
+    await setup()
+    const s = useWorkflow.getState()
+    const n1 = s.addNode('num', { x: 0, y: 0 })
+    s.updateConfig(n1, { k: 4 })
+    s.updateConfig(n1, { k: 45 })
+    s.updateConfig(n1, { k: 456 })
+    useWorkflow.getState().undo()
+    expect(useWorkflow.getState().workflow!.nodes.find((n) => n.id === n1)!.config.k).toBe(3)
+  })
+
+  it('a change made by someone else clears what can be undone', async () => {
+    await setup()
+    useWorkflow.getState().moveNode('goal', { x: 5, y: 5 })
+    await useWorkflow.getState().save()
+    const other = { ...useWorkflow.getState().workflow!, name: 'Other', revision: 9 }
+    useWorkflow.getState().applyRemote({ type: 'workflow_changed', revision: 9, by: 'operator', workflow: other })
+    expect(useWorkflow.getState().canUndo).toBe(false)
+  })
+
+  it('opening a workflow starts with nothing to undo', async () => {
+    await setup()
+    useWorkflow.getState().moveNode('goal', { x: 5, y: 5 })
+    await setup()
+    expect(useWorkflow.getState().canUndo).toBe(false)
+  })
+})

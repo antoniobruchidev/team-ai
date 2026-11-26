@@ -40,6 +40,7 @@ export type MoveAction =
   | { type: 'zoomEnd' }
   | { type: 'pan'; dx: number; dy: number }
   | { type: 'centreToggle' }
+  | { type: 'undo' }
   | { type: 'stopGestures' }
   /** `linked`: the pinch functions that have a linked move, so the canvas can drop the half of a
    *  pinch drag (canvas pan or node drag, known after hit-testing) whose function is linked. */
@@ -296,6 +297,9 @@ export function createMoveController(
       }
       case 'centre_on_focus':
         out.push({ type: 'centreToggle' })
+        return
+      case 'undo':
+        out.push({ type: 'undo' })
         return
       case 'select':
       case 'open':

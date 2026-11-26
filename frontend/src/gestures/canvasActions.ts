@@ -119,6 +119,8 @@ interface Zoom {
 export interface GestureApplierDeps {
   /** Centre on focus was switched by a move (the canvas shows it on its button). */
   onCentre?: (on: boolean) => void
+  /** The undo move: the same undo as Ctrl+Z. */
+  onUndo?: () => void
   now?: () => number
   raf?: (cb: () => void) => number
   cancelRaf?: (id: number) => void
@@ -439,6 +441,9 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
         target.setViewport({ ...v, x: v.x + a.dx * bounds.width, y: v.y + a.dy * bounds.height })
         return
       }
+      case 'undo':
+        deps.onUndo?.()
+        return
       default:
         return // pause, resume, workflow, centreToggle (the applier's own: see below), stopGestures
     }

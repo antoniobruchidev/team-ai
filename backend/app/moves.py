@@ -49,13 +49,14 @@ FUNCTIONS: tuple[tuple[str, Kind], ...] = (
     ("centre_on_focus", "trigger"),
     ("select", "trigger"),
     ("open", "trigger"),
+    ("undo", "trigger"),
     ("pan", "continuous"),
     ("stop_gestures", "trigger"),
 )
 FUNCTION_IDS = frozenset(f for f, _ in FUNCTIONS)
 Function = Literal[
     "pause", "resume", "change_workflow", "focus", "start_drag", "stop_drag", "zoom",
-    "centre_on_focus", "select", "open", "pan", "stop_gestures",
+    "centre_on_focus", "select", "open", "undo", "pan", "stop_gestures",
 ]
 STARTS_NEED = ("pause", "resume")
 

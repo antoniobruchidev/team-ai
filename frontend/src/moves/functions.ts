@@ -19,6 +19,7 @@ export const FUNCTION_INFO: Record<string, FunctionInfo> = {
   centre_on_focus: { label: 'Centre on focus', description: 'Keep the focused box in the middle of the canvas', kind: 'trigger' },
   select: { label: 'Select', description: 'Select the box under your hand', kind: 'trigger' },
   open: { label: 'Open', description: 'Open the box under your hand', kind: 'trigger' },
+  undo: { label: 'Undo', description: 'Undo the last change to the canvas, like Ctrl+Z', kind: 'trigger' },
   pan: { label: 'Pan', description: 'Move the canvas with your hand', kind: 'continuous' },
   stop_gestures: { label: 'Stop gestures', description: 'Turn the camera controls off', kind: 'trigger' },
 }

@@ -5,6 +5,7 @@ import pytest
 
 from app.api.voice import paste_bytes
 from app.voice.transcriber import TranscribeError, TranscribeTimeout
+from conftest import link_pause_and_resume
 from test_operator_opencode_api import (  # noqa: F401  (fake_log is a fixture)
     _app as _opencode_app,
     _start as _opencode_start,
@@ -479,7 +480,6 @@ TAB_2 = "tab-voice-bbbbbbbbbb"
 @pytest.fixture
 def moves_ready(client):
     """Pause and Resume are linked on desktop, so a voice "start gestures" is not refused."""
-    from conftest import link_pause_and_resume
 
     link_pause_and_resume(client)
 

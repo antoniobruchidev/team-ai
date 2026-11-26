@@ -199,6 +199,17 @@ describe('move controller', () => {
     ])
   })
 
+  it('undo acts while running, and is not offered while paused or dragging', () => {
+    const c = createMoveController({ ...LINKS, undo: 'mu' }, { stillHeld: () => false })
+    expect(c.allowed().has('mu')).toBe(false)
+    c.update(frame(0), match('mr'), [])
+    expect(c.allowed().has('mu')).toBe(true)
+    expect(c.update(frame(100), match('mu'), [])).toEqual([{ type: 'undo' }])
+    c.update(frame(200), match('mf'), [])
+    c.update(frame(300, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])
+    expect(c.allowed().has('mu')).toBe(false)
+  })
+
   it('start_drag_needs_a_focus_and_stop_drag_needs_a_drag', () => {
     const c = running()
     expect(c.update(frame(100, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])).toEqual([])
@@ -307,7 +318,7 @@ describe('move controller', () => {
   it('every_backend_function_has_copy', () => {
     expect(Object.keys(FUNCTION_INFO)).toEqual([
       'pause', 'resume', 'change_workflow', 'focus', 'start_drag', 'stop_drag', 'zoom',
-      'centre_on_focus', 'select', 'open', 'pan', 'stop_gestures',
+      'centre_on_focus', 'select', 'open', 'undo', 'pan', 'stop_gestures',
     ])
     expect(FUNCTION_INFO.change_workflow.label).toBe('Change workflow')
     expect(FUNCTION_INFO.change_workflow.description).toBe('Push left or down for the next workflow, right or up for the previous one')

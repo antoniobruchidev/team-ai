@@ -74,6 +74,7 @@ export default function Canvas() {
   const portsByNode = useWorkflow((s) => s.portsByNode)
   const selectedId = useWorkflow((s) => s.selectedId)
   const boxOpen = useWorkflow((s) => s.openPath.length > 0)
+  const canUndo = useWorkflow((s) => s.canUndo)
   const openKey = useWorkflow((s) => boxKey(s.openPath))
   const { screenToFlowPosition, getViewport } = useReactFlow()
   // The canvas's viewport when a box was opened from it: the canvas comes back to it on close.
@@ -104,6 +105,18 @@ export default function Canvas() {
   const selection = useMemo(() => (picked.size ? picked : selectedId), [picked, selectedId])
   const selectedNodes = useCallback(() => selectedNodesOf(pickedRef.current), [])
   const closeCanvasMenu = useCallback(() => setCanvasMenu(null), [])
+
+  // Ctrl+Z (Cmd+Z) undoes the last canvas edit; a text field keeps its own undo.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.key !== 'z' && e.key !== 'Z') || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return
+      if (isEditable(e.target)) return
+      e.preventDefault()
+      useWorkflow.getState().undo()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   // B toggles the back-edge flag of every selected edge.
   useEffect(() => {
@@ -326,7 +339,7 @@ export default function Canvas() {
   const active = !workflow ? null : boxOpen ? boxCanvas : rootCanvas
   // Centre on focus: per tab, not saved; a move or the button flips it.
   const [centred, setCentred] = useState(false)
-  const [applier] = useState(() => createGestureApplier({ onCentre: setCentred }))
+  const [applier] = useState(() => createGestureApplier({ onCentre: setCentred, onUndo: () => useWorkflow.getState().undo() }))
   // The on-screen canvas's area, as last measured; another canvas has none until it is measured.
   const [area, setArea] = useState<{ canvas: GestureCanvas; bounds: GestureBounds } | null>(null)
   const bounds = active && area?.canvas === active ? area.bounds : null
@@ -456,6 +469,9 @@ export default function Canvas() {
               onClick={toggleCentre}
             >
               <span aria-hidden="true">&#9678;</span>
+            </ControlButton>
+            <ControlButton title="Undo (Ctrl+Z)" aria-label="Undo" disabled={!canUndo || boxOpen} onClick={() => useWorkflow.getState().undo()}>
+              <span aria-hidden="true">&#8630;</span>
             </ControlButton>
           </Controls>
         </ReactFlow>

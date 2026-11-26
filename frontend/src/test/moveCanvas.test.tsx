@@ -276,6 +276,42 @@ describe('move drag', () => {
     expect(moveNode).not.toHaveBeenCalled()
   })
 
+  it('the Undo button sits beside Centre on focus, is off with nothing to undo, and undoes', async () => {
+    const undo = vi.fn()
+    await canvas()
+    act(() => useWorkflow.setState({ undo, canUndo: false }))
+    const button = () => screen.getByRole('button', { name: 'Undo' })
+    expect((button() as HTMLButtonElement).disabled).toBe(true)
+    act(() => useWorkflow.setState({ canUndo: true }))
+    expect((button() as HTMLButtonElement).disabled).toBe(false)
+    expect(button().parentElement).toBe(centreButton().parentElement)
+    fireEvent.click(button())
+    expect(undo).toHaveBeenCalledTimes(1)
+  })
+
+  it('Ctrl+Z undoes on the canvas, but not while typing in a field', async () => {
+    const undo = vi.fn()
+    await canvas()
+    act(() => useWorkflow.setState({ undo, canUndo: true }))
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    expect(undo).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(window, { key: 'Z', metaKey: true })
+    expect(undo).toHaveBeenCalledTimes(2)
+    const field = document.createElement('input')
+    document.body.appendChild(field)
+    fireEvent.keyDown(field, { key: 'z', ctrlKey: true })
+    expect(undo).toHaveBeenCalledTimes(2)
+    field.remove()
+  })
+
+  it('the undo move undoes', async () => {
+    const undo = vi.fn()
+    await canvas()
+    act(() => useWorkflow.setState({ undo, canUndo: true }))
+    await moves({ type: 'undo' })
+    expect(undo).toHaveBeenCalledTimes(1)
+  })
+
   it('nothing is carried without a focused node', async () => {
     await canvas()
     await moves({ type: 'dragStart', hand: 'right' }, { type: 'dragMove', at: { x: 0.1, y: 0.1 } }, { type: 'dragMove', at: { x: 0.3, y: 0.3 } })
