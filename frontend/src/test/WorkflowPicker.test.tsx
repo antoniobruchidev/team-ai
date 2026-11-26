@@ -7,15 +7,19 @@ vi.mock('../api/client', async (importOriginal) => {
   return { ...actual, api: { workflows: vi.fn() } }
 })
 
-vi.mock('../components/workflowActions', async (importOriginal) => ({
-  pickerOrder: (await importOriginal<typeof import('../components/workflowActions')>()).pickerOrder,
+vi.mock('../components/workflowActions', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../components/workflowActions')>()
+  return {
+  pickerOrder: actual.pickerOrder,
+  isLiveWorkflow: actual.isLiveWorkflow,
   openWorkflow: vi.fn(),
   newWorkflow: vi.fn(),
   openWorkflowFromDisk: vi.fn(),
   exportWorkflow: vi.fn(),
   deleteWorkflow: vi.fn(),
   renameWorkflow: vi.fn(),
-}))
+  }
+})
 
 import { api } from '../api/client'
 import { deleteWorkflow, exportWorkflow, newWorkflow, openWorkflowFromDisk, renameWorkflow } from '../components/workflowActions'
