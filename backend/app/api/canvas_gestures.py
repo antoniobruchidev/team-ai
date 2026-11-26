@@ -109,13 +109,18 @@ class GestureBroker:
     def poll(self, slug: str, tab_id: str, device: str | None, session: Session = "idle") -> dict | None:
         """Refresh the tab's lease; the command waiting for it, if any (the same one until acked).
         `session` is the tab's own camera state: a new lease (first poll, or after a lapse or a
-        backend restart) starts from it, so a tab whose camera is on is still the one stop reaches."""
+        backend restart) starts from it, and so does an existing one with no command in flight, so
+        a tab whose camera is on is still the one stop reaches."""
         self._sweep()  # expired leases go first, so they make room
         tab = self._tabs.get((slug, tab_id))
         if tab is None:
             if len(self._tabs) >= self.max_tabs or len(self._live(slug)) >= self.max_per_slug:
                 raise GestureRefused(429, "too many desktop tabs are connected")
             tab = self._tabs[(slug, tab_id)] = _Tab(device, 0.0, session)
+        elif tab.pending is None:
+            # no command in flight: the tab's own camera state stands (the canvas's Start button
+            # turns it on with no command, and a stop must still reach it)
+            tab.session = session
         self._own(tab, device)
         now = self._clock()
         tab.expires = now + self.lease

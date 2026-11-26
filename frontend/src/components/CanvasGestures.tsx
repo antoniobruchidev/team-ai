@@ -493,6 +493,17 @@ export default function CanvasGestures({
   useEffect(() => {
     stopHereRef.current = stopHere
   })
+  // The desktop's own on switch, in Stop's place: no phone command, so nothing to answer; the
+  // polls tell the backend the camera is on, so a spoken stop still reaches this tab.
+  const startHere = () => {
+    setNotice('')
+    void start()
+  }
+  const startButton = (
+    <button type="button" onClick={startHere}>
+      Start gestures
+    </button>
+  )
   const stopButton = (
     <button type="button" onClick={stopHere}>
       Stop
@@ -555,7 +566,12 @@ export default function CanvasGestures({
     ) : status === 'unavailable' ? (
       <span>Camera unavailable: check that a camera is connected and not in use</span>
     ) : notice ? (
-      <span>{notice}</span>
+      <>
+        <span>{notice}</span>
+        {startButton}
+      </>
+    ) : status === 'idle' ? (
+      startButton
     ) : null
 
   const hands = Object.entries(cursors)

@@ -233,6 +233,26 @@ describe('CanvasGestures start and stop', () => {
     expect(polls[0].session).toBe('active')
   })
 
+  it('a Start gestures button sits where Stop is while gestures are off, and starts them here', async () => {
+    mount()
+    await flush()
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Start gestures' }))
+    await flush()
+    expect(deps.getUserMedia).toHaveBeenCalledTimes(1)
+    expect(acks).toEqual([]) // no phone command to answer
+    await pump()
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Start gestures' })).toBeNull()
+    // the backend hears the camera is on, so a spoken stop reaches this tab
+    await answer(null)
+    await advance(1000)
+    expect(polls[0].session).toBe('active')
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    await flush()
+    expect(screen.getByRole('button', { name: 'Start gestures' })).toBeTruthy()
+  })
+
   it('acks a repeated id again without restarting the camera', async () => {
     await startActive()
     await advance(1000)

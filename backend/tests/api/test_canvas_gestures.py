@@ -349,6 +349,20 @@ async def test_an_existing_lease_keeps_the_brokers_session(broker):
     assert await task == "stopped"
 
 
+async def test_a_camera_started_on_the_desktop_is_reached_by_stop(broker):
+    """The canvas's own Start button turns the camera on with no command: the tab's polls say so,
+    and a voice stop then reaches it rather than finding only idle tabs."""
+    broker.poll("flow", TAB_A, None)
+    broker.poll("flow", TAB_B, None)
+    broker.poll("flow", TAB_A, None, session="active")
+    task, stop = await _dispatch_until_queued(broker, "flow", "stop")
+    broker.ack("flow", TAB_A, None, stop["id"], "stopped")
+    assert await task == "stopped"
+    # and once its camera is off again, a poll says idle and a start goes nowhere ambiguous
+    broker.poll("flow", TAB_A, None, session="idle")
+    assert broker._tabs[("flow", TAB_A)].session == "idle"
+
+
 async def test_stop_goes_to_every_holder(broker):
     broker.poll("flow", TAB_A, None, session="active")
     broker.poll("flow", TAB_B, None, session="starting")

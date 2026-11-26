@@ -13,6 +13,8 @@ Notable changes to TeamAI, in plain language. The format follows
   in front of the webcam: pinch to select, pinch twice to open, pinch and move
   to drag, pinch with both hands to zoom. "Stop gestures", or Stop on the
   computer, turns the camera off.
+- A Start gestures button on the canvas, where Stop is, turns gestures on from
+  the computer without the phone.
 - The Operator can hand you a command it can't run itself (sudo, an interactive
   build): it opens in a terminal window and runs as you only when you press
   Enter. Off unless HARNESS_SHELL_HANDOFF=1.
