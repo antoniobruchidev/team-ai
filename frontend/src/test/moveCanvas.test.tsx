@@ -467,6 +467,29 @@ describe('the held point: candidates and a focus that stays', () => {
     expect(useWorkflow.getState().workflow!.nodes.map((n) => n.id)).toEqual(['a', 'b'])
   })
 
+  it('the session end clears the marks and the focus: nothing is focused on either side after', async () => {
+    await canvas()
+    placeBox('a', 120, 70, 50, 30)
+    addPort('b', 'in', 'target', LEFT + 0.5 * W, TOP + 0.5 * H)
+    hit = flowNode('b')
+    expect(said({ type: 'focus', at: { x: 0.5, y: 0.5 } })).toEqual({ focus: 'port' })
+    hit = flowNode('a')
+    await moves(pointerAt({ x: 0.05, y: 0.05 }))
+    expect(document.querySelector('.gesture-candidate')).not.toBeNull()
+    expect(document.querySelector('.gesture-focus-port')).not.toBeNull()
+    // what the controller's reset gives
+    expect(said({ type: 'pointer', at: null, held: null }, { type: 'sessionEnd' })).toEqual({ focus: null })
+    expect(lastMarks()).toEqual({ candidate: null, focusedPort: null, wire: null })
+    expect(document.querySelector('.gesture-marks')).toBeNull()
+    // the next session's controller starts with nothing focused, and so does the canvas
+    expect(said({ type: 'dragStart', hand: 'right' })).toEqual({ dragEnded: true })
+    hit = flowNode('a')
+    said({ type: 'focus', at: { x: 0.05, y: 0.05 } })
+    expect(said({ type: 'sessionEnd' })).toEqual({ focus: null })
+    expect(said({ type: 'remove' })).toEqual({})
+    expect(useWorkflow.getState().workflow!.nodes.map((n) => n.id)).toEqual(['a', 'b'])
+  })
+
   it('open opens the focused box; remove removes it and clears the focus', async () => {
     const wf = workflow()
     useWorkflow.setState({ registry: [info('text'), info('display')], workflow: { ...wf, nodes: [...wf.nodes, { ...node('d', 320, 0), type: 'display' }] } })
@@ -1248,6 +1271,9 @@ describe('a gestures session driven by moves', () => {
       await flush()
       expect(pinchActions().some((a) => a.type === 'cancel')).toBe(true)
       expect(tracker.close).toHaveBeenCalled()
+      // the canvas hears the pointer go and the session end, so its marks and focus go too
+      const ends = onMoves.mock.calls.flatMap(([a]) => a).filter((a) => a.type !== 'pinch')
+      expect(ends).toEqual([{ type: 'pointer', at: null, held: null }, { type: 'sessionEnd' }])
     })
   })
 

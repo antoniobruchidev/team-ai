@@ -50,6 +50,8 @@ export type MoveAction =
   | { type: 'centreToggle' }
   | { type: 'undo' }
   | { type: 'stopGestures' }
+  /** The session is over (reset): the canvas drops its focus and marks, as the controller has. */
+  | { type: 'sessionEnd' }
   /** `linked`: the pinch functions that have a linked move, so the canvas can drop the half of a
    *  pinch drag (canvas pan or node drag, known after hit-testing) whose function is linked. */
   | { type: 'pinch'; actions: GestureAction[]; linked: string[] }
@@ -79,7 +81,10 @@ export interface MoveController {
   allowed(): ReadonlySet<string>
   /** What the canvas did with the actions update gave (what is focused now, a drag it ended). */
   canvasSaid(outcome: MoveOutcome): void
-  /** Back to paused with nothing in progress; returns the ends (reverted) of what was. */
+  /**
+   * Back to paused with nothing in progress and nothing focused; returns the pointer gone, the ends
+   * (reverted) of what was, and sessionEnd, so the canvas forgets its focus and marks too.
+   */
   reset(): MoveAction[]
 }
 
@@ -454,8 +459,9 @@ export function createMoveController(
       if (outcome.dragEnded) drag = null
     },
     reset() {
-      const out: MoveAction[] = []
+      const out: MoveAction[] = [{ type: 'pointer', at: null, held: null }]
       endActive(out)
+      out.push({ type: 'sessionEnd' })
       isPaused = true
       focusKind = null
       pointer.reset()

@@ -435,8 +435,10 @@ describe('move controller', () => {
     expect(c.update(frame(20), match('mx'), [])).toEqual([{ type: 'stopGestures' }])
     c.canvasSaid({ focus: 'node' })
     c.update(frame(40, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])
-    expect(c.reset()).toEqual([{ type: 'dragEnd', commit: false }])
+    // the pointer goes first (no tip, nothing held), then the ends, then the canvas drops its focus
+    expect(c.reset()).toEqual([{ type: 'pointer', at: null, held: null }, { type: 'dragEnd', commit: false }, { type: 'sessionEnd' }])
     expect(c.paused()).toBe(true)
+    expect(createMoveController(LINKS).reset()).toEqual([{ type: 'pointer', at: null, held: null }, { type: 'sessionEnd' }])
   })
 
   it('every_backend_function_has_copy', () => {

@@ -601,6 +601,11 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
       case 'undo':
         deps.onUndo?.()
         return
+      case 'sessionEnd':
+        // the next session's controller starts with nothing focused: so does the canvas
+        candidate = null
+        dropFocus()
+        return
       default:
         return // pause, resume, workflow, centreToggle (the applier's own: see below), stopGestures
     }
