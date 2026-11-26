@@ -65,7 +65,7 @@ hand is.
    else it does nothing.
 6. **Remove.** A new remove function, with its own linked move, removes the focused box through
    `removeNode` (goal and operator boxes, and locked workflows, are refused as now). Focus then
-   becomes empty. See the open question on confirmation.
+   becomes empty. No confirmation: Undo brings it back.
 7. **States.** Only the moves that can act in the current state compete:
    - Paused: only resume.
    - Carrying something: only stop_drag.
@@ -76,7 +76,6 @@ hand is.
 
 - No change to pinch gestures (#48), the phone, or the Moves tab's recording flow beyond adding the
   remove function to the list.
-- No undo system. The canvas has none today, and this design does not add one.
 - No moving or deleting existing wires by gesture in this round.
 - No gestures inside an open box's inner view beyond what works there today.
 
@@ -125,10 +124,10 @@ hand is.
 - The old "start_drag aims at the cursor when no focus move is linked" behaviour (ff5e26c) is
   replaced: start_drag acts only on the focused thing.
 
-## Open question for the owner
+## Settled with the owner
 
-- Remove deletes a box with no undo. Should the remove move ask for a confirmation first, for
-  example the same move again within 2 s, so a misfire cannot delete a box?
+- Remove asks for no confirmation. The owner chose an undo instead: the canvas Undo button,
+  Ctrl+Z and the Undo move (built as 10f7ed9) bring a removed box back with its wires.
 
 ## Left to the builder
 
