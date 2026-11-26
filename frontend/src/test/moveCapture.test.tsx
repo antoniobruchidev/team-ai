@@ -215,3 +215,21 @@ describe('the live view while recording', () => {
     expect(api.live()).toBeNull()
   })
 })
+
+describe('the camera rate beside the tracking rate', () => {
+  it('counts every camera frame, also the ones a slow tracker drops', async () => {
+    // a 30 fps camera and a tracker that takes 50 ms: about 30 frames come, about 20 are tracked
+    tracker.detect.mockImplementation((() => new Promise<RawBody>((r) => setTimeout(() => r(body), 50))) as never)
+    render(<Host />)
+    await act(async () => {
+      result = api.record({ countdown: 0, ms: 4000, max: 900 })
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    for (let i = 0; i < 100; i++) {
+      await advance(33)
+      await videoFrame()
+    }
+    expect(api.stats.cameraFps).toBeGreaterThanOrEqual(28)
+    expect(api.stats.fps).toBeLessThanOrEqual(22)
+  })
+})

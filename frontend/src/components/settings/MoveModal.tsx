@@ -14,8 +14,15 @@ export const EXAMPLE_MS = 3000
 export const EXAMPLE_FRAMES = 120
 
 const PLACE_NAME: Record<MovePlace, string> = { desktop: 'desktop webcam', mobile: 'phone camera' }
-/** The live view's label: the camera, and once tracking runs, its delegate and speed. */
-const cameraLabel = (s: TrackingStats) => (s.fps ? `Camera · ${s.delegate ? `${s.delegate} · ` : ''}${s.fps} fps` : 'Camera')
+/** The live view's label: the camera's own rate beside the tracking's, so the slow one shows. */
+const cameraLabel = (s: TrackingStats) =>
+  [
+    s.cameraFps ? `Camera ${s.cameraFps} fps` : 'Camera',
+    s.fps ? `${s.delegate ? `${s.delegate} ` : ''}tracking ${s.fps} fps` : null,
+    s.fps && s.msPerFrame !== null ? `${s.msPerFrame} ms per frame` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
 const failed = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong')
 
 export interface ModalProps {

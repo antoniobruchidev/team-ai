@@ -73,6 +73,9 @@ export interface TrackingStats {
   delegate: Delegate | null
   /** Average detection time per frame in ms (rounded), null when unknown. */
   msPerFrame: number | null
+  /** Frames per second the camera delivers, tracked or dropped (0 until a whole window is seen):
+   *  beside `fps`, it says whether the camera or the tracking is the slow part. */
+  cameraFps: number
 }
 
 /** What the hook needs from the browser; tests inject fakes. */
@@ -201,7 +204,7 @@ const VIDEO_ONLY: MediaStreamConstraints = {
 
 const INSECURE = 'InsecureContextError'
 
-const NO_STATS: TrackingStats = { fps: 0, delegate: null, msPerFrame: null }
+const NO_STATS: TrackingStats = { fps: 0, delegate: null, msPerFrame: null, cameraFps: 0 }
 /** A frame the tracker could not read: no body, no hands. */
 const NOTHING: RawBody = { pose: null, world: null, hands: [] }
 
@@ -317,17 +320,19 @@ export function useCameraGestures({
       let lastStats = -Infinity
       const builder = createFrameBuilder()
       const meter = new RateMeter()
+      const camMeter = new RateMeter()
       const live = () => session.current === s && s.token === tokens.current
       const showStats = (t: number) => {
         const fps = Math.round(meter.rate(t) ?? 0)
+        const cameraFps = Math.round(camMeter.rate(t) ?? 0)
         const delegate = s.tracker?.delegate ?? null
         const ms = s.tracker?.msPerFrame
         const msPerFrame = ms === null || ms === undefined ? null : Math.round(ms)
         const cur = statsRef.current
-        if (cur.fps === fps && cur.delegate === delegate && cur.msPerFrame === msPerFrame) return
+        if (cur.fps === fps && cur.delegate === delegate && cur.msPerFrame === msPerFrame && cur.cameraFps === cameraFps) return
         if (cur.delegate === delegate && t - lastStats < STATS_MS) return
         lastStats = t
-        setStats({ fps, delegate, msPerFrame })
+        setStats({ fps, delegate, msPerFrame, cameraFps })
       }
       const emit = (frame: TrackedFrame, body: BodyFrame) => {
         lastResult = frame.t
@@ -339,6 +344,7 @@ export function useCameraGestures({
         s.cancelFrame = undefined
         if (!live()) return
         s.cancelFrame = next(video, tick)
+        camMeter.push(now())
         if (busy || !s.tracker) return // one inference at a time: this frame is dropped
         const t = Math.max(now(), lastT + 1)
         lastT = t

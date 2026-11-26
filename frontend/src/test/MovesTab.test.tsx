@@ -7,7 +7,7 @@ import type { BodyFrame } from '../moves/bodyTracker'
 let recorded: { frames: BodyFrame[] } | { error: string } | { cancelled: true }
 const record = vi.fn(async () => recorded)
 let phaseNow: 'idle' | 'starting' | 'recording' | number = 'idle'
-vi.mock('../moves/capture', () => ({ useCapture: () => ({ phase: phaseNow, record, stop: vi.fn(), live: () => null, stats: { fps: phaseNow === 'idle' ? 0 : 28, delegate: phaseNow === 'idle' ? null : 'GPU', msPerFrame: 21 } }) }))
+vi.mock('../moves/capture', () => ({ useCapture: () => ({ phase: phaseNow, record, stop: vi.fn(), live: () => null, stats: { fps: phaseNow === 'idle' ? 0 : 28, delegate: phaseNow === 'idle' ? null : 'GPU', msPerFrame: 21, cameraFps: phaseNow === 'idle' ? 0 : 30 } }) }))
 
 // Training is Task 3's: here it reports what the test says, and remembers what it was given.
 let reports: unknown[] = []
@@ -117,7 +117,7 @@ describe('Settings Moves tab', () => {
     const modal = await open('focus')
     expect(within(modal).getByRole('img', { name: 'Live camera with your tracked points' })).toBeTruthy()
     expect(within(modal).queryByRole('img', { name: 'Stick figure of the move' })).toBeNull()
-    expect(within(modal).getByText('Camera · GPU · 28 fps')).toBeTruthy()
+    expect(within(modal).getByText('Camera 30 fps · GPU tracking 28 fps · 21 ms per frame')).toBeTruthy()
     cleanup()
     phaseNow = 'idle'
     const again = await open('focus')
@@ -377,7 +377,7 @@ describe('This browser', () => {
   it('falls back to RENDERER without the debug extension, and shows the last session', async () => {
     stubGl('Mesa Renderer', false)
     gpu({ requestAdapter: async () => ({ info: {} }) })
-    useGestureSession.setState({ last: { delegate: 'GPU', fps: 28, msPerFrame: 12 } })
+    useGestureSession.setState({ last: { delegate: 'GPU', fps: 28, msPerFrame: 12, cameraFps: 30 } })
     render(<MovesTab />)
     expect(await line()).toBe('This browser: WebGL Mesa Renderer · WebGPU available · last session: GPU · 28 fps · 12 ms per frame')
   })
