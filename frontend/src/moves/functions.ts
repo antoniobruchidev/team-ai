@@ -11,7 +11,7 @@ export interface FunctionInfo {
 export const FUNCTION_INFO: Record<string, FunctionInfo> = {
   pause: { label: 'Pause', description: 'Stop acting on moves and pinches until Resume; the pointer still shows', kind: 'trigger' },
   resume: { label: 'Resume', description: 'Start acting on moves and pinches again', kind: 'trigger' },
-  change_workflow: { label: 'Change workflow', description: 'Switch to the next workflow', kind: 'trigger' },
+  change_workflow: { label: 'Change workflow', description: 'Push left or down for the next workflow, right or up for the previous one', kind: 'trigger' },
   focus: { label: 'Focus', description: 'Focus the box under your hand', kind: 'trigger' },
   start_drag: { label: 'Start dragging', description: 'Pick up the focused box and carry it with your hand', kind: 'trigger' },
   stop_drag: { label: 'Stop dragging', description: 'Drop the box you are carrying', kind: 'trigger' },

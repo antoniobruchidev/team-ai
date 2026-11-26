@@ -250,7 +250,7 @@ describe('move controller', () => {
       'centre_on_focus', 'select', 'open', 'pan', 'stop_gestures',
     ])
     expect(FUNCTION_INFO.change_workflow.label).toBe('Change workflow')
-    expect(FUNCTION_INFO.change_workflow.description).toBe('Switch to the next workflow')
+    expect(FUNCTION_INFO.change_workflow.description).toBe('Push left or down for the next workflow, right or up for the previous one')
   })
 
   it('a_pause_match_stops_the_other_functions_on_the_move', () => {
