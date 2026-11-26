@@ -200,6 +200,9 @@ function Inside() {
       return hit ? { kind: 'node', id: hit.id } : null
     },
     rectOf: (t) => rectOfTarget(flowEl(), t),
+    ports: () => [],
+    canWire: () => false,
+    wire: () => false,
     remove: () => {},
     select: (id) => {
       const was = useWorkflow.getState().selectedId

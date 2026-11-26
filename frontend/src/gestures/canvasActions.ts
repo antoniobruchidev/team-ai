@@ -23,14 +23,17 @@
  * when start_drag has a linked move); the pointer's held point makes the box or connection dot
  * under it the candidate; focus takes the candidate and keeps it until another focus hits
  * something (a miss keeps it): a box is selected as a click does, and with Centre on focus on it
- * is also centred; a move drag carries the focused box from wherever the hand is; open and remove
- * act on the focused box; a move zoom is the zoom above; real pointer input ends drag and zoom,
- * as it does a pinch's. Every focus change goes back to the controller in the outcome, including
+ * is also centred; a move drag carries the focused box from wherever the hand is, or pulls a wire
+ * from the focused connection dot: the nearest dot within WIRE_SNAP_PX that can take it lights up,
+ * and a committed end over it connects through the store; open and remove act on the focused
+ * box; a move zoom is the zoom above; real pointer input ends drag, wire and zoom, as it does a
+ * pinch's. Every focus change goes back to the controller in the outcome, including
  * the ones the canvas makes by itself (the box gone, another canvas on screen, an abort).
  */
 import { useReactFlow, useStoreApi } from '@xyflow/react'
 import { createContext, useContext, useEffect, useMemo, useRef } from 'react'
 import type { MoveAction, MoveOutcome } from '../moves/controller'
+import type { EdgeRequest } from '../store/workflow'
 import type { GestureAction } from './recognizer'
 
 export interface Point {
@@ -69,6 +72,21 @@ export type GestureTarget =
 
 /** A connection dot is the target within this many px of its centre (it wins over its box). */
 export const PORT_HIT_PX = 20
+/** A pulled wire's end lights the nearest dot that can take it within this many px. */
+export const WIRE_SNAP_PX = 60
+
+/** A connection dot. */
+export type GesturePort = Extract<GestureTarget, { kind: 'port' }>
+
+/**
+ * The edge a wire between two dots makes: an output to an input as it is, an input pulled to an
+ * output the other way round; null for two of the same side.
+ */
+export function orientWire(from: GesturePort, to: GesturePort): EdgeRequest | null {
+  if (from.side === to.side) return null
+  const [s, t] = from.side === 'source' ? [from, to] : [to, from]
+  return { source: s.node, source_port: s.port, target: t.node, target_port: t.port }
+}
 
 /** What the canvas shows for the moves' pointer, in viewport coordinates. */
 export interface GestureMarks {
@@ -76,7 +94,7 @@ export interface GestureMarks {
   candidate: DOMRect | null
   /** A focused connection's dot (a focused box shows as the selection). */
   focusedPort: DOMRect | null
-  /** A wire being pulled (filled by the wire task). */
+  /** A wire being pulled, from its dot's centre to the hand; `lit` is the dot it would connect to. */
   wire: { from: Point; to: Point; lit: DOMRect | null } | null
 }
 
@@ -93,6 +111,12 @@ export interface GestureCanvas {
   targetAt(clientX: number, clientY: number): GestureTarget | null
   /** The target's on-screen rectangle; null when it is not on this canvas (any more). */
   rectOf(t: GestureTarget): DOMRect | null
+  /** Every connection dot on screen, by its viewport centre. */
+  ports(): { at: Point; port: GesturePort }[]
+  /** True when a wire between the two dots would connect now (see orientWire); changes nothing. */
+  canWire(from: GesturePort, to: GesturePort): boolean
+  /** Connects the two dots through the store; false when it refused. */
+  wire(from: GesturePort, to: GesturePort): boolean
   /** Selects the node as a plain mouse click does. */
   select(id: string): void
   /** Focuses the node: the same path as `select`. */
@@ -210,7 +234,19 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
   let centre = false
   /** A node a move is carrying; `from` is where the hand was at the first follow. */
   let carry: { target: GestureCanvas; node: string; base: Point; kind: string; from: Point | null; last: Point | null } | null = null
-  /** A carry ended other than by the controller's dragEnd, not yet told (see applyMoves). */
+  /**
+   * A wire a move is pulling from the focused dot: `start` is the dot's centre and `at` the wire's
+   * end (both viewport px), `hand` where the hand was at the first follow (frame px).
+   */
+  let wireCarry: {
+    target: GestureCanvas
+    from: GesturePort
+    start: Point
+    hand: Point | null
+    at: Point | null
+    lit: GesturePort | null
+  } | null = null
+  /** A carry or wire ended other than by the controller's dragEnd, not yet told (see applyMoves). */
   let carryLost = false
   /** This batch's outcome, as applyMoves returns it. */
   let said: MoveOutcome = {}
@@ -243,6 +279,12 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
     if (lost) carryLost = true
   }
 
+  const endWire = (lost = true) => {
+    if (!wireCarry) return
+    wireCarry = null
+    if (lost) carryLost = true
+  }
+
   const focusOn = (target: GestureCanvas, what: GestureTarget) => {
     focused = { target, what }
     if (what.kind !== 'node') return
@@ -261,13 +303,17 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
 
   const sameRect = (a: DOMRect | null, b: DOMRect | null) =>
     a === b || (!!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height)
+  const samePoint = (a: Point, b: Point) => a.x === b.x && a.y === b.y
+  const sameWire = (a: GestureMarks['wire'], b: GestureMarks['wire']) =>
+    a === b || (!!a && !!b && samePoint(a.from, b.from) && samePoint(a.to, b.to) && sameRect(a.lit, b.lit))
   const showMarks = () => {
+    const w = wireCarry
     const next: GestureMarks = {
       candidate: candidate ? candidate.target.rectOf(candidate.what) : null,
       focusedPort: focused?.what.kind === 'port' ? focused.target.rectOf(focused.what) : null,
-      wire: null,
+      wire: w ? { from: w.start, to: w.at ?? w.start, lit: w.lit ? w.target.rectOf(w.lit) : null } : null,
     }
-    if (sameRect(next.candidate, marks.candidate) && sameRect(next.focusedPort, marks.focusedPort) && next.wire === marks.wire) return
+    if (sameRect(next.candidate, marks.candidate) && sameRect(next.focusedPort, marks.focusedPort) && sameWire(next.wire, marks.wire)) return
     marks = next
     deps.onMarks?.(next)
   }
@@ -458,10 +504,22 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
       }
       case 'dragStart': {
         endCarry(false)
+        endWire(false)
         carryLost = false // this drag is the controller's latest: what ended before is old news
-        // A focused connection pulls a wire (the wire task's); until then the grab ends at once.
+        const free = !pointerDown && !zoom && !grip?.drag
+        // A focused connection pulls a wire from its dot.
+        if (target && free && focused?.target === target && focused.what.kind === 'port') {
+          const r = target.rectOf(focused.what)
+          if (!r) {
+            said.dragEnded = true
+            return
+          }
+          const start = { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+          wireCarry = { target, from: focused.what, start, hand: null, at: null, lit: null }
+          return
+        }
         const id = focusedNode(target)
-        const m = target && id && !pointerDown && !zoom && !grip?.drag ? target.movable(id) : null
+        const m = target && id && free ? target.movable(id) : null
         if (!target || !m || !id) {
           said.dragEnded = true
           return
@@ -470,6 +528,20 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
         return
       }
       case 'dragMove': {
+        const w = wireCarry
+        if (w && bounds) {
+          const hand = { x: a.at.x * bounds.width, y: a.at.y * bounds.height }
+          w.hand ??= hand
+          const end = { x: w.start.x + hand.x - w.hand.x, y: w.start.y + hand.y - w.hand.y }
+          w.at = end
+          let best: { port: GesturePort; d: number } | null = null
+          for (const p of w.target.ports()) {
+            const d = Math.hypot(p.at.x - end.x, p.at.y - end.y)
+            if (d <= WIRE_SNAP_PX && (!best || d < best.d) && w.target.canWire(w.from, p.port)) best = { port: p.port, d }
+          }
+          w.lit = best?.port ?? null
+          return
+        }
         if (!carry || !bounds) return
         const at = { x: a.at.x * bounds.width, y: a.at.y * bounds.height }
         carry.from ??= at
@@ -480,6 +552,12 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
         return
       }
       case 'dragEnd': {
+        const w = wireCarry
+        if (w) {
+          endWire(false)
+          if (a.commit && w.lit) w.target.wire(w.from, w.lit)
+          return
+        }
         const c = carry
         if (!c) return
         if (a.commit && c.last) {
@@ -530,6 +608,8 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
 
   const interrupt = () => {
     endCarry()
+    endWire()
+    showMarks()
     if (grip) {
       revert(grip)
       grip = { ...grip, ignored: true, drag: null }
@@ -544,6 +624,7 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
       if (focusLost) said.focus = null
       focusLost = false
       if (carry && carry.target !== target) endCarry()
+      if (wireCarry && wireCarry.target !== target) endWire()
       if (focused && (focused.target !== target || !focused.target.rectOf(focused.what))) dropFocus() // another canvas, or the box gone
       if (candidate && candidate.target !== target) candidate = null
       if (zoom && zoom.target !== target) endZoom()
@@ -577,6 +658,7 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
     abort() {
       revert(grip)
       endCarry()
+      endWire()
       if (focused) focusLost = true
       focused = null
       candidate = null
@@ -675,10 +757,40 @@ export function targetAtPoint(
   return hit ? { kind: 'node', id: hit.id } : null
 }
 
+/** Every connection dot of an `eligible` node inside `root` whose centre is on screen there. */
+export function portsIn(root: HTMLElement | null, eligible: (id: string) => boolean): { at: Point; port: GesturePort }[] {
+  if (!root) return []
+  const b = root.getBoundingClientRect()
+  const out: { at: Point; port: GesturePort }[] = []
+  for (const el of root.querySelectorAll('.react-flow__handle')) {
+    const node = el.getAttribute('data-nodeid')
+    const port = el.getAttribute('data-handleid')
+    const side = el.classList.contains('source') ? 'source' : el.classList.contains('target') ? 'target' : null
+    if (!node || port === null || !side || !eligible(node)) continue
+    const r = el.getBoundingClientRect()
+    const at = { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+    if (at.x < b.left || at.x > b.right || at.y < b.top || at.y > b.bottom) continue
+    out.push({ at, port: { kind: 'port', node, port, side } })
+  }
+  return out
+}
+
 /** What a canvas supplies about its nodes; the viewport side comes from its React Flow. */
 export type GestureNodeHandlers = Pick<
   GestureCanvas,
-  'element' | 'nodeAt' | 'targetAt' | 'rectOf' | 'select' | 'open' | 'remove' | 'movable' | 'preview' | 'commit'
+  | 'element'
+  | 'nodeAt'
+  | 'targetAt'
+  | 'rectOf'
+  | 'ports'
+  | 'canWire'
+  | 'wire'
+  | 'select'
+  | 'open'
+  | 'remove'
+  | 'movable'
+  | 'preview'
+  | 'commit'
 >
 
 /**
@@ -701,6 +813,9 @@ export function useGestureCanvas(identity: string, handlers: GestureNodeHandlers
         nodeAt: (x, y) => latest.current.nodeAt(x, y),
         targetAt: (x, y) => latest.current.targetAt(x, y),
         rectOf: (t) => latest.current.rectOf(t),
+        ports: () => latest.current.ports(),
+        canWire: (from, to) => latest.current.canWire(from, to),
+        wire: (from, to) => latest.current.wire(from, to),
         remove: (id) => latest.current.remove(id),
         select: (id) => latest.current.select(id),
         focus: (id) => latest.current.select(id),

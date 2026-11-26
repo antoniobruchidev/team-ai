@@ -22,12 +22,15 @@ import {
   CentreOnFocus,
   GestureCanvasSlot,
   nodeAtPoint,
+  orientWire,
+  portsIn,
   rectOfTarget,
   targetAtPoint,
   SNAP_GRID,
   useGestureCanvas,
   type GestureBounds,
   type GestureCanvas,
+  type GesturePort,
 } from '../gestures/canvasActions'
 import type { GestureAction } from '../gestures/recognizer'
 import type { MoveAction } from '../moves/controller'
@@ -302,11 +305,25 @@ export default function Canvas() {
     nodesRef.current = nodes
   })
   const slug = workflow?.slug ?? ''
+  /** The edge a gesture wire would ask for, while this canvas is the one being edited. */
+  const wireRequest = (from: GesturePort, to: GesturePort) => {
+    const s = useWorkflow.getState()
+    return s.openPath.length || s.workflow?.slug !== slug ? null : orientWire(from, to)
+  }
   const rootCanvas = useGestureCanvas(slug, {
     element: () => flowRef.current,
     nodeAt: (x, y) => nodeAtPoint(flowRef.current, x, y, (id) => nodesRef.current.some((n) => n.id === id)),
     targetAt: (x, y) => targetAtPoint(flowRef.current, x, y, (id) => nodesRef.current.some((n) => n.id === id)),
     rectOf: (t) => rectOfTarget(flowRef.current, t),
+    ports: () => portsIn(flowRef.current, (id) => nodesRef.current.some((n) => n.id === id)),
+    canWire: (from, to) => {
+      const req = wireRequest(from, to)
+      return !!req && useWorkflow.getState().canConnect(req)
+    },
+    wire: (from, to) => {
+      const req = wireRequest(from, to)
+      return !!req && useWorkflow.getState().connect(req)
+    },
     remove: (id) => useWorkflow.getState().removeNode(id),
     // As a plain click: this node selected, every other one not.
     select: (id) =>

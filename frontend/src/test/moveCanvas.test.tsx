@@ -450,8 +450,6 @@ describe('the held point: candidates and a focus that stays', () => {
     expect(said({ type: 'focus', at: { x: 0.5, y: 0.5 } })).toEqual({ focus: 'port' })
     expect(useWorkflow.getState().selectedId).toBe('a') // the selection stays
     expect(rectOf(lastMarks().focusedPort)).toEqual([LEFT + 0.5 * W - 4, TOP + 0.5 * H - 4, 8, 8])
-    // pulling a wire is the next task's: a grab of a connection ends at once
-    expect(said({ type: 'dragStart', hand: 'right' })).toEqual({ dragEnded: true })
     expect(said({ type: 'open' }, { type: 'remove' })).toEqual({})
     expect(useWorkflow.getState().workflow!.nodes.map((n) => n.id)).toEqual(['a', 'b'])
   })
@@ -497,6 +495,9 @@ describe('the held point: candidates and a focus that stays', () => {
       nodeAt: () => ({ id: 'inner', grab: true }),
       targetAt: () => ({ kind: 'node', id: 'inner' }),
       rectOf: () => new DOMRect(1, 2, 3, 4),
+      ports: () => [],
+      canWire: () => false,
+      wire: () => false,
       select: () => {},
       focus: () => {},
       open,
@@ -548,6 +549,157 @@ describe('the held point: candidates and a focus that stays', () => {
     expect(said({ type: 'focus', at: { x: 0.3, y: 0.3 } })).toEqual({})
     fireEvent.pointerUp(window)
     expect(useWorkflow.getState().selectedId).toBe('a')
+  })
+})
+
+describe('wiring by gesture', () => {
+  const port = (name: string, type: string, many = false) => ({ name, type, required: false, many })
+  const typed = (name: string, inputs: ReturnType<typeof port>[], outputs: ReturnType<typeof port>[]): NodeTypeInfo => ({
+    ...info(name), inputs, outputs,
+  })
+  let connect: Mock<(edge: { source: string; source_port: string; target: string; target_port: string }) => boolean>
+  /** a: an output `out` (text); b: an input `in` (text); c: an input `in` (number); d: another text output. */
+  const wiring = async (edges: Workflow['edges'] = []) => {
+    const wf = workflow()
+    useWorkflow.setState({
+      registry: [info('text'), typed('src', [], [port('out', 'text')]), typed('sink', [port('in', 'text')], []), typed('num', [port('in', 'number')], [])],
+      workflow: {
+        ...wf,
+        nodes: [
+          { ...node('a'), type: 'src' },
+          { ...node('b', 300, 0), type: 'sink' },
+          { ...node('c', 300, 200), type: 'num' },
+          { ...node('d', 0, 200), type: 'src' },
+        ],
+        edges,
+      },
+    })
+    connect = vi.fn(useWorkflow.getState().connect)
+    useWorkflow.setState({ connect })
+    await canvas()
+  }
+  /** Gives a box's real connection dot its centre (cx, cy) in viewport px. */
+  const placePort = (id: string, name: string, side: 'source' | 'target', cx: number, cy: number) => {
+    const el = [...document.querySelectorAll<HTMLElement>('.react-flow__handle')].find(
+      (h) => h.dataset.nodeid === id && h.dataset.handleid === name && h.classList.contains(side),
+    )
+    expect(el).toBeTruthy()
+    el!.dataset.rect = `${cx - 4},${cy - 4},8,8`
+  }
+  /** Frame point for a viewport point. */
+  const at = (x: number, y: number) => ({ x: (x - LEFT) / W, y: (y - TOP) / H })
+  /** Focuses the dot centred at (x, y) and takes hold, the hand at frame (0.5, 0.5). */
+  const pullFrom = async (node: string, x: number, y: number) => {
+    hit = flowNode(node)
+    expect(said({ type: 'focus', at: at(x, y) })).toEqual({ focus: 'port' })
+    expect(said({ type: 'dragStart', hand: 'right' })).toEqual({})
+    await moves({ type: 'dragMove', at: { x: 0.5, y: 0.5 } })
+  }
+  /** Moves the hand so the wire end is displaced (dx, dy) px from where it took hold. */
+  const pull = (dx: number, dy: number) => moves({ type: 'dragMove', at: { x: 0.5 + dx / W, y: 0.5 + dy / H } })
+
+  it('a focused output pulled by the hand draws a wire that follows the displacement', async () => {
+    await wiring()
+    placePort('a', 'out', 'source', 260, 350)
+    await pullFrom('a', 260, 350)
+    expect(lastMarks().wire).toEqual({ from: { x: 260, y: 350 }, to: { x: 260, y: 350 }, lit: null })
+    await moves({ type: 'dragMove', at: { x: 0.6, y: 0.45 } })
+    const w = lastMarks().wire!
+    expect(w.from).toEqual({ x: 260, y: 350 })
+    expect(w.to.x).toBeCloseTo(260 + 0.1 * W)
+    expect(w.to.y).toBeCloseTo(350 - 0.05 * H)
+    expect(w.lit).toBeNull()
+  })
+
+  it('the nearest port that can take the wire, within 60 px, lights up', async () => {
+    await wiring()
+    placePort('a', 'out', 'source', 260, 350)
+    placePort('b', 'in', 'target', 470, 350)
+    placePort('c', 'in', 'target', 445, 350) // nearer, but a number input
+    await pullFrom('a', 260, 350)
+    await pull(190, 0) // the end at (450, 350): c 5 px, b 20 px
+    expect(rectOf(lastMarks().wire!.lit)).toEqual([466, 346, 8, 8])
+    await pull(470 + 61 - 260, 0) // 61 px past b
+    expect(lastMarks().wire!.lit).toBeNull()
+    await pull(470 + 59 - 260, 0)
+    expect(rectOf(lastMarks().wire!.lit)).toEqual([466, 346, 8, 8])
+  })
+
+  it('release over a lit port connects through the store, once', async () => {
+    await wiring()
+    placePort('a', 'out', 'source', 260, 350)
+    placePort('b', 'in', 'target', 470, 350)
+    await pullFrom('a', 260, 350)
+    await pull(200, 10)
+    expect(lastMarks().wire!.lit).not.toBeNull()
+    await moves({ type: 'dragEnd', commit: true })
+    expect(connect).toHaveBeenCalledTimes(1)
+    expect(connect).toHaveBeenCalledWith({ source: 'a', source_port: 'out', target: 'b', target_port: 'in' })
+    expect(useWorkflow.getState().workflow!.edges.map((e) => e.id)).toEqual(['a:out->b:in'])
+    expect(lastMarks().wire).toBeNull()
+    await moves({ type: 'dragEnd', commit: true })
+    expect(connect).toHaveBeenCalledTimes(1)
+  })
+
+  it('release with nothing lit makes no edge', async () => {
+    await wiring()
+    placePort('a', 'out', 'source', 260, 350)
+    placePort('b', 'in', 'target', 470, 350)
+    await pullFrom('a', 260, 350)
+    await pull(100, 0)
+    await moves({ type: 'dragEnd', commit: true })
+    expect(connect).not.toHaveBeenCalled()
+    expect(useWorkflow.getState().workflow!.edges).toEqual([])
+    expect(lastMarks().wire).toBeNull()
+  })
+
+  it('an end that is not committed makes no edge, even over a lit port', async () => {
+    await wiring()
+    placePort('a', 'out', 'source', 260, 350)
+    placePort('b', 'in', 'target', 470, 350)
+    await pullFrom('a', 260, 350)
+    await pull(210, 0)
+    await moves({ type: 'dragEnd', commit: false })
+    expect(connect).not.toHaveBeenCalled()
+    expect(lastMarks().wire).toBeNull()
+  })
+
+  it('pulling from an input looks for outputs and connects the right way round', async () => {
+    await wiring()
+    placePort('a', 'out', 'source', 260, 350)
+    placePort('b', 'in', 'target', 470, 350)
+    placePort('c', 'in', 'target', 280, 350) // an input beside the output: never a match for an input
+    await pullFrom('b', 470, 350)
+    await pull(-200, 0)
+    expect(rectOf(lastMarks().wire!.lit)).toEqual([256, 346, 8, 8])
+    await moves({ type: 'dragEnd', commit: true })
+    expect(connect).toHaveBeenCalledWith({ source: 'a', source_port: 'out', target: 'b', target_port: 'in' })
+    expect(useWorkflow.getState().workflow!.edges.map((e) => e.id)).toEqual(['a:out->b:in'])
+  })
+
+  it('a taken single input never lights up', async () => {
+    await wiring([{ id: 'd:out->b:in', source: 'd', source_port: 'out', target: 'b', target_port: 'in', kind: 'data', back: false }])
+    placePort('a', 'out', 'source', 260, 350)
+    placePort('b', 'in', 'target', 470, 350)
+    await pullFrom('a', 260, 350)
+    await pull(210, 0)
+    expect(lastMarks().wire!.lit).toBeNull()
+    await moves({ type: 'dragEnd', commit: true })
+    expect(connect).not.toHaveBeenCalled()
+  })
+
+  it('the mouse ends a wire, and the controller hears the drag ended', async () => {
+    await wiring()
+    placePort('a', 'out', 'source', 260, 350)
+    placePort('b', 'in', 'target', 470, 350)
+    await pullFrom('a', 260, 350)
+    await pull(210, 0)
+    fireEvent.pointerDown(document.querySelector('.react-flow__pane')!)
+    expect(lastMarks().wire).toBeNull()
+    expect(said({ type: 'dragMove', at: { x: 0.6, y: 0.5 } })).toEqual({ dragEnded: true })
+    expect(said({ type: 'dragEnd', commit: true })).toEqual({})
+    fireEvent.pointerUp(window)
+    expect(connect).not.toHaveBeenCalled()
   })
 })
 
