@@ -98,6 +98,8 @@ const bounds = { left: 100, top: 50, width: 800, height: 600 }
 
 beforeEach(() => {
   vi.useFakeTimers()
+  // a paint comes at once here: training waits for one (moveCanvas.test.tsx checks that)
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => queueMicrotask(() => cb(0)))
   polls = []
   acks = []
   disconnects = []
@@ -688,6 +690,20 @@ describe('CanvasGestures tracking stats', () => {
       await pump()
     }
     expect(screen.getByText(/^Gestures on · CPU · \d+ fps · 21 ms$/)).toBeTruthy()
+  })
+
+  it('the paused chip shows the same delegate and rate', async () => {
+    resumeAtOnce = false
+    Object.assign(tracker, { delegate: 'GPU', msPerFrame: 21.4 })
+    hands = [hand(0.5, 0.5)]
+    await startActive()
+    await pump()
+    expect(screen.getByText('Paused — do your Resume move · GPU · 21 ms')).toBeTruthy()
+    for (let i = 0; i < 80; i++) {
+      await advance(35)
+      await pump()
+    }
+    expect(screen.getByText(/^Paused — do your Resume move · GPU · (2[6-9]|30) fps · 21 ms$/)).toBeTruthy()
   })
 
   it('failed detections are not counted as frames', async () => {

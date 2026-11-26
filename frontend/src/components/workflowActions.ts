@@ -20,16 +20,18 @@ export async function openRun(slug: string, runId: string): Promise<void> {
   else nav.go(`/?workflow=${encodeURIComponent(slug)}&run=${encodeURIComponent(runId)}`)
 }
 
+/** A workflow with a live operator or run: the picker lists these first. */
+export const isLiveWorkflow = (w: WorkflowListItem): boolean => w.operator || w.run !== null
+
+/** The picker's visible order: the workflows with a live operator or run first, then the rest. */
+export function pickerOrder(rows: WorkflowListItem[]): WorkflowListItem[] {
+  return [...rows.filter(isLiveWorkflow), ...rows.filter((w) => !isLiveWorkflow(w))]
+}
+
 /**
  * The neighbour of `current` in the picker's order (pickerOrder): the next for step 1, the
  * previous for -1. Null at either end (no wrap) and when `current` is not listed.
  */
-/** The picker's visible order: the workflows with a live operator or run first, then the rest. */
-export function pickerOrder(rows: WorkflowListItem[]): WorkflowListItem[] {
-  const live = (w: WorkflowListItem) => w.operator || w.run !== null
-  return [...rows.filter(live), ...rows.filter((w) => !live(w))]
-}
-
 export async function stepWorkflow(current: string, step: 1 | -1): Promise<string | null> {
   const rows = pickerOrder(await api.workflows())
   const at = rows.findIndex((r) => r.slug === current)

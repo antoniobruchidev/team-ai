@@ -55,7 +55,7 @@ vi.mock('../moves/matcher', async (importOriginal) => {
 import { api, gesturesApi, movesApi, type GestureCommand, type MoveList } from '../api/client'
 import Canvas from '../components/Canvas'
 import CanvasGestures from '../components/CanvasGestures'
-import { stepWorkflow } from '../components/workflowActions'
+import { isLiveWorkflow, pickerOrder, stepWorkflow } from '../components/workflowActions'
 import { initialRunData, useRun } from '../store/run'
 import { useWindows } from '../store/windows'
 import { useWorkflow } from '../store/workflow'
@@ -380,6 +380,14 @@ describe('a pinch while moves are linked', () => {
 describe('stepWorkflow', () => {
   const rows = (...slugs: string[]) =>
     slugs.map((slug) => ({ slug, operator: false, run: null })) as unknown as WorkflowListItem[]
+  it('the picker and the move order share one live test', () => {
+    const raw = rows('a', 'b', 'c')
+    raw[1] = { ...raw[1], operator: true }
+    raw[2] = { ...raw[2], run: 'running' }
+    expect(raw.map(isLiveWorkflow)).toEqual([false, true, true])
+    expect(pickerOrder(raw).map((r) => r.slug)).toEqual(['b', 'c', 'a'])
+  })
+
   it('follows the picker order: a live workflow in the middle of the raw list comes first', async () => {
     const raw = rows('a', 'b', 'c', 'd')
     raw[2] = { ...raw[2], run: 'running' } // c is live: the picker shows c, a, b, d
@@ -440,6 +448,8 @@ describe('a gestures session driven by moves', () => {
 
   beforeEach(() => {
     vi.useFakeTimers()
+    // a paint comes at once in these sessions (the paint test below takes it over)
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => queueMicrotask(() => cb(0)))
     frameCbs = []
     detach = vi.fn()
     rawBody = poseWith(0.5)
@@ -532,7 +542,7 @@ describe('a gestures session driven by moves', () => {
     expect(screen.getByText('Learning your moves…')).toBeTruthy()
     release({ functions: [], moves: ['mp', 'mr', 'mw'].map(summary), links: { desktop: LINKS, mobile: {} }, idle: { desktop: true, mobile: false } })
     await flush()
-    expect(screen.getByText('Paused — do your Resume move')).toBeTruthy()
+    expect(screen.getByText(/^Paused — do your Resume move/)).toBeTruthy()
     expect(trainedOn!.moves.map((m) => m.id)).toEqual(['mp', 'mr', 'mw'])
     const f = trainedOn!.moves[0].examples[0][0] as { pose: Float32Array; aspect: number }
     expect(f.pose).toBeInstanceOf(Float32Array)
@@ -541,6 +551,21 @@ describe('a gestures session driven by moves', () => {
     expect((trainedOn!.idle as { aspect: number }[])[0].aspect).toBeCloseTo(4 / 3) // none stored: the default
     await resume()
     expect(screen.getByText(/^Gestures on/)).toBeTruthy()
+  })
+
+  it('training waits for a paint, so "Learning your moves…" shows before the main thread is busy', async () => {
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(() => cb(0)))
+    render(<Host />)
+    await flush()
+    await answer({ id: 'c1', action: 'start' })
+    await flush()
+    await advance(50)
+    expect(screen.getByText('Learning your moves…')).toBeTruthy()
+    expect(trainedOn).toBeNull() // no frame painted yet
+    runFrames()
+    await flush()
+    expect(trainedOn).not.toBeNull()
+    expect(screen.getByText(/^Paused — do your Resume move/)).toBeTruthy()
   })
 
   it('a training run that finishes after the session closed is dropped', async () => {
@@ -555,7 +580,7 @@ describe('a gestures session driven by moves', () => {
     release({ functions: [], moves: ['mp', 'mr'].map(summary), links: { desktop: LINKS, mobile: {} }, idle: { desktop: false, mobile: false } })
     await flush()
     expect(trainedOn).toBeNull()
-    expect(screen.queryByText('Paused — do your Resume move')).toBeNull()
+    expect(screen.queryByText(/^Paused — do your Resume move/)).toBeNull()
   })
 
   it('a_workflow_move_opens_the_sidebar_neighbour_and_keeps_the_camera_on', async () => {
@@ -754,7 +779,7 @@ describe('a gestures session driven by moves', () => {
       const batch = onMoves.mock.calls.flatMap(([a]) => a).filter((a) => a.type === 'pinch')
       expect(batch.length).toBeGreaterThan(0)
       expect(batch.every((a) => a.type === 'pinch' && a.linked.length === 0)).toBe(true) // none of select/open/pan/start_drag/zoom is linked here
-      expect(screen.getByText('Paused — do your Resume move')).toBeTruthy()
+      expect(screen.getByText(/^Paused — do your Resume move/)).toBeTruthy()
     })
 
     it('stop_gestures applies the closing actions, then acks stopped', async () => {

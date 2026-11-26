@@ -299,7 +299,9 @@ export default function CanvasGestures({
       }
       if (dead || stale()) return
       if (!moves.links.pause || !moves.links.resume) return noMoves()
-      await new Promise((r) => setTimeout(r, 0)) // let "Learning your moves…" show before the work
+      // after paint (a frame, then a task), so "Learning your moves…" shows before the work, as
+      // the Moves tab does
+      await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)))
       if (dead || stale()) return
       const matcher = createMoveMatcher(moves.moves, moves.idle)
       brain.current = {
@@ -484,6 +486,9 @@ export default function CanvasGestures({
 
   if (!desktop) return null
 
+  // what the running and the paused chips both say about the tracking
+  const rate = [stats.delegate, stats.fps > 0 ? `${stats.fps} fps` : null, stats.msPerFrame !== null ? `${stats.msPerFrame} ms` : null]
+  const chipText = (head: string) => [head, ...rate].filter(Boolean).join(' · ')
   const chip =
     status === 'active' && phase === 'training' ? (
       <>
@@ -492,19 +497,12 @@ export default function CanvasGestures({
       </>
     ) : status === 'active' && phase === 'moves' && paused ? (
       <>
-        <span>Paused — do your Resume move</span>
+        <span>{chipText('Paused — do your Resume move')}</span>
         {stopButton}
       </>
     ) : status === 'active' ? (
       <>
-        <span>{[
-            'Gestures on',
-            stats.delegate,
-            stats.fps > 0 ? `${stats.fps} fps` : null,
-            stats.msPerFrame !== null ? `${stats.msPerFrame} ms` : null,
-          ]
-            .filter(Boolean)
-            .join(' · ')}</span>
+        <span>{chipText('Gestures on')}</span>
         {stopButton}
       </>
     ) : status === 'requesting' ? (

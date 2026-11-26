@@ -3,12 +3,10 @@ import { api } from '../api/client'
 import { useWindows } from '../store/windows'
 import { useWorkflow } from '../store/workflow'
 import type { WorkflowListItem } from '../types'
-import { deleteWorkflow, exportWorkflow, newWorkflow, openWorkflow, openWorkflowFromDisk, pickerOrder, renameWorkflow } from './workflowActions'
+import { deleteWorkflow, exportWorkflow, isLiveWorkflow, newWorkflow, openWorkflow, openWorkflowFromDisk, pickerOrder, renameWorkflow } from './workflowActions'
 
 const OPEN_EVERY_MS = 5_000
 const CLOSED_EVERY_MS = 15_000
-
-const isLive = (w: WorkflowListItem) => w.operator || w.run !== null
 
 /** The workflow name in the top bar: a menu of every workflow, the live ones first. */
 export default function WorkflowPicker({
@@ -57,7 +55,7 @@ export default function WorkflowPicker({
 
   const rows = list ?? []
   const sorted = pickerOrder(rows)
-  const liveElsewhere = rows.filter((w) => w.slug !== slug && isLive(w)).length
+  const liveElsewhere = rows.filter((w) => w.slug !== slug && isLiveWorkflow(w)).length
 
   return (
     <div className="wf-picker" ref={ref}>
