@@ -365,6 +365,9 @@ describe('createMoveMatcher', () => {
     expect(near?.moveId).toBe('cw')
     expect(near!.ratio).toBeGreaterThan(0)
     expect(Number.isFinite(near!.ratio)).toBe(true)
+    // the runner-up it has to beat by the margin is another move, further off
+    expect(near!.next?.moveId).not.toBe('cw')
+    expect(near!.next!.ratio).toBeGreaterThanOrEqual(near!.ratio)
   })
 
   it('reports the hand that moved most and where it is', () => {

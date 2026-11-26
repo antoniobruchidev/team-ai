@@ -25,7 +25,7 @@ import {
 } from '../moves/bodyTracker'
 
 let resumeAtOnce = true
-let nearNow: { moveId: string; ratio: number } | null = null
+let nearNow: { moveId: string; ratio: number; next: { moveId: string; ratio: number } | null } | null = null
 vi.mock('../moves/matcher', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../moves/matcher')>()
   return {
@@ -715,12 +715,13 @@ describe('CanvasGestures tracking stats', () => {
     await startActive()
     await pump()
     expect(screen.queryByText(/closest:/)).toBeNull()
-    nearNow = { moveId: 'mr', ratio: 1.43 }
+    nearNow = { moveId: 'mr', ratio: 0.93, next: { moveId: 'mp', ratio: 1.02 } }
     for (let i = 0; i < 10; i++) {
       await advance(35)
       await pump()
     }
-    expect(screen.getByText('closest: mr 1.4× its limit')).toBeTruthy()
+    // a move fires under 1× and when it is under 0.8 of the runner-up: 0.9 against 1.0 is not
+    expect(screen.getByText('closest: mr 0.9× its limit · next: mp 1.0× (a move needs to be under 1.0× and 0.8× of the next)')).toBeTruthy()
   })
 
   it('failed detections are not counted as frames', async () => {

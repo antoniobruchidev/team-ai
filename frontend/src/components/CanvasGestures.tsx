@@ -3,7 +3,7 @@ import { gesturesApi, type GestureCommand, type GestureSession, type GestureStat
 import { createGestureRecognizer, type GestureAction } from '../gestures/recognizer'
 import { createMoveController, type MoveAction, type MoveController, type MoveOutcome } from '../moves/controller'
 import { loadMoveSet } from '../moves/load'
-import { createMoveMatcher, type MoveMatcher } from '../moves/matcher'
+import { createMoveMatcher, MATCH_MARGIN, type MoveMatcher } from '../moves/matcher'
 import { stepWorkflow, switchWorkflow } from './workflowActions'
 import {
   PROMPT_ACK_MS,
@@ -134,7 +134,7 @@ export default function CanvasGestures({
   const phaseRef = useRef<Phase>('off')
   const brain = useRef<{ matcher: MoveMatcher; controller: MoveController; linked: string[]; names: Record<string, string> } | null>(null)
   /** The closest move and its distance over its limit, for the chip (refreshed every NEAR_MS). */
-  const [near, setNear] = useState<{ name: string; ratio: number } | null>(null)
+  const [near, setNear] = useState<{ name: string; ratio: number; next: { name: string; ratio: number } | null } | null>(null)
   const nearAt = useRef(-Infinity)
   /** Bumped whenever a camera session closes: a training run of an older one drops its result. */
   const sessionToken = useRef(0)
@@ -245,8 +245,9 @@ export default function CanvasGestures({
       if (f.t - nearAt.current >= NEAR_MS) {
         nearAt.current = f.t
         const n = b.matcher.nearest?.()
-        const next = n ? { name: b.names[n.moveId] ?? n.moveId, ratio: Math.round(n.ratio * 10) / 10 } : null
-        setNear((cur) => (cur?.name === next?.name && cur?.ratio === next?.ratio ? cur : next))
+        const named = (x: { moveId: string; ratio: number }) => ({ name: b.names[x.moveId] ?? x.moveId, ratio: Math.round(x.ratio * 10) / 10 })
+        const next = n ? { ...named(n), next: n.next ? named(n.next) : null } : null
+        setNear((cur) => (JSON.stringify(cur) === JSON.stringify(next) ? cur : next))
       }
     },
     [perform],
@@ -504,7 +505,12 @@ export default function CanvasGestures({
   const rate = [stats.delegate, stats.fps > 0 ? `${stats.fps} fps` : null, stats.msPerFrame !== null ? `${stats.msPerFrame} ms` : null]
   const chipText = (head: string) => [head, ...rate].filter(Boolean).join(' · ')
   // how close the body came to a move: under 1× is a match, so a miss shows how far off it was
-  const nearChip = near && <span className="gesture-near">{`closest: ${near.name} ${near.ratio.toFixed(1)}× its limit`}</span>
+  const nearChip = near && (
+    <span className="gesture-near">
+      {`closest: ${near.name} ${near.ratio.toFixed(1)}× its limit`}
+      {near.next && ` · next: ${near.next.name} ${near.next.ratio.toFixed(1)}× (a move needs to be under 1.0× and ${MATCH_MARGIN}× of the next)`}
+    </span>
+  )
   const chip =
     status === 'active' && phase === 'training' ? (
       <>

@@ -160,8 +160,9 @@ export interface MoveMatcher {
   /** One entry per move, in the order given. */
   report(): MoveReport[]
   /** The move the body came closest to over the last MARGIN_SPAN_STEPS steps, with its distance
-   *  as a share of its threshold (at most 1 is a match); null before any step or with no move near. */
-  nearest(): { moveId: string; ratio: number } | null
+   *  as a share of its threshold (at most 1 is a match), and the runner-up it must beat by
+   *  MATCH_MARGIN; null before any step or with no move near. */
+  nearest(): { moveId: string; ratio: number; next: { moveId: string; ratio: number } | null } | null
   /** Forgets the live stream, cooldowns and last matches. */
   reset(): void
 }
@@ -951,12 +952,11 @@ export function createMoveMatcher(moves: MoveExamples[], idle: BodyFrame[] | nul
     },
 
     nearest() {
-      let best: { moveId: string; ratio: number } | null = null
-      trained.forEach((m, mi) => {
-        const r = recent[mi].min()
-        if (Number.isFinite(r) && (!best || r < best.ratio)) best = { moveId: m.id, ratio: r }
-      })
-      return best
+      const near = trained
+        .map((m, mi) => ({ moveId: m.id, ratio: recent[mi].min() }))
+        .filter((n) => Number.isFinite(n.ratio))
+        .sort((a, b) => a.ratio - b.ratio)
+      return near.length ? { ...near[0], next: near[1] ?? null } : null
     },
 
     stillHeld(moveId, f) {
