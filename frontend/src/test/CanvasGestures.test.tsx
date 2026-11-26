@@ -25,6 +25,7 @@ import {
 } from '../moves/bodyTracker'
 
 let resumeAtOnce = true
+let nearNow: { moveId: string; ratio: number } | null = null
 vi.mock('../moves/matcher', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../moves/matcher')>()
   return {
@@ -38,6 +39,7 @@ vi.mock('../moves/matcher', async (importOriginal) => {
       stillHeld: () => false,
       report: () => [],
       reset: () => undefined,
+      nearest: () => nearNow,
     }),
   }
 })
@@ -108,6 +110,7 @@ beforeEach(() => {
   // A move set with Pause and Resume, and a matcher that answers Resume at once: the session runs
   // and these tests exercise the pinch path through the controller.
   resumeAtOnce = true
+  nearNow = null
   vi.spyOn(movesApi, 'list').mockResolvedValue({
     functions: [],
     moves: ['mp', 'mr'].map((id) => ({ id, name: id, place: 'desktop' as const, created_at: 1764000000.5, example_count: 1 })),
@@ -704,6 +707,20 @@ describe('CanvasGestures tracking stats', () => {
       await pump()
     }
     expect(screen.getByText(/^Paused — do your Resume move · GPU · (2[6-9]|30) fps · 21 ms$/)).toBeTruthy()
+  })
+
+  it('the chip names the closest move and how far it is from its limit', async () => {
+    resumeAtOnce = false
+    hands = [hand(0.5, 0.5)]
+    await startActive()
+    await pump()
+    expect(screen.queryByText(/closest:/)).toBeNull()
+    nearNow = { moveId: 'mr', ratio: 1.43 }
+    for (let i = 0; i < 10; i++) {
+      await advance(35)
+      await pump()
+    }
+    expect(screen.getByText('closest: mr 1.4× its limit')).toBeTruthy()
   })
 
   it('failed detections are not counted as frames', async () => {

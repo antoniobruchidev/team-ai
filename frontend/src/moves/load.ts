@@ -13,6 +13,8 @@ export const DEFAULT_ASPECT = 4 / 3
 export interface MoveSet {
   /** function id to move id */
   links: Record<string, string>
+  /** move id to the owner's name for it */
+  names: Record<string, string>
   moves: MoveExamples[]
   idle: BodyFrame[] | null
 }
@@ -62,6 +64,7 @@ export async function loadMoveSet(): Promise<MoveSet> {
   ])
   return {
     links: list.links.desktop ?? {},
+    names: Object.fromEntries(desktop.map((m) => [m.id, m.name])),
     moves: full.map((m) => ({ id: m.id, examples: m.examples.map(toBodyFrames) })),
     idle: idle ? toBodyFrames(idle) : null,
   }

@@ -355,6 +355,18 @@ describe('createMoveMatcher', () => {
     }
   })
 
+  it('says which move the body came closest to, as a share of its threshold', () => {
+    const m = trainAll(false)
+    expect(m.nearest()).toBeNull()
+    // half a clockwise turn: near cw, not yet under its threshold
+    const half = perform('cw', { seed: 4242 }).slice(0, 12)
+    for (const f of seq(idle(30, 31), half)) m.update(f)
+    const near = m.nearest()
+    expect(near?.moveId).toBe('cw')
+    expect(near!.ratio).toBeGreaterThan(0)
+    expect(Number.isFinite(near!.ratio)).toBe(true)
+  })
+
   it('reports the hand that moved most and where it is', () => {
     withIdle.reset()
     const [hit] = feed(withIdle, seq(perform('claw', { seed: 4242, hold: 15 })))

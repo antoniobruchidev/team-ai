@@ -74,6 +74,9 @@ const ackOf = (s: CameraStatus): GestureStatus | null =>
             ? 'tracking_slow'
             : null
 
+/** How often the chip's closest-move line refreshes, ms. */
+const NEAR_MS = 250
+
 /** The functions a #48 pinch can stand in for; the ones with a linked move are told to the canvas. */
 const PINCH_FUNCTIONS = ['select', 'open', 'pan', 'start_drag', 'zoom']
 
@@ -129,7 +132,10 @@ export default function CanvasGestures({
   const [phase, setPhaseState] = useState<Phase>('off')
   const [paused, setPaused] = useState(true)
   const phaseRef = useRef<Phase>('off')
-  const brain = useRef<{ matcher: MoveMatcher; controller: MoveController; linked: string[] } | null>(null)
+  const brain = useRef<{ matcher: MoveMatcher; controller: MoveController; linked: string[]; names: Record<string, string> } | null>(null)
+  /** The closest move and its distance over its limit, for the chip (refreshed every NEAR_MS). */
+  const [near, setNear] = useState<{ name: string; ratio: number } | null>(null)
+  const nearAt = useRef(-Infinity)
   /** Bumped whenever a camera session closes: a training run of an older one drops its result. */
   const sessionToken = useRef(0)
   const pinches = useRef<GestureAction[]>([])
@@ -236,6 +242,12 @@ export default function CanvasGestures({
       if (acts.some((a) => a.type === 'pause')) acts.push({ type: 'pinch', actions: recognizer.current.reset(), linked: b.linked })
       perform(acts)
       setPaused(b.controller.paused())
+      if (f.t - nearAt.current >= NEAR_MS) {
+        nearAt.current = f.t
+        const n = b.matcher.nearest?.()
+        const next = n ? { name: b.names[n.moveId] ?? n.moveId, ratio: Math.round(n.ratio * 10) / 10 } : null
+        setNear((cur) => (cur?.name === next?.name && cur?.ratio === next?.ratio ? cur : next))
+      }
     },
     [perform],
   )
@@ -308,8 +320,10 @@ export default function CanvasGestures({
         matcher,
         controller: createMoveController(moves.links, { stillHeld: (id, f) => matcher.stillHeld(id, f) }),
         linked: PINCH_FUNCTIONS.filter((fn) => moves.links[fn] !== undefined),
+        names: moves.names ?? {},
       }
       pinches.current = []
+      setNear(null)
       setPaused(true)
       setPhase('moves')
     }
@@ -489,6 +503,8 @@ export default function CanvasGestures({
   // what the running and the paused chips both say about the tracking
   const rate = [stats.delegate, stats.fps > 0 ? `${stats.fps} fps` : null, stats.msPerFrame !== null ? `${stats.msPerFrame} ms` : null]
   const chipText = (head: string) => [head, ...rate].filter(Boolean).join(' · ')
+  // how close the body came to a move: under 1× is a match, so a miss shows how far off it was
+  const nearChip = near && <span className="gesture-near">{`closest: ${near.name} ${near.ratio.toFixed(1)}× its limit`}</span>
   const chip =
     status === 'active' && phase === 'training' ? (
       <>
@@ -498,11 +514,13 @@ export default function CanvasGestures({
     ) : status === 'active' && phase === 'moves' && paused ? (
       <>
         <span>{chipText('Paused — do your Resume move')}</span>
+        {nearChip}
         {stopButton}
       </>
     ) : status === 'active' ? (
       <>
         <span>{chipText('Gestures on')}</span>
+        {nearChip}
         {stopButton}
       </>
     ) : status === 'requesting' ? (
