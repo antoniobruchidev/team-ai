@@ -49,6 +49,8 @@ export function MoveModal(p: ModalProps) {
   const [pick, setPick] = useState<string | null>(linked)
   const [name, setName] = useState('')
   const [examples, setExamples] = useState<MoveExampleData[]>([])
+  /** The take just recorded, playing back until the owner keeps or discards it. */
+  const [pending, setPending] = useState<{ example: MoveExampleData; handFrames: number; frames: number } | null>(null)
   const [preview, setPreview] = useState<{ title: string; example: MoveExampleData | null }>({ title: '', example: null })
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
@@ -97,8 +99,17 @@ export function MoveModal(p: ModalProps) {
     if ('cancelled' in r) return
     if ('error' in r) return setErr(r.error)
     const ex = toExampleData(r.frames)
-    setExamples((cur) => [...cur, ex])
+    setPending({ example: ex, handFrames: r.frames.filter((f) => f.hands.length > 0).length, frames: r.frames.length })
     setPreview({ title: 'Your new example', example: ex })
+  }
+  const keep = () => {
+    if (!pending) return
+    setExamples((cur) => [...cur, pending.example])
+    setPending(null)
+  }
+  const discard = () => {
+    setPending(null)
+    setPreview({ title: '', example: null })
   }
 
   const left = MIN_EXAMPLES - examples.length
@@ -197,7 +208,7 @@ export function MoveModal(p: ModalProps) {
               {fn === 'change_workflow' && ' Record pushes both ways, at least 3 each.'}
             </div>
             <div className="moves-recrow">
-              <button type="button" disabled={recording || p.gesturesOn || examples.length >= MAX_EXAMPLES} onClick={() => void take()}>
+              <button type="button" disabled={recording || pending !== null || p.gesturesOn || examples.length >= MAX_EXAMPLES} onClick={() => void take()}>
                 ● Record example
               </button>
               {recording && (
@@ -213,18 +224,28 @@ export function MoveModal(p: ModalProps) {
               <span className="settings-hint" role="status">
                 {status}
               </span>
-              {examples.length > 0 && !recording && (
-                <button type="button" className="settings-ghost" onClick={() => setExamples((cur) => cur.slice(0, -1))}>
-                  Remove last
-                </button>
-              )}
             </div>
+            {pending && (
+              <div className="moves-recrow">
+                <span className="settings-hint">Watch it in the preview, then:</span>
+                <button type="button" onClick={keep}>
+                  Keep
+                </button>
+                <button type="button" className="settings-ghost" onClick={discard}>
+                  Discard
+                </button>
+                <span className={pending.handFrames < pending.frames / 2 ? 'settings-hint settings-warn' : 'settings-hint'}>
+                  {`Your hand was seen in ${pending.handFrames} of ${pending.frames} frames`}
+                  {pending.handFrames < pending.frames / 2 && ': discard it if your hand is part of the move'}
+                </span>
+              </div>
+            )}
             {p.gesturesOn && <div className="settings-hint settings-warn">Stop gestures to record</div>}
             {msg && <div className="settings-hint">{msg}</div>}
             <div>
               <button
                 type="button"
-                disabled={busy || recording || examples.length < MIN_EXAMPLES || !name.trim()}
+                disabled={busy || recording || pending !== null || examples.length < MIN_EXAMPLES || !name.trim()}
                 onClick={() =>
                   void act(async () => {
                     const made = await p.onCreate(name.trim(), examples)

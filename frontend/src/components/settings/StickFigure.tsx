@@ -13,23 +13,42 @@ const colours = () => {
   return {
     line: style.getPropertyValue('--acc').trim() || '#5aa9ff',
     dot: style.getPropertyValue('--ok').trim() || '#4cc38a',
+    /** The finger points over the camera picture: bright, to stand out from skin and clothes. */
+    bright: style.getPropertyValue('--run').trim() || '#f5b942',
   }
 }
 
 /** Draws one frame's pose lines and hand points over the whole camera image area. */
-function drawFigure(ctx: CanvasRenderingContext2D, frame: FigureFrame, aspect: number, c: ReturnType<typeof colours>) {
+function drawFigure(ctx: CanvasRenderingContext2D, frame: FigureFrame, aspect: number, c: ReturnType<typeof colours>, overImage = false) {
   const fig = figureOf(frame, aspect, W, H)
-  ctx.strokeStyle = c.line
-  ctx.lineWidth = 3
-  ctx.lineCap = 'round'
-  ctx.beginPath()
-  for (const [x1, y1, x2, y2] of fig.lines) {
-    ctx.moveTo(x1, y1)
-    ctx.lineTo(x2, y2)
+  const path = () => {
+    ctx.beginPath()
+    for (const [x1, y1, x2, y2] of fig.lines) {
+      ctx.moveTo(x1, y1)
+      ctx.lineTo(x2, y2)
+    }
   }
+  ctx.lineCap = 'round'
+  if (overImage) {
+    // a dark edge under the lines, so they read on any picture
+    path()
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.7)'
+    ctx.lineWidth = 6
+    ctx.stroke()
+  }
+  path()
+  ctx.strokeStyle = c.line
+  ctx.lineWidth = overImage ? 3.5 : 3
   ctx.stroke()
-  ctx.fillStyle = c.dot
-  for (const [x, y] of fig.dots) ctx.fillRect(x - 2, y - 2, 4, 4)
+  const r = overImage ? 3.5 : 2
+  for (const [x, y] of fig.dots) {
+    if (overImage) {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.7)'
+      ctx.fillRect(x - r - 1, y - r - 1, 2 * r + 2, 2 * r + 2)
+    }
+    ctx.fillStyle = overImage ? c.bright : c.dot
+    ctx.fillRect(x - r, y - r, 2 * r, 2 * r)
+  }
 }
 
 /** Plays a recorded example as a stick figure (pose lines, hand points) at its recorded timing,
@@ -80,7 +99,7 @@ export function LiveCamera({ live }: { live: () => LiveView | null }) {
         ctx.scale(-1, 1) // a mirror, like the tracked points
         ctx.drawImage(view.video, (W - w) / 2, (H - h) / 2, w, h)
         ctx.restore()
-        if (view.frame) drawFigure(ctx, view.frame, aspect, c)
+        if (view.frame) drawFigure(ctx, view.frame, aspect, c, true)
       }
       raf = requestAnimationFrame(draw)
     }

@@ -107,6 +107,7 @@ const recordFive = async (modal: HTMLElement) => {
   for (let i = 0; i < 5; i++) {
     take()
     await user.click(within(modal).getByRole('button', { name: /Record example/ }))
+    await user.click(await within(modal).findByRole('button', { name: 'Keep' }))
     await waitFor(() => expect(within(modal).getByRole('status').textContent).toContain(`${i + 1} recorded`))
   }
 }
@@ -166,18 +167,40 @@ describe('Settings Moves tab', () => {
     for (let i = 0; i < 4; i++) {
       take()
       await user.click(within(modal).getByRole('button', { name: /Record example/ }))
+      await user.click(await within(modal).findByRole('button', { name: 'Keep' }))
       await waitFor(() => expect(within(modal).getByRole('status').textContent).toContain(`${i + 1} recorded`))
       expect(save.disabled).toBe(true)
     }
     expect(within(modal).getByRole('status').textContent).toContain('1 more needed')
     take()
     await user.click(within(modal).getByRole('button', { name: /Record example/ }))
+    await user.click(await within(modal).findByRole('button', { name: 'Keep' }))
     await waitFor(() => expect(save.disabled).toBe(false))
     await user.click(save)
     await waitFor(() => expect(created).toHaveLength(1))
     expect(movesApi.create).toHaveBeenCalledWith('Wave', 'desktop', expect.any(Array))
     expect((created[0] as { examples: unknown[] }).examples).toHaveLength(5)
     await within(modal).findByText('Wave')
+  })
+
+  it('a new example plays back and waits for Keep or Discard, saying how often the hand was seen', async () => {
+    const modal = await open('focus')
+    take()
+    await user.click(within(modal).getByRole('button', { name: /Record example/ }))
+    expect(await within(modal).findByText('Your hand was seen in 3 of 3 frames')).toBeTruthy()
+    expect(within(modal).getByText('Preview: Your new example')).toBeTruthy()
+    expect((within(modal).getByRole('button', { name: /Record example/ }) as HTMLButtonElement).disabled).toBe(true)
+    expect(within(modal).queryByRole('button', { name: 'Remove last' })).toBeNull()
+    await user.click(within(modal).getByRole('button', { name: 'Discard' }))
+    expect(within(modal).queryByText(/recorded/)).toBeNull()
+    expect(within(modal).queryByRole('button', { name: 'Keep' })).toBeNull()
+    // a take where the tracker never found the hand says so
+    recorded = { frames: [frame(1000), frame(1033), frame(1066)].map((f) => ({ ...f, hands: [] })) }
+    await user.click(within(modal).getByRole('button', { name: /Record example/ }))
+    const warn = await within(modal).findByText(/Your hand was seen in 0 of 3 frames/)
+    expect(warn.className).toContain('settings-warn')
+    await user.click(within(modal).getByRole('button', { name: 'Keep' }))
+    await waitFor(() => expect(within(modal).getByRole('status').textContent).toContain('1 recorded'))
   })
 
   it('a_recording_that_failed_says_why_and_counts_nothing', async () => {
