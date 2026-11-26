@@ -53,14 +53,14 @@ vi.mock('../moves/matcher', async (importOriginal) => {
   }
 })
 
-// The canvas passes no onMarks yet (drawing them is the next task's): here every applier reports them to the test.
+// Every applier also reports its marks to the test (the canvas's own onMarks still runs).
 let marks: GestureMarks[] = []
 vi.mock('../gestures/canvasActions', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../gestures/canvasActions')>()
   return {
     ...actual,
     createGestureApplier: (deps: GestureApplierDeps = {}) =>
-      actual.createGestureApplier({ ...deps, onMarks: (m) => void marks.push(m) }),
+      actual.createGestureApplier({ ...deps, onMarks: (m) => (marks.push(m), deps.onMarks?.(m)) }),
   }
 })
 
@@ -427,6 +427,19 @@ describe('the held point: candidates and a focus that stays', () => {
     expect(lastMarks().candidate).toBeNull()
   })
 
+  it('the candidate, the focused dot and the wire are drawn where the marks say', async () => {
+    await canvas()
+    placeBox('a', 120, 70, 50, 30)
+    hit = flowNode('a')
+    await moves(pointerAt({ x: 0.05, y: 0.05 }))
+    const cand = document.querySelector('.gesture-candidate') as HTMLElement
+    expect(cand.closest('.gesture-marks')?.getAttribute('aria-hidden')).toBe('true')
+    // inside the layer, which sits on the canvas bounds: viewport px minus the bounds' origin
+    expect([cand.style.left, cand.style.top, cand.style.width, cand.style.height]).toEqual([`${120 - LEFT}px`, `${70 - TOP}px`, '50px', '30px'])
+    await moves(pointerAt(null))
+    expect(document.querySelector('.gesture-candidate')).toBeNull()
+  })
+
   it('a held point near a connection dot makes the dot the candidate, not its box', async () => {
     await canvas()
     placeBox('a', 120, 70, 50, 30)
@@ -623,6 +636,29 @@ describe('wiring by gesture', () => {
     expect(lastMarks().wire!.lit).toBeNull()
     await pull(470 + 59 - 260, 0)
     expect(rectOf(lastMarks().wire!.lit)).toEqual([466, 346, 8, 8])
+  })
+
+  it('the focused dot and the wire are drawn where the marks say', async () => {
+    await wiring()
+    placePort('a', 'out', 'source', 260, 350)
+    placePort('b', 'in', 'target', 470, 350)
+    hit = flowNode('a')
+    expect(said({ type: 'focus', at: at(260, 350) })).toEqual({ focus: 'port' })
+    const ring = document.querySelector('.gesture-focus-port') as HTMLElement
+    expect([ring.style.left, ring.style.top, ring.style.width]).toEqual([`${256 - LEFT}px`, `${346 - TOP}px`, '8px'])
+
+    expect(said({ type: 'dragStart', hand: 'right' })).toEqual({})
+    await moves({ type: 'dragMove', at: { x: 0.5, y: 0.5 } })
+    await moves({ type: 'dragMove', at: { x: 0.5 + 200 / W, y: 0.5 + 10 / H } })
+    const line = document.querySelector('.gesture-wire') as SVGLineElement
+    expect([line.getAttribute('x1'), line.getAttribute('y1')]).toEqual([`${260 - LEFT}`, `${350 - TOP}`])
+    expect(Number(line.getAttribute('x2'))).toBeCloseTo(460 - LEFT)
+    expect(Number(line.getAttribute('y2'))).toBeCloseTo(360 - TOP)
+    const lit = document.querySelector('.gesture-wire-lit') as HTMLElement
+    expect([lit.style.left, lit.style.top, lit.style.width]).toEqual([`${466 - LEFT}px`, `${346 - TOP}px`, '8px'])
+    await moves({ type: 'dragEnd', commit: false })
+    expect(document.querySelector('.gesture-wire')).toBeNull()
+    expect(document.querySelector('.gesture-wire-lit')).toBeNull()
   })
 
   it('release over a lit port connects through the store, once', async () => {

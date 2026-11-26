@@ -125,6 +125,8 @@ export default function CanvasGestures({
   const desktop = !phone && fine
   const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden')
   const [cursors, setCursors] = useState<Record<string, Cursor>>({})
+  /** The moves' pointer (the index fingertip) in pixels within the bounds; null with no hand. */
+  const [pointer, setPointer] = useState<{ x: number; y: number } | null>(null)
   const [prompting, setPrompting] = useState(false)
   const [notice, setNotice] = useState('')
   const recognizer = useRef(createGestureRecognizer())
@@ -220,7 +222,12 @@ export default function CanvasGestures({
   const perform = useCallback(
     (acts: MoveAction[]) => {
       if (!acts.length) return
-      for (const a of acts) if (a.type === 'pinch') showCursors(a.actions)
+      // In moves mode the one cursor is the pointer; the pinch's own cursors are not drawn.
+      for (const a of acts) {
+        if (a.type !== 'pointer') continue
+        const b = latest.current.bounds
+        setPointer(a.at && b ? { x: a.at.x * b.width, y: a.at.y * b.height } : null)
+      }
       const canvas = acts.filter((a) => a.type !== 'workflow' && a.type !== 'stopGestures')
       if (canvas.length) toCanvas(canvas)
       for (const a of acts) {
@@ -228,7 +235,7 @@ export default function CanvasGestures({
         else if (a.type === 'stopGestures') stopHereRef.current()
       }
     },
-    [showCursors, changeWorkflow, toCanvas],
+    [changeWorkflow, toCanvas],
   )
 
   const onBody = useCallback(
@@ -276,6 +283,7 @@ export default function CanvasGestures({
     if (b) perform(b.controller.reset())
     deliver(recognizer.current.reset())
     setCursors({})
+    setPointer(null)
     setPhase('off')
     setPaused(true)
   }, [deliver, perform, setPhase])
@@ -340,6 +348,7 @@ export default function CanvasGestures({
     seenKey.current = canvasKey
     deliver(recognizer.current.reset())
     setCursors({})
+    setPointer(null)
   }, [canvasKey, deliver])
 
   useEffect(() => {
@@ -575,7 +584,7 @@ export default function CanvasGestures({
     ) : null
 
   const hands = Object.entries(cursors)
-  if (!chip && !hands.length) return null
+  if (!chip && !hands.length && !pointer) return null
   return (
     <div
       className="gesture-layer"
@@ -591,6 +600,7 @@ export default function CanvasGestures({
           aria-hidden="true"
         />
       ))}
+      {pointer && <div className="gesture-cursor" style={{ transform: `translate(${pointer.x}px, ${pointer.y}px)` }} aria-hidden="true" />}
     </div>
   )
 }

@@ -1469,6 +1469,16 @@ img.dw-clip { object-fit: contain; }
 }
 .gesture-cursor.pinched { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 45%, transparent); }
 
+/* The moves' pointer marks: the blinking candidate, the focused dot, the wire and its lit port */
+.gesture-marks { position: fixed; z-index: 41; pointer-events: none; overflow: hidden; }
+.gesture-candidate { position: absolute; border: 2px solid var(--acc); border-radius: 6px; box-sizing: border-box; animation: gesture-blink 0.8s ease-in-out infinite; }
+@keyframes gesture-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.15; } }
+.gesture-focus-port { position: absolute; border: 2px solid var(--acc); border-radius: 50%; box-sizing: border-box; box-shadow: 0 0 0 3px color-mix(in srgb, var(--acc) 30%, transparent); transform: scale(1.8); }
+.gesture-wire-svg { position: absolute; left: 0; top: 0; }
+.gesture-wire { stroke: var(--acc); stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 6 4; }
+.gesture-wire-lit { position: absolute; border: 2px solid var(--ok); border-radius: 50%; box-sizing: border-box; background: color-mix(in srgb, var(--ok) 40%, transparent); transform: scale(1.8); }
+@media (prefers-reduced-motion: reduce) { .gesture-candidate { animation: none; } }
+
 .react-flow__controls-button.centre-on { background: var(--ok); color: #fff; }
 
 /* Settings → Moves */

@@ -29,12 +29,14 @@ import {
   SNAP_GRID,
   useGestureCanvas,
   type GestureBounds,
+  type GestureMarks,
   type GestureCanvas,
   type GesturePort,
 } from '../gestures/canvasActions'
 import type { GestureAction } from '../gestures/recognizer'
 import type { MoveAction } from '../moves/controller'
 import CanvasGestures from './CanvasGestures'
+import GestureMarksLayer from './GestureMarks'
 import { LIBRARY_SEARCH_ID, NODE_DRAG_MIME } from './Library'
 import HarnessEdge from './edges/HarnessEdge'
 import BaseNode from './nodes/BaseNode'
@@ -361,7 +363,8 @@ export default function Canvas() {
   const active = !workflow ? null : boxOpen ? boxCanvas : rootCanvas
   // Centre on focus: per tab, not saved; a move or the button flips it.
   const [centred, setCentred] = useState(false)
-  const [applier] = useState(() => createGestureApplier({ onCentre: setCentred, onUndo: () => useWorkflow.getState().undo() }))
+  const [marks, setMarks] = useState<GestureMarks | null>(null)
+  const [applier] = useState(() => createGestureApplier({ onCentre: setCentred, onMarks: setMarks, onUndo: () => useWorkflow.getState().undo() }))
   // The on-screen canvas's area, as last measured; another canvas has none until it is measured.
   const [area, setArea] = useState<{ canvas: GestureCanvas; bounds: GestureBounds } | null>(null)
   const bounds = active && area?.canvas === active ? area.bounds : null
@@ -500,6 +503,7 @@ export default function Canvas() {
       )}
       {edgeMenu && <EdgeMenu {...edgeMenu} onClose={closeEdgeMenu} />}
       {canvasMenu && <CanvasMenu {...canvasMenu} onClose={closeCanvasMenu} />}
+      {marks && bounds && <GestureMarksLayer marks={marks} bounds={bounds} />}
       {workflow && <CanvasGestures slug={workflow.slug} bounds={bounds} canvasKey={openKey} onActions={onGestures} onMoves={onMoves} />}
     </div>
   )

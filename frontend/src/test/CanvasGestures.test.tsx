@@ -651,6 +651,34 @@ describe('CanvasGestures frames', () => {
     expect(el.closest('.gesture-layer')).toBeTruthy()
   })
 
+  it('in moves mode the cursor is the pointer, and pinch cursors are not drawn', async () => {
+    hands = [hand(0.25, 0.5)]
+    const seen: MoveAction[] = []
+    const r = render(
+      <CanvasGestures
+        slug="wf"
+        bounds={bounds}
+        onActions={vi.fn()}
+        onMoves={(m) => void seen.push(...m)}
+        camera={deps}
+      />,
+    )
+    await flush()
+    await answer({ id: 'c1', action: 'start' })
+    await flush()
+    await pump()
+    const pointer = seen.filter((m): m is Extract<MoveAction, { type: 'pointer' }> => m.type === 'pointer').at(-1)!
+    expect(pointer.at).not.toBeNull()
+    const cursors = [...document.querySelectorAll<HTMLElement>('.gesture-cursor')]
+    expect(cursors).toHaveLength(1)
+    expect(cursors[0].style.transform).toBe(`translate(${pointer.at!.x * bounds.width}px, ${pointer.at!.y * bounds.height}px)`)
+    // the pinch cursor (thumb and index midpoint) would sit elsewhere: the fingertip is not it
+    const pinch = seen.find((m) => m.type === 'pinch') as Extract<MoveAction, { type: 'pinch' }> | undefined
+    const pc = pinch?.actions.find((a) => a.type === 'cursor') as Extract<GestureAction, { type: 'cursor' }> | undefined
+    if (pc) expect(cursors[0].style.transform).not.toBe(`translate(${pc.x}px, ${pc.y}px)`)
+    r.unmount()
+  })
+
   it('runs one inference at a time and drops results from a stopped session', async () => {
     let finish!: (b: RawBody) => void
     tracker.detect.mockImplementation(() => new Promise((r) => (finish = r)))
