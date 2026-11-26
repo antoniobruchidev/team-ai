@@ -69,6 +69,8 @@ export interface WorkflowState {
   /** Removes the agent of a box inside groups, by its path id (`outer.inner`), through each group's
    * config; works while a box is open. False when a step of the path is not a group or has no agent. */
   removeInnerAgent: (path: string) => boolean
+  /** True exactly when `connect(edge)` would add an edge now; changes nothing. */
+  canConnect: (edge: EdgeRequest) => boolean
   connect: (edge: EdgeRequest) => boolean
   removeEdge: (id: string) => void
   toggleBack: (id: string) => void
@@ -349,19 +351,39 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
   }
 
   /** A tool edge: `tool` handle into a `tools` handle of a node type that accepts tools. */
-  const connectTool = (req: EdgeRequest): boolean => {
+  const toolEdgeFor = (req: EdgeRequest): WfEdge | null => {
     const wf = get().workflow
-    if (!wf || req.source_port !== TOOL_OUT || req.target_port !== TOOL_IN) return false
+    if (!wf || req.source_port !== TOOL_OUT || req.target_port !== TOOL_IN) return null
     const src = wf.nodes.find((n) => n.id === req.source)
     const tgt = wf.nodes.find((n) => n.id === req.target)
-    if (!src || !tgt || src.id === tgt.id) return false
-    if (src.type === 'goal' || src.type === 'operator') return false
-    if (!get().registry.find((t) => t.name === tgt.type)?.accepts_tools) return false
+    if (!src || !tgt || src.id === tgt.id) return null
+    if (src.type === 'goal' || src.type === 'operator') return null
+    if (!get().registry.find((t) => t.name === tgt.type)?.accepts_tools) return null
     const id = `${req.source}:${req.source_port}->${req.target}:${req.target_port}`
-    if (wf.edges.some((e) => e.id === id)) return false
-    if (reachesByTool(wf.edges, req.target, req.source)) return false
-    edit((w) => ({ ...w, edges: [...w.edges, { id, ...req, kind: 'tool', back: false }] }))
-    return true
+    if (wf.edges.some((e) => e.id === id)) return null
+    if (reachesByTool(wf.edges, req.target, req.source)) return null
+    return { id, ...req, kind: 'tool', back: false }
+  }
+
+  /** The edge `connect` would add for this request right now, or null. No side effects. */
+  const edgeFor = (req: EdgeRequest): WfEdge | null => {
+    const wf = get().workflow
+    if (!wf || locked()) return null
+    if (req.source_port === TOOL_OUT || req.target_port === TOOL_IN) return toolEdgeFor(req)
+    const src = portsOf(req.source)?.outputs.find((p) => p.name === req.source_port)
+    const tgt = portsOf(req.target)?.inputs.find((p) => p.name === req.target_port)
+    if (!src || !tgt) return null
+    const anyOk = src.type !== 'storage' && tgt.type !== 'storage'
+    if (src.type !== tgt.type && !(anyOk && (src.type === 'any' || tgt.type === 'any'))) return null
+    const id = `${req.source}:${req.source_port}->${req.target}:${req.target_port}`
+    if (wf.edges.some((e) => e.id === id)) return null
+    const edge: WfEdge = { id, ...req, kind: 'data', back: false }
+    // Like the backend (graph.validate), back-edges never count toward fan-in.
+    const forwardTaken = wf.edges.some(
+      (e) => e.target === req.target && e.target_port === req.target_port && !isBackEdge(e, wf),
+    )
+    if (forwardTaken && !tgt.many && !isBackEdge(edge, wf)) return null
+    return edge
   }
 
   const scheduleSave = (delayMs = SAVE_DEBOUNCE_MS) => {
@@ -785,23 +807,11 @@ export const useWorkflow = create<WorkflowState>()((set, get) => {
       return true
     },
 
+    canConnect: (req) => edgeFor(req) !== null,
+
     connect: (req) => {
-      const wf = get().workflow
-      if (!wf || locked()) return false
-      if (req.source_port === TOOL_OUT || req.target_port === TOOL_IN) return connectTool(req)
-      const src = portsOf(req.source)?.outputs.find((p) => p.name === req.source_port)
-      const tgt = portsOf(req.target)?.inputs.find((p) => p.name === req.target_port)
-      if (!src || !tgt) return false
-      const anyOk = src.type !== 'storage' && tgt.type !== 'storage'
-      if (src.type !== tgt.type && !(anyOk && (src.type === 'any' || tgt.type === 'any'))) return false
-      const id = `${req.source}:${req.source_port}->${req.target}:${req.target_port}`
-      if (wf.edges.some((e) => e.id === id)) return false
-      const edge: WfEdge = { id, ...req, kind: 'data', back: false }
-      // Like the backend (graph.validate), back-edges never count toward fan-in.
-      const forwardTaken = wf.edges.some(
-        (e) => e.target === req.target && e.target_port === req.target_port && !isBackEdge(e, wf),
-      )
-      if (forwardTaken && !tgt.many && !isBackEdge(edge, wf)) return false
+      const edge = edgeFor(req)
+      if (!edge) return false
       edit((w) => ({ ...w, edges: [...w.edges, edge] }))
       return true
     },
