@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { gesturesApi, type GestureCommand, type GestureSession, type GestureStatus } from '../api/client'
 import { createGestureRecognizer, type GestureAction } from '../gestures/recognizer'
-import { createMoveController, type MoveAction, type MoveController } from '../moves/controller'
+import { createMoveController, type MoveAction, type MoveController, type MoveOutcome } from '../moves/controller'
 import { loadMoveSet } from '../moves/load'
 import { createMoveMatcher, type MoveMatcher } from '../moves/matcher'
 import { stepWorkflow, switchWorkflow } from './workflowActions'
@@ -111,8 +111,9 @@ export default function CanvasGestures({
   /** The canvas shown inside the workflow (a box path, say): a change ends any gesture, camera stays on. */
   canvasKey?: string
   onActions: (actions: GestureAction[]) => void
-  /** The body moves' canvas actions (a pinch's actions among them) once the moves are learned. */
-  onMoves?: (actions: MoveAction[]) => void
+  /** The body moves' canvas actions (a pinch's actions among them) once the moves are learned;
+   *  what came of them goes back to the controller (a focus that hit nothing, a drag that ended). */
+  onMoves?: (actions: MoveAction[]) => MoveOutcome | void
   /** Browser pieces to replace (tests). */
   camera?: Partial<CameraDeps>
 }) {
@@ -173,16 +174,22 @@ export default function CanvasGestures({
     })
   }, [])
 
+  /** Gives the canvas its move actions and tells the controller what came of them. */
+  const toCanvas = useCallback((acts: MoveAction[]) => {
+    const said = latest.current.onMoves?.(acts)
+    if (said) brain.current?.controller.canvasSaid(said)
+  }, [])
+
   const deliver = useCallback(
     (actions: GestureAction[]) => {
       if (!actions.length) return
       showCursors(actions)
       // Once the moves are learned the canvas hears everything as moves (the pinch among them).
       if (phaseRef.current === 'moves' && latest.current.onMoves)
-        latest.current.onMoves([{ type: 'pinch', actions, linked: brain.current?.linked ?? [] }])
+        toCanvas([{ type: 'pinch', actions, linked: brain.current?.linked ?? [] }])
       else latest.current.onActions(actions)
     },
-    [showCursors],
+    [showCursors, toCanvas],
   )
 
   // The moves that go to the canvas; the session's own (workflow, stop) are done here.
@@ -209,13 +216,13 @@ export default function CanvasGestures({
       if (!acts.length) return
       for (const a of acts) if (a.type === 'pinch') showCursors(a.actions)
       const canvas = acts.filter((a) => a.type !== 'workflow' && a.type !== 'stopGestures')
-      if (canvas.length) latest.current.onMoves?.(canvas)
+      if (canvas.length) toCanvas(canvas)
       for (const a of acts) {
         if (a.type === 'workflow') void changeWorkflow(a.step)
         else if (a.type === 'stopGestures') stopHereRef.current()
       }
     },
-    [showCursors, changeWorkflow],
+    [showCursors, changeWorkflow, toCanvas],
   )
 
   const onBody = useCallback(

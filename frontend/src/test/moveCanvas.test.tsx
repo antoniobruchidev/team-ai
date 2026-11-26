@@ -11,9 +11,12 @@ interface GestureProps {
   slug: string
   bounds: { left: number; top: number; width: number; height: number } | null
   onActions: (a: GestureAction[]) => void
-  onMoves?: (a: MoveAction[]) => void
+  onMoves?: (a: MoveAction[]) => unknown
+  camera?: Partial<CameraDeps>
 }
 let props: GestureProps | null = null
+/** The camera the Canvas's own CanvasGestures uses (the Canvas passes none). */
+let canvasCamera: Partial<CameraDeps> | undefined
 vi.mock('../components/CanvasGestures', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../components/CanvasGestures')>()
   const Real = actual.default as unknown as (p: GestureProps) => ReactNode
@@ -21,7 +24,7 @@ vi.mock('../components/CanvasGestures', async (importOriginal) => {
     ...actual,
     default: function CapturedGestures(p: GestureProps) {
       props = p
-      return <Real {...p} />
+      return <Real {...p} camera={p.camera ?? canvasCamera} />
     },
   }
 })
@@ -108,6 +111,7 @@ let disconnects: { slug: string; tab: string }[]
 beforeEach(() => {
   vi.clearAllMocks()
   props = null
+  canvasCamera = undefined
   hit = null
   frames = []
   polls = []
@@ -575,6 +579,88 @@ describe('a gestures session driven by moves', () => {
     expect(next.tab).toBe(first.tab)
     expect(next.session).toBe('active')
     expect(acks.some((a) => a.status === 'stopped')).toBe(false)
+  })
+
+  describe('on the real canvas, the controller hears what the canvas did', () => {
+    // claw: focus, cw: start the drag, ccw: drop it. The owner's right wrist (pose 16) is on the
+    // camera image's left; a hand next to it is the right hand.
+    const DRAG_LINKS = { pause: 'mp', resume: 'mr', focus: 'mclaw', start_drag: 'mcw', stop_drag: 'mccw' }
+    const handX = (x: number) => ({
+      pose: Array.from({ length: 33 }, (_, i) => ({ x: i === 16 ? x : i === 15 ? 0.8 : i === 11 ? 0.6 : i === 12 ? 0.4 : 0.5, y: 0.5, z: 0, visibility: 1 })),
+      world: null,
+      hands: [handAt(x, 0.5, false)],
+    })
+    const claw = () => frame({ moveId: 'mclaw', hand: 'right', at: { x: 0.1, y: 0.1 } })
+    const cw = () => frame({ moveId: 'mcw', hand: 'right', at: { x: 0.1, y: 0.1 } })
+    const ccw = () => frame({ moveId: 'mccw', hand: 'right', at: { x: 0.1, y: 0.1 } })
+    const onCanvas = async () => {
+      listing = Promise.resolve({
+        functions: [],
+        moves: ['mp', 'mr', 'mclaw', 'mcw', 'mccw'].map(summary),
+        links: { desktop: DRAG_LINKS, mobile: {} },
+        idle: { desktop: false, mobile: false },
+      })
+      canvasCamera = camera
+      rawBody = handX(0.3)
+      render(
+        <ReactFlowProvider>
+          <Canvas />
+          <Probe />
+        </ReactFlowProvider>,
+      )
+      await flush()
+      await answer({ id: 'c1', action: 'start' })
+      await flush()
+      await resume()
+      expect(screen.getByText(/^Gestures on/)).toBeTruthy()
+    }
+    const carryTo = async (x: number) => {
+      for (const at of [0.3, (0.3 + x) / 2, x]) {
+        rawBody = handX(at)
+        await frame()
+      }
+    }
+
+    it('a focus over empty canvas does not arm the drag: the next focus on a box and turn carry it', async () => {
+      await onCanvas()
+      hit = null
+      await claw() // nothing there
+      await cw() // nothing focused: no drag
+      hit = flowNode('a')
+      await claw()
+      expect(useWorkflow.getState().selectedId).toBe('a')
+      await cw()
+      await carryTo(0.2) // mirrored x grows: the box goes right
+      expect(shown('a')).not.toBe('translate(0px,0px)')
+      await ccw()
+      expect(moveNode).toHaveBeenCalledTimes(1)
+      expect(moveNode.mock.calls[0][0]).toBe('a')
+      expect(moveNode.mock.calls[0][1].x).toBeGreaterThan(0)
+    })
+
+    it('after the mouse interrupts a move drag, a new focus and turn work', async () => {
+      await onCanvas()
+      hit = flowNode('a')
+      await claw()
+      await cw()
+      await carryTo(0.2)
+      expect(shown('a')).not.toBe('translate(0px,0px)')
+      fireEvent.pointerDown(document.querySelector('.react-flow__pane')!)
+      fireEvent.pointerUp(window)
+      expect(shown('a')).toBe('translate(0px,0px)')
+      rawBody = handX(0.3)
+      await frame()
+      hit = flowNode('b')
+      await claw()
+      expect(useWorkflow.getState().selectedId).toBe('b')
+      await cw()
+      await carryTo(0.2)
+      expect(shown('b')).not.toBe('translate(160px,80px)')
+      await ccw()
+      expect(moveNode).toHaveBeenCalledTimes(1) // never 'a': its carry was ended by the mouse
+      expect(moveNode.mock.calls[0][0]).toBe('b')
+      expect(moveNode.mock.calls[0][1].x).toBeGreaterThan(160)
+    })
   })
 
   it('a push the other way opens the previous workflow', async () => {

@@ -26,7 +26,7 @@
  */
 import { useReactFlow, useStoreApi } from '@xyflow/react'
 import { createContext, useContext, useEffect, useMemo, useRef } from 'react'
-import type { MoveAction } from '../moves/controller'
+import type { MoveAction, MoveOutcome } from '../moves/controller'
 import type { GestureAction } from './recognizer'
 
 export interface Point {
@@ -133,8 +133,12 @@ export interface GestureApplier {
     /** Pinch functions that have a linked move: a node drag is dropped when start_drag is one. */
     linked?: readonly string[],
   ): void
-  /** Applies the body moves' canvas actions (pause, resume, workflow and stop are not the canvas's). */
-  applyMoves(actions: MoveAction[], target: GestureCanvas | null, bounds: GestureBounds | null): void
+  /**
+   * Applies the body moves' canvas actions (pause, resume, workflow and stop are not the canvas's);
+   * returns what came of them for the controller: a focus that hit nothing, and a move drag that
+   * is not carrying (its start was refused, or real input or a canvas change ended it since).
+   */
+  applyMoves(actions: MoveAction[], target: GestureCanvas | null, bounds: GestureBounds | null): MoveOutcome
   /** Centre on focus on or off (the canvas's button); on, it centres on the focused node at once. */
   setCentre(on: boolean, target: GestureCanvas | null): void
   /** A real pointer went down (true) or up (false) on the canvas. Down ends any gesture drag or zoom. */
@@ -169,6 +173,10 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
   let centre = false
   /** A node a move is carrying; `from` is where the hand was at the first follow. */
   let carry: { target: GestureCanvas; node: string; base: Point; kind: string; from: Point | null; last: Point | null } | null = null
+  /** A carry ended other than by the controller's dragEnd, not yet told (see applyMoves). */
+  let carryLost = false
+  /** This batch's outcome, as applyMoves returns it. */
+  let said: MoveOutcome = {}
 
   const revert = (g: Grip | null) => {
     if (g?.target && g.drag && g.node && g.drag.last) g.target.preview(g.node, null)
@@ -191,9 +199,11 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
     zoom = null
   }
 
-  const endCarry = () => {
-    if (carry?.last) carry.target.preview(carry.node, null)
+  const endCarry = (lost = true) => {
+    if (!carry) return
+    if (carry.last) carry.target.preview(carry.node, null)
     carry = null
+    if (lost) carryLost = true
   }
 
   const focusOn = (target: GestureCanvas, id: string) => {
@@ -348,20 +358,29 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
       case 'focus':
       case 'select':
       case 'open': {
-        if (!target || !bounds || pointerDown) return
+        if (!target || !bounds || pointerDown) {
+          if (a.type === 'focus') said.focusMissed = true
+          return
+        }
         const p = client(bounds, a.at)
         const hit = target.nodeAt(p.x, p.y)
-        if (!hit) return
+        if (!hit) {
+          if (a.type === 'focus') said.focusMissed = true
+          return
+        }
         if (a.type === 'focus') focusOn(target, hit.id)
         else if (a.type === 'select') target.select(hit.id)
         else target.open(hit.id)
         return
       }
       case 'dragStart': {
-        endCarry()
-        if (!target || pointerDown || zoom || grip?.drag || !focused || focused.target !== target) return
-        const m = target.movable(focused.id)
-        if (!m) return
+        endCarry(false)
+        carryLost = false // this drag is the controller's latest: what ended before is old news
+        const m = target && !pointerDown && !zoom && !grip?.drag && focused?.target === target ? target.movable(focused.id) : null
+        if (!target || !m || !focused) {
+          said.dragEnded = true
+          return
+        }
         carry = { target, node: focused.id, base: m.position, kind: m.kind, from: null, last: null }
         return
       }
@@ -382,7 +401,7 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
           const m = c.target.movable(c.node)
           if (m && m.kind === c.kind) c.target.commit(c.node, c.last)
         }
-        endCarry()
+        endCarry(false)
         return
       }
       case 'zoomStart': {
@@ -433,6 +452,7 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
 
   return {
     applyMoves(actions, target, bounds) {
+      said = {}
       if (carry && carry.target !== target) endCarry()
       if (focused && focused.target !== target) focused = null
       if (zoom && zoom.target !== target) endZoom()
@@ -442,6 +462,9 @@ export function createGestureApplier(deps: GestureApplierDeps = {}): GestureAppl
           deps.onCentre?.(centre)
         } else oneMove(a, target, bounds)
       }
+      if (carryLost) said.dragEnded = true
+      carryLost = false
+      return said
     },
     setCentre,
     apply(actions, target, bounds, linked) {

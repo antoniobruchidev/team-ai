@@ -118,6 +118,18 @@ describe('move controller', () => {
     expect(push(0.3, null)).toEqual([])
   })
 
+  it('the_canvas_outcome_disarms_a_missed_focus_and_ends_a_drag_it_is_not_carrying', () => {
+    const c = running()
+    c.update(frame(100), match('mf'), [])
+    c.canvasSaid({ focusMissed: true })
+    expect(c.update(frame(200, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), [])).toEqual([])
+    c.update(frame(300), match('mf'), [])
+    expect(types(c.update(frame(400, { right: [0.5, 0.5] }), match('mturn', { hand: 'right' }), []))).toEqual(['dragStart'])
+    c.canvasSaid({ dragEnded: true }) // refused, or the mouse took over
+    expect(types(c.update(frame(500, { right: [0.5, 0.5] }), match('mf'), []))).toEqual(['focus'])
+    expect(c.update(frame(600), match('mstop'), [])).toEqual([]) // nothing to drop
+  })
+
   it('motion_older_than_the_span_does_not_count', () => {
     const c = running()
     c.update(frame(1000, { wrists: [[0.9, 0.5], [0.9, 0.5]] }), null, [])

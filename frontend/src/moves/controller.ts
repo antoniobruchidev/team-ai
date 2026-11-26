@@ -45,6 +45,14 @@ export type MoveAction =
    *  pinch drag (canvas pan or node drag, known after hit-testing) whose function is linked. */
   | { type: 'pinch'; actions: GestureAction[]; linked: string[] }
 
+/** What the canvas did with a batch of actions, told back so the controller's state follows it. */
+export interface MoveOutcome {
+  /** A focus in the batch found no box. */
+  focusMissed?: boolean
+  /** No move drag carries a box: the batch's dragStart was refused, or real input ended the carry. */
+  dragEnded?: boolean
+}
+
 export interface MoveControllerDeps {
   /** The matcher's stillHeld: the hands that made the move are tracked and in its hand shape. */
   stillHeld(moveId: string, f: BodyFrame): boolean
@@ -53,6 +61,8 @@ export interface MoveControllerDeps {
 export interface MoveController {
   update(f: BodyFrame, match: MoveMatch | null, pinch: GestureAction[]): MoveAction[]
   paused(): boolean
+  /** What the canvas did with the actions update gave (a focus that hit nothing, a drag it ended). */
+  canvasSaid(outcome: MoveOutcome): void
   /** Back to paused with nothing in progress; returns the ends (reverted) of what was. */
   reset(): MoveAction[]
 }
@@ -359,6 +369,12 @@ export function createMoveController(
       return out
     },
     paused: () => isPaused,
+    canvasSaid(outcome) {
+      // A focus that hit nothing arms no drag; a drag the canvas is not carrying is over (it was
+      // reverted there), so focus, zoom and workflow changes work again.
+      if (outcome.focusMissed) focused = false
+      if (outcome.dragEnded) drag = null
+    },
     reset() {
       const out: MoveAction[] = []
       endActive(out)
