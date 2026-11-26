@@ -19,10 +19,8 @@ export const PUSH_MIN_SHOULDERS = 0.25
 /** A drag whose turning hand is missing for longer than this ends reverted. */
 export const DRAG_LOST_MS = 500
 
-export interface Point {
-  x: number
-  y: number
-}
+import type { Point } from './pointer'
+export type { Point }
 
 export type MoveAction =
   | { type: 'pause' }

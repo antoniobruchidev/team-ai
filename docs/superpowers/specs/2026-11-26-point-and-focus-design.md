@@ -110,8 +110,9 @@ hand is.
 - The candidate blink and the focus highlight reuse the canvas theme colours. Their exact look is
   left to the builder and checked by eyeball.
 - The tap moves the fingertip, so the candidate is latched: after the tip leaves the hold radius
-  it stays the candidate for `TAP_GRACE_MS` (about 400 ms). A focus match inside that window
-  focuses it. The tip settling on another target replaces it at once. This is what "the hold sets
+  it stays the candidate for `TAP_GRACE_MS` (about 600 ms). A tap's match fires after the tap
+  ends, plus FIRE_SETTLE_STEPS, which is more than 400 ms after the tip first moves. A focus
+  match inside that window focuses it. The tip settling on another target replaces it at once. This is what "the hold sets
   the point" means, and it is how the tap is kept from landing on a neighbour.
 - The hold timer only runs while the index finger is extended (its tip farther from the wrist than
   its middle joint). The cursor still shows during a claw or a fist, but it creates no candidate
