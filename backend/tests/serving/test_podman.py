@@ -37,6 +37,21 @@ def test_run_args_names_the_container_and_passes_env():
     assert ["-e", "MODE=live"] == args[args.index("-e"):args.index("-e") + 2]
 
 
+def test_run_args_mount_named_volumes_read_write_or_read_only():
+    spec = make_spec(volumes=[("v1", "/data", True), ("v2", "/seed", False)])
+    args = run_args(spec, name="n", install_id="i1", run_id="r1", host_ports={})
+    assert args[args.index("-v"):args.index("-v") + 4] == ["-v", "v1:/data:rw", "-v", "v2:/seed:ro"]
+    assert args.index("-v") < args.index("--")
+    assert "-v" not in run_args(make_spec(), name="n", install_id="i1", run_id="r1", host_ports={})
+
+
+@pytest.mark.parametrize("volume, path", [("v1", "data"), ("v1", "/a:/b"), ("v1", "/a,b"),
+                                          ("/home/owner", "/data"), ("./here", "/data"), ("v:1", "/data")])
+def test_run_args_refuses_a_host_path_or_a_path_podman_would_read_otherwise(volume, path):
+    with pytest.raises(ValueError):
+        run_args(make_spec(volumes=[(volume, path, True)]), name="n", install_id="i1", run_id="r1", host_ports={})
+
+
 def test_podman_argv_goes_through_the_wrapper_as_the_containers_user():
     assert podman_argv(["ps"]) == ["sudo", "-n", "-u", "harness-containers", "--", podman.WRAPPER, "ps"]
     assert WRAPPER == "/usr/local/libexec/teamai-podman"  # the real one (tests point podman.WRAPPER away)

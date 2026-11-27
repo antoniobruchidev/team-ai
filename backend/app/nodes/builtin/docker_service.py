@@ -24,6 +24,7 @@ from app.nodes.base import NodeError, NodeType, Port, exposed_text
 from app.nodes.builtin.service_common import POLL_S, TAIL_CHARS, Output, accepts, exposed_port_problems
 from app.operator.agents.server_proc import free_port
 from app.serving import podman
+from app.serving.volumes import VolumeError, create_volume, volume_exists
 from app.serving.podman import CONTAINERS_USER, SETUP_HINT, ContainerSpec, podman_argv, podman_problem, run_args
 from app.serving.proxy import Exposure
 
@@ -119,6 +120,11 @@ class Expose(BaseModel):
 ContainerPort = Annotated[int, Field(ge=1, le=65535)]
 
 
+class VolumeMount(BaseModel):
+    port: str  # an input port of type storage: the managed Storage wired into it holds the data
+    path: str  # absolute, inside the container
+
+
 class DockerConfig(BaseModel):
     image: str = ""  # with its digest: name@sha256:<64 hex>
     command: list[str] = []
@@ -129,6 +135,48 @@ class DockerConfig(BaseModel):
     memory_mb: int = Field(1024, ge=1)
     cpus: float = Field(1.0, gt=0)
     start_timeout_s: int = Field(120, ge=1)
+    volumes: list[VolumeMount] = []
+
+
+def _volume_problems(volumes: list[VolumeMount]) -> list[str]:
+    problems, ports, paths = [], set(), set()
+    for v in volumes:
+        if v.port in ports:
+            problems.append(f"volume {v.port} is listed twice")
+        ports.add(v.port)
+        if not v.path.startswith("/"):
+            problems.append(f"volume {v.port}: the path must be absolute inside the container")
+        elif ":" in v.path or "," in v.path:
+            problems.append(f"volume {v.port}: the path cannot hold ':' or ','")
+        if v.path in paths:
+            problems.append(f"two volumes share the path {v.path}")
+        paths.add(v.path)
+    return problems
+
+
+async def _volume(record, slug: str, storage_id: str, install_id: str) -> str:
+    """The named volume holding this Storage's data: made now when the record has none, else checked."""
+    try:
+        name = record.get(slug, storage_id)
+        if name is not None:
+            if not await volume_exists(name):
+                raise NodeError(f"the data of Storage {storage_id} (volume {name}) is missing; "
+                                "it is not made again empty")
+            return name
+        try:
+            name = record.make(slug, storage_id, install_id)
+        except ValueError as e:  # made meanwhile, by another run of this workflow
+            raise NodeError(f"the volume of Storage {storage_id} could not be recorded: {e}") from None
+        try:
+            await create_volume(name, {"teamai.install": install_id, "teamai.slug": slug,
+                                       "teamai.storage": storage_id})
+        except BaseException:
+            # The name never existed: keeping it would fail every later run as "missing".
+            record.forget(slug, storage_id)
+            raise
+        return name
+    except VolumeError as e:
+        raise NodeError(str(e)) from None
 
 
 class PodmanContainer:
@@ -227,7 +275,8 @@ class DockerService(NodeType):
     ui = {"color": "#2496ed"}
 
     def ports(self, config):
-        return ([], [Port("address", "text"), Port("addresses", "json"), Port("events", "any")])
+        inputs = [Port(v.port, "storage") for v in config.volumes] if config is not None else []
+        return (inputs, [Port("address", "text"), Port("addresses", "json"), Port("events", "any")])
 
     def network(self, config):
         # Network on is Podman's default rootless network: the home network is reachable too.
@@ -240,6 +289,7 @@ class DockerService(NodeType):
         parts = [f"Image: {config.image}", exposed_text([(e.port, e.reach) for e in config.expose])]
         if not config.network:
             parts.append("network: off")
+        parts += [f"Volume {v.port} at {v.path}" for v in config.volumes]
         return ". ".join(p for p in parts if p)
 
     def code_texts(self, config):
@@ -260,6 +310,7 @@ class DockerService(NodeType):
             if e.container_port not in config.ports:
                 problems.append(f"expose {e.port}: container port {e.container_port} is not one of its ports")
         problems += exposed_port_problems(e.port for e in config.expose)
+        problems += _volume_problems(config.volumes)
         return problems
 
     def missing(self, config):
@@ -277,14 +328,17 @@ class DockerService(NodeType):
         services = ctx.services
         if services is None:
             raise NodeError("TeamAI cannot serve containers here (no service manager)")
+        mounts = await self._volumes(ctx, config)
         await self._ensure_image(config.image)
+        if mounts:  # two containers never write one volume: the node's previous one goes first
+            await services.stop_previous(ctx.run_id, ctx.node_id)
         host_ports = {p: free_port() for p in config.ports}
         by_port = {str(p): f"http://127.0.0.1:{h}" for p, h in host_ports.items()}
         first = by_port[str(config.ports[0])] if config.ports else ""
         name = container_name(services.install_id, ctx.run_id, ctx.node_id, getattr(ctx, "iteration", 0))
         spec = ContainerSpec(image=config.image, command=list(config.command), env=dict(config.env),
                              ports=list(config.ports), network=config.network, memory_mb=config.memory_mb,
-                             cpus=config.cpus)
+                             cpus=config.cpus, volumes=mounts)
         args = run_args(spec, name=name, install_id=services.install_id, run_id=ctx.run_id, host_ports=host_ports)
 
         async def launch() -> PodmanContainer:
@@ -310,6 +364,29 @@ class DockerService(NodeType):
         # No `events` here: a value on it (even None) would launch every node wired to it.
         return {"address": addresses.get("address", ""),
                 "addresses": {k: v for k, v in addresses.items() if k != "address"}}
+
+    async def _volumes(self, ctx, config: DockerConfig) -> list[tuple[str, str, bool]]:
+        """(volume, container path, writable) per `volumes` entry, from the managed Storage wired into
+        its port, after the approval and wiring checks code gets. A Storage's first mount makes its
+        volume; a recorded volume that is gone fails the node and is never made again empty."""
+        if not config.volumes:
+            return []
+        wires = {w.port: w for w in ctx.storage_wires(self, config)}  # NodeError while it waits
+        record = ctx.volumes
+        if record is None:
+            raise NodeError("TeamAI cannot keep container volumes here (no volume record)")
+        for v in config.volumes:  # every wire checked before any volume is made
+            w = wires.get(v.port)
+            if w is None:  # the node left the live workflow: nothing is wired
+                raise NodeError(f"storage {v.port}: not mounted")
+            if w.kind != "managed":
+                raise NodeError(f"storage {w.port}: a Docker service can mount only managed Storage")
+        mounts = []
+        for v in config.volumes:
+            w = wires[v.port]
+            mounts.append((await _volume(record, ctx.slug, w.storage_id, ctx.services.install_id),
+                           v.path, w.access == "read-write"))
+        return mounts
 
     async def _ensure_image(self, image: str) -> None:
         """Pull the image when it is missing: the harness's own network use, not the container's."""

@@ -2,13 +2,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar, Literal, Protocol
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol
 
 from pydantic import BaseModel
 
 from app.engine.events import EventType
 from app.providers.base import ToolSpec, Usage
 from app.providers.catalog import Catalog
+
+if TYPE_CHECKING:
+    from app.engine.wiring import StorageWire  # wiring imports this module
+    from app.store.volumes import VolumeRecord
 
 PortType = Literal["text", "json", "list", "documents", "messages", "number", "boolean", "storage", "any"]
 
@@ -136,6 +140,21 @@ class RunContext(Protocol):
     def storage_mounts(self, node_type: "NodeType", config: BaseModel) -> list[StorageMount]:
         """The Storage folders wired into this node's storage ports, checked again and ready to
         mount; raises NodeError when one may not be mounted."""
+        ...
+
+    def storage_wires(self, node_type: "NodeType", config: BaseModel) -> list[StorageWire]:
+        """The Storage wires into this node's storage ports, after the same approval and wiring
+        checks as storage_mounts, with nothing mounted; raises NodeError when one may not be used."""
+        ...
+
+    @property
+    def slug(self) -> str:
+        """The slug of the workflow this run runs."""
+        ...
+
+    @property
+    def volumes(self) -> VolumeRecord | None:
+        """Which Podman named volume holds each (slug, Storage node)'s data; None without a record."""
         ...
 
 

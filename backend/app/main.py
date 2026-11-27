@@ -151,6 +151,7 @@ async def lifespan(app: FastAPI):
         await app.state.proxy_server.start(settings.operator_proxy_port)
         manager = RunManager(app.state.registry, run_store, app.state.catalog, app.state.keys, app.state.service_catalog)
         manager.settings = settings
+        manager.volumes = app.state.volumes  # the Docker node's record of which volume is whose
         manager.poster = DirectPoster(app.state.destinations)
         wake = WakeService(run_store, Bus())
         manager.on_operator_woken = wake.on_operator_woken

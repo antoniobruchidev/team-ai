@@ -186,6 +186,17 @@ class ServiceManager:
             live.scheduler.release(node_id)
         await self._stopped(run_id, node_id)
 
+    async def stop_previous(self, run_id: str, node_id: str) -> None:
+        """Before the node runs again: stop its current service, if any, and return once it is removed,
+        so the new one never runs beside it (they share a volume). The hold stays, as in start(): the
+        node is running, and its new service takes the hold over."""
+        restarting = getattr(self._services.get((run_id, node_id)), "restarting", None)
+        if restarting is not None:  # the relaunched service is the one to stop
+            await asyncio.wait({restarting})
+        entry = self._services.pop((run_id, node_id), None)
+        if entry is not None:
+            await self._halt(entry)
+
     async def on_run_finished(self, live, event) -> None:
         """A service never outlives its run."""
         reason = (event.payload or {}).get("reason") or RUN_ENDED_REASON

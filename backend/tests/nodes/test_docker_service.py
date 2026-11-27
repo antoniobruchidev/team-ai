@@ -17,17 +17,18 @@ import pytest
 from pydantic import BaseModel
 
 from app.config import Settings
-from app.engine.codegate import CodeGate
+from app.engine.codegate import CodeGate, node_texts
 from app.engine.graph import Edge, Node, Workflow
-from app.engine.runner import RunManager
+from app.engine.runner import CODE_WAITS, NodeContext, RunManager
 from app.nodes.base import NodeError, NodeType, Port
 from app.nodes.builtin import docker_service, register_builtin
 from app.nodes.builtin.docker_service import DockerConfig, DockerService, container_name
 from app.nodes.registry import Registry
 from app.providers.catalog import Catalog
-from app.serving import podman
+from app.serving import podman, volumes
 from app.serving.manager import ServiceManager
 from app.store.runs import RunStore
+from app.store.volumes import VolumeRecord
 from sandbox_fake import _keys
 
 PY = sys.executable
@@ -147,6 +148,24 @@ def test_the_config_rejects_values_no_container_could_use():
             _cfg(**bad)
 
 
+def test_volumes_add_storage_inputs_and_count_in_the_approval():
+    cfg = _cfg(volumes=[{"port": "data", "path": "/qdrant/storage"}])
+    assert [(p.name, p.type) for p in DockerService().ports(cfg)[0]] == [("data", "storage")]
+    assert DockerService().ports(cfg)[1] == DockerService().ports(_cfg())[1]
+    assert "/qdrant/storage" in DockerService().code_texts(cfg)[0]
+    assert "Volume data at /qdrant/storage" in DockerService().approval_summary(cfg)
+
+
+@pytest.mark.parametrize("vols, words", [
+    ([{"port": "data", "path": "qdrant"}], "volume data: the path must be absolute inside the container"),
+    ([{"port": "data", "path": "/a"}, {"port": "data", "path": "/b"}], "volume data is listed twice"),
+    ([{"port": "data", "path": "/a"}, {"port": "logs", "path": "/a"}], "two volumes share the path /a"),
+    ([{"port": "data", "path": "/a:/b"}], "volume data: the path cannot hold ':' or ','"),
+])
+def test_volume_problems(vols, words, podman_ok):
+    assert words in DockerService().problems(_cfg(volumes=vols))
+
+
 def test_the_container_name_is_cut_to_63_and_sanitised():
     assert container_name("i1", "r1", "web") == "teamai-i1-r1-web"
     assert container_name("i1", "r1", "my node/2") == "teamai-i1-r1-my-node-2"
@@ -167,7 +186,9 @@ def test_the_container_name_is_cut_to_63_and_sanitised():
 def fake(tmp_path, monkeypatch, podman_ok):
     state = tmp_path / "podman"
     state.mkdir()
-    monkeypatch.setattr(docker_service, "podman_argv", lambda args: [PY, "-I", FAKE, str(state), *args])
+    argv = lambda args: [PY, "-I", FAKE, str(state), *args]  # noqa: E731
+    monkeypatch.setattr(docker_service, "podman_argv", argv)
+    monkeypatch.setattr(volumes, "podman_argv", argv)
     yield state
     for pids in state.glob("*.pid"):  # never leave a stand-in container behind
         for pid in pids.read_text().split():
@@ -201,6 +222,7 @@ async def setup(tmp_path):
     gate = CodeGate()
     await gate.load(store)
     m.code_gate = gate
+    m.volumes = VolumeRecord(tmp_path / "data" / "volumes.json")
 
     async def approve_writes(*a, **kw):
         return True, None
@@ -372,6 +394,168 @@ async def test_a_restart_removes_the_container_and_runs_it_again_on_the_same_por
     assert m._live[record.id].scheduler.status == "serving" and await _failures(m, record.id) == []
     await services.stop(record.id, "web", "stopped by you")
     assert (await _finished(m, record.id)).status == "completed"
+
+
+# --- volumes: managed Storage mounted as a named Podman volume -------------------
+
+VOL_CFG = {"image": IMAGE, "ports": [], "network": False,
+           "volumes": [{"port": "data", "path": "/qdrant/storage"}]}
+
+
+def _vol_wf(storage_id="s1", access="read-write", **storage) -> Workflow:
+    return Workflow(name="D", slug="d", nodes=[
+        Node(id=storage_id, type="storage", config={"access": access, **storage}),
+        Node(id="web", type="docker_service", config=VOL_CFG)],
+        edges=[Edge(id="e", source=storage_id, source_port="files", target="web", target_port="data")])
+
+
+async def _vol_start(m, wf):
+    await m.code_gate.approve_workflow(wf, m.registry, "owner")
+    return await m.start(wf)
+
+
+async def _serve_and_stop(m, services, wf):
+    record = await _vol_start(m, wf)
+    await _serving(m, record.id)
+    await services.stop(record.id, "web", "stopped by you")
+    assert (await _finished(m, record.id)).status == "completed"
+    return record
+
+
+def _creates(calls):
+    return [c for c in calls if c[:2] == ["volume", "create"]]
+
+
+def _mounts(calls):
+    return [[c[i + 1] for i, a in enumerate(c) if a == "-v"] for c in calls if c[:2] == ["run", "-d"]]
+
+
+async def test_the_first_run_makes_the_volume_and_a_later_run_reuses_it(setup, fake):
+    m, services = setup
+    (fake / "image").touch()
+    await _serve_and_stop(m, services, _vol_wf())
+    name = m.volumes.get("d", "s1")
+    assert name and name.startswith(f"teamai-{INSTALL}-v-")
+    await _serve_and_stop(m, services, _vol_wf())
+    calls = _calls(fake)
+    assert _creates(calls) == [["volume", "create", "--label", f"teamai.install={INSTALL}",
+                                "--label", "teamai.slug=d", "--label", "teamai.storage=s1", name]]
+    assert ["volume", "exists", name] in calls  # the second run checked it is still there
+    assert _mounts(calls) == [[f"{name}:/qdrant/storage:rw"], [f"{name}:/qdrant/storage:rw"]]
+    assert m.volumes.get("d", "s1") == name
+    assert not (m.settings.data_dir / "storage").exists()  # wires checked, no managed folder made
+
+
+async def test_a_read_only_storage_mounts_its_volume_read_only(setup, fake):
+    m, services = setup
+    (fake / "image").touch()
+    await _serve_and_stop(m, services, _vol_wf(access="read"))
+    assert _mounts(_calls(fake)) == [[f"{m.volumes.get('d', 's1')}:/qdrant/storage:ro"]]
+
+
+async def test_a_recorded_volume_that_is_gone_fails_the_node_and_is_not_made_again(setup, fake):
+    m, _ = setup
+    (fake / "image").touch()
+    v = m.volumes.make("d", "s1", INSTALL)  # recorded, but the fake has no such volume
+    record = await _vol_start(m, _vol_wf())
+    assert (await _finished(m, record.id)).status == "failed"
+    assert await _failures(m, record.id) == [
+        f"the data of Storage s1 (volume {v}) is missing; it is not made again empty"]
+    calls = _calls(fake)
+    assert _creates(calls) == [] and not [c for c in calls if c[:2] == ["run", "-d"]]
+    assert m.volumes.get("d", "s1") == v
+
+
+async def test_a_duplicated_storage_box_gets_a_new_empty_volume(setup, fake):
+    m, services = setup
+    (fake / "image").touch()
+    await _serve_and_stop(m, services, _vol_wf("s1"))
+    await _serve_and_stop(m, services, _vol_wf("s2"))  # the copy: same config, a new id
+    first, second = m.volumes.get("d", "s1"), m.volumes.get("d", "s2")
+    assert first and second and first != second
+    assert [c[-1] for c in _creates(_calls(fake))] == [first, second]
+    assert _mounts(_calls(fake))[1] == [f"{second}:/qdrant/storage:rw"]
+
+
+async def test_a_failed_volume_create_fails_the_node_and_forgets_the_name(setup, fake):
+    m, _ = setup
+    (fake / "image").touch()
+    (fake / "fail-volume").touch()
+    record = await _vol_start(m, _vol_wf())
+    assert (await _finished(m, record.id)).status == "failed"
+    [error] = await _failures(m, record.id)
+    assert "podman volume create failed (exit 125)" in error and "volume store is broken" in error, error
+    assert m.volumes.get("d", "s1") is None  # never made: the next run may make it
+    assert not [c for c in _calls(fake) if c[:2] == ["run", "-d"]]
+
+
+async def test_volumes_without_a_volume_record_fail_the_node(setup, fake):
+    m, _ = setup
+    (fake / "image").touch()
+    m.volumes = None
+    record = await _vol_start(m, _vol_wf())
+    assert (await _finished(m, record.id)).status == "failed"
+    [error] = await _failures(m, record.id)
+    assert "no volume record" in error, error
+    assert _creates(_calls(fake)) == [] and not [c for c in _calls(fake) if c[:2] == ["run", "-d"]]
+
+
+async def test_a_later_iteration_waits_for_the_previous_container_to_go(setup, fake):
+    m, services = setup
+    (fake / "image").touch()
+    record = await _vol_start(m, _vol_wf())
+    await _serving(m, record.id)
+    node = m.registry.get("docker_service")
+    ctx = NodeContext(m, m._live[record.id], "web", 2)  # the node runs again in the same run
+    await node.run(ctx, {}, DockerConfig(**VOL_CFG))
+    calls = _calls(fake)
+    first, again = container_name(INSTALL, record.id, "web", 1), container_name(INSTALL, record.id, "web", 2)
+    [second_run] = [i for i, c in enumerate(calls) if c[:2] == ["run", "-d"] and again in c]
+    assert calls.index(["rm", "-f", first]) < second_run, calls
+    assert len(_creates(calls)) == 1
+    assert services.serves(record.id, "web")
+    await services.stop(record.id, "web", "stopped by you")
+    assert (await _finished(m, record.id)).status == "completed"
+
+
+async def test_folder_storage_cannot_be_mounted_in_a_container(setup, fake, tmp_path):
+    m, _ = setup
+    (fake / "image").touch()
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    record = await _vol_start(m, _vol_wf(kind="folder", path=str(folder)))
+    assert (await _finished(m, record.id)).status == "failed"
+    assert await _failures(m, record.id) == ["storage data: a Docker service can mount only managed Storage"]
+    assert _creates(_calls(fake)) == [] and m.volumes.get("d", "s1") is None
+
+
+def test_a_volumes_change_and_a_storage_access_change_each_ask_for_approval_again():
+    registry = Registry()
+    register_builtin(registry)
+
+    def texts(wf):
+        return set(dict(node_texts(wf, registry))["web"])
+    base = texts(_vol_wf())
+    assert any(t.startswith("storage-wire") and "access:read-write" in t for t in base)
+    other = Workflow(**{**_vol_wf().model_dump(), "nodes": [
+        _vol_wf().nodes[0], Node(id="web", type="docker_service",
+                                 config={**VOL_CFG, "volumes": [{"port": "data", "path": "/elsewhere"}]})]})
+    assert not texts(other) <= base
+    assert not texts(_vol_wf(access="read")) <= base
+
+
+async def test_an_unapproved_storage_wire_waits_for_approval(setup, fake):
+    m, _ = setup
+    (fake / "image").touch()
+    await m.code_gate.approve_workflow(_vol_wf(), m.registry, "owner")
+    record = await _vol_start(m, _vol_wf())
+    await _serving(m, record.id)
+    node = m.registry.get("docker_service")
+    live = m._live[record.id]
+    live.workflow = _vol_wf(access="read")  # replaced: the wire that would run is not approved
+    with pytest.raises(NodeError, match=CODE_WAITS):
+        await node.run(NodeContext(m, live, "web", 2), {}, DockerConfig(**VOL_CFG))
+    assert len(_creates(_calls(fake))) == 1
 
 
 class _Empty(BaseModel):
