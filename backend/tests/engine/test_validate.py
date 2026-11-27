@@ -98,3 +98,50 @@ def test_a_wrong_program_is_still_an_error_on_save():
     node = Node(id="a", type="app_service", config={"program": "relative/app"})
     saved = [i for i in validate(_wf(node), _reg())[1] if i.node_id == "a"]
     assert [i.level for i in saved] == ["error"]
+
+
+# --- a Storage node is a container's or code's, and one container's ---------------
+
+def _storage_wf(*targets, docker_wired=True):
+    """Storage s wired into each (node, port) of `targets`; docker nodes have one volume `data`."""
+    from app.engine.graph import Edge
+    nodes = [Node(id="goal", type="goal"), Node(id="operator", type="operator"), Node(id="s", type="storage")]
+    edges = []
+    for nid, typ, port in targets:
+        cfg = ({"image": "x", "ports": [], "volumes": [{"port": "data", "path": "/d"}]}
+               if typ == "docker_service" else {"storage": ["vault"]})
+        nodes.append(Node(id=nid, type=typ, config=cfg))
+        if docker_wired or typ != "docker_service":
+            edges.append(Edge(id=f"e-{nid}", source="s", source_port="files", target=nid, target_port=port))
+    return Workflow(name="x", slug="x", nodes=nodes, edges=edges)
+
+
+def _on(wf, node_id, **kw):
+    return [(i.level, i.message) for i in validate(wf, _reg(), **kw)[1] if i.node_id == node_id]
+
+
+def test_a_storage_wired_into_a_container_and_code_is_refused():
+    wf = _storage_wf(("d", "docker_service", "data"), ("p", "python_code", "vault"))
+    assert ("error", "a Storage node wired into a Docker service cannot also be wired into code") in _on(wf, "s")
+
+
+def test_a_storage_for_one_container_or_for_code_alone_is_fine():
+    assert not [m for _, m in _on(_storage_wf(("d", "docker_service", "data")), "s")]
+    assert not [m for _, m in _on(_storage_wf(("p", "python_code", "vault")), "s")]
+
+
+def test_a_storage_wired_into_two_docker_services_is_refused():
+    wf = _storage_wf(("d1", "docker_service", "data"), ("d2", "docker_service", "data"))
+    assert ("error", "a Storage node can be mounted by one Docker service only") in _on(wf, "s")
+
+
+def test_a_volume_with_nothing_wired_is_a_warning_when_saving_and_an_error_when_running():
+    wf = _storage_wf(("d", "docker_service", "data"), docker_wired=False)
+    msg = "volume data: nothing is wired into it"
+    assert ("warning", msg) in _on(wf, "d")
+    assert ("error", msg) in _on(wf, "d", for_run=True)
+
+
+def test_a_wired_volume_has_no_nothing_wired_issue():
+    wf = _storage_wf(("d", "docker_service", "data"))
+    assert not [m for _, m in _on(wf, "d") if "nothing is wired" in m]

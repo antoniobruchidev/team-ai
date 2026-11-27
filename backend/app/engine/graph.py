@@ -254,8 +254,41 @@ def validate(wf: Workflow, registry: Registry, *, for_run: bool = False,
                 )
             )
 
+    issues.extend(_storage_home_issues(nodes, ports, kept))
+    for n in nodes.values():
+        if n.type == "docker_service" and n.id in ports:
+            wired = {e.target_port for e in kept if e.target == n.id}
+            for p in ports[n.id][0]:
+                if p.type == "storage" and p.name not in wired:
+                    issues.append(ValidationIssue(level="error" if for_run else "warning", node_id=n.id,
+                                                  message=f"volume {p.name}: nothing is wired into it"))
     issues.extend(_box_issues(wf, nodes, issues, registry, for_run))
     return wf.model_copy(update={"edges": kept}), issues
+
+
+def _storage_home_issues(nodes: dict[str, Node], ports: dict[str, tuple[list[Port], list[Port]]],
+                         edges: list[Edge]) -> list[ValidationIssue]:
+    """A Storage node is a container's (Docker service volumes) or code's, and one container's."""
+    docker: dict[str, set[str]] = {}
+    code: set[str] = set()
+    for e in edges:
+        if e.kind == "tool" or nodes[e.source].type != "storage" or e.target not in ports:
+            continue
+        if not any(p.name == e.target_port and p.type == "storage" for p in ports[e.target][0]):
+            continue
+        if nodes[e.target].type == "docker_service":
+            docker.setdefault(e.source, set()).add(e.target)
+        else:
+            code.add(e.source)
+    out = []
+    for sid in sorted(docker.keys() | code):
+        if sid in docker and sid in code:
+            out.append(ValidationIssue(level="error", node_id=sid,
+                       message="a Storage node wired into a Docker service cannot also be wired into code"))
+        if len(docker.get(sid, ())) > 1:
+            out.append(ValidationIssue(level="error", node_id=sid,
+                       message="a Storage node can be mounted by one Docker service only"))
+    return out
 
 
 def _is_box(n: Node, registry: Registry) -> bool:

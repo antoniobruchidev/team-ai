@@ -22,12 +22,42 @@ class RenameRequest(BaseModel):
     name: str
 
 
+def _holds_container_data(state, wf: Workflow) -> list[ValidationIssue]:
+    """An error on each Storage node that has a container's volume and is wired into code."""
+    record = getattr(state, "volumes", None)
+    if record is None:
+        return []
+    held = record.for_slug(wf.slug)
+    if not held:
+        return []
+    registry = state.registry
+    nodes = {n.id: n for n in wf.nodes}
+    out, seen = [], set()
+    for e in wf.edges:
+        src, dst = nodes.get(e.source), nodes.get(e.target)
+        if e.kind == "tool" or src is None or dst is None or src.type != "storage":
+            continue
+        if e.source not in held or e.source in seen or dst.type == "docker_service":
+            continue
+        try:
+            inputs, _ = registry.ports_for(dst.type, dst.config)
+        except (KeyError, ValidationError):
+            continue
+        if any(p.name == e.target_port and p.type == "storage" for p in inputs):
+            seen.add(e.source)
+            out.append(ValidationIssue(
+                level="error", node_id=e.source,
+                message=f"Storage {e.source} holds a container's data; delete its data first to use it from code"))
+    return out
+
+
 def _with_waiting(request: Request, wf: Workflow, issues):
     """The issues plus one warning per node whose code the owner has not approved yet."""
     state = request.app.state
     waiting = state.code_gate.unapproved_paths(wf, state.registry)
     return wf, [
         *issues,
+        *_holds_container_data(state, wf),
         *(
             ValidationIssue(
                 level="warning", node_id=canvas_id(wf, path),

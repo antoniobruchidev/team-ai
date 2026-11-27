@@ -244,3 +244,33 @@ def test_rename_never_overwrites_a_workflow_that_appeared_meanwhile(api, monkeyp
     assert (settings.data_dir / "workflows" / "condo-fees.json").read_text() == before
     assert api.get("/api/workflows/combo-fees").status_code == 200
     assert other["slug"] == "condo-fees"
+
+
+def _storage_flow(api, code_wired=True, name="Vol"):
+    from app.engine.graph import Edge, Node
+    slug = _wf(api, name)["slug"]
+    stored = api.app.state.workflow_store.load(slug)
+    stored.nodes += [Node(id="s1", type="storage"),
+                     Node(id="py", type="python_code", config={"storage": ["vault"]})]
+    if code_wired:
+        stored.edges.append(Edge(id="e", source="s1", source_port="files", target="py", target_port="vault"))
+    api.app.state.workflow_store.save(stored)
+    return slug
+
+
+HOLDS = "Storage s1 holds a container's data; delete its data first to use it from code"
+
+
+def test_get_reports_a_storage_that_holds_a_containers_data_and_is_wired_into_code(api):
+    slug = _storage_flow(api)
+    api.app.state.volumes.make(slug, "s1", "inst")
+    issues = api.get(f"/api/workflows/{slug}").json()["issues"]
+    assert {"level": "error", "message": HOLDS, "node_id": "s1", "edge_id": None} in issues
+
+
+def test_get_reports_nothing_without_a_record_entry_or_without_code_wired(api):
+    slug = _storage_flow(api)
+    assert HOLDS not in [i["message"] for i in api.get(f"/api/workflows/{slug}").json()["issues"]]
+    slug2 = _storage_flow(api, code_wired=False, name="Vol2")
+    api.app.state.volumes.make(slug2, "s1", "inst")
+    assert HOLDS not in [i["message"] for i in api.get(f"/api/workflows/{slug2}").json()["issues"]]

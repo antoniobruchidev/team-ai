@@ -138,6 +138,12 @@ class DockerConfig(BaseModel):
     volumes: list[VolumeMount] = []
 
 
+def _holds_files(ctx, storage_id: str) -> bool:
+    """The Storage node's managed folder exists and has any entry."""
+    folder = ctx.managed_folder(storage_id)
+    return folder is not None and folder.is_dir() and any(folder.iterdir())
+
+
 def _volume_problems(volumes: list[VolumeMount]) -> list[str]:
     problems, ports, paths = [], set(), set()
     for v in volumes:
@@ -426,6 +432,8 @@ class DockerService(NodeType):
                 raise NodeError(f"storage {v.port}: not mounted")
             if w.kind != "managed":
                 raise NodeError(f"storage {w.port}: a Docker service can mount only managed Storage")
+            if record.get(ctx.slug, w.storage_id) is None and _holds_files(ctx, w.storage_id):
+                raise NodeError(f"Storage {w.storage_id} holds files; delete them first to mount it in a container")
         mounts, owners = [], {}
         for v in config.volumes:
             w = wires[v.port]

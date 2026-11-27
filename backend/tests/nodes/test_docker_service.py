@@ -794,3 +794,25 @@ async def test_a_real_container_serves_through_its_loopback_port(setup, monkeypa
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
     out, _ = await proc.communicate()
     assert out.decode().strip() == ""
+
+
+async def test_a_storage_folder_that_holds_files_is_refused_and_no_volume_is_made(setup, fake):
+    m, _ = setup
+    (fake / "image").touch()
+    folder = m.settings.data_dir / "storage" / "d" / "s1"
+    folder.mkdir(parents=True)
+    (folder / "notes.txt").write_text("mine")
+    record = await _vol_start(m, _vol_wf())
+    assert (await _finished(m, record.id)).status == "failed"
+    assert await _failures(m, record.id) == [
+        "Storage s1 holds files; delete them first to mount it in a container"]
+    assert m.volumes.get("d", "s1") is None
+    assert _creates(_calls(fake)) == [] and not [c for c in _calls(fake) if c[:2] == ["run", "-d"]]
+
+
+async def test_an_empty_storage_folder_does_not_block_the_volume(setup, fake):
+    m, services = setup
+    (fake / "image").touch()
+    (m.settings.data_dir / "storage" / "d" / "s1").mkdir(parents=True)
+    await _serve_and_stop(m, services, _vol_wf())
+    assert m.volumes.get("d", "s1")
