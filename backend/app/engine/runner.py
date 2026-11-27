@@ -284,6 +284,11 @@ class NodeContext:
     def slug(self) -> str:
         return self._live.slug
 
+    def node_title(self, node_id: str) -> str:
+        """The title of a node of the live workflow, or its id when it has none (or has left)."""
+        node = next((n for n in self._live.workflow.nodes if n.id == node_id), None)
+        return (node.title if node is not None else "") or node_id
+
     @property
     def pods(self) -> PodManager | None:
         """Starts and stops RunPod pods for nodes; None when TeamAI has no PodManager."""

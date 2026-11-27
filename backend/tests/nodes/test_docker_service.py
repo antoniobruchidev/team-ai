@@ -816,3 +816,144 @@ async def test_an_empty_storage_folder_does_not_block_the_volume(setup, fake):
     (m.settings.data_dir / "storage" / "d" / "s1").mkdir(parents=True)
     await _serve_and_stop(m, services, _vol_wf())
     assert m.volumes.get("d", "s1")
+
+
+# --- the size watch: over the cap warns, never stops ------------------------------
+
+GB = 1024 ** 3
+
+
+@pytest.fixture
+def watched(setup, fake, monkeypatch):
+    """A serving container with a 1 GB Storage titled 'Qdrant data', checked every 0.05 s; notices collected."""
+    m, services = setup
+    (fake / "image").touch()
+    monkeypatch.setattr(docker_service, "SIZE_CHECK_S", 0.05)
+    sent: list[tuple[str, str]] = []
+
+    async def notify(text, slug):
+        sent.append((text, slug))
+    services.notify = notify
+    return m, services, sent
+
+
+async def _watch_start(m):
+    wf = _vol_wf(cap_gb=1)
+    wf.nodes[0].title = "Qdrant data"
+    record = await _vol_start(m, wf)
+    await _serving(m, record.id)
+    return record, m.volumes.get("d", "s1")
+
+
+async def _logs(m, run_id, level="warning"):
+    return [e.payload["message"] for e in await m.run_store.events(run_id)
+            if e.type == "log" and e.payload.get("level") == level]
+
+
+async def _size_checks(fake):
+    return len([c for c in _calls(fake) if c[:2] == ["system", "df"]])
+
+
+async def _ticks(fake, n):
+    start = await _size_checks(fake)
+
+    async def enough():
+        return await _size_checks(fake) >= start + n
+    await _until(enough, 10)
+
+
+async def test_over_the_cap_warns_once_and_the_service_keeps_running(watched, fake):
+    m, services, sent = watched
+    record, vol = await _watch_start(m)
+    await _ticks(fake, 2)
+    assert sent == [] and await _logs(m, record.id) == []
+    (fake / f"{vol}.size").write_text(str(2 * GB))
+
+    async def warned():
+        return bool(sent)
+    await _until(warned, 10)
+    await _ticks(fake, 3)
+    assert sent == [("d: Storage Qdrant data is over its cap (2 GB of 1 GB)", "d")]
+    assert await _logs(m, record.id) == ["Storage Qdrant data: 2 GB used, over its 1 GB cap"]
+    assert services.serves(record.id, "web") and not (fake / f"{container_name(INSTALL, record.id, 'web')}.removed").exists()
+    await services.stop(record.id, "web", "stopped by you")
+
+
+async def test_back_under_and_over_again_warns_again(watched, fake):
+    m, services, sent = watched
+    record, vol = await _watch_start(m)
+    size = fake / f"{vol}.size"
+    size.write_text(str(2 * GB))
+
+    async def n_sent(n):
+        async def pred():
+            return len(sent) >= n
+        await _until(pred, 10)
+    await n_sent(1)
+    size.write_text(str(GB // 2))
+
+    async def under():
+        return "Storage Qdrant data is under its cap again" in await _logs(m, record.id, "info")
+    await _until(under, 10)
+    size.write_text(str(3 * GB))
+    await n_sent(2)
+    assert [t for t, _ in sent] == ["d: Storage Qdrant data is over its cap (2 GB of 1 GB)",
+                                    "d: Storage Qdrant data is over its cap (3 GB of 1 GB)"]
+    assert len(await _logs(m, record.id)) == 2
+    await services.stop(record.id, "web", "stopped by you")
+
+
+async def test_a_failing_or_hanging_measure_changes_nothing(watched, fake, monkeypatch, caplog):
+    m, services, sent = watched
+    record, vol = await _watch_start(m)
+    (fake / f"{vol}.size").write_text(str(2 * GB))
+
+    async def n_sent():
+        return bool(sent)
+    await _until(n_sent, 10)
+    (fake / "fail-volume").touch()
+    (fake / f"{vol}.size").write_text("0")  # under now, but nobody can see it
+    with caplog.at_level("WARNING"):
+        await asyncio.sleep(0.4)
+    assert any("size" in r.getMessage() and vol in r.getMessage() for r in caplog.records)
+    assert len(sent) == 1 and len(await _logs(m, record.id)) == 1
+    assert await _logs(m, record.id, "info") == [] or "under its cap again" not in " ".join(await _logs(m, record.id, "info"))
+    assert services.serves(record.id, "web")
+
+    (fake / "fail-volume").unlink()
+    hung = asyncio.Event()
+
+    async def hang(name):
+        hung.set()
+        await asyncio.sleep(3600)
+    monkeypatch.setattr(docker_service, "volume_bytes", hang)
+    monkeypatch.setattr(docker_service, "SIZE_TIMEOUT_S", 0.05)
+    await asyncio.wait_for(hung.wait(), 5)
+    await asyncio.sleep(0.3)
+    assert len(sent) == 1 and services.serves(record.id, "web")
+    await services.stop(record.id, "web", "stopped by you")
+
+
+async def test_the_watch_ends_with_the_container(watched, fake):
+    m, services, sent = watched
+    record, vol = await _watch_start(m)
+    await _ticks(fake, 2)
+    await services.stop(record.id, "web", "stopped by you")
+    await _finished(m, record.id)
+    seen = await _size_checks(fake)
+    await asyncio.sleep(0.4)
+    assert await _size_checks(fake) == seen
+
+
+async def test_a_restart_while_over_the_cap_does_not_warn_again(watched, fake):
+    m, services, sent = watched
+    record, vol = await _watch_start(m)
+    (fake / f"{vol}.size").write_text(str(2 * GB))
+
+    async def n_sent():
+        return bool(sent)
+    await _until(n_sent, 10)
+    await services.restart(record.id, "web")
+    await _ticks(fake, 3)
+    assert len(sent) == 1 and len(await _logs(m, record.id)) == 1
+    await services.stop(record.id, "web", "stopped by you")

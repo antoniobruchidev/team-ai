@@ -375,6 +375,14 @@ async def lifespan(app: FastAPI):
                 log.info("ticket notice for %s not sent", slug)
 
         app.state.ticket_notify = ticket_notify
+
+        async def service_notify(text: str, slug: str) -> None:
+            try:
+                await app.state.telegram.send(text, slug=slug)
+            except (NotPaired, TelegramError):  # not paired, or Telegram is down: the box warning stands
+                log.info("service notice for %s not sent", slug)
+
+        app.state.services.notify = service_notify
         watcher = Watcher(app.state.tickets, app.state.github, on_changed=check_live, notify=ticket_notify, codespaces=app.state.codespaces)
         resend: asyncio.Task | None = None
         timer: asyncio.Task | None = None

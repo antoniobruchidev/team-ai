@@ -117,7 +117,20 @@ class ServiceManager:
         self.on_line: Callable[[str, str, str, str], Awaitable[None]] | None = None
         self.on_event: Callable[[str, str, str, Any], Awaitable[None]] | None = None
         self.on_connection: Callable[[str, str, str, str], Awaitable[None]] | None = None
+        # Told (text, slug) when a service has something the owner should hear outside the box (a Telegram message).
+        self.notify: Callable[[str, str], Awaitable[None]] | None = None
         self._hook_tasks: set[asyncio.Task] = set()
+
+    async def send_notice(self, text: str, slug: str) -> None:
+        """Pass a notice to `notify`; it never raises (a failing one is logged)."""
+        if self.notify is None:
+            return
+        try:
+            await self.notify(text, slug)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - a notice must not stop what sent it
+            log.exception("a service notice for %s failed", slug)
 
     async def start(self, ctx: NodeContext, service: Service, *, exposed: list[Exposure],
                     relaunch: Callable[[], Awaitable[Service]] | None = None) -> dict[str, str]:
