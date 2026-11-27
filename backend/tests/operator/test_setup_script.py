@@ -281,7 +281,7 @@ def test_podman_step_adds_a_range_only_when_the_containers_user_has_none():
     assert "100000-165535" not in text
 
 
-OP_CHECK = r'''  if sudo -l -U "$OP_USER" 2>/dev/null | grep -qE "\\($CT_USER( *:|\\))"; then'''
+OP_CHECK = r'''  if sudo -l -U "$OP_USER" 2>/dev/null | grep -qE "\\(([^):]*,)? *($CT_USER|ALL) *(,[^):]*)?( *:[^)]*)?\\)"; then'''
 OWNER_CHECK = r'''  if ! sudo -l -U "$OWNER" 2>/dev/null | grep -qE "\\($CT_USER( *:[^)]*)?\\).*$PODMAN_WRAPPER"; then'''
 
 
@@ -317,10 +317,15 @@ OP_FINE = "    (harness-operator) NOPASSWD: /usr/bin/kill\n"
 def test_readback_passes_when_only_the_owner_can_reach_the_containers_user(tmp_path):
     r = run_readback(tmp_path, OP_FINE, WRAPPER_RULE)
     assert r.returncode == 0, r.stderr
+    for rule in ("    (root) /usr/bin/true\n", "    (harness-operator, root : harness-operator) NOPASSWD: /usr/bin/kill\n",
+                 "    (harness-containers-x) /usr/bin/true\n", "    (ALLOWED) /usr/bin/true\n"):
+        r = run_readback(tmp_path, OP_FINE + rule, WRAPPER_RULE)
+        assert r.returncode == 0, (rule, r.stderr)
 
 
 def test_readback_fails_on_any_operator_rule_that_runs_as_the_containers_user(tmp_path):
-    for rule in ("    (harness-containers) ALL\n", "    (harness-containers : harness-containers) NOPASSWD: ALL\n", WRAPPER_RULE):
+    for rule in ("    (harness-containers) ALL\n", "    (harness-containers : harness-containers) NOPASSWD: ALL\n", WRAPPER_RULE,
+                 "    (ALL) ALL\n", "    (ALL : ALL) ALL\n", "    (root, harness-containers) ALL\n", "    (harness-containers, root : ALL) ALL\n"):
         r = run_readback(tmp_path, OP_FINE + rule, WRAPPER_RULE)
         assert r.returncode != 0 and "opuser has a sudo rule" in r.stderr, rule
 

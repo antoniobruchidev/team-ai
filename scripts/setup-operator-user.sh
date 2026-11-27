@@ -304,9 +304,9 @@ visudo -cf "$TMP" >/dev/null
 mv "$TMP" "$SUDOERS"
 chown root:root "$SUDOERS"
 
-# The installed rules, read back: the operator has no rule that runs as $CT_USER; the owner has the wrapper as $CT_USER.
+# The installed rules, read back: the operator has no rule whose runas list holds $CT_USER or ALL; the owner has the wrapper as $CT_USER.
 if with_podman; then
-  if sudo -l -U "$OP_USER" 2>/dev/null | grep -qE "\\($CT_USER( *:|\\))"; then
+  if sudo -l -U "$OP_USER" 2>/dev/null | grep -qE "\\(([^):]*,)? *($CT_USER|ALL) *(,[^):]*)?( *:[^)]*)?\\)"; then
     echo "$OP_USER has a sudo rule that runs as $CT_USER: the containers user must not be reachable by it" >&2; exit 1
   fi
   if ! sudo -l -U "$OWNER" 2>/dev/null | grep -qE "\\($CT_USER( *:[^)]*)?\\).*$PODMAN_WRAPPER"; then
