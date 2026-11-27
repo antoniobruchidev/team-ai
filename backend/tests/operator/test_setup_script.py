@@ -213,8 +213,6 @@ def test_print_sudoers_with_podman_grants_the_wrapper_as_the_containers_user_onl
     lines = print_sudoers("--podman").splitlines()
     assert "someone ALL=(harness-containers) NOPASSWD: /usr/local/libexec/teamai-podman" in lines
     assert not any("(harness-operator)" in l and "teamai-podman" in l for l in lines)
-    out = print_sudoers("--podman")
-    assert "someone ALL=(harness-containers) NOPASSWD: /usr/local/libexec/teamai-podman" in out.splitlines()
     assert "podman" not in print_sudoers(root=tmp_path)  # an empty root: no wrapper installed
 
 
@@ -283,5 +281,9 @@ def test_podman_step_adds_a_range_only_when_the_containers_user_has_none():
     assert "100000-165535" not in text
 
 
-def test_the_operator_cannot_run_the_wrapper_as_the_containers_user_is_self_checked():
-    assert 'sudo -u "$OP_USER" sudo -n -u "$CT_USER" true' in SCRIPT.read_text()
+def test_the_installed_sudo_rules_are_read_back_after_they_are_moved_into_place():
+    text = SCRIPT.read_text()
+    moved = text.index('mv "$TMP" "$SUDOERS"')
+    for needle in ('sudo -l -U "$OP_USER"', 'sudo -l -U "$OWNER"'):
+        assert text.index(needle) > moved, needle
+    assert "sudo -n -u \"$CT_USER\" true" not in text

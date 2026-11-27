@@ -182,7 +182,7 @@ if [ "$WITH_PODMAN" -eq 1 ]; then
   [ -x /usr/bin/podman ] || { echo "no /usr/bin/podman: install podman and re-run with --podman" >&2; exit 1; }
   SUB_START="$(next_subid_start)"; SUB_END=$((SUB_START + 65535))
   if ! id "$CT_USER" >/dev/null 2>&1; then
-    useradd --system --home-dir "$CT_HOME" --create-home --shell /usr/sbin/nologin "$CT_USER"
+    useradd --system --home-dir "$CT_HOME" --create-home --user-group --shell /usr/sbin/nologin "$CT_USER"
   fi
   install -d -o "$CT_USER" -g "$CT_USER" -m 700 "$CT_HOME"
   if ! grep -q "^$CT_USER:" /etc/subuid 2>/dev/null; then usermod --add-subuids "$SUB_START-$SUB_END" "$CT_USER"; fi
@@ -294,13 +294,6 @@ if ! sudo -u "$OWNER" -g "$OP_USER" test -x "$REPOS" || ! sudo -u "$OWNER" -g "$
   echo "$OWNER cannot read $REPOS" >&2; exit 1
 fi
 
-# The operator cannot reach the containers user (the sudo rule is the owner's alone).
-if id "$CT_USER" >/dev/null 2>&1 && with_podman; then
-  if sudo -u "$OP_USER" sudo -n -u "$CT_USER" true >/dev/null 2>&1; then
-    echo "$OP_USER can run commands as $CT_USER" >&2; exit 1
-  fi
-fi
-
 # 9. The sudo rules, validated before they are moved into place (sudo skips dot files, so the
 #    temporary one is never read).
 TMP="$(mktemp /etc/sudoers.d/.harness-operator.XXXXXX)"
@@ -310,6 +303,16 @@ chmod 440 "$TMP"
 visudo -cf "$TMP" >/dev/null
 mv "$TMP" "$SUDOERS"
 chown root:root "$SUDOERS"
+
+# The installed rules, read back: the operator has no rule for the wrapper; the owner has it as $CT_USER.
+if with_podman; then
+  if sudo -l -U "$OP_USER" 2>/dev/null | grep -qF "$PODMAN_WRAPPER"; then
+    echo "$OP_USER has a sudo rule for $PODMAN_WRAPPER: the containers user must not be reachable by it" >&2; exit 1
+  fi
+  if ! sudo -l -U "$OWNER" 2>/dev/null | grep -F "($CT_USER)" | grep -qF "$PODMAN_WRAPPER"; then
+    echo "$OWNER has no sudo rule to run $PODMAN_WRAPPER as $CT_USER" >&2; exit 1
+  fi
+fi
 
 # 10. What is left for the owner.
 cat <<DONE
