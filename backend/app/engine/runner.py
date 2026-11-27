@@ -16,11 +16,11 @@ from app.engine.codegate import CodeGate
 from app.engine.events import EventType, RunEvent
 from app.engine.graph import Node, Workflow, _is_back_edge, slugify
 from app.engine.scheduler import Scheduler
-from app.engine.wiring import MIN_FREE_BYTES, StorageWire, storage_wiring, texts_for_node, wire_mount  # noqa: F401 - MIN_FREE_BYTES: app.api.storage imports it here
-from app.sandbox.paths import managed_dir
+from app.engine.wiring import MIN_FREE_BYTES, StorageWire, refuse_containers_storage, storage_wiring, texts_for_node, wire_mount  # noqa: F401 - MIN_FREE_BYTES: app.api.storage imports it here
 from app.nodes.base import network_text, NodeError, NodeType, Port, Quote, StorageMount, ToolRefused, cut_text, tool_error
 from app.posting import Poster, make_post_id
 from app.nodes.registry import Registry
+from app.sandbox.paths import managed_dir
 from app.operator.escalation import clip, visible
 from app.providers.base import ToolSpec, Usage
 from app.providers.catalog import Catalog
@@ -334,9 +334,7 @@ class NodeContext:
             raise NodeError("storage is not configured")
         record = self._m.volumes
         for w in wires:  # before wire_mount makes an empty managed folder in the container's place
-            if w.kind == "managed" and record is not None and record.get(self._live.slug, w.storage_id):
-                raise NodeError(f"Storage {w.storage_id} holds a container's data; "
-                                "delete its data first to use it from code")
+            refuse_containers_storage(w, record, self._live.slug)
         return [wire_mount(w, settings, self._live.slug) for w in wires]
 
     def storage_wires(self, node_type: NodeType, config) -> list[StorageWire]:

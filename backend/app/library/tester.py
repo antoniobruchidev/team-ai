@@ -395,7 +395,8 @@ class Tester:
                 raise TestError("the workflow could not be read") from None
         return resolve_storage(ports=ports, named=request.storage, workflow=workflow, registry=self.registry,
                                settings=self.manager.settings, code_gate=self.manager.code_gate,
-                               scratch_root=scratch_root, title=title)
+                               scratch_root=scratch_root, title=title,
+                               volumes=getattr(self.manager, "volumes", None))
 
     def _check_storage(self, slug: str, spec: LibrarySpec, request: TestRequest) -> list:
         """The real folders the test reads; TestError when its Storage cannot be given. The scratch
