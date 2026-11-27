@@ -289,6 +289,17 @@ class NodeContext:
         node = next((n for n in self._live.workflow.nodes if n.id == node_id), None)
         return (node.title if node is not None else "") or node_id
 
+    def storage_now(self, node_id: str) -> tuple[str, float] | None:
+        """(title, cap_gb) of a Storage node as the live workflow holds it now; None when it is gone or unreadable."""
+        node = next((n for n in self._live.workflow.nodes if n.id == node_id), None)
+        if node is None:
+            return None
+        try:
+            cap = float(self._live.registry.parse_config(node.type, node.config).cap_gb)
+        except Exception:  # noqa: BLE001 - the caller keeps what it had
+            return None
+        return (node.title or node_id, cap)
+
     @property
     def pods(self) -> PodManager | None:
         """Starts and stops RunPod pods for nodes; None when TeamAI has no PodManager."""

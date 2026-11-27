@@ -39,6 +39,7 @@ PULL_TIMEOUT_S = 900
 RUN_TIMEOUT_S = 120
 RM_TIMEOUT_S = 60
 SIZE_CHECK_S = 60  # how often a volume's size is measured while the container runs (and once at its start)
+NOTICE_TIMEOUT_S = 30  # a Telegram send gets this long, so a hung one cannot stall later ticks
 SIZE_TIMEOUT_S = 30  # one measurement gets this long
 END_S = 5  # how long logs and wait get to end by themselves once the container is gone
 
@@ -223,6 +224,7 @@ class _Watched:
     volume: str
     title: str
     cap_bytes: int
+    storage_id: str = ""
 
 
 class SizeWatch:
@@ -250,13 +252,19 @@ class SizeWatch:
 
     async def check(self, w: _Watched) -> None:
         size = await asyncio.wait_for(volume_bytes(w.volume), SIZE_TIMEOUT_S)
+        now = self.ctx.storage_now(w.storage_id) if hasattr(self.ctx, "storage_now") else None
+        if now is not None:  # the owner may have changed the cap or the title while the service runs
+            w.title, w.cap_bytes = now[0], int(now[1] * 1024 ** 3)
         if size > w.cap_bytes and w.volume not in self.over:
             self.over.add(w.volume)
             self.ctx.log(f"Storage {w.title}: {cap_text(size)} used, over its {cap_text(w.cap_bytes)} cap",
                          "warning")
-            await self.services.send_notice(
-                f"{self.ctx.slug}: Storage {w.title} is over its cap ({cap_text(size)} of {cap_text(w.cap_bytes)})",
-                self.ctx.slug)
+            try:
+                await asyncio.wait_for(self.services.send_notice(
+                    f"{self.ctx.slug}: Storage {w.title} is over its cap ({cap_text(size)} of {cap_text(w.cap_bytes)})",
+                    self.ctx.slug), NOTICE_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                log.warning("the notice that Storage %s is over its cap timed out", w.title)
         elif size <= w.cap_bytes and w.volume in self.over:
             self.over.discard(w.volume)
             self.ctx.log(f"Storage {w.title} is under its cap again")
@@ -500,7 +508,7 @@ class DockerService(NodeType):
             mounts.append((name, v.path, w.access == "read-write"))
             owners[name] = w.storage_id
             title = ctx.node_title(w.storage_id) if hasattr(ctx, "node_title") else w.storage_id
-            watched.append(_Watched(name, title, int(w.cap_gb * 1024 ** 3)))
+            watched.append(_Watched(name, title, int(w.cap_gb * 1024 ** 3), w.storage_id))
         return mounts, owners, watched
 
     async def _ensure_image(self, image: str) -> None:

@@ -917,7 +917,7 @@ async def test_a_failing_or_hanging_measure_changes_nothing(watched, fake, monke
         await asyncio.sleep(0.4)
     assert any("size" in r.getMessage() and vol in r.getMessage() for r in caplog.records)
     assert len(sent) == 1 and len(await _logs(m, record.id)) == 1
-    assert await _logs(m, record.id, "info") == [] or "under its cap again" not in " ".join(await _logs(m, record.id, "info"))
+    assert "Storage Qdrant data is under its cap again" not in await _logs(m, record.id, "info")
     assert services.serves(record.id, "web")
 
     (fake / "fail-volume").unlink()
@@ -956,4 +956,44 @@ async def test_a_restart_while_over_the_cap_does_not_warn_again(watched, fake):
     await services.restart(record.id, "web")
     await _ticks(fake, 3)
     assert len(sent) == 1 and len(await _logs(m, record.id)) == 1
+    await services.stop(record.id, "web", "stopped by you")
+
+
+async def test_a_cap_raised_while_the_service_runs_clears_the_warning_without_a_notice(watched, fake):
+    m, services, sent = watched
+    record, vol = await _watch_start(m)
+    (fake / f"{vol}.size").write_text(str(2 * GB))
+
+    async def n_sent():
+        return bool(sent)
+    await _until(n_sent, 10)
+    storage = next(n for n in m._live[record.id].workflow.nodes if n.id == "s1")
+    storage.config = {**storage.config, "cap_gb": 5}
+
+    async def under():
+        return "Storage Qdrant data is under its cap again" in await _logs(m, record.id, "info")
+    await _until(under, 10)
+    await _ticks(fake, 2)
+    assert len(sent) == 1 and len(await _logs(m, record.id)) == 1
+    await services.stop(record.id, "web", "stopped by you")
+
+
+async def test_a_hung_notice_does_not_stall_the_watch(watched, fake, monkeypatch):
+    m, services, sent = watched
+
+    async def hang(text, slug):
+        await asyncio.sleep(3600)
+    services.notify = hang
+    monkeypatch.setattr(docker_service, "NOTICE_TIMEOUT_S", 0.1)
+    record, vol = await _watch_start(m)
+    (fake / f"{vol}.size").write_text(str(2 * GB))
+
+    async def warned():
+        return bool(await _logs(m, record.id))
+    await _until(warned, 10)
+    (fake / f"{vol}.size").write_text("0")
+
+    async def under():
+        return "Storage Qdrant data is under its cap again" in await _logs(m, record.id, "info")
+    await _until(under, 10)
     await services.stop(record.id, "web", "stopped by you")
