@@ -80,6 +80,10 @@ Notable changes to TeamAI, in plain language. The format follows
 - Docker containers run as their own user, harness-containers, which the Operator
   cannot reach. Re-run sudo scripts/setup-operator-user.sh --podman once.
 
+### Fixed
+
+- A serving Docker box lists each of its addresses once; its first port no longer shows twice.
+
 ### Security
 
 - A stolen sign-in link or token alone no longer reaches TeamAI from another
