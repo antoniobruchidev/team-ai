@@ -144,6 +144,7 @@ describe('StorageBody', () => {
   beforeEach(() => {
     useWorkflow.setState({ workflow: { slug: 'wf' } as Workflow })
     useRun.setState({ status: 'running' })
+    vi.spyOn(client.api, 'storageVolume').mockRejectedValue(new client.ApiError(404, 'no volume'))
   })
 
   it('shows the 3 newest files and a count, and refreshes when the run finishes', async () => {
@@ -248,11 +249,59 @@ describe('StorageBody wired into a Docker service', () => {
     expect(client.api.storageVolume).not.toHaveBeenCalled()
   })
 
-  it('a Storage not wired into a Docker service still lists files', async () => {
+  it('a Storage not wired into a Docker service and holding no container data lists files', async () => {
     useWorkflow.setState({ workflow: { slug: 'wf', nodes: [], edges: [] } as unknown as Workflow })
+    vi.mocked(client.api.storageVolume).mockRejectedValue(new client.ApiError(404, 'no volume'))
     vi.mocked(client.listStorage).mockResolvedValue(listing([file('a.bin', 'other')]))
     render(<StorageBody nodeId="st" managed />)
     expect(await screen.findByText('a.bin')).toBeInTheDocument()
-    expect(client.api.storageVolume).not.toHaveBeenCalled()
+  })
+
+  it('a Storage unwired from Docker that still holds its data shows it, with Delete data, then its files', async () => {
+    useWorkflow.setState({ workflow: { slug: 'wf', nodes: [], edges: [] } as unknown as Workflow })
+    vi.mocked(client.api.storageVolume).mockResolvedValue({ bytes: 5 * MB, cap_bytes: 10 * MB, used_by: null })
+    vi.mocked(client.listStorage).mockResolvedValue(listing([]))
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    render(<StorageBody nodeId="st" managed />)
+    expect(await screen.findByText('Not used by a Docker service')).toBeInTheDocument()
+    expect(screen.getByText('5 MB of 10 MB')).toBeInTheDocument()
+    expect(client.listStorage).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Delete data' }))
+    await waitFor(() => expect(client.api.deleteStorageVolume).toHaveBeenCalledWith('wf', 'st'))
+    expect(await screen.findByRole('button', { name: 'All files' })).toBeInTheDocument()
+  })
+
+  it('measures again every minute while the run is live, and not after it ends', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      render(<StorageBody nodeId="st" managed />)
+      await screen.findByText('Used by Qdrant')
+      expect(client.api.storageVolume).toHaveBeenCalledTimes(1)
+      await act(() => vi.advanceTimersByTimeAsync(60_000))
+      expect(client.api.storageVolume).toHaveBeenCalledTimes(2)
+      act(() => useRun.setState({ status: 'serving' }))  // a status change measures at once, and the timer goes on
+      await waitFor(() => expect(client.api.storageVolume).toHaveBeenCalledTimes(3))
+      await act(() => vi.advanceTimersByTimeAsync(60_000))
+      expect(client.api.storageVolume).toHaveBeenCalledTimes(4)
+      act(() => useRun.setState({ status: 'completed' }))
+      await waitFor(() => expect(client.api.storageVolume).toHaveBeenCalledTimes(5))
+      await act(() => vi.advanceTimersByTimeAsync(180_000))
+      expect(client.api.storageVolume).toHaveBeenCalledTimes(5)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows Over its cap once a live measure passes it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      render(<StorageBody nodeId="st" managed />)
+      await screen.findByText('5 MB of 10 MB')
+      vi.mocked(client.api.storageVolume).mockResolvedValue({ bytes: 12 * MB, cap_bytes: 10 * MB, used_by: 'Qdrant' })
+      await act(() => vi.advanceTimersByTimeAsync(60_000))
+      expect(await screen.findByText('Over its cap')).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
