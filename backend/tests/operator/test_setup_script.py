@@ -281,8 +281,8 @@ def test_podman_step_adds_a_range_only_when_the_containers_user_has_none():
     assert "100000-165535" not in text
 
 
-OP_CHECK = r'''  if sudo -l -U "$OP_USER" 2>/dev/null | grep -qE "\\(([^):]*,)? *($CT_USER|ALL) *(,[^):]*)?( *:[^)]*)?\\)"; then'''
-OWNER_CHECK = r'''  if ! sudo -l -U "$OWNER" 2>/dev/null | grep -qE "\\($CT_USER( *:[^)]*)?\\).*$PODMAN_WRAPPER"; then'''
+OP_CHECK = r'''  if sudo -l -U "$OP_USER" 2>/dev/null | grep -E "\\(([^):]*,)? *($CT_USER|ALL) *(,[^):]*)?( *:[^)]*)?\\)" >/dev/null; then'''
+OWNER_CHECK = r'''  if ! sudo -l -U "$OWNER" 2>/dev/null | grep -E "\\($CT_USER( *:[^)]*)?\\).*$PODMAN_WRAPPER" >/dev/null; then'''
 
 
 def test_the_installed_sudo_rules_are_read_back_after_they_are_moved_into_place():
@@ -335,3 +335,24 @@ def test_readback_fails_when_the_owner_lacks_the_wrapper_rule_as_the_containers_
                     "    (harness-containers) NOPASSWD: /usr/bin/true\n"):
         r = run_readback(tmp_path, OP_FINE, listing)
         assert r.returncode != 0 and "someone has no sudo rule" in r.stderr, listing
+
+
+def test_readback_catches_an_operator_rule_early_in_a_long_listing(tmp_path):
+    # grep -q would exit at the first match; the listing's writer then dies of SIGPIPE and, under pipefail,
+    # the pipeline fails, so the check would pass. Reading the whole listing keeps it failing.
+    filler = "    (harness-operator) NOPASSWD: /usr/bin/kill\n" * 50000
+    r = run_readback(tmp_path, "    (harness-containers) ALL\n" + filler, WRAPPER_RULE)
+    assert r.returncode != 0 and "opuser has a sudo rule" in r.stderr, r.stderr
+    r = run_readback(tmp_path, OP_FINE, WRAPPER_RULE + filler)
+    assert r.returncode == 0, r.stderr
+
+
+def test_no_pipeline_in_the_script_ends_in_grep_q():
+    assert not [line for line in SCRIPT.read_text().splitlines() if "|" in line and "grep -q" in line]
+
+
+def test_the_podman_step_prints_how_to_remove_containers_left_under_the_operator():
+    text = SCRIPT.read_text()
+    hint = 'sudo -u $OP_USER podman rm -f --filter label=teamai.install'
+    done = text.index("# 10. What is left for the owner.")
+    assert hint in text[done:] and 'if [ "$WITH_PODMAN" -eq 1 ]' in text[done:text.index("cat <<DONE")]

@@ -237,7 +237,7 @@ install -d -o "$OWNER" -g "$OP_USER" -m 2750 "$OP_FILES"
 #    (the sudo rule in step 9), never with safe.directory, so nothing in a repo it wrote runs as
 #    the owner.
 install -d -o "$OP_USER" -g "$OP_USER" -m 2750 "$REPOS"
-if ! id -nG "$OWNER" | tr ' ' '\n' | grep -qx "$OP_USER"; then
+if ! id -nG "$OWNER" | tr ' ' '\n' | grep -x "$OP_USER" >/dev/null; then
   usermod -aG "$OP_USER" "$OWNER"
 fi
 if ! sudo -u "$OP_USER" -H git config --global --get user.name >/dev/null; then
@@ -306,15 +306,18 @@ chown root:root "$SUDOERS"
 
 # The installed rules, read back: the operator has no rule whose runas list holds $CT_USER or ALL; the owner has the wrapper as $CT_USER.
 if with_podman; then
-  if sudo -l -U "$OP_USER" 2>/dev/null | grep -qE "\\(([^):]*,)? *($CT_USER|ALL) *(,[^):]*)?( *:[^)]*)?\\)"; then
+  if sudo -l -U "$OP_USER" 2>/dev/null | grep -E "\\(([^):]*,)? *($CT_USER|ALL) *(,[^):]*)?( *:[^)]*)?\\)" >/dev/null; then
     echo "$OP_USER has a sudo rule that runs as $CT_USER: the containers user must not be reachable by it" >&2; exit 1
   fi
-  if ! sudo -l -U "$OWNER" 2>/dev/null | grep -qE "\\($CT_USER( *:[^)]*)?\\).*$PODMAN_WRAPPER"; then
+  if ! sudo -l -U "$OWNER" 2>/dev/null | grep -E "\\($CT_USER( *:[^)]*)?\\).*$PODMAN_WRAPPER" >/dev/null; then
     echo "$OWNER has no sudo rule to run $PODMAN_WRAPPER as $CT_USER" >&2; exit 1
   fi
 fi
 
 # 10. What is left for the owner.
+if [ "$WITH_PODMAN" -eq 1 ]; then
+  echo "Containers left under $OP_USER from before can be removed with: sudo -u $OP_USER podman rm -f --filter label=teamai.install"
+fi
 cat <<DONE
 Done. Add to $REPO/.env:
 
