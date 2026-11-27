@@ -541,3 +541,87 @@ def test_thumb_cannot_leave_the_folder(client):
     _make(client)
     assert client.get("/api/workflows/flow/storage/st/thumbs/nope.png").status_code == 404
     assert client.get("/api/workflows/flow/storage/st/thumbs/..%2F..%2Fetc%2Fpasswd").status_code == 404
+
+
+# --- a container's volume ---------------------------------------------------------
+
+@pytest.fixture
+def fake_podman(monkeypatch, tmp_path):
+    import sys
+    from pathlib import Path
+    from app.serving import volumes
+    state = tmp_path / "podman"
+    state.mkdir()
+    fake = str(Path(__file__).parent.parent / "nodes" / "fake_podman.py")
+    monkeypatch.setattr(volumes, "podman_argv", lambda args: [sys.executable, "-I", fake, str(state), *args])
+    return state
+
+
+def _with_volume(client, fake_podman, size=4096, wired=True, cap_gb=2):
+    from app.engine.graph import Edge, Node
+    wf = _make(client, [{**ST, "config": {"cap_gb": cap_gb}}])
+    slug = wf["slug"]
+    stored = client.app.state.workflow_store.load(slug)
+    stored.nodes.append(Node(id="dk", type="docker_service", title="Web",
+                             config={"image": "x", "ports": [], "volumes": [{"port": "data", "path": "/d"}]}))
+    if wired:
+        stored.edges.append(Edge(id="e", source="st", source_port="files", target="dk", target_port="data"))
+    client.app.state.workflow_store.save(stored)
+    name = client.app.state.volumes.make(slug, "st", "inst")
+    (fake_podman / f"{name}.volume").touch()
+    (fake_podman / f"{name}.size").write_text(str(size))
+    return slug, name
+
+
+def test_volume_status_reports_size_cap_and_user(client, fake_podman):
+    slug, _ = _with_volume(client, fake_podman)
+    r = client.get(f"/api/workflows/{slug}/storage/st/volume")
+    assert r.status_code == 200
+    assert r.json() == {"bytes": 4096, "cap_bytes": 2 * 1024 ** 3, "used_by": "Web"}
+    op = OperatorClient(client, slug)
+    assert op.get(f"/api/workflows/{slug}/storage/st/volume").status_code == 200
+
+
+def test_volume_status_without_a_user_or_a_measure(client, fake_podman):
+    slug, _ = _with_volume(client, fake_podman, wired=False)
+    (fake_podman / "fail-volume").touch()
+    assert client.get(f"/api/workflows/{slug}/storage/st/volume").json() == {
+        "bytes": None, "cap_bytes": 2 * 1024 ** 3, "used_by": None}
+
+
+def test_volume_status_is_404_without_an_entry(client, fake_podman):
+    _make(client)
+    assert client.get("/api/workflows/flow/storage/st/volume").status_code == 404
+
+
+def test_delete_data_is_owner_only_and_refused_while_live(client, fake_podman, monkeypatch):
+    slug, name = _with_volume(client, fake_podman)
+    url = f"/api/workflows/{slug}/storage/st/volume"
+    assert OperatorClient(client, slug).delete(url).status_code == 403
+    assert client.app.state.volumes.get(slug, "st") == name
+    with monkeypatch.context() as live:
+        live.setattr(client.app.state.run_manager, "live_by_slug", lambda: {slug: "r"})
+        r = client.delete(url)
+    assert r.status_code == 409 and r.json()["detail"] == "stop the operator and the run first"
+    assert client.app.state.volumes.get(slug, "st") == name
+    assert client.delete(url).status_code == 204
+    assert client.app.state.volumes.get(slug, "st") is None
+    assert not (fake_podman / f"{name}.volume").exists()
+
+
+def test_delete_data_keeps_the_entry_when_removal_fails(client, fake_podman):
+    slug, name = _with_volume(client, fake_podman)
+    (fake_podman / "fail-volume").touch()
+    r = client.delete(f"/api/workflows/{slug}/storage/st/volume")
+    assert r.status_code == 502 and "volume rm" in r.json()["detail"]
+    assert client.app.state.volumes.get(slug, "st") == name
+
+
+def test_delete_data_of_a_box_removed_from_the_canvas(client, fake_podman):
+    slug, name = _with_volume(client, fake_podman)
+    stored = client.app.state.workflow_store.load(slug)
+    stored.nodes = [n for n in stored.nodes if n.id != "st"]
+    stored.edges = []
+    client.app.state.workflow_store.save(stored)
+    assert client.delete(f"/api/workflows/{slug}/storage/st/volume").status_code == 204
+    assert client.app.state.volumes.get(slug, "st") is None

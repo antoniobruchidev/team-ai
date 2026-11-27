@@ -9,6 +9,8 @@ from app.api.identity import Principal, principal, require_owner, require_same_s
 from app.engine.boxes import agent_steps, box_agents
 from app.engine.codegate import canvas_id
 from app.engine.graph import ValidationIssue, Workflow, slugify, validate
+from app.engine.wiring import storage_wiring
+from app.serving import volumes as volumes_mod
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -84,9 +86,17 @@ LEFTOVER = "a deleted workflow with that name left its history; pick another nam
 
 
 def _refuse_leftover_storage(request: Request, slug: str) -> None:
-    store = request.app.state.workflow_store
-    if slug and not store._exists(slug) and os.path.lexists(request.app.state.settings.data_dir / "storage" / slug):
+    state = request.app.state
+    store = state.workflow_store
+    if slug and not store._exists(slug) and os.path.lexists(state.settings.data_dir / "storage" / slug):
         raise HTTPException(409, LEFTOVER)
+    if slug and _recorded_volumes(state, slug):
+        raise HTTPException(409, LEFTOVER)
+
+
+def _recorded_volumes(state, slug: str) -> dict[str, str]:
+    record = getattr(state, "volumes", None)
+    return record.for_slug(slug) if record is not None else {}
 
 
 def _result(wf: Workflow, issues) -> dict:
@@ -132,8 +142,9 @@ async def import_workflow(request: Request, p: Principal = Depends(principal)) -
         wf = request.app.state.workflow_store.add(wf)
     except ValueError as exc:
         raise HTTPException(422, str(exc))
-    if os.path.lexists(request.app.state.settings.data_dir / "storage" / wf.slug):
-        request.app.state.workflow_store.delete(wf.slug)  # never inherit a deleted workflow's files
+    if os.path.lexists(request.app.state.settings.data_dir / "storage" / wf.slug) or _recorded_volumes(
+            request.app.state, wf.slug):
+        request.app.state.workflow_store.delete(wf.slug)  # never inherit a deleted workflow's files or volumes
         raise HTTPException(409, LEFTOVER)
     await _approve_owner_code(request, wf, p)
     return wf.model_dump(mode="json")
@@ -247,6 +258,14 @@ async def delete_workflow(slug: str, request: Request) -> Response:
     state = request.app.state
     if state.operator.is_running(slug) or slug in state.run_manager.live_by_slug():
         raise HTTPException(409, "stop the operator and the run first")
+    if not state.workflow_store._exists(slug):
+        raise HTTPException(404, "workflow not found")
+    for node_id, name in _recorded_volumes(state, slug).items():
+        try:
+            await volumes_mod.remove_volume(name)
+        except volumes_mod.VolumeError as exc:
+            raise HTTPException(502, f"could not delete the data of Storage {node_id}: {exc}")
+        state.volumes.forget(slug, node_id)  # one by one: a later failure leaves only what is still there
     try:
         request.app.state.workflow_store.delete(slug)
     except FileNotFoundError:
@@ -290,6 +309,7 @@ async def _move_the_rest(state, old: str, new: str) -> list[str]:
             (base / old).rename(base / new)
 
     await step(f"storage files still under {old}", storage)
+    await step(f"volumes still recorded under {old}", lambda: state.volumes.rename_workflow(old, new))
     await step(f"tickets still name {old}", lambda: state.tickets.rename_workflow(old, new))
     await step(f"library versions still credit operator:{old}",
                lambda: state.library.rename_proposer(f"operator:{old}", f"operator:{new}"))
@@ -333,7 +353,7 @@ async def rename_workflow(slug: str, body: RenameRequest, request: Request) -> d
             raise HTTPException(409, "workflow already exists")
         if await state.run_store.slug_has_rows(new):
             raise HTTPException(409, "a deleted workflow with that name left its history; pick another name")
-        if os.path.lexists(state.settings.data_dir / "storage" / new):
+        if os.path.lexists(state.settings.data_dir / "storage" / new) or _recorded_volumes(state, new):
             raise HTTPException(409, "a deleted workflow with that name left its history; pick another name")
         wf = wf.model_copy(update={"slug": new, "name": name, "revision": wf.revision + 1})
         try:
@@ -349,3 +369,23 @@ async def rename_workflow(slug: str, body: RenameRequest, request: Request) -> d
         warnings = await _move_the_rest(state, slug, new)
         store.delete(slug)
     return {"workflow": wf.model_dump(mode="json"), "warnings": warnings}
+
+
+@router.get("/workflows/{slug}/volumes", dependencies=[Depends(require_owner)])
+async def list_volumes(slug: str, request: Request) -> list[dict]:
+    """Each container volume the workflow holds, for the delete confirmation: the Storage box's title
+    (its id when the box is gone) and the size, null when Podman cannot say."""
+    state = request.app.state
+    try:
+        wf = state.workflow_store.load(slug)
+    except (FileNotFoundError, ValueError):
+        raise HTTPException(404, "workflow not found")
+    titles = {n.id: n.title or n.id for n in wf.nodes}
+    rows = []
+    for node_id, name in _recorded_volumes(state, slug).items():
+        try:
+            size = await volumes_mod.volume_bytes(name)
+        except volumes_mod.VolumeError:
+            size = None
+        rows.append({"node_id": node_id, "title": titles.get(node_id, node_id), "bytes": size})
+    return rows
