@@ -214,6 +214,15 @@ export const api = {
   workflowWaiting: (slug: string) => request<{ nodes: string[] }>('GET', `/api/workflows/${enc(slug)}/waiting`),
   createWorkflow: (name: string) => request<Workflow>('POST', '/api/workflows', { name }),
   importWorkflow: (doc: unknown) => request<Workflow>('POST', '/api/workflows/import', doc),
+  /** The container data that goes with the workflow: one row per Storage wired into a Docker service. */
+  workflowVolumes: (slug: string) =>
+    request<{ node_id: string; title: string; bytes: number | null }[]>('GET', `/api/workflows/${enc(slug)}/volumes`),
+  /** A Storage's container volume; 404 until its first run made one. */
+  storageVolume: (slug: string, nodeId: string) =>
+    request<{ bytes: number | null; cap_bytes: number; used_by: string | null }>(
+      'GET', `/api/workflows/${enc(slug)}/storage/${enc(nodeId)}/volume`),
+  deleteStorageVolume: (slug: string, nodeId: string) =>
+    request<void>('DELETE', `/api/workflows/${enc(slug)}/storage/${enc(nodeId)}/volume`),
   deleteWorkflow: (slug: string) => request<void>('DELETE', `/api/workflows/${enc(slug)}`),
   renameWorkflow: (slug: string, name: string) =>
     request<{ workflow: Workflow; warnings: string[] }>('POST', `/api/workflows/${enc(slug)}/rename`, { name }),

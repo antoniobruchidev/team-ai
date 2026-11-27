@@ -6,6 +6,7 @@ import StorageBody from '../components/storage/StorageBody'
 import StorageView from '../components/storage/StorageView'
 import { useRun } from '../store/run'
 import { useWorkflow } from '../store/workflow'
+import { useToasts } from '../store/toasts'
 import type { StorageFile, Workflow } from '../types'
 
 vi.mock('../api/client', async (importOriginal) => {
@@ -165,5 +166,84 @@ describe('StorageBody', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'All files' }))
     expect(await screen.findAllByText('a.bin')).toHaveLength(1)
     expect(screen.getByRole('searchbox', { name: 'Filter files' })).toBeInTheDocument()
+  })
+})
+
+describe('StorageBody wired into a Docker service', () => {
+  const MB = 1024 * 1024
+  const wired = () =>
+    useWorkflow.setState({
+      workflow: {
+        slug: 'wf',
+        nodes: [
+          { id: 'st', type: 'storage', title: 'Data', config: {} },
+          { id: 'qd', type: 'docker_service', title: 'Qdrant', config: {} },
+        ],
+        edges: [{ id: 'e', source: 'st', source_port: 'folder', target: 'qd', target_port: 'data', kind: 'data', back: false }],
+      } as unknown as Workflow,
+    })
+  beforeEach(() => {
+    wired()
+    useRun.setState({ status: 'running' })
+    useToasts.setState({ items: [] })
+    vi.spyOn(client.api, 'storageVolume').mockResolvedValue({ bytes: 5 * MB, cap_bytes: 10 * MB, used_by: 'Qdrant' })
+    vi.spyOn(client.api, 'deleteStorageVolume').mockResolvedValue(undefined)
+  })
+
+  it('shows Used by, the size of the cap, and no file list or All files', async () => {
+    render(<StorageBody nodeId="st" managed />)
+    expect(await screen.findByText('Used by Qdrant')).toBeInTheDocument()
+    expect(screen.getByText('5 MB of 10 MB')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'All files' })).toBeNull()
+    expect(client.listStorage).not.toHaveBeenCalled()
+  })
+
+  it('says Over its cap with storage-over when the size passes the cap', async () => {
+    vi.mocked(client.api.storageVolume).mockResolvedValue({ bytes: 12 * MB, cap_bytes: 10 * MB, used_by: 'Qdrant' })
+    render(<StorageBody nodeId="st" managed />)
+    const over = await screen.findByText('Over its cap')
+    expect(over).toHaveClass('storage-over')
+  })
+
+  it('before the first run: Used by the node title, No data yet, no Delete data', async () => {
+    vi.mocked(client.api.storageVolume).mockRejectedValue(new client.ApiError(404, 'no volume'))
+    render(<StorageBody nodeId="st" managed />)
+    expect(await screen.findByText('Used by Qdrant')).toBeInTheDocument()
+    expect(screen.getByText('No data yet')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Delete data' })).toBeNull()
+  })
+
+  it('refreshes the size when the run ends', async () => {
+    render(<StorageBody nodeId="st" managed />)
+    await screen.findByText('Used by Qdrant')
+    act(() => useRun.setState({ status: 'completed' }))
+    await waitFor(() => expect(client.api.storageVolume).toHaveBeenCalledTimes(2))
+  })
+
+  it('Delete data asks with the size and deletes only on yes', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    render(<StorageBody nodeId="st" managed />)
+    const btn = await screen.findByRole('button', { name: 'Delete data' })
+    await userEvent.click(btn)
+    expect(confirm).toHaveBeenCalledWith('Delete the data of this Storage (5 MB)? It cannot be undone.')
+    expect(client.api.deleteStorageVolume).not.toHaveBeenCalled()
+    await userEvent.click(btn)
+    await waitFor(() => expect(client.api.deleteStorageVolume).toHaveBeenCalledWith('wf', 'st'))
+  })
+
+  it('a 409 toasts that the run and the operator must stop first', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    vi.mocked(client.api.deleteStorageVolume).mockRejectedValue(new client.ApiError(409, 'live'))
+    render(<StorageBody nodeId="st" managed />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete data' }))
+    await waitFor(() => expect(useToasts.getState().items.map((t) => t.text)).toContain('Stop the run and the operator first'))
+  })
+
+  it('a Storage not wired into a Docker service still lists files', async () => {
+    useWorkflow.setState({ workflow: { slug: 'wf', nodes: [], edges: [] } as unknown as Workflow })
+    vi.mocked(client.listStorage).mockResolvedValue(listing([file('a.bin', 'other')]))
+    render(<StorageBody nodeId="st" managed />)
+    expect(await screen.findByText('a.bin')).toBeInTheDocument()
+    expect(client.api.storageVolume).not.toHaveBeenCalled()
   })
 })

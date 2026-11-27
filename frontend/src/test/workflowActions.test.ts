@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
-  return { ...actual, api: { createWorkflow: vi.fn(), importWorkflow: vi.fn(), workflows: vi.fn(), deleteWorkflow: vi.fn(), renameWorkflow: vi.fn() } }
+  return { ...actual, api: { createWorkflow: vi.fn(), importWorkflow: vi.fn(), workflows: vi.fn(), deleteWorkflow: vi.fn(), renameWorkflow: vi.fn(), workflowVolumes: vi.fn() } }
 })
 
 import { ApiError, api } from '../api/client'
@@ -29,6 +29,7 @@ const toasts = () => useToasts.getState().items.map((t) => t.text)
 beforeEach(() => {
   vi.mocked(api.deleteWorkflow).mockReset()
   vi.mocked(api.renameWorkflow).mockReset()
+  vi.mocked(api.workflowVolumes).mockReset().mockResolvedValue([])
   vi.spyOn(nav, 'go').mockImplementation(() => {})
   useToasts.setState({ items: [] })
 })
@@ -113,6 +114,30 @@ describe('workflow actions', () => {
     expect(confirm).toHaveBeenCalledWith('Delete "GONE"? This cannot be undone.')
     expect(api.deleteWorkflow).toHaveBeenCalledWith('gone')
     expect(nav.go).toHaveBeenCalledWith('/?workflow=newest')
+  })
+
+  it('Delete lists the volumes that go with the workflow', async () => {
+    vi.mocked(api.workflows).mockResolvedValue([row('gone'), row('other')])
+    vi.mocked(api.workflowVolumes).mockResolvedValue([
+      { node_id: 'a', title: 'Qdrant data', bytes: 5 * 1024 * 1024 },
+      { node_id: 'b', title: 'Cache', bytes: null },
+    ])
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await deleteWorkflow('gone')
+    const q = confirm.mock.calls[0][0]
+    expect(q).toContain('Delete "GONE"?')
+    expect(q).toContain('Qdrant data (5 MB)')
+    expect(q).toContain('Cache (no data yet)')
+    expect(q).toContain('goes too')
+    expect(api.deleteWorkflow).toHaveBeenCalledWith('gone')
+  })
+
+  it('Delete toasts the server message when a volume cannot be removed', async () => {
+    vi.mocked(api.workflows).mockResolvedValue([row('gone')])
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    vi.mocked(api.deleteWorkflow).mockRejectedValue(new ApiError(502, 'could not delete the data of Storage a: busy'))
+    await deleteWorkflow('gone')
+    expect(toasts()).toEqual(['could not delete the data of Storage a: busy'])
   })
 
   it('Delete of a copy of an example says the example comes back, and reopens it', async () => {

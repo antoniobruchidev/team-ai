@@ -8,6 +8,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Added
 
+- A Docker service node can keep its data: wire a Storage node into it and the data stays across restarts until you delete it.
 - Say "start gestures" on the phone to work the desktop canvas with your hands
   in front of the webcam: pinch to select, pinch twice to open, pinch and move
   to drag, pinch with both hands to zoom. "Stop gestures", or Stop on the
