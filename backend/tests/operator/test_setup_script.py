@@ -209,9 +209,12 @@ def test_a_failed_codex_copy_leaves_no_staging_dir(tmp_path):
     assert not (home / ".local" / "lib" / "codex").exists()
 
 
-def test_print_sudoers_with_podman_lists_the_wrapper(tmp_path):
+def test_print_sudoers_with_podman_grants_the_wrapper_as_the_containers_user_only(tmp_path):
+    lines = print_sudoers("--podman").splitlines()
+    assert "someone ALL=(harness-containers) NOPASSWD: /usr/local/libexec/teamai-podman" in lines
+    assert not any("(harness-operator)" in l and "teamai-podman" in l for l in lines)
     out = print_sudoers("--podman")
-    assert "someone ALL=(harness-operator) NOPASSWD: /usr/local/libexec/teamai-podman" in out.splitlines()
+    assert "someone ALL=(harness-containers) NOPASSWD: /usr/local/libexec/teamai-podman" in out.splitlines()
     assert "podman" not in print_sudoers(root=tmp_path)  # an empty root: no wrapper installed
 
 
@@ -223,7 +226,7 @@ def test_rerun_without_podman_keeps_its_rule_while_the_wrapper_exists(tmp_path):
                        capture_output=True, text=True, timeout=30,
                        env={"PATH": "/usr/bin:/bin", "SETUP_OPERATOR_TEST_ROOT": str(tmp_path)})
     assert r.returncode == 0, r.stderr
-    assert "someone ALL=(harness-operator) NOPASSWD: /usr/local/libexec/teamai-podman" in r.stdout.splitlines()
+    assert "someone ALL=(harness-containers) NOPASSWD: /usr/local/libexec/teamai-podman" in r.stdout.splitlines()
 
 
 def test_podman_wrapper_sets_the_runtime_dir_and_execs_podman():
@@ -261,7 +264,24 @@ def test_subid_range_with_no_files_starts_at_100000(tmp_path):
     assert next_subid_start(tmp_path) == "100000"
 
 
-def test_podman_step_adds_a_range_only_when_the_operator_has_none():
+def test_podman_step_makes_the_containers_user_with_its_own_range_and_linger():
+    text = SCRIPT.read_text()
+    assert "CT_USER=harness-containers" in text
+    assert "CT_HOME=/var/lib/harness-containers" in text
+    # its own subuid/subgid range (never the operator's), lingering, home 700
+    for needle in ('usermod --add-subuids "$SUB_START-$SUB_END" "$CT_USER"',
+                   'usermod --add-subgids "$SUB_START-$SUB_END" "$CT_USER"',
+                   'loginctl enable-linger "$CT_USER"',
+                   'install -d -o "$CT_USER" -g "$CT_USER" -m 700 "$CT_HOME"'):
+        assert needle in text
+
+
+def test_podman_step_adds_a_range_only_when_the_containers_user_has_none():
     text = _block("# 3d.", "# 3c.")
-    assert 'grep -q "^$OP_USER:" /etc/subuid' in text and 'grep -q "^$OP_USER:" /etc/subgid' in text
+    assert 'grep -q "^$CT_USER:" /etc/subuid' in text and 'grep -q "^$CT_USER:" /etc/subgid' in text
+    assert "$OP_USER" not in text
     assert "100000-165535" not in text
+
+
+def test_the_operator_cannot_run_the_wrapper_as_the_containers_user_is_self_checked():
+    assert 'sudo -u "$OP_USER" sudo -n -u "$CT_USER" true' in SCRIPT.read_text()

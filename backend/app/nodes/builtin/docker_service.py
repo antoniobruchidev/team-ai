@@ -24,7 +24,7 @@ from app.nodes.base import NodeError, NodeType, Port, exposed_text
 from app.nodes.builtin.service_common import POLL_S, TAIL_CHARS, Output, accepts, exposed_port_problems
 from app.operator.agents.server_proc import free_port
 from app.serving import podman
-from app.serving.podman import OPERATOR_USER, SETUP_HINT, ContainerSpec, podman_argv, podman_problem, run_args
+from app.serving.podman import CONTAINERS_USER, SETUP_HINT, ContainerSpec, podman_argv, podman_problem, run_args
 from app.serving.proxy import Exposure
 
 log = logging.getLogger(__name__)
@@ -47,7 +47,7 @@ async def podman_status(*, fresh: bool = False) -> str | None:
     global _podman_status
     if fresh or _podman_status is _UNCHECKED:
         if not os.path.exists(podman.WRAPPER):
-            why = f"rootless Podman is not set up for {OPERATOR_USER}; {SETUP_HINT}"
+            why = f"rootless Podman is not set up for {CONTAINERS_USER}; {SETUP_HINT}"
         else:
             try:
                 why = await podman_problem()

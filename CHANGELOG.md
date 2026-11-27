@@ -76,6 +76,8 @@ Notable changes to TeamAI, in plain language. The format follows
 - The Settings window uses most of the screen, and a destination's name,
   address and secret sit on their own labelled lines, with Show to check the
   secret you pasted.
+- Docker containers run as their own user, harness-containers, which the Operator
+  cannot reach. Re-run sudo scripts/setup-operator-user.sh --podman once.
 
 ### Security
 

@@ -37,8 +37,8 @@ def test_run_args_names_the_container_and_passes_env():
     assert ["-e", "MODE=live"] == args[args.index("-e"):args.index("-e") + 2]
 
 
-def test_podman_argv_goes_through_the_wrapper_as_the_operator_user():
-    assert podman_argv(["ps"]) == ["sudo", "-n", "-u", "harness-operator", "--", podman.WRAPPER, "ps"]
+def test_podman_argv_goes_through_the_wrapper_as_the_containers_user():
+    assert podman_argv(["ps"]) == ["sudo", "-n", "-u", "harness-containers", "--", podman.WRAPPER, "ps"]
     assert WRAPPER == "/usr/local/libexec/teamai-podman"  # the real one (tests point podman.WRAPPER away)
 
 

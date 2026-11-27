@@ -15,15 +15,19 @@
 # (root's: the native binary finds bwrap and rg beside itself, and needs no Node), and
 # $OP_HOME/.local/bin/codex is a small wrapper script that runs it. sudo keeps, for Codex, the
 # variables its harness MCP server reads and the pane's app-server token (never a ChatGPT token).
-# --podman sets up rootless Podman for the operator (a subuid/subgid range of 65536, linger, the
-# wrapper scripts/teamai-podman at /usr/local/libexec/teamai-podman, and its sudo rule); refused without
-# /usr/bin/podman. A re-run without it keeps the rule while the wrapper is installed.
+# --podman sets up rootless Podman under its own system user, harness-containers, which the operator
+# cannot reach (the user, a subuid/subgid range of 65536 of its own, linger, the wrapper
+# scripts/teamai-podman at /usr/local/libexec/teamai-podman, and the owner's sudo rule to run it as
+# that user); refused without /usr/bin/podman. A re-run without it keeps the rule while the wrapper
+# is installed.
 # --print-sudoers without root cannot see into the operator's home: pass --opencode or --codex there
 # to print that rule. (SETUP_OPERATOR_TEST_ROOT is read only by the tests, to find that file.)
 set -euo pipefail
 
 OP_USER=harness-operator
 OP_HOME=/var/lib/harness-operator
+CT_USER=harness-containers
+CT_HOME=/var/lib/harness-containers
 OP_FILES=/var/lib/harness/operator
 REPOS=/var/lib/harness/repos
 SUDOERS=/etc/sudoers.d/harness-operator
@@ -120,7 +124,7 @@ sudoers_text() {
   if with_codex; then cmds="$cmds, $OP_HOME/.local/bin/codex"; fi
   echo "$OWNER ALL=($OP_USER) NOPASSWD: $cmds"
   echo "$OWNER ALL=($OP_USER) NOPASSWD: ${UPLOAD_PACK:-$upload_pack}"
-  if with_podman; then echo "$OWNER ALL=($OP_USER) NOPASSWD: $PODMAN_WRAPPER"; fi
+  if with_podman; then echo "$OWNER ALL=($CT_USER) NOPASSWD: $PODMAN_WRAPPER"; fi
   if with_opencode; then
     echo "Defaults!$OP_HOME/.local/bin/opencode env_keep += \"OPENCODE_PASSWORD OPENCODE_CONFIG_CONTENT XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME\""
   fi
@@ -171,14 +175,19 @@ if [ -n "$OPENCODE_SRC" ]; then
   install -o "$OP_USER" -g "$OP_USER" -m 755 "$OC_SRC" "$OP_HOME/.local/bin/opencode"
 fi
 
-# 3d. Optional: rootless Podman for service nodes. A subuid/subgid range (none by default for a system
-#     user), linger (so its /run/user/<uid> exists with no login), and the root-owned wrapper.
+# 3d. Optional: rootless Podman for service nodes, as its own user (never the operator's). A subuid/subgid
+#     range (none by default for a system user), linger (so its /run/user/<uid> exists with no login),
+#     and the root-owned wrapper.
 if [ "$WITH_PODMAN" -eq 1 ]; then
   [ -x /usr/bin/podman ] || { echo "no /usr/bin/podman: install podman and re-run with --podman" >&2; exit 1; }
   SUB_START="$(next_subid_start)"; SUB_END=$((SUB_START + 65535))
-  if ! grep -q "^$OP_USER:" /etc/subuid 2>/dev/null; then usermod --add-subuids "$SUB_START-$SUB_END" "$OP_USER"; fi
-  if ! grep -q "^$OP_USER:" /etc/subgid 2>/dev/null; then usermod --add-subgids "$SUB_START-$SUB_END" "$OP_USER"; fi
-  loginctl enable-linger "$OP_USER"
+  if ! id "$CT_USER" >/dev/null 2>&1; then
+    useradd --system --home-dir "$CT_HOME" --create-home --shell /usr/sbin/nologin "$CT_USER"
+  fi
+  install -d -o "$CT_USER" -g "$CT_USER" -m 700 "$CT_HOME"
+  if ! grep -q "^$CT_USER:" /etc/subuid 2>/dev/null; then usermod --add-subuids "$SUB_START-$SUB_END" "$CT_USER"; fi
+  if ! grep -q "^$CT_USER:" /etc/subgid 2>/dev/null; then usermod --add-subgids "$SUB_START-$SUB_END" "$CT_USER"; fi
+  loginctl enable-linger "$CT_USER"
   install -d -o root -g root -m 755 "$(dirname "$PODMAN_WRAPPER")"
   install -o root -g root -m 755 "$REPO/scripts/teamai-podman" "$PODMAN_WRAPPER"
 fi
@@ -283,6 +292,13 @@ if sudo -u "$OWNER" -g "$OP_USER" test -x "$OP_HOME"; then
 fi
 if ! sudo -u "$OWNER" -g "$OP_USER" test -x "$REPOS" || ! sudo -u "$OWNER" -g "$OP_USER" test -r "$REPOS"; then
   echo "$OWNER cannot read $REPOS" >&2; exit 1
+fi
+
+# The operator cannot reach the containers user (the sudo rule is the owner's alone).
+if id "$CT_USER" >/dev/null 2>&1 && with_podman; then
+  if sudo -u "$OP_USER" sudo -n -u "$CT_USER" true >/dev/null 2>&1; then
+    echo "$OP_USER can run commands as $CT_USER" >&2; exit 1
+  fi
 fi
 
 # 9. The sudo rules, validated before they are moved into place (sudo skips dot files, so the
