@@ -11,9 +11,11 @@ made under that name is neither removed nor exited, else 1. `run -d` keeps the v
 in <name>.vols, one per line; `ps -a --filter volume=NAME --format {{.Names}}` prints, one per line, every
 container with NAME there that rm -f has not removed (exited ones too, as -a lists them). fail-ps makes ps exit 125.
 Volumes: `volume create` makes <name>.volume, `volume exists` is exit 0/1 on it, `volume rm` removes it (exit 1,
-"no such volume", when absent), `system df -v --format json` prints {"Volumes": [{"VolumeName", "Size"}]} for each
-<name>.volume, Size read from <name>.size (an int; 0 without it). fail-volume makes every volume call and
-system df exit 125.
+"no such volume", when absent), `volume inspect --format {{.Mountpoint}} <name>` prints STATE_DIR/<name>.mnt (exit
+125, "no such volume", when absent), `unshare du -sb <mountpoint>` prints "<size>\t<mountpoint>", size read from
+<name>.size (an int; 0 without it), or du-out's text when that file exists. fail-volume makes every volume call and
+unshare exit 125. Any other command (e.g. `system df`, which Podman 5.7 refuses with -v and --format) exits 125, so a
+wrong contract fails the tests.
 """
 import json
 import os
@@ -128,7 +130,7 @@ elif args[:2] == ["rm", "-f"]:
     except FileNotFoundError:
         pass
     open(path(name + ".removed"), "w").close()
-elif args[:1] == ["volume"] or args[:2] == ["system", "df"]:
+elif args[:1] == ["volume"] or args[:3] == ["unshare", "du", "-sb"]:
     if os.path.exists(path("fail-volume")):
         sys.stderr.write("Error: the volume store is broken\n")
         sys.exit(125)
@@ -141,17 +143,21 @@ elif args[:1] == ["volume"] or args[:2] == ["system", "df"]:
             sys.stderr.write(f"Error: no such volume {args[2]}\n")
             sys.exit(1)
         os.remove(path(args[2] + ".volume"))
-    elif args[:2] == ["system", "df"]:
-        vols = []
-        for f in sorted(os.listdir(state)):
-            if f.endswith(".volume"):
-                n = f[:-len(".volume")]
-                try:
-                    size = int(open(path(n + ".size")).read())
-                except FileNotFoundError:
-                    size = 0
-                vols.append({"VolumeName": n, "Size": size})
-        print(json.dumps({"Volumes": vols}))
+    elif args[:4] == ["volume", "inspect", "--format", "{{.Mountpoint}}"] and len(args) == 5:
+        if not os.path.exists(path(args[4] + ".volume")):
+            sys.stderr.write(f"Error: no such volume {args[4]}\n")
+            sys.exit(125)
+        print(path(args[4] + ".mnt"))
+    elif args[:3] == ["unshare", "du", "-sb"] and len(args) == 4 and args[3].endswith(".mnt"):
+        if os.path.exists(path("du-out")):
+            print(open(path("du-out")).read(), end="")
+        else:
+            name = os.path.basename(args[3])[:-len(".mnt")]
+            try:
+                size = int(open(path(name + ".size")).read())
+            except FileNotFoundError:
+                size = 0
+            print(f"{size}\t{args[3]}")
     else:
         sys.stderr.write(f"fake podman: unknown command {args}\n")
         sys.exit(125)

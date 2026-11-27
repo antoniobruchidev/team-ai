@@ -4,7 +4,6 @@ Nothing here prunes or force-removes: `volume rm` without -f refuses a volume a 
 """
 import asyncio
 import contextlib
-import json
 
 from app.serving.podman import podman_argv
 
@@ -68,17 +67,23 @@ async def volume_exists(name: str) -> bool:
 
 
 async def volume_bytes(name: str) -> int:
-    args = ["system", "df", "-v", "--format", "json"]
+    """Bytes in the volume: its mountpoint from `volume inspect`, then `du -sb` inside the containers user's
+    user namespace (`podman unshare`), where every file the containers wrote is readable."""
+    args = ["volume", "inspect", "--format", "{{.Mountpoint}}", name]
     code, out, err = await _run(args)
     if code != 0:
         raise _failed(args, code, err)
-    try:
-        for entry in json.loads(out).get("Volumes") or []:
-            if entry.get("VolumeName") == name:
-                return int(entry["Size"])
-    except (ValueError, KeyError, TypeError, AttributeError) as e:
-        raise VolumeError(f"podman system df gave output that is not understood ({type(e).__name__})") from e
-    raise VolumeError(f"podman system df does not list the volume {name}")
+    mount = out.strip()
+    if not mount.startswith("/"):
+        raise VolumeError(f"podman volume inspect gave no mountpoint for the volume {name}")
+    args = ["unshare", "du", "-sb", mount]
+    code, out, err = await _run(args)
+    if code != 0:
+        raise _failed(args, code, err)
+    first = out.split()[:1]
+    if not first or not first[0].isdigit():
+        raise VolumeError(f"podman unshare du gave output that is not understood{_tail(out)}")
+    return int(first[0])
 
 
 async def remove_volume(name: str) -> None:

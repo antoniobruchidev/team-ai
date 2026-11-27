@@ -865,7 +865,7 @@ async def _logs(m, run_id, level="warning"):
 
 
 async def _size_checks(fake):
-    return len([c for c in _calls(fake) if c[:2] == ["system", "df"]])
+    return len([c for c in _calls(fake) if c[:2] == ["unshare", "du"]])
 
 
 async def _ticks(fake, n):

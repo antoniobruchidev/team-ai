@@ -30,8 +30,12 @@ async def test_create_exists_size_remove_go_through_the_wrapper(fake_volumes):
     assert await volume_exists("v2") is False
     (fake_volumes / "v1.size").write_text("12345")
     assert await volume_bytes("v1") == 12345
-    with pytest.raises(VolumeError):
+    mount = str(fake_volumes / "v1.mnt")
+    assert _calls(fake_volumes)[-2:] == [["volume", "inspect", "--format", "{{.Mountpoint}}", "v1"],
+                                         ["unshare", "du", "-sb", mount]]
+    with pytest.raises(VolumeError, match="volume inspect"):
         await volume_bytes("v2")
+    assert _calls(fake_volumes)[-1][:2] == ["volume", "inspect"]  # no du for a volume that is not there
     await remove_volume("v1")
     assert _calls(fake_volumes)[-1] == ["volume", "rm", "v1"]
     await remove_volume("v1")  # already gone: not an error
@@ -46,8 +50,21 @@ async def test_a_failing_call_is_a_volume_error_naming_it(fake_volumes):
         await volume_exists("v1")
     with pytest.raises(VolumeError, match="volume rm"):
         await remove_volume("v1")
-    with pytest.raises(VolumeError, match="system df"):
+    with pytest.raises(VolumeError, match="volume inspect"):
         await volume_bytes("v1")
+
+
+async def test_du_output_that_is_not_a_number_is_a_volume_error(fake_volumes):
+    await create_volume("v1", {})
+    (fake_volumes / "du-out").write_text("du: cannot read\n")
+    with pytest.raises(VolumeError, match="du"):
+        await volume_bytes("v1")
+
+
+async def test_the_fake_refuses_a_contract_podman_5_rejects(fake_volumes):
+    # Podman 5.7 refuses `system df -v --format json`; the fake must not answer it either.
+    code, _, err = await volumes._run(["system", "df", "-v", "--format", "json"])
+    assert code == 125 and "unknown command" in err
 
 
 async def test_a_missing_wrapper_is_a_volume_error(tmp_path, monkeypatch):
