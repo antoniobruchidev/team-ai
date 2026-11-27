@@ -256,20 +256,20 @@ async def sync_box_files(state, slug: str, wf: Workflow | None) -> None:
 @router.delete("/workflows/{slug}", status_code=204, dependencies=[Depends(require_owner)])
 async def delete_workflow(slug: str, request: Request) -> Response:
     state = request.app.state
-    if state.operator.is_running(slug) or slug in state.run_manager.live_by_slug():
-        raise HTTPException(409, "stop the operator and the run first")
-    if not state.workflow_store._exists(slug):
-        raise HTTPException(404, "workflow not found")
-    for node_id, name in _recorded_volumes(state, slug).items():
+    async with state.operator.lock(slug):
+        _refuse_live(state, slug)
+        if not state.workflow_store._exists(slug):
+            raise HTTPException(404, "workflow not found")
+        for node_id, name in _recorded_volumes(state, slug).items():
+            try:
+                await volumes_mod.remove_volume(name)
+            except volumes_mod.VolumeError as exc:
+                raise HTTPException(502, f"could not delete the data of Storage {node_id}: {exc}")
+            state.volumes.forget(slug, node_id)  # one by one: a later failure leaves only what is still there
         try:
-            await volumes_mod.remove_volume(name)
-        except volumes_mod.VolumeError as exc:
-            raise HTTPException(502, f"could not delete the data of Storage {node_id}: {exc}")
-        state.volumes.forget(slug, node_id)  # one by one: a later failure leaves only what is still there
-    try:
-        request.app.state.workflow_store.delete(slug)
-    except FileNotFoundError:
-        raise HTTPException(404, "workflow not found")
+            request.app.state.workflow_store.delete(slug)
+        except FileNotFoundError:
+            raise HTTPException(404, "workflow not found")
     async with state.webhooks_lock:
         for name in await state.run_store.webhooks_delete_workflow(slug):
             state.webhook_secrets.delete(name)
@@ -309,7 +309,6 @@ async def _move_the_rest(state, old: str, new: str) -> list[str]:
             (base / old).rename(base / new)
 
     await step(f"storage files still under {old}", storage)
-    await step(f"volumes still recorded under {old}", lambda: state.volumes.rename_workflow(old, new))
     await step(f"tickets still name {old}", lambda: state.tickets.rename_workflow(old, new))
     await step(f"library versions still credit operator:{old}",
                lambda: state.library.rename_proposer(f"operator:{old}", f"operator:{new}"))
@@ -361,9 +360,19 @@ async def rename_workflow(slug: str, body: RenameRequest, request: Request) -> d
         except FileExistsError:
             raise HTTPException(409, "workflow already exists")
         try:
+            state.volumes.rename_workflow(slug, new)  # the container data moves with the workflow or not at all
+        except Exception:
+            log.exception("rename %s -> %s: the volume record could not be moved", slug, new)
+            store.delete(new)
+            raise HTTPException(500, "rename failed; the container data could not be moved, nothing was renamed")
+        try:
             await state.run_store.rename_workflow(slug, new)
         except Exception:
             log.exception("rename %s -> %s: the database step failed", slug, new)
+            try:
+                state.volumes.rename_workflow(new, slug)
+            except Exception:
+                log.exception("rename %s -> %s: the volume record could not be moved back", slug, new)
             store.delete(new)
             raise HTTPException(500, "rename failed; nothing was renamed")
         warnings = await _move_the_rest(state, slug, new)

@@ -317,17 +317,34 @@ def test_rename_to_a_slug_with_leftover_volumes_is_refused(api):
     assert list(api.app.state.volumes.for_slug("new")) == ["s1"]
 
 
-def test_rename_reports_a_failed_volume_step_as_a_warning(api, monkeypatch):
+def test_a_record_write_failure_refuses_the_rename(api, monkeypatch):
     _wf(api, "Old")
-    api.app.state.volumes.make("old", "s1", "inst")
+    rec = api.app.state.volumes
+    rec.make("old", "s1", "inst")
 
     def boom(old, new):
-        raise ValueError("boom")
+        raise OSError("disk full")
 
-    monkeypatch.setattr(api.app.state.volumes, "rename_workflow", boom)
+    monkeypatch.setattr(rec, "rename_workflow", boom)
     r = _rename(api, "old", "New")
-    assert r.status_code == 200
-    assert r.json()["warnings"] == ["volumes still recorded under old"]
+    assert r.status_code == 500
+    assert api.get("/api/workflows/old").status_code == 200
+    assert api.get("/api/workflows/new").status_code == 404
+    assert list(rec.for_slug("old")) == ["s1"] and rec.for_slug("new") == {}
+
+
+def test_a_later_failure_rolls_the_record_back(api, monkeypatch):
+    _wf(api, "Old")
+    rec = api.app.state.volumes
+    name = rec.make("old", "s1", "inst")
+
+    async def boom(old, new):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(api.app.state.run_store, "rename_workflow", boom)
+    assert _rename(api, "old", "New").status_code == 500
+    assert rec.get("old", "s1") == name and rec.for_slug("new") == {}
+    assert api.get("/api/workflows/old").status_code == 200
 
 
 def test_delete_removes_volumes_then_the_workflow(api, fake_podman):
@@ -363,7 +380,7 @@ def test_delete_is_refused_and_nothing_goes_when_a_volume_cannot_be_removed(api,
     assert list(rec.for_slug("flow")) == ["s1"]
 
 
-def test_delete_forgets_the_volumes_removed_before_a_failure(api, fake_podman):
+def test_delete_forgets_the_volumes_removed_before_a_failure(api, fake_podman, monkeypatch):
     _wf(api)
     rec = api.app.state.volumes
     rec.make("flow", "a", "inst")
@@ -380,12 +397,8 @@ def test_delete_forgets_the_volumes_removed_before_a_failure(api, fake_podman):
             raise vol.VolumeError("podman volume rm failed (exit 125)")
         await orig(name)
 
-    import app.api.workflows as wfapi
-    wfapi.volumes_mod.remove_volume = flaky
-    try:
-        r = api.delete("/api/workflows/flow")
-    finally:
-        wfapi.volumes_mod.remove_volume = orig
+    monkeypatch.setattr(vol, "remove_volume", flaky)
+    r = api.delete("/api/workflows/flow")
     assert r.status_code == 502
     assert list(real.for_slug("flow")) == ["b"]
     assert api.get("/api/workflows/flow").status_code == 200
@@ -425,3 +438,11 @@ def test_volumes_list_is_owner_only_and_empty_without_entries(api):
     op = {"Authorization": f"Bearer {api.app.state.tokens.issue_operator(slug)}"}
     assert api.get(f"/api/workflows/{slug}/volumes", headers=op).status_code == 403
     assert api.get("/api/workflows/ghost/volumes").status_code == 404
+
+
+def test_delete_is_refused_while_voice_is_busy_and_no_volume_goes(api, fake_podman):
+    _wf(api)
+    api.app.state.volumes.make("flow", "s1", "inst")
+    api.app.state.voice_busy.add("flow")
+    assert api.delete("/api/workflows/flow").status_code == 409
+    assert _calls(fake_podman) == []

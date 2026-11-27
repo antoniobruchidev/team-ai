@@ -446,6 +446,20 @@ async def test_the_first_run_makes_the_volume_and_a_later_run_reuses_it(setup, f
     assert not (m.settings.data_dir / "storage").exists()  # wires checked, no managed folder made
 
 
+async def test_a_renamed_workflow_mounts_the_same_volume_and_makes_none(setup, fake):
+    # the API's rename moves the record with VolumeRecord.rename_workflow (tests/api/test_workflows_api.py)
+    m, services = setup
+    (fake / "image").touch()
+    await _serve_and_stop(m, services, _vol_wf())
+    name = m.volumes.get("d", "s1")
+    m.volumes.rename_workflow("d", "e")
+    await _serve_and_stop(m, services, _vol_wf().model_copy(update={"slug": "e"}))
+    calls = _calls(fake)
+    assert len(_creates(calls)) == 1  # only the first run's
+    assert _mounts(calls) == [[f"{name}:/qdrant/storage:rw"], [f"{name}:/qdrant/storage:rw"]]
+    assert m.volumes.get("e", "s1") == name
+
+
 async def test_a_read_only_storage_mounts_its_volume_read_only(setup, fake):
     m, services = setup
     (fake / "image").touch()
