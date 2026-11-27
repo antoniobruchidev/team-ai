@@ -58,6 +58,17 @@ async def create_volume(name: str, labels: dict[str, str]) -> None:
         raise _failed(args, code, err)
 
 
+async def labelled_volumes(labels: dict[str, str]) -> list[str]:
+    """The names of the volumes carrying every one of these labels."""
+    args = ["volume", "ls", "-q"]
+    for key, value in labels.items():
+        args += ["--filter", f"label={key}={value}"]
+    code, out, err = await _run(args)
+    if code != 0:
+        raise _failed(args, code, err)
+    return [line.strip() for line in out.splitlines() if line.strip()]
+
+
 async def volume_exists(name: str) -> bool:
     args = ["volume", "exists", name]
     code, _, err = await _run(args)

@@ -494,13 +494,66 @@ async def test_a_duplicated_storage_box_gets_a_new_empty_volume(setup, fake):
 async def test_a_failed_volume_create_fails_the_node_and_forgets_the_name(setup, fake):
     m, _ = setup
     (fake / "image").touch()
-    (fake / "fail-volume").touch()
+    (fake / "fail-create").touch()
     record = await _vol_start(m, _vol_wf())
     assert (await _finished(m, record.id)).status == "failed"
     [error] = await _failures(m, record.id)
     assert "podman volume create failed (exit 125)" in error and "volume store is broken" in error, error
     assert m.volumes.get("d", "s1") is None  # never made: the next run may make it
     assert not [c for c in _calls(fake) if c[:2] == ["run", "-d"]]
+
+
+def _labelled(fake: Path, name: str, slug: str, storage: str) -> None:
+    (fake / f"{name}.volume").write_text(json.dumps({"teamai.install": INSTALL, "teamai.slug": slug,
+                                                     "teamai.storage": storage}))
+
+
+async def test_an_unrecorded_volume_of_the_storage_refuses_and_none_is_made(setup, fake):
+    # The record was lost (a data dir restored without volumes.json): the old data is not replaced with an empty one.
+    m, _ = setup
+    (fake / "image").touch()
+    _labelled(fake, "teamai-old-v-1", "d", "s1")
+    record = await _vol_start(m, _vol_wf())
+    assert (await _finished(m, record.id)).status == "failed"
+    assert await _failures(m, record.id) == [
+        "a volume made for Storage s1 exists (teamai-old-v-1) but TeamAI's record does not name it; "
+        "it is not replaced with an empty one"]
+    calls = _calls(fake)
+    assert ["volume", "ls", "-q", "--filter", "label=teamai.slug=d", "--filter", "label=teamai.storage=s1"] in calls
+    assert _creates(calls) == [] and not [c for c in calls if c[:2] == ["run", "-d"]]
+    assert m.volumes.get("d", "s1") is None
+
+
+async def test_a_failing_volume_list_refuses_and_none_is_made(setup, fake):
+    m, _ = setup
+    (fake / "image").touch()
+    (fake / "fail-volume").touch()
+    record = await _vol_start(m, _vol_wf())
+    assert (await _finished(m, record.id)).status == "failed"
+    [error] = await _failures(m, record.id)
+    assert "podman volume ls failed (exit 125)" in error, error
+    assert _creates(_calls(fake)) == [] and m.volumes.get("d", "s1") is None
+
+
+async def test_a_volume_the_record_names_for_a_renamed_workflow_does_not_block_a_new_one(setup, fake):
+    m, services = setup
+    (fake / "image").touch()
+    moved = m.volumes.make("e", "s1", INSTALL)  # made as d, then renamed to e: its label still says d
+    _labelled(fake, moved, "d", "s1")
+    await _serve_and_stop(m, services, _vol_wf())
+    assert m.volumes.get("d", "s1") not in (None, moved)
+
+
+async def test_an_unreadable_record_fails_the_node_and_makes_nothing(setup, fake):
+    m, _ = setup
+    (fake / "image").touch()
+    m.volumes.path.parent.mkdir(parents=True, exist_ok=True)
+    m.volumes.path.write_text("{oops")
+    record = await _vol_start(m, _vol_wf())
+    assert (await _finished(m, record.id)).status == "failed"
+    [error] = await _failures(m, record.id)
+    assert "cannot be read" in error, error
+    assert _creates(_calls(fake)) == []
 
 
 async def test_volumes_without_a_volume_record_fail_the_node(setup, fake):

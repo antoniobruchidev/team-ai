@@ -10,7 +10,9 @@ fail-rm (rm -f exits 125 and removes nothing). `container exists <name>` is exit
 made under that name is neither removed nor exited, else 1. `run -d` keeps the volumes of its `-v NAME:...`
 in <name>.vols, one per line; `ps -a --filter volume=NAME --format {{.Names}}` prints, one per line, every
 container with NAME there that rm -f has not removed (exited ones too, as -a lists them). fail-ps makes ps exit 125.
-Volumes: `volume create` makes <name>.volume, `volume exists` is exit 0/1 on it, `volume rm` removes it (exit 1,
+Volumes: `volume create` makes <name>.volume holding its labels as JSON (fail-create makes create alone exit
+125), `volume ls -q --filter label=K=V ...` prints each volume whose labels hold all of them (a hand-made empty
+<name>.volume has none), `volume exists` is exit 0/1 on it, `volume rm` removes it (exit 1,
 "no such volume", when absent), `volume inspect --format {{.Mountpoint}} <name>` prints STATE_DIR/<name>.mnt (exit
 125, "no such volume", when absent), `unshare du -sb <mountpoint>` prints "<size>\t<mountpoint>", size read from
 <name>.size (an int; 0 without it), or du-out's text when that file exists. fail-volume makes every volume call and
@@ -135,7 +137,20 @@ elif args[:1] == ["volume"] or args[:3] == ["unshare", "du", "-sb"]:
         sys.stderr.write("Error: the volume store is broken\n")
         sys.exit(125)
     if args[:2] == ["volume", "create"]:
-        open(path(args[-1] + ".volume"), "w").close()
+        if os.path.exists(path("fail-create")):
+            sys.stderr.write("Error: the volume store is broken\n")
+            sys.exit(125)
+        labels = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "--label")
+        with open(path(args[-1] + ".volume"), "w") as f:
+            json.dump(labels, f)
+    elif args[:3] == ["volume", "ls", "-q"] and all(a == "--filter" for a in args[3::2]):
+        wanted = dict(f.removeprefix("label=").split("=", 1) for f in args[4::2])
+        for f in sorted(os.listdir(state)):
+            if f.endswith(".volume"):
+                text = open(path(f)).read()
+                labels = json.loads(text) if text.strip() else {}
+                if all(labels.get(k) == v for k, v in wanted.items()):
+                    print(f[:-len(".volume")])
     elif args[:2] == ["volume", "exists"]:
         sys.exit(0 if os.path.exists(path(args[2] + ".volume")) else 1)
     elif args[:2] == ["volume", "rm"]:

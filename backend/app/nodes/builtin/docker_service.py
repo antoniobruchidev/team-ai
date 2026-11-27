@@ -26,7 +26,8 @@ from app.nodes.builtin.service_common import POLL_S, TAIL_CHARS, Output, accepts
 from app.operator.agents.server_proc import free_port
 from app.serving import podman
 from app.nodes.subprocess_runner import cap_text
-from app.serving.volumes import VolumeError, create_volume, volume_bytes, volume_exists
+from app.serving.volumes import VolumeError, create_volume, labelled_volumes, volume_bytes, volume_exists
+from app.store.volumes import VolumeRecordError
 from app.serving.podman import CONTAINERS_USER, SETUP_HINT, ContainerSpec, podman_argv, podman_problem, run_args
 from app.serving.proxy import Exposure
 
@@ -173,6 +174,14 @@ async def _volume(record, slug: str, storage_id: str, install_id: str) -> str:
             if not await volume_exists(name):
                 raise _missing(storage_id, name)
             return name
+        # No entry: a volume labelled for this Storage that the record names nowhere means the record was
+        # lost (a data dir restored or moved); a new empty one would orphan that data. A renamed workflow's
+        # volume keeps its old slug label, but the record still names it.
+        known = record.names()
+        if found := [n for n in await labelled_volumes({"teamai.slug": slug, "teamai.storage": storage_id})
+                     if n not in known]:
+            raise NodeError(f"a volume made for Storage {storage_id} exists ({', '.join(found)}) but TeamAI's "
+                            "record does not name it; it is not replaced with an empty one")
         try:
             name = record.make(slug, storage_id, install_id)
         except ValueError as e:  # made meanwhile, by another run of this workflow
@@ -188,7 +197,7 @@ async def _volume(record, slug: str, storage_id: str, install_id: str) -> str:
                 log.exception("forgetting volume %s of %s/%s failed", name, slug, storage_id)
             raise
         return name
-    except VolumeError as e:
+    except (VolumeError, VolumeRecordError) as e:
         raise NodeError(str(e)) from None
 
 
