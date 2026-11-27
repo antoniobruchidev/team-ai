@@ -86,9 +86,12 @@ would be the minimum if i ever deploy it". They do not need to look inside the d
     `harness-operator` gets no rule for it.
   - `podman.py`'s user becomes `harness-containers`; every Docker service node and every Podman call
     in TeamAI goes through it. The setup hint names the re-run.
-  - Existing installs: after the re-run, containers start under the new user. Containers already
-    running under `harness-operator` are stopped by TeamAI's usual sweep; images are pulled again
-    by the new user. No volume exists yet, so nothing has to move.
+  - Existing installs: after the re-run, containers start under the new user; images are pulled
+    again by the new user. No volume exists yet, so nothing has to move.
+    *Corrected 2026-11-27:* this said containers already running under `harness-operator` are stopped
+    by TeamAI's usual sweep. The sweep now runs as `harness-containers` and cannot see them. The
+    `--podman` re-run prints a hint: the owner removes them with
+    `sudo -u harness-operator podman rm -f --filter label=teamai.install`.
   - Until the re-run, Docker service nodes report the setup hint as today.
 
 ## Claude's calls (the owner may override)
@@ -145,7 +148,9 @@ would be the minimum if i ever deploy it". They do not need to look inside the d
   - A volume whose Storage box is gone, in a workflow that still exists, stays until one of those
     deletes. A plan may add a list of such volumes; this design does not require one.
 - **Measuring the size.** Every 60 s while the service runs, and once when it starts, through Podman
-  (for example `podman system df -v` or a `du` inside the operator's namespace). A failed measurement
+  (for example `podman system df -v` or a `du` inside the operator's namespace). *Corrected
+  2026-11-27:* Podman 5.7 refuses `system df -v --format json`; the size is `podman unshare du -sb` of
+  the mountpoint `podman volume inspect` gives, as `harness-containers`. A failed measurement
   is logged and retried. It never stops the service.
 - **Duplicate and copy.** A duplicated Storage box, a workflow opened from a file, and an exported
   and re-imported workflow all start with no volume. Only the original (workflow, Storage node) pair
