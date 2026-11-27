@@ -69,6 +69,7 @@ from app import sandbox as sandbox_mod
 from app.store.bus import Bus
 from app.store.runs import RunStore
 from app.store.tickets import TicketStore
+from app.store.volumes import VolumeRecord
 from app.store.secrets import SecretStore
 from app.store.destinations import DestinationStore
 from app.store.webhook_secrets import WebhookSecrets
@@ -483,6 +484,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.voice_busy = set()
     app.state.canvas_gestures = GestureBroker()  # desktop tabs' presence and the phone's gesture commands
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)
+    app.state.volumes = VolumeRecord(settings.data_dir / "volumes.json")
     app.state.handed = HandedFiles(settings.data_dir / "handed")
     app.state.preview_tasks = {}
     app.state.devices = DeviceStore(settings.tokens_dir / "devices.json")

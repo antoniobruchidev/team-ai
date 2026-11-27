@@ -6,6 +6,10 @@ accepts and closes at once (or, with STATE_DIR/listen, holds connections open li
 Files in STATE_DIR steer it: image (the image is present), slow-run (run -d takes 1.5 s), fail-run
 (run -d fails), <name>.exit (the container exits with that code), <name>.removed (rm -f happened),
 events (logs -f prints its lines once it appears), logs-end (logs -f ends while the container runs).
+Volumes: `volume create` makes <name>.volume, `volume exists` is exit 0/1 on it, `volume rm` removes it (exit 1,
+"no such volume", when absent), `system df -v --format json` prints {"Volumes": [{"VolumeName", "Size"}]} for each
+<name>.volume, Size read from <name>.size (an int; 0 without it). fail-volume makes every volume call and
+system df exit 125.
 """
 import json
 import os
@@ -104,6 +108,33 @@ elif args[:2] == ["rm", "-f"]:
     except FileNotFoundError:
         pass
     open(path(name + ".removed"), "w").close()
+elif args[:1] == ["volume"] or args[:2] == ["system", "df"]:
+    if os.path.exists(path("fail-volume")):
+        sys.stderr.write("Error: the volume store is broken\n")
+        sys.exit(125)
+    if args[:2] == ["volume", "create"]:
+        open(path(args[-1] + ".volume"), "w").close()
+    elif args[:2] == ["volume", "exists"]:
+        sys.exit(0 if os.path.exists(path(args[2] + ".volume")) else 1)
+    elif args[:2] == ["volume", "rm"]:
+        if not os.path.exists(path(args[2] + ".volume")):
+            sys.stderr.write(f"Error: no such volume {args[2]}\n")
+            sys.exit(1)
+        os.remove(path(args[2] + ".volume"))
+    elif args[:2] == ["system", "df"]:
+        vols = []
+        for f in sorted(os.listdir(state)):
+            if f.endswith(".volume"):
+                n = f[:-len(".volume")]
+                try:
+                    size = int(open(path(n + ".size")).read())
+                except FileNotFoundError:
+                    size = 0
+                vols.append({"VolumeName": n, "Size": size})
+        print(json.dumps({"Volumes": vols}))
+    else:
+        sys.stderr.write(f"fake podman: unknown command {args}\n")
+        sys.exit(125)
 else:
     sys.stderr.write(f"fake podman: unknown command {args}\n")
     sys.exit(125)
