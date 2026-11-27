@@ -20,7 +20,8 @@ export default function StorageBody({ nodeId, managed }: { nodeId: string; manag
     return dock.find((n) => n.id === edge?.target)?.title ?? null
   })
   if (!slug) return null
-  if (usedBy !== null) return <VolumeView slug={slug} nodeId={nodeId} title={usedBy} refreshKey={status} />
+  // a folder Storage cannot be a volume (the backend refuses it), so it keeps its file list
+  if (managed && usedBy !== null) return <VolumeView slug={slug} nodeId={nodeId} title={usedBy} refreshKey={status} />
   return (
     <>
       <StorageView slug={slug} nodeId={nodeId} managed={managed} limit={3} refreshKey={status} />

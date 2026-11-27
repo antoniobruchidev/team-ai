@@ -229,6 +229,7 @@ describe('StorageBody wired into a Docker service', () => {
     expect(client.api.deleteStorageVolume).not.toHaveBeenCalled()
     await userEvent.click(btn)
     await waitFor(() => expect(client.api.deleteStorageVolume).toHaveBeenCalledWith('wf', 'st'))
+    expect(await screen.findByText('No data yet')).toBeInTheDocument()
   })
 
   it('a 409 toasts that the run and the operator must stop first', async () => {
@@ -237,6 +238,14 @@ describe('StorageBody wired into a Docker service', () => {
     render(<StorageBody nodeId="st" managed />)
     await userEvent.click(await screen.findByRole('button', { name: 'Delete data' }))
     await waitFor(() => expect(useToasts.getState().items.map((t) => t.text)).toContain('Stop the run and the operator first'))
+  })
+
+  it('a folder Storage wired into Docker keeps its file list', async () => {
+    vi.mocked(client.listStorage).mockResolvedValue(listing([file('a.bin', 'other')]))
+    render(<StorageBody nodeId="st" managed={false} />)
+    expect(await screen.findByText('a.bin')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'All files' })).toBeInTheDocument()
+    expect(client.api.storageVolume).not.toHaveBeenCalled()
   })
 
   it('a Storage not wired into a Docker service still lists files', async () => {

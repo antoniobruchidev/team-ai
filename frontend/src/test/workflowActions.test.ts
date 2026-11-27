@@ -127,7 +127,7 @@ describe('workflow actions', () => {
     const q = confirm.mock.calls[0][0]
     expect(q).toContain('Delete "GONE"?')
     expect(q).toContain('Qdrant data (5 MB)')
-    expect(q).toContain('Cache (no data yet)')
+    expect(q).toContain('Cache (size unknown)')
     expect(q).toContain('goes too')
     expect(api.deleteWorkflow).toHaveBeenCalledWith('gone')
   })

@@ -92,7 +92,7 @@ export async function deleteWorkflow(slug: string): Promise<void> {
       : `Delete "${row.name}"? This cannot be undone.`
     const volumes = await api.workflowVolumes(slug).catch(() => [])
     if (volumes.length) {
-      const list = volumes.map((v) => `${v.title} (${v.bytes === null ? 'no data yet' : humanSize(v.bytes)})`).join(', ')
+      const list = volumes.map((v) => `${v.title} (${v.bytes === null ? 'size unknown' : humanSize(v.bytes)})`).join(', ')
       question += `\n\nThe data of these Storage nodes goes too: ${list}.`
     }
     if (!window.confirm(question)) return
