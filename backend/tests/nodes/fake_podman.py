@@ -5,7 +5,9 @@ process on the published host port that, like a rootless forwarder with nothing 
 accepts and closes at once (or, with STATE_DIR/listen, holds connections open like a real server).
 Files in STATE_DIR steer it: image (the image is present), slow-run (run -d takes 1.5 s), fail-run
 (run -d fails), <name>.exit (the container exits with that code), <name>.removed (rm -f happened),
-events (logs -f prints its lines once it appears), logs-end (logs -f ends while the container runs).
+events (logs -f prints its lines once it appears), logs-end (logs -f ends while the container runs),
+fail-rm (rm -f exits 125 and removes nothing). `container exists <name>` is exit 0 while a container `run -d`
+made under that name is neither removed nor exited, else 1.
 Volumes: `volume create` makes <name>.volume, `volume exists` is exit 0/1 on it, `volume rm` removes it (exit 1,
 "no such volume", when absent), `system df -v --format json` prints {"Volumes": [{"VolumeName", "Size"}]} for each
 <name>.volume, Size read from <name>.size (an int; 0 without it). fail-volume makes every volume call and
@@ -97,8 +99,13 @@ elif args[:2] == ["logs", "-f"]:
             print(open(path("events")).read(), end="", flush=True)
             printed = True
         time.sleep(0.05)
+elif args[:2] == ["container", "exists"]:
+    sys.exit(0 if os.path.exists(path(args[2] + ".pid")) and not gone(args[2]) else 1)
 elif args[:2] == ["rm", "-f"]:
     name = args[2]
+    if os.path.exists(path("fail-rm")):
+        sys.stderr.write(f"Error: cannot remove container {name}\n")
+        sys.exit(125)
     try:
         for pid in open(path(name + ".pid")).read().split():
             try:

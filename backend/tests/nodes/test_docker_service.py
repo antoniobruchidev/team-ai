@@ -518,6 +518,57 @@ async def test_a_later_iteration_waits_for_the_previous_container_to_go(setup, f
     assert (await _finished(m, record.id)).status == "completed"
 
 
+async def test_a_volume_removed_while_the_image_is_pulled_fails_the_node_before_run(setup, fake, monkeypatch):
+    m, _ = setup
+    v = m.volumes.make("d", "s1", INSTALL)
+    (fake / f"{v}.volume").touch()  # there at the early check
+    pull = DockerService._ensure_image
+
+    async def pulling(self, image):
+        await pull(self, image)
+        (fake / f"{v}.volume").unlink()  # gone by the time the container would be made
+    monkeypatch.setattr(DockerService, "_ensure_image", pulling)
+    record = await _vol_start(m, _vol_wf())
+    assert (await _finished(m, record.id)).status == "failed"
+    assert await _failures(m, record.id) == [
+        f"the data of Storage s1 (volume {v}) is missing; it is not made again empty"]
+    calls = _calls(fake)
+    assert ["pull", IMAGE] in calls and not [c for c in calls if c[:2] == ["run", "-d"]]
+    assert _creates(calls) == [] and m.volumes.get("d", "s1") == v
+
+
+async def test_a_restart_on_a_volume_that_is_gone_fails_and_runs_nothing(setup, fake):
+    m, services = setup
+    (fake / "image").touch()
+    record = await _vol_start(m, _vol_wf())
+    await _serving(m, record.id)
+    v = m.volumes.get("d", "s1")
+    (fake / f"{v}.volume").unlink()
+    with pytest.raises(NodeError, match="is missing; it is not made again empty"):
+        await services.restart(record.id, "web")
+    assert len([c for c in _calls(fake) if c[:2] == ["run", "-d"]]) == 1
+    assert (await _finished(m, record.id)).status == "failed"
+    [error] = await _failures(m, record.id)
+    assert f"the data of Storage s1 (volume {v}) is missing" in error, error
+
+
+async def test_a_later_iteration_does_not_start_while_the_old_container_is_still_there(setup, fake):
+    m, _ = setup
+    (fake / "image").touch()
+    record = await _vol_start(m, _vol_wf())
+    await _serving(m, record.id)
+    (fake / "fail-rm").touch()  # the old container cannot be removed
+    first = container_name(INSTALL, record.id, "web", 1)
+    with pytest.raises(NodeError, match=f"the previous container {first} is still there; "
+                                        "not starting a second one on the same data"):
+        await m.registry.get("docker_service").run(NodeContext(m, m._live[record.id], "web", 2), {},
+                                                   DockerConfig(**VOL_CFG))
+    assert len([c for c in _calls(fake) if c[:2] == ["run", "-d"]]) == 1
+    (fake / "fail-rm").unlink()
+    await m.stop(record.id, "stopped by you")
+    await _finished(m, record.id)
+
+
 async def test_folder_storage_cannot_be_mounted_in_a_container(setup, fake, tmp_path):
     m, _ = setup
     (fake / "image").touch()

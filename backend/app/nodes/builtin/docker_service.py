@@ -160,8 +160,7 @@ async def _volume(record, slug: str, storage_id: str, install_id: str) -> str:
         name = record.get(slug, storage_id)
         if name is not None:
             if not await volume_exists(name):
-                raise NodeError(f"the data of Storage {storage_id} (volume {name}) is missing; "
-                                "it is not made again empty")
+                raise _missing(storage_id, name)
             return name
         try:
             name = record.make(slug, storage_id, install_id)
@@ -172,9 +171,27 @@ async def _volume(record, slug: str, storage_id: str, install_id: str) -> str:
                                        "teamai.storage": storage_id})
         except BaseException:
             # The name never existed: keeping it would fail every later run as "missing".
-            record.forget(slug, storage_id)
+            try:
+                record.forget(slug, storage_id)
+            except Exception:  # noqa: BLE001 - the create's error is the one to report
+                log.exception("forgetting volume %s of %s/%s failed", name, slug, storage_id)
             raise
         return name
+    except VolumeError as e:
+        raise NodeError(str(e)) from None
+
+
+def _missing(storage_id: str, name: str) -> NodeError:
+    return NodeError(f"the data of Storage {storage_id} (volume {name}) is missing; it is not made again empty")
+
+
+async def _check_volumes(owners: dict[str, str]) -> None:
+    """Every mounted volume still there, checked right before `podman run`, which would make a missing
+    one again, empty."""
+    try:
+        for name, storage_id in owners.items():
+            if not await volume_exists(name):
+                raise _missing(storage_id, name)
     except VolumeError as e:
         raise NodeError(str(e)) from None
 
@@ -236,6 +253,20 @@ class PodmanContainer:
 
     async def wait_exit(self) -> int:
         return await asyncio.shield(self._waiter)
+
+    async def confirm_removed(self) -> None:
+        """NodeError unless Podman no longer has this container (after stop(), whose remove may fail)."""
+        try:
+            code, _, err = await _podman(["container", "exists", self.name], CHECK_TIMEOUT_S)
+        except (asyncio.TimeoutError, OSError) as e:
+            raise NodeError(f"could not check that the previous container {self.name} is gone "
+                            f"({type(e).__name__})") from None
+        if code == 0:
+            raise NodeError(f"the previous container {self.name} is still there; "
+                            "not starting a second one on the same data")
+        if code != 1:
+            raise NodeError(f"could not check that the previous container {self.name} is gone "
+                            f"(exit {code}){_tail(err)}")
 
     async def stop(self) -> None:
         if self._stopping is None:
@@ -328,7 +359,7 @@ class DockerService(NodeType):
         services = ctx.services
         if services is None:
             raise NodeError("TeamAI cannot serve containers here (no service manager)")
-        mounts = await self._volumes(ctx, config)
+        mounts, owners = await self._volumes(ctx, config)
         await self._ensure_image(config.image)
         if mounts:  # two containers never write one volume: the node's previous one goes first
             await services.stop_previous(ctx.run_id, ctx.node_id)
@@ -344,6 +375,7 @@ class DockerService(NodeType):
         async def launch() -> PodmanContainer:
             """The container created and listening on its host ports; a restart creates it again the same
             way, under the same name (the old one is removed first)."""
+            await _check_volumes(owners)  # nothing is created before this: no container to remove
             container = PodmanContainer(name, {"address": first, **by_port})
             try:
                 await container.create(args)
@@ -365,12 +397,13 @@ class DockerService(NodeType):
         return {"address": addresses.get("address", ""),
                 "addresses": {k: v for k, v in addresses.items() if k != "address"}}
 
-    async def _volumes(self, ctx, config: DockerConfig) -> list[tuple[str, str, bool]]:
+    async def _volumes(self, ctx, config: DockerConfig) -> tuple[list[tuple[str, str, bool]], dict[str, str]]:
         """(volume, container path, writable) per `volumes` entry, from the managed Storage wired into
-        its port, after the approval and wiring checks code gets. A Storage's first mount makes its
-        volume; a recorded volume that is gone fails the node and is never made again empty."""
+        its port, after the approval and wiring checks code gets, and each volume's Storage node id. A
+        Storage's first mount makes its volume; a recorded volume that is gone fails the node and is
+        never made again empty."""
         if not config.volumes:
-            return []
+            return [], {}
         wires = {w.port: w for w in ctx.storage_wires(self, config)}  # NodeError while it waits
         record = ctx.volumes
         if record is None:
@@ -381,12 +414,13 @@ class DockerService(NodeType):
                 raise NodeError(f"storage {v.port}: not mounted")
             if w.kind != "managed":
                 raise NodeError(f"storage {w.port}: a Docker service can mount only managed Storage")
-        mounts = []
+        mounts, owners = [], {}
         for v in config.volumes:
             w = wires[v.port]
-            mounts.append((await _volume(record, ctx.slug, w.storage_id, ctx.services.install_id),
-                           v.path, w.access == "read-write"))
-        return mounts
+            name = await _volume(record, ctx.slug, w.storage_id, ctx.services.install_id)
+            mounts.append((name, v.path, w.access == "read-write"))
+            owners[name] = w.storage_id
+        return mounts, owners
 
     async def _ensure_image(self, image: str) -> None:
         """Pull the image when it is missing: the harness's own network use, not the container's."""

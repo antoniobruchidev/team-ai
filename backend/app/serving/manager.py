@@ -189,13 +189,18 @@ class ServiceManager:
     async def stop_previous(self, run_id: str, node_id: str) -> None:
         """Before the node runs again: stop its current service, if any, and return once it is removed,
         so the new one never runs beside it (they share a volume). The hold stays, as in start(): the
-        node is running, and its new service takes the hold over."""
+        node is running, and its new service takes the hold over. A service with `confirm_removed` (a
+        container) is asked to prove it is gone; that raises when it is still there."""
         restarting = getattr(self._services.get((run_id, node_id)), "restarting", None)
         if restarting is not None:  # the relaunched service is the one to stop
             await asyncio.wait({restarting})
         entry = self._services.pop((run_id, node_id), None)
-        if entry is not None:
-            await self._halt(entry)
+        if entry is None:
+            return
+        await self._halt(entry)
+        confirm = getattr(entry.service, "confirm_removed", None)
+        if confirm is not None:
+            await confirm()
 
     async def on_run_finished(self, live, event) -> None:
         """A service never outlives its run."""
