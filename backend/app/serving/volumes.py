@@ -69,6 +69,15 @@ async def labelled_volumes(labels: dict[str, str]) -> list[str]:
     return [line.strip() for line in out.splitlines() if line.strip()]
 
 
+async def volume_users(name: str) -> list[str]:
+    """The containers, running or exited, that hold the volume."""
+    args = ["ps", "-a", "--filter", f"volume={name}", "--format", "{{.Names}}"]
+    code, out, err = await _run(args)
+    if code != 0:
+        raise _failed(args, code, err)
+    return [line.strip() for line in out.splitlines() if line.strip()]
+
+
 async def volume_exists(name: str) -> bool:
     args = ["volume", "exists", name]
     code, _, err = await _run(args)

@@ -371,7 +371,8 @@ def test_delete_is_refused_and_nothing_goes_when_a_volume_cannot_be_removed(api,
     _wf(api)
     rec = api.app.state.volumes
     rec.make("flow", "s1", "inst")
-    (fake_podman / "fail-volume").touch()
+    (fake_podman / f"{rec.get('flow', 's1')}.volume").touch()
+    (fake_podman / "fail-volume-rm").touch()
     r = api.delete("/api/workflows/flow")
     assert r.status_code == 502
     assert r.json()["detail"].startswith("could not delete the data of Storage s1: ")
@@ -446,3 +447,78 @@ def test_delete_is_refused_while_voice_is_busy_and_no_volume_goes(api, fake_podm
     api.app.state.voice_busy.add("flow")
     assert api.delete("/api/workflows/flow").status_code == 409
     assert _calls(fake_podman) == []
+
+
+def test_delete_checks_every_volume_before_removing_any(api, fake_podman):
+    _wf(api)
+    rec = api.app.state.volumes
+    a, b = rec.make("flow", "a", "inst"), rec.make("flow", "b", "inst")
+    for n in (a, b):
+        (fake_podman / f"{n}.volume").touch()
+    (fake_podman / "old-web.vols").write_text(b + "\n")  # an exited container still holds b
+    r = api.delete("/api/workflows/flow")
+    assert r.status_code == 409
+    assert r.json()["detail"] == (f"Storage b (volume {b}) is still used by container old-web; nothing was deleted")
+    assert not [c for c in _calls(fake_podman) if c[:2] == ["volume", "rm"]]
+    assert rec.for_slug("flow") == {"a": a, "b": b} and (fake_podman / f"{a}.volume").exists()
+    assert api.get("/api/workflows/flow").status_code == 200
+
+
+def test_delete_is_refused_and_removes_nothing_when_a_check_fails(api, fake_podman):
+    _wf(api)
+    rec = api.app.state.volumes
+    a, b = rec.make("flow", "a", "inst"), rec.make("flow", "b", "inst")
+    for n in (a, b):
+        (fake_podman / f"{n}.volume").touch()
+    (fake_podman / "fail-ps").touch()
+    r = api.delete("/api/workflows/flow")
+    assert r.status_code == 502
+    assert r.json()["detail"].startswith("could not check the data of Storage a: ")
+    assert r.json()["detail"].endswith("; nothing was deleted")
+    assert not [c for c in _calls(fake_podman) if c[:2] == ["volume", "rm"]]
+    assert rec.for_slug("flow") == {"a": a, "b": b}
+    (fake_podman / "fail-ps").unlink()
+    (fake_podman / "fail-volume").touch()
+    r = api.delete("/api/workflows/flow")
+    assert r.status_code == 502 and "volume exists" in r.json()["detail"]
+    assert rec.for_slug("flow") == {"a": a, "b": b}
+
+
+def test_create_over_an_existing_workflow_with_volumes_says_it_exists(api):
+    _wf(api)
+    api.app.state.volumes.make("flow", "s1", "inst")
+    r = api.post("/api/workflows", json={"name": "Flow"})
+    assert r.status_code == 409 and r.json()["detail"] == "workflow already exists"
+
+
+def test_a_failed_record_rollback_says_the_record_was_not_moved_back(api, monkeypatch):
+    _wf(api, "Old")
+    rec = api.app.state.volumes
+    rec.make("old", "s1", "inst")
+    real = rec.rename_workflow
+
+    def once(old, new):
+        if old == "new":
+            raise OSError("disk full")
+        real(old, new)
+
+    async def boom(old, new):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(rec, "rename_workflow", once)
+    monkeypatch.setattr(api.app.state.run_store, "rename_workflow", boom)
+    r = _rename(api, "old", "New")
+    assert r.status_code == 500
+    detail = r.json()["detail"]
+    assert "nothing was renamed" not in detail
+    assert "could not be moved back" in detail and "new" in detail
+
+
+def test_volumes_list_names_the_entries_when_the_workflow_cannot_be_read(api, fake_podman):
+    slug = _wf(api)["slug"]
+    rec = api.app.state.volumes
+    rec.make(slug, "s1", "inst")
+    (api.app.state.workflow_store.dir / f"{slug}.json").write_text("{broken")
+    r = api.get(f"/api/workflows/{slug}/volumes")
+    assert r.status_code == 200
+    assert r.json() == [{"node_id": "s1", "title": "s1", "bytes": None}]

@@ -90,7 +90,7 @@ def _refuse_leftover_storage(request: Request, slug: str) -> None:
     store = state.workflow_store
     if slug and not store._exists(slug) and os.path.lexists(state.settings.data_dir / "storage" / slug):
         raise HTTPException(409, LEFTOVER)
-    if slug and _recorded_volumes(state, slug):
+    if slug and not store._exists(slug) and _recorded_volumes(state, slug):
         raise HTTPException(409, LEFTOVER)
 
 
@@ -260,7 +260,16 @@ async def delete_workflow(slug: str, request: Request) -> Response:
         _refuse_live(state, slug)
         if not state.workflow_store._exists(slug):
             raise HTTPException(404, "workflow not found")
-        for node_id, name in _recorded_volumes(state, slug).items():
+        recorded = _recorded_volumes(state, slug)
+        for node_id, name in recorded.items():  # every check before any removal: all of it goes or none
+            try:
+                users = await volumes_mod.volume_users(name) if await volumes_mod.volume_exists(name) else []
+            except volumes_mod.VolumeError as exc:
+                raise HTTPException(502, f"could not check the data of Storage {node_id}: {exc}; nothing was deleted")
+            if users:
+                raise HTTPException(409, f"Storage {node_id} (volume {name}) is still used by container "
+                                         f"{', '.join(users)}; nothing was deleted")
+        for node_id, name in recorded.items():
             try:
                 await volumes_mod.remove_volume(name)
             except volumes_mod.VolumeError as exc:
@@ -373,6 +382,9 @@ async def rename_workflow(slug: str, body: RenameRequest, request: Request) -> d
                 state.volumes.rename_workflow(new, slug)
             except Exception:
                 log.exception("rename %s -> %s: the volume record could not be moved back", slug, new)
+                store.delete(new)
+                raise HTTPException(500, f"rename failed, and the record of its container data could not be moved "
+                                         f"back: it still names {new}; see the backend log")
             store.delete(new)
             raise HTTPException(500, "rename failed; nothing was renamed")
         warnings = await _move_the_rest(state, slug, new)
@@ -383,13 +395,18 @@ async def rename_workflow(slug: str, body: RenameRequest, request: Request) -> d
 @router.get("/workflows/{slug}/volumes", dependencies=[Depends(require_owner)])
 async def list_volumes(slug: str, request: Request) -> list[dict]:
     """Each container volume the workflow holds, for the delete confirmation: the Storage box's title
-    (its id when the box is gone) and the size, null when Podman cannot say."""
+    (its id when the box is gone or the workflow file cannot be read) and the size, null when Podman
+    cannot say."""
     state = request.app.state
     try:
-        wf = state.workflow_store.load(slug)
-    except (FileNotFoundError, ValueError):
+        if not state.workflow_store._exists(slug):
+            raise FileNotFoundError(slug)
+    except FileNotFoundError:
         raise HTTPException(404, "workflow not found")
-    titles = {n.id: n.title or n.id for n in wf.nodes}
+    try:
+        titles = {n.id: n.title or n.id for n in state.workflow_store.load(slug).nodes}
+    except (OSError, ValueError):  # unreadable: the delete still removes these, so list them by node id
+        titles = {}
     rows = []
     for node_id, name in _recorded_volumes(state, slug).items():
         try:

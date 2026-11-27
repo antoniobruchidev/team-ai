@@ -140,6 +140,24 @@ describe('workflow actions', () => {
     expect(toasts()).toEqual(['could not delete the data of Storage a: busy'])
   })
 
+  it('Delete warns, rather than staying silent, when the container data cannot be listed', async () => {
+    vi.mocked(api.workflows).mockResolvedValue([row('gone'), row('other')])
+    vi.mocked(api.workflowVolumes).mockRejectedValue(new ApiError(500, 'boom'))
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    await deleteWorkflow('gone')
+    expect(confirm.mock.calls[0][0]).toContain('Its container data could not be listed and will be deleted too. Delete anyway?')
+    expect(api.deleteWorkflow).not.toHaveBeenCalled()
+  })
+
+  it('Delete toasts why a volume in use refused it', async () => {
+    vi.mocked(api.workflows).mockResolvedValue([row('gone')])
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const why = 'Storage b (volume v) is still used by container old-web; nothing was deleted'
+    vi.mocked(api.deleteWorkflow).mockRejectedValue(new ApiError(409, why))
+    await deleteWorkflow('gone')
+    expect(toasts()).toEqual([why])
+  })
+
   it('Delete of a copy of an example says the example comes back, and reopens it', async () => {
     vi.mocked(api.workflows).mockResolvedValue([row('demo', { has_example: true }), row('other')])
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)

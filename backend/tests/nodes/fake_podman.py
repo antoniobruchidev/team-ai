@@ -11,7 +11,7 @@ made under that name is neither removed nor exited, else 1. `run -d` keeps the v
 in <name>.vols, one per line; `ps -a --filter volume=NAME --format {{.Names}}` prints, one per line, every
 container with NAME there that rm -f has not removed (exited ones too, as -a lists them). fail-ps makes ps exit 125.
 Volumes: `volume create` makes <name>.volume holding its labels as JSON (fail-create makes create alone exit
-125), `volume ls -q --filter label=K=V ...` prints each volume whose labels hold all of them (a hand-made empty
+125, fail-volume-rm rm alone), `volume ls -q --filter label=K=V ...` prints each volume whose labels hold all of them (a hand-made empty
 <name>.volume has none), `volume exists` is exit 0/1 on it, `volume rm` removes it (exit 1,
 "no such volume", when absent), `volume inspect --format {{.Mountpoint}} <name>` prints STATE_DIR/<name>.mnt (exit
 125, "no such volume", when absent), `unshare du -sb <mountpoint>` prints "<size>\t<mountpoint>", size read from
@@ -154,6 +154,9 @@ elif args[:1] == ["volume"] or args[:3] == ["unshare", "du", "-sb"]:
     elif args[:2] == ["volume", "exists"]:
         sys.exit(0 if os.path.exists(path(args[2] + ".volume")) else 1)
     elif args[:2] == ["volume", "rm"]:
+        if os.path.exists(path("fail-volume-rm")):
+            sys.stderr.write("Error: the volume store is broken\n")
+            sys.exit(125)
         if not os.path.exists(path(args[2] + ".volume")):
             sys.stderr.write(f"Error: no such volume {args[2]}\n")
             sys.exit(1)

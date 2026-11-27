@@ -90,8 +90,11 @@ export async function deleteWorkflow(slug: string): Promise<void> {
     let question = row.has_example
       ? `Delete your copy of "${row.name}"? The example comes back as it shipped.`
       : `Delete "${row.name}"? This cannot be undone.`
-    const volumes = await api.workflowVolumes(slug).catch(() => [])
-    if (volumes.length) {
+    // The server deletes every volume it records, listed or not: a list that fails must not hide them.
+    const volumes = await api.workflowVolumes(slug).catch(() => null)
+    if (volumes === null) {
+      question += '\n\nIts container data could not be listed and will be deleted too. Delete anyway?'
+    } else if (volumes.length) {
       const list = volumes.map((v) => `${v.title} (${v.bytes === null ? 'size unknown' : humanSize(v.bytes)})`).join(', ')
       question += `\n\nThe data of these Storage nodes goes too: ${list}.`
     }
@@ -101,8 +104,10 @@ export async function deleteWorkflow(slug: string): Promise<void> {
     if (next) openWorkflow(next)
     else nav.go('/')
   } catch (err) {
-    if (err instanceof ApiError && err.status === 409) toast('Stop the operator and the run before deleting the workflow.')
-    else if (err instanceof ApiError && err.status === 502 && typeof err.detail === 'string') toast(err.detail)
+    if (err instanceof ApiError && err.status === 409 && err.detail === 'stop the operator and the run first')
+      toast('Stop the operator and the run before deleting the workflow.')
+    else if (err instanceof ApiError && (err.status === 409 || err.status === 502) && typeof err.detail === 'string')
+      toast(err.detail)
     else toast(`Could not delete the workflow: ${err instanceof Error ? err.message : String(err)}`)
   }
 }
