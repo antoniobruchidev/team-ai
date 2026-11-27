@@ -281,9 +281,52 @@ def test_podman_step_adds_a_range_only_when_the_containers_user_has_none():
     assert "100000-165535" not in text
 
 
+OP_CHECK = r'''  if sudo -l -U "$OP_USER" 2>/dev/null | grep -qE "\\($CT_USER( *:|\\))"; then'''
+OWNER_CHECK = r'''  if ! sudo -l -U "$OWNER" 2>/dev/null | grep -qE "\\($CT_USER( *:[^)]*)?\\).*$PODMAN_WRAPPER"; then'''
+
+
 def test_the_installed_sudo_rules_are_read_back_after_they_are_moved_into_place():
     text = SCRIPT.read_text()
     moved = text.index('mv "$TMP" "$SUDOERS"')
-    for needle in ('sudo -l -U "$OP_USER"', 'sudo -l -U "$OWNER"'):
-        assert text.index(needle) > moved, needle
+    for line in (OP_CHECK, OWNER_CHECK):
+        assert text.count(line) == 1, line
+        assert text.index(line) > moved, line
     assert "sudo -n -u \"$CT_USER\" true" not in text
+
+
+def run_readback(tmp_path, operator_listing: str, owner_listing: str):
+    """The read-back snippet of the script against a stub `sudo -l -U <user>` printing the given listings."""
+    stub = tmp_path / "bin"
+    stub.mkdir(exist_ok=True)
+    (stub / "sudo").write_text('#!/bin/bash\nif [ "$3" = opuser ]; then cat "$OPL"; else cat "$OWL"; fi\n')
+    (stub / "sudo").chmod(0o755)
+    (tmp_path / "op.txt").write_text(operator_listing)
+    (tmp_path / "ow.txt").write_text(owner_listing)
+    snippet = _block("# The installed rules, read back", "# 10.")
+    script = tmp_path / "rb.sh"
+    script.write_text('set -euo pipefail\nwith_podman() { return 0; }\nOP_USER=opuser OWNER=someone CT_USER=harness-containers\n'
+                      'PODMAN_WRAPPER=/usr/local/libexec/teamai-podman\n' + snippet)
+    return subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=30,
+                          env={"PATH": f"{stub}:/usr/bin:/bin", "OPL": str(tmp_path / "op.txt"), "OWL": str(tmp_path / "ow.txt")})
+
+
+WRAPPER_RULE = "    (harness-containers) NOPASSWD: /usr/local/libexec/teamai-podman\n"
+OP_FINE = "    (harness-operator) NOPASSWD: /usr/bin/kill\n"
+
+
+def test_readback_passes_when_only_the_owner_can_reach_the_containers_user(tmp_path):
+    r = run_readback(tmp_path, OP_FINE, WRAPPER_RULE)
+    assert r.returncode == 0, r.stderr
+
+
+def test_readback_fails_on_any_operator_rule_that_runs_as_the_containers_user(tmp_path):
+    for rule in ("    (harness-containers) ALL\n", "    (harness-containers : harness-containers) NOPASSWD: ALL\n", WRAPPER_RULE):
+        r = run_readback(tmp_path, OP_FINE + rule, WRAPPER_RULE)
+        assert r.returncode != 0 and "opuser has a sudo rule" in r.stderr, rule
+
+
+def test_readback_fails_when_the_owner_lacks_the_wrapper_rule_as_the_containers_user(tmp_path):
+    for listing in ("", "    (harness-operator) NOPASSWD: /usr/local/libexec/teamai-podman\n",
+                    "    (harness-containers) NOPASSWD: /usr/bin/true\n"):
+        r = run_readback(tmp_path, OP_FINE, listing)
+        assert r.returncode != 0 and "someone has no sudo rule" in r.stderr, listing
