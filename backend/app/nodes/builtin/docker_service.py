@@ -186,14 +186,26 @@ def _missing(storage_id: str, name: str) -> NodeError:
 
 
 async def _check_volumes(owners: dict[str, str]) -> None:
-    """Every mounted volume still there, checked right before `podman run`, which would make a missing
-    one again, empty."""
+    """Right before `podman run`: every mounted volume is still there (run would make a missing one again,
+    empty) and no container holds it, running or exited (one whose remove failed, of this run or any
+    other). A list that cannot be read refuses too: never assumed free."""
     try:
         for name, storage_id in owners.items():
             if not await volume_exists(name):
                 raise _missing(storage_id, name)
     except VolumeError as e:
         raise NodeError(str(e)) from None
+    for name, storage_id in owners.items():
+        try:
+            code, out, err = await _podman(["ps", "-a", "--filter", f"volume={name}", "--format", "{{.Names}}"],
+                                           CHECK_TIMEOUT_S)
+        except (asyncio.TimeoutError, OSError) as e:
+            raise NodeError(f"could not list the containers using volume {name} ({type(e).__name__})") from None
+        if code != 0:
+            raise NodeError(f"could not list the containers using volume {name} (exit {code}){_tail(err)}")
+        if users := [line.strip() for line in out.splitlines() if line.strip()]:
+            raise NodeError(f"Storage {storage_id} (volume {name}) is still used by container "
+                            f"{', '.join(users)}; not starting a second one on the same data")
 
 
 class PodmanContainer:

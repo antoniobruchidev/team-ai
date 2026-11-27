@@ -7,7 +7,9 @@ Files in STATE_DIR steer it: image (the image is present), slow-run (run -d take
 (run -d fails), <name>.exit (the container exits with that code), <name>.removed (rm -f happened),
 events (logs -f prints its lines once it appears), logs-end (logs -f ends while the container runs),
 fail-rm (rm -f exits 125 and removes nothing). `container exists <name>` is exit 0 while a container `run -d`
-made under that name is neither removed nor exited, else 1.
+made under that name is neither removed nor exited, else 1. `run -d` keeps the volumes of its `-v NAME:...`
+in <name>.vols, one per line; `ps -a --filter volume=NAME --format {{.Names}}` prints, one per line, every
+container with NAME there that rm -f has not removed (exited ones too, as -a lists them). fail-ps makes ps exit 125.
 Volumes: `volume create` makes <name>.volume, `volume exists` is exit 0/1 on it, `volume rm` removes it (exit 1,
 "no such volume", when absent), `system df -v --format json` prints {"Volumes": [{"VolumeName", "Size"}]} for each
 <name>.volume, Size read from <name>.size (an int; 0 without it). fail-volume makes every volume call and
@@ -78,6 +80,8 @@ elif args[:2] == ["run", "-d"]:
             pids.append(proc.pid)
     with open(path(name + ".pid"), "w") as f:
         f.write(" ".join(map(str, pids)))
+    with open(path(name + ".vols"), "w") as f:
+        f.write("".join(args[i + 1].split(":")[0] + "\n" for i, a in enumerate(args) if a == "-v"))
     log(["run-done", name])
     print("f" * 64)
 elif args[:1] == ["wait"]:
@@ -99,6 +103,15 @@ elif args[:2] == ["logs", "-f"]:
             print(open(path("events")).read(), end="", flush=True)
             printed = True
         time.sleep(0.05)
+elif args[:2] == ["ps", "-a"]:
+    if os.path.exists(path("fail-ps")):
+        sys.stderr.write("Error: cannot list containers\n")
+        sys.exit(125)
+    volume = args[args.index("--filter") + 1].removeprefix("volume=")
+    for f in sorted(os.listdir(state)):
+        if f.endswith(".vols") and not os.path.exists(path(f[:-len(".vols")] + ".removed")):
+            if volume in open(path(f)).read().split():
+                print(f[:-len(".vols")])
 elif args[:2] == ["container", "exists"]:
     sys.exit(0 if os.path.exists(path(args[2] + ".pid")) and not gone(args[2]) else 1)
 elif args[:2] == ["rm", "-f"]:

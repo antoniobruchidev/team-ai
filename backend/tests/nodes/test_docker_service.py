@@ -565,8 +565,63 @@ async def test_a_later_iteration_does_not_start_while_the_old_container_is_still
                                                    DockerConfig(**VOL_CFG))
     assert len([c for c in _calls(fake) if c[:2] == ["run", "-d"]]) == 1
     (fake / "fail-rm").unlink()
+    # The orphan is no longer tracked; iteration 3 finds it holding the volume all the same.
+    v = m.volumes.get("d", "s1")
+    with pytest.raises(NodeError, match=f"Storage s1 \\(volume {v}\\) is still used by container {first}; "
+                                        "not starting a second one on the same data"):
+        await m.registry.get("docker_service").run(NodeContext(m, m._live[record.id], "web", 3), {},
+                                                   DockerConfig(**VOL_CFG))
+    assert len([c for c in _calls(fake) if c[:2] == ["run", "-d"]]) == 1
     await m.stop(record.id, "stopped by you")
     await _finished(m, record.id)
+
+
+def _orphan(fake: Path, name: str, volume: str) -> None:
+    """A container the fake still has, holding the volume (say from a run whose remove failed)."""
+    (fake / f"{name}.pid").write_text("")
+    (fake / f"{name}.vols").write_text(volume + "\n")
+
+
+async def test_a_container_of_another_run_holding_the_volume_refuses_the_launch(setup, fake):
+    m, _ = setup
+    (fake / "image").touch()
+    v = m.volumes.make("d", "s1", INSTALL)
+    (fake / f"{v}.volume").touch()
+    _orphan(fake, "teamai-x-oldrun-web", v)
+    record = await _vol_start(m, _vol_wf())
+    assert (await _finished(m, record.id)).status == "failed"
+    assert await _failures(m, record.id) == [
+        f"Storage s1 (volume {v}) is still used by container teamai-x-oldrun-web; "
+        "not starting a second one on the same data"]
+    assert not [c for c in _calls(fake) if c[:2] == ["run", "-d"]]
+    assert ["ps", "-a", "--filter", f"volume={v}", "--format", "{{.Names}}"] in _calls(fake)
+
+
+async def test_a_failing_container_list_refuses_the_launch(setup, fake):
+    m, _ = setup
+    (fake / "image").touch()
+    (fake / "fail-ps").touch()
+    record = await _vol_start(m, _vol_wf())
+    assert (await _finished(m, record.id)).status == "failed"
+    [error] = await _failures(m, record.id)
+    assert "could not list the containers using" in error and "cannot list containers" in error, error
+    assert not [c for c in _calls(fake) if c[:2] == ["run", "-d"]]
+
+
+async def test_a_restart_with_volumes_works_and_one_whose_remove_failed_is_refused(setup, fake):
+    m, services = setup
+    (fake / "image").touch()
+    record = await _vol_start(m, _vol_wf())
+    await _serving(m, record.id)
+    v = m.volumes.get("d", "s1")
+    await services.restart(record.id, "web")  # the old one is removed first: the check lets it through
+    runs = [c for c in _calls(fake) if c[:2] == ["run", "-d"]]
+    assert len(runs) == 2 and f"{v}:/qdrant/storage:rw" in runs[1]
+    (fake / "fail-rm").touch()
+    with pytest.raises(NodeError, match="is still used by container"):
+        await services.restart(record.id, "web")
+    assert len([c for c in _calls(fake) if c[:2] == ["run", "-d"]]) == 2
+    assert (await _finished(m, record.id)).status == "failed"
 
 
 async def test_folder_storage_cannot_be_mounted_in_a_container(setup, fake, tmp_path):
