@@ -353,7 +353,7 @@ async def test_sweep_removes_this_installs_containers_only(tmp_path, monkeypatch
     await services.sweep()
     assert len(calls) == 1
     argv = calls[0]
-    assert argv[:5] == ["sudo", "-n", "-u", "harness-operator", "--"]
+    assert argv[:5] == ["sudo", "-n", "-u", "harness-containers", "--"]
     rest = argv[argv.index("rm"):]
     assert rest == ["rm", "-f", "--filter", f"label=teamai.install={INSTALL}"]
 

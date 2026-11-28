@@ -117,7 +117,20 @@ class ServiceManager:
         self.on_line: Callable[[str, str, str, str], Awaitable[None]] | None = None
         self.on_event: Callable[[str, str, str, Any], Awaitable[None]] | None = None
         self.on_connection: Callable[[str, str, str, str], Awaitable[None]] | None = None
+        # Told (text, slug) when a service has something the owner should hear outside the box (a Telegram message).
+        self.notify: Callable[[str, str], Awaitable[None]] | None = None
         self._hook_tasks: set[asyncio.Task] = set()
+
+    async def send_notice(self, text: str, slug: str) -> None:
+        """Pass a notice to `notify`; it never raises (a failing one is logged)."""
+        if self.notify is None:
+            return
+        try:
+            await self.notify(text, slug)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - a notice must not stop what sent it
+            log.exception("a service notice for %s failed", slug)
 
     async def start(self, ctx: NodeContext, service: Service, *, exposed: list[Exposure],
                     relaunch: Callable[[], Awaitable[Service]] | None = None) -> dict[str, str]:
@@ -185,6 +198,22 @@ class ServiceManager:
                 log.exception("run %s: could not record service_stopped for %s", run_id, node_id)
             live.scheduler.release(node_id)
         await self._stopped(run_id, node_id)
+
+    async def stop_previous(self, run_id: str, node_id: str) -> None:
+        """Before the node runs again: stop its current service, if any, and return once it is removed,
+        so the new one never runs beside it (they share a volume). The hold stays, as in start(): the
+        node is running, and its new service takes the hold over. A service with `confirm_removed` (a
+        container) is asked to prove it is gone; that raises when it is still there."""
+        restarting = getattr(self._services.get((run_id, node_id)), "restarting", None)
+        if restarting is not None:  # the relaunched service is the one to stop
+            await asyncio.wait({restarting})
+        entry = self._services.pop((run_id, node_id), None)
+        if entry is None:
+            return
+        await self._halt(entry)
+        confirm = getattr(entry.service, "confirm_removed", None)
+        if confirm is not None:
+            await confirm()
 
     async def on_run_finished(self, live, event) -> None:
         """A service never outlives its run."""

@@ -1,5 +1,6 @@
 import { ApiError, api } from '../api/client'
 import { useRun } from '../store/run'
+import { humanSize } from './storage/StorageView'
 import { useToasts } from '../store/toasts'
 import { useWorkflow } from '../store/workflow'
 import type { Workflow } from '../types'
@@ -86,16 +87,27 @@ export async function deleteWorkflow(slug: string): Promise<void> {
       toast(`"${row.name}" is a shipped example; there is nothing of yours to delete.`)
       return
     }
-    const question = row.has_example
+    let question = row.has_example
       ? `Delete your copy of "${row.name}"? The example comes back as it shipped.`
       : `Delete "${row.name}"? This cannot be undone.`
+    // The server deletes every volume it records, listed or not: a list that fails must not hide them.
+    const volumes = await api.workflowVolumes(slug).catch(() => null)
+    if (volumes === null) {
+      question += '\n\nIts container data could not be listed and will be deleted too. Delete anyway?'
+    } else if (volumes.length) {
+      const list = volumes.map((v) => `${v.title} (${v.bytes === null ? 'size unknown' : humanSize(v.bytes)})`).join(', ')
+      question += `\n\nThe data of these Storage nodes goes too: ${list}.`
+    }
     if (!window.confirm(question)) return
     await api.deleteWorkflow(slug)
     const next = row.has_example ? slug : rows.find((r) => r.slug !== slug)?.slug
     if (next) openWorkflow(next)
     else nav.go('/')
   } catch (err) {
-    if (err instanceof ApiError && err.status === 409) toast('Stop the operator and the run before deleting the workflow.')
+    if (err instanceof ApiError && err.status === 409 && err.detail === 'stop the operator and the run first')
+      toast('Stop the operator and the run before deleting the workflow.')
+    else if (err instanceof ApiError && (err.status === 409 || err.status === 502) && typeof err.detail === 'string')
+      toast(err.detail)
     else toast(`Could not delete the workflow: ${err instanceof Error ? err.message : String(err)}`)
   }
 }

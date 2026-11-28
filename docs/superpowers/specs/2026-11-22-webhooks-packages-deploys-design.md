@@ -132,15 +132,24 @@ store and no web UI. It ships as one versioned archive with:
 
 No secret values are ever in the archive. *(my call)*
 
-### What can go in a package *(owner, 2026-11-22)*
+### What can go in a package
 
-Allowed: `text`, `condition`, `guard`, library nodes, `python_code`, `storage`, `llm_call`,
-`webhook_input`, agent steps, and boxes with box agents.
+Allowed *(owner, 2026-11-22)*: `text`, `condition`, `guard`, library nodes, `python_code`,
+`storage`, `llm_call`, `webhook_input`, agent steps, and boxes with box agents.
 
-Refused, by name, when the owner or the Operator asks to package: `human_input`, `display`,
-`operator`, `codespace`, the video and image nodes, `docker_service`, `app_service`, and any other
-node that needs a person or the owner's machine. The refusal lists every offending node with its
-path.
+Refused, by name, when the owner or the Operator asks to package *(Claude's call, not the
+owner's)*: `human_input`, `display`, `operator`, `codespace`, the video and image nodes,
+`docker_service`, `app_service`, and any other node that needs a person or the owner's machine.
+The refusal lists every offending node with its path.
+
+*Corrected 2026-11-27:* the owner never ruled out packaging `docker_service`. Refusing it was
+Claude's inference from the node needing the owner's machine set up (the operator user's rootless
+Podman), filed under the owner's heading by mistake. There is no practical reason to refuse it
+outright: a missing container runtime on the target, disk and memory, and what a container may run
+and reach are checks for the deployer and the approval, not reasons to refuse. The owner wants
+Docker services packageable, either deployed with the package or pointed at a service already
+running on the target. That is a follow-up design; until it lands, the packager still refuses the
+node.
 
 Library code keeps its sandbox in the package. It reaches only the sites its services name, through
 the same proxy, exactly as in TeamAI.

@@ -15,15 +15,19 @@
 # (root's: the native binary finds bwrap and rg beside itself, and needs no Node), and
 # $OP_HOME/.local/bin/codex is a small wrapper script that runs it. sudo keeps, for Codex, the
 # variables its harness MCP server reads and the pane's app-server token (never a ChatGPT token).
-# --podman sets up rootless Podman for the operator (a subuid/subgid range of 65536, linger, the
-# wrapper scripts/teamai-podman at /usr/local/libexec/teamai-podman, and its sudo rule); refused without
-# /usr/bin/podman. A re-run without it keeps the rule while the wrapper is installed.
+# --podman sets up rootless Podman under its own system user, harness-containers, which the operator
+# cannot reach (the user, a subuid/subgid range of 65536 of its own, linger, the wrapper
+# scripts/teamai-podman at /usr/local/libexec/teamai-podman, and the owner's sudo rule to run it as
+# that user); refused without /usr/bin/podman. A re-run without it keeps the rule while the wrapper
+# is installed.
 # --print-sudoers without root cannot see into the operator's home: pass --opencode or --codex there
 # to print that rule. (SETUP_OPERATOR_TEST_ROOT is read only by the tests, to find that file.)
 set -euo pipefail
 
 OP_USER=harness-operator
 OP_HOME=/var/lib/harness-operator
+CT_USER=harness-containers
+CT_HOME=/var/lib/harness-containers
 OP_FILES=/var/lib/harness/operator
 REPOS=/var/lib/harness/repos
 SUDOERS=/etc/sudoers.d/harness-operator
@@ -120,7 +124,7 @@ sudoers_text() {
   if with_codex; then cmds="$cmds, $OP_HOME/.local/bin/codex"; fi
   echo "$OWNER ALL=($OP_USER) NOPASSWD: $cmds"
   echo "$OWNER ALL=($OP_USER) NOPASSWD: ${UPLOAD_PACK:-$upload_pack}"
-  if with_podman; then echo "$OWNER ALL=($OP_USER) NOPASSWD: $PODMAN_WRAPPER"; fi
+  if with_podman; then echo "$OWNER ALL=($CT_USER) NOPASSWD: $PODMAN_WRAPPER"; fi
   if with_opencode; then
     echo "Defaults!$OP_HOME/.local/bin/opencode env_keep += \"OPENCODE_PASSWORD OPENCODE_CONFIG_CONTENT XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME\""
   fi
@@ -171,14 +175,19 @@ if [ -n "$OPENCODE_SRC" ]; then
   install -o "$OP_USER" -g "$OP_USER" -m 755 "$OC_SRC" "$OP_HOME/.local/bin/opencode"
 fi
 
-# 3d. Optional: rootless Podman for service nodes. A subuid/subgid range (none by default for a system
-#     user), linger (so its /run/user/<uid> exists with no login), and the root-owned wrapper.
+# 3d. Optional: rootless Podman for service nodes, as its own user (never the operator's). A subuid/subgid
+#     range (none by default for a system user), linger (so its /run/user/<uid> exists with no login),
+#     and the root-owned wrapper.
 if [ "$WITH_PODMAN" -eq 1 ]; then
   [ -x /usr/bin/podman ] || { echo "no /usr/bin/podman: install podman and re-run with --podman" >&2; exit 1; }
   SUB_START="$(next_subid_start)"; SUB_END=$((SUB_START + 65535))
-  if ! grep -q "^$OP_USER:" /etc/subuid 2>/dev/null; then usermod --add-subuids "$SUB_START-$SUB_END" "$OP_USER"; fi
-  if ! grep -q "^$OP_USER:" /etc/subgid 2>/dev/null; then usermod --add-subgids "$SUB_START-$SUB_END" "$OP_USER"; fi
-  loginctl enable-linger "$OP_USER"
+  if ! id "$CT_USER" >/dev/null 2>&1; then
+    useradd --system --home-dir "$CT_HOME" --create-home --user-group --shell /usr/sbin/nologin "$CT_USER"
+  fi
+  install -d -o "$CT_USER" -g "$CT_USER" -m 700 "$CT_HOME"
+  if ! grep -q "^$CT_USER:" /etc/subuid 2>/dev/null; then usermod --add-subuids "$SUB_START-$SUB_END" "$CT_USER"; fi
+  if ! grep -q "^$CT_USER:" /etc/subgid 2>/dev/null; then usermod --add-subgids "$SUB_START-$SUB_END" "$CT_USER"; fi
+  loginctl enable-linger "$CT_USER"
   install -d -o root -g root -m 755 "$(dirname "$PODMAN_WRAPPER")"
   install -o root -g root -m 755 "$REPO/scripts/teamai-podman" "$PODMAN_WRAPPER"
 fi
@@ -228,7 +237,7 @@ install -d -o "$OWNER" -g "$OP_USER" -m 2750 "$OP_FILES"
 #    (the sudo rule in step 9), never with safe.directory, so nothing in a repo it wrote runs as
 #    the owner.
 install -d -o "$OP_USER" -g "$OP_USER" -m 2750 "$REPOS"
-if ! id -nG "$OWNER" | tr ' ' '\n' | grep -qx "$OP_USER"; then
+if ! id -nG "$OWNER" | tr ' ' '\n' | grep -x "$OP_USER" >/dev/null; then
   usermod -aG "$OP_USER" "$OWNER"
 fi
 if ! sudo -u "$OP_USER" -H git config --global --get user.name >/dev/null; then
@@ -295,7 +304,20 @@ visudo -cf "$TMP" >/dev/null
 mv "$TMP" "$SUDOERS"
 chown root:root "$SUDOERS"
 
+# The installed rules, read back: the operator has no rule whose runas list holds $CT_USER or ALL; the owner has the wrapper as $CT_USER.
+if with_podman; then
+  if sudo -l -U "$OP_USER" 2>/dev/null | grep -E "\\(([^):]*,)? *($CT_USER|ALL) *(,[^):]*)?( *:[^)]*)?\\)" >/dev/null; then
+    echo "$OP_USER has a sudo rule that runs as $CT_USER: the containers user must not be reachable by it" >&2; exit 1
+  fi
+  if ! sudo -l -U "$OWNER" 2>/dev/null | grep -E "\\($CT_USER( *:[^)]*)?\\).*$PODMAN_WRAPPER" >/dev/null; then
+    echo "$OWNER has no sudo rule to run $PODMAN_WRAPPER as $CT_USER" >&2; exit 1
+  fi
+fi
+
 # 10. What is left for the owner.
+if [ "$WITH_PODMAN" -eq 1 ]; then
+  echo "Containers left under $OP_USER from before can be removed with: sudo -u $OP_USER podman rm -f --filter label=teamai.install"
+fi
 cat <<DONE
 Done. Add to $REPO/.env:
 

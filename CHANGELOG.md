@@ -8,6 +8,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Added
 
+- A Docker service node can keep its data: wire a Storage node into it and the data stays across restarts until you delete it, with Delete data on the Storage box or by deleting the workflow, which deletes its container data too.
 - Say "start gestures" on the phone to work the desktop canvas with your hands
   in front of the webcam: pinch to select, pinch twice to open, pinch and move
   to drag, pinch with both hands to zoom. "Stop gestures", or Stop on the
@@ -76,8 +77,12 @@ Notable changes to TeamAI, in plain language. The format follows
 - The Settings window uses most of the screen, and a destination's name,
   address and secret sit on their own labelled lines, with Show to check the
   secret you pasted.
+- Docker containers run as their own user, harness-containers, which the Operator
+  cannot reach. Re-run sudo scripts/setup-operator-user.sh --podman once.
 
 ### Fixed
+
+- A serving Docker box lists each of its addresses once; its first port no longer shows twice.
 
 - A Docker service that logs nothing after it starts (Qdrant, for one) is no
   longer stopped a few seconds in with "the container's logs ended while it

@@ -88,7 +88,8 @@ function ServingNotice({ nodeId, readOnly }: { nodeId: string; readOnly: boolean
     if (!serving) setStopping(false) // service_stopped arrived: a later serve starts fresh
   }, [serving])
   if (node?.status !== 'serving') return null
-  const addresses = Object.values(node.addresses ?? {})
+  // A Docker service names its first port twice (as `address` and by its port): list each once.
+  const addresses = [...new Set(Object.values(node.addresses ?? {}))]
   return (
     <div className="hnode-notices">
       <div className="hnode-notice">{`serving${addresses.length ? ` · ${addresses.join(' ')}` : ''}`}</div>

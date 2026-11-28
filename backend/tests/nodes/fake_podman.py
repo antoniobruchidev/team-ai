@@ -5,7 +5,19 @@ process on the published host port that, like a rootless forwarder with nothing 
 accepts and closes at once (or, with STATE_DIR/listen, holds connections open like a real server).
 Files in STATE_DIR steer it: image (the image is present), slow-run (run -d takes 1.5 s), fail-run
 (run -d fails), <name>.exit (the container exits with that code), <name>.removed (rm -f happened),
-events (logs -f prints its lines once it appears), logs-end (logs -f ends while the container runs).
+events (logs -f prints its lines once it appears), logs-end (logs -f ends while the container runs),
+fail-rm (rm -f exits 125 and removes nothing). `container exists <name>` is exit 0 while a container `run -d`
+made under that name is neither removed nor exited, else 1. `run -d` keeps the volumes of its `-v NAME:...`
+in <name>.vols, one per line; `ps -a --filter volume=NAME --format {{.Names}}` prints, one per line, every
+container with NAME there that rm -f has not removed (exited ones too, as -a lists them). fail-ps makes ps exit 125.
+Volumes: `volume create` makes <name>.volume holding its labels as JSON (fail-create makes create alone exit
+125, fail-volume-rm rm alone), `volume ls -q --filter label=K=V ...` prints each volume whose labels hold all of them (a hand-made empty
+<name>.volume has none), `volume exists` is exit 0/1 on it, `volume rm` removes it (exit 1,
+"no such volume", when absent), `volume inspect --format {{.Mountpoint}} <name>` prints STATE_DIR/<name>.mnt (exit
+125, "no such volume", when absent), `unshare du -sb <mountpoint>` prints "<size>\t<mountpoint>", size read from
+<name>.size (an int; 0 without it), or du-out's text when that file exists. fail-volume makes every volume call and
+unshare exit 125. Any other command (e.g. `system df`, which Podman 5.7 refuses with -v and --format) exits 125, so a
+wrong contract fails the tests.
 """
 import json
 import os
@@ -72,6 +84,8 @@ elif args[:2] == ["run", "-d"]:
             pids.append(proc.pid)
     with open(path(name + ".pid"), "w") as f:
         f.write(" ".join(map(str, pids)))
+    with open(path(name + ".vols"), "w") as f:
+        f.write("".join(args[i + 1].split(":")[0] + "\n" for i, a in enumerate(args) if a == "-v"))
     log(["run-done", name])
     print("f" * 64)
 elif args[:1] == ["wait"]:
@@ -93,8 +107,22 @@ elif args[:2] == ["logs", "-f"]:
             print(open(path("events")).read(), end="", flush=True)
             printed = True
         time.sleep(0.05)
+elif args[:2] == ["ps", "-a"]:
+    if os.path.exists(path("fail-ps")):
+        sys.stderr.write("Error: cannot list containers\n")
+        sys.exit(125)
+    volume = args[args.index("--filter") + 1].removeprefix("volume=")
+    for f in sorted(os.listdir(state)):
+        if f.endswith(".vols") and not os.path.exists(path(f[:-len(".vols")] + ".removed")):
+            if volume in open(path(f)).read().split():
+                print(f[:-len(".vols")])
+elif args[:2] == ["container", "exists"]:
+    sys.exit(0 if os.path.exists(path(args[2] + ".pid")) and not gone(args[2]) else 1)
 elif args[:2] == ["rm", "-f"]:
     name = args[2]
+    if os.path.exists(path("fail-rm")):
+        sys.stderr.write(f"Error: cannot remove container {name}\n")
+        sys.exit(125)
     try:
         for pid in open(path(name + ".pid")).read().split():
             try:
@@ -104,6 +132,53 @@ elif args[:2] == ["rm", "-f"]:
     except FileNotFoundError:
         pass
     open(path(name + ".removed"), "w").close()
+elif args[:1] == ["volume"] or args[:3] == ["unshare", "du", "-sb"]:
+    if os.path.exists(path("fail-volume")):
+        sys.stderr.write("Error: the volume store is broken\n")
+        sys.exit(125)
+    if args[:2] == ["volume", "create"]:
+        if os.path.exists(path("fail-create")):
+            sys.stderr.write("Error: the volume store is broken\n")
+            sys.exit(125)
+        labels = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "--label")
+        with open(path(args[-1] + ".volume"), "w") as f:
+            json.dump(labels, f)
+    elif args[:3] == ["volume", "ls", "-q"] and all(a == "--filter" for a in args[3::2]):
+        wanted = dict(f.removeprefix("label=").split("=", 1) for f in args[4::2])
+        for f in sorted(os.listdir(state)):
+            if f.endswith(".volume"):
+                text = open(path(f)).read()
+                labels = json.loads(text) if text.strip() else {}
+                if all(labels.get(k) == v for k, v in wanted.items()):
+                    print(f[:-len(".volume")])
+    elif args[:2] == ["volume", "exists"]:
+        sys.exit(0 if os.path.exists(path(args[2] + ".volume")) else 1)
+    elif args[:2] == ["volume", "rm"]:
+        if os.path.exists(path("fail-volume-rm")):
+            sys.stderr.write("Error: the volume store is broken\n")
+            sys.exit(125)
+        if not os.path.exists(path(args[2] + ".volume")):
+            sys.stderr.write(f"Error: no such volume {args[2]}\n")
+            sys.exit(1)
+        os.remove(path(args[2] + ".volume"))
+    elif args[:4] == ["volume", "inspect", "--format", "{{.Mountpoint}}"] and len(args) == 5:
+        if not os.path.exists(path(args[4] + ".volume")):
+            sys.stderr.write(f"Error: no such volume {args[4]}\n")
+            sys.exit(125)
+        print(path(args[4] + ".mnt"))
+    elif args[:3] == ["unshare", "du", "-sb"] and len(args) == 4 and args[3].endswith(".mnt"):
+        if os.path.exists(path("du-out")):
+            print(open(path("du-out")).read(), end="")
+        else:
+            name = os.path.basename(args[3])[:-len(".mnt")]
+            try:
+                size = int(open(path(name + ".size")).read())
+            except FileNotFoundError:
+                size = 0
+            print(f"{size}\t{args[3]}")
+    else:
+        sys.stderr.write(f"fake podman: unknown command {args}\n")
+        sys.exit(125)
 else:
     sys.stderr.write(f"fake podman: unknown command {args}\n")
     sys.exit(125)

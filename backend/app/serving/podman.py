@@ -1,18 +1,21 @@
-"""Rootless Podman as the harness-operator user: the command prefix and the `run` arguments.
+"""Rootless Podman as the harness-containers user (never the operator): the command prefix and the `run` arguments.
 
 Every Podman call goes through sudo to the root-owned wrapper (WRAPPER), the only Podman command the sudo
-rule allows. Containers run as that user's rootless Podman, never as the owner.
+rule allows. Containers run as that user's rootless Podman, never as the owner or the operator.
 """
 import asyncio
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 
-OPERATOR_USER = "harness-operator"
+CONTAINERS_USER = "harness-containers"
 WRAPPER = "/usr/local/libexec/teamai-podman"
 SETUP_HINT = "run: sudo scripts/setup-operator-user.sh --podman"
+# A volume name, never a host path: Podman reads a source starting with / or . as a bind mount.
+VOLUME_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
 
 def podman_argv(args: list[str]) -> list[str]:
-    return ["sudo", "-n", "-u", OPERATOR_USER, "--", WRAPPER, *args]
+    return ["sudo", "-n", "-u", CONTAINERS_USER, "--", WRAPPER, *args]
 
 
 @dataclass
@@ -24,6 +27,7 @@ class ContainerSpec:
     network: bool
     memory_mb: int
     cpus: float
+    volumes: list[tuple[str, str, bool]] = field(default_factory=list)  # (named volume, container path, writable)
 
 
 def run_args(spec: ContainerSpec, *, name: str, install_id: str, run_id: str, host_ports: dict[int, int]) -> list[str]:
@@ -31,7 +35,7 @@ def run_args(spec: ContainerSpec, *, name: str, install_id: str, run_id: str, ho
 
     host_ports maps a container port to the loopback port it is published on.
 
-    Capabilities: rootless Podman's default set, which holds only inside the operator user's user
+    Capabilities: rootless Podman's default set, which holds only inside the containers user's user
     namespace (common images such as nginx and postgres need CHOWN, SETUID and SETGID there); with
     no-new-privileges nothing in the container gains more.
 
@@ -40,6 +44,9 @@ def run_args(spec: ContainerSpec, *, name: str, install_id: str, run_id: str, ho
     port). A node with ports therefore needs `network=True` (the caller's problems() check refuses the
     rest): the container then uses Podman's default rootless network (pasta) and each port in host_ports is
     published on 127.0.0.1 only, never on a public interface and never with host networking.
+
+    Volumes: each is a named volume of the containers user's Podman (never a host path), mounted read-write
+    or read-only at its absolute container path. A path Podman would split (':' or ',') is refused.
     """
     args = ["run", "-d", "--rm", "--name", name,
             "--security-opt=no-new-privileges",
@@ -56,6 +63,10 @@ def run_args(spec: ContainerSpec, *, name: str, install_id: str, run_id: str, ho
             args += ["-p", f"127.0.0.1:{host_ports[port]}:{port}"]
     for key, value in spec.env.items():
         args += ["-e", f"{key}={value}"]
+    for volume, path, writable in spec.volumes:
+        if not VOLUME_NAME_RE.fullmatch(volume) or not path.startswith("/") or ":" in path or "," in path:
+            raise ValueError(f"volume {volume} cannot be mounted at {path!r}")
+        args += ["-v", f"{volume}:{path}:{'rw' if writable else 'ro'}"]
     return [*args, "--", spec.image, *spec.command]
 
 
@@ -72,14 +83,14 @@ async def _podman_out(args: list[str]) -> tuple[int, str]:
 
 
 async def podman_problem() -> str | None:
-    """None when the operator's rootless Podman works and can limit memory and cpu, else why not."""
+    """None when the containers user's rootless Podman works and can limit memory and cpu, else why not."""
     try:
         code, out = await _podman_out(["info", "--format", "{{.Host.Security.Rootless}}"])
         if code != 0 or out.strip() != "true":
-            return f"rootless Podman is not set up for {OPERATOR_USER}; {SETUP_HINT}"
+            return f"rootless Podman is not set up for {CONTAINERS_USER}; {SETUP_HINT}"
         code, out = await _podman_out(["info", "--format", "{{.Host.CgroupControllers}}"])
     except (OSError, asyncio.TimeoutError) as e:
-        return f"rootless Podman is not available for {OPERATOR_USER} ({type(e).__name__}); {SETUP_HINT}"
+        return f"rootless Podman is not available for {CONTAINERS_USER} ({type(e).__name__}); {SETUP_HINT}"
     if code != 0 or not {"memory", "cpu"} <= set(out.replace("[", " ").replace("]", " ").split()):
-        return f"rootless Podman for {OPERATOR_USER} cannot limit memory and cpu (cgroup controllers not delegated); {SETUP_HINT}"
+        return f"rootless Podman for {CONTAINERS_USER} cannot limit memory and cpu (cgroup controllers not delegated); {SETUP_HINT}"
     return None

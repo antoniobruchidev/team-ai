@@ -69,6 +69,7 @@ from app import sandbox as sandbox_mod
 from app.store.bus import Bus
 from app.store.runs import RunStore
 from app.store.tickets import TicketStore
+from app.store.volumes import VolumeRecord
 from app.store.secrets import SecretStore
 from app.store.destinations import DestinationStore
 from app.store.webhook_secrets import WebhookSecrets
@@ -150,6 +151,7 @@ async def lifespan(app: FastAPI):
         await app.state.proxy_server.start(settings.operator_proxy_port)
         manager = RunManager(app.state.registry, run_store, app.state.catalog, app.state.keys, app.state.service_catalog)
         manager.settings = settings
+        manager.volumes = app.state.volumes  # the Docker node's record of which volume is whose
         manager.poster = DirectPoster(app.state.destinations)
         wake = WakeService(run_store, Bus())
         manager.on_operator_woken = wake.on_operator_woken
@@ -373,6 +375,14 @@ async def lifespan(app: FastAPI):
                 log.info("ticket notice for %s not sent", slug)
 
         app.state.ticket_notify = ticket_notify
+
+        async def service_notify(text: str, slug: str) -> None:
+            try:
+                await app.state.telegram.send(text, slug=slug)
+            except (NotPaired, TelegramError):  # not paired, or Telegram is down: the box warning stands
+                log.info("service notice for %s not sent", slug)
+
+        app.state.services.notify = service_notify
         watcher = Watcher(app.state.tickets, app.state.github, on_changed=check_live, notify=ticket_notify, codespaces=app.state.codespaces)
         resend: asyncio.Task | None = None
         timer: asyncio.Task | None = None
@@ -483,6 +493,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.voice_busy = set()
     app.state.canvas_gestures = GestureBroker()  # desktop tabs' presence and the phone's gesture commands
     app.state.tickets = TicketStore(app.state.settings.tickets_dir)
+    app.state.volumes = VolumeRecord(settings.data_dir / "volumes.json")
     app.state.handed = HandedFiles(settings.data_dir / "handed")
     app.state.preview_tasks = {}
     app.state.devices = DeviceStore(settings.tokens_dir / "devices.json")

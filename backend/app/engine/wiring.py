@@ -30,6 +30,14 @@ class StorageWire:
     cap_gb: float
 
 
+def refuse_containers_storage(wire: StorageWire, record, slug: str) -> None:
+    """Code never opens a Storage that holds a container's volume: refused before any folder is made.
+    `record` is the volume record (None: nothing is recorded, nothing to refuse)."""
+    if wire.kind == "managed" and record is not None and record.get(slug, wire.storage_id):
+        raise NodeError(f"Storage {wire.storage_id} holds a container's data; "
+                        "delete its data first to use it from code")
+
+
 def storage_wiring(wf: Workflow, node_id: str, registry: Registry) -> list[StorageWire]:
     """The Storage nodes wired into `node_id`'s storage ports, by port then storage id."""
     node = next((n for n in wf.nodes if n.id == node_id), None)

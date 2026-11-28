@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installed by setup-operator-user.sh --podman to /usr/local/libexec/teamai-podman (root, 755).
-# The one command the owner may run as harness-operator for containers: rootless Podman, with the
+# The one command the owner may run as harness-containers for containers: rootless Podman, with the
 # runtime dir and session bus of that user's lingering systemd manager (Podman's default systemd
 # cgroup manager needs them to enforce --memory and --cpus).
 export XDG_RUNTIME_DIR=/run/user/$(id -u)

@@ -65,6 +65,16 @@ describe('serving on the canvas', () => {
     expect(screen.getByText('stops in 3 min')).toBeInTheDocument()
   })
 
+  it('a Docker service lists each address once, though its first port is also its `address`', () => {
+    let data = { ...initialRunData(), run: record, status: 'serving' as const }
+    data = applyEvent(data, ev('node_started', {}, 1), title)
+    const addresses = { address: 'http://127.0.0.1:48833', '6333': 'http://127.0.0.1:48833', '6334': 'http://127.0.0.1:36749' }
+    data = applyEvent(data, ev('service_started', { addresses, exposed: [] }, 2), title)
+    useRun.setState(data)
+    render(<NodeNotices node={node} info={undefined} />)
+    expect(screen.getByText('serving · http://127.0.0.1:48833 http://127.0.0.1:36749')).toBeInTheDocument()
+  })
+
   it('a node with no exposed port shows no connection count: nothing counts visits to its own address', () => {
     serve([])
     render(<NodeNotices node={node} info={undefined} />)

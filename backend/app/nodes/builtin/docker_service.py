@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import time
+from dataclasses import dataclass
 from collections.abc import AsyncIterator
 from typing import Annotated, Literal
 
@@ -24,7 +25,10 @@ from app.nodes.base import NodeError, NodeType, Port, exposed_text
 from app.nodes.builtin.service_common import POLL_S, TAIL_CHARS, Output, accepts, exposed_port_problems
 from app.operator.agents.server_proc import free_port
 from app.serving import podman
-from app.serving.podman import OPERATOR_USER, SETUP_HINT, ContainerSpec, podman_argv, podman_problem, run_args
+from app.nodes.subprocess_runner import cap_text
+from app.serving.volumes import VolumeError, create_volume, labelled_volumes, volume_bytes, volume_exists
+from app.store.volumes import VolumeRecordError
+from app.serving.podman import CONTAINERS_USER, SETUP_HINT, ContainerSpec, podman_argv, podman_problem, run_args
 from app.serving.proxy import Exposure
 
 log = logging.getLogger(__name__)
@@ -35,6 +39,9 @@ CHECK_TIMEOUT_S = 30
 PULL_TIMEOUT_S = 900
 RUN_TIMEOUT_S = 120
 RM_TIMEOUT_S = 60
+SIZE_CHECK_S = 60  # how often a volume's size is measured while the container runs (and once at its start)
+NOTICE_TIMEOUT_S = 30  # a Telegram send gets this long, so a hung one cannot stall later ticks
+SIZE_TIMEOUT_S = 30  # one measurement gets this long
 END_S = 5  # how long logs and wait get to end by themselves once the container is gone
 
 _UNCHECKED = object()
@@ -47,7 +54,7 @@ async def podman_status(*, fresh: bool = False) -> str | None:
     global _podman_status
     if fresh or _podman_status is _UNCHECKED:
         if not os.path.exists(podman.WRAPPER):
-            why = f"rootless Podman is not set up for {OPERATOR_USER}; {SETUP_HINT}"
+            why = f"rootless Podman is not set up for {CONTAINERS_USER}; {SETUP_HINT}"
         else:
             try:
                 why = await podman_problem()
@@ -119,6 +126,11 @@ class Expose(BaseModel):
 ContainerPort = Annotated[int, Field(ge=1, le=65535)]
 
 
+class VolumeMount(BaseModel):
+    port: str  # an input port of type storage: the managed Storage wired into it holds the data
+    path: str  # absolute, inside the container
+
+
 class DockerConfig(BaseModel):
     image: str = ""  # with its digest: name@sha256:<64 hex>
     command: list[str] = []
@@ -129,6 +141,142 @@ class DockerConfig(BaseModel):
     memory_mb: int = Field(1024, ge=1)
     cpus: float = Field(1.0, gt=0)
     start_timeout_s: int = Field(120, ge=1)
+    volumes: list[VolumeMount] = []
+
+
+def _holds_files(ctx, storage_id: str) -> bool:
+    """The Storage node's managed folder exists and has any entry."""
+    folder = ctx.managed_folder(storage_id)
+    return folder is not None and folder.is_dir() and any(folder.iterdir())
+
+
+def _volume_problems(volumes: list[VolumeMount]) -> list[str]:
+    problems, ports, paths = [], set(), set()
+    for v in volumes:
+        if v.port in ports:
+            problems.append(f"volume {v.port} is listed twice")
+        ports.add(v.port)
+        if not v.path.startswith("/"):
+            problems.append(f"volume {v.port}: the path must be absolute inside the container")
+        elif ":" in v.path or "," in v.path:
+            problems.append(f"volume {v.port}: the path cannot hold ':' or ','")
+        if v.path in paths:
+            problems.append(f"two volumes share the path {v.path}")
+        paths.add(v.path)
+    return problems
+
+
+async def _volume(record, slug: str, storage_id: str, install_id: str) -> str:
+    """The named volume holding this Storage's data: made now when the record has none, else checked."""
+    try:
+        name = record.get(slug, storage_id)
+        if name is not None:
+            if not await volume_exists(name):
+                raise _missing(storage_id, name)
+            return name
+        # No entry: a volume labelled for this Storage that the record names nowhere means the record was
+        # lost (a data dir restored or moved); a new empty one would orphan that data. A renamed workflow's
+        # volume keeps its old slug label, but the record still names it.
+        known = record.names()
+        if found := [n for n in await labelled_volumes({"teamai.slug": slug, "teamai.storage": storage_id})
+                     if n not in known]:
+            raise NodeError(f"a volume made for Storage {storage_id} exists ({', '.join(found)}) but TeamAI's "
+                            "record does not name it; it is not replaced with an empty one")
+        try:
+            name = record.make(slug, storage_id, install_id)
+        except ValueError as e:  # made meanwhile, by another run of this workflow
+            raise NodeError(f"the volume of Storage {storage_id} could not be recorded: {e}") from None
+        try:
+            await create_volume(name, {"teamai.install": install_id, "teamai.slug": slug,
+                                       "teamai.storage": storage_id})
+        except BaseException:
+            # The name never existed: keeping it would fail every later run as "missing".
+            try:
+                record.forget(slug, storage_id)
+            except Exception:  # noqa: BLE001 - the create's error is the one to report
+                log.exception("forgetting volume %s of %s/%s failed", name, slug, storage_id)
+            raise
+        return name
+    except (VolumeError, VolumeRecordError) as e:
+        raise NodeError(str(e)) from None
+
+
+def _missing(storage_id: str, name: str) -> NodeError:
+    return NodeError(f"the data of Storage {storage_id} (volume {name}) is missing; it is not made again empty")
+
+
+async def _check_volumes(owners: dict[str, str]) -> None:
+    """Right before `podman run`: every mounted volume is still there (run would make a missing one again,
+    empty) and no container holds it, running or exited (one whose remove failed, of this run or any
+    other). A list that cannot be read refuses too: never assumed free."""
+    try:
+        for name, storage_id in owners.items():
+            if not await volume_exists(name):
+                raise _missing(storage_id, name)
+    except VolumeError as e:
+        raise NodeError(str(e)) from None
+    for name, storage_id in owners.items():
+        try:
+            code, out, err = await _podman(["ps", "-a", "--filter", f"volume={name}", "--format", "{{.Names}}"],
+                                           CHECK_TIMEOUT_S)
+        except (asyncio.TimeoutError, OSError) as e:
+            raise NodeError(f"could not list the containers using volume {name} ({type(e).__name__})") from None
+        if code != 0:
+            raise NodeError(f"could not list the containers using volume {name} (exit {code}){_tail(err)}")
+        if users := [line.strip() for line in out.splitlines() if line.strip()]:
+            raise NodeError(f"Storage {storage_id} (volume {name}) is still used by container "
+                            f"{', '.join(users)}; not starting a second one on the same data")
+
+
+@dataclass
+class _Watched:
+    volume: str
+    title: str
+    cap_bytes: int
+    storage_id: str = ""
+
+
+class SizeWatch:
+    """Measures each mounted volume once, then every SIZE_CHECK_S, and says when one crosses its Storage's
+    cap: a warning on the box and one Telegram message per crossing. It never stops the container. One
+    watch serves a node's containers in turn, so a restart while over the cap does not warn again."""
+
+    def __init__(self, ctx, services, watched: list[_Watched]):
+        self.ctx = ctx
+        self.services = services
+        self.watched = watched
+        self.over: set[str] = set()  # volumes now over their cap
+
+    async def run(self) -> None:
+        while True:
+            for w in self.watched:
+                try:
+                    await self.check(w)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001 - a watch that cannot measure changes nothing
+                    log.warning("measuring the size of volume %s failed this time (%s: %s)",
+                                w.volume, type(e).__name__, e)
+            await asyncio.sleep(SIZE_CHECK_S)
+
+    async def check(self, w: _Watched) -> None:
+        size = await asyncio.wait_for(volume_bytes(w.volume), SIZE_TIMEOUT_S)
+        now = self.ctx.storage_now(w.storage_id) if hasattr(self.ctx, "storage_now") else None
+        if now is not None:  # the owner may have changed the cap or the title while the service runs
+            w.title, w.cap_bytes = now[0], int(now[1] * 1024 ** 3)
+        if size > w.cap_bytes and w.volume not in self.over:
+            self.over.add(w.volume)
+            self.ctx.log(f"Storage {w.title}: {cap_text(size)} used, over its {cap_text(w.cap_bytes)} cap",
+                         "warning")
+            try:
+                await asyncio.wait_for(self.services.send_notice(
+                    f"{self.ctx.slug}: Storage {w.title} is over its cap ({cap_text(size)} of {cap_text(w.cap_bytes)})",
+                    self.ctx.slug), NOTICE_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                log.warning("the notice that Storage %s is over its cap timed out", w.title)
+        elif size <= w.cap_bytes and w.volume in self.over:
+            self.over.discard(w.volume)
+            self.ctx.log(f"Storage {w.title} is under its cap again")
 
 
 class PodmanContainer:
@@ -143,6 +291,11 @@ class PodmanContainer:
         self._waiter: asyncio.Task | None = None
         self._logs: asyncio.subprocess.Process | None = None
         self._stopping: asyncio.Task | None = None
+        self._size_watch: asyncio.Task | None = None
+
+    def watch_sizes(self, watch: SizeWatch) -> None:
+        """Run the size watch for as long as this container does: stop() ends it."""
+        self._size_watch = asyncio.create_task(watch.run())
 
     async def create(self, args: list[str]) -> None:
         """`podman run -d`, then follow its logs and its exit. Cancelled, the run still goes to its end
@@ -189,12 +342,29 @@ class PodmanContainer:
     async def wait_exit(self) -> int:
         return await asyncio.shield(self._waiter)
 
+    async def confirm_removed(self) -> None:
+        """NodeError unless Podman no longer has this container (after stop(), whose remove may fail)."""
+        try:
+            code, _, err = await _podman(["container", "exists", self.name], CHECK_TIMEOUT_S)
+        except (asyncio.TimeoutError, OSError) as e:
+            raise NodeError(f"could not check that the previous container {self.name} is gone "
+                            f"({type(e).__name__})") from None
+        if code == 0:
+            raise NodeError(f"the previous container {self.name} is still there; "
+                            "not starting a second one on the same data")
+        if code != 1:
+            raise NodeError(f"could not check that the previous container {self.name} is gone "
+                            f"(exit {code}){_tail(err)}")
+
     async def stop(self) -> None:
         if self._stopping is None:
             self._stopping = asyncio.create_task(self._stop())
         await asyncio.shield(self._stopping)
 
     async def _stop(self) -> None:
+        if self._size_watch is not None:
+            self._size_watch.cancel()
+            await asyncio.gather(self._size_watch, return_exceptions=True)
         if self._creating is not None and not self._creating.done():
             await asyncio.wait({self._creating}, timeout=RUN_TIMEOUT_S + 10)
         try:
@@ -227,7 +397,8 @@ class DockerService(NodeType):
     ui = {"color": "#2496ed"}
 
     def ports(self, config):
-        return ([], [Port("address", "text"), Port("addresses", "json"), Port("events", "any")])
+        inputs = [Port(v.port, "storage") for v in config.volumes] if config is not None else []
+        return (inputs, [Port("address", "text"), Port("addresses", "json"), Port("events", "any")])
 
     def network(self, config):
         # Network on is Podman's default rootless network: the home network is reachable too.
@@ -240,6 +411,7 @@ class DockerService(NodeType):
         parts = [f"Image: {config.image}", exposed_text([(e.port, e.reach) for e in config.expose])]
         if not config.network:
             parts.append("network: off")
+        parts += [f"Volume {v.port} at {v.path}" for v in config.volumes]
         return ". ".join(p for p in parts if p)
 
     def code_texts(self, config):
@@ -260,6 +432,7 @@ class DockerService(NodeType):
             if e.container_port not in config.ports:
                 problems.append(f"expose {e.port}: container port {e.container_port} is not one of its ports")
         problems += exposed_port_problems(e.port for e in config.expose)
+        problems += _volume_problems(config.volumes)
         return problems
 
     def missing(self, config):
@@ -277,23 +450,30 @@ class DockerService(NodeType):
         services = ctx.services
         if services is None:
             raise NodeError("TeamAI cannot serve containers here (no service manager)")
+        mounts, owners, watched = await self._volumes(ctx, config)
+        watch = SizeWatch(ctx, services, watched) if watched else None
         await self._ensure_image(config.image)
+        if mounts:  # two containers never write one volume: the node's previous one goes first
+            await services.stop_previous(ctx.run_id, ctx.node_id)
         host_ports = {p: free_port() for p in config.ports}
         by_port = {str(p): f"http://127.0.0.1:{h}" for p, h in host_ports.items()}
         first = by_port[str(config.ports[0])] if config.ports else ""
         name = container_name(services.install_id, ctx.run_id, ctx.node_id, getattr(ctx, "iteration", 0))
         spec = ContainerSpec(image=config.image, command=list(config.command), env=dict(config.env),
                              ports=list(config.ports), network=config.network, memory_mb=config.memory_mb,
-                             cpus=config.cpus)
+                             cpus=config.cpus, volumes=mounts)
         args = run_args(spec, name=name, install_id=services.install_id, run_id=ctx.run_id, host_ports=host_ports)
 
         async def launch() -> PodmanContainer:
             """The container created and listening on its host ports; a restart creates it again the same
             way, under the same name (the old one is removed first)."""
+            await _check_volumes(owners)  # nothing is created before this: no container to remove
             container = PodmanContainer(name, {"address": first, **by_port})
             try:
                 await container.create(args)
                 await self._wait_listening(container, host_ports, config)
+                if watch is not None:
+                    container.watch_sizes(watch)
             except BaseException:
                 await asyncio.shield(container.stop())
                 raise
@@ -310,6 +490,35 @@ class DockerService(NodeType):
         # No `events` here: a value on it (even None) would launch every node wired to it.
         return {"address": addresses.get("address", ""),
                 "addresses": {k: v for k, v in addresses.items() if k != "address"}}
+
+    async def _volumes(self, ctx, config: DockerConfig) -> tuple[list[tuple[str, str, bool]], dict[str, str], list[_Watched]]:
+        """(volume, container path, writable) per `volumes` entry, from the managed Storage wired into
+        its port, after the approval and wiring checks code gets, and each volume's Storage node id. A
+        Storage's first mount makes its volume; a recorded volume that is gone fails the node and is
+        never made again empty."""
+        if not config.volumes:
+            return [], {}, []
+        wires = {w.port: w for w in ctx.storage_wires(self, config)}  # NodeError while it waits
+        record = ctx.volumes
+        if record is None:
+            raise NodeError("TeamAI cannot keep container volumes here (no volume record)")
+        for v in config.volumes:  # every wire checked before any volume is made
+            w = wires.get(v.port)
+            if w is None:  # the node left the live workflow: nothing is wired
+                raise NodeError(f"storage {v.port}: not mounted")
+            if w.kind != "managed":
+                raise NodeError(f"storage {w.port}: a Docker service can mount only managed Storage")
+            if record.get(ctx.slug, w.storage_id) is None and _holds_files(ctx, w.storage_id):
+                raise NodeError(f"Storage {w.storage_id} holds files; delete them first to mount it in a container")
+        mounts, owners, watched = [], {}, []
+        for v in config.volumes:
+            w = wires[v.port]
+            name = await _volume(record, ctx.slug, w.storage_id, ctx.services.install_id)
+            mounts.append((name, v.path, w.access == "read-write"))
+            owners[name] = w.storage_id
+            title = ctx.node_title(w.storage_id) if hasattr(ctx, "node_title") else w.storage_id
+            watched.append(_Watched(name, title, int(w.cap_gb * 1024 ** 3), w.storage_id))
+        return mounts, owners, watched
 
     async def _ensure_image(self, image: str) -> None:
         """Pull the image when it is missing: the harness's own network use, not the container's."""

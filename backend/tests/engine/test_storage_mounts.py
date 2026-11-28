@@ -370,3 +370,24 @@ async def test_a_storage_cap_raised_by_an_apply_waits_for_approval(manager, sb, 
     events = await manager.run_store.events(rec.id)
     fails = [e.payload["error"] for e in events if e.type == "node_failed" and e.node_id == "py"]
     assert fails == [f"{CODE_WAITS}: Storage node s1 changed; propose it"]
+
+
+async def test_code_refuses_a_storage_that_holds_a_containers_data(manager, settings, sb):
+    from app.store.volumes import VolumeRecord
+    manager.volumes = VolumeRecord(settings.data_dir / "volumes.json")
+    manager.volumes.make("t", "s1", "inst")
+    wf = _wf({"kind": "managed", "access": "read-write"})
+    await _approve(manager, wf)
+    assert await _failures(manager, wf) == [
+        "Storage s1 holds a container's data; delete its data first to use it from code"]
+    assert not (settings.data_dir / "storage" / "t" / "s1").exists()  # no empty folder made in its place
+    assert sb.calls == []
+
+
+async def test_code_mounts_a_storage_the_record_does_not_hold(manager, settings, sb):
+    from app.store.volumes import VolumeRecord
+    manager.volumes = VolumeRecord(settings.data_dir / "volumes.json")
+    manager.volumes.make("t", "other", "inst")
+    wf = _wf({"kind": "managed", "access": "read-write"})
+    await _approve(manager, wf)
+    assert await _failures(manager, wf) == []

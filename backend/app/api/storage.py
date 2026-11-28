@@ -18,7 +18,10 @@ from fastapi.responses import FileResponse
 
 from app.api.identity import require_owner, require_same_slug
 from app.api.thumbs import thumbnail
+from app.api.workflows import _refuse_live
 from app.engine.runner import MIN_FREE_BYTES
+from app.engine.wiring import storage_wiring
+from app.serving import volumes as volumes_mod
 from app.nodes.subprocess_runner import cap_text, tree_size
 from app.sandbox.paths import managed_dir, refused_reason
 
@@ -128,6 +131,44 @@ async def list_files(slug: str, node_id: str, request: Request) -> dict:
         return {"files": [], "total": 0, "cut": False}
     files, total = await asyncio.to_thread(_scan, root)
     return {"files": files, "total": total, "cut": total > len(files)}
+
+
+async def _measure(name: str) -> int | None:
+    try:
+        return await volumes_mod.volume_bytes(name)
+    except volumes_mod.VolumeError:
+        return None
+
+
+@router.get("/workflows/{slug}/storage/{node_id}/volume", dependencies=[Depends(require_same_slug())])
+async def volume_status(slug: str, node_id: str, request: Request) -> dict:
+    """A container's volume behind a Storage box: its size, the cap, and the Docker box using it."""
+    wf, node, cfg = _find(request, slug, node_id)
+    name = request.app.state.volumes.get(slug, node_id)
+    if name is None:
+        raise HTTPException(404, "this storage holds no container data")
+    registry = request.app.state.registry
+    used_by = next(
+        (d.title or d.id for d in wf.nodes if d.type == "docker_service"
+         and any(w.storage_id == node_id for w in storage_wiring(wf, d.id, registry))), None)
+    return {"bytes": await _measure(name), "cap_bytes": int(cfg.cap_gb * 1024 ** 3), "used_by": used_by}
+
+
+@router.delete("/workflows/{slug}/storage/{node_id}/volume", status_code=204, dependencies=[Depends(require_owner)])
+async def delete_volume(slug: str, node_id: str, request: Request) -> Response:
+    """The owner's Delete data: the volume goes, then its record entry; never while the workflow is live."""
+    state = request.app.state
+    async with state.operator.lock(slug):
+        _refuse_live(state, slug)
+        name = state.volumes.get(slug, node_id)
+        if name is None:
+            raise HTTPException(404, "this storage holds no container data")
+        try:
+            await volumes_mod.remove_volume(name)
+        except volumes_mod.VolumeError as exc:
+            raise HTTPException(502, str(exc))
+        state.volumes.forget(slug, node_id)
+    return Response(status_code=204)
 
 
 def _safe_name(raw: str | None) -> str:

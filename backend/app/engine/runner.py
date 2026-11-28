@@ -16,10 +16,11 @@ from app.engine.codegate import CodeGate
 from app.engine.events import EventType, RunEvent
 from app.engine.graph import Node, Workflow, _is_back_edge, slugify
 from app.engine.scheduler import Scheduler
-from app.engine.wiring import MIN_FREE_BYTES, storage_wiring, texts_for_node, wire_mount  # noqa: F401 - MIN_FREE_BYTES: app.api.storage imports it here
+from app.engine.wiring import MIN_FREE_BYTES, StorageWire, refuse_containers_storage, storage_wiring, texts_for_node, wire_mount  # noqa: F401 - MIN_FREE_BYTES: app.api.storage imports it here
 from app.nodes.base import network_text, NodeError, NodeType, Port, Quote, StorageMount, ToolRefused, cut_text, tool_error
 from app.posting import Poster, make_post_id
 from app.nodes.registry import Registry
+from app.sandbox.paths import managed_dir
 from app.operator.escalation import clip, visible
 from app.providers.base import ToolSpec, Usage
 from app.providers.catalog import Catalog
@@ -30,6 +31,7 @@ from app.store.runs import RunRecord, RunStore, deref
 if TYPE_CHECKING:
     from app.pods.manager import PodManager
     from app.serving.manager import ServiceManager
+    from app.store.volumes import VolumeRecord
     from app.config import Settings
     from app.providers.keys import KeySource
 
@@ -282,6 +284,22 @@ class NodeContext:
     def slug(self) -> str:
         return self._live.slug
 
+    def node_title(self, node_id: str) -> str:
+        """The title of a node of the live workflow, or its id when it has none (or has left)."""
+        node = next((n for n in self._live.workflow.nodes if n.id == node_id), None)
+        return (node.title if node is not None else "") or node_id
+
+    def storage_now(self, node_id: str) -> tuple[str, float] | None:
+        """(title, cap_gb) of a Storage node as the live workflow holds it now; None when it is gone or unreadable."""
+        node = next((n for n in self._live.workflow.nodes if n.id == node_id), None)
+        if node is None:
+            return None
+        try:
+            cap = float(self._live.registry.parse_config(node.type, node.config).cap_gb)
+        except Exception:  # noqa: BLE001 - the caller keeps what it had
+            return None
+        return (node.title or node_id, cap)
+
     @property
     def pods(self) -> PodManager | None:
         """Starts and stops RunPod pods for nodes; None when TeamAI has no PodManager."""
@@ -310,10 +328,35 @@ class NodeContext:
 
     # --- storage: Storage folders wired into this node's storage ports --------
 
+    @property
+    def volumes(self) -> VolumeRecord | None:
+        """Which Podman volume holds which (slug, Storage node)'s data; None when TeamAI has no record."""
+        return self._m.volumes
+
+    def managed_folder(self, storage_id: str):
+        """Where this workflow's managed Storage node keeps its files; None when storage is not configured."""
+        settings = self._m.settings
+        return None if settings is None else managed_dir(settings, self._live.slug, storage_id)
+
     def storage_mounts(self, node_type: NodeType, config) -> list[StorageMount]:
         """Resolved from the live workflow at this moment, with the config that runs: its
         texts (code and wires) are checked again, since the workflow may have been replaced
         or a folder turned into a symlink since the gate. Mounts the real path."""
+        wires = self.storage_wires(node_type, config)
+        if not wires:
+            return []
+        settings = self._m.settings
+        if settings is None:
+            raise NodeError("storage is not configured")
+        record = self._m.volumes
+        for w in wires:  # before wire_mount makes an empty managed folder in the container's place
+            refuse_containers_storage(w, record, self._live.slug)
+        return [wire_mount(w, settings, self._live.slug) for w in wires]
+
+    def storage_wires(self, node_type: NodeType, config) -> list[StorageWire]:
+        """The Storage wires into this node's storage ports, from the live workflow with the config
+        that runs, after the approval and wiring checks storage_mounts makes, without mounting
+        anything. NodeError when one may not be used."""
         m, live = self._m, self._live
         wf = live.workflow
         node = next((n for n in wf.nodes if n.id == self.node_id), None)
@@ -351,16 +394,11 @@ class NodeContext:
         for port in declared:
             if port not in {w.port for w in wires}:
                 raise NodeError(f"storage {port}: not mounted")
-        settings = m.settings
-        if settings is None:
-            raise NodeError("storage is not configured")
-        mounts = []
         ports = [w.port for w in wires]
         for w in wires:
             if ports.count(w.port) > 1:
                 raise NodeError(f"storage {w.port}: more than one Storage node is wired into it")
-            mounts.append(wire_mount(w, settings, live.slug))
-        return mounts
+        return wires
 
     # --- tools: nodes wired into this one by tool edges ----------------------
 
@@ -465,6 +503,7 @@ class RunManager:
         self.pods: PodManager | None = None  # starts and stops RunPod pods for nodes; set by the app
         # Owns service nodes' services; set by the app. (`services` is the service price catalog.)
         self.service_manager: ServiceManager | None = None
+        self.volumes: VolumeRecord | None = None  # which Podman volume is whose; set by the app
         self.poster: Poster | None = None  # sends Webhook posts; set by the app (a package sets an outbox)
         self._live: dict[str, _LiveRun] = {}
         self._subs: dict[str, set[asyncio.Queue]] = {}

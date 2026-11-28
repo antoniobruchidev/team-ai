@@ -237,3 +237,15 @@ def test_removing_the_scratch_root_never_changes_the_folder_around_it(tmp_path, 
     remove_scratch(root)
     assert failed and not root.exists()
     assert (around.stat().st_mode & 0o777) == 0o750
+
+
+def test_a_storage_that_holds_a_containers_data_is_refused_and_no_folder_is_made(registry, settings, tmp_path):
+    from app.store.volumes import VolumeRecord
+    record = VolumeRecord(tmp_path / "volumes.json")
+    record.make("t", "s1", "inst")
+    wf = _wf({"kind": "managed", "access": "read-write"}, title="")
+    with pytest.raises(TestError, match="Storage s1 holds a container's data; delete its data first to use it from code"):
+        resolve_storage(ports=["media"], named={"media": "s1"}, workflow=wf, registry=registry, settings=settings,
+                        code_gate=_approved(registry, wf), scratch_root=tmp_path / "scratch", title="X",
+                        volumes=record)
+    assert not (settings.data_dir / "storage" / "t" / "s1").exists()

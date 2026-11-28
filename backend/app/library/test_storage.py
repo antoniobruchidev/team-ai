@@ -15,7 +15,7 @@ from pathlib import Path
 
 from app.engine.graph import Workflow
 from app.engine.runner import CODE_WAITS
-from app.engine.wiring import StorageWire, wire_mount
+from app.engine.wiring import StorageWire, refuse_containers_storage, wire_mount
 from app.library.tester import TestError
 from app.nodes.base import NodeError, StorageMount
 
@@ -36,7 +36,8 @@ class StorageRead:
 
 
 def resolve_storage(*, ports: list[str], named: dict[str, str], workflow: Workflow, registry, settings,
-                    code_gate, scratch_root: Path | None, title: str) -> tuple[list[StorageMount], list[StorageRead]]:
+                    code_gate, scratch_root: Path | None, title: str,
+                    volumes=None) -> tuple[list[StorageMount], list[StorageRead]]:
     """The mounts of these Storage ports (a node's, or a box's Storage inputs), and the real folders
     among them. `named`: port to the id of a Storage node of `workflow`. TestError when a name or a
     check fails. `scratch_root` None: the unnamed ports are skipped and nothing is made (to read the
@@ -65,6 +66,7 @@ def resolve_storage(*, ports: list[str], named: dict[str, str], workflow: Workfl
         # Read-only whatever the Storage node allows: a test never writes into real storage.
         wire = replace(StorageWire(port, sid, cfg.kind, path, cfg.access, cfg.cap_gb), access="read")
         try:
+            refuse_containers_storage(wire, volumes, workflow.slug)  # before an empty folder is made
             mounts.append(wire_mount(wire, settings, workflow.slug))
         except NodeError as exc:
             raise TestError(str(exc)) from None
