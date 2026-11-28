@@ -20,7 +20,7 @@ def test_run_args_bind_loopback_only_and_drop_privileges():
     spec.network = True
     args = run_args(spec, name="teamai-i1-r1-web", install_id="i1", run_id="r1", host_ports={8080: 41234})
     assert ["-p", "127.0.0.1:41234:8080"] == args[args.index("-p"):args.index("-p") + 2]
-    for flag in ("--security-opt=no-new-privileges", "--memory=512m", "--cpus=1.0",
+    for flag in ("--security-opt=no-new-privileges", "--log-driver=k8s-file", "--memory=512m", "--cpus=1.0",
                  "--label=teamai.install=i1", "--label=teamai.run=r1", "--rm"):
         assert flag in args
     # rootless Podman's default capabilities, inside the user namespace: nginx, postgres and the like

@@ -84,6 +84,12 @@ Notable changes to TeamAI, in plain language. The format follows
 
 - A serving Docker box lists each of its addresses once; its first port no longer shows twice.
 
+### Fixed
+
+- A Docker service that logs nothing after it starts (Qdrant, for one) is no
+  longer stopped a few seconds in with "the container's logs ended while it
+  still runs".
+
 ### Security
 
 - A stolen sign-in link or token alone no longer reaches TeamAI from another

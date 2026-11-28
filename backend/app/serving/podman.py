@@ -50,6 +50,8 @@ def run_args(spec: ContainerSpec, *, name: str, install_id: str, run_id: str, ho
     """
     args = ["run", "-d", "--rm", "--name", name,
             "--security-opt=no-new-privileges",
+            # journald logs cannot be followed from a sudo session: `podman logs -f` would end at once
+            "--log-driver=k8s-file",
             f"--memory={spec.memory_mb}m", f"--cpus={spec.cpus}",
             f"--label=teamai.install={install_id}", f"--label=teamai.run={run_id}"]
     if not spec.network:
