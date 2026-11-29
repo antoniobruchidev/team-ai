@@ -82,6 +82,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Fixed
 
+- Installing a library node's packages through the allowed-sites proxy no longer fails with "Cannot connect to proxy".
 - A serving Docker box lists each of its addresses once; its first port no longer shows twice.
 
 - A Docker service that logs nothing after it starts (Qdrant, for one) is no
