@@ -346,3 +346,25 @@ async def test_ensure_with_no_hosts_installs_with_no_network(tmp_path, sandbox_s
     assert len(sb.calls) == 2
     for call in sb.calls:
         assert call["network"] is False and len(call["mounts"]) == 1 and "HTTPS_PROXY" not in (call.get("env") or {})
+
+
+async def test_pip_with_hosts_runs_behind_the_forwarder(tmp_path, sandbox_swap):
+    from app.library.envs import PIP_LAUNCHER
+    from app.sandbox import SandboxUnavailable
+
+    argvs = []
+
+    class Recording:
+        async def spawn(self, argv, **kw):
+            argvs.append(argv)
+            raise SandboxUnavailable("recorded")
+
+    sandbox_swap(Recording())
+    envs = LibraryEnvs(tmp_path / "envs")
+    for cmd in (["/env/bin/python", "-m", "pip", "install", "--no-input", "six"], ["/base/python", "-m", "venv", "/e"]):
+        with pytest.raises(EnvError):
+            await envs._sandboxed(cmd, tmp_path / "env", ["pypi.org"])
+    pip, venv = argvs
+    assert pip == ["/env/bin/python", "-I", "-c", PIP_LAUNCHER, "install", "--no-input", "six"]
+    assert venv == ["/base/python", "-m", "venv", "/e"]
+    assert '_teamai_forward(_os.environ["TEAMAI_PROXY_SOCKET"], 3128)' in PIP_LAUNCHER

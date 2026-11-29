@@ -8,9 +8,19 @@ import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from app.nodes.subprocess_runner import hosts_proxy, read_tail
+from app.nodes.subprocess_runner import FORWARDER, PROXY_PORT, hosts_proxy, read_tail
 from app.sandbox import Limits, Mount, SandboxUnavailable, get_sandbox
 from app.sandbox.core import env_interpreter_problem
+
+
+# pip in a hosts-only sandbox: it has no network but loopback, so the forwarder first links 127.0.0.1:PROXY_PORT to
+# the host proxy's socket, then pip runs as `python -m pip` would.
+PIP_LAUNCHER = FORWARDER + r'''
+import runpy as _runpy, sys as _sys
+_teamai_forward(_os.environ["TEAMAI_PROXY_SOCKET"], ''' + str(PROXY_PORT) + r''')
+_sys.argv = ["pip", *_sys.argv[1:]]
+_runpy.run_module("pip", run_name="__main__", alter_sys=True)
+'''
 
 
 class EnvError(Exception):
@@ -56,6 +66,8 @@ class LibraryEnvs:
 
     async def _spawn(self, sandbox, cmd: list[str], env_dir: Path, hosts: list[str] | None,
                      proxy_mounts: list[Mount], proxy_env: dict[str, str]) -> tuple[int, str]:
+        if hosts is not None and proxy_env and cmd[1:3] == ["-m", "pip"]:
+            cmd = [cmd[0], "-I", "-c", PIP_LAUNCHER, *cmd[3:]]
         try:
             spawned = await sandbox.spawn(
                 cmd, python=self.base_python,
