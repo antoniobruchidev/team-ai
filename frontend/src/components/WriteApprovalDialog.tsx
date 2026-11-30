@@ -38,25 +38,29 @@ function WriteForm({ pending, runId }: { pending: PendingWrite; runId: string })
   })
   return (
     <>
-      {pending.quote && (
-        <div className="wa-price" role="group" aria-label="Price">
-          <div className="wa-price-total">{`Price: $${pending.quote.cost_usd.toFixed(2)} (estimate)`}</div>
-          {pending.quote.lines.map((line, i) => (
-            <div key={i} className="wa-price-line">
-              {line}
+      <div className="modal-split">
+        <div className="modal-col">
+          {pending.quote && (
+            <div className="wa-price" role="group" aria-label="Price">
+              <div className="wa-price-total">{`Price: $${pending.quote.cost_usd.toFixed(2)} (estimate)`}</div>
+              {pending.quote.lines.map((line, i) => (
+                <div key={i} className="wa-price-line">
+                  {line}
+                </div>
+              ))}
             </div>
-          ))}
+          )}
+          <div className="hid-prompt">This node wants to write with exactly these inputs and this config.</div>
+          {pending.summary && <div className="wa-summary">{pending.summary}</div>}
+          <NetworkLines lines={lines ? lines.split('\n') : []} />
+          <div className="wa-config" role="group" aria-label="Config">
+            <span className="sf-label">Config</span>
+            <pre className="wa-config-text">{configText(pending.config)}</pre>
+          </div>
         </div>
-      )}
-      <div className="hid-prompt">This node wants to write with exactly these inputs and this config.</div>
-      {pending.summary && <div className="wa-summary">{pending.summary}</div>}
-      <NetworkLines lines={lines ? lines.split('\n') : []} />
-      <div className="pp-scroll">
-        <OutputView runId={runId} outputs={pending.inputs} />
-      </div>
-      <div className="wa-config" role="group" aria-label="Config">
-        <span className="sf-label">Config</span>
-        <pre className="wa-config-text">{configText(pending.config)}</pre>
+        <div className="pp-scroll">
+          <OutputView runId={runId} outputs={pending.inputs} />
+        </div>
       </div>
       <input
         className="sf-input"
@@ -95,7 +99,7 @@ export default function WriteApprovalDialog() {
   if (!pending || !runId) return null
   return (
     <div className="hid-overlay">
-      <div className="hid-dialog" role="dialog" aria-modal="true" aria-label="Write approval">
+      <div className="hid-dialog modal-wide" role="dialog" aria-modal="true" aria-label="Write approval">
         <div className="hid-head">Approve write · {title}</div>
         {writes.length > 1 && <div className="insp-muted">{`${writes.indexOf(pending) + 1} of ${writes.length}`}</div>}
         <WriteForm key={pending.approvalId} pending={pending} runId={runId} />
