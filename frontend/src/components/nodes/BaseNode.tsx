@@ -7,6 +7,7 @@ import { boxRunStatus, useRun } from '../../store/run'
 import { TOOL_IN, TOOL_OUT } from '../../store/workflow'
 import NodeNotices from './NodeNotices'
 import OperatorBody from './OperatorBody'
+import RunValue from './RunValue'
 import StorageBody from '../storage/StorageBody'
 
 function summarize(config: Record<string, unknown>): string {
@@ -101,7 +102,7 @@ function BaseNode({ data, selected, isConnectable }: NodeProps<HarnessFlowNode>)
       {node.type === 'agent_step' && run?.status === 'waiting' && (
         <div className="hnode-notice">waiting for its agent</div>
       )}
-      {run?.preview && <div className="hnode-preview">{run.preview}</div>}
+      {!box && run && <RunValue nodeId={node.id} />}
     </div>
   )
 }
