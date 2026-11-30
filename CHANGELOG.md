@@ -69,6 +69,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Changed
 
+- The node palette shows library nodes as a tree: a family such as Abuse Report opens to its variants, a variant to its versions, and hovering a version shows its description. Library nodes appear only while you search; Output, Agent and IO nodes sit above the library, which comes last.
 - Signing in now lasts 30 days instead of ending when the browser closes; every
   remote device still needs your approval.
 - A Display node's HTML is capped at 2 MB.

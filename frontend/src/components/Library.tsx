@@ -8,12 +8,15 @@ import LibraryView from './LibraryView'
 export const LIBRARY_SEARCH_ID = 'library-search'
 export const NODE_DRAG_MIME = 'application/harness-node'
 
-const UNSORTED = 'unsorted'
-const labelOf = (t: NodeTypeInfo) => t.library!.registry_name ?? `${t.title} v${t.library!.version}`
+const FAMILY_ORDER = ['goal', 'context', 'inference', 'classify', 'code', 'external', 'media', 'control', 'evaluate', 'output', 'agent', 'io']
+const LIBRARY = 'library'
 
-const FAMILY_ORDER = ['goal', 'context', 'inference', 'classify', 'code', 'external', 'media', 'control', 'evaluate', 'library', 'output']
+/** `abuse-report` reads `Abuse Report`. */
+const readable = (slug: string) =>
+  slug.split('-').filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(' ')
 
 function familyRank(family: string): number {
+  if (family === LIBRARY) return FAMILY_ORDER.length + 1 // the library comes last
   const i = FAMILY_ORDER.indexOf(family)
   return i === -1 ? FAMILY_ORDER.length : i
 }
@@ -38,31 +41,39 @@ function Item({ t, label }: { t: NodeTypeInfo; label: string }) {
   )
 }
 
-/**
- * Library nodes with a version in `matching`: the true latest version of each by name, its older
- * versions (newest first) beside it, whatever the search matched.
- */
-function libraryEntries(matching: NodeTypeInfo[], all: NodeTypeInfo[]) {
-  const names = new Set(matching.map((t) => t.library!.name))
-  const byName = new Map<string, NodeTypeInfo[]>()
-  for (const t of all) {
-    if (t.library && names.has(t.library.name)) byName.set(t.library.name, [...(byName.get(t.library.name) ?? []), t])
-  }
-  return [...byName.values()]
-    .map((all) => all.sort((a, b) => b.library!.version - a.library!.version))
-    .sort((a, b) => a[0].title.localeCompare(b[0].title))
-}
+interface Variant { slug: string; versions: NodeTypeInfo[] }
+interface Family { slug: string; variants: Variant[] }
 
-/** Entries grouped by registry family (by name, `unsorted` last), each family's by variant. */
-function registryFamilies(entries: NodeTypeInfo[][]): [string, NodeTypeInfo[][]][] {
-  const byFamily = new Map<string, NodeTypeInfo[][]>()
-  for (const e of entries) {
-    const family = e[0].library!.family ?? UNSORTED
-    byFamily.set(family, [...(byFamily.get(family) ?? []), e])
+/**
+ * The library nodes a search matched, as families of variants of versions (newest first). A match
+ * on the family keeps all its variants; otherwise a variant stays when it, or one of its versions
+ * (title, type key or bracket name), matches, with all its versions.
+ */
+function libraryTree(nodes: NodeTypeInfo[], q: string): Family[] {
+  const families = new Map<string, Map<string, NodeTypeInfo[]>>()
+  for (const t of nodes) {
+    const family = t.library!.family ?? t.library!.name
+    const variant = t.library!.variant ?? t.library!.name
+    const variants = families.get(family) ?? new Map<string, NodeTypeInfo[]>()
+    variants.set(variant, [...(variants.get(variant) ?? []), t])
+    families.set(family, variants)
   }
-  const variant = (e: NodeTypeInfo[]) => e[0].library!.variant ?? ''
-  for (const list of byFamily.values()) list.sort((a, b) => variant(a).localeCompare(variant(b)))
-  return [...byFamily.entries()].sort(([a], [b]) => Number(a === UNSORTED) - Number(b === UNSORTED) || a.localeCompare(b))
+  const named = (slug: string) => slug.toLowerCase().includes(q) || readable(slug).toLowerCase().includes(q)
+  const has = (t: NodeTypeInfo) =>
+    [t.title, t.name, t.library!.registry_name ?? ''].some((s) => s.toLowerCase().includes(q))
+  return [...families.entries()]
+    .map(([slug, variants]) => ({
+      slug,
+      variants: [...variants.entries()]
+        .filter(([variant, versions]) => named(slug) || named(variant) || versions.some(has))
+        .map(([variant, versions]) => ({
+          slug: variant,
+          versions: versions.sort((a, b) => b.library!.version - a.library!.version),
+        }))
+        .sort((a, b) => a.slug.localeCompare(b.slug)),
+    }))
+    .filter((f) => f.variants.length > 0)
+    .sort((a, b) => a.slug.localeCompare(b.slug))
 }
 
 export default function Library() {
@@ -74,22 +85,23 @@ export default function Library() {
     void refreshLibrary()
   }, [refreshLibrary])
 
-  const groups = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    const visible = registry.filter(
-      (t) =>
-        t.name !== 'goal' &&
-        t.name !== 'operator' &&
-        t.name !== GROUP_TYPE && // a box is only made with Group
-        (!q || t.title.toLowerCase().includes(q) || t.name.toLowerCase().includes(q) ||
-            (t.library?.registry_name ?? '').toLowerCase().includes(q)),
-    )
+  const q = query.trim().toLowerCase()
+  const { groups, libraryNodes, tree } = useMemo(() => {
     const byFamily = new Map<string, NodeTypeInfo[]>()
-    for (const t of visible) byFamily.set(t.family, [...(byFamily.get(t.family) ?? []), t])
-    return [...byFamily.entries()].sort(
-      ([a], [b]) => familyRank(a) - familyRank(b) || a.localeCompare(b),
-    )
-  }, [registry, query])
+    for (const t of registry) {
+      if (t.name === 'goal' || t.name === 'operator' || t.name === GROUP_TYPE) continue // a box is only made with Group
+      if (t.family === LIBRARY) continue
+      if (q && !t.title.toLowerCase().includes(q) && !t.name.toLowerCase().includes(q)) continue
+      byFamily.set(t.family, [...(byFamily.get(t.family) ?? []), t])
+    }
+    const libraryNodes = registry.filter((t) => t.family === LIBRARY && t.library)
+    return {
+      groups: [...byFamily.entries()].sort(([a], [b]) => familyRank(a) - familyRank(b) || a.localeCompare(b)),
+      libraryNodes,
+      tree: q ? libraryTree(libraryNodes, q) : [],
+    }
+  }, [registry, q])
+  const showLibrary = q ? tree.length > 0 : libraryNodes.length > 0
 
   return (
     <div className="library">
@@ -104,29 +116,33 @@ export default function Library() {
       {groups.map(([family, types]) => (
         <div key={family} className="library-group">
           <div className="library-family">{family}</div>
-          {family === 'library'
-            ? registryFamilies(libraryEntries(types.filter((t) => t.library), registry)).map(([name, entries]) => (
-                <div key={name}>
-                  <div className="library-subfamily">{name}</div>
-                  {entries.map(([latest, ...older]) => (
-                    <div key={latest.library!.name}>
-                      <Item t={latest} label={labelOf(latest)} />
-                      {older.length > 0 && (
-                        <details className="library-older">
-                          <summary>{`Older versions of ${latest.title}`}</summary>
-                          {older.map((t) => (
-                            <Item key={t.name} t={t} label={labelOf(t)} />
-                          ))}
-                        </details>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              ))
-            : types.map((t) => <Item key={t.name} t={t} label={t.title} />)}
+          {types.map((t) => <Item key={t.name} t={t} label={t.title} />)}
         </div>
       ))}
-      {groups.length === 0 && <div className="library-empty">No matching nodes</div>}
+      {showLibrary && (
+        <div className="library-group">
+          <div className="library-family">{LIBRARY}</div>
+          {!q && (
+            <div className="library-empty">
+              {`Type to search ${libraryNodes.length} library ${libraryNodes.length === 1 ? 'node' : 'nodes'}`}
+            </div>
+          )}
+          {tree.map((family) => (
+            <details key={family.slug} className="library-tree-family">
+              <summary>{readable(family.slug)}</summary>
+              {family.variants.map((variant) => (
+                <details key={variant.slug} className="library-tree-variant">
+                  <summary>{readable(variant.slug)}</summary>
+                  {variant.versions.map((t) => (
+                    <Item key={t.name} t={t} label={`v${t.library!.version}`} />
+                  ))}
+                </details>
+              ))}
+            </details>
+          ))}
+        </div>
+      )}
+      {groups.length === 0 && !showLibrary && <div className="library-empty">No matching nodes</div>}
       <button type="button" className="library-open" onClick={() => setViewOpen(true)}>
         Library…
       </button>

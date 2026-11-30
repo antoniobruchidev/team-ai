@@ -35,36 +35,101 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
-describe('palette library family', () => {
-  it('lists the latest version of each library node and puts older ones under a disclosure', () => {
-    render(<Library />)
-    const group = screen.getByText('library').closest('.library-group') as HTMLElement
-    const items = [...group.querySelectorAll('.library-item')].filter((e) => !e.closest('details')).map((e) => e.textContent)
-    expect(items).toEqual(['Other v1', 'Shout v3'])
-    const older = within(group).getByText('Older versions of Shout')
-    expect(older.closest('details')).not.toHaveAttribute('open')
-    const olderItems = [...older.closest('details')!.querySelectorAll('.library-item')].map((e) => e.textContent)
-    expect(olderItems).toEqual(['Shout v2', 'Shout v1'])
-  })
+const reg = (name: string, version: number, family: string, variant: string, description = '') => ({
+  ...t(`lib:${name}@${version}`, name, 'library', {
+    name, version, effect: 'read', secrets: [], packages: [], family, variant,
+    registry_name: `${family}[${variant}][v${version}]`,
+  }),
+  description,
+})
 
-  it('keeps the true latest version as the headline while searching', async () => {
+const search = (q: string) => userEvent.type(screen.getByPlaceholderText('Search nodes…'), q)
+const libraryGroup = () => screen.getByText('library').closest('.library-group') as HTMLElement
+const texts = (root: Element, selector: string) => [...root.querySelectorAll(selector)].map((e) => e.textContent)
+
+describe('palette library tree', () => {
+  beforeEach(() =>
     useWorkflow.setState({
-      registry: [{ ...lib(1), title: 'Bark' }, { ...lib(2), title: 'Yell' }],
-    })
+      registry: [
+        t('text', 'Text', 'context'),
+        reg('abuse-summary', 4, 'abuse-report', 'daily-summary', 'Sums up the day, older'),
+        reg('abuse-summary', 5, 'abuse-report', 'daily-summary', 'Sums up the day'),
+        reg('abuse-cleanup', 1, 'abuse-report', 'cleanup'),
+        reg('pdf-text', 2, 'text-extract', 'pdf'),
+      ],
+    }),
+  )
+
+  it('shows no library node until you search, only how many there are', () => {
     render(<Library />)
-    await userEvent.type(screen.getByPlaceholderText('Search nodes…'), 'bark')
-    const group = screen.getByText('library').closest('.library-group') as HTMLElement
-    const items = [...group.querySelectorAll('.library-item')].filter((e) => !e.closest('details')).map((e) => e.textContent)
-    expect(items).toEqual(['Yell v2'])
+    expect(screen.getByText('Text')).toBeInTheDocument()
+    expect(libraryGroup().querySelectorAll('.library-item')).toHaveLength(0)
+    expect(libraryGroup().querySelectorAll('details')).toHaveLength(0)
+    expect(within(libraryGroup()).getByText('Type to search 4 library nodes')).toBeInTheDocument()
   })
 
-  it('drags a library version by its type key', () => {
+  it('a search lists matching families collapsed, with readable names', async () => {
     render(<Library />)
-    const item = screen.getByText('Shout v3').closest('.library-item')!
+    await search('abuse')
+    expect(texts(libraryGroup(), '.library-tree-family > summary')).toEqual(['Abuse Report'])
+    const family = libraryGroup().querySelector('.library-tree-family') as HTMLDetailsElement
+    expect(family).not.toHaveAttribute('open')
+    expect(texts(family, '.library-tree-variant > summary')).toEqual(['Cleanup', 'Daily Summary'])
+    for (const v of family.querySelectorAll('.library-tree-variant')) expect(v).not.toHaveAttribute('open')
+    expect(libraryGroup().textContent).not.toContain('[')
+  })
+
+  it('a variant holds its versions, newest first, each with its own description on hover', async () => {
+    render(<Library />)
+    await search('daily')
+    expect(texts(libraryGroup(), '.library-tree-variant > summary')).toEqual(['Daily Summary'])
+    const items = [...libraryGroup().querySelectorAll('.library-item')]
+    expect(items.map((e) => e.textContent)).toEqual(['v5', 'v4'])
+    expect(items.map((e) => e.getAttribute('title'))).toEqual(['Sums up the day', 'Sums up the day, older'])
+  })
+
+  it('a family match shows every variant, a variant match only that variant', async () => {
+    render(<Library />)
+    await search('abuse report')
+    expect(texts(libraryGroup(), '.library-tree-variant > summary')).toEqual(['Cleanup', 'Daily Summary'])
+    await userEvent.clear(screen.getByPlaceholderText('Search nodes…'))
+    await search('cleanup')
+    expect(texts(libraryGroup(), '.library-tree-family > summary')).toEqual(['Abuse Report'])
+    expect(texts(libraryGroup(), '.library-tree-variant > summary')).toEqual(['Cleanup'])
+  })
+
+  it('search still finds a node by its bracket name or its title', async () => {
+    render(<Library />)
+    await search('extract[[pdf][[v2') // user-event types [[ as [
+    expect(texts(libraryGroup(), '.library-tree-family > summary')).toEqual(['Text Extract'])
+    await userEvent.clear(screen.getByPlaceholderText('Search nodes…'))
+    await search('pdf-text')
+    expect(texts(libraryGroup(), '.library-tree-variant > summary')).toEqual(['Pdf'])
+  })
+
+  it('orders families by name', async () => {
+    render(<Library />)
+    await search('e')
+    expect(texts(libraryGroup(), '.library-tree-family > summary')).toEqual(['Abuse Report', 'Text Extract'])
+  })
+
+  it('a library node with no family stands under its own name', async () => {
+    useWorkflow.setState({ registry: [lib(1), lib(3)] })
+    render(<Library />)
+    await search('shout')
+    expect(texts(libraryGroup(), '.library-tree-family > summary')).toEqual(['Shout'])
+    expect(texts(libraryGroup(), '.library-tree-variant > summary')).toEqual(['Shout'])
+    expect(texts(libraryGroup(), '.library-item')).toEqual(['v3', 'v1'])
+  })
+
+  it('drags a library version by its type key', async () => {
+    render(<Library />)
+    await search('daily')
+    const item = screen.getByText('v5').closest('.library-item')!
     const data: Record<string, string> = {}
     const dataTransfer = { setData: (k: string, v: string) => (data[k] = v), effectAllowed: '' }
     item.dispatchEvent(Object.assign(new Event('dragstart', { bubbles: true }), { dataTransfer }))
-    expect(data['application/harness-node']).toBe('lib:shout@3')
+    expect(data['application/harness-node']).toBe('lib:abuse-summary@5')
   })
 
   it('opens the library view from a button', async () => {
@@ -74,53 +139,13 @@ describe('palette library family', () => {
   })
 })
 
-const reg = (name: string, version: number, family: string | null, variant: string | null) =>
-  t(`lib:${name}@${version}`, name, 'library', {
-    name, version, effect: 'read', secrets: [], packages: [], family, variant,
-    registry_name: `${family ?? 'unsorted'}[${variant ?? name}][v${version}]`,
-  })
-
-describe('palette registry families', () => {
-  const setup = () =>
+describe('palette section order', () => {
+  it('puts output, agent and io above the library, which comes last', () => {
     useWorkflow.setState({
-      registry: [
-        reg('flux2-ref', 3, null, null),
-        reg('tp-local', 2, 'template-picker', 'local'),
-        reg('tp-runpod', 8, 'template-picker', 'runpod'),
-        reg('tp-runpod', 7, 'template-picker', 'runpod'),
-      ],
-    })
-
-  it('groups library nodes by registry family then variant', () => {
-    setup()
-    render(<Library />)
-    const group = screen.getByText('library').closest('.library-group') as HTMLElement
-    expect([...group.querySelectorAll('.library-subfamily')].map((e) => e.textContent)).toEqual(['template-picker', 'unsorted'])
-    const items = [...group.querySelectorAll('.library-item')].filter((e) => !e.closest('details')).map((e) => e.textContent)
-    expect(items).toEqual(['template-picker[local][v2]', 'template-picker[runpod][v8]', 'unsorted[flux2-ref][v3]'])
-    expect(group.querySelector('details .library-item')?.textContent).toBe('template-picker[runpod][v7]')
-  })
-
-  it('orders named families alphabetically, unsorted last', () => {
-    useWorkflow.setState({
-      registry: [
-        reg('zeta-one', 1, 'zeta', 'one'),
-        reg('loose', 1, null, null),
-        reg('alpha-one', 1, 'alpha', 'one'),
-      ],
+      registry: [lib(1), t('store', 'Storage', 'io'), t('step', 'Agent step', 'agent'), t('show', 'Display', 'output'), t('if', 'If', 'control')],
     })
     render(<Library />)
-    const group = screen.getByText('library').closest('.library-group') as HTMLElement
-    expect([...group.querySelectorAll('.library-subfamily')].map((e) => e.textContent)).toEqual(['alpha', 'zeta', 'unsorted'])
-  })
-
-  it('search matches a registry name', async () => {
-    setup()
-    render(<Library />)
-    await userEvent.type(screen.getByPlaceholderText('Search nodes…'), 'runpod]')
-    const group = screen.getByText('library').closest('.library-group') as HTMLElement
-    const items = [...group.querySelectorAll('.library-item')].filter((e) => !e.closest('details')).map((e) => e.textContent)
-    expect(items).toEqual(['template-picker[runpod][v8]'])
+    expect(texts(document.body, '.library-family')).toEqual(['control', 'output', 'agent', 'io', 'library'])
   })
 })
 

@@ -115,11 +115,13 @@ body {
   letter-spacing: 0.05em;
   margin: 8px 0 4px;
 }
-.library-subfamily {
-  color: var(--txt);
-  font-size: 12px;
-  margin: 6px 0 2px;
-}
+.library-tree-family > summary,
+.library-tree-variant > summary { cursor: pointer; padding: 3px 6px; border-radius: 4px; }
+.library-tree-family > summary:hover,
+.library-tree-variant > summary:hover { background: var(--panel2); }
+.library-tree-variant { margin-left: 14px; }
+.library-tree-variant > summary { color: var(--mut); }
+.library-tree-variant > .library-item { margin-left: 14px; }
 .library-item {
   display: flex;
   align-items: center;
