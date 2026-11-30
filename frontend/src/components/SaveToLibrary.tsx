@@ -62,70 +62,72 @@ export default function SaveToLibrary({ node, onClose }: { node: WfNode; onClose
 
   return (
     <div className="hid-overlay">
-      <div className="hid-dialog pp-dialog stl-dialog" role="dialog" aria-modal="true" aria-label="Save to library">
+      <div className="hid-dialog modal-wide pp-dialog stl-dialog" role="dialog" aria-modal="true" aria-label="Save to library">
         <div className="hid-head">Save to library</div>
-        <div className="sf">
+        <div className="modal-split">
           <div className="sf-field" role="group" aria-label="Code">
             <span className="sf-label">Code</span>
             <ReadOnlyCode text={code} />
           </div>
-          <label className="sf-field">
-            <span className="sf-label">Title</span>
-            <input className="sf-input" aria-label="Title" value={title} onChange={(e) => setTitle(e.target.value)} />
-          </label>
-          <label className="sf-field">
-            <span className="sf-label">Name</span>
-            <input className="sf-input" aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} />
-            <span className="sf-hint">Lower-case letters, digits and hyphens. Saving again under this name makes a new version.</span>
-          </label>
-          <label className="sf-field">
-            <span className="sf-label">Description</span>
-            <textarea
-              className="sf-input"
-              aria-label="Description"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-            />
-          </label>
-          {inputs.map((n) => (
-            <label key={n} className="sf-field">
-              <span className="sf-label">{`Input ${n}`}</span>
-              <input
+          <div className="sf">
+            <label className="sf-field">
+              <span className="sf-label">Title</span>
+              <input className="sf-input" aria-label="Title" value={title} onChange={(e) => setTitle(e.target.value)} />
+            </label>
+            <label className="sf-field">
+              <span className="sf-label">Name</span>
+              <input className="sf-input" aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} />
+              <span className="sf-hint">Lower-case letters, digits and hyphens. Saving again under this name makes a new version.</span>
+            </label>
+            <label className="sf-field">
+              <span className="sf-label">Description</span>
+              <textarea
                 className="sf-input"
-                aria-label={`Input ${n}`}
-                placeholder="What this input is"
-                value={described[n] ?? ''}
-                onChange={(e) => setDescribed({ ...described, [n]: e.target.value })}
+                aria-label="Description"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
               />
             </label>
-          ))}
-          <label className="sf-field">
-            <span className="sf-label">Effect</span>
-            <select className="sf-input" aria-label="Effect" value={effect} onChange={(e) => setEffect(e.target.value as 'read' | 'write')}>
-              <option value="read">read</option>
-              <option value="write">write</option>
-            </select>
-          </label>
-          <label className="sf-field">
-            <span className="sf-label">Secrets</span>
-            <input
-              className="sf-input"
-              aria-label="Secrets"
-              placeholder="TOKEN, API_KEY"
-              value={secrets}
-              onChange={(e) => setSecrets(e.target.value)}
-            />
-          </label>
-          <label className="sf-field">
-            <span className="sf-label">Packages</span>
-            <textarea
-              className="sf-input"
-              aria-label="Packages"
-              placeholder="requests==2.32.3 (one per line)"
-              value={packages}
-              onChange={(e) => setPackages(e.target.value)}
-            />
-          </label>
+            {inputs.map((n) => (
+              <label key={n} className="sf-field">
+                <span className="sf-label">{`Input ${n}`}</span>
+                <input
+                  className="sf-input"
+                  aria-label={`Input ${n}`}
+                  placeholder="What this input is"
+                  value={described[n] ?? ''}
+                  onChange={(e) => setDescribed({ ...described, [n]: e.target.value })}
+                />
+              </label>
+            ))}
+            <label className="sf-field">
+              <span className="sf-label">Effect</span>
+              <select className="sf-input" aria-label="Effect" value={effect} onChange={(e) => setEffect(e.target.value as 'read' | 'write')}>
+                <option value="read">read</option>
+                <option value="write">write</option>
+              </select>
+            </label>
+            <label className="sf-field">
+              <span className="sf-label">Secrets</span>
+              <input
+                className="sf-input"
+                aria-label="Secrets"
+                placeholder="TOKEN, API_KEY"
+                value={secrets}
+                onChange={(e) => setSecrets(e.target.value)}
+              />
+            </label>
+            <label className="sf-field">
+              <span className="sf-label">Packages</span>
+              <textarea
+                className="sf-input"
+                aria-label="Packages"
+                placeholder="requests==2.32.3 (one per line)"
+                value={packages}
+                onChange={(e) => setPackages(e.target.value)}
+              />
+            </label>
+          </div>
         </div>
         {error && (
           <div className="sf-error stl-error" role="alert">

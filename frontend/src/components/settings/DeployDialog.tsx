@@ -127,56 +127,60 @@ export function DeployDialog({
   const shownProblems = [...(preview?.problems ?? []), ...errors]
   return (
     <div className="hid-overlay">
-      <div className="hid-dialog deployed-dialog" role="dialog" aria-modal="true" aria-label={title}>
+      <div className="hid-dialog modal-wide deployed-dialog" role="dialog" aria-modal="true" aria-label={title}>
         <div className="hid-head">{title}</div>
-        <div className="settings-edit deployed-form">
-          {!updating && (
-            <>
-              <label htmlFor="deploy-package">Package</label>
-              <select id="deploy-package" aria-label="Package" value={slug} onChange={(e) => chooseSlug(e.target.value)}>
-                {!slugs.length && <option value="">{builds ? 'no packages built yet' : '…'}</option>}
-                {slugs.map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
-                ))}
-              </select>
-              <label htmlFor="deploy-version">Version</label>
-              <select
-                id="deploy-version"
-                aria-label="Version"
-                value={version ?? ''}
-                onChange={(e) => setVersion(Number(e.target.value))}
-              >
-                {versions.map((v) => (
-                  <option key={v} value={v}>
-                    {v}
-                  </option>
-                ))}
-              </select>
-              <label className="settings-switch deployed-check">
-                <input type="checkbox" checked={tailnet} onChange={(e) => setTailnet(e.target.checked)} />
-                Also listen on the server's tailnet address
-              </label>
-              {needsAgents && <AgentsPicker idPrefix="deploy" providers={providers} models={models} value={agents} onChange={setAgents} />}
-            </>
-          )}
-          <KeyFields idPrefix="deploy" names={needed} keys={keys} onChange={setKeys} />
-        </div>
-        {preview === null && slug ? (
-          <div className="settings-hint">Checking…</div>
-        ) : (
-          preview?.summary && <pre className="deployed-summary">{preview.summary}</pre>
-        )}
-        {shownProblems.length > 0 && (
-          <div className="settings-err deployed-alert" role="alert">
-            <ul className="deployed-problems">
-              {shownProblems.map((p, i) => (
-                <li key={i}>{p}</li>
-              ))}
-            </ul>
+        <div className="modal-split">
+          <div className="settings-edit deployed-form">
+            {!updating && (
+              <>
+                <label htmlFor="deploy-package">Package</label>
+                <select id="deploy-package" aria-label="Package" value={slug} onChange={(e) => chooseSlug(e.target.value)}>
+                  {!slugs.length && <option value="">{builds ? 'no packages built yet' : '…'}</option>}
+                  {slugs.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+                <label htmlFor="deploy-version">Version</label>
+                <select
+                  id="deploy-version"
+                  aria-label="Version"
+                  value={version ?? ''}
+                  onChange={(e) => setVersion(Number(e.target.value))}
+                >
+                  {versions.map((v) => (
+                    <option key={v} value={v}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
+                <label className="settings-switch deployed-check">
+                  <input type="checkbox" checked={tailnet} onChange={(e) => setTailnet(e.target.checked)} />
+                  Also listen on the server's tailnet address
+                </label>
+                {needsAgents && <AgentsPicker idPrefix="deploy" providers={providers} models={models} value={agents} onChange={setAgents} />}
+              </>
+            )}
+            <KeyFields idPrefix="deploy" names={needed} keys={keys} onChange={setKeys} />
           </div>
-        )}
+          <div className="modal-col">
+            {preview === null && slug ? (
+              <div className="settings-hint">Checking…</div>
+            ) : (
+              preview?.summary && <pre className="deployed-summary">{preview.summary}</pre>
+            )}
+            {shownProblems.length > 0 && (
+              <div className="settings-err deployed-alert" role="alert">
+                <ul className="deployed-problems">
+                  {shownProblems.map((p, i) => (
+                    <li key={i}>{p}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </div>
         <div className="hid-actions">
           <button type="button" className="pp-quiet" disabled={busy} onClick={onClose}>
             Cancel

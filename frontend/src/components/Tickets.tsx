@@ -250,7 +250,7 @@ function ApproveDialog({ ticket, onClose, onApproved }: { ticket: Ticket; onClos
           <button type="button" disabled={busy || !approval || changed} onClick={() => void approve()}>
             Approve
           </button>
-          <button type="button" onClick={onClose}>
+          <button type="button" className="pp-quiet" onClick={onClose}>
             Cancel
           </button>
         </div>
@@ -579,7 +579,7 @@ function BuildDialog({ ticket, via, onClose, onStarted }: { ticket: Ticket; via:
           <button type="button" disabled={busy || !routine} onClick={() => void start()}>
             Start
           </button>
-          <button type="button" onClick={onClose}>
+          <button type="button" className="pp-quiet" onClick={onClose}>
             Cancel
           </button>
         </div>
@@ -647,7 +647,7 @@ function SendDialog({ ticket, onClose, onSent }: { ticket: Ticket; onClose: () =
 
   return (
     <div className="hid-overlay">
-      <div className="hid-dialog" role="dialog" aria-modal="true" aria-label="Send to Claude">
+      <div className="hid-dialog modal-wide" role="dialog" aria-modal="true" aria-label="Send to Claude">
         <div className="hid-head">Send to Claude</div>
         {github && !configured && (
           <>
@@ -660,18 +660,23 @@ function SendDialog({ ticket, onClose, onSent }: { ticket: Ticket; onClose: () =
           </>
         )}
         {configured && (
-          <>
-            <fieldset className="tg-field">
-              <legend>Run Claude with</legend>
-              <label>
-                <input type="radio" name="send-auth" disabled={busy} checked={auth === 'subscription'} onChange={() => flip('subscription')} />
-                Subscription
-              </label>
-              <label>
-                <input type="radio" name="send-auth" disabled={busy} checked={auth === 'api'} onChange={() => flip('api')} />
-                API key
-              </label>
-            </fieldset>
+          <div className="modal-split">
+            <div className="modal-col">
+              <fieldset className="tg-field">
+                <legend>Run Claude with</legend>
+                <label>
+                  <input type="radio" name="send-auth" disabled={busy} checked={auth === 'subscription'} onChange={() => flip('subscription')} />
+                  Subscription
+                </label>
+                <label>
+                  <input type="radio" name="send-auth" disabled={busy} checked={auth === 'api'} onChange={() => flip('api')} />
+                  API key
+                </label>
+              </fieldset>
+              <div>
+                <code>main</code> must be protected on GitHub: pull requests only, with your review.
+            </div>
+            </div>
             {out && (
               <div className="tk-outgoing">
                 <strong>{out.title}</strong>
@@ -683,10 +688,7 @@ function SendDialog({ ticket, onClose, onSent }: { ticket: Ticket; onClose: () =
                 <pre className="tk-outgoing-body">{out.body}</pre>
               </div>
             )}
-            <div>
-              <code>main</code> must be protected on GitHub: pull requests only, with your review.
-            </div>
-          </>
+          </div>
         )}
         {error && <div className="tk-error">{error}</div>}
         <div className="hid-actions">
@@ -695,7 +697,7 @@ function SendDialog({ ticket, onClose, onSent }: { ticket: Ticket; onClose: () =
               Send
             </button>
           )}
-          <button type="button" onClick={onClose}>
+          <button type="button" className="pp-quiet" onClick={onClose}>
             Cancel
           </button>
         </div>

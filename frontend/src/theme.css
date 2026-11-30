@@ -659,18 +659,6 @@ body {
   align-items: center;
   justify-content: center;
 }
-.hid-dialog {
-  width: min(520px, calc(100vw - 32px));
-  background: var(--panel);
-  border: 1px solid var(--acc);
-  border-radius: 8px;
-  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.6);
-  padding: 14px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.hid-head { font-weight: 600; }
 .hid-prompt { white-space: pre-wrap; max-height: 40vh; overflow-y: auto; }
 .hid-input { min-height: 100px; resize: vertical; }
 .dw-clip { display: block; width: 100%; max-height: 60vh; margin-bottom: 8px; background: #000; }
@@ -681,9 +669,9 @@ img.dw-clip { object-fit: contain; }
 .hid-actions button {
   background: var(--acc);
   color: #0b1220;
-  border: none;
+  border: 1px solid var(--acc);
   border-radius: 4px;
-  padding: 5px 16px;
+  padding: 5px 12px;
   font: inherit;
   font-weight: 600;
   cursor: pointer;
@@ -825,7 +813,6 @@ img.dw-clip { object-fit: contain; }
 .tg-field { display: flex; flex-direction: column; gap: 4px; }
 
 /* --- proposals and write approvals --- */
-.pp-dialog { max-height: calc(100dvh - 32px); overflow-y: auto; width: min(860px, calc(100vw - 32px)); }
 .pp-list { display: flex; flex-direction: column; gap: 6px; }
 .pp-item {
   display: flex;
@@ -873,7 +860,7 @@ img.dw-clip { object-fit: contain; }
 .pp-add { background: rgba(76, 195, 138, 0.18); }
 .pp-gap { background: var(--panel2); }
 .hid-actions button.pp-quiet { background: transparent; color: var(--txt); border: 1px solid var(--line); }
-.hid-actions button.pp-reject { background: var(--err); color: #0b1220; }
+.hid-actions button.pp-reject { background: var(--err); color: #0b1220; border-color: var(--err); }
 .hnode-approve {
   margin: 4px 8px 8px;
   background: var(--run);
@@ -928,7 +915,6 @@ img.dw-clip { object-fit: contain; }
 }
 .lv-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .lv-title { font-weight: 600; overflow-wrap: anywhere; }
-.settings-window.lv-window { width: min(1400px, calc(100vw - 48px)); height: min(920px, calc(100dvh - 48px)); }
 .lv-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
 .lv-family { display: flex; flex-direction: column; gap: 4px; }
 .lv-family-head {
@@ -962,13 +948,12 @@ img.dw-clip { object-fit: contain; }
   color: var(--txt);
   border: 1px solid var(--line);
   border-radius: 4px;
-  padding: 3px 10px;
+  padding: 5px 12px;
   font: inherit;
   cursor: pointer;
 }
 .lv-actions button.pp-reject { background: var(--err); color: #0b1220; border-color: var(--err); }
 .lv-actions button:disabled { opacity: 0.45; cursor: default; }
-.stl-dialog { max-height: calc(100dvh - 32px); overflow-y: auto; }
 .stl-error { white-space: pre-wrap; max-height: 30vh; overflow-y: auto; }
 .insp-section { color: var(--mut); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
 .library-open {
@@ -1180,19 +1165,6 @@ img.dw-clip { object-fit: contain; }
 .pp-network { font-weight: 600; }
 
 /* --- settings window: tabs over one panel, full screen on the phone --- */
-.settings-window {
-  width: min(1400px, calc(100vw - 48px));
-  height: min(920px, calc(100dvh - 48px));
-  background: var(--panel);
-  border: 1px solid var(--acc);
-  border-radius: 8px;
-  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.6);
-  padding: 14px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  outline: none;
-}
 .settings-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
 .settings-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .settings-close { background: none; border: none; color: var(--mut); font-size: 20px; line-height: 1; padding: 2px 6px; cursor: pointer; }
@@ -1215,7 +1187,6 @@ img.dw-clip { object-fit: contain; }
 .settings-panel fieldset legend { padding: 0; margin-bottom: 4px; }
 .settings-panel fieldset label { display: inline-flex; align-items: center; gap: 4px; margin-right: 14px; }
 @media (max-width: 640px) {
-  .settings-window, .settings-window.lv-window { width: 100vw; height: 100dvh; max-width: none; border-radius: 0; border: none; }
   .settings-tabs { overflow-x: auto; flex-shrink: 0; }
 }
 
@@ -1409,7 +1380,6 @@ img.dw-clip { object-fit: contain; }
 .deployed-pkg { border-top: 1px dashed var(--line); padding: 8px 0 4px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .deployed-pkg-h { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .deployed-pkg .deployed-fp { white-space: pre-wrap; overflow-wrap: anywhere; }
-.deployed-dialog { width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow-y: auto; }
 .deployed-dialog select, .deployed-form select { width: 100%; box-sizing: border-box; }
 .deployed-summary { margin: 0; padding: 8px; background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; font: 12px ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow-y: auto; }
 .deployed-problems { margin: 0; padding-left: 18px; }
@@ -1471,3 +1441,64 @@ img.dw-clip { object-fit: contain; }
   pointer-events: none;
 }
 .gesture-cursor.pinched { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 45%, transparent); }
+
+/* --- modals: one frame, one look ---
+   Wide: 80% of the viewport, starting at 16:9 and growing with its content up to the viewport.
+   Compact (a bare .hid-dialog): for prompts that never scroll, same look, also starting at 16:9. */
+.hid-dialog, .settings-window, .moves-modal {
+  --modal-w: min(520px, calc(100vw - 32px));
+  box-sizing: border-box;
+  width: var(--modal-w);
+  min-height: min(calc(var(--modal-w) * 9 / 16), calc(100dvh - 48px));
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
+  background: var(--panel);
+  border: 1px solid var(--acc);
+  border-radius: 8px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.6);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  outline: none;
+}
+.modal-wide, .settings-window, .moves-modal { --modal-w: 80vw; }
+.hid-head, .settings-head { font-size: 14px; font-weight: 600; }
+.hid-dialog > * { flex-shrink: 0; } /* the modal scrolls; nothing inside is squeezed */
+.hid-dialog > .settings-panel { flex: 1 0 auto; }
+.hid-dialog > .hid-actions:last-child,
+.hid-dialog > .settings-panel > .hid-actions:last-child { margin-top: auto; }
+
+/* Two columns side by side in a wide modal; one under the other on a narrow window. */
+.modal-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.modal-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+@media (max-width: 900px) { .modal-split { grid-template-columns: minmax(0, 1fr); } }
+
+/* Fields and buttons inside any modal. Zero specificity: a rule that names a control still wins. */
+:where(.hid-dialog, .settings-window, .moves-modal) :where(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color']), select, textarea) {
+  box-sizing: border-box;
+  background: var(--panel2);
+  color: var(--txt);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 5px 8px;
+  font: inherit;
+}
+:where(.hid-dialog, .settings-window, .moves-modal) :where(input, select, textarea):focus { outline: 1px solid var(--acc); }
+:where(.hid-dialog, .settings-window, .moves-modal) :where(input[type='checkbox'], input[type='radio'], input[type='range']) { accent-color: var(--acc); }
+:where(.hid-dialog, .settings-window, .moves-modal) :where(button) {
+  background: var(--panel2);
+  color: var(--txt);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 5px 12px;
+  font: inherit;
+  cursor: pointer;
+}
+:where(.hid-dialog, .settings-window, .moves-modal) :where(button:not(:disabled):hover) { border-color: var(--acc); }
+:where(.hid-dialog, .settings-window, .moves-modal) :where(button:disabled) { opacity: 0.45; cursor: default; }
+
+@media (max-width: 640px) {
+  .modal-wide { --modal-w: calc(100vw - 32px); }
+  .settings-window { width: 100vw; height: 100dvh; max-width: none; max-height: none; border-radius: 0; border: none; }
+}

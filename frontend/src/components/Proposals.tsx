@@ -665,50 +665,52 @@ function ProposalView({ id, onClose }: { id: number; onClose: () => void }) {
       ) : proposal.kind === 'service_stop' ? (
         <ServiceStopFacts proposal={proposal} />
       ) : (
-        <>
-          <dl className="pp-facts">
-            <dt>Workflow</dt>
-            <dd>{proposal.workflow_slug}</dd>
-            <dt>Wants to</dt>
-            <dd>{what(proposal)}</dd>
-            {proposal.registry_name && (
-              <>
-                <dt>Registry</dt>
-                <dd>{proposal.registry_name}</dd>
-              </>
-            )}
-            {proposal.body.family && proposal.body.family_description && (
-              <>
-                <dt>New family</dt>
-                <dd>{`${proposal.body.family}: ${proposal.body.family_description}`}</dd>
-              </>
-            )}
-            <dt>Reach</dt>
-            <dd>{why.reach}</dd>
-            <dt>Effect</dt>
-            <dd>
-              {effect}
-              <Was now={effect} before={was?.effect} />
-            </dd>
-            <dt>Secrets</dt>
-            <dd>
-              {secrets}
-              <Was now={declared} before={was && list(was.secrets)} />
-            </dd>
-            <dt>Packages</dt>
-            <dd>
-              {packages}
-              <Was now={packages} before={was && list(was.packages)} />
-            </dd>
-          </dl>
-          <NetworkLines lines={spec ? networkLines(spec.network, spec.lan, spec.host_ports) : networkLinesOfTexts(proposal.code)} />
-          {!!proposal.services?.length && <Services services={proposal.services} />}
-          <div className="pp-why">{why.why}</div>
+        <div className="modal-split">
+          <div className="modal-col">
+            <dl className="pp-facts">
+              <dt>Workflow</dt>
+              <dd>{proposal.workflow_slug}</dd>
+              <dt>Wants to</dt>
+              <dd>{what(proposal)}</dd>
+              {proposal.registry_name && (
+                <>
+                  <dt>Registry</dt>
+                  <dd>{proposal.registry_name}</dd>
+                </>
+              )}
+              {proposal.body.family && proposal.body.family_description && (
+                <>
+                  <dt>New family</dt>
+                  <dd>{`${proposal.body.family}: ${proposal.body.family_description}`}</dd>
+                </>
+              )}
+              <dt>Reach</dt>
+              <dd>{why.reach}</dd>
+              <dt>Effect</dt>
+              <dd>
+                {effect}
+                <Was now={effect} before={was?.effect} />
+              </dd>
+              <dt>Secrets</dt>
+              <dd>
+                {secrets}
+                <Was now={declared} before={was && list(was.secrets)} />
+              </dd>
+              <dt>Packages</dt>
+              <dd>
+                {packages}
+                <Was now={packages} before={was && list(was.packages)} />
+              </dd>
+            </dl>
+            <NetworkLines lines={spec ? networkLines(spec.network, spec.lan, spec.host_ports) : networkLinesOfTexts(proposal.code)} />
+            {!!proposal.services?.length && <Services services={proposal.services} />}
+            <div className="pp-why">{why.why}</div>
+            {proposal.kind === 'node' && <NodeTest proposal={proposal} />}
+          </div>
           <div className="pp-code">
             <Code proposal={proposal} old={old} />
           </div>
-          {proposal.kind === 'node' && <NodeTest proposal={proposal} />}
-        </>
+        </div>
       )}
       {proposal.status === 'failed' && (
         <div className="sf-error" role="alert">
@@ -886,7 +888,7 @@ function ProposalsPanel({ onClose }: { onClose: () => void }) {
   }, [loadServices])
   return (
     <div className="hid-overlay">
-      <div className="hid-dialog pp-dialog" role="dialog" aria-modal="true" aria-label="Proposals">
+      <div className="hid-dialog modal-wide pp-dialog" role="dialog" aria-modal="true" aria-label="Proposals">
         <div className="hid-head">{selected === null ? 'Proposals' : `Proposal #${selected}`}</div>
         {selected !== null ? (
           <ProposalView key={selected} id={selected} onClose={() => setSelected(null)} />

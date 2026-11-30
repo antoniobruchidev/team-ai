@@ -80,7 +80,7 @@ export function GitHubPanel({ onClose }: { onClose: () => void }) {
       </fieldset>
       <div className="hid-actions">
         {status?.configured && (
-          <button type="button" disabled={busy} onClick={() => void forget()}>
+          <button type="button" className="pp-quiet" disabled={busy} onClick={() => void forget()}>
             Forget
           </button>
         )}
@@ -94,7 +94,7 @@ export function GitHubPanel({ onClose }: { onClose: () => void }) {
       </div>
       {shownError && <div className="sf-error">{shownError}</div>}
       <div className="hid-actions">
-        <button type="button" onClick={onClose}>
+        <button type="button" className="pp-quiet" onClick={onClose}>
           Close
         </button>
       </div>

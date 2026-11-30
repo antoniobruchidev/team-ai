@@ -47,7 +47,7 @@ export default function LeftoverStorage({ onClose }: { onClose: () => void }) {
         ))}
         {error && <div className="sf-error">{error}</div>}
         <div className="hid-actions">
-          <button type="button" onClick={onClose}>Close</button>
+          <button type="button" className="pp-quiet" onClick={onClose}>Close</button>
         </div>
       </div>
     </div>

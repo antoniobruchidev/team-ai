@@ -69,6 +69,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Changed
 
+- Every dialog shares one look. Dialogs that can hold a lot (Settings, Node library, Proposals, Save to library, Deploy, Write approval, Send to Claude) are 80% of the window wide, start at a 16:9 shape and lay their content out side by side; short prompts stay small. Fields and buttons look the same in all of them.
 - The node palette shows library nodes as a tree: a family such as Abuse Report opens to its variants, a variant to its versions, and hovering a version shows its description. Library nodes appear only while you search; Output, Agent and IO nodes sit above the library, which comes last.
 - Signing in now lasts 30 days instead of ending when the browser closes; every
   remote device still needs your approval.
