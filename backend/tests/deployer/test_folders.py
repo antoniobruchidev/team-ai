@@ -210,14 +210,90 @@ async def test_a_helper_refusal_removes_the_copy(state, fake_transport):
     fake_transport.refuse = "the folder is 20 bytes, over the cap of 10"
     await folders.ensure("srv", "content", 10)
     assert not _files(state).exists()
-    assert _state_json(state)["error"] == "server srv: the folder is 20 bytes, over the cap of 10"
+    assert _state_json(state)["error"] == "server srv: folder content: the folder is 20 bytes, over the cap of 10"
 
 
-@pytest.mark.parametrize("member", ["../x", "/abs", "a/../../x", "link"])
+@pytest.mark.parametrize("refusal, reason", [
+    ("/srv/content: not a directory", "not a directory"),
+    ("/srv/content: /etc is a system folder", "/etc is a system folder"),
+    ("/real/content: cannot be opened (Too many levels of symbolic links)",
+     "cannot be opened (Too many levels of symbolic links)"),  # the path the helper resolved it to
+    ("cannot read /srv/content now", "cannot read folder content now"),
+])
+async def test_a_refusal_never_carries_the_folders_path(state, fake_transport, refusal, reason):
+    fake_transport.refuse = refusal
+    await ServerFolders(state).ensure("srv", "content", 10**9)
+    error = _state_json(state)["error"]
+    assert error == f"server srv: folder content: {reason}"
+    assert "/srv/content" not in error
+
+
+async def test_a_transport_error_naming_the_path_never_carries_it(state, fake_transport, monkeypatch):
+    async def run(verb, stdin=b"", timeout=600):
+        raise TransportError("the deploy command failed on /srv/content")
+    monkeypatch.setattr(fake_transport, "run", run)
+    await ServerFolders(state).ensure("srv", "content", 10**9)
+    assert "/srv/content" not in _state_json(state)["error"]
+
+
+@pytest.mark.parametrize("answer", [
+    Result(0, b"not json", b""),
+    Result(0, json.dumps(["files"]).encode(), b""),
+    Result(0, json.dumps({"files": 1}).encode(), b""),
+    Result(0, json.dumps({"files": "1", "bytes": 13, "newest": 1.0, "skipped": 0}).encode(), b""),
+    Result(1, b"", b"Traceback ..."),
+])
+async def test_a_garbled_fingerprint_keeps_the_copy(state, fake_transport, monkeypatch, answer):
+    folders = ServerFolders(state)
+    await folders.ensure("srv", "content", 10**9)
+
+    async def run(verb, stdin=b"", timeout=600):
+        return answer
+    monkeypatch.setattr(fake_transport, "run", run)
+    await folders.ensure("srv", "content", 10**9)
+    assert (_files(state) / "embargo.yaml").exists()
+    assert "the folder's fingerprint could not be read" in _state_json(state)["warning"]
+    assert "error" not in _state_json(state)
+
+
+async def test_a_garbled_fingerprint_with_no_copy_is_an_error_not_a_refusal(state, fake_transport, monkeypatch):
+    async def run(verb, stdin=b"", timeout=600):
+        return Result(0, b"garbage", b"")
+    monkeypatch.setattr(fake_transport, "run", run)
+    await ServerFolders(state).ensure("srv", "content", 10**9)
+    assert _state_json(state)["error"] == "server srv could not be reached: the folder's fingerprint could not be read"
+
+
+async def test_skipped_entries_warn_on_every_run_until_none_are(state, fake_transport):
+    folders = ServerFolders(state)
+    fake_transport.info = {**fake_transport.info, "skipped": 3}
+    await folders.ensure("srv", "content", 10**9)
+    skipped = "folder content: 3 entries were not copied (links, special or unreadable files)"
+    assert _state_json(state)["warning"] == skipped
+    await folders.ensure("srv", "content", 10**9)  # unchanged: still warned
+    assert _state_json(state)["warning"] == skipped and fake_transport.fetches == 1
+    fake_transport.down = True  # the copy kept: both warnings
+    await folders.ensure("srv", "content", 10**9)
+    warning = _state_json(state)["warning"]
+    assert warning.startswith("server srv could not be reached: using the copy of ") and warning.endswith(
+        "; " + skipped)
+    fake_transport.down = False
+    fake_transport.info = {**fake_transport.info, "skipped": 0}
+    await folders.ensure("srv", "content", 10**9)
+    assert _state_json(state)["warning"] is None
+
+
+@pytest.mark.parametrize("member", ["../x", "/abs", "a/../../x", "link", "hard", "chr", "fifo"])
 async def test_archive_members_that_escape_are_refused(state, fake_transport, member):
     info = tarfile.TarInfo(member)
     if member == "link":
         info.type, info.linkname = tarfile.SYMTYPE, "/etc/passwd"
+    elif member == "hard":
+        info.type, info.linkname = tarfile.LNKTYPE, "embargo.yaml"
+    elif member == "chr":
+        info.type, info.devmajor, info.devminor = tarfile.CHRTYPE, 1, 3
+    elif member == "fifo":
+        info.type = tarfile.FIFOTYPE
     else:
         info.size = 1
     fake_transport.extra = (info,)

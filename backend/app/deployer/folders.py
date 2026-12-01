@@ -6,8 +6,10 @@ taken before a refresh keeps its version through that refresh, since only the cu
 the one it replaced are kept; no version that may be mounted is ever renamed. Before a run,
 `ServerFolders.ensure` asks the server's helper for the folder's fingerprint and fetches it again
 only when it changed. An unreachable server, or one whose helper is too old to send folders, keeps
-the last copy with a warning; a folder no longer listed, a helper's refusal or a refused archive
-removes the copy, so a folder the owner took away is never read again.
+the last copy with a warning, as does an answer that cannot be read; a folder no longer listed, a
+helper's refusal or a refused archive removes the copy, so a folder the owner took away is never
+read again. No text stored here carries the folder's path on the server: run errors reach the
+Operator.
 
 The archive comes from the server, so its member names are untrusted: it is unpacked member by
 member, refusing absolute names, `..` parts and anything but regular files and folders, counting
@@ -142,6 +144,51 @@ def forget(settings: Settings, server: str, folder: str | None = None) -> None:
     the lock: for where no ServerFolders runs; ServerFolders.forget waits for a running refresh."""
     for snap in _snapshots(settings, server, folder):
         _forget_one(snap, server)
+
+
+def _without_path(text: str, path: str, folder: str) -> str:
+    """`text` from the server with the folder's path on the server taken out: it never reaches the
+    Operator through a run error. A leading "<path>: " goes (the entry's path, or any absolute path
+    the helper resolved it to); the path anywhere else becomes "folder <name>"."""
+    if path and text.startswith(path + ": "):
+        text = text[len(path) + 2:]
+    elif text.startswith("/") and ": " in text:
+        text = text.split(": ", 1)[1]
+    if path:
+        text = text.replace(path, f"folder {folder}")
+    return text
+
+
+def _refusal(res) -> str | None:
+    """The helper's own refusal text ({"error": ...} with exit 2), or None for any other answer."""
+    try:
+        data = json.loads(res.out.decode())
+    except (ValueError, UnicodeDecodeError, AttributeError):
+        return None
+    if res.code == 2 and isinstance(data, dict) and "error" in data:
+        return str(data["error"])
+    return None
+
+
+_INFO_KEYS = ("files", "bytes", "newest", "skipped")
+
+
+def _info_shaped(info: dict) -> bool:
+    """folderinfo's answer: exactly its counts, as numbers."""
+    return (set(info) == set(_INFO_KEYS)
+            and all(isinstance(info[k], (int, float)) and not isinstance(info[k], bool) for k in _INFO_KEYS))
+
+
+def _skipped_warning(folder: str, fingerprint: object) -> str | None:
+    """What the canvas is told when the copy lacks entries the server folder has."""
+    n = fingerprint.get("skipped") if isinstance(fingerprint, dict) else None
+    if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+        return f"folder {folder}: {n} entries were not copied (links, special or unreadable files)"
+    return None
+
+
+def _joined(*warnings: str | None) -> str | None:
+    return "; ".join(w for w in warnings if w) or None
 
 
 def _age(fetched_at: object) -> str:
@@ -299,26 +346,39 @@ class ServerFolders:
         if not isinstance(row.get("helper"), int) or row["helper"] < FOLDER_HELPER:
             self._keep(snap, f"server {server}: run its setup step again to read folders",
                        lambda age: f"server {server}: run its setup step again to read folders "
-                                   f"(using the copy of {age})")
+                                   f"(using the copy of {age})", folder)
             return
         request = json.dumps({"path": entry["path"], "cap": cap_bytes}).encode()
         unreachable = f"server {server} could not be reached"
+
+        def scrub(text: object) -> str:
+            return _without_path(str(text), entry["path"], folder)
+
         try:
             t = await servers.transport_for(self.state, server)
             res = await t.run(["folderinfo"], stdin=request, timeout=INFO_TIMEOUT_S)
         except TransportError as exc:
             await self._mark_key(server, exc)
-            self._keep(snap, f"{unreachable}: {exc}", lambda age: f"{unreachable}: using the copy of {age}")
+            self._keep(snap, f"{unreachable}: {scrub(exc)}", lambda age: f"{unreachable}: using the copy of {age}",
+                       folder)
             return
+        refusal = _refusal(res)
+        if refusal is not None:  # the helper was reached and said no: the copy goes
+            raise _Refused(f"server {server}: folder {folder}: {scrub(refusal)}")
         try:
             info = parse(res)
-        except TransportError as exc:  # the helper was reached and said no
-            raise _Refused(f"server {server}: {exc}") from None
+        except TransportError:
+            info = None
+        if info is None or not _info_shaped(info):  # garbled on the way: taken as the connection's failure
+            garbled = f"{unreachable}: the folder's fingerprint could not be read"
+            self._keep(snap, garbled, lambda age: f"{garbled} (using the copy of {age})", folder)
+            return
         fingerprint = {"path": entry["path"], **info}
+        skipped = _skipped_warning(folder, fingerprint)
         current = read_state(snap)
         if current.get("fingerprint") == fingerprint and current_version(snap, current) is not None:
-            if current.get("warning") is not None:
-                _write_state(snap, {**current, "warning": None})
+            if current.get("warning") != skipped:
+                _write_state(snap, {**current, "warning": skipped})
             return
         snap.mkdir(parents=True, exist_ok=True)
         archive = snap / ARCHIVE
@@ -329,13 +389,14 @@ class ServerFolders:
                 # Refusals come from folderinfo, just answered: a fetch that fails is taken as the
                 # connection's failure, and the copy kept.
                 await self._mark_key(server, exc)
-                self._keep(snap, f"{unreachable}: {exc}", lambda age: f"{unreachable}: using the copy of {age}")
+                self._keep(snap, f"{unreachable}: {scrub(exc)}",
+                           lambda age: f"{unreachable}: using the copy of {age}", folder)
                 return
             try:
                 new = await asyncio.to_thread(self._unpack, snap, archive, cap_bytes, server)
             except _Incomplete:
                 self._keep(snap, f"{unreachable}: the folder's archive ended early",
-                           lambda age: f"{unreachable}: using the copy of {age}")
+                           lambda age: f"{unreachable}: using the copy of {age}", folder)
                 return
             # The owner may have unlisted the folder, changed its path or deleted the server
             # while it was fetched: checked again, with no await between this and naming it.
@@ -348,7 +409,7 @@ class ServerFolders:
                 raise _Refused(f"server {server} has no folder {folder}")
             if now["path"] != entry["path"]:
                 raise _Refused(f"server {server}: folder {folder} changed its path while it was fetched")
-            previous = self._name(snap, new, fingerprint)
+            previous = self._name(snap, new, fingerprint, skipped)
             await asyncio.to_thread(_clean, snap, {new.name} | ({previous} if previous else set()))
         finally:
             archive.unlink(missing_ok=True)
@@ -359,11 +420,12 @@ class ServerFolders:
             await self.state.run_store.deploy_server_update(server, state="host_key_changed")
 
     @staticmethod
-    def _keep(snap: Path, error: str, warning) -> None:
-        """The copy stays with a warning; with no copy, the error."""
+    def _keep(snap: Path, error: str, warning, folder: str) -> None:
+        """The copy stays with a warning (and the one about what it lacks); with no copy, the error."""
         current = read_state(snap)
         if current_version(snap, current) is not None:
-            _write_state(snap, {**current, "warning": warning(_age(current.get("fetched_at")))})
+            _write_state(snap, {**current, "warning": _joined(
+                warning(_age(current.get("fetched_at"))), _skipped_warning(folder, current.get("fingerprint")))})
         else:
             _write_state(snap, {"error": error})
 
@@ -383,10 +445,10 @@ class ServerFolders:
         return new
 
     @staticmethod
-    def _name(snap: Path, new: Path, fingerprint: dict) -> str | None:
+    def _name(snap: Path, new: Path, fingerprint: dict, warning: str | None) -> str | None:
         """Name `new` in `state.json`: the swap. Returns the version it replaced."""
         old = current_version(snap)
         previous = old.name if old is not None else None
-        _write_state(snap, {"fingerprint": fingerprint, "fetched_at": time.time(), "warning": None,
+        _write_state(snap, {"fingerprint": fingerprint, "fetched_at": time.time(), "warning": warning,
                             "version": new.name, "previous": previous})
         return previous
