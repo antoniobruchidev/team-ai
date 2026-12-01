@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useWorkflow } from '../../store/workflow'
 import FloatingWindow from '../FloatingWindow'
+import { ServerFolderLine } from '../storage/StorageBody'
 import StorageView from '../storage/StorageView'
 
 /** The phone's way into Storage nodes: one opens its files at once, several are listed first.
@@ -9,11 +10,11 @@ export default function StorageButton() {
   const sig = useWorkflow((s) => {
     const typeTitle = s.registry.find((t) => t.name === 'storage')?.title || 'storage'
     return JSON.stringify(
-      (s.workflow?.nodes ?? []).filter((n) => n.type === 'storage').map((n) => [n.id, n.title || typeTitle, n.config.kind !== 'folder']),
+      (s.workflow?.nodes ?? []).filter((n) => n.type === 'storage').map((n) => [n.id, n.title || typeTitle, n.config.kind !== 'folder' && n.config.kind !== 'server', n.config.kind === 'server' ? [String(n.config.server ?? ''), String(n.config.folder ?? '')] : null]),
     )
   })
   const slug = useWorkflow((s) => s.workflow?.slug)
-  const nodes = JSON.parse(sig) as [string, string, boolean][]
+  const nodes = JSON.parse(sig) as [string, string, boolean, [string, string] | null][]
   const [open, setOpen] = useState(false)
   const [shown, setShown] = useState<string | null>(null)
   const ref = useRef<HTMLDivElement>(null)
@@ -55,7 +56,11 @@ export default function StorageButton() {
       )}
       {current && (
         <FloatingWindow title={current[1]} onClose={() => setShown(null)}>
-          <StorageView key={`${slug}:${current[0]}`} slug={slug} nodeId={current[0]} managed={current[2]} />
+          {current[3] ? (
+            <ServerFolderLine server={current[3][0]} folder={current[3][1]} />
+          ) : (
+            <StorageView key={`${slug}:${current[0]}`} slug={slug} nodeId={current[0]} managed={current[2]} />
+          )}
         </FloatingWindow>
       )}
     </div>

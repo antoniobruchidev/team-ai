@@ -170,6 +170,29 @@ describe('StorageBody', () => {
   })
 })
 
+describe('StorageBody on a server folder', () => {
+  beforeEach(() => {
+    useWorkflow.setState({ workflow: { slug: 'wf' } as Workflow })
+    vi.spyOn(client.api, 'storageVolume').mockRejectedValue(new client.ApiError(404, 'no volume'))
+  })
+
+  it('names the folder and offers no files, upload or Delete, and asks the backend nothing', async () => {
+    render(<StorageBody nodeId="st" managed={false} serverFolder={{ server: 'srv', folder: 'site-content' }} />)
+    expect(screen.getByText('On srv: site-content · read-only')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Upload' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'All files' })).toBeNull()
+    await Promise.resolve()
+    expect(client.listStorage).not.toHaveBeenCalled()
+    expect(client.api.storageVolume).not.toHaveBeenCalled()
+  })
+
+  it('asks to choose a folder while the server or folder is empty', () => {
+    render(<StorageBody nodeId="st" managed={false} serverFolder={{ server: 'srv', folder: '' }} />)
+    expect(screen.getByText("Choose a server folder in the node's settings.")).toBeTruthy()
+  })
+})
+
 describe('StorageBody wired into a Docker service', () => {
   const MB = 1024 * 1024
   const wired = () =>

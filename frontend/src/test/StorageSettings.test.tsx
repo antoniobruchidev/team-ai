@@ -51,14 +51,31 @@ describe('StorageSettings', () => {
     await userEvent.selectOptions(await screen.findByLabelText('server'), 'srv')
     await userEvent.selectOptions(await screen.findByLabelText('folder'), 'site-content')
     expect(screen.getByText('Read-only')).toBeInTheDocument()
-    expect(last).toMatchObject({ kind: 'server', server: 'srv', folder: 'site-content', access: 'read' })
+    expect(last).toEqual({ kind: 'server', server: 'srv', folder: 'site-content', access: 'read', cap_gb: 10 })
   })
 
   it('clears server and folder when it goes back to managed', async () => {
     render(<Host start={{ kind: 'server', access: 'read', cap_gb: 10, server: 'srv', folder: 'site-content' }} />)
     await screen.findByLabelText('folder')
     await userEvent.selectOptions(screen.getByLabelText('kind'), 'managed')
-    expect(last).toMatchObject({ kind: 'managed', server: '', folder: '' })
+    expect(last).toEqual({ kind: 'managed', server: '', folder: '', access: 'read', cap_gb: 10 })
+  })
+
+  it('shows only the cap for a managed Storage, as before', () => {
+    render(<Host start={{ kind: 'managed', access: 'read', cap_gb: 10 }} />)
+    expect(screen.getByLabelText('kind')).toBeInTheDocument()
+    expect(screen.getByLabelText('cap_gb')).toBeInTheDocument()
+    expect(screen.queryByLabelText('path')).toBeNull()
+    expect(screen.queryByLabelText('access')).toBeNull()
+    expect(deployerApi.servers).not.toHaveBeenCalled()
+  })
+
+  it('shows path, access and cap for a folder Storage, as before', () => {
+    render(<Host start={{ kind: 'folder', path: '/data', access: 'read', cap_gb: 10 }} />)
+    expect(screen.getByLabelText('path')).toHaveValue('/data')
+    expect(screen.getByLabelText('access')).toBeInTheDocument()
+    expect(screen.getByLabelText('cap_gb')).toBeInTheDocument()
+    expect(screen.queryByLabelText('server')).toBeNull()
   })
 
   it('says to run the setup step again for a server with an old helper', async () => {
