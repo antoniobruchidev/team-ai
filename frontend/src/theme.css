@@ -533,16 +533,35 @@ body {
   padding: 0 5px;
   white-space: nowrap;
 }
-.hnode-preview {
-  max-height: 48px;
-  overflow: hidden;
-  padding: 4px 8px;
-  border-top: 1px solid var(--line);
-  color: var(--mut);
-  font: 11px/1.35 ui-monospace, monospace;
-  white-space: pre-wrap;
-  word-break: break-word;
+/* --- the last run's value, on a card under the selected box --- */
+.rv-card {
+  box-sizing: border-box;
+  width: min(520px, 80vw);
+  max-height: 34vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--panel);
+  border: 1px solid var(--acc);
+  border-radius: 8px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.6);
+  color: var(--txt);
+  text-align: left;
+  cursor: auto;
+  user-select: text;
 }
+.rv-port { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rv-text { font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rv-plain { font: 13px ui-monospace, monospace; }
+.rv-json { margin: 0; font: 12px/1.45 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rv-key { color: var(--acc); }
+.rv-str { color: var(--ok); }
+.rv-num { color: var(--run); }
+.rv-word { color: var(--box); }
+.rv-error { color: var(--err); white-space: pre-wrap; overflow-wrap: anywhere; }
+.rv-card .out-pre { max-height: none; }
 .react-flow__edge.edge-active .react-flow__edge-path {
   stroke: var(--run);
   stroke-dasharray: 6 4;
