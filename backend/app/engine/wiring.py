@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from app.deployer.folders import read_state, snapshot_dir
 from app.engine.codegate import code_hash
 from app.engine.graph import Node, Workflow
 from app.nodes.base import NodeError, StorageMount
@@ -76,8 +77,8 @@ def wire_mount(w: StorageWire, settings: Settings, slug: str) -> StorageMount:
     """The mount of one Storage wire, after the checks made right before mounting: a managed
     folder stays under data_dir/storage, a chosen folder is not refused and exists, a writable one
     has free disk. NodeError when one fails."""
-    if w.kind == "server":  # Task 12 mounts these
-        raise NodeError(f"storage {w.port}: server folders are not available yet")
+    if w.kind == "server":
+        return _server_mount(w, settings)
     if w.kind == "managed":
         host = managed_dir(settings, slug, w.storage_id)
         try:
@@ -100,6 +101,24 @@ def wire_mount(w: StorageWire, settings: Settings, slug: str) -> StorageMount:
         raise NodeError(f"not enough free disk for storage {w.port} (under 2 GB free)")
     return StorageMount(w.port, host, f"/storage/{w.port}", writable,
                         int(w.cap_gb * 1024 ** 3), w.kind, storage_id=w.storage_id)
+
+
+def _server_mount(w: StorageWire, settings: Settings) -> StorageMount:
+    """The snapshot of a server folder (folders.ServerFolders keeps it), always read-only."""
+    if settings.package_folders is not None:  # Task 14 mounts the server's own folder in a package
+        raise NodeError(f"storage {w.port}: server folders are not available in a package yet")
+    try:
+        snap = snapshot_dir(settings, w.server, w.folder)
+    except ValueError:
+        raise NodeError(f"storage {w.port}: {w.server}/{w.folder} is not a server folder") from None
+    state = read_state(snap)
+    files = snap / "files"
+    if "error" in state:
+        raise NodeError(f"storage {w.port}: {state['error']}")
+    if not files.is_dir() or files.is_symlink():
+        raise NodeError(f"storage {w.port}: server {w.server} has no copy of folder {w.folder} yet")
+    return StorageMount(w.port, Path(os.path.realpath(files)), f"/storage/{w.port}", False,
+                        int(w.cap_gb * 1024 ** 3), "server", storage_id=w.storage_id)
 
 
 def texts_for_node(wf: Workflow, node: Node, registry: Registry,

@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     # The Operator may hand the owner a shell command to run (spec Part 3). Off unless set in .env
     # (HARNESS_SHELL_HANDOFF=1); nothing on the web writes it.
     shell_handoff: bool = False
+    # A package's server folders, by name -> path on its server. None on the canvas, where a server
+    # folder is mounted from its local snapshot.
+    package_folders: dict[str, str] | None = None
     tokens_dir: Path = Path.home() / ".config" / "harness"
     # Tickets the operators file (markdown, one per file), outside the repo.
     tickets_dir: Path = Path.home() / ".local" / "share" / "harness" / "tickets"

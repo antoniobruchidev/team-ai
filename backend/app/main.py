@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api import agent, agent_profiles, agent_steps, boxes, build, canvas_gestures, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, shell, shell_lock, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
 from app.api.canvas_gestures import GestureBroker
 from app.api.identity import DeviceCutoff, principal
+from app.deployer.folders import ServerFolders
 from app.deployer.ops import Deployer
 from app.deployer.proposals import kinds as deploy_kinds
 from app.deployer.listener import ServerListener
@@ -153,6 +154,7 @@ async def lifespan(app: FastAPI):
         manager.settings = settings
         manager.volumes = app.state.volumes  # the Docker node's record of which volume is whose
         manager.poster = DirectPoster(app.state.destinations)
+        manager.server_folders = ServerFolders(app.state)  # a Storage on a server folder runs on its snapshot
         wake = WakeService(run_store, Bus())
         manager.on_operator_woken = wake.on_operator_woken
         manager.on_operator_answered = wake.on_operator_answered

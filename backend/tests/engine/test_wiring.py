@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from sandbox_fake import _keys
@@ -231,9 +233,43 @@ def test_wiring_of_a_server_storage(registry):
     assert (w.kind, w.server, w.folder, w.access, w.path) == ("server", "srv", "c", "read", "")
 
 
-def test_a_server_wire_is_not_mounted_yet():
+def _server_settings(tmp_path, state: dict | None, files: bool):
+    from app.deployer.folders import snapshot_dir
+    settings = Settings(data_dir=tmp_path / "data")
+    snap = snapshot_dir(settings, "srv", "c")
+    snap.mkdir(parents=True)
+    if files:
+        (snap / "files").mkdir()
+    if state is not None:
+        (snap / "state.json").write_text(json.dumps(state))
+    return settings, snap
+
+
+def test_a_server_wire_mounts_its_snapshot_read_only(tmp_path):
+    from app.engine.wiring import wire_mount
+    settings, snap = _server_settings(
+        tmp_path, {"fingerprint": {}, "fetched_at": 1.0, "warning": None}, files=True)
+    w = StorageWire("data", "s1", "server", "", "read", 10, "srv", "c")
+    m = wire_mount(w, settings, "t")
+    assert (m.host, m.inside, m.writable, m.kind, m.storage_id) == (
+        (snap / "files").resolve(), "/storage/data", False, "server", "s1")
+
+
+def test_a_server_wire_with_an_error_state_is_refused(tmp_path):
+    from app.nodes.base import NodeError
+    from app.engine.wiring import wire_mount
+    settings, _ = _server_settings(tmp_path, {"error": "server srv has no folder c"}, files=False)
+    w = StorageWire("data", "s1", "server", "", "read", 10, "srv", "c")
+    with pytest.raises(NodeError, match="^storage data: server srv has no folder c$"):
+        wire_mount(w, settings, "t")
+
+
+def test_a_server_wire_with_no_snapshot_is_refused(tmp_path):
     from app.nodes.base import NodeError
     from app.engine.wiring import wire_mount
     w = StorageWire("data", "s1", "server", "", "read", 10, "srv", "c")
-    with pytest.raises(NodeError, match="not available yet"):
-        wire_mount(w, Settings(), "t")
+    with pytest.raises(NodeError, match="^storage data: "):
+        wire_mount(w, Settings(data_dir=tmp_path / "data"), "t")
+    bad = StorageWire("data", "s1", "server", "", "read", 10, "srv", "../storage")
+    with pytest.raises(NodeError, match="^storage data: "):
+        wire_mount(bad, Settings(data_dir=tmp_path / "data"), "t")
