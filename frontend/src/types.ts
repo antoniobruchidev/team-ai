@@ -949,6 +949,12 @@ export interface ServerService {
   absent: boolean
 }
 
+/** One named, read-only folder a server lists. */
+export interface ServerFolder {
+  name: string
+  path: string
+}
+
 export interface DeployServer {
   name: string
   state: DeployServerState
@@ -961,6 +967,8 @@ export interface DeployServer {
   created_at?: number
   /** The services this server lists; absent on "this machine". */
   services?: ServerService[]
+  /** The folders this server lists; absent on "this machine". */
+  folders?: ServerFolder[]
 }
 
 /** What the deploy command's `info` answers. */

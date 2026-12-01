@@ -7,7 +7,7 @@ vi.mock('../api/client', async (importOriginal) => {
   return {
     ...actual,
     api: { services: vi.fn() },
-    deployerApi: { putService: vi.fn(), deleteService: vi.fn() },
+    deployerApi: { putService: vi.fn(), deleteService: vi.fn(), putFolder: vi.fn(), deleteFolder: vi.fn() },
   }
 })
 
@@ -18,6 +18,7 @@ import type { DeployServer } from '../types'
 const SERVER: DeployServer = {
   name: 'srv',
   state: 'connected',
+  folders: [{ name: 'site-content', path: '/srv/site/content' }],
   services: [
     { id: 'site-qdrant', address: '127.0.0.1:6343', takes_key: true, absent: false },
     { id: 'whisper', address: null, takes_key: false, absent: true },
@@ -34,6 +35,8 @@ beforeEach(() => {
   vi.mocked(api.services).mockReset()
   vi.mocked(deployerApi.putService).mockReset()
   vi.mocked(deployerApi.deleteService).mockReset()
+  vi.mocked(deployerApi.putFolder).mockReset().mockResolvedValue({} as never)
+  vi.mocked(deployerApi.deleteFolder).mockReset().mockResolvedValue(undefined)
   vi.mocked(api.services).mockResolvedValue({ providers: [], services: [], local_services: [{ id: 'site-qdrant' }, { id: 'whisper' }], errors: [] } as never)
   vi.mocked(deployerApi.putService).mockResolvedValue({} as never)
   vi.mocked(deployerApi.deleteService).mockResolvedValue(undefined)
@@ -94,5 +97,30 @@ describe('ServerEntries', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Remove whisper' }))
     expect(deployerApi.deleteService).toHaveBeenCalledWith('srv', 'whisper')
     expect(onChanged).toHaveBeenCalled()
+  })
+
+  it('lists the folders, adds one, and removes one', async () => {
+    const { onChanged } = setup()
+    expect(screen.getByText('site-content')).toBeInTheDocument()
+    expect(screen.getByText('/srv/site/content')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Add a folder' }))
+    await userEvent.type(screen.getByLabelText('Folder name'), 'site-content')
+    await userEvent.type(screen.getByLabelText('Folder path'), '/srv/site/content')
+    await userEvent.click(screen.getByRole('button', { name: 'Save folder' }))
+    expect(deployerApi.putFolder).toHaveBeenCalledWith('srv', 'site-content', '/srv/site/content')
+    await waitFor(() => expect(onChanged).toHaveBeenCalled())
+    await userEvent.click(screen.getByRole('button', { name: 'Remove folder site-content' }))
+    expect(deployerApi.deleteFolder).toHaveBeenCalledWith('srv', 'site-content')
+  })
+
+  it('shows a refused path with its reason and locks the name while editing', async () => {
+    vi.mocked(deployerApi.putFolder).mockRejectedValue(new ApiError(422, { message: 'the path must be absolute' }))
+    setup()
+    await userEvent.click(screen.getByRole('button', { name: 'Edit folder site-content' }))
+    expect(screen.getByLabelText('Folder name')).toBeDisabled()
+    await userEvent.clear(screen.getByLabelText('Folder path'))
+    await userEvent.type(screen.getByLabelText('Folder path'), 'relative')
+    await userEvent.click(screen.getByRole('button', { name: 'Save folder' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('the path must be absolute')
   })
 })

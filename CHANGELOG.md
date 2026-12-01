@@ -67,6 +67,7 @@ Notable changes to TeamAI, in plain language. The format follows
   localhost without it, Connect phone asks for the address instead of drawing a
   QR code the phone can't open.
 - Settings → Deployed: each server lists the services it can reach. A workflow whose library nodes use local services can now be packaged; the deploy checks the server's list and asks for each service's key.
+- A Storage node can point at a folder on a deploy server, read-only: the canvas runs against a copy of the server's files and a package mounts the folder itself. Servers set up before this need their setup step run once more.
 
 ### Changed
 

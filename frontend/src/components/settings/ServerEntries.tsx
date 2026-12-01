@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react'
 import { api, deployerApi } from '../../api/client'
-import type { DeployServer, ServerService } from '../../types'
+import type { DeployServer, ServerFolder, ServerService } from '../../types'
 import { message } from './WebhooksTab'
 
 export const ENTRIES_NOTE = 'Changes reach a package at its next deploy, update or settings push.'
 
 /** A server's Services list: which of the owner's local services a package there can reach, and at what address. */
-export function ServerEntries({ server, onChanged }: { server: DeployServer; onChanged: () => void }) {
+function ServerServices({ server, onChanged }: { server: DeployServer; onChanged: () => void }) {
   const entries = server.services ?? []
   const [open, setOpen] = useState(false)
   const [id, setId] = useState('')
@@ -156,5 +156,125 @@ export function ServerEntries({ server, onChanged }: { server: DeployServer; onC
         </div>
       )}
     </div>
+  )
+}
+
+/** A server's Folders list: named read-only folders a Storage node or a package can use from that server. */
+function ServerFolders({ server, onChanged }: { server: DeployServer; onChanged: () => void }) {
+  const entries = server.folders ?? []
+  const [open, setOpen] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [name, setName] = useState('')
+  const [path, setPath] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const pre = `srv-${server.name}-fld`
+
+  const start = (e?: ServerFolder) => {
+    setName(e?.name ?? '')
+    setPath(e?.path ?? '')
+    setEditing(!!e)
+    setError(null)
+    setOpen(true)
+  }
+  const run = async (call: () => Promise<unknown>, done?: () => void) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await call()
+      done?.()
+      onChanged()
+    } catch (e) {
+      setError(message(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const save = () =>
+    run(
+      () => deployerApi.putFolder(server.name, name.trim(), path.trim()),
+      () => setOpen(false),
+    )
+
+  return (
+    <div className="deployed-services" role="group" aria-label={`Folders on ${server.name}`}>
+      <h4 className="deployed-key-head">Folders</h4>
+      {entries.length === 0 && <div className="settings-hint">No folders listed: a Storage node cannot point at this server's files.</div>}
+      {entries.map((e) => (
+        <div key={e.name} className="deployed-service">
+          <span className="deployed-service-id">{e.name}</span>
+          <span className="settings-hint">{e.path}</span>
+          <button type="button" className="settings-ghost" disabled={busy} aria-label={`Edit folder ${e.name}`} onClick={() => start(e)}>
+            Edit
+          </button>
+          <button
+            type="button"
+            className="settings-ghost settings-danger"
+            disabled={busy}
+            aria-label={`Remove folder ${e.name}`}
+            onClick={() => void run(() => deployerApi.deleteFolder(server.name, e.name))}
+          >
+            Remove
+          </button>
+        </div>
+      ))}
+      {!open && (
+        <div className="settings-edit-actions">
+          <button type="button" className="settings-ghost" onClick={() => start()}>
+            Add a folder
+          </button>
+        </div>
+      )}
+      {open && (
+        <div className="settings-edit deployed-form">
+          <label htmlFor={`${pre}-name`}>Folder</label>
+          <input
+            id={`${pre}-name`}
+            aria-label="Folder name"
+            value={name}
+            disabled={editing}
+            spellCheck={false}
+            onChange={(e) => setName(e.target.value)}
+          />
+          <label htmlFor={`${pre}-path`}>Path on the server</label>
+          <input
+            id={`${pre}-path`}
+            aria-label="Folder path"
+            value={path}
+            placeholder="e.g. /srv/site/content"
+            spellCheck={false}
+            onChange={(e) => setPath(e.target.value)}
+          />
+          {error && (
+            <div className="sf-error" role="alert">
+              {error}
+            </div>
+          )}
+          <div className="settings-edit-actions settings-edit-go">
+            <button type="button" disabled={busy || !name.trim() || !path.trim()} onClick={() => void save()}>
+              Save folder
+            </button>
+            <button type="button" className="settings-ghost" disabled={busy} onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+      {!open && error && (
+        <div className="sf-error" role="alert">
+          {error}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** A server's Services and Folders lists. */
+export function ServerEntries({ server, onChanged }: { server: DeployServer; onChanged: () => void }) {
+  return (
+    <>
+      <ServerServices server={server} onChanged={onChanged} />
+      <ServerFolders server={server} onChanged={onChanged} />
+    </>
   )
 }
