@@ -1,4 +1,4 @@
-# Local services on a deploy server: design
+# Services and folders on a deploy server: design
 
 Date: 2026-12-01. Source: the owner's ticket "let a package use services that run on its deploy
 server", checked against the code and corrected with the owner in conversation.
@@ -26,13 +26,18 @@ per server, where each service is.
 5. In the package, node code sees `local[<id>]` exactly as on the canvas, and can reach only the listed
    services.
 6. The packager leaves out a Display node that feeds nothing, instead of refusing the workflow.
+7. A Storage node can point at a named folder on a deploy server, read-only. The canvas runs against
+   a snapshot of the server's folder, so a workflow is built against the server's real layout from the
+   start; the package mounts the folder itself.
 
 ## Non-goals
 
 - Installing or starting a service on the server. The owner runs it; TeamAI only learns its address.
 - Per-service `settings` on a server entry. Code sees `settings` as `{}` in a package. (My call; none
   of the owner's services has settings today.)
-- Folder storage in a package. Still refused.
+- Folder storage (`kind: folder`, a path on the owner's machine) in a package. Still refused.
+- Writing to a server folder, from the canvas or from a package. Read-only only.
+- Copying the owner's files to a server at deploy time.
 - Changing any library node or workflow. Those are the owner's and the Operator's.
 
 ## Anti-goals
@@ -50,6 +55,9 @@ per server, where each service is.
   fallback the node already has. So a server entry's address may be a tailnet address.
 - `teamai-qdrant` is not deployed; the workflow's node is set to `site-qdrant`.
 - The three Display nodes only show things to the owner and feed nothing.
+- The chat's Memory sources content is already on the server, in the website's checkout, and should
+  be read from there. A Storage should be able to point at a server folder so that the workflow is
+  built against it and the packager does the conversion.
 
 ## Behaviour
 
@@ -189,18 +197,75 @@ services into it. Reusing that is the design. What must be proven by test, not a
   and the host's own addresses unless `lan` or `host_ports` is granted, and both stay refused in a
   package. Read, not run: the test decides).
 
-### 7. Frontend
+### 7. Server folders
+
+**Per server (Settings → Deployed):** a "Folders" list beside Services. An entry is `name` (the slug
+rule) and `path` (absolute, on the server). One entry per name per server. Stored and deleted with
+the server, editable in any state, like services.
+
+**Storage node:** `StorageConfig.kind` gains `server`, with two new fields, `server` (a deploy
+server's name) and `folder` (a folder name on it). For this kind `access` is always `read`
+(`read-write` is a config problem, not silently downgraded) and `path` is unused. `code_texts` for
+the kind carries the server and folder names and the cap, so changing either goes through the code
+gate like a folder path does today. `problems`: the server exists and lists the folder.
+
+**On the canvas:** before a run mounts such a Storage, TeamAI makes sure it holds a current snapshot
+of the folder and mounts the snapshot read-only.
+
+- The helper gets one new read-only command that reports a cheap fingerprint of a folder (file count,
+  total size, newest change time) and one that streams it as an archive. TeamAI fetches the archive
+  only when the fingerprint differs from the snapshot it holds. `HELPER_VERSION` becomes 3; an
+  already-set-up server shows the existing "setup is old" state until the owner runs the setup step
+  again, and a Storage pointing at such a server says so instead of failing obscurely.
+- The helper's arguments stay shape-checked as today; how the path reaches it (an argument with its
+  own strict rule, or standard input) is the builder's choice. The helper refuses a path that is not
+  absolute, not a directory, or (reusing the reasons of `sandbox/paths.refused_reason` where they
+  apply on a server) a system or secrets location, including the packages' own homes. It does not
+  follow symbolic links that leave the folder and skips anything that is not a regular file or
+  directory. An unreadable file is skipped and counted, not fatal.
+- Size: the Storage's `cap_gb` is the cap. A folder over the cap is refused with a line saying its
+  size and the cap; nothing partial is mounted.
+- Snapshots live under TeamAI's data folder, one per (server, folder), replaced atomically.
+  Unpacking uses the same defences as the package archive unpack (no absolute or `..` members, no
+  links, size counted while unpacking).
+- Server unreachable: the last snapshot is used and the run warns, naming its age. With no snapshot
+  the node fails with a line naming the server. (My call.)
+
+**Packaging:** a `server` Storage is accepted. The manifest gains `folders`: the sorted folder
+*names* the workflow's Storages use (not the server they were built against). `kind: folder` is
+refused as today.
+
+**Deploying:** for each name in `manifest.folders`, the target server must list a folder of that
+name; otherwise a problem line `folder <name>: not in server <server>'s folders (Settings →
+Deployed)`, reported with the others. The server need not be the one the Storage names: the name is
+what travels. "This machine" as a target has no folder list, so a package with server folders is
+refused there. (My call.)
+
+**In the package:** the deployer writes `folders: {name: path}` into `settings.json` for the names
+the manifest lists (same rule as services for updates, rollbacks and older engines). A `server`
+Storage is mounted from that path, read-only and live (no snapshot). A path that does not exist or
+cannot be read at run time fails the node with a line naming the folder. The package ignores the
+Storage's `server` field.
+
+The sandbox mount is the existing Storage mount; what must be tested is that it is read-only inside
+the node and that a link inside the folder pointing outside it does not expose the target.
+
+### 8. Frontend
 
 - `settings/DeployedTab.tsx` (`ServerRow`): the Services list with add, edit, remove, and the
   "not on this server" choice. Uses the shared modal and field styles.
 - `DeployDialog` / `DeployKeys` / `DeployApproval`: the missing-service problems show with the other
   problems; `local:<id>` key fields show with the others.
 - The owner's local service ids are offered when adding an entry.
+- `ServerRow` also gets the Folders list. The Storage node's settings get the `server` kind with a
+  server picker and a folder picker filled from that server's list; access is shown as read-only.
+- Deploy problems for missing folders show with the others.
 
-### 8. Operator
+### 9. Operator
 
 The Operator's deploy proposal goes through the same `deploy_inputs`, so it gets the same refusal
-lines. No new Operator tool in this work; the owner fills the server's list by hand. (My call.)
+lines. No new Operator tool in this work; the owner fills a server's services and folders by hand.
+The Operator can set a Storage to the `server` kind like any other node config. (My call.)
 
 ## Tests
 
@@ -218,12 +283,25 @@ Backend, through `scripts/test.sh` only:
 - sandbox (where the sandbox is available, like the existing `nodes/test_local_runs.py`): the node
   reaches a listener through its entry with the key, and a connect to another loopback port fails.
 
-Frontend, through `scripts/test-web.sh`: the Services list and the key fields.
+- server folders: entry store and path rule; Storage config rules for the `server` kind (read-only,
+  problems, code texts); the helper's fingerprint and archive commands against a temp folder
+  (refused paths, a link leaving the folder, a special file, over the cap); snapshot fetch, reuse
+  when the fingerprint matches, last snapshot with a warning when the server is unreachable; packager
+  accepts it and writes `manifest.folders`; deploy refused for a missing name; package mounts the
+  settings path read-only and fails clearly when it is missing.
+
+Frontend, through `scripts/test-web.sh`: the Services and Folders lists, the key fields, the Storage
+node's server kind.
 
 ## Acceptance (the ticket's, corrected)
 
 - `build_package` on `multiple-person-ai-chat` no longer lists the three "reaches the owner's
-  machine or pods" problems, nor the three Display problems. It still lists the folder Storage.
+  machine or pods" problems, nor the three Display problems. It still lists the folder Storage
+  until the workflow's Storage is switched to a server folder (the owner's and the Operator's change,
+  with a `memory-search` version that finds the embargo file in the server's layout); after that
+  switch it builds.
+- A Storage set to a server folder runs on the canvas against the server's files, read-only, and a
+  deploy to a server that does not list that folder name is refused naming it.
 - A deploy to a server with an empty services list is refused before approval, naming every local
   service the manifest lists (for this workflow: `site-qdrant`, `site-engine`,
   `embeddings-bge-large-en-v1-5`, `teamai-qdrant`).
@@ -233,11 +311,19 @@ Frontend, through `scripts/test-web.sh`: the Services list and the key fields.
 
 ## Left to the builder
 
-Storage shape for server entries; exact names of settings fields, API routes and the reserved secret
-prefix; how the package builds its local catalog (a small in-memory catalog or a generated file in
-the home); layout of the Services list.
+Storage shape for server entries; exact names of settings fields, API routes, helper commands and
+the reserved secret prefix; how the package builds its local catalog (a small in-memory catalog or a
+generated file in the home); the archive format and how it is streamed past the helper's JSON
+answers; layout of the Services and Folders lists.
+
+## Build order
+
+Two parts that can ship one after the other: (A) services, keys, Display, settings on update and
+rollback; (B) server folders, with the helper change. B depends on A's per-server storage and
+settings plumbing. The plan should keep them as separate runs of tasks so A can be tried first.
 
 ## CHANGELOG
 
 One Added line under `## [Unreleased]` for server services and packaging of nodes that use them; one
+Added line for Storage pointing at a server folder (saying servers need their setup step again); one
 Changed line for Display nodes left out of a package.
