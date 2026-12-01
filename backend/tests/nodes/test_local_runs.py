@@ -261,20 +261,47 @@ out = {{"status": status, "other_host_port": attempt({other_listener.port}),
 
 
 @pytest.mark.real_sandbox
-async def test_the_tailnet_is_not_reachable_directly(real_sandbox):
-    import time
-    code = """
-import socket, time
-t = time.monotonic()
+async def test_a_node_cannot_reach_the_hosts_own_address_or_the_tailnet(real_sandbox):
+    """A listener on one of the host's own non-loopback addresses (its tailnet address if it has one) is
+    reachable from here, and from the sandboxed code with network=True and no lan it is not: the block, not an
+    unroutable address, is what stops the node."""
+    import ipaddress
+    if not real_sandbox.network:
+        pytest.skip(f"sandbox has no network: {real_sandbox.network_reason}")
+    v4 = [a for a in await real_sandbox.host_addresses() if ipaddress.ip_address(a).version == 4]
+    tailnet = ipaddress.ip_network("100.64.0.0/10")
+    v4.sort(key=lambda a: ipaddress.ip_address(a) not in tailnet)
+    if not v4:
+        pytest.skip("the host has no non-loopback IPv4 address")
+    addr = v4[0]
+    item = _Listener()
+    item._server = await asyncio.start_server(item._serve, addr, 0)
+    item.port = item._server.sockets[0].getsockname()[1]
+    try:
+        # control: from outside the sandbox the listener is reachable
+        _, w = await asyncio.open_connection(addr, item.port)
+        w.write(b"GET / HTTP/1.0\r\n\r\n")
+        await w.drain()
+        w.close()
+        for _ in range(50):
+            if item.connections:
+                break
+            await asyncio.sleep(0.05)
+        assert item.connections == 1
+        item.connections = 0
+        code = f"""
+import socket
 try:
-    socket.create_connection(("100.64.0.1", 80), timeout=3).close()
+    socket.create_connection(({addr!r}, {item.port}), timeout=3).close()
     outcome = "connected"
 except Exception as e:
     outcome = type(e).__name__
-out = {"outcome": outcome, "seconds": time.monotonic() - t}
+out = {{"outcome": outcome}}
 """
-    start = time.monotonic()
-    out = (await run_python(code, {}, ["out"], 30, on_log=lambda _l: None, cancelled=lambda: False,
-                            network=True))["out"]
-    assert out["outcome"] != "connected"
-    assert out["seconds"] < 5 and time.monotonic() - start < 25
+        out = (await run_python(code, {}, ["out"], 30, on_log=lambda _l: None, cancelled=lambda: False,
+                                network=True))["out"]
+        await asyncio.sleep(0.3)
+        assert out["outcome"] != "connected"
+        assert item.connections == 0
+    finally:
+        await item.stop()
