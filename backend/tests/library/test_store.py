@@ -80,3 +80,18 @@ def test_rename_proposer(tmp_path):
         assert (got.version, got.spec, got.approved_at) == (v.version, v.spec, v.approved_at)
     assert store.get("gh-issues", mine.version).proposed_by == "owner"
     assert not list((tmp_path / "gh-issues").glob("*.tmp"))
+
+
+def test_a_stored_version_with_a_reserved_secret_name_still_loads(tmp_path):
+    """A version stored before LOCAL_SERVICE_ was reserved keeps loading through get and versions:
+    the "stored" context reaches the spec's validator (versions() drops a version that fails)."""
+    import json
+    store = LibraryStore(tmp_path / "lib")
+    add(store, secrets=["API_KEY"])
+    path = tmp_path / "lib" / "gh-issues" / "v1.json"
+    record = json.loads(path.read_text())
+    record["spec"]["secrets"] = ["LOCAL_SERVICE_X"]
+    path.write_text(json.dumps(record))
+    assert store.get("gh-issues", 1).spec.secrets == ["LOCAL_SERVICE_X"]
+    assert [v.spec.secrets for v in store.versions()] == [["LOCAL_SERVICE_X"]]
+    assert store.latest("gh-issues").version == 1

@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import time
 import shutil
 import stat
 import subprocess
@@ -491,10 +492,59 @@ def test_folderinfo_counts_files(tmp_path, run_helper):
         {"files": 1, "bytes": 5, "newest": 0, "skipped": 0}
 
 
-def test_folderinfo_newest_is_the_newest_file(tmp_path, run_helper):
+def test_folderinfo_newest_is_at_least_the_newest_file(tmp_path, run_helper):
     (tmp_path / "old").write_text("o"); os.utime(tmp_path / "old", (1000, 1000))
     (tmp_path / "new").write_text("n"); os.utime(tmp_path / "new", (2000, 2000))
-    assert run_helper(["folderinfo"], {"path": str(tmp_path), "cap": 1000})["newest"] == 2000
+    assert run_helper(["folderinfo"], {"path": str(tmp_path), "cap": 1000})["newest"] >= 2000
+
+
+def _fingerprint(root, run_helper):
+    return run_helper(["folderinfo"], {"path": str(root), "cap": 10000})
+
+
+def _age_all(root, when=1000):
+    """Every mtime back to `when`: only a ctime (which cannot be set) still says what changed."""
+    for p in [root, *root.rglob("*")]:
+        os.utime(p, (when, when), follow_symlinks=False)
+
+
+@pytest.mark.parametrize("deep", [False, True])
+def test_a_rename_changes_the_fingerprint(tmp_path, run_helper, deep):
+    root = tmp_path / "root"; (root / "sub").mkdir(parents=True)
+    where = root / "sub" if deep else root
+    (where / "a.yaml").write_text("12345")
+    _age_all(root)
+    before = _fingerprint(root, run_helper)
+    time.sleep(0.02)
+    os.rename(where / "a.yaml", where / "b.yaml")
+    _age_all(root)  # the folders' mtimes put back: the renamed file's ctime still moved
+    after = _fingerprint(root, run_helper)
+    assert after != before and after["newest"] > before["newest"]
+
+
+def test_a_same_size_replace_with_the_old_mtime_changes_the_fingerprint(tmp_path, run_helper):
+    root = tmp_path / "root"; root.mkdir()
+    (root / "a.yaml").write_text("12345")
+    _age_all(root)
+    before = _fingerprint(root, run_helper)
+    time.sleep(0.02)
+    (root / "a.yaml").write_text("54321")  # same size
+    _age_all(root)  # and the same mtime as before
+    assert _fingerprint(root, run_helper) != before
+
+
+def test_key_folders_inside_a_folder_are_skipped_and_counted(tmp_path, run_helper, run_helper_raw):
+    root = tmp_path / "root"
+    for key in (".ssh", ".gnupg"):
+        (root / "deep" / key / "inner").mkdir(parents=True)
+        (root / "deep" / key / "id_ed25519").write_text("PRIVATE")
+        (root / "deep" / key / "inner" / "more").write_text("PRIVATE")
+    (root / "ok").write_text("o")
+    (root / ".sshx").write_text("x")  # a file of a similar name is sent
+    assert _fingerprint(root, run_helper) | {"newest": 0} == {"files": 2, "bytes": 2, "newest": 0, "skipped": 2}
+    out = run_helper_raw(["folderget"], {"path": str(root), "cap": 1000})
+    assert tar_names(out) == [".sshx", "deep", "ok"]
+    assert b"PRIVATE" not in out
 
 
 def test_folderget_sends_the_files_with_plain_modes(tmp_path, run_helper_raw):

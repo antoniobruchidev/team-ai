@@ -805,12 +805,15 @@ def _open_file(dir_fd: int, name: str, dev: int, ino: int) -> int | None:
 def folder_scan(root_fd: int, cap: int) -> tuple[list[FolderEntry], dict]:
     """The folders and readable regular files under the open folder `root_fd`, depth first in
     name order, and {"files", "bytes", "newest", "skipped"}. Links are never followed; links,
-    sockets, devices, fifos, unreadable entries and folders past FOLDER_MAX_DEPTH are skipped and
-    counted. Refused as soon as the bytes pass `cap`, or the archive would pass cap +
-    FOLDER_TAR_SLACK, or there are more than FOLDER_MAX_ENTRIES entries."""
+    sockets, devices, fifos, unreadable entries, folders past FOLDER_MAX_DEPTH and folders named
+    in KEY_DIRS (with all they hold) are skipped and counted. "newest" is the latest mtime or
+    ctime of the root and of every entry seen, folders and skipped ones included, so a rename or a
+    same-size replace changes it. Refused as soon as the bytes pass `cap`, or the archive would
+    pass cap + FOLDER_TAR_SLACK, or there are more than FOLDER_MAX_ENTRIES entries."""
     entries: list[FolderEntry] = []
     files = total = skipped = 0
-    newest = 0.0
+    root_st = os.fstat(root_fd)
+    newest = max(root_st.st_mtime, root_st.st_ctime)
     archive = 2 * tarfile.BLOCKSIZE + tarfile.RECORDSIZE  # the end blocks and the last record's padding
     room = cap + FOLDER_TAR_SLACK
 
@@ -840,8 +843,9 @@ def folder_scan(root_fd: int, cap: int) -> tuple[list[FolderEntry], dict]:
             except OSError:
                 skipped += 1
                 continue
+            newest = max(newest, st.st_mtime, st.st_ctime)
             if stat.S_ISDIR(st.st_mode):
-                if len(parts) > FOLDER_MAX_DEPTH:
+                if len(parts) > FOLDER_MAX_DEPTH or name in KEY_DIRS:
                     skipped += 1
                     continue
                 try:
@@ -868,7 +872,6 @@ def folder_scan(root_fd: int, cap: int) -> tuple[list[FolderEntry], dict]:
                 os.close(fd)
                 files += 1
                 total += st.st_size
-                newest = max(newest, st.st_mtime)
                 if total > cap:
                     raise Refused(f"the folder is {total} bytes, over the cap of {cap}")
                 add(FolderEntry(parts, False, st.st_size, st.st_mtime,

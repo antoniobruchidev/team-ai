@@ -293,3 +293,18 @@ def test_a_server_wire_with_no_snapshot_is_refused(tmp_path):
     bad = StorageWire("data", "s1", "server", "", "read", 10, "srv", "../storage")
     with pytest.raises(NodeError, match="^storage data: "):
         wire_mount(bad, Settings(data_dir=tmp_path / "data"), "t")
+
+
+async def test_a_server_wire_text_names_its_server_and_folder_and_asks_again_on_change(tmp_path, registry):
+    server = Node(id="s1", type="storage", config={"kind": "server", "server": "srv", "folder": "content"})
+    wf = _wf(server)
+    [wire_text] = [t for t in _py_texts(wf) if t.startswith("storage-wire")]
+    assert wire_text == (
+        f"storage-wire\ncode:{code_hash('effect:read' + chr(10) + CODE)}\nport:data\nstorage:s1\n"
+        "kind:server\npath:\naccess:read\nserver:srv\nfolder:content")
+    gate, s = await _gate(tmp_path, wf, registry)
+    for key, value in (("server", "other"), ("folder", "secrets")):
+        changed = _wf(Node(id="s1", type="storage", config={**server.config, key: value}))
+        waiting = gate.unapproved(changed, registry)
+        assert any(t.startswith("storage-wire") and f"\n{key}:{value}" in t for t in waiting["py"]), key
+    await s.close()

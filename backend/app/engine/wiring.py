@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import pwd
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -129,6 +130,17 @@ def _within(inner: str, outer: str) -> bool:
     return inner == outer or inner.startswith(outer.rstrip("/") + "/")
 
 
+def _homes() -> set[str]:
+    """The server user's home as $HOME says and as the password database says (they may differ),
+    each also resolved, as the helper judges it."""
+    homes = [str(Path.home())]
+    try:
+        homes.append(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:  # no passwd entry for this uid
+        pass
+    return {h for home in homes if home for h in (home, os.path.realpath(home))}
+
+
 def package_folder_refusal(real: str, settings: Settings) -> str | None:
     """Why the resolved path `real` may not be mounted into a package's node; None when it may."""
     if real == "/":
@@ -140,7 +152,7 @@ def package_folder_refusal(real: str, settings: Settings) -> str | None:
     own = [os.path.realpath(p) for p in (settings.data_dir, settings.tokens_dir)]
     if any(_within(real, o) or _within(o, real) for o in own):
         return "it holds this package's secrets"
-    for home in {str(Path.home()), os.path.realpath(Path.home())}:
+    for home in _homes():
         if _within(real, home) or _within(home, real):
             return "the server user's home"
     if set(Path(real).parts) & set(PACKAGE_KEY_DIRS):

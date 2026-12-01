@@ -93,6 +93,21 @@ def test_the_users_home_and_what_holds_it_are_refused(tmp_path):
         assert _refused(p).endswith("may not be mounted: the server user's home")
 
 
+def test_the_users_passwd_home_is_refused_too(tmp_path, monkeypatch):
+    import pwd
+    from types import SimpleNamespace
+    real = tmp_path / "pwhome"
+    (real / "docs").mkdir(parents=True)
+    link = tmp_path / "pwlink"
+    link.symlink_to(real)
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_dir=str(link)))  # $HOME says otherwise
+    for p in (real, real / "docs", link / "docs"):
+        assert _refused(p).endswith("may not be mounted: the server user's home")
+    sibling = tmp_path / "srv"
+    sibling.mkdir()
+    assert wire_mount(_wire(), Settings(package_folders={"site-content": str(sibling)}), "s").host == sibling
+
+
 def test_the_packages_own_data_and_secrets_are_refused(tmp_path):
     data, tokens = tmp_path / "pkg" / "data", tmp_path / "pkg" / "secrets"
     data.mkdir(parents=True)
