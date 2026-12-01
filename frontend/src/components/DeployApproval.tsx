@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
-import { api, deployOpsApi } from '../api/client'
+import { api, deployOpsApi, deployerApi } from '../api/client'
 import { useApprovals } from '../store/approvals'
 import type { DeployAgentsChoice, DeployPreview, DeployProposalBody, DeployProposalKind, Proposal } from '../types'
-import { AgentsPicker, KeyFields, allFilled, formatBytes, pick, problemsOf, usePruneKeys } from './settings/DeployKeys'
+import { AgentsPicker, KeyFields, allFilled, formatBytes, pick, problemsOf, serviceAddresses, usePruneKeys } from './settings/DeployKeys'
 
 export const DEPLOY_KINDS: readonly string[] = ['deploy', 'update', 'settings_push', 'remove'] satisfies DeployProposalKind[]
 export const isDeployKind = (kind: string) => DEPLOY_KINDS.includes(kind)
@@ -79,6 +79,20 @@ export function DeployApproval({ proposal, onClose }: { proposal: Proposal; onCl
     [kind, pushKeys, preview],
   )
   usePruneKeys(needed, setKeys)
+  // A service key's field shows the service's address on that server, read from the owner's server list.
+  const [addresses, setAddresses] = useState<Record<string, string>>({})
+  const asksService = pending && needed.some((n) => n.startsWith('local:'))
+  useEffect(() => {
+    if (!asksService) return
+    let live = true
+    deployerApi
+      .servers()
+      .then((rows) => live && setAddresses(serviceAddresses(rows.find((r) => r.name === b.server)?.services)))
+      .catch(() => {}) // the ids alone still label the fields
+    return () => {
+      live = false
+    }
+  }, [asksService, b.server])
   const choose = kind === 'deploy' && !b.agents_provider && providers.length > 0
   const ready =
     (!previewed || (!!preview && !preview.problems.length)) &&
@@ -159,7 +173,7 @@ export function DeployApproval({ proposal, onClose }: { proposal: Proposal; onCl
       {pending && (choose || needed.length > 0) && (
         <div className="settings-edit deployed-form">
           {choose && <AgentsPicker idPrefix={`pp-${proposal.id}`} providers={providers} models={models} value={agents} onChange={setAgents} />}
-          <KeyFields idPrefix={`pp-${proposal.id}`} names={needed} keys={keys} onChange={setKeys} server={b.server as string} />
+          <KeyFields idPrefix={`pp-${proposal.id}`} names={needed} keys={keys} onChange={setKeys} server={b.server as string} addresses={addresses} />
         </div>
       )}
       {errors.length > 0 && (

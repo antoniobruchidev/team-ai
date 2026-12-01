@@ -1044,6 +1044,8 @@ export interface Deployment {
   can_start?: boolean
   /** The owner's: an update is accepted to any version above this one; null when none is. */
   update_above?: number | null
+  /** The ids of the services whose key was sent to the server (never the keys). */
+  local_keys?: string[]
 }
 
 /** What the deploy dialog shows before a deploy or an update. */

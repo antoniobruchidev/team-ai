@@ -380,6 +380,7 @@ export function DeployedTab() {
           builds={builds}
           connected={connected(server)}
           gone={servers !== null && !connected(server)}
+          services={(servers ?? []).find((s) => s.name === server)?.services}
           onChanged={loadDeployments}
           onUpdate={(row, version) => setDialog({ server: row.server, mode: 'update', slug: row.slug, version })}
         />
@@ -439,6 +440,7 @@ export function DeployedTab() {
         <DeployDialog
           key={`${dialog.server}/${dialog.mode}/${dialog.slug ?? ''}`}
           server={dialog.server}
+          services={(servers ?? []).find((s) => s.name === dialog.server)?.services}
           mode={dialog.mode}
           slug={dialog.slug}
           version={dialog.version}

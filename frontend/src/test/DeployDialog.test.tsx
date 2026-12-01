@@ -80,6 +80,13 @@ describe('DeployDialog', () => {
     expect(screen.getByLabelText('provider:x')).toBeInTheDocument()
   })
 
+  it("labels a service key with the service's address on that server when the server lists it", async () => {
+    preview = () => ({ ...PREVIEW, keys_needed: ['local:site-qdrant'] })
+    await open({ server: 'srv', services: [{ id: 'site-qdrant', address: '127.0.0.1:6343', takes_key: true, absent: false }] })
+    const group = within(screen.getByRole('group', { name: 'Service keys on srv' }))
+    expect(group.getByLabelText('site-qdrant at 127.0.0.1:6343')).toHaveAttribute('type', 'password')
+  })
+
   it('previews the newest version of a package and asks for one key field per needed key', async () => {
     await open()
     expect(screen.getByLabelText('Package')).toHaveValue('flow')

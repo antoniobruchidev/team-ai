@@ -25,6 +25,9 @@ beforeEach(() => {
 })
 afterEach(() => vi.restoreAllMocks())
 
+/** Under a loaded full run the default 1 s wait was too short for the fake-timer tests (flaky once in four). */
+const SLOW = { timeout: 5000 }
+
 describe('StorageView', () => {
   it('lists the files with human sizes', async () => {
     vi.mocked(client.listStorage).mockResolvedValue(
@@ -298,16 +301,16 @@ describe('StorageBody wired into a Docker service', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
       render(<StorageBody nodeId="st" managed />)
-      await screen.findByText('Used by Qdrant')
+      await screen.findByText('Used by Qdrant', {}, SLOW)
       expect(client.api.storageVolume).toHaveBeenCalledTimes(1)
       await act(() => vi.advanceTimersByTimeAsync(60_000))
       expect(client.api.storageVolume).toHaveBeenCalledTimes(2)
       act(() => useRun.setState({ status: 'serving' }))  // a status change measures at once, and the timer goes on
-      await waitFor(() => expect(client.api.storageVolume).toHaveBeenCalledTimes(3))
+      await waitFor(() => expect(client.api.storageVolume).toHaveBeenCalledTimes(3), SLOW)
       await act(() => vi.advanceTimersByTimeAsync(60_000))
       expect(client.api.storageVolume).toHaveBeenCalledTimes(4)
       act(() => useRun.setState({ status: 'completed' }))
-      await waitFor(() => expect(client.api.storageVolume).toHaveBeenCalledTimes(5))
+      await waitFor(() => expect(client.api.storageVolume).toHaveBeenCalledTimes(5), SLOW)
       await act(() => vi.advanceTimersByTimeAsync(180_000))
       expect(client.api.storageVolume).toHaveBeenCalledTimes(5)
     } finally {
@@ -319,10 +322,10 @@ describe('StorageBody wired into a Docker service', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
       render(<StorageBody nodeId="st" managed />)
-      await screen.findByText('5 MB of 10 MB')
+      await screen.findByText('5 MB of 10 MB', {}, SLOW)
       vi.mocked(client.api.storageVolume).mockResolvedValue({ bytes: 12 * MB, cap_bytes: 10 * MB, used_by: 'Qdrant' })
       await act(() => vi.advanceTimersByTimeAsync(60_000))
-      expect(await screen.findByText('Over its cap')).toBeInTheDocument()
+      expect(await screen.findByText('Over its cap', {}, SLOW)).toBeInTheDocument()
     } finally {
       vi.useRealTimers()
     }

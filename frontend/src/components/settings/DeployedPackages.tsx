@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { deployOpsApi } from '../../api/client'
-import type { Deployment, DeployRun, DeployRunEvent, PackageBuild } from '../../types'
+import type { Deployment, DeployRun, DeployRunEvent, PackageBuild, ServerService } from '../../types'
 import { copyText } from '../copyText'
-import { KeyFields, allFilled, formatBytes, pick, problemsOf } from './DeployKeys'
+import { KeyFields, allFilled, formatBytes, pick, problemsOf, serviceAddresses } from './DeployKeys'
 
 /** The `…ing` states: an operation is running; the list polls while one shows. */
 export const isRunning = (state: string) => state.endsWith('ing')
@@ -35,14 +35,28 @@ function stateWords(d: Deployment): string {
   return step && d.state === 'failed' ? `failed at ${step}` : words
 }
 
-/** The key names a settings push may replace: the running version's providers and secrets, and its agents' provider. */
-function pushableKeys(d: Deployment, builds: PackageBuild[]): string[] {
+/** The key names a settings push may replace: the running version's providers and secrets, its agents'
+ * provider, and `local:<id>` for each service it names whose entry on the server takes a key. `required`: those
+ * service keys never sent (the push writes the server's entries as they are now, so it must carry them). */
+export function pushableKeys(
+  d: Deployment,
+  builds: PackageBuild[],
+  services: ServerService[] = [],
+): { names: string[]; required: string[] } {
   const running = builds.find((b) => b.version === (d.healthy_version ?? d.version))
-  const m = (running?.manifest ?? {}) as { providers?: unknown; secrets?: unknown }
+  const m = (running?.manifest ?? {}) as { providers?: unknown; secrets?: unknown; local_services?: unknown }
   const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : [])
   const names = new Set([...list(m.providers).map((p) => `provider:${p}`), ...list(m.secrets).map((s) => `secret:${s}`)])
   if (d.agents?.provider) names.add(`provider:${d.agents.provider}`)
-  return [...names].sort()
+  const takes = new Set(services.filter((s) => s.takes_key && !s.absent).map((s) => s.id))
+  const sent = new Set(d.local_keys ?? [])
+  const required: string[] = []
+  for (const sid of list(m.local_services)) {
+    if (!takes.has(sid)) continue
+    names.add(`local:${sid}`)
+    if (!sent.has(sid)) required.push(`local:${sid}`)
+  }
+  return { names: [...names].sort(), required: required.sort() }
 }
 
 function RunsPanel({ d, onLoaded }: { d: Deployment; onLoaded: (runs: DeployRun[]) => void }) {
@@ -106,14 +120,28 @@ function RunsPanel({ d, onLoaded }: { d: Deployment; onLoaded: (runs: DeployRun[
   )
 }
 
-function PushForm({ d, names, onDone }: { d: Deployment; names: string[]; onDone: () => void }) {
-  const [chosen, setChosen] = useState<string[]>([])
+function PushForm({
+  d,
+  names,
+  required,
+  services,
+  onDone,
+}: {
+  d: Deployment
+  names: string[]
+  /** Chosen and never unticked: keys the push must carry. */
+  required: string[]
+  services?: ServerService[]
+  onDone: () => void
+}) {
+  const [chosen, setChosen] = useState<string[]>(required)
   const [keys, setKeys] = useState<Record<string, string>>({})
   const [destinations, setDestinations] = useState(false)
   const [rotate, setRotate] = useState(false)
   const [busy, setBusy] = useState(false)
   const [errors, setErrors] = useState<string[]>([])
   const toggle = (name: string) => {
+    if (required.includes(name)) return
     if (chosen.includes(name)) {
       setChosen(chosen.filter((n) => n !== name))
       const { [name]: _drop, ...rest } = keys
@@ -129,7 +157,7 @@ function PushForm({ d, names, onDone }: { d: Deployment; names: string[]; onDone
     setErrors([])
     try {
       await deployOpsApi.push({ server: d.server, slug: d.slug, keys: sent, destinations, rotate_hook: rotate })
-      setChosen([])
+      setChosen(required)
       onDone()
     } catch (e) {
       setErrors(problemsOf(e))
@@ -141,13 +169,25 @@ function PushForm({ d, names, onDone }: { d: Deployment; names: string[]; onDone
   return (
     <div className="settings-edit deployed-form deployed-push">
       <div className="settings-hint">Writes the chosen settings to the package on {d.server} and restarts it.</div>
-      {names.map((n) => (
-        <label key={n} className="settings-switch deployed-check">
-          <input type="checkbox" aria-label={`Replace ${n}`} checked={chosen.includes(n)} onChange={() => toggle(n)} />
-          Replace {n}
-        </label>
-      ))}
-      <KeyFields idPrefix={id} names={chosen} keys={keys} onChange={setKeys} server={d.server} />
+      {required.length > 0 && (
+        <div className="settings-hint">
+          A service on {d.server} now takes a key this package was never sent: the push sends it, so paste it below.
+        </div>
+      )}
+      {names.map((n) =>
+        required.includes(n) ? (
+          <label key={n} className="settings-switch deployed-check">
+            <input type="checkbox" aria-label={`Send ${n}`} checked disabled />
+            Send {n} (required: never sent)
+          </label>
+        ) : (
+          <label key={n} className="settings-switch deployed-check">
+            <input type="checkbox" aria-label={`Replace ${n}`} checked={chosen.includes(n)} onChange={() => toggle(n)} />
+            Replace {n}
+          </label>
+        ),
+      )}
+      <KeyFields idPrefix={id} names={chosen} keys={keys} onChange={setKeys} server={d.server} addresses={serviceAddresses(services)} />
       <label className="settings-switch deployed-check">
         <input type="checkbox" aria-label="Rewrite the destinations" checked={destinations} onChange={(e) => setDestinations(e.target.checked)} />
         Rewrite the destinations (sends the webhook secrets they post with)
@@ -178,9 +218,12 @@ export function PackageRow({
   onUpdate,
   connected = false,
   gone = false,
+  services,
 }: {
   d: Deployment
   builds: PackageBuild[]
+  /** The services its server lists (absent on this machine, whose keys come from the owner's store). */
+  services?: ServerService[]
   /** Its server answers (connected): only then is its last run read. */
   connected?: boolean
   /** Its server does not answer (known, not just unloaded): Forget this deployment is offered. */
@@ -407,7 +450,8 @@ export function PackageRow({
       {panel === 'push' && (
         <PushForm
           d={d}
-          names={pushableKeys(d, mine)}
+          {...pushableKeys(d, mine, services)}
+          services={services}
           onDone={() => {
             setPanel(null)
             forgetSecret()

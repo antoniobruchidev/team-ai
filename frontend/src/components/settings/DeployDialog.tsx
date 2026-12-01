@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, deployOpsApi } from '../../api/client'
-import type { DeployAgentsChoice, DeployPreview, PackageBuild } from '../../types'
-import { AgentsPicker, KeyFields, allFilled, pick, problemsOf, usePruneKeys } from './DeployKeys'
+import type { DeployAgentsChoice, DeployPreview, PackageBuild, ServerService } from '../../types'
+import { AgentsPicker, KeyFields, allFilled, pick, problemsOf, serviceAddresses, usePruneKeys } from './DeployKeys'
 import { message } from './WebhooksTab'
 
 export { KEY_HINT } from './DeployKeys'
@@ -11,6 +11,7 @@ export { KEY_HINT } from './DeployKeys'
  * go in that call's body and are dropped from the page as it is sent. */
 export function DeployDialog({
   server,
+  services,
   mode = 'deploy',
   slug: fixedSlug,
   version: fixedVersion,
@@ -18,6 +19,8 @@ export function DeployDialog({
   onClose,
 }: {
   server: string
+  /** The services the server lists: each service key field shows its address there. */
+  services?: ServerService[]
   mode?: 'deploy' | 'update'
   slug?: string
   version?: number
@@ -162,7 +165,7 @@ export function DeployDialog({
                 {needsAgents && <AgentsPicker idPrefix="deploy" providers={providers} models={models} value={agents} onChange={setAgents} />}
               </>
             )}
-            <KeyFields idPrefix="deploy" names={needed} keys={keys} onChange={setKeys} server={server} />
+            <KeyFields idPrefix="deploy" names={needed} keys={keys} onChange={setKeys} server={server} addresses={serviceAddresses(services)} />
           </div>
           <div className="modal-col">
             {preview === null && slug ? (

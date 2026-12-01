@@ -13,6 +13,7 @@ function ServerServices({ server, onChanged }: { server: DeployServer; onChanged
   const [reachable, setReachable] = useState(true)
   const [address, setAddress] = useState('')
   const [takesKey, setTakesKey] = useState(false)
+  const [editing, setEditing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [known, setKnown] = useState<string[]>([])
@@ -35,6 +36,7 @@ function ServerServices({ server, onChanged }: { server: DeployServer; onChanged
     setReachable(!e?.absent)
     setAddress(e?.address ?? '')
     setTakesKey(e?.takes_key ?? false)
+    setEditing(!!e)
     setError(null)
     setOpen(true)
   }
@@ -102,6 +104,7 @@ function ServerServices({ server, onChanged }: { server: DeployServer; onChanged
             aria-label="Service id"
             list={`${pre}-ids`}
             value={id}
+            disabled={editing}
             spellCheck={false}
             onChange={(e) => setId(e.target.value)}
           />
@@ -218,6 +221,7 @@ function ServerFolders({ server, onChanged }: { server: DeployServer; onChanged:
           </button>
         </div>
       ))}
+      <div className="settings-hint">{ENTRIES_NOTE}</div>
       {!open && (
         <div className="settings-edit-actions">
           <button type="button" className="settings-ghost" onClick={() => start()}>

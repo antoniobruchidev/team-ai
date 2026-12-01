@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -50,7 +50,24 @@ describe('ServerEntries', () => {
     expect(screen.getByText(/127\.0\.0\.1:6343 · takes a key/)).toBeInTheDocument()
     expect(screen.getByText('whisper')).toBeInTheDocument()
     expect(screen.getByText('not on this server')).toBeInTheDocument()
-    expect(screen.getByText('Changes reach a package at its next deploy, update or settings push.')).toBeInTheDocument()
+    const services = within(screen.getByRole('group', { name: 'Services on srv' }))
+    expect(services.getByText('Changes reach a package at its next deploy, update or settings push.')).toBeInTheDocument()
+  })
+
+  it('says under the Folders list too when changes reach a package', () => {
+    setup()
+    const folders = within(screen.getByRole('group', { name: 'Folders on srv' }))
+    expect(folders.getByText('Changes reach a package at its next deploy, update or settings push.')).toBeInTheDocument()
+  })
+
+  it('locks the service id while editing an entry, so a save never makes a second one', async () => {
+    setup()
+    await userEvent.click(screen.getByRole('button', { name: 'Edit site-qdrant' }))
+    expect(screen.getByLabelText('Service id')).toBeDisabled()
+    expect(screen.getByLabelText('Service id')).toHaveValue('site-qdrant')
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add a service' }))
+    expect(screen.getByLabelText('Service id')).toBeEnabled() // a new entry names its id
   })
 
   it('adds a reachable service with its address and key flag, then reports the change', async () => {
