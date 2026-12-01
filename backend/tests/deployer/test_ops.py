@@ -29,7 +29,7 @@ OTHER_KEY = "mk-test-4567"
 WEATHER = "weather-key-9d2a"
 DEST_SECRET = "dest-secret-77a1"
 TAILNET_IP = "100.64.0.9"
-INFO = {"helper": 2, "distro": "debian", "python": "3.12.3", "bwrap": True, "passt": True, "linger": True,
+INFO = {"helper": 3, "distro": "debian", "python": "3.12.3", "bwrap": True, "passt": True, "linger": True,
         "disk_free_mb": 5000, "tailnet_ip": "192.0.2.9", "ports_in_use": [22], "sandbox_problems": []}
 
 

@@ -9,6 +9,13 @@ number of arguments of a fixed shape, and never a path from the caller. Anything
 
 It prints one JSON object on stdout and exits 0, or prints {"error": "<text>"} and exits 2
 (`runs` and `run` wrap the package's own output as {"runs": [...]} and {"events": [...]}).
+`folderget` is the one exception: on success its stdout is an uncompressed tar, not JSON; every
+refusal still comes before the first tar byte, as {"error": ...} and exit 2.
+
+`folderinfo` and `folderget` are the one place a path comes from the caller (on stdin, never in
+the command line). The path is judged by where it really leads (`folder_refusal`), then opened
+component by component without following a link, and read only through that open folder: a
+link inside it is never followed, and a folder or file swapped after the walk is skipped.
 Standard library only: it runs on the host's own Python, and it must not import anything from
 TeamAI.
 
@@ -32,6 +39,7 @@ Test hooks (for the tests only):
 
 from __future__ import annotations
 
+import collections
 import fcntl
 import json
 import os
@@ -41,6 +49,7 @@ import re
 import selectors
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -48,7 +57,7 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 
-HELPER_VERSION = 2  # 2: info runs the sandbox and its network helper
+HELPER_VERSION = 3  # 3: folderinfo and folderget send a listed folder
 
 ARCHIVE_CAP = 64 * 1024 * 1024
 UNPACKED_CAP = 1024 * 1024 * 1024  # a small gzip can claim a huge tree; the disk is not the caller's
@@ -95,6 +104,8 @@ VERBS: dict[str, tuple[re.Pattern, ...]] = {
     "runs": (SLUG,),
     "run": (SLUG, RUN_ID),
     "logs": (SLUG,),
+    "folderinfo": (),  # the folder and its cap arrive on stdin: {"path": str, "cap": int}
+    "folderget": (),
 }
 
 
@@ -662,12 +673,338 @@ def do_logs(slug: str) -> dict:
     return {"lines": out.decode(errors="replace").splitlines()[-LOG_LINES:]}
 
 
+# ---------------------------------------------------------------------------- folderinfo, folderget
+
+FOLDER_REQUEST_CAP = 1024 * 1024
+FOLDER_CAP_MAX = 64 * 1024 ** 3
+FOLDER_TAR_SLACK = 16 * 1024 * 1024  # what TeamAI accepts over the cap for tar headers (FETCH_SLACK)
+FOLDER_MAX_DEPTH = 128  # folders deeper are skipped: one open folder per level while walking
+FOLDER_MAX_ENTRIES = 1_000_000
+SYSTEM_DIRS = ("/proc", "/sys", "/dev", "/run", "/etc", "/root", "/boot", "/var/lib")
+KEY_DIRS = (".ssh", ".gnupg")
+
+_O_LIST = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+_O_PASS = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC  # needs no read right
+_O_FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC  # a swapped-in fifo never blocks
+
+STREAMED = object()  # dispatch's answer when the verb has written its own stdout
+
+
+def _under(path: str, folder: str) -> bool:
+    return path == folder or path.startswith(folder.rstrip("/") + "/")
+
+
+def _homes() -> set[str]:
+    """Every name this user's home goes by: Path.home(), home_dir() and the passwd entry. It holds
+    every package's home and secrets."""
+    homes: set[str] = set()
+    for get in (Path.home, home_dir, lambda: pwd.getpwuid(os.getuid()).pw_dir):
+        try:
+            home = str(get())
+        except (KeyError, RuntimeError, OSError):
+            continue
+        if os.path.isabs(home):
+            homes |= {os.path.normpath(home), os.path.realpath(home)}
+    return homes
+
+
+def folder_refusal(path: str) -> str | None:
+    """Why `path` may not be sent, judged by where it really leads; None when it may."""
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return f"{path}: not absolute"
+    real = os.path.realpath(path)
+    if real == "/":
+        return f"{path}: is /"
+    for folder in SYSTEM_DIRS:
+        for name in {folder, os.path.realpath(folder)}:
+            if _under(real, name):
+                return f"{path}: {folder} is a system folder"
+            if _under(name, real):  # /var holds /var/lib: the walk would send it
+                return f"{path}: it holds {folder}, a system folder"
+    for home in _homes():
+        if _under(real, home):
+            return f"{path}: it is in the deploy user's home, which holds every package's secrets"
+        if _under(home, real):
+            return f"{path}: it holds the deploy user's home, which holds every package's secrets"
+    parts = set(PurePosixPath(path).parts) | set(PurePosixPath(real).parts)
+    for key in KEY_DIRS:
+        if key in parts:
+            return f"{path}: it has a {key} folder in its path"
+    if not os.path.isdir(real):
+        return f"{path}: not a directory"
+    return None
+
+
+def open_folder(path: str) -> int:
+    """`path` (absolute, no link in it: a realpath) opened one name at a time from /, never
+    following a link, so the folder opened is the one judged even if a parent is swapped after."""
+    parts = [p for p in path.split("/") if p]
+    if not path.startswith("/") or not parts or any(p in (".", "..") for p in parts):
+        raise Refused(f"{path}: refused")
+    fd = os.open("/", _O_PASS)
+    try:
+        for i, part in enumerate(parts):
+            nfd = os.open(part, _O_LIST if i == len(parts) - 1 else _O_PASS, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+    except OSError as exc:
+        os.close(fd)
+        raise Refused(f"{path}: cannot be opened ({exc.strerror})") from None
+    return fd
+
+
+# One walked folder or regular file: its names under the root and what the walk saw.
+FolderEntry = collections.namedtuple("FolderEntry", "parts is_dir size mtime mode dev ino")
+
+
+def _tarinfo(entry: FolderEntry) -> tarfile.TarInfo:
+    info = tarfile.TarInfo("/".join(entry.parts))
+    info.type = tarfile.DIRTYPE if entry.is_dir else tarfile.REGTYPE
+    info.size = 0 if entry.is_dir else entry.size
+    info.mode = entry.mode
+    info.mtime = max(int(entry.mtime), 0)
+    info.uid = info.gid = 0
+    info.uname = info.gname = ""
+    return info
+
+
+def _tar_bytes(entry: FolderEntry) -> int:
+    header = len(_tarinfo(entry).tobuf(tarfile.GNU_FORMAT, "utf-8", "surrogateescape"))
+    return header + -(-(0 if entry.is_dir else entry.size) // tarfile.BLOCKSIZE) * tarfile.BLOCKSIZE
+
+
+def _open_file(dir_fd: int, name: str, dev: int, ino: int) -> int | None:
+    """The regular file `name`, opened without following a link, or None when it cannot be read
+    or is no longer the file (dev, ino) the walk saw."""
+    try:
+        fd = os.open(name, _O_FILE, dir_fd=dir_fd)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) == (dev, ino):
+            return fd
+    except OSError:
+        pass
+    os.close(fd)
+    return None
+
+
+def folder_scan(root_fd: int, cap: int) -> tuple[list[FolderEntry], dict]:
+    """The folders and readable regular files under the open folder `root_fd`, depth first in
+    name order, and {"files", "bytes", "newest", "skipped"}. Links are never followed; links,
+    sockets, devices, fifos, unreadable entries and folders past FOLDER_MAX_DEPTH are skipped and
+    counted. Refused as soon as the bytes pass `cap`, or the archive would pass cap +
+    FOLDER_TAR_SLACK, or there are more than FOLDER_MAX_ENTRIES entries."""
+    entries: list[FolderEntry] = []
+    files = total = skipped = 0
+    newest = 0.0
+    archive = 2 * tarfile.BLOCKSIZE + tarfile.RECORDSIZE  # the end blocks and the last record's padding
+    room = cap + FOLDER_TAR_SLACK
+
+    def add(entry: FolderEntry) -> None:
+        nonlocal archive
+        entries.append(entry)
+        if len(entries) > FOLDER_MAX_ENTRIES:
+            raise Refused(f"the folder has more than {FOLDER_MAX_ENTRIES} files and folders")
+        archive += _tar_bytes(entry)
+        if archive > room:
+            raise Refused(f"the folder's archive would be over {room} bytes: too many files for "
+                          f"the cap of {cap}")
+
+    stack = [(root_fd, (), iter(sorted(os.listdir(root_fd))))]
+    try:
+        while stack:
+            dir_fd, parent, names = stack[-1]
+            name = next(names, None)
+            if name is None:
+                stack.pop()
+                if dir_fd != root_fd:
+                    os.close(dir_fd)
+                continue
+            parts = parent + (name,)
+            try:
+                st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            except OSError:
+                skipped += 1
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                if len(parts) > FOLDER_MAX_DEPTH:
+                    skipped += 1
+                    continue
+                try:
+                    sub = os.open(name, _O_LIST, dir_fd=dir_fd)
+                except OSError:
+                    skipped += 1
+                    continue
+                try:
+                    sst = os.fstat(sub)
+                    if (sst.st_dev, sst.st_ino) != (st.st_dev, st.st_ino):
+                        raise OSError("swapped")
+                    children = iter(sorted(os.listdir(sub)))
+                except OSError:
+                    os.close(sub)
+                    skipped += 1
+                    continue
+                stack.append((sub, parts, children))
+                add(FolderEntry(parts, True, 0, st.st_mtime, 0o755, st.st_dev, st.st_ino))
+            elif stat.S_ISREG(st.st_mode):
+                fd = _open_file(dir_fd, name, st.st_dev, st.st_ino)
+                if fd is None:
+                    skipped += 1
+                    continue
+                os.close(fd)
+                files += 1
+                total += st.st_size
+                newest = max(newest, st.st_mtime)
+                if total > cap:
+                    raise Refused(f"the folder is {total} bytes, over the cap of {cap}")
+                add(FolderEntry(parts, False, st.st_size, st.st_mtime,
+                                0o755 if st.st_mode & 0o100 else 0o644, st.st_dev, st.st_ino))
+            else:  # a link, socket, device or fifo
+                skipped += 1
+    finally:
+        for dir_fd, _parent, _names in stack:
+            if dir_fd != root_fd:
+                os.close(dir_fd)
+    return entries, {"files": files, "bytes": total, "newest": newest, "skipped": skipped}
+
+
+def folder_walk(root: Path, cap: int) -> tuple[list[Path], dict]:
+    """folder_scan of `root` (a path with no link in it), as paths relative to it."""
+    fd = open_folder(str(root))
+    try:
+        entries, info = folder_scan(fd, cap)
+    finally:
+        os.close(fd)
+    return [Path(*e.parts) for e in entries], info
+
+
+class _Exactly:
+    """`size` bytes of an open file: cut if it grew since the walk, zeros if it shrank, so the
+    tar header written before the data stays true."""
+
+    def __init__(self, fd: int, size: int) -> None:
+        self.fd, self.left = fd, size
+
+    def read(self, n: int = -1) -> bytes:
+        n = self.left if n is None or n < 0 else min(n, self.left)
+        chunks, got = [], 0
+        while got < n:
+            chunk = os.read(self.fd, min(n - got, 1024 * 1024))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            got += len(chunk)
+        self.left -= n
+        return b"".join(chunks) + bytes(n - got)
+
+
+def write_folder_tar(root_fd: int, entries: list[FolderEntry], out) -> int:
+    """An uncompressed tar of `entries` (from folder_scan of `root_fd`) on the binary stream
+    `out`; how many were skipped because they changed kind or identity since the walk. Each is
+    reached from `root_fd` one name at a time without following a link."""
+    skipped = 0
+    dirs: list[tuple[tuple[str, ...], int]] = [((), root_fd)]  # the open folders down to the current one
+    tar = tarfile.open(fileobj=out, mode="w|", format=tarfile.GNU_FORMAT, encoding="utf-8",
+                       errors="surrogateescape")
+    try:
+        for entry in entries:
+            parent, name = entry.parts[:-1], entry.parts[-1]
+            while len(dirs[-1][0]) > len(parent) or parent[: len(dirs[-1][0])] != dirs[-1][0]:
+                os.close(dirs.pop()[1])
+            if dirs[-1][0] != parent:  # its folder was skipped
+                skipped += 1
+                continue
+            dir_fd = dirs[-1][1]
+            if entry.is_dir:
+                try:
+                    fd = os.open(name, _O_PASS, dir_fd=dir_fd)
+                except OSError:
+                    skipped += 1
+                    continue
+                try:
+                    st = os.fstat(fd)
+                    same = (st.st_dev, st.st_ino) == (entry.dev, entry.ino)
+                except OSError:
+                    same = False
+                if not same:
+                    os.close(fd)
+                    skipped += 1
+                    continue
+                dirs.append((entry.parts, fd))
+                tar.addfile(_tarinfo(entry))
+            else:
+                fd = _open_file(dir_fd, name, entry.dev, entry.ino)
+                if fd is None:
+                    skipped += 1
+                    continue
+                try:
+                    tar.addfile(_tarinfo(entry), _Exactly(fd, entry.size))
+                finally:
+                    os.close(fd)
+        tar.close()  # only on success: a cut archive must not end as if it were whole
+    finally:
+        for _parts, fd in dirs[1:]:
+            os.close(fd)
+    return skipped
+
+
+def _folder_request() -> tuple[str, int]:
+    raw = read_stdin(FOLDER_REQUEST_CAP, "request")
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        raise Refused("the request is not valid JSON") from None
+    if not isinstance(body, dict) or set(body) != {"path", "cap"}:
+        raise Refused('the request must be {"path": <folder>, "cap": <bytes>}')
+    path, cap = body["path"], body["cap"]
+    if not isinstance(path, str) or "\0" in path or len(path) > 4096:
+        raise Refused("the path must be a folder's absolute path")
+    if type(cap) is not int or not 1 <= cap <= FOLDER_CAP_MAX:
+        raise Refused(f"the cap must be 1 to {FOLDER_CAP_MAX} bytes")
+    return path, cap
+
+
+def _open_listed() -> tuple[int, int]:
+    path, cap = _folder_request()
+    refusal = folder_refusal(path)
+    if refusal is not None:
+        raise Refused(refusal)
+    return open_folder(os.path.realpath(path)), cap
+
+
+def do_folderinfo() -> dict:
+    fd, cap = _open_listed()
+    try:
+        return folder_scan(fd, cap)[1]
+    finally:
+        os.close(fd)
+
+
+def do_folderget() -> object:
+    """Every refusal comes from folder_scan, before the first tar byte."""
+    fd, cap = _open_listed()
+    try:
+        entries, _info = folder_scan(fd, cap)
+        sys.stdout.flush()
+        write_folder_tar(fd, entries, sys.stdout.buffer)
+        sys.stdout.buffer.flush()
+    finally:
+        os.close(fd)
+    return STREAMED
+
+
 # ------------------------------------------------------------------------------------------- main
 
-def dispatch(words: list[str]) -> dict:
+def dispatch(words: list[str]) -> dict | object:
     verb, args = words[0], words[1:]
     if verb == "info":
         return do_info()
+    if verb == "folderinfo":
+        return do_folderinfo()
+    if verb == "folderget":
+        return do_folderget()
     slug = args[0]
     if verb == "install":
         return do_install(slug, int(args[1]))
@@ -703,6 +1040,8 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # an answer, never a traceback, for TeamAI to show
         print(json.dumps({"error": f"{type(exc).__name__}: {exc}"}))
         return 2
+    if result is STREAMED:  # folderget wrote its archive; a JSON line after it would corrupt it
+        return 0
     print(json.dumps(result))
     return 0
 

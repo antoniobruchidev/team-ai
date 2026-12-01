@@ -362,7 +362,7 @@ def test_info_shape(host):
     info = host.ok("info")
     assert set(info) == {"helper", "distro", "python", "bwrap", "passt", "linger", "disk_free_mb",
                          "tailnet_ip", "ports_in_use", "sandbox_problems"}
-    assert info["helper"] == HELPER_VERSION == 2
+    assert info["helper"] == HELPER_VERSION == 3
     assert info["sandbox_problems"] == []
     assert info["python"] == ".".join(map(str, sys.version_info[:3]))
     assert isinstance(info["bwrap"], bool) and isinstance(info["passt"], bool)
@@ -442,3 +442,269 @@ def test_info_runs_the_sandbox_and_its_network_helper_once(host):
 ])
 def test_info_names_a_sandbox_that_does_not_run(host, fail, want):
     assert host.ok("info", FAKE_FAIL=fail)["sandbox_problems"] == want
+
+
+# ------------------------------------------------------------------------- folderinfo and folderget
+
+from app.deployer.remote import teamai_deploy as D  # noqa: E402
+
+
+def _call_main(monkeypatch, verb: list[str], body) -> tuple[int, bytes]:
+    """main() in this process, as the host would run it: the body on stdin, the answer on stdout."""
+    out = io.BytesIO()
+    stdout = io.TextIOWrapper(out, encoding="utf-8", write_through=True)
+    with monkeypatch.context() as m:  # only these: a test's own patches (Path.home) stay
+        m.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(body).encode())))
+        m.setattr(sys, "stdout", stdout)
+        m.delenv("SSH_ORIGINAL_COMMAND", raising=False)
+        code = D.main(verb)
+        stdout.flush()
+    return code, out.getvalue()
+
+
+@pytest.fixture
+def run_helper(monkeypatch):
+    def run(verb: list[str], body) -> dict:
+        code, out = _call_main(monkeypatch, verb, body)
+        data = json.loads(out)
+        assert (code == 0) == ("error" not in data), (code, data)
+        return data
+    return run
+
+
+@pytest.fixture
+def run_helper_raw(monkeypatch):
+    def run(verb: list[str], body, with_code: bool = False):
+        code, out = _call_main(monkeypatch, verb, body)
+        return (code, out) if with_code else out
+    return run
+
+
+def tar_names(data: bytes) -> list[str]:
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
+        return [m.name for m in tar.getmembers()]
+
+
+def test_folderinfo_counts_files(tmp_path, run_helper):
+    (tmp_path / "a").mkdir(); (tmp_path / "a" / "x.yaml").write_text("12345")
+    assert run_helper(["folderinfo"], {"path": str(tmp_path), "cap": 1000}) | {"newest": 0} == \
+        {"files": 1, "bytes": 5, "newest": 0, "skipped": 0}
+
+
+def test_folderinfo_newest_is_the_newest_file(tmp_path, run_helper):
+    (tmp_path / "old").write_text("o"); os.utime(tmp_path / "old", (1000, 1000))
+    (tmp_path / "new").write_text("n"); os.utime(tmp_path / "new", (2000, 2000))
+    assert run_helper(["folderinfo"], {"path": str(tmp_path), "cap": 1000})["newest"] == 2000
+
+
+def test_folderget_sends_the_files_with_plain_modes(tmp_path, run_helper_raw):
+    (tmp_path / "a").mkdir(); (tmp_path / "a" / "x.yaml").write_text("12345")
+    (tmp_path / "run.sh").write_text("#!/bin/sh\n"); (tmp_path / "run.sh").chmod(0o700)
+    (tmp_path / "a" / "x.yaml").chmod(0o600)
+    code, out = run_helper_raw(["folderget"], {"path": str(tmp_path), "cap": 1000}, with_code=True)
+    assert code == 0
+    with tarfile.open(fileobj=io.BytesIO(out), mode="r:") as tar:
+        members = {m.name: m for m in tar.getmembers()}
+        assert set(members) == {"a", "a/x.yaml", "run.sh"}
+        assert tar.extractfile("a/x.yaml").read() == b"12345"
+    assert members["a"].isdir() and members["a"].mode == 0o755
+    assert members["a/x.yaml"].mode == 0o644 and members["run.sh"].mode == 0o755
+    assert all(m.uname == "" and m.gname == "" and m.uid == 0 and m.gid == 0 for m in members.values())
+
+
+def test_a_link_leaving_the_folder_is_not_sent(tmp_path, run_helper_raw):       # Review Focus 4
+    outside = tmp_path / "outside"; outside.mkdir(); (outside / "secret").write_text("s")
+    root = tmp_path / "root"; root.mkdir(); (root / "ok").write_text("o")
+    (root / "leak").symlink_to(outside); (root / "leak2").symlink_to(outside / "secret")
+    names = tar_names(run_helper_raw(["folderget"], {"path": str(root), "cap": 1000}))
+    assert names == ["ok"]
+
+
+def test_links_are_skipped_and_counted(tmp_path, run_helper):
+    (tmp_path / "ok").write_text("o")
+    (tmp_path / "to-dir").symlink_to("/etc"); (tmp_path / "to-file").symlink_to("/etc/hostname")
+    assert run_helper(["folderinfo"], {"path": str(tmp_path), "cap": 1000})["skipped"] == 2
+
+
+@pytest.mark.parametrize("path", ["/", "/etc", "/etc/ssl", "/proc/1", "/var/lib/docker", "relative"])
+def test_refused_paths(path, run_helper):
+    assert "error" in run_helper(["folderinfo"], {"path": path, "cap": 1000})
+
+
+@pytest.mark.parametrize("path, reason", [
+    ("relative", "not absolute"), ("/", "is /"), ("/proc", "/proc"), ("/proc/self", "/proc"),
+    ("/sys", "/sys"), ("/dev", "/dev"), ("/run", "/run"), ("/etc", "/etc"), ("/root", "/root"),
+    ("/boot", "/boot"), ("/var/lib", "/var/lib"), ("/var/lib/dpkg", "/var/lib"), ("/var", "/var/lib"),
+])
+def test_folder_refusal_names_the_reason(path, reason):
+    text = D.folder_refusal(path)
+    assert text is not None and text.startswith(f"{path}: ") and reason in text
+
+
+def test_not_a_directory_is_refused(tmp_path):
+    (tmp_path / "f").write_text("x")
+    assert D.folder_refusal(str(tmp_path / "f")) == f"{tmp_path / 'f'}: not a directory"
+    assert D.folder_refusal(str(tmp_path / "missing")) == f"{tmp_path / 'missing'}: not a directory"
+    assert D.folder_refusal(str(tmp_path)) is None
+
+
+def test_the_helpers_own_home_is_refused(tmp_path, monkeypatch, run_helper):
+    (tmp_path / "packages").mkdir()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    for p in (tmp_path, tmp_path / "packages", tmp_path.parent):
+        assert "error" in run_helper(["folderinfo"], {"path": str(p), "cap": 1000})
+
+
+@pytest.mark.parametrize("part", [".ssh", ".gnupg"])
+def test_a_key_folder_is_refused(tmp_path, run_helper, part):
+    (tmp_path / part / "sub").mkdir(parents=True)
+    for p in (tmp_path / part, tmp_path / part / "sub"):
+        assert f"{part}" in run_helper(["folderinfo"], {"path": str(p), "cap": 1000})["error"]
+
+
+def test_over_the_cap_is_refused_whole(tmp_path, run_helper_raw):
+    (tmp_path / "big").write_bytes(b"x" * 2000)
+    code, out = run_helper_raw(["folderget"], {"path": str(tmp_path), "cap": 1000}, with_code=True)
+    assert code == 2 and b"over the cap" in out and not out.startswith(b"big")
+    assert json.loads(out) == {"error": "the folder is 2000 bytes, over the cap of 1000"}
+
+
+def test_many_small_files_whose_archive_is_too_big_are_refused(tmp_path, monkeypatch, run_helper):
+    monkeypatch.setattr(D, "FOLDER_TAR_SLACK", 4096)
+    for i in range(20):
+        (tmp_path / f"f{i}").write_text("x")
+    assert "archive" in run_helper(["folderinfo"], {"path": str(tmp_path), "cap": 1000})["error"]
+
+
+@pytest.mark.parametrize("body", [
+    {"path": "/srv"}, {"cap": 5}, {"path": 5, "cap": 5}, {"path": "/srv", "cap": 0},
+    {"path": "/srv", "cap": 64 * 1024 ** 3 + 1}, {"path": "/srv", "cap": True}, {"path": "/srv", "cap": 1.5},
+    {"path": "/srv", "cap": 5, "more": 1}, [1], "x", {"path": "/s\x00rv", "cap": 5},
+])
+def test_a_bad_request_is_refused(run_helper, body):
+    assert "error" in run_helper(["folderinfo"], body)
+
+
+def test_folder_verbs_take_no_arguments(run_helper):
+    assert run_helper(["folderinfo", "x"], {"path": "/srv", "cap": 5}) == {"error": "refused"}
+    assert run_helper(["folderget", "x"], {"path": "/srv", "cap": 5}) == {"error": "refused"}
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a 000 file")
+def test_a_fifo_and_an_unreadable_file_are_skipped_and_counted(tmp_path, run_helper, run_helper_raw):
+    (tmp_path / "ok").write_text("o")
+    os.mkfifo(tmp_path / "pipe")
+    (tmp_path / "locked").write_text("l"); (tmp_path / "locked").chmod(0)
+    info = run_helper(["folderinfo"], {"path": str(tmp_path), "cap": 1000})
+    assert info | {"newest": 0} == {"files": 1, "bytes": 1, "newest": 0, "skipped": 2}
+    assert tar_names(run_helper_raw(["folderget"], {"path": str(tmp_path), "cap": 1000})) == ["ok"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a 000 folder")
+def test_an_unreadable_folder_is_skipped_and_counted(tmp_path, run_helper):
+    (tmp_path / "shut").mkdir(); (tmp_path / "shut" / "x").write_text("x"); (tmp_path / "shut").chmod(0)
+    try:
+        assert run_helper(["folderinfo"], {"path": str(tmp_path), "cap": 1000})["skipped"] == 1
+    finally:
+        (tmp_path / "shut").chmod(0o755)
+
+
+def test_a_socket_is_skipped_and_counted(tmp_path, run_helper):
+    import socket
+
+    with socket.socket(socket.AF_UNIX) as s:
+        s.bind(str(tmp_path / "sock"))
+        assert run_helper(["folderinfo"], {"path": str(tmp_path), "cap": 1000})["skipped"] == 1
+
+
+def test_a_path_through_a_link_is_judged_by_where_it_leads(tmp_path, run_helper):
+    (tmp_path / "conf").symlink_to("/etc")
+    assert "/etc" in run_helper(["folderinfo"], {"path": str(tmp_path / "conf"), "cap": 1000})["error"]
+    real = tmp_path / "real"; real.mkdir(); (real / "f").write_text("x")
+    (tmp_path / "alias").symlink_to(real)
+    assert run_helper(["folderinfo"], {"path": str(tmp_path / "alias"), "cap": 1000})["files"] == 1
+
+
+def test_a_folder_too_deep_is_cut_and_counted(tmp_path, monkeypatch, run_helper):
+    monkeypatch.setattr(D, "FOLDER_MAX_DEPTH", 3)
+    deep = tmp_path / "1" / "2" / "3" / "4"
+    deep.mkdir(parents=True); (deep / "f").write_text("x"); (tmp_path / "1" / "g").write_text("y")
+    assert run_helper(["folderinfo"], {"path": str(tmp_path), "cap": 1000}) | {"newest": 0} == \
+        {"files": 1, "bytes": 1, "newest": 0, "skipped": 1}
+
+
+def _swap_dir_for_link(d: Path, target: Path) -> None:
+    shutil.rmtree(d)
+    d.symlink_to(target)
+
+
+def test_a_folder_swapped_for_a_link_after_the_walk_is_not_followed(tmp_path):
+    secrets = tmp_path / "secrets"; secrets.mkdir(); (secrets / "key").write_text("SECRET")
+    root = tmp_path / "root"; (root / "sub").mkdir(parents=True)
+    (root / "sub" / "key").write_text("bait"); (root / "ok").write_text("o")
+    fd = D.open_folder(str(root))
+    try:
+        entries, info = D.folder_scan(fd, 1000)
+        assert [e.parts for e in entries] == [("ok",), ("sub",), ("sub", "key")]
+        _swap_dir_for_link(root / "sub", secrets)
+        out = io.BytesIO()
+        assert D.write_folder_tar(fd, entries, out) == 2  # the folder and the file under it
+    finally:
+        os.close(fd)
+    assert tar_names(out.getvalue()) == ["ok"]
+    assert b"SECRET" not in out.getvalue()
+
+
+def test_a_file_replaced_after_the_walk_is_skipped_and_one_that_grew_is_cut(tmp_path):
+    (tmp_path / "swap").write_text("aaaa"); (tmp_path / "grow").write_text("bb")
+    (tmp_path / "gone").write_text("cc")
+    fd = D.open_folder(str(tmp_path))
+    try:
+        entries, _ = D.folder_scan(fd, 1000)
+        (tmp_path / "swap").unlink(); (tmp_path / "swap").symlink_to("/etc/hostname")
+        (tmp_path / "grow").write_text("bb" + "x" * 5000)
+        (tmp_path / "other").write_text("other inode"); os.replace(tmp_path / "other", tmp_path / "gone")
+        out = io.BytesIO()
+        assert D.write_folder_tar(fd, entries, out) == 2
+    finally:
+        os.close(fd)
+    with tarfile.open(fileobj=io.BytesIO(out.getvalue()), mode="r:") as tar:
+        assert tar.getnames() == ["grow"]
+        assert tar.extractfile("grow").read() == b"bb"
+
+
+def test_a_file_that_shrank_after_the_walk_keeps_the_archive_whole(tmp_path):
+    (tmp_path / "f").write_text("12345678")
+    fd = D.open_folder(str(tmp_path))
+    try:
+        entries, _ = D.folder_scan(fd, 1000)
+        with open(tmp_path / "f", "r+") as fh:
+            fh.truncate(3)
+        out = io.BytesIO()
+        D.write_folder_tar(fd, entries, out)
+    finally:
+        os.close(fd)
+    with tarfile.open(fileobj=io.BytesIO(out.getvalue()), mode="r:") as tar:
+        assert tar.extractfile("f").read() == b"123\0\0\0\0\0"
+
+
+def test_folder_walk_lists_relative_paths(tmp_path):
+    (tmp_path / "a").mkdir(); (tmp_path / "a" / "x").write_text("12"); (tmp_path / "b").write_text("3")
+    paths, info = D.folder_walk(tmp_path, 1000)
+    assert paths == [Path("a"), Path("a/x"), Path("b")]
+    assert info | {"newest": 0} == {"files": 2, "bytes": 3, "newest": 0, "skipped": 0}
+    with pytest.raises(D.Refused, match="^the folder is 3 bytes, over the cap of 2$"):
+        D.folder_walk(tmp_path, 2)
+
+
+def test_folderget_through_the_script_writes_only_the_archive(host, tmp_path):
+    root = tmp_path / "share"; root.mkdir(); (root / "doc.txt").write_text("hello")
+    env = {"HOME": str(host.home), "PATH": "/usr/bin:/bin", "SSH_ORIGINAL_COMMAND": "folderget"}
+    p = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps({"path": str(root), "cap": 100}).encode(),
+                       env=env, capture_output=True, timeout=60)
+    assert p.returncode == 0, p.stderr
+    with tarfile.open(fileobj=io.BytesIO(p.stdout), mode="r:") as tar:
+        assert tar.getnames() == ["doc.txt"] and tar.extractfile("doc.txt").read() == b"hello"
+    p = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps({"path": "/etc", "cap": 100}).encode(),
+                       env=env, capture_output=True, timeout=60)
+    assert p.returncode == 2 and json.loads(p.stdout)["error"].startswith("/etc: ")
