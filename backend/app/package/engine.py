@@ -31,6 +31,8 @@ from app.package.steps import StepAgents, read_profiles
 from app.providers.catalog import Catalog
 from app.providers.keys import KeySource
 from app.services.catalog import ServiceCatalog
+from app.services.local import ServerServiceInfo
+from app.services.names import local_key_name
 
 log = logging.getLogger(__name__)
 
@@ -189,6 +191,12 @@ async def open_engine(archive: Path, home: Path, *, sandbox=None, transport=None
     services = ServiceCatalog(settings.services_yaml, settings.local_services_yaml)
     if catalog.errors or services.errors:
         raise EngineError(f"the archive's catalogs do not load: {catalog.errors or services.errors}")
+    for service_id, setting in package.local_services.items():
+        if services.find(service_id) is not None:
+            raise EngineError(f"settings.json: {service_id} is a paid service in this package")
+        services.local[service_id] = ServerServiceInfo(
+            id=service_id, address=setting.address, key=local_key_name(service_id) if setting.key else None)
+    services.absent = set(package.local_services_absent)
 
     box = sandbox if sandbox is not None else await sandbox_mod.start_sandbox(settings)
     sandbox_mod.set_sandbox(box)
@@ -287,6 +295,8 @@ def missing_setup(engine: Engine) -> list[str]:
                           f" in {place.settings_path}")
         elif engine.keys.state(provider) == "none" and provider not in keyless:
             keyless.append(provider)
+    lines += [f"the key of service {sid}" for sid, one in package.local_services.items()
+              if one.key and local_key_name(sid) not in have]
     lines += [f"provider key {p}: write it to {place.provider_keys / p}" for p in keyless]
     for name in m.get("destinations", []):
         entry = place.destinations.get(name)

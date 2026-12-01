@@ -6,10 +6,12 @@ import json
 import os
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.packager.health import INTERVAL_MAX_S
 
+from app.services.local import parse_server_address
+from app.services.names import _slug
 from app.store.destinations import DestinationStore
 from app.store.secrets import SecretStore
 from app.store.webhook_secrets import WebhookSecrets
@@ -34,6 +36,22 @@ class AgentSettings(BaseModel):
     max_rounds: int = 20
 
 
+class LocalServiceSetting(BaseModel):
+    """A local service as this server reaches it; its key, when it has one, is secrets.json's
+    local_key_name(id)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    address: str
+    key: bool = False
+
+    @field_validator("address")
+    @classmethod
+    def _address(cls, v: str) -> str:
+        parse_server_address(v, home_network=True)
+        return v
+
+
 class PackageSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -43,6 +61,22 @@ class PackageSettings(BaseModel):
     heartbeat_s: int = Field(300, ge=HEARTBEAT_MIN_S, le=INTERVAL_MAX_S)
     teamai: TeamAILink | None = None  # where health goes; its secret is secrets.json TEAMAI_HEALTH
     agents: AgentSettings | None = None
+    local_services: dict[str, LocalServiceSetting] = {}
+    local_services_absent: list[str] = []  # ids a node may name that this server has no address for
+
+    @field_validator("local_services")
+    @classmethod
+    def _local_ids(cls, v: dict[str, LocalServiceSetting]) -> dict[str, LocalServiceSetting]:
+        for service_id in v:
+            _slug(service_id)
+        return v
+
+    @field_validator("local_services_absent")
+    @classmethod
+    def _absent_ids(cls, v: list[str]) -> list[str]:
+        for service_id in v:
+            _slug(service_id)
+        return v
 
 
 class PackageHome:
