@@ -130,6 +130,17 @@ async def delete_service(name: str, id: str, request: Request, p: Principal = De
     return Response(status_code=204)
 
 
+async def _forget_copies(state, server: str, folder: str | None = None) -> None:
+    """Remove the local copies of a server's folder (all its folders when None), after the store
+    changed: through the run manager's ServerFolders, which waits for a refresh running now; the
+    lockless removal where there is none. Outside the server's lock: a refresh can take long."""
+    folders = getattr(getattr(state, "run_manager", None), "server_folders", None)
+    if folders is not None:
+        await folders.forget(server, folder)
+    else:
+        await asyncio.to_thread(server_folders.forget, state.settings, server, folder)
+
+
 class FolderBody(BaseModel):
     model_config = {"extra": "forbid"}
 
@@ -151,8 +162,8 @@ async def put_folder(name: str, folder: str, body: FolderBody, request: Request,
             raise _not_found()
         before = next((f for f in await state.run_store.deploy_server_folders(name) if f["name"] == folder), None)
         await state.run_store.deploy_server_folder_put(name, entry.model_dump())
-        if before is not None and before["path"] != entry.path:  # the copy is of the old path
-            await asyncio.to_thread(server_folders.forget, state.settings, name, folder)
+    if before is not None and before["path"] != entry.path:  # the copy is of the old path
+        await _forget_copies(state, name, folder)
     return entry.model_dump()
 
 
@@ -164,7 +175,7 @@ async def delete_folder(name: str, folder: str, request: Request, p: Principal =
     async with S.lock(state, name):
         if not await state.run_store.deploy_server_folder_delete(name, folder):
             raise HTTPException(404, "no such folder on this server")
-        await asyncio.to_thread(server_folders.forget, state.settings, name, folder)  # its copy is not used again
+    await _forget_copies(state, name, folder)  # its copy is not used again
     return Response(status_code=204)
 
 
@@ -236,7 +247,7 @@ async def delete_server(name: str, request: Request, p: Principal = Depends(requ
         if not gone:
             raise _not_found()
         S.pin_path(state, name).unlink(missing_ok=True)
-        await asyncio.to_thread(server_folders.forget, state.settings, name)  # every folder's copy
+    await _forget_copies(state, name)  # every folder's copy
     return Response(status_code=204)
 
 

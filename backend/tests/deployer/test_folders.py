@@ -2,6 +2,7 @@
 kept with a warning when the server cannot be reached, removed when the folder is no longer
 listed or the archive is refused."""
 
+import asyncio
 import io
 import json
 import tarfile
@@ -40,13 +41,24 @@ class FakeTransport:
         self.refuse: str | None = None
         self.cut: int | None = None  # folderget's archive ends after this many bytes
         self.fail_midway = False  # folderget writes part of the archive, then fails as fetch does
+        self.paused: dict[str, asyncio.Event] = {}  # verb -> set once the verb is waiting
+        self.release: dict[str, asyncio.Event] = {}  # verb -> the verb answers once this is set
         self.requests: list[dict] = []
         self.fetches = 0
+
+    def pause(self, verb):
+        self.paused[verb], self.release[verb] = asyncio.Event(), asyncio.Event()
+
+    async def _gate(self, verb):
+        if verb in self.release:
+            self.paused[verb].set()
+            await self.release[verb].wait()
 
     async def run(self, verb, stdin=b"", timeout=600):
         if self.down:
             raise TransportError("could not reach 192.168.1.10:22: Connection refused")
         assert verb == ["folderinfo"]
+        await self._gate("folderinfo")
         self.requests.append(json.loads(stdin))
         if self.refuse:
             return Result(2, json.dumps({"error": self.refuse}).encode(), b"")
@@ -56,6 +68,7 @@ class FakeTransport:
         if self.down:
             raise TransportError("could not reach 192.168.1.10:22: Connection refused")
         assert verb == ["folderget"]
+        await self._gate("folderget")
         self.requests.append(json.loads(stdin))
         self.fetches += 1
         data = _tar(self.files, self.extra)
@@ -338,3 +351,81 @@ async def test_forget_removes_the_copy(state, fake_transport):
     forget(state.settings, "srv")
     assert _on_disk(state) == ["state.json"] and "error" in _state_json(state)
     forget(state.settings, "srv", "../x")  # not a folder name: nothing happens
+
+
+LONG = "d/" + "n" * 148  # over 100 characters: sent behind a ././@LongLink header
+
+
+@pytest.mark.parametrize("cut", [1536, 2048, 2560])  # after the LongLink header, after its data, in the member
+async def test_an_archive_cut_around_a_long_name_is_a_transport_failure(state, fake_transport, cut):
+    folders = ServerFolders(state)
+    await folders.ensure("srv", "content", 10**9)
+    kept = _state_json(state)["version"]
+    fake_transport.files = {"a.txt": b"a" * 10, LONG: b"b" * 1000}
+    fake_transport.info = {**fake_transport.info, "newest": 200.0}
+    fake_transport.cut = cut
+    await folders.ensure("srv", "content", 10**9)
+    assert (_files(state) / "embargo.yaml").read_text() == "active: true\n"
+    assert _state_json(state)["warning"].startswith("server srv could not be reached")
+    assert _on_disk(state) == ["state.json", kept]
+
+
+async def test_a_long_name_unpacks_whole(state, fake_transport):
+    fake_transport.files = {LONG: b"b" * 1000}
+    await ServerFolders(state).ensure("srv", "content", 10**9)
+    assert (_files(state) / LONG).read_bytes() == b"b" * 1000
+
+
+@pytest.mark.parametrize("verb", ["folderinfo", "folderget"])
+async def test_a_forget_during_a_refresh_leaves_no_copy(state, fake_transport, verb):
+    folders = ServerFolders(state)
+    await folders.ensure("srv", "content", 10**9)
+    fake_transport.info = {**fake_transport.info, "newest": 200.0}
+    fake_transport.pause(verb)
+    running = asyncio.create_task(folders.ensure("srv", "content", 10**9))
+    await fake_transport.paused[verb].wait()
+    await state.run_store.deploy_server_folder_delete("srv", "content")  # as the route does, then forget
+    forgetting = asyncio.create_task(folders.forget("srv", "content"))
+    await asyncio.sleep(0.05)
+    assert not forgetting.done()  # it waits for the refresh running now
+    fake_transport.release[verb].set()
+    await asyncio.gather(running, forgetting)
+    assert _state_json(state) == {"error": "server srv has no folder content"}
+    assert _on_disk(state) == ["state.json"]
+    assert not _files(state).exists()
+
+
+@pytest.mark.parametrize("verb", ["folderinfo", "folderget"])
+async def test_a_path_change_during_a_refresh_leaves_no_copy(state, fake_transport, verb):
+    folders = ServerFolders(state)
+    await folders.ensure("srv", "content", 10**9)
+    fake_transport.info = {**fake_transport.info, "newest": 200.0}
+    fake_transport.pause(verb)
+    running = asyncio.create_task(folders.ensure("srv", "content", 10**9))
+    await fake_transport.paused[verb].wait()
+    await state.run_store.deploy_server_folder_put("srv", {"name": "content", "path": "/srv/other"})
+    fake_transport.release[verb].set()
+    await running  # no forget: the refresh sees the change itself before naming its version
+    assert "changed its path" in _state_json(state)["error"]
+    assert _on_disk(state) == ["state.json"]
+
+
+def test_an_unpack_whose_folder_is_removed_fails_and_never_makes_it_again(tmp_path, monkeypatch):
+    import shutil
+    from app.deployer import folders as F
+    archive = tmp_path / "a.tar"
+    archive.write_bytes(_tar({"one.txt": b"1", "sub/two.txt": b"2", "three.txt": b"3"}))
+    dest = tmp_path / "v-1"
+    real = F._write_member
+
+    def write_then_remove(tar, m, d, parts, total, cap):
+        total = real(tar, m, d, parts, total, cap)
+        shutil.rmtree(d)  # removed after its first member, as a forget would
+        return total
+
+    monkeypatch.setattr(F, "_write_member", write_then_remove)
+    with pytest.raises(OSError):
+        F.unpack(archive, dest, 10**9)
+    assert not dest.exists()
+    with pytest.raises(FileNotFoundError):  # a level below a removed folder: never made
+        F._make_dir(tmp_path / "gone" / "sub")
