@@ -32,6 +32,11 @@ def test_the_package_settings_carry_the_folders(tmp_path):
     assert package_settings(tmp_path / "archive", home, PackageSettings(), "x").package_folders == {}
 
 
+@pytest.fixture(autouse=True)
+def _home(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+
+
 def _wire(folder="site-content"):
     return StorageWire("src", "files", "server", "", "read", 1, "site", folder)
 
@@ -55,6 +60,55 @@ def test_a_folder_that_cannot_be_read_is_named(tmp_path):
     for path in (tmp_path / "missing", tmp_path / "file"):
         with pytest.raises(NodeError, match="storage src: folder site-content cannot be read on this server"):
             wire_mount(_wire(), Settings(package_folders={"site-content": str(path)}), "s")
+
+
+def _refused(path, settings=None):
+    settings = settings or Settings(package_folders={"site-content": str(path)})
+    settings.package_folders = {"site-content": str(path)}
+    with pytest.raises(NodeError) as e:
+        wire_mount(_wire(), settings, "s")
+    return str(e.value)
+
+
+def test_an_ordinary_folder_still_mounts(tmp_path):
+    folder = tmp_path / "srv" / "site" / "content"
+    folder.mkdir(parents=True)
+    mount = wire_mount(_wire(), Settings(package_folders={"site-content": str(folder)}), "s")
+    assert mount.host == folder.resolve()
+
+
+@pytest.mark.parametrize("path, reason", [
+    ("/", "a system folder"), ("/etc", "a system folder"), ("/etc/ssl", "a system folder"),
+    ("/proc/self", "a system folder"), ("/var", "a system folder"), ("/var/lib/x", "a system folder"),
+    ("/root", "a system folder"), ("/run", "a system folder"),
+])
+def test_system_folders_are_refused(path, reason):
+    msg = _refused(path)
+    assert msg == f"storage src: folder site-content may not be mounted: {reason}"
+
+
+def test_the_users_home_and_what_holds_it_are_refused(tmp_path):
+    (tmp_path / "home" / "docs").mkdir(parents=True)
+    for p in (tmp_path / "home", tmp_path / "home" / "docs", tmp_path):
+        assert _refused(p).endswith("may not be mounted: the server user's home")
+
+
+def test_the_packages_own_data_and_secrets_are_refused(tmp_path):
+    data, tokens = tmp_path / "pkg" / "data", tmp_path / "pkg" / "secrets"
+    data.mkdir(parents=True)
+    tokens.mkdir()
+    settings = Settings(data_dir=data, tokens_dir=tokens)
+    for p in (data, data / "storage", tokens, tokens / "provider-keys", tmp_path / "pkg"):
+        assert _refused(p, settings).endswith("may not be mounted: it holds this package's secrets")
+
+
+def test_a_keys_folder_is_refused_even_through_a_link(tmp_path):
+    keys = tmp_path / "srv" / ".ssh"
+    keys.mkdir(parents=True)
+    link = tmp_path / "srv" / "innocent"
+    link.symlink_to(keys)
+    for p in (keys, link):
+        assert _refused(p).endswith("may not be mounted: a keys folder")
 
 
 def _package(make_package):

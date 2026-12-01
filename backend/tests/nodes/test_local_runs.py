@@ -307,53 +307,81 @@ out = {{"outcome": outcome}}
         await item.stop()
 
 
-async def _package_folder_run(tmp_path, code):
+def _package_folder(tmp_path):
     from app.config import Settings
     from app.engine.wiring import StorageWire, wire_mount
-    folder = tmp_path / "content"
-    folder.mkdir()
+    folder = tmp_path / "srv" / "content"
+    folder.mkdir(parents=True)
     (folder / "embargo.yaml").write_text("active: true\n")
-    outside = tmp_path / "outside.txt"
+    outside = tmp_path / "srv" / "outside.txt"
     outside.write_text("outside-secret")
-    (folder / "escape").symlink_to(outside)
+    (folder / "escape").symlink_to(outside)  # absolute
+    (folder / "rel").symlink_to("../outside.txt")  # relative, out of the folder
     settings = Settings(package_folders={"site-content": str(folder)})
     mount = wire_mount(StorageWire("src", "files", "server", "", "read", 1, "site", "site-content"), settings, "s")
     assert mount.writable is False
-    out = await run_python(code, {}, ["out"], 30, on_log=lambda _l: None, cancelled=lambda: False, storage=[mount])
-    return out["out"], folder
+    return mount, folder, outside
 
 
-@pytest.mark.real_sandbox
-async def test_a_package_folder_is_read_only_in_the_node(real_sandbox, tmp_path):
-    code = """
-import os
+async def _run_storage(code, *mounts):
+    out = await run_python(code, {}, ["out"], 30, on_log=lambda _l: None, cancelled=lambda: False,
+                           storage=list(mounts))
+    return out["out"]
+
+
+WRITES = """
+import errno
+def attempt(path):
+    try:
+        open(path, "w").close()
+        return "written"
+    except OSError as e:
+        return e.errno
 src = inputs["src"]
-try:
-    open(src + "/new.txt", "w").close()
-    made = "created"
-except OSError as e:
-    made = type(e).__name__
-try:
-    open(src + "/embargo.yaml", "w").close()
-    changed = "written"
-except OSError as e:
-    changed = type(e).__name__
-out = {"read": open(src + "/embargo.yaml").read(), "made": made, "changed": changed}
+out = {"new": attempt(src + "/new.txt"), "old": attempt(src + "/embargo.yaml")}
 """
-    out, folder = await _package_folder_run(tmp_path, code)
-    assert out["read"] == "active: true\n"
-    assert out["made"] != "created" and out["changed"] != "written"
-    assert not (folder / "new.txt").exists() and (folder / "embargo.yaml").read_text() == "active: true\n"
 
 
 @pytest.mark.real_sandbox
-async def test_a_link_in_a_package_folder_cannot_read_outside_it(real_sandbox, tmp_path):
-    code = """
-try:
-    seen = open(inputs["src"] + "/escape").read()
-except OSError as e:
-    seen = type(e).__name__
-out = {"seen": seen}
+async def test_a_package_folder_is_read_only_in_the_node(real_sandbox, tmp_path, monkeypatch):
+    import dataclasses
+    import errno
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "home")
+    mount, folder, _ = _package_folder(tmp_path)
+    out = await _run_storage(WRITES, mount)
+    assert out["new"] == errno.EROFS and out["old"] == errno.EROFS, out
+    assert not (folder / "new.txt").exists() and (folder / "embargo.yaml").read_text() == "active: true\n"
+    # control: the same folder mounted read-write takes the same writes, so the flag is what stopped them
+    control = await _run_storage(WRITES, dataclasses.replace(mount, writable=True, kind="folder"))
+    assert control["new"] == "written" and control["old"] == "written", control
+    (folder / "new.txt").unlink()
+
+
+READS = """
+def read(path):
+    try:
+        return open(path).read()
+    except OSError as e:
+        return e.errno
+src = inputs["src"]
+out = {"escape": read(src + "/escape"), "rel": read(src + "/rel"),
+       "direct": read(inputs["par"] + "/outside.txt") if "par" in inputs else None}
 """
-    out, _ = await _package_folder_run(tmp_path, code)
-    assert out["seen"] != "outside-secret", out
+
+
+@pytest.mark.real_sandbox
+async def test_a_link_in_a_package_folder_gives_the_node_nothing_outside_it(real_sandbox, tmp_path, monkeypatch):
+    """The claim: a link inside the folder (absolute, or relative out of it) does not hand the node the
+    host file it points at. The control mounts the folder's parent too, so the host file is readable by the
+    sandbox when its folder is mounted: the mount is the only difference."""
+    import dataclasses
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "home")
+    mount, folder, outside = _package_folder(tmp_path)
+    assert outside.read_text() == "outside-secret"  # readable by this process
+    parent = dataclasses.replace(mount, port="par", host=outside.parent.resolve(), inside="/storage/par",
+                                 kind="folder")
+    control = await _run_storage(READS, mount, parent)
+    assert control["direct"] == "outside-secret", control  # the sandbox reads it when it is mounted
+    out = await _run_storage(READS, mount)
+    assert out["escape"] != "outside-secret" and out["rel"] != "outside-secret", out
+    assert isinstance(out["escape"], int) and isinstance(out["rel"], int), out  # both fail to open

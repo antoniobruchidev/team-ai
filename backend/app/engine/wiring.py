@@ -106,7 +106,7 @@ def wire_mount(w: StorageWire, settings: Settings, slug: str) -> StorageMount:
 def _server_mount(w: StorageWire, settings: Settings) -> StorageMount:
     """The snapshot of a server folder (folders.ServerFolders keeps it), always read-only."""
     if settings.package_folders is not None:  # a package: this server's own folder, live
-        return _package_folder_mount(w, settings.package_folders)
+        return _package_folder_mount(w, settings.package_folders, settings)
     try:
         snap = snapshot_dir(settings, w.server, w.folder)
     except ValueError:
@@ -121,12 +121,42 @@ def _server_mount(w: StorageWire, settings: Settings) -> StorageMount:
                         int(w.cap_gb * 1024 ** 3), "server", storage_id=w.storage_id)
 
 
-def _package_folder_mount(w: StorageWire, folders: dict[str, str]) -> StorageMount:
+PACKAGE_SYSTEM_DIRS = ("/proc", "/sys", "/dev", "/run", "/etc", "/root", "/boot", "/var/lib")
+PACKAGE_KEY_DIRS = (".ssh", ".gnupg")
+
+
+def _within(inner: str, outer: str) -> bool:
+    return inner == outer or inner.startswith(outer.rstrip("/") + "/")
+
+
+def package_folder_refusal(real: str, settings: Settings) -> str | None:
+    """Why the resolved path `real` may not be mounted into a package's node; None when it may."""
+    if real == "/":
+        return "a system folder"
+    for folder in PACKAGE_SYSTEM_DIRS:
+        for name in {folder, os.path.realpath(folder)}:
+            if _within(real, name) or _within(name, real):
+                return "a system folder"
+    own = [os.path.realpath(p) for p in (settings.data_dir, settings.tokens_dir)]
+    if any(_within(real, o) or _within(o, real) for o in own):
+        return "it holds this package's secrets"
+    for home in {str(Path.home()), os.path.realpath(Path.home())}:
+        if _within(real, home) or _within(home, real):
+            return "the server user's home"
+    if set(Path(real).parts) & set(PACKAGE_KEY_DIRS):
+        return "a keys folder"
+    return None
+
+
+def _package_folder_mount(w: StorageWire, folders: dict[str, str], settings: Settings) -> StorageMount:
     """The folder settings.json names for this folder, read-only; w.server is the canvas's name for the server."""
     path = folders.get(w.folder)
     if path is None:
         raise NodeError(f"storage {w.port}: folder {w.folder} is not in this package's settings")
-    real = os.path.realpath(path)
+    real = os.path.realpath(path)  # resolved once: this is the string judged and the one mounted
+    why = package_folder_refusal(real, settings)
+    if why:
+        raise NodeError(f"storage {w.port}: folder {w.folder} may not be mounted: {why}")
     if not os.path.isdir(real) or not os.access(real, os.R_OK | os.X_OK):
         raise NodeError(f"storage {w.port}: folder {w.folder} cannot be read on this server")
     return StorageMount(w.port, Path(real), f"/storage/{w.port}", False,
