@@ -22,7 +22,6 @@ from app.deployer.transport import TransportError
 from app.packager.build import ROOT, archive_path
 from app.deployer.entries import local_view, server_view
 from app.packager.check import on_owner_machine
-from app.services.names import local_key_name
 from app.services.local import TAILNET as _TAILNET
 
 FIRST_PORT = 7450
@@ -220,7 +219,7 @@ async def deploy_inputs(state, server: str, slug: str, version: int, *,
             if not entry["key"]:
                 continue
             if local:
-                if local_key_name(sid) not in held:
+                if state.service_catalog.find_local(sid).key not in held:
                     problems.append(f"add a key for {sid} in Settings → Services")
             else:
                 keys.add(f"local:{sid}")

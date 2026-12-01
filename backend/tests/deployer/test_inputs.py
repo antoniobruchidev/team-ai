@@ -375,6 +375,9 @@ async def test_this_machine_asks_no_local_key_and_reports_a_missing_one(state, t
     problems = await _refused(deploy_inputs(state, servers.LOCAL, "app", 1, reach=False))
     assert problems == ["service gone: not in Settings → Services", "add a key for site-qdrant in Settings → Services"]
     await _build(state, _manifest(package_version=2, local_services=["site-qdrant"]))
-    state.secrets.set("LOCAL_SERVICE_SITE_QDRANT", "k" * 20)
+    state.secrets.set("LOCAL_SERVICE_SITE_QDRANT", "k" * 20)  # not where Settings saves it
+    assert await _refused(deploy_inputs(state, servers.LOCAL, "app", 2, reach=False)) == [
+        "add a key for site-qdrant in Settings → Services"]
+    state.secrets.set("QDRANT_KEY", "k" * 20)  # the catalog entry's own key name
     inp = await deploy_inputs(state, servers.LOCAL, "app", 2, reach=False)
     assert not [k for k in inp.keys_needed if k.startswith("local:")]
