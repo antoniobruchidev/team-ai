@@ -618,3 +618,9 @@ def test_deployments_carry_the_actions_the_backend_allows(client, env):
     _deployed(env, state="stopped")
     [row] = client.get("/api/deployer/deployments").json()
     assert row["can_start"] is True and row["update_above"] == 1
+
+
+def test_a_proposal_may_name_a_local_service_key():
+    from app.deployer.proposals import KEY_NAME
+    assert KEY_NAME.fullmatch("local:site-qdrant") and KEY_NAME.fullmatch("provider:openai")
+    assert not KEY_NAME.fullmatch("local:") and not KEY_NAME.fullmatch("other:x")

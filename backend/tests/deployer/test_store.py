@@ -28,7 +28,7 @@ def _server(name="box", **kw):
 def _dep(server="box", slug="app", **kw):
     return {"server": server, "slug": slug, "version": 1, "previous": None, "port": 9001, "listen_tailnet": False,
             "instance": None, "agents": {"provider": "p", "model": "m"}, "state": "deployed", "step": None,
-            "error": None, "log": ["a"], "updated_at": 5.0, "healthy_version": None, **kw}
+            "error": None, "log": ["a"], "updated_at": 5.0, "healthy_version": None, "local_keys": [], **kw}
 
 
 async def test_server_round_trip(store):
@@ -194,3 +194,9 @@ async def test_services_round_trip_and_go_with_the_server(store):
     assert await store.deploy_server_service_delete("srv", "a") is False
     await store.deploy_server_delete("srv")
     assert await store.deploy_server_services("srv") == []
+
+
+async def test_deployment_local_keys_are_a_list_and_migrate(store):
+    await store.deployment_put(_dep(slug="a"))
+    await store.deployment_update("box", "a", local_keys=["site-qdrant"])
+    assert (await store.deployment_get("box", "a"))["local_keys"] == ["site-qdrant"]

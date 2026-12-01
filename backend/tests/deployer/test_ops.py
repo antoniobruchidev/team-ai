@@ -1250,3 +1250,68 @@ async def test_the_actions_a_row_allows(env):
     never = {**row, "state": "failed", "healthy_version": None}
     assert (O.can_start(never), O.update_above(never)) == (False, None)
     assert O.update_above({**row, "state": "updating"}) is None
+
+
+# ------------------------------------------------------------------------------------ local services
+
+LOCAL_KEY = "qd-key-77aa1c2e9f"
+
+
+async def _with_service(env, takes_key=True):
+    await env.store.deploy_server_service_put(
+        "box", {"id": "site-qdrant", "address": "127.0.0.1:6343", "takes_key": takes_key})
+
+
+def test_split_keys_puts_a_local_key_under_its_reserved_name():
+    secrets_, providers = O._split_keys({"local:site-qdrant": "k" * 20})
+    assert secrets_ == {"LOCAL_SERVICE_SITE_QDRANT": "k" * 20} and providers == {}
+
+
+async def test_a_deploy_sends_a_local_key_and_records_only_its_id(env, caplog):
+    caplog.set_level(logging.DEBUG)
+    await _with_service(env)
+    await _build(env, _manifest(local_services=["site-qdrant"]))
+    row = await _deploy(env, keys={"provider:openai": KEY, "local:site-qdrant": LOCAL_KEY})
+    assert row["state"] == "deployed" and row["local_keys"] == ["site-qdrant"]
+    assert _settings_body(env)["secrets"]["LOCAL_SERVICE_SITE_QDRANT"] == LOCAL_KEY
+    assert LOCAL_KEY not in json.dumps(row) and LOCAL_KEY not in json.dumps(await env.store.deployments_list())
+    assert LOCAL_KEY not in caplog.text
+    assert LOCAL_KEY not in repr(env.state.wake.sent) and LOCAL_KEY not in repr(env.state.escalations.lines)
+
+
+async def test_an_update_unions_a_new_local_key_into_local_keys(env):
+    await _with_service(env, takes_key=False)
+    await _build(env, _manifest(local_services=["site-qdrant"]))
+    row = await _deploy(env)
+    assert row["local_keys"] == []
+    _forget(env)
+    await env.store.deploy_server_service_put(
+        "box", {"id": "site-qdrant", "address": "127.0.0.1:6343", "takes_key": True})
+    await _build(env, _manifest(2, local_services=["site-qdrant"]))
+    inp, _, ask = await O.update_plan(env.state, "box", "app", 2)
+    assert ask == ["local:site-qdrant"]
+    await env.deployer.update(inp, {"local:site-qdrant": LOCAL_KEY})
+    await env.deployer.settle()
+    row = await env.store.deployment_get("box", "app")
+    assert row["local_keys"] == ["site-qdrant"] and row["version"] == 2
+    assert _settings_body(env)["secrets"] == {"LOCAL_SERVICE_SITE_QDRANT": LOCAL_KEY}
+    assert LOCAL_KEY not in json.dumps(row)
+    await _build(env, _manifest(3, local_services=["site-qdrant"]))  # already sent: not asked again
+    assert (await O.update_plan(env.state, "box", "app", 3))[2] == []
+
+
+def test_a_key_is_asked_again_only_when_not_sent():
+    inp = SimpleNamespace(keys_needed=["local:site-qdrant", "provider:openai"])
+    running = {"providers": ["openai"]}
+    assert O.keys_to_ask(inp, running, None, sent_local=[]) == ["local:site-qdrant"]
+    assert O.keys_to_ask(inp, running, None, sent_local=["site-qdrant"]) == []
+
+
+async def test_a_push_unions_a_local_key(env):
+    await _with_service(env, takes_key=False)
+    await _build(env, _manifest(local_services=["site-qdrant"]))
+    await _deploy(env)
+    await env.deployer.push("box", "app", keys={"local:site-qdrant": LOCAL_KEY}, destinations=False,
+                            rotate_hook=False)
+    await env.deployer.settle()
+    assert (await env.store.deployment_get("box", "app"))["local_keys"] == ["site-qdrant"]

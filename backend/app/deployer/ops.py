@@ -34,6 +34,7 @@ from app.deployer.transport import HostKeyChanged, TransportError, clip, clip_li
 from app.nodes.builtin.operator import DEPLOY
 from app.packager.build import archive_path
 from app.packager.health import delete_instance, make_instance
+from app.services.names import local_key_name
 from app.store.runs import INTERRUPTED_PUSH, INTERRUPTED_SERVICE
 
 log = logging.getLogger(__name__)
@@ -130,9 +131,16 @@ def _split_keys(keys: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
             provider_map[short] = value
         elif kind == "secret" and short:
             secret_map[short] = value
+        elif kind == "local" and short:
+            secret_map[local_key_name(short)] = value
         else:
-            raise DeployRefused([f"key {name}: not a provider: or secret: name"])
+            raise DeployRefused([f"key {name}: not a provider:, secret: or local: name"])
     return secret_map, provider_map
+
+
+def _local_ids(keys) -> list[str]:
+    """The service ids of the `local:<id>` names among `keys`, sorted."""
+    return sorted(k.partition(":")[2] for k in keys if k.startswith("local:"))
 
 
 def _only(keys: dict[str, str], names) -> dict[str, str]:
@@ -223,9 +231,12 @@ def _not_older(version: int, row: dict) -> None:
         raise DeployRefused([f"v{version} is not newer than the running v{_ran(row)}"])
 
 
-def keys_to_ask(inp: DeployInputs, running: dict, running_agents_provider: str | None) -> list[str]:
-    """The keys an update needs that the running version did not have on its server."""
-    return sorted(set(inp.keys_needed) - running_keys(running, running_agents_provider))
+def keys_to_ask(inp: DeployInputs, running: dict, running_agents_provider: str | None,
+                sent_local: list[str] = ()) -> list[str]:
+    """The keys an update needs that the running version did not have on its server. A `local:<id>`
+    key already sent (the deployment's local_keys) is not asked again."""
+    have = running_keys(running, running_agents_provider) | {f"local:{i}" for i in sent_local}
+    return sorted(set(inp.keys_needed) - have)
 
 
 async def update_plan(state, server: str, slug: str, version: int, *,
@@ -239,7 +250,7 @@ async def update_plan(state, server: str, slug: str, version: int, *,
     provider = _agents_provider(row)
     inp = await deploy_inputs(state, server, slug, version, agents_provider=provider, reach=reach)
     running = await _manifest(state, slug, _ran(row))
-    return inp, summary(inp, running, provider), keys_to_ask(inp, running, provider)
+    return inp, summary(inp, running, provider), keys_to_ask(inp, running, provider, row.get("local_keys") or [])
 
 
 async def _manifest(state, slug: str, version: int) -> dict:
@@ -475,13 +486,14 @@ class Deployer:
                 "listen_tailnet": listen_tailnet, "instance": inp.instance, "agents": agents,
                 "state": "deploying", "step": "checking", "error": None, "log": [],
                 "healthy_version": existing.get("healthy_version") if existing else None,
+                "local_keys": [],
             })
         scrub = _Scrub([*used.values(), *(d.get("secret") for d in inp.destinations.values()),
                         *self._held_secrets(server, slug, inp.instance)])
 
         async def body():
             return await self._deploy(inp, secret_map, provider_map, agents, listen_tailnet, port,
-                                      fresh_port, scrub)
+                                      fresh_port, scrub, _local_ids(used))
 
         self._spawn(server, slug, self._guard(server, slug, "deploy", inp.version, body, scrub))
 
@@ -492,7 +504,8 @@ class Deployer:
             raise DeployRefused([f"no free port from {FIRST_PORT}"])
         return port
 
-    async def _deploy(self, inp, secret_map, provider_map, agents, listen_tailnet, port, fresh_port, scrub):
+    async def _deploy(self, inp, secret_map, provider_map, agents, listen_tailnet, port, fresh_port, scrub,
+                      local_sent=()):
         server, slug, n = inp.server, inp.slug, inp.version
         store = self.state.run_store
         t = None
@@ -533,6 +546,7 @@ class Deployer:
                 "destinations": inp.destinations,
                 "provider_keys": provider_map,
             }, scrub)
+            await store.deployment_update(server, slug, local_keys=sorted(local_sent))
 
             step = "starting"
             await self._step(server, slug, step)
@@ -608,7 +622,7 @@ class Deployer:
                 raise OperationRunning(server, slug)
             _not_older(inp.version, row)
             running = await _manifest(self.state, slug, _ran(row))
-            new = keys_to_ask(inp, running, _agents_provider(row))
+            new = keys_to_ask(inp, running, _agents_provider(row), row.get("local_keys") or [])
             _missing(keys, new)
             used = _only(keys, new)
             secret_map, provider_map = _split_keys(used)
@@ -619,11 +633,11 @@ class Deployer:
                         *self._held_secrets(server, slug, row.get("instance"))])
 
         async def body():
-            return await self._update(inp, row, running, secret_map, provider_map, scrub)
+            return await self._update(inp, row, running, secret_map, provider_map, scrub, _local_ids(used))
 
         self._spawn(server, slug, self._guard(server, slug, "update", inp.version, body, scrub))
 
-    async def _update(self, inp, row, running, secret_map, provider_map, scrub):
+    async def _update(self, inp, row, running, secret_map, provider_map, scrub, local_sent=()):
         # The rollback goes to the last version that sent a heartbeat (a row from before that column:
         # its version, which was deployed or stopped, never failed: see update()).
         server, slug, new = inp.server, inp.slug, inp.version
@@ -654,6 +668,9 @@ class Deployer:
                 body["hook_secrets"] = {new_hook: hook}
             if body:
                 await self._settings(t, server, slug, body, scrub)
+            if local_sent:
+                await store.deployment_update(
+                    server, slug, local_keys=sorted({*(row.get("local_keys") or []), *local_sent}))
 
             step = "starting"
             await self._step(server, slug, step)
@@ -714,11 +731,12 @@ class Deployer:
                         *self._held_secrets(server, slug, row.get("instance"))])
 
         async def body():
-            return await self._push(row, secret_map, provider_map, destinations, rotate_hook, scrub)
+            return await self._push(row, secret_map, provider_map, destinations, rotate_hook, scrub,
+                                    _local_ids(keys))
 
         self._spawn(server, slug, self._guard(server, slug, "push", row["version"], body, scrub))
 
-    async def _push(self, row, secret_map, provider_map, destinations, rotate_hook, scrub):
+    async def _push(self, row, secret_map, provider_map, destinations, rotate_hook, scrub, local_sent=()):
         server, slug, n = row["server"], row["slug"], row["version"]
         store = self.state.run_store
         t = None
@@ -742,6 +760,9 @@ class Deployer:
                 body["hook_secrets"] = {manifest.get("webhook") or slug: hook}
             if body:
                 await self._settings(t, server, slug, body, scrub)
+            if local_sent:
+                await store.deployment_update(
+                    server, slug, local_keys=sorted({*(row.get("local_keys") or []), *local_sent}))
             if hook is not None:
                 self.state.deploy_secrets.set(f"{server}/{slug}", hook)
         except (_Failed, DeployRefused, TransportError) as exc:  # unreachable: the row stays as it was

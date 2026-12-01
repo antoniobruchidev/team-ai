@@ -18,7 +18,7 @@ from app.deployer.transport import TransportError
 from app.library.proposals import ApprovalRefused, MissingKeys
 
 KINDS = ("deploy", "update", "settings_push", "remove")
-KEY_NAME = re.compile(r"^(provider|secret):[A-Za-z0-9_.-]{1,64}$")
+KEY_NAME = re.compile(r"^(provider|secret|local):[A-Za-z0-9_.-]{1,64}$")
 _PUSH_STATES = ("deployed", "stopped")
 CHANGED = "the deployment changed since this was asked: ask again"
 AGENTS_MODEL = "the package has no model "  # the approver's to fix, like an "agents:" problem
@@ -64,7 +64,7 @@ class PushProposal(_Bound):
     def _names(cls, v: list[str]) -> list[str]:
         for name in v:
             if not KEY_NAME.fullmatch(name):
-                raise ValueError("a key is named provider:<name> or secret:<NAME>")
+                raise ValueError("a key is named provider:<name>, secret:<NAME> or local:<service id>")
         return sorted(set(v))
 
 

@@ -182,7 +182,7 @@ CREATE TABLE IF NOT EXISTS deployments (
     server TEXT NOT NULL, slug TEXT NOT NULL, version INTEGER NOT NULL, previous INTEGER, port INTEGER,
     listen_tailnet INTEGER NOT NULL DEFAULT 0, instance TEXT, agents TEXT, state TEXT NOT NULL,
     step TEXT, error TEXT, log TEXT NOT NULL DEFAULT '[]', updated_at REAL NOT NULL, healthy_version INTEGER,
-    PRIMARY KEY(server, slug)
+    local_keys TEXT NOT NULL DEFAULT '[]', PRIMARY KEY(server, slug)
 );
 CREATE TABLE IF NOT EXISTS outbox_state (key TEXT PRIMARY KEY, value REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS outbox (
@@ -339,6 +339,8 @@ class RunStore:
             have = {row["name"] for row in await cur.fetchall()}
         if "healthy_version" not in have:  # the last version that sent its first heartbeat
             await self._db.execute("ALTER TABLE deployments ADD COLUMN healthy_version INTEGER")
+        if "local_keys" not in have:  # ids of the local services whose key was sent to the server
+            await self._db.execute("ALTER TABLE deployments ADD COLUMN local_keys TEXT NOT NULL DEFAULT '[]'")
 
     async def close(self) -> None:
         if self._db is not None:
@@ -1270,15 +1272,16 @@ class RunStore:
                     "created_at")
     _SERVER_UPDATE = frozenset(_SERVER_COLS) - {"name", "created_at"}
     _DEPLOYMENT_COLS = ("server", "slug", "version", "previous", "port", "listen_tailnet", "instance", "agents",
-                        "state", "step", "error", "log", "updated_at", "healthy_version")
+                        "state", "step", "error", "log", "updated_at", "healthy_version", "local_keys")
     _DEPLOYMENT_UPDATE = frozenset(_DEPLOYMENT_COLS) - {"server", "slug"}
-    _DEPLOYMENT_JSON = ("agents", "log")
+    _DEPLOYMENT_JSON = ("agents", "log", "local_keys")
 
     @staticmethod
     def _deployment_row(row) -> dict:
         d = dict(row)
         d["agents"] = json.loads(d["agents"]) if d["agents"] else None
         d["log"] = json.loads(d["log"]) if d["log"] else []
+        d["local_keys"] = json.loads(d["local_keys"]) if d["local_keys"] else []
         return d
 
     @_serialized
@@ -1367,6 +1370,7 @@ class RunStore:
         data["listen_tailnet"] = int(bool(data["listen_tailnet"]))
         data["agents"] = json.dumps(data["agents"]) if data["agents"] is not None else None
         data["log"] = json.dumps(data["log"] or [])
+        data["local_keys"] = json.dumps(data["local_keys"] or [])
         data["updated_at"] = data["updated_at"] if data["updated_at"] is not None else time.time()
         await self.db.execute(
             f"INSERT OR REPLACE INTO deployments ({', '.join(self._DEPLOYMENT_COLS)})"

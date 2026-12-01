@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
+from app.services.catalog import ServiceCatalog
 from app.services.local import parse_server_address
 from app.services.names import _slug
 
@@ -28,3 +31,38 @@ class ServiceEntry(BaseModel):
         else:
             parse_server_address(self.address)  # raises ValueError with the rule's text
         return self
+
+
+@dataclass
+class ServerView:
+    """The services a package names, as one server lists them. All lists are sorted."""
+
+    services: dict[str, dict] = field(default_factory=dict)  # id -> {"address", "key": takes a key}
+    absent: list[str] = field(default_factory=list)  # listed as not there: the package gets nothing for them
+    missing: list[str] = field(default_factory=list)  # not listed at all: the deploy is refused
+
+
+def server_view(manifest: dict, service_rows: list[dict]) -> ServerView:
+    rows = {r["id"]: r for r in service_rows}
+    view = ServerView()
+    for sid in sorted(set(manifest.get("local_services") or [])):
+        row = rows.get(sid)
+        if row is None:
+            view.missing.append(sid)
+        elif row["absent"]:
+            view.absent.append(sid)
+        else:
+            view.services[sid] = {"address": row["address"], "key": bool(row["takes_key"])}
+    return view
+
+
+def local_view(manifest: dict, catalog: ServiceCatalog) -> ServerView:
+    """The same for this machine: the owner's local catalog is the list."""
+    view = ServerView()
+    for sid in sorted(set(manifest.get("local_services") or [])):
+        info = catalog.find_local(sid)
+        if info is None:
+            view.missing.append(sid)
+        else:
+            view.services[sid] = {"address": info.address, "key": info.key is not None}
+    return view
