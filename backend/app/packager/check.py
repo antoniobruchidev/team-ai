@@ -111,6 +111,8 @@ def _type_reasons(node: Node, registry: Registry, services: ServiceCatalog, cata
     if kind == "storage":
         if config.kind == "folder":
             return ["folder storage is on the owner's machine: use managed"]
+        if config.kind == "server":
+            return ["server folders cannot be packaged yet"]
         return []
     if kind == "llm_call":
         provider = catalog.providers.get(config.provider)

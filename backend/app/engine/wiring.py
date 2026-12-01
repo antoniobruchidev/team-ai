@@ -28,6 +28,8 @@ class StorageWire:
     path: str  # realpath for a folder, "" for managed (so approvals survive a rename or a moved data dir)
     access: str
     cap_gb: float
+    server: str = ""  # kind "server": the deploy server and its folder; path stays ""
+    folder: str = ""
 
 
 def refuse_containers_storage(wire: StorageWire, record, slug: str) -> None:
@@ -62,6 +64,8 @@ def storage_wiring(wf: Workflow, node_id: str, registry: Registry) -> list[Stora
             continue
         if cfg.kind == "managed":
             wires.append(StorageWire(e.target_port, src.id, "managed", "", cfg.access, cfg.cap_gb))
+        elif cfg.kind == "server":
+            wires.append(StorageWire(e.target_port, src.id, "server", "", "read", cfg.cap_gb, cfg.server, cfg.folder))
         else:
             wires.append(StorageWire(
                 e.target_port, src.id, "folder", os.path.realpath(cfg.path), cfg.access, cfg.cap_gb))
@@ -72,6 +76,8 @@ def wire_mount(w: StorageWire, settings: Settings, slug: str) -> StorageMount:
     """The mount of one Storage wire, after the checks made right before mounting: a managed
     folder stays under data_dir/storage, a chosen folder is not refused and exists, a writable one
     has free disk. NodeError when one fails."""
+    if w.kind == "server":  # Task 12 mounts these
+        raise NodeError(f"storage {w.port}: server folders are not available yet")
     if w.kind == "managed":
         host = managed_dir(settings, slug, w.storage_id)
         try:
@@ -114,5 +120,6 @@ def texts_for_node(wf: Workflow, node: Node, registry: Registry,
         texts.append(
             f"storage-wire\ncode:{code_id}\nport:{w.port}\nstorage:{w.storage_id}\n"
             f"kind:{w.kind}\npath:{w.path}\naccess:{w.access}"
+            + (f"\nserver:{w.server}\nfolder:{w.folder}" if w.kind == "server" else "")
         )
     return texts

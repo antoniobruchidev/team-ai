@@ -304,3 +304,9 @@ async def test_a_workflow_that_does_not_unpack(registry, gate, services, catalog
 def test_every_builtin_is_classified():
     for cls in BUILTIN_NODES:
         assert cls.name in ALLOWED_TYPES or cls.name in REFUSED_TYPES, cls.name
+
+
+async def test_server_storage_is_not_packageable_yet(registry, gate, services, catalog):
+    w = wf(node("st", "storage", {"kind": "server", "server": "srv", "folder": "c"}))
+    assert "st (storage): server folders cannot be packaged yet" in check(
+        w, registry, gate, services, catalog=catalog)

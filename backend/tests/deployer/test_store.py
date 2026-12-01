@@ -200,3 +200,16 @@ async def test_deployment_local_keys_are_a_list_and_migrate(store):
     await store.deployment_put(_dep(slug="a"))
     await store.deployment_update("box", "a", local_keys=["site-qdrant"])
     assert (await store.deployment_get("box", "a"))["local_keys"] == ["site-qdrant"]
+
+
+async def test_folders_round_trip_and_go_with_the_server(store):
+    await store.deploy_server_put(_server("srv"))
+    await store.deploy_server_folder_put("srv", {"name": "b", "path": "/srv/b"})
+    await store.deploy_server_folder_put("srv", {"name": "a", "path": "/srv/a"})
+    assert [e["name"] for e in await store.deploy_server_folders("srv")] == ["a", "b"]
+    await store.deploy_server_folder_put("srv", {"name": "b", "path": "/srv/c"})
+    assert (await store.deploy_server_folders("srv"))[1] == {"name": "b", "path": "/srv/c"}
+    assert await store.deploy_server_folder_delete("srv", "a") is True
+    assert await store.deploy_server_folder_delete("srv", "a") is False
+    await store.deploy_server_delete("srv")
+    assert await store.deploy_server_folders("srv") == []

@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from app.api.identity import Principal, principal, require_owner, require_same_slug
 from app.deployer import servers as S
-from app.deployer.entries import ServiceEntry
+from app.deployer.entries import FolderEntry, ServiceEntry
 from app.deployer.inputs import DeployRefused, deploy_inputs, summary
 from app.deployer.listener import PORT_MAX, PORT_MIN, PortInUse
 from app.deployer.ops import NotDeployed, NotReachable, OperationRunning, can_start, update_above, update_plan
@@ -88,7 +88,8 @@ async def list_servers(request: Request, p: Principal = Depends(principal)) -> l
     if p.kind != "owner":
         return [*({"name": r["name"], "state": r["state"]} for r in stored), {"name": S.LOCAL, "state": "unknown"}]
     store = request.app.state.run_store
-    rows = [{**S.public_row(r), "services": await store.deploy_server_services(r["name"])} for r in stored]
+    rows = [{**S.public_row(r), "services": await store.deploy_server_services(r["name"]),
+             "folders": await store.deploy_server_folders(r["name"])} for r in stored]
     return [*rows, {"name": S.LOCAL, "state": await S.local_state()}]
 
 
@@ -125,6 +126,40 @@ async def delete_service(name: str, id: str, request: Request, p: Principal = De
     async with S.lock(state, name):
         if not await state.run_store.deploy_server_service_delete(name, id):
             raise HTTPException(404, "no such service on this server")
+    return Response(status_code=204)
+
+
+class FolderBody(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    path: str
+
+
+@router.put("/servers/{name}/folders/{folder}")
+async def put_folder(name: str, folder: str, body: FolderBody, request: Request,
+                     p: Principal = Depends(require_owner)) -> dict:
+    state = request.app.state
+    if not S.valid_name(name):
+        raise _not_found()
+    try:
+        entry = FolderEntry(name=folder, path=body.path)
+    except ValidationError as e:
+        raise HTTPException(422, "; ".join(err["msg"].removeprefix("Value error, ") for err in e.errors())) from None
+    async with S.lock(state, name):
+        if await state.run_store.deploy_server_get(name) is None:
+            raise _not_found()
+        await state.run_store.deploy_server_folder_put(name, entry.model_dump())
+    return entry.model_dump()
+
+
+@router.delete("/servers/{name}/folders/{folder}")
+async def delete_folder(name: str, folder: str, request: Request, p: Principal = Depends(require_owner)) -> Response:
+    state = request.app.state
+    if not S.valid_name(name):
+        raise _not_found()
+    async with S.lock(state, name):
+        if not await state.run_store.deploy_server_folder_delete(name, folder):
+            raise HTTPException(404, "no such folder on this server")
     return Response(status_code=204)
 
 

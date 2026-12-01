@@ -223,3 +223,17 @@ def test_code_approved_fails_closed(manager, monkeypatch):
     assert not manager._code_approved(live, "gone", nt, cfg)
     monkeypatch.setattr("app.engine.runner.texts_for_node", lambda *a: 1 / 0)
     assert not manager._code_approved(live, "py", nt, cfg)
+
+
+def test_wiring_of_a_server_storage(registry):
+    st = Node(id="s1", type="storage", config={"kind": "server", "server": "srv", "folder": "c"})
+    [w] = storage_wiring(_wf(st), "py", registry)
+    assert (w.kind, w.server, w.folder, w.access, w.path) == ("server", "srv", "c", "read", "")
+
+
+def test_a_server_wire_is_not_mounted_yet():
+    from app.nodes.base import NodeError
+    from app.engine.wiring import wire_mount
+    w = StorageWire("data", "s1", "server", "", "read", 10, "srv", "c")
+    with pytest.raises(NodeError, match="not available yet"):
+        wire_mount(w, Settings(), "t")

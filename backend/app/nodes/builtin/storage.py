@@ -4,16 +4,24 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.nodes.base import NodeType, Port
 
 
 class StorageConfig(BaseModel):
-    kind: Literal["managed", "folder"] = "managed"
+    kind: Literal["managed", "folder", "server"] = "managed"
     path: str = ""
     access: Literal["read", "read-write"] = "read"
     cap_gb: float = Field(default=10, gt=0, allow_inf_nan=False)
+    server: str = ""  # kind "server": a deploy server's name, and one of its folders
+    folder: str = ""
+
+    @model_validator(mode="after")
+    def _server_read_only(self) -> "StorageConfig":
+        if self.kind == "server" and self.access == "read-write":
+            raise ValueError("a server folder is read-only")
+        return self
 
 
 class Storage(NodeType):
@@ -30,10 +38,14 @@ class Storage(NodeType):
     def code_texts(self, config):
         if config.kind == "managed":
             return [f"storage:managed\ncap_gb:{config.cap_gb:g}"]
+        if config.kind == "server":
+            return [f"storage:server\nserver:{config.server}\nfolder:{config.folder}\ncap_gb:{config.cap_gb:g}"]
         real = os.path.realpath(config.path)
         return [f"storage:folder\npath:{real}\naccess:{config.access}\ncap_gb:{config.cap_gb:g}"]
 
     def problems(self, config):
+        if config.kind == "server":
+            return [] if config.server and config.folder else ["storage: choose a server and one of its folders"]
         if config.kind != "folder":
             return []
         if not config.path.strip():

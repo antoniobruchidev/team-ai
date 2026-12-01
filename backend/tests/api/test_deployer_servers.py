@@ -359,3 +359,21 @@ def test_a_server_lists_its_services(client, operator, host):
     assert client.delete(url).status_code == 204
     assert client.delete(url).status_code == 404
     assert _row(client, "web1")["services"] == []
+
+
+def test_a_server_lists_its_folders(client, operator, host):
+    _connect(client)
+    url = "/api/deployer/servers/web1/folders/site-content"
+    r = client.put(url, json={"path": "/srv/site/content/"})
+    assert r.status_code == 200
+    assert r.json() == {"name": "site-content", "path": "/srv/site/content"}
+    assert _row(client, "web1")["folders"] == [r.json()]
+    for bad in ("relative", "/", "/srv/../etc"):
+        assert client.put(url, json={"path": bad}).status_code == 422
+    assert client.put(url, json={}).status_code == 422
+    assert client.put("/api/deployer/servers/nope/folders/x", json={"path": "/srv"}).status_code == 404
+    assert operator.put(url, json={"path": "/srv"}).status_code == 403
+    assert operator.delete(url).status_code == 403
+    assert client.delete(url).status_code == 204
+    assert client.delete(url).status_code == 404
+    assert _row(client, "web1")["folders"] == []

@@ -178,6 +178,9 @@ CREATE TABLE IF NOT EXISTS deploy_server_services (
     server TEXT NOT NULL, id TEXT NOT NULL, address TEXT, takes_key INTEGER NOT NULL DEFAULT 0,
     absent INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(server, id)
 );
+CREATE TABLE IF NOT EXISTS deploy_server_folders (
+    server TEXT NOT NULL, name TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY(server, name)
+);
 CREATE TABLE IF NOT EXISTS deployments (
     server TEXT NOT NULL, slug TEXT NOT NULL, version INTEGER NOT NULL, previous INTEGER, port INTEGER,
     listen_tailnet INTEGER NOT NULL DEFAULT 0, instance TEXT, agents TEXT, state TEXT NOT NULL,
@@ -1323,6 +1326,7 @@ class RunStore:
                 raise ValueError(f"server {name!r} still has deployments")
         cur = await self.db.execute("DELETE FROM deploy_servers WHERE name = ?", (name,))
         await self.db.execute("DELETE FROM deploy_server_services WHERE server = ?", (name,))
+        await self.db.execute("DELETE FROM deploy_server_folders WHERE server = ?", (name,))
         await self.db.commit()
         return cur.rowcount == 1
 
@@ -1346,6 +1350,24 @@ class RunStore:
     @_serialized
     async def deploy_server_service_delete(self, server: str, id: str) -> bool:
         cur = await self.db.execute("DELETE FROM deploy_server_services WHERE server = ? AND id = ?", (server, id))
+        await self.db.commit()
+        return cur.rowcount == 1
+
+    @_serialized
+    async def deploy_server_folders(self, server: str) -> list[dict]:
+        async with self.db.execute(
+                "SELECT name, path FROM deploy_server_folders WHERE server = ? ORDER BY name", (server,)) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def deploy_server_folder_put(self, server: str, entry: dict) -> None:
+        await self.db.execute("INSERT OR REPLACE INTO deploy_server_folders (server, name, path) VALUES (?, ?, ?)",
+                              (server, entry["name"], entry["path"]))
+        await self.db.commit()
+
+    @_serialized
+    async def deploy_server_folder_delete(self, server: str, name: str) -> bool:
+        cur = await self.db.execute("DELETE FROM deploy_server_folders WHERE server = ? AND name = ?", (server, name))
         await self.db.commit()
         return cur.rowcount == 1
 

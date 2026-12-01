@@ -37,3 +37,13 @@ def test_local_view_reads_the_owners_catalog(tmp_path):
     assert v.services == {"embed": {"address": "127.0.0.1:5368", "key": False},
                           "site-qdrant": {"address": "127.0.0.1:6343", "key": True}}
     assert (v.absent, v.missing) == ([], ["gone"])
+
+
+def test_folder_entry_rules():
+    from app.deployer.entries import FolderEntry
+    assert FolderEntry(name="site-content", path="/srv/site/content/").path == "/srv/site/content"
+    for bad in ("relative/path", "/", "/srv/../etc", "", "/" + "a" * 1024):
+        with pytest.raises(ValueError):
+            FolderEntry(name="x", path=bad)
+    with pytest.raises(ValueError):
+        FolderEntry(name="Bad Name", path="/srv")

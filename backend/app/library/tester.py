@@ -52,7 +52,8 @@ TOO_MUCH = "too many keys or ports to show on one page"
 UNREVIEWED = "Unreviewed code. Its outputs and log go back to the Operator."
 RESTARTED = "TeamAI restarted before the test ended"
 SCRATCH_DIR = "test-scratch"  # under data_dir: each test's scratch Storage folders, thrown away at its end
-WHERE = {"managed": "managed folder", "folder": "a folder you chose"}
+WHERE = {"managed": "managed folder", "folder": "a folder you chose",
+         "server": "a server folder"}
 
 
 def _asks_local(spec: LibrarySpec) -> bool:

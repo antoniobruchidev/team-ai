@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
@@ -31,6 +32,29 @@ class ServiceEntry(BaseModel):
         else:
             parse_server_address(self.address)  # raises ValueError with the rule's text
         return self
+
+
+class FolderEntry(BaseModel):
+    """A named folder on a deploy server, read-only to a package. `path` is a path on that server."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    path: str
+
+    _name = field_validator("name")(_slug)
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, v: str) -> str:
+        if len(v) > 1024 or not v.startswith("/") or "\x00" in v or ".." in v.split("/"):
+            raise ValueError("a folder path is absolute, has no .. part and is at most 1024 characters")
+        norm = os.path.normpath(v)
+        if norm == "/":
+            raise ValueError("a folder path cannot be /")
+        if norm.startswith("//"):  # normpath keeps a leading double slash
+            norm = "/" + norm.lstrip("/")
+        return norm
 
 
 @dataclass
