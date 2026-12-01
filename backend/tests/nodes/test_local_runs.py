@@ -1,6 +1,7 @@
 """Runs with local services: each reaches its service through a relay socket, forwarded on 127.0.0.1 inside."""
 from __future__ import annotations
 
+import asyncio
 import socket
 import subprocess
 import sys
@@ -157,3 +158,123 @@ def test_bootstrap_forwards_each_TEAMAI_LOCAL_entry(tmp_path):
 def test_bootstrap_forwards_local_before_the_code():
     assert BOOTSTRAP.index("TEAMAI_LOCAL") < BOOTSTRAP.index('exec(compile(payload["code"]')
     assert runner.LOCAL_DIR == "/run/teamai-local"
+
+
+# Isolation in the real sandbox: the code reaches the services it was given and nothing else.
+class _Listener:
+    """An HTTP-ish listener on the host's 127.0.0.1; it answers every request with 200 and counts connections."""
+
+    def __init__(self) -> None:
+        self.connections = 0
+        self.last_headers: dict[str, str] = {}
+        self.port = 0
+        self._server = None
+
+    async def _serve(self, reader, writer):
+        self.connections += 1
+        try:
+            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)
+            for line in head.decode("latin-1").split("\r\n")[1:]:
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    self.last_headers[k.strip().lower()] = v.strip()
+            writer.write(b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            await writer.drain()
+        except (asyncio.TimeoutError, asyncio.IncompleteReadError, ConnectionError):
+            pass
+        finally:
+            writer.close()
+
+    async def start(self) -> "_Listener":
+        self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
+        self.port = self._server.sockets[0].getsockname()[1]
+        return self
+
+    async def stop(self) -> None:
+        self._server.close()
+        await self._server.wait_closed()
+
+
+@pytest.fixture
+async def real_sandbox(tmp_path):
+    import secrets as secrets_mod
+
+    import app.sandbox
+    from app.config import Settings
+    tag = secrets_mod.token_hex(4)
+    settings = Settings(data_dir=tmp_path / "data", sandbox_slice=f"teamai-sbxtest-{tag}.slice",
+                        sandbox_unit_prefix=f"teamai-sbxtest-{tag}-")
+    sb = await app.sandbox.start_sandbox(settings)
+    if not sb.available:
+        pytest.skip(f"sandbox unavailable: {sb.reason}")
+    previous = get_sandbox()
+    set_sandbox(sb)
+    try:
+        yield sb
+    finally:
+        set_sandbox(previous)
+        await sb.sweep()
+        subprocess.run(["systemctl", "--user", "stop", sb.slice], capture_output=True)
+
+
+@pytest.fixture
+async def listener():
+    item = await _Listener().start()
+    yield item
+    await item.stop()
+
+
+@pytest.fixture
+async def other_listener():
+    item = await _Listener().start()
+    yield item
+    await item.stop()
+
+
+@pytest.mark.real_sandbox
+async def test_only_the_listed_service_is_reachable(real_sandbox, listener, other_listener):
+    from app.nodes.subprocess_runner import LOCAL_PORT_BASE
+    local = {"svc": {"host": "127.0.0.1", "port": listener.port, "settings": {}, "key": "k" * 20}}
+    code = f"""
+import socket, urllib.request
+svc = local["svc"]
+req = urllib.request.Request(f"http://{{svc['host']}}:{{svc['port']}}/", headers={{"api-key": svc["key"]}})
+status = urllib.request.urlopen(req, timeout=5).status
+
+def attempt(port):
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=2).close()
+        return "connected"
+    except ConnectionRefusedError:
+        return "refused"
+    except Exception as e:
+        return type(e).__name__
+
+out = {{"status": status, "other_host_port": attempt({other_listener.port}),
+        "next_inside_port": attempt({LOCAL_PORT_BASE + 1})}}
+"""
+    out = (await run_python(code, {}, ["out"], 30, on_log=lambda _l: None, cancelled=lambda: False,
+                            local=local))["out"]
+    assert out["status"] == 200 and listener.last_headers["api-key"] == "k" * 20
+    assert out["other_host_port"] == "refused" and out["next_inside_port"] == "refused"
+    assert other_listener.connections == 0
+
+
+@pytest.mark.real_sandbox
+async def test_the_tailnet_is_not_reachable_directly(real_sandbox):
+    import time
+    code = """
+import socket, time
+t = time.monotonic()
+try:
+    socket.create_connection(("100.64.0.1", 80), timeout=3).close()
+    outcome = "connected"
+except Exception as e:
+    outcome = type(e).__name__
+out = {"outcome": outcome, "seconds": time.monotonic() - t}
+"""
+    start = time.monotonic()
+    out = (await run_python(code, {}, ["out"], 30, on_log=lambda _l: None, cancelled=lambda: False,
+                            network=True))["out"]
+    assert out["outcome"] != "connected"
+    assert out["seconds"] < 5 and time.monotonic() - start < 25
