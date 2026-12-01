@@ -710,9 +710,20 @@ def _homes() -> set[str]:
 
 def folder_refusal(path: str) -> str | None:
     """Why `path` may not be sent, judged by where it really leads; None when it may."""
+    return judge_folder(path)[0]
+
+
+def judge_folder(path: str) -> tuple[str | None, str]:
+    """(why `path` may not be sent or None, the one realpath that was judged). `path` is resolved
+    once: the caller opens exactly that string with open_folder, so a link swapped in after the
+    judging makes the open fail instead of leading somewhere unjudged."""
     if not isinstance(path, str) or not os.path.isabs(path):
-        return f"{path}: not absolute"
+        return f"{path}: not absolute", ""
     real = os.path.realpath(path)
+    return _refusal(path, real), real
+
+
+def _refusal(path: str, real: str) -> str | None:
     if real == "/":
         return f"{path}: is /"
     for folder in SYSTEM_DIRS:
@@ -737,7 +748,8 @@ def folder_refusal(path: str) -> str | None:
 
 def open_folder(path: str) -> int:
     """`path` (absolute, no link in it: a realpath) opened one name at a time from /, never
-    following a link, so the folder opened is the one judged even if a parent is swapped after."""
+    following a link: given the very string judge_folder judged, the folder opened is the one
+    judged, and a name swapped for a link since then fails the open (ELOOP, ENOTDIR)."""
     parts = [p for p in path.split("/") if p]
     if not path.startswith("/") or not parts or any(p in (".", "..") for p in parts):
         raise Refused(f"{path}: refused")
@@ -968,10 +980,10 @@ def _folder_request() -> tuple[str, int]:
 
 def _open_listed() -> tuple[int, int]:
     path, cap = _folder_request()
-    refusal = folder_refusal(path)
+    refusal, real = judge_folder(path)
     if refusal is not None:
         raise Refused(refusal)
-    return open_folder(os.path.realpath(path)), cap
+    return open_folder(real), cap  # the judged string itself, never a second resolution
 
 
 def do_folderinfo() -> dict:

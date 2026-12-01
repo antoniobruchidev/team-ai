@@ -708,3 +708,35 @@ def test_folderget_through_the_script_writes_only_the_archive(host, tmp_path):
     p = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps({"path": "/etc", "cap": 100}).encode(),
                        env=env, capture_output=True, timeout=60)
     assert p.returncode == 2 and json.loads(p.stdout)["error"].startswith("/etc: ")
+
+
+@pytest.mark.parametrize("verb", ["folderinfo", "folderget"])
+def test_the_folder_opened_is_the_one_judged_resolved_once(tmp_path, monkeypatch, run_helper_raw, verb):
+    # A link swapped in after the judging must not be followed: were the path resolved a second
+    # time to open it, the second answer (here /etc) would be opened and sent unjudged.
+    listed = tmp_path / "listed"; listed.mkdir(); (listed / "ok").write_text("o")
+    real_realpath = os.path.realpath
+    calls = []
+
+    def swapping_realpath(p, *a, **kw):
+        if str(p) == str(listed):
+            calls.append(p)
+            return str(listed) if len(calls) == 1 else "/etc"
+        return real_realpath(p, *a, **kw)
+
+    monkeypatch.setattr(D.os.path, "realpath", swapping_realpath)
+    code, out = run_helper_raw([verb], {"path": str(listed), "cap": 100000}, with_code=True)
+    monkeypatch.undo()
+    assert code == 0, out
+    if verb == "folderinfo":
+        assert json.loads(out) | {"newest": 0} == {"files": 1, "bytes": 1, "newest": 0, "skipped": 0}
+    else:
+        assert tar_names(out) == ["ok"]
+    assert len(calls) == 1
+
+
+def test_judge_folder_returns_the_realpath_it_judged(tmp_path):
+    real = tmp_path / "real"; real.mkdir(); (tmp_path / "alias").symlink_to(real)
+    assert D.judge_folder(str(tmp_path / "alias")) == (None, str(real))
+    assert D.judge_folder("relative") == ("relative: not absolute", "")
+    assert D.judge_folder("/etc")[0] == "/etc: /etc is a system folder"
