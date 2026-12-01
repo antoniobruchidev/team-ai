@@ -305,3 +305,55 @@ out = {{"outcome": outcome}}
         assert item.connections == 0
     finally:
         await item.stop()
+
+
+async def _package_folder_run(tmp_path, code):
+    from app.config import Settings
+    from app.engine.wiring import StorageWire, wire_mount
+    folder = tmp_path / "content"
+    folder.mkdir()
+    (folder / "embargo.yaml").write_text("active: true\n")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside-secret")
+    (folder / "escape").symlink_to(outside)
+    settings = Settings(package_folders={"site-content": str(folder)})
+    mount = wire_mount(StorageWire("src", "files", "server", "", "read", 1, "site", "site-content"), settings, "s")
+    assert mount.writable is False
+    out = await run_python(code, {}, ["out"], 30, on_log=lambda _l: None, cancelled=lambda: False, storage=[mount])
+    return out["out"], folder
+
+
+@pytest.mark.real_sandbox
+async def test_a_package_folder_is_read_only_in_the_node(real_sandbox, tmp_path):
+    code = """
+import os
+src = inputs["src"]
+try:
+    open(src + "/new.txt", "w").close()
+    made = "created"
+except OSError as e:
+    made = type(e).__name__
+try:
+    open(src + "/embargo.yaml", "w").close()
+    changed = "written"
+except OSError as e:
+    changed = type(e).__name__
+out = {"read": open(src + "/embargo.yaml").read(), "made": made, "changed": changed}
+"""
+    out, folder = await _package_folder_run(tmp_path, code)
+    assert out["read"] == "active: true\n"
+    assert out["made"] != "created" and out["changed"] != "written"
+    assert not (folder / "new.txt").exists() and (folder / "embargo.yaml").read_text() == "active: true\n"
+
+
+@pytest.mark.real_sandbox
+async def test_a_link_in_a_package_folder_cannot_read_outside_it(real_sandbox, tmp_path):
+    code = """
+try:
+    seen = open(inputs["src"] + "/escape").read()
+except OSError as e:
+    seen = type(e).__name__
+out = {"seen": seen}
+"""
+    out, _ = await _package_folder_run(tmp_path, code)
+    assert out["seen"] != "outside-secret", out

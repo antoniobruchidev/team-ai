@@ -105,8 +105,8 @@ def wire_mount(w: StorageWire, settings: Settings, slug: str) -> StorageMount:
 
 def _server_mount(w: StorageWire, settings: Settings) -> StorageMount:
     """The snapshot of a server folder (folders.ServerFolders keeps it), always read-only."""
-    if settings.package_folders is not None:  # Task 14 mounts the server's own folder in a package
-        raise NodeError(f"storage {w.port}: server folders are not available in a package yet")
+    if settings.package_folders is not None:  # a package: this server's own folder, live
+        return _package_folder_mount(w, settings.package_folders)
     try:
         snap = snapshot_dir(settings, w.server, w.folder)
     except ValueError:
@@ -118,6 +118,18 @@ def _server_mount(w: StorageWire, settings: Settings) -> StorageMount:
     if files is None:
         raise NodeError(f"storage {w.port}: server {w.server} has no copy of folder {w.folder} yet")
     return StorageMount(w.port, Path(os.path.realpath(files)), f"/storage/{w.port}", False,
+                        int(w.cap_gb * 1024 ** 3), "server", storage_id=w.storage_id)
+
+
+def _package_folder_mount(w: StorageWire, folders: dict[str, str]) -> StorageMount:
+    """The folder settings.json names for this folder, read-only; w.server is the canvas's name for the server."""
+    path = folders.get(w.folder)
+    if path is None:
+        raise NodeError(f"storage {w.port}: folder {w.folder} is not in this package's settings")
+    real = os.path.realpath(path)
+    if not os.path.isdir(real) or not os.access(real, os.R_OK | os.X_OK):
+        raise NodeError(f"storage {w.port}: folder {w.folder} cannot be read on this server")
+    return StorageMount(w.port, Path(real), f"/storage/{w.port}", False,
                         int(w.cap_gb * 1024 ** 3), "server", storage_id=w.storage_id)
 
 

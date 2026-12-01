@@ -675,6 +675,7 @@ def test_an_old_jobs_table_gains_requeues(tmp_path):
 
 def test_two_homes_get_their_own_sandbox_names(tmp_path):
     from app.package.engine import package_settings, sandbox_names
+    from app.package.home import PackageSettings
 
     a, b = PackageHome(tmp_path / "a"), PackageHome(tmp_path / "b")
     names = {sandbox_names("intake-flow", a), sandbox_names("intake-flow", b), sandbox_names("other", a)}
@@ -686,7 +687,7 @@ def test_two_homes_get_their_own_sandbox_names(tmp_path):
         assert slice_name.endswith(".slice") and slice_name.count("-") == 2  # the slug adds no parent slice
         assert not any(p != prefix and p.startswith(prefix) for p in prefixes)
     assert sandbox_names("intake-flow", a) == sandbox_names("intake-flow", PackageHome(tmp_path / "a"))
-    settings = package_settings(tmp_path / "archive", a, "intake-flow")
+    settings = package_settings(tmp_path / "archive", a, PackageSettings(), "intake-flow")
     assert (settings.sandbox_slice, settings.sandbox_unit_prefix) == sandbox_names("intake-flow", a)
 
 

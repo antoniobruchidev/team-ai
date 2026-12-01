@@ -134,7 +134,8 @@ def sandbox_names(slug: str | None, home: PackageHome) -> tuple[str, str]:
     return f"{SANDBOX_SLICE_PREFIX}{digest}_{name}.slice", f"{SANDBOX_UNIT_PREFIX}{digest}-{name}-"
 
 
-def package_settings(archive: Path, home: PackageHome, slug: str | None = None) -> Settings:
+def package_settings(archive: Path, home: PackageHome, package: PackageSettings,
+                     slug: str | None = None) -> Settings:
     """TeamAI's Settings pointed at the archive and the home: nothing read from a .env, nothing under
     the code's folder."""
     none = home.root / NONE
@@ -155,6 +156,7 @@ def package_settings(archive: Path, home: PackageHome, slug: str | None = None) 
         tickets_dir=none / "tickets",
         frontend_dist=none / "dist",
         claude_sessions_dir=none / "sessions",
+        package_folders=dict(package.folders),
     )
 
 
@@ -186,7 +188,7 @@ async def open_engine(archive: Path, home: Path, *, sandbox=None, transport=None
         place.check_files()
     except ValueError as exc:
         raise EngineError(str(exc)) from None
-    settings = package_settings(archive, place, manifest.get("slug"))
+    settings = package_settings(archive, place, package, manifest.get("slug"))
     catalog = Catalog(settings.models_yaml)
     services = ServiceCatalog(settings.services_yaml, settings.local_services_yaml)
     if catalog.errors or services.errors:

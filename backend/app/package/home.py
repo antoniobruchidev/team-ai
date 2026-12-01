@@ -63,6 +63,7 @@ class PackageSettings(BaseModel):
     agents: AgentSettings | None = None
     local_services: dict[str, LocalServiceSetting] = {}
     local_services_absent: list[str] = []  # ids a node may name that this server has no address for
+    folders: dict[str, str] = {}  # a server folder's name: where it is on this server (an absolute path)
 
     @field_validator("local_services")
     @classmethod
@@ -76,6 +77,16 @@ class PackageSettings(BaseModel):
     def _absent_ids(cls, v: list[str]) -> list[str]:
         for service_id in v:
             _slug(service_id)
+        return v
+
+
+    @field_validator("folders")
+    @classmethod
+    def _folders(cls, v: dict[str, str]) -> dict[str, str]:
+        for name, path in v.items():
+            _slug(name)
+            if not os.path.isabs(path):
+                raise ValueError(f"folder {name}: {path} is not an absolute path")
         return v
 
 
