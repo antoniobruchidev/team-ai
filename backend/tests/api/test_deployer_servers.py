@@ -341,3 +341,21 @@ def test_bad_names_make_no_lock(client, host):
             kw = {"json": body} if body is not None else {}
             assert client.request(method, f"/api/deployer/servers/{bad}{suffix}", **kw).status_code == 404
     assert set(client.app.state.deploy_server_locks) == set()
+
+
+def test_a_server_lists_its_services(client, operator, host):
+    _connect(client)
+    url = "/api/deployer/servers/web1/services/site-qdrant"
+    r = client.put(url, json={"address": "127.0.0.1:6343", "takes_key": True})
+    assert r.status_code == 200
+    assert r.json() == {"id": "site-qdrant", "address": "127.0.0.1:6343", "takes_key": True, "absent": False}
+    assert _row(client, "web1")["services"] == [r.json()]
+    bad = client.put(url, json={"address": "192.168.1.10:80"})
+    assert bad.status_code == 422 and bad.json()["detail"]
+    assert client.put(url, json={}).status_code == 422
+    assert client.put("/api/deployer/servers/nope/services/x", json={"absent": True}).status_code == 404
+    assert operator.put(url, json={"absent": True}).status_code == 403
+    assert operator.delete(url).status_code == 403
+    assert client.delete(url).status_code == 204
+    assert client.delete(url).status_code == 404
+    assert _row(client, "web1")["services"] == []

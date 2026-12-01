@@ -180,3 +180,17 @@ async def test_an_older_database_gains_healthy_version(tmp_path):
         assert (await s.deployment_get("box", "old"))["healthy_version"] == 2
     finally:
         await s.close()
+
+
+async def test_services_round_trip_and_go_with_the_server(store):
+    await store.deploy_server_put(_server("srv"))
+    await store.deploy_server_service_put("srv", {"id": "b", "address": "127.0.0.1:2", "takes_key": True, "absent": False})
+    await store.deploy_server_service_put("srv", {"id": "a", "address": None, "takes_key": False, "absent": True})
+    assert [e["id"] for e in await store.deploy_server_services("srv")] == ["a", "b"]
+    await store.deploy_server_service_put("srv", {"id": "b", "address": "127.0.0.1:3", "takes_key": False, "absent": False})
+    assert (await store.deploy_server_services("srv"))[1]["address"] == "127.0.0.1:3"   # one entry per id
+    assert (await store.deploy_server_services("srv"))[0]["absent"] is True
+    assert await store.deploy_server_service_delete("srv", "a") is True
+    assert await store.deploy_server_service_delete("srv", "a") is False
+    await store.deploy_server_delete("srv")
+    assert await store.deploy_server_services("srv") == []

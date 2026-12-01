@@ -174,6 +174,10 @@ CREATE TABLE IF NOT EXISTS deploy_servers (
     name TEXT PRIMARY KEY, address TEXT NOT NULL, port INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'new',
     host_key TEXT, fingerprint TEXT, teamai_url TEXT, helper INTEGER, created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS deploy_server_services (
+    server TEXT NOT NULL, id TEXT NOT NULL, address TEXT, takes_key INTEGER NOT NULL DEFAULT 0,
+    absent INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(server, id)
+);
 CREATE TABLE IF NOT EXISTS deployments (
     server TEXT NOT NULL, slug TEXT NOT NULL, version INTEGER NOT NULL, previous INTEGER, port INTEGER,
     listen_tailnet INTEGER NOT NULL DEFAULT 0, instance TEXT, agents TEXT, state TEXT NOT NULL,
@@ -1315,6 +1319,30 @@ class RunStore:
             if (await cur.fetchone())["n"]:
                 raise ValueError(f"server {name!r} still has deployments")
         cur = await self.db.execute("DELETE FROM deploy_servers WHERE name = ?", (name,))
+        await self.db.execute("DELETE FROM deploy_server_services WHERE server = ?", (name,))
+        await self.db.commit()
+        return cur.rowcount == 1
+
+    @_serialized
+    async def deploy_server_services(self, server: str) -> list[dict]:
+        async with self.db.execute(
+                "SELECT id, address, takes_key, absent FROM deploy_server_services WHERE server = ? ORDER BY id",
+                (server,)) as cur:
+            return [{**dict(r), "takes_key": bool(r["takes_key"]), "absent": bool(r["absent"])}
+                    for r in await cur.fetchall()]
+
+    @_serialized
+    async def deploy_server_service_put(self, server: str, entry: dict) -> None:
+        await self.db.execute(
+            "INSERT OR REPLACE INTO deploy_server_services (server, id, address, takes_key, absent)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (server, entry["id"], entry.get("address"), int(bool(entry.get("takes_key"))),
+             int(bool(entry.get("absent")))))
+        await self.db.commit()
+
+    @_serialized
+    async def deploy_server_service_delete(self, server: str, id: str) -> bool:
+        cur = await self.db.execute("DELETE FROM deploy_server_services WHERE server = ? AND id = ?", (server, id))
         await self.db.commit()
         return cur.rowcount == 1
 
