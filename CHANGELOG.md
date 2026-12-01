@@ -82,6 +82,7 @@ Notable changes to TeamAI, in plain language. The format follows
   secret you pasted.
 - Docker containers run as their own user, harness-containers, which the Operator
   cannot reach. Re-run sudo scripts/setup-operator-user.sh --podman once.
+- A Display node that feeds nothing is left out of a package instead of blocking it.
 
 ### Fixed
 

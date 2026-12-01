@@ -424,3 +424,17 @@ def test_manifest_lists_local_services(client):
     assert m["local_services"] == ["embeddings-bge", "site-qdrant"]
     assert "site-qdrant" not in [s["id"] for s in m["services"]]
     assert all(not n.startswith("LOCAL_SERVICE_") for n in m["secrets"])
+
+
+def test_a_display_that_feeds_nothing_is_left_out(client):
+    wf = _save(client, "Shows", [
+        HOOK, {"id": "t", "type": "text", "config": {"text": "hi"}}, {"id": "d", "type": "display", "config": {}}],
+        [_edge(1, "t", "text", "d", "markdown")])
+    _approve(client, wf["slug"])
+    record = _build(client, wf["slug"])
+    assert record.manifest["left_out"] == ["d"]
+    assert "d" not in [n["path"] for n in record.manifest["nodes"]]
+    files = _extract(client, record)
+    shipped = json.loads(files[ROOT + "workflow.json"])
+    assert "d" not in [n["id"] for n in shipped["nodes"]] and shipped["edges"] == []
+    assert [n.id for n in client.app.state.workflow_store.load(wf["slug"]).nodes if n.id == "d"] == ["d"]

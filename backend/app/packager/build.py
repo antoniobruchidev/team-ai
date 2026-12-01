@@ -25,6 +25,7 @@ from app.engine.graph import Node, Workflow, slugify
 from app.library.spec import LibraryVersion, MasterSpec
 from app.providers.catalog import Catalog
 from app.packager.check import has_userinfo, on_owner_machine, package_problems
+from app.packager.trim import without_dangling_displays
 from app.packager.unit import UNIT_TEMPLATE
 
 ROOT = "teamai-package"
@@ -173,6 +174,7 @@ async def build_package(state, slug: str, *, webhook: str | None = None) -> Pack
         raise ValueError("a webhook name is a lowercase letter then up to 23 lowercase letters, digits or dashes")
     registry = state.registry
     wf = state.workflow_store.load(slug)  # loaded once: what is checked is what is frozen
+    wf, left_out = without_dangling_displays(wf, registry)  # the stored workflow is never written back
     used: dict[str, Profile] = {}
     steps = agent_steps(wf, registry)
     boxes = box_agents(wf)
@@ -220,6 +222,7 @@ async def build_package(state, slug: str, *, webhook: str | None = None) -> Pack
             "engine_git": engine_git,
             "python": ">=3.12",
             "nodes": [{"path": n.id, "type": n.type} for n in flat.nodes if n.type != "operator"],
+            "left_out": left_out,
             "library": [v.type_key for v in versions],
             "services": [{"id": sid, "sites": sorted(info.sites)}
                          for sid in service_ids if (info := service_catalog.find(sid)) is not None],
