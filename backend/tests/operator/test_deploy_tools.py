@@ -116,6 +116,22 @@ def test_an_operator_sees_servers_by_name_and_state_only(client, operator, env, 
     assert no_host == []
 
 
+def test_an_operator_never_sees_a_servers_services_or_folders(client, operator, env, no_host):  # noqa: F811
+    store = env.state.run_store
+    env.call(functools.partial(store.deploy_server_service_put, "box",
+                               {"id": "site-qdrant", "address": "127.0.0.1:6343", "takes_key": True}))
+    env.call(functools.partial(store.deploy_server_folder_put, "box", {"name": "content", "path": "/srv/content"}))
+    assert env.call(functools.partial(store.deploy_server_services, "box"))  # stored: the guard is real
+    assert env.call(functools.partial(store.deploy_server_folders, "box"))
+    r = operator.get("/api/deployer/servers")
+    assert r.status_code == 200, r.text
+    for row in r.json():
+        assert set(row) == {"name", "state"}
+    for leak in ("127.0.0.1:6343", "/srv/content", "site-qdrant", "content"):
+        assert leak not in r.text
+    assert _run(_mcp(operator).tool_list_servers()) == r.json()
+
+
 def test_an_operator_sees_only_its_own_deployments(client, operator, env, no_host):  # noqa: F811
     _deployed(env)
     env.call(env.state.run_store.deployment_put, {
@@ -303,10 +319,13 @@ def test_runs_are_refused_unless_connected_and_deployed(client, operator, env, h
     out = _run(mcp._call_tool("deployment_runs", {"server": "box"}))  # no deployments row
     assert out["isError"] is True and "not deployed" in out["content"][0]["text"]
     _deployed(env)
-    for state in ("setup_old", "scanned", "host_key_changed"):
+    for state in ("scanned", "host_key_changed"):
         env.call(functools.partial(env.state.run_store.deploy_server_update, "box", state=state))
         out = _run(mcp._call_tool("deployment_runs", {"server": "box"}))
         assert out["isError"] is True and "box is not connected" in out["content"][0]["text"], state
+    env.call(functools.partial(env.state.run_store.deploy_server_update, "box", state="setup_old"))
+    out = _run(mcp._call_tool("deployment_runs", {"server": "box"}))
+    assert out["isError"] is True and "box needs its setup step run again" in out["content"][0]["text"]
     out = _run(mcp._call_tool("deployment_runs", {"server": "nope"}))
     assert out["isError"] is True
     assert host.calls == []

@@ -22,6 +22,7 @@ import logging
 import re
 import secrets
 import time
+import traceback
 from collections.abc import Awaitable, Callable
 from urllib.parse import urlsplit
 
@@ -467,7 +468,10 @@ class Deployer:
             await self._settings(t, server, slug, {
                 "settings": await self._settings_for(server, slug, row, manifest, info)}, scrub)
         except Exception as exc:  # noqa: BLE001 - a rollback goes on to its switch whatever this says
-            log.warning("deploy %s/%s: the settings were not written: %s", server, slug, scrub(str(exc)))
+            # An error with its traceback, as log.exception would, but scrubbed whole: the exception's
+            # text may carry a key, and log.exception would print it raw.
+            log.error("deploy %s/%s: the settings were not written: %s\n%s", server, slug, scrub(str(exc)),
+                      scrub("".join(traceback.format_exception(exc))))
             return False
         return True
 
@@ -725,6 +729,7 @@ class Deployer:
         store = self.state.run_store
         t = None
         moved = False
+        sent = False  # the new settings went out: the helper may have written them whatever it answered
         step = "copying"
         try:
             t = await self._transport(server)
@@ -747,6 +752,7 @@ class Deployer:
             hook = self.state.deploy_secrets.get(f"{server}/{slug}")
             if new_hook != old_hook and hook:  # a renamed webhook keeps the package's one secret
                 body["hook_secrets"] = {new_hook: hook}
+            sent = True
             await self._settings(t, server, slug, body, scrub)
             if local_sent:
                 await store.deployment_update(
@@ -767,6 +773,9 @@ class Deployer:
                 return await self._roll_back(t, row, new, old,
                                              f"v{new} failed at {step}: {error}; rolled back to v{old}", scrub)
             error = f"update to v{new}: {error}"
+            # The old version runs on: its settings back, so its next restart reads what it knows.
+            if sent and not await self._write_settings_of(t, row, running, scrub):
+                error += "; the old settings could not be written"
             await self._save(server, slug, state=row["state"], error=error,
                                           log=await self._logs(t, server, slug, scrub))
             return False, error, new
@@ -812,6 +821,7 @@ class Deployer:
         async with self._lock(server):
             await self._server_exists(server)
             await self._uses_local_keys(server, slug, _local_ids(keys))
+            await self._keys_held(server, slug, keys)
             row = await self._claim(server, slug, "pushing", allowed=("deployed", "stopped"))
         scrub = _Scrub([*secret_map.values(), *provider_map.values(),  # what it sends, as deploy does
                         *self._held_secrets(server, slug, row.get("instance"))])
@@ -831,6 +841,20 @@ class Deployer:
         unknown = [i for i in ids if i not in named]
         if unknown:
             raise DeployRefused([f"key local:{i}: the package on {server} does not use it" for i in unknown])
+
+    async def _keys_held(self, server: str, slug: str, keys: dict[str, str]) -> None:
+        """A push writes the whole settings file with the server's entries as they are now: an entry
+        that has come to take a key the package was never sent would leave it refusing every run.
+        Refused before anything is sent unless this push carries that key. This machine copies its
+        keys from the owner's store."""
+        if server == servers.LOCAL:
+            return
+        row = await self.state.run_store.deployment_get(server, slug)
+        if row is None:
+            return  # _claim says so
+        taken = await local_keys_taken(self.state, server, await _manifest(self.state, slug, row["version"]))
+        have = {f"local:{i}" for i in row.get("local_keys") or []} | {k for k in keys if k.startswith("local:")}
+        _missing({k: "" for k in have}, taken)
 
     async def _push(self, row, secret_map, provider_map, destinations, rotate_hook, scrub, local_sent=()):
         server, slug, n = row["server"], row["slug"], row["version"]
@@ -1011,6 +1035,9 @@ class Deployer:
         else:
             row = await self.state.run_store.deploy_server_get(server) if servers.valid_name(server) else None
             if row is None or row["state"] not in (servers.USABLE if owner else ("connected",)):
+                if row is not None and row["state"] == "setup_old":
+                    raise NotReachable(f"{server} needs its setup step run again (Settings → Deployed) "
+                                       "before its packages can be read")
                 raise NotReachable(f"{server} is not connected")
             t = await servers.transport_for(self.state, server)
         verb = ["runs", slug] if run_id is None else ["run", slug, run_id]

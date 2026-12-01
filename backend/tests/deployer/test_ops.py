@@ -1243,7 +1243,11 @@ async def test_the_owners_runs_read_allows_setup_old(env):
     await _deployed(env)
     await env.store.deploy_server_update("box", state="setup_old")
     assert (await env.deployer.operator_read("box", "app", owner=True))["runs"] == [{"id": "abc"}]
-    with pytest.raises(O.NotReachable):
+    with pytest.raises(O.NotReachable, match=r"^box needs its setup step run again \(Settings → Deployed\) "
+                                             "before its packages can be read$"):
+        await env.deployer.operator_read("box", "app")
+    await env.store.deploy_server_update("box", state="host_key_changed")
+    with pytest.raises(O.NotReachable, match="^box is not connected$"):
         await env.deployer.operator_read("box", "app")
 
 
@@ -1334,6 +1338,27 @@ async def test_a_push_refuses_a_local_key_the_package_does_not_name(env):
     assert row["state"] == "deployed" and row["local_keys"] == []
 
 
+async def test_a_push_refuses_when_a_service_came_to_take_a_key_never_sent(env):
+    await _with_service(env, takes_key=False)
+    await _deployed(env, v1={"local_services": ["site-qdrant"]})
+    await _with_service(env, takes_key=True)  # the owner ticked "Takes a key" since
+    calls = len(env.host.calls)
+    with pytest.raises(DeployRefused) as exc:
+        await env.deployer.push("box", "app", keys={}, destinations=False, rotate_hook=False)
+    assert exc.value.problems == ["missing keys: local:site-qdrant"]
+    assert len(env.host.calls) == calls  # nothing sent
+    row = await env.store.deployment_get("box", "app")
+    assert row["state"] == "deployed" and row["local_keys"] == []
+    await env.deployer.push("box", "app", keys={"local:site-qdrant": LOCAL_KEY}, destinations=False,
+                            rotate_hook=False)  # carrying it: sent, and recorded
+    await env.deployer.settle()
+    row = await env.store.deployment_get("box", "app")
+    assert row["state"] == "deployed" and row["local_keys"] == ["site-qdrant"]
+    await env.deployer.push("box", "app", keys={}, destinations=False, rotate_hook=False)  # sent before: fine
+    await env.deployer.settle()
+    assert (await env.store.deployment_get("box", "app"))["state"] == "deployed"
+
+
 # ------------------------------------------------------------------ the whole settings file
 
 NEW_ADDRESS = "127.0.0.1:6344"
@@ -1413,6 +1438,58 @@ async def test_a_rollback_whose_settings_fail_still_switches(env):
     assert (row["state"], row["version"]) == ("deployed", 1)
     assert row["error"] == "v2 sent no heartbeat; rolled back to v1; the old settings could not be written"
     assert env.host.calls[-1][0] == ["switch", "app", "1"]
+
+
+async def test_an_update_whose_settings_answer_is_lost_writes_the_old_settings_back(env):
+    await _with_service(env, takes_key=False)
+    await _deployed(env)  # v1 names no service
+    await _build(env, _manifest(2, local_services=["site-qdrant"]))
+    writes = 0
+
+    async def first_lost(verb, stdin):
+        nonlocal writes
+        writes += 1  # recorded by the host: the helper wrote it, then the connection dropped
+        return TransportError("could not reach 192.168.1.10:22: Connection reset") if writes == 1 else None
+
+    env.host.on["settings"] = first_lost
+    row = await _update(env, 2)
+    assert (row["state"], row["version"]) == ("deployed", 1)
+    assert row["error"].startswith("update to v2: could not reach")
+    assert "switch" not in env.host.verbs()
+    assert len(env.host.stdin("settings")) == 2
+    assert "local_services" in _settings_body(env, 0)["settings"]  # v2's
+    last = _settings_body(env, -1)
+    assert set(last) == {"settings"} and "local_services" not in last["settings"]  # v1's back
+
+
+async def test_an_update_that_fails_before_its_settings_writes_none_back(env):
+    await _deployed(env)
+    await _build(env, _manifest(2))
+
+    async def refuse(verb, stdin):
+        return {"error": "disk full"}
+
+    env.host.on["install"] = refuse
+    row = await _update(env, 2)
+    assert row["version"] == 1 and "settings" not in env.host.verbs()
+
+
+async def test_settings_not_written_are_logged_as_an_error_with_the_key_scrubbed(env, caplog):
+    caplog.set_level(logging.DEBUG)
+    await _deployed(env)
+
+    async def leaks(verb, stdin):
+        return RuntimeError(f"boom with {KEY}")
+
+    env.host.on["settings"] = leaks
+    row = await env.store.deployment_get("box", "app")
+    t = await env.deployer._transport("box")
+    ok = await env.deployer._write_settings_of(t, row, {}, O._Scrub([KEY]))
+    assert ok is False
+    [rec] = [r for r in caplog.records if "settings were not written" in r.getMessage()]
+    assert rec.levelno == logging.ERROR
+    assert "Traceback" in rec.getMessage() and "RuntimeError" in rec.getMessage()
+    assert KEY not in caplog.text and rec.exc_info is None
 
 
 async def test_push_rewrites_settings(env):
