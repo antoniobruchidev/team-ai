@@ -54,7 +54,7 @@ class LibraryStore:
         _checked(name, version)
         path = self.dir / name / f"v{version}.json"
         try:
-            found = LibraryVersion.model_validate_json(path.read_text())
+            found = LibraryVersion.model_validate_json(path.read_text(), context={"stored": True})
         except FileNotFoundError:
             raise KeyError(f"{name}@{version}")
         if found.spec.name != name or found.version != version:

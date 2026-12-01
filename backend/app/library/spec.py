@@ -3,13 +3,14 @@ from __future__ import annotations
 import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
 from app.engine.boxes import GROUP_TYPE, InnerGraph, tested_box_refusal
 from app.engine.graph import slugify
 from app.nodes.base import PortType
 from app.sandbox import Limits
 from app.services.catalog import SERVICE_ID
+from app.services.names import LOCAL_KEY_PREFIX
 from app.store.secrets import SECRET_NAME
 
 # The backend and the dev server: a node may never reach them, whatever the owner approves.
@@ -81,10 +82,13 @@ class LibrarySpec(BaseModel):
 
     @field_validator("secrets")
     @classmethod
-    def _secrets(cls, v: list[str]) -> list[str]:
+    def _secrets(cls, v: list[str], info: ValidationInfo) -> list[str]:
+        stored = bool((info.context or {}).get("stored"))  # versions already on disk keep loading
         for n in v:
             if not SECRET_NAME.match(n):
                 raise ValueError("secret names are upper-case letters, digits and underscores")
+            if n.startswith(LOCAL_KEY_PREFIX) and not stored:
+                raise ValueError(f"{n} is reserved for service keys")
         return v
 
     @field_validator("services")

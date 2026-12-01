@@ -192,6 +192,7 @@ async def build_package(state, slug: str, *, webhook: str | None = None) -> Pack
     secrets = {s for v in versions if v.spec.kind == "node" for s in v.spec.secrets}
     service_ids = sorted({s for v in versions if v.spec.kind == "node" for s in v.spec.services})
     service_catalog = state.service_catalog
+    local_services = [sid for sid in service_ids if service_catalog.find_local(sid) is not None]
     secrets |= {k for sid in service_ids if (k := service_catalog.key_of(sid))}
     providers, destinations, writes, storage = set(), set(), [], []
     for n in flat.nodes:
@@ -222,6 +223,7 @@ async def build_package(state, slug: str, *, webhook: str | None = None) -> Pack
             "library": [v.type_key for v in versions],
             "services": [{"id": sid, "sites": sorted(info.sites)}
                          for sid in service_ids if (info := service_catalog.find(sid)) is not None],
+            "local_services": local_services,
             "secrets": sorted(secrets),
             "providers": sorted(providers),
             "destinations": sorted(destinations),

@@ -10,7 +10,7 @@ from app.library.node import library_node_type
 from app.library.spec import LibrarySpec, MasterSpec
 from app.packager.build import PackageRefused, build_package, default_webhook
 from app.packager.unit import UNIT_TEMPLATE, render_unit
-from app.services.catalog import ServiceInfo
+from app.services.catalog import LocalServiceInfo, ServiceInfo
 
 ROOT = "teamai-package/"
 GOAL = {"id": "goal", "type": "goal", "config": {"objective": "x", "criteria": ["y"]}}
@@ -409,3 +409,18 @@ def test_render_unit():
     assert "{python}" in UNIT_TEMPLATE and "{archive}" in UNIT_TEMPLATE and "{home}" in UNIT_TEMPLATE
     with pytest.raises(ValueError):
         render_unit("py", "/a\nExecStart=evil", "/h")
+
+
+def test_manifest_lists_local_services(client):
+    state = client.app.state
+    state.service_catalog.services["pdf-parse"] = ServiceInfo(
+        id="pdf-parse", charge="unit", unit="page", price=1, key="PDF_KEY", sites=["api.example.com"])
+    for sid in ("site-qdrant", "embeddings-bge"):
+        state.service_catalog.local[sid] = LocalServiceInfo(id=sid, address="127.0.0.1:6333", tests="open")
+    _add_library(client, _lib_spec(services=["site-qdrant", "pdf-parse", "embeddings-bge"], network=True))
+    wf = _save(client, "Local Things", [HOOK, {"id": "lib", "type": "lib:pdf-tool@1", "config": {}}])
+    _approve(client, wf["slug"])
+    m = _build(client, wf["slug"]).manifest
+    assert m["local_services"] == ["embeddings-bge", "site-qdrant"]
+    assert "site-qdrant" not in [s["id"] for s in m["services"]]
+    assert all(not n.startswith("LOCAL_SERVICE_") for n in m["secrets"])

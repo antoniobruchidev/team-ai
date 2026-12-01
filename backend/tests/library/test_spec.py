@@ -61,3 +61,11 @@ def test_library_spec_host_ports():
             make(network=True, host_ports=[bad])
     with pytest.raises(ValidationError):
         make(network=True, host_ports=[8188, 8188])
+
+
+def test_spec_reserves_the_service_key_prefix_for_new_specs_only():
+    with pytest.raises(ValidationError, match="reserved for service keys"):
+        make(secrets=["LOCAL_SERVICE_X"])
+    base = make().model_dump(mode="json")
+    stored = LibrarySpec.model_validate({**base, "secrets": ["LOCAL_SERVICE_X"]}, context={"stored": True})
+    assert stored.secrets == ["LOCAL_SERVICE_X"]

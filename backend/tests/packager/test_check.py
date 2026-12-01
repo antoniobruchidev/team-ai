@@ -11,7 +11,8 @@ from app.nodes.base import NodeType, Port
 from app.nodes.builtin import BUILTIN_NODES, register_builtin
 from app.nodes.registry import Registry
 from app.providers.catalog import Catalog
-from app.packager.check import ALLOWED_TYPES, REFUSED_TYPES, package_problems
+from app.library.spec import LibrarySpec
+from app.packager.check import ALLOWED_TYPES, OWNER_MACHINE, REFUSED_TYPES, RESERVED_SECRET, package_problems
 from app.services.catalog import ServiceCatalog
 from tests.library.test_spec import make
 
@@ -28,7 +29,11 @@ class LibStub(NodeType):
     def __init__(self, name, ports=(), **spec):
         self.name = name
         self.inputs = list(ports)
-        self.version = SimpleNamespace(spec=make(**spec))
+        if spec.pop("stored", False):  # a version stored before the prefix was reserved
+            base = make().model_dump(mode="json")
+            self.version = SimpleNamespace(spec=LibrarySpec.model_validate({**base, **spec}, context={"stored": True}))
+        else:
+            self.version = SimpleNamespace(spec=make(**spec))
 
 
 class MasterStub(NodeType):
@@ -51,6 +56,8 @@ def registry():
     r.register(LibStub("lib:ports@1", network=True, host_ports=[5432]))
     r.register(LibStub("lib:redis@1", services=["redis"]))
     r.register(LibStub("lib:pod@1", services=["gpu"]))
+    r.register(LibStub("lib:local@1", services=["redis"]))
+    r.register(LibStub("lib:reserved@1", stored=True, secrets=["LOCAL_SERVICE_SITE_QDRANT"]))
     r.register(LibStub("lib:store@1", ports=[Port("disk", "storage", required=False)]))
     r.register(MasterStub("lib:master@1", {
         "nodes": [node("h", "human_input").model_dump(mode="json")], "edges": [], "inputs": [], "outputs": []}))
@@ -186,11 +193,20 @@ async def test_unknown_provider(registry, gate, services, catalog):
     assert check(w, registry, gate, services, catalog=catalog) == ["m (llm_call): provider nope does not exist"]
 
 
-@pytest.mark.parametrize("name", ["lan", "ports", "redis", "pod"])
-async def test_library_nodes_that_reach_the_owner(registry, gate, services, name, catalog):
+@pytest.mark.parametrize("name", ["lan", "ports", "pod"])
+async def test_owner_side_reach_is_still_refused(registry, gate, services, name, catalog):
     t = f"lib:{name}@1"
-    assert check(wf(node("n", t)), registry, gate, services, catalog=catalog) == [
-        f"n ({t}): reaches the owner's machine or pods"]
+    assert check(wf(node("n", t)), registry, gate, services, catalog=catalog) == [f"n ({t}): {OWNER_MACHINE}"]
+
+
+async def test_a_node_naming_a_local_service_is_packageable(registry, gate, services, catalog):
+    assert services.find_local("redis") is not None
+    assert check(wf(node("n", "lib:local@1")), registry, gate, services, catalog=catalog) == []
+
+
+async def test_a_secret_with_the_reserved_prefix_is_refused(registry, gate, services, catalog):
+    t = "lib:reserved@1"
+    assert check(wf(node("n", t)), registry, gate, services, catalog=catalog) == [f"n ({t}): {RESERVED_SECRET}"]
 
 
 async def test_draft_code(registry, gate, services, catalog):
