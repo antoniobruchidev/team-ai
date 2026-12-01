@@ -306,7 +306,9 @@ def test_every_builtin_is_classified():
         assert cls.name in ALLOWED_TYPES or cls.name in REFUSED_TYPES, cls.name
 
 
-async def test_server_storage_is_not_packageable_yet(registry, gate, services, catalog):
-    w = wf(node("st", "storage", {"kind": "server", "server": "srv", "folder": "c"}))
-    assert "st (storage): server folders cannot be packaged yet" in check(
+async def test_a_server_storage_is_packageable_and_a_folder_one_is_not(registry, gate, services, catalog):
+    w = wf(node("st", "storage", {"kind": "server", "server": "srv", "folder": "site-content"}))
+    assert not [r for r in check(w, registry, gate, services, catalog=catalog) if "folder" in r]
+    w = wf(node("st", "storage", {"kind": "folder", "path": "/x"}))
+    assert "st (storage): folder storage is on the owner's machine: use managed" in check(
         w, registry, gate, services, catalog=catalog)

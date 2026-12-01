@@ -26,7 +26,7 @@ from collections.abc import Awaitable, Callable
 from urllib.parse import urlsplit
 
 from app.deployer import servers
-from app.deployer.entries import ServerView, local_view, server_view
+from app.deployer.entries import ServerView, folder_view, local_view, server_view
 from app.deployer.inputs import (
     FIRST_PORT, LAST_PORT, DeployInputs, DeployRefused, deploy_inputs, running_keys, summary,
 )
@@ -269,6 +269,13 @@ async def services_view(state, server: str, manifest: dict) -> ServerView:
     return server_view(manifest, await state.run_store.deploy_server_services(server))
 
 
+async def folders_for(state, server: str, manifest: dict) -> dict[str, str]:
+    """The folders `manifest` names that `server` lists now ({name: path}); a name it no longer lists is left out."""
+    if not manifest.get("folders") or server == servers.LOCAL:
+        return {}
+    return folder_view(manifest, await state.run_store.deploy_server_folders(server))[0]
+
+
 async def local_keys_taken(state, server: str, manifest: dict) -> set[str]:
     """The `local:<id>` key names a package running `manifest` on `server` takes: an id the manifest
     names whose entry there takes a key."""
@@ -440,7 +447,8 @@ class Deployer:
             listen.append(_hostport(ip, port))
         return settings_file(listen=listen, teamai_url=await self._teamai_url(server), instance=row["instance"],
                              agents=row.get("agents"), manifest=manifest,
-                             view=await services_view(self.state, server, manifest))
+                             view=await services_view(self.state, server, manifest),
+                             folders=await folders_for(self.state, server, manifest))
 
     async def _owner_keys(self, server: str, manifest: dict, scrub: _Scrub) -> dict[str, str]:
         """This machine's service keys for `manifest`, from the owner's store, already in `scrub`."""

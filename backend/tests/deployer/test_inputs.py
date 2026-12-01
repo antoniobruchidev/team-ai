@@ -381,3 +381,33 @@ async def test_this_machine_asks_no_local_key_and_reports_a_missing_one(state, t
     state.secrets.set("QDRANT_KEY", "k" * 20)  # the catalog entry's own key name
     inp = await deploy_inputs(state, servers.LOCAL, "app", 2, reach=False)
     assert not [k for k in inp.keys_needed if k.startswith("local:")]
+
+
+# ------------------------------------------------------------------------------------ server folders
+
+async def test_deploy_refused_for_a_folder_the_server_lacks(state):
+    await _build(state, _manifest(folders=["site-content"]))
+    problems = await _refused(deploy_inputs(state, "box", "app", 1, reach=False))
+    assert "folder site-content: not in server box's folders (Settings → Deployed)" in problems
+
+
+async def test_a_listed_folder_is_resolved(state):
+    await _build(state, _manifest(folders=["site-content"]))
+    await state.run_store.deploy_server_folder_put("box", {"name": "site-content", "path": "/srv/site/content"})
+    inp = await deploy_inputs(state, "box", "app", 1, reach=False)
+    assert inp.folders == {"site-content": "/srv/site/content"}
+
+
+async def test_another_server_with_the_same_folder_name_is_fine(state):
+    # the Storage names "srv"; the package is deployed to "box", which lists the folder itself
+    await _build(state, _manifest(folders=["site-content"]))
+    await state.run_store.deploy_server_folder_put("box", {"name": "site-content", "path": "/srv/other"})
+    inp = await deploy_inputs(state, "box", "app", 1, reach=False)
+    assert inp.folders == {"site-content": "/srv/other"}
+
+
+async def test_local_target_refuses_server_folders(state):
+    from app.deployer import servers
+    await _build(state, _manifest(folders=["site-content"]))
+    problems = await _refused(deploy_inputs(state, servers.LOCAL, "app", 1, reach=False))
+    assert "this machine has no server folders: deploy this package to a server" in problems

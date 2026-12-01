@@ -196,7 +196,7 @@ async def build_package(state, slug: str, *, webhook: str | None = None) -> Pack
     service_catalog = state.service_catalog
     local_services = [sid for sid in service_ids if service_catalog.find_local(sid) is not None]
     secrets |= {k for sid in service_ids if (k := service_catalog.key_of(sid))}
-    providers, destinations, writes, storage = set(), set(), [], []
+    providers, destinations, writes, storage, folders = set(), set(), [], [], set()
     for n in flat.nodes:
         config = registry.parse_config(n.type, n.config)
         if n.type == "llm_call":
@@ -205,6 +205,8 @@ async def build_package(state, slug: str, *, webhook: str | None = None) -> Pack
             destinations.add(config.destination)
         elif n.type == "storage":
             storage.append(n.id)
+            if config.kind == "server":
+                folders.add(config.folder)
         if n.type != "operator" and registry.get(n.type).effect(config) == "write":
             writes.append(n.id)
     built_at = time.time()
@@ -239,6 +241,7 @@ async def build_package(state, slug: str, *, webhook: str | None = None) -> Pack
                 "actions_offered": ACTIONS_OFFERED,
             },
             "storage": storage,
+            "folders": sorted(folders),
             "code_hashes": sorted({code_hash(t) for _, texts in node_texts(wf, registry) for t in texts}),
             "built_at": built_at,
         }

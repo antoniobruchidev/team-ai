@@ -80,6 +80,13 @@ def server_view(manifest: dict, service_rows: list[dict]) -> ServerView:
     return view
 
 
+def folder_view(manifest: dict, folder_rows: list[dict]) -> tuple[dict[str, str], list[str]]:
+    """The folders a package names, as one server lists them: ({name: path}, names it does not list)."""
+    rows = {r["name"]: r["path"] for r in folder_rows}
+    names = sorted(set(manifest.get("folders") or []))
+    return {n: rows[n] for n in names if n in rows}, [n for n in names if n not in rows]
+
+
 def local_view(manifest: dict, catalog: ServiceCatalog) -> ServerView:
     """The same for this machine: the owner's local catalog is the list."""
     view = ServerView()

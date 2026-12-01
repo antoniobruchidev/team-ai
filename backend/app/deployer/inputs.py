@@ -20,7 +20,7 @@ from app.agents.profiles import NAME_RE
 from app.deployer import servers
 from app.deployer.transport import TransportError
 from app.packager.build import ROOT, archive_path
-from app.deployer.entries import local_view, server_view
+from app.deployer.entries import folder_view, local_view, server_view
 from app.packager.check import on_owner_machine
 from app.services.local import TAILNET as _TAILNET
 
@@ -53,6 +53,7 @@ class DeployInputs:
     agent_models: dict[str, list[str]] = field(default_factory=dict)  # provider -> its models in models.yaml
     local_services: dict[str, dict] = field(default_factory=dict)  # id -> {address, key} the server reaches
     local_absent: list[str] = field(default_factory=list)  # ids the server lists as not there
+    folders: dict[str, str] = field(default_factory=dict)  # name -> path on the server
 
     def __repr__(self) -> str:
         return (f"DeployInputs(server={self.server!r}, slug={self.slug!r}, version={self.version}, "
@@ -226,6 +227,14 @@ async def deploy_inputs(state, server: str, slug: str, version: int, *,
         local_services, local_absent = view.services, view.absent
     else:
         local_services, local_absent = {}, []
+    folders: dict[str, str] = {}
+    if manifest.get("folders"):
+        if local:
+            problems.append("this machine has no server folders: deploy this package to a server")
+        else:
+            folders, missing_folders = folder_view(manifest, await state.run_store.deploy_server_folders(server))
+            problems += [f"folder {n}: not in server {server}'s folders (Settings → Deployed)"
+                         for n in missing_folders]
     existing = await state.run_store.deployment_get(server, slug)
     instance = instance_name(server, slug)
     ours = existing is not None and existing.get("instance") == instance
@@ -263,7 +272,7 @@ async def deploy_inputs(state, server: str, slug: str, version: int, *,
         agent_providers=agent_providers, agent_models=agent_models, destinations=destinations, port=port,
         instance=instance,
         hook_secret_new=state.deploy_secrets.get(f"{server}/{slug}") is None, address=address,
-        local_services=local_services, local_absent=local_absent,
+        local_services=local_services, local_absent=local_absent, folders=folders,
     )
 
 

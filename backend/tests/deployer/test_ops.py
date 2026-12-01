@@ -1473,3 +1473,11 @@ async def test_local_update_and_push_copy_the_key_from_the_owners_store(env):
     await env.deployer.push("local", "app", keys={}, destinations=False, rotate_hook=False)
     await env.deployer.settle()
     assert _settings_body(env)["secrets"] == {"LOCAL_SERVICE_SITE_QDRANT": "qd-key-rotated-1234"}
+
+
+async def test_deploy_writes_the_folders_into_settings(env):
+    await env.store.deploy_server_folder_put("box", {"name": "site-content", "path": "/srv/site/content"})
+    await _build(env, _manifest(folders=["site-content"]))
+    row = await _deploy(env)
+    assert row["state"] == "deployed"
+    assert _settings_body(env)["settings"]["folders"] == {"site-content": "/srv/site/content"}
