@@ -140,6 +140,7 @@ class ServiceCatalog:
         self.services: dict[str, ServiceInfo] = {}
         self.providers: dict[str, ProviderInfo] = {}
         self.local: dict[str, LocalServiceInfo] = {}
+        self.absent: set[str] = set()  # ids a node may name that this catalog has no address for
         self.errors: list[str] = []
         self._source: dict[str, Source] = {}
         self._provider_source: dict[str, Source] = {}
@@ -188,6 +189,9 @@ class ServiceCatalog:
     def find_local(self, id: str) -> LocalServiceInfo | None:
         return self.local.get(id)
 
+    def knows_local(self, id: str) -> bool:
+        return id in self.local or id in self.absent
+
     def local_of(self, ids: Iterable[str]) -> list[LocalServiceInfo]:
         """The local services among these ids, in the order given; other ids are left out."""
         return [self.local[i] for i in ids if i in self.local]
@@ -223,6 +227,7 @@ class ServiceCatalog:
         self.services = other.services
         self.providers = other.providers
         self.local = other.local
+        self.absent = set(other.absent)
         self.errors = other.errors
         self._source = other._source
         self._provider_source = other._provider_source

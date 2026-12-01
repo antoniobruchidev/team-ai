@@ -21,10 +21,10 @@ from app.deployer import servers
 from app.deployer.transport import TransportError
 from app.packager.build import ROOT, archive_path
 from app.packager.check import on_owner_machine
+from app.services.local import TAILNET as _TAILNET
 
 FIRST_PORT = 7450
 LAST_PORT = 65535
-_TAILNET = [ipaddress.ip_network(n) for n in ("100.64.0.0/10", "fd7a:115c:a1e0::/48")]
 _HOOKS_PATH = "/hooks/"
 _TAILNET_SUFFIX = ".ts.net"
 _LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")

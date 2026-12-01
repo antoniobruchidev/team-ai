@@ -264,3 +264,13 @@ async def test_malformed_spend_line_is_a_recorded_warning(tmp_path):
     assert live.usage[("n", 0)]["warnings"] == [msg]
     assert [p for ty, p in events if ty == "log"] == [{"level": "warn", "message": msg}]
     assert recorded == []
+
+
+async def test_absent_local_service_passes_and_gets_nothing(tmp_path):
+    t, _ = lib(tmp_path, "out = 1", services=["teamai-qdrant"])
+    t.service_catalog.absent = {"teamai-qdrant"}
+    t._check_services()
+    assert t._local() == {}
+    t.service_catalog.absent = set()
+    with pytest.raises(NodeError, match="is not a service in Settings"):
+        t._check_services()

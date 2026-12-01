@@ -15,12 +15,13 @@ MAX_SETTINGS = 20
 NOTE_MAX = 2000
 SETTING_NAME = re.compile(r"^[a-z_][a-z0-9_]{0,31}$")
 
+TAILNET = [ipaddress.ip_network(n) for n in ("100.64.0.0/10", "fd7a:115c:a1e0::/48")]
 _LAN = [ipaddress.ip_network(n) for n in (*LAN_V4, *LAN_V6)]
 
 SettingValue = str | int | float | bool
 
 
-def parse_address(text: str) -> tuple[str, int]:
+def _split_address(text: str) -> tuple[str, int]:
     """Split "host:port" ("[v6]:port" for IPv6) into a literal IP and a port, or say what is wrong."""
     text = text.strip()
     if text.startswith("["):
@@ -43,11 +44,32 @@ def parse_address(text: str) -> tuple[str, int]:
         ip = ipaddress.ip_address(host)
     except ValueError:
         raise ValueError(f"{host} is not an IP address: write an IP, or localhost") from None
-    if not ip.is_loopback and not any(ip in net for net in _LAN if net.version == ip.version):
+    return str(ip), port
+
+
+def _in(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, nets: list) -> bool:
+    return any(ip in net for net in nets if net.version == ip.version)
+
+
+def parse_address(text: str) -> tuple[str, int]:
+    """Split "host:port" into a literal IP and a port on this machine or the home network, or say what is wrong."""
+    host, port = _split_address(text)
+    ip = ipaddress.ip_address(host)
+    if not ip.is_loopback and not _in(ip, _LAN):
         raise ValueError(f"{host} is on the internet: local services are on this machine or the home network")
     if ip.is_loopback and port in RESERVED_PORTS:
         raise ValueError(f"port {port} on this machine is TeamAI itself")
-    return str(ip), port
+    return host, port
+
+
+def parse_server_address(text: str, *, home_network: bool = False) -> tuple[str, int]:
+    """Like parse_address, for a service the deploy server reaches: the server itself or the tailnet
+    (and the home network when home_network). Reserved loopback ports are this machine's, not checked."""
+    host, port = _split_address(text)
+    ip = ipaddress.ip_address(host)
+    if not (ip.is_loopback or _in(ip, TAILNET) or (home_network and _in(ip, _LAN))):
+        raise ValueError("the address must be on the server itself (127.0.0.1) or on the tailnet")
+    return host, port
 
 
 def where(host: str) -> Literal["this machine", "home network"]:
@@ -102,6 +124,26 @@ class LocalServiceInfo(LocalServiceFields):
     id: str
 
     _id = field_validator("id")(_slug)
+
+
+class ServerServiceInfo(LocalServiceInfo):
+    """A local service as a deploy server reaches it: on the server, the tailnet or the home network."""
+
+    tests: Literal["key", "open"] = "open"
+
+    @field_validator("address")
+    @classmethod
+    def _address(cls, v: str) -> str:
+        parse_server_address(v, home_network=True)
+        return v
+
+    @property
+    def host(self) -> str:
+        return parse_server_address(self.address, home_network=True)[0]
+
+    @property
+    def port(self) -> int:
+        return parse_server_address(self.address, home_network=True)[1]
 
 
 def test_problem(info: LocalServiceInfo, secret_names: set[str]) -> str | None:
