@@ -406,10 +406,10 @@ class FakeServerFolders:
         from app.deployer.folders import snapshot_dir
         self.calls.append((server, folder, cap_bytes))
         snap = snapshot_dir(self.settings, server, folder)
-        (snap / "files").mkdir(parents=True, exist_ok=True)
-        (snap / "files" / "embargo.yaml").write_text("active: true\n")
+        (snap / "v-1").mkdir(parents=True, exist_ok=True)
+        (snap / "v-1" / "embargo.yaml").write_text("active: true\n")
         (snap / "state.json").write_text(
-            json.dumps({"fingerprint": {}, "fetched_at": 1.0, "warning": self.warning}))
+            json.dumps({"fingerprint": {}, "fetched_at": 1.0, "warning": self.warning, "version": "v-1"}))
 
 
 def _server_wf():
@@ -426,7 +426,7 @@ async def test_a_server_folder_is_snapshotted_once_and_mounted_read_only(manager
     await _approve(manager, wf)
     assert await _failures(manager, wf) == []
     assert manager.server_folders.calls == [("srv", "c", 2 * GB)]  # one ensure per (server, folder)
-    files = (snapshot_dir(settings, "srv", "c") / "files").resolve()
+    files = (snapshot_dir(settings, "srv", "c") / "v-1").resolve()
     assert sb.calls[0]["mounts"] == [Mount(files, "/storage/media", False)]
 
 
@@ -452,3 +452,30 @@ async def test_a_server_folder_with_no_snapshot_fails_the_node(manager, settings
     [error] = await _failures(manager, wf)
     assert error.startswith("storage media: ")
     assert sb.calls == []
+
+
+async def test_an_apply_brings_its_server_folders_up_to_date_first(manager, settings, sb, tmp_path):
+    release = tmp_path / "release"
+    slow = (f"import os, time\nwhile not os.path.exists({str(release)!r}):\n    time.sleep(0.02)\n"
+            "result = 1")
+
+    def wf(extra=()):
+        return Workflow(
+            name="T", slug="t",
+            nodes=[Node(id="slow", type="python_code", config={"code": slow, "inputs": []}),
+                   Node(id="goal", type="goal", config={"objective": "o"}), *extra],
+            edges=[Edge(id="e2", source="slow", source_port="result", target="goal", target_port="result")],
+        )
+
+    manager.server_folders = FakeServerFolders(settings)
+    await _approve(manager, wf())
+    rec = await manager.start(wf())
+    assert manager.server_folders.calls == []
+    edited = wf([Node(id="s9", type="storage", config={"kind": "server", "server": "srv", "folder": "c"})])
+    await manager.apply(rec.id, edited, "operator")
+    assert manager.server_folders.calls == [("srv", "c", 10 * GB)]
+    release.write_text("go")
+    for _ in range(2000):
+        if not manager.is_live(rec.id):
+            break
+        await asyncio.sleep(0.01)

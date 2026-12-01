@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from app.deployer.folders import read_state, snapshot_dir
+from app.deployer.folders import current_version, read_state, snapshot_dir
 from app.engine.codegate import code_hash
 from app.engine.graph import Node, Workflow
 from app.nodes.base import NodeError, StorageMount
@@ -112,10 +112,10 @@ def _server_mount(w: StorageWire, settings: Settings) -> StorageMount:
     except ValueError:
         raise NodeError(f"storage {w.port}: {w.server}/{w.folder} is not a server folder") from None
     state = read_state(snap)
-    files = snap / "files"
     if "error" in state:
         raise NodeError(f"storage {w.port}: {state['error']}")
-    if not files.is_dir() or files.is_symlink():
+    files = current_version(snap, state)  # the version state.json names: a refresh never moves it
+    if files is None:
         raise NodeError(f"storage {w.port}: server {w.server} has no copy of folder {w.folder} yet")
     return StorageMount(w.port, Path(os.path.realpath(files)), f"/storage/{w.port}", False,
                         int(w.cap_gb * 1024 ** 3), "server", storage_id=w.storage_id)

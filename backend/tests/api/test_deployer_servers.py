@@ -377,3 +377,38 @@ def test_a_server_lists_its_folders(client, operator, host):
     assert client.delete(url).status_code == 204
     assert client.delete(url).status_code == 404
     assert _row(client, "web1")["folders"] == []
+
+
+def _snapshot(client, folder):
+    from app.deployer.folders import snapshot_dir
+    snap = snapshot_dir(client.app.state.settings, "web1", folder)
+    (snap / "v-1").mkdir(parents=True)
+    (snap / "v-1" / "a.txt").write_text("a")
+    (snap / "state.json").write_text('{"version": "v-1"}')
+    return snap
+
+
+def test_unlisting_a_folder_or_changing_its_path_removes_its_copy(client, host):
+    _connect(client)
+    url = "/api/deployer/servers/web1/folders/site"
+    assert client.put(url, json={"path": "/srv/site"}).status_code == 200
+    snap = _snapshot(client, "site")
+    assert client.put(url, json={"path": "/srv/site"}).status_code == 200  # the same path: kept
+    assert (snap / "v-1").is_dir()
+    assert client.put(url, json={"path": "/srv/other"}).status_code == 200
+    assert not (snap / "v-1").exists() and "error" in json.loads((snap / "state.json").read_text())
+    (snap / "state.json").unlink()
+    snap = _snapshot(client, "site")
+    assert client.delete(url).status_code == 204
+    assert not (snap / "v-1").exists() and "error" in json.loads((snap / "state.json").read_text())
+
+
+def test_deleting_a_server_removes_its_copies(client, host):
+    _connect(client)
+    for name in ("one", "two"):
+        assert client.put(f"/api/deployer/servers/web1/folders/{name}", json={"path": f"/srv/{name}"}).status_code == 200
+    snaps = [_snapshot(client, "one"), _snapshot(client, "two")]
+    assert client.delete("/api/deployer/servers/web1").status_code == 204
+    for snap in snaps:
+        assert not (snap / "v-1").exists()
+        assert "error" in json.loads((snap / "state.json").read_text())

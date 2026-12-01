@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 from app.api.identity import Principal, principal, require_owner, require_same_slug
 from app.deployer import servers as S
 from app.deployer.entries import FolderEntry, ServiceEntry
+from app.deployer import folders as server_folders
 from app.deployer.inputs import DeployRefused, deploy_inputs, summary
 from app.deployer.listener import PORT_MAX, PORT_MIN, PortInUse
 from app.deployer.ops import NotDeployed, NotReachable, OperationRunning, can_start, update_above, update_plan
@@ -148,7 +149,10 @@ async def put_folder(name: str, folder: str, body: FolderBody, request: Request,
     async with S.lock(state, name):
         if await state.run_store.deploy_server_get(name) is None:
             raise _not_found()
+        before = next((f for f in await state.run_store.deploy_server_folders(name) if f["name"] == folder), None)
         await state.run_store.deploy_server_folder_put(name, entry.model_dump())
+        if before is not None and before["path"] != entry.path:  # the copy is of the old path
+            await asyncio.to_thread(server_folders.forget, state.settings, name, folder)
     return entry.model_dump()
 
 
@@ -160,6 +164,7 @@ async def delete_folder(name: str, folder: str, request: Request, p: Principal =
     async with S.lock(state, name):
         if not await state.run_store.deploy_server_folder_delete(name, folder):
             raise HTTPException(404, "no such folder on this server")
+        await asyncio.to_thread(server_folders.forget, state.settings, name, folder)  # its copy is not used again
     return Response(status_code=204)
 
 
@@ -231,6 +236,7 @@ async def delete_server(name: str, request: Request, p: Principal = Depends(requ
         if not gone:
             raise _not_found()
         S.pin_path(state, name).unlink(missing_ok=True)
+        await asyncio.to_thread(server_folders.forget, state.settings, name)  # every folder's copy
     return Response(status_code=204)
 
 

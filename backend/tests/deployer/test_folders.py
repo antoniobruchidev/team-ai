@@ -11,7 +11,7 @@ import pytest
 
 from app.config import Settings
 from app.deployer import servers
-from app.deployer.folders import ServerFolders, snapshot_dir
+from app.deployer.folders import ServerFolders, current_version, forget, snapshot_dir
 from app.deployer.transport import Result, TransportError
 from app.store.runs import RunStore
 
@@ -96,12 +96,19 @@ def _state_json(state) -> dict:
 
 
 def _files(state):
-    return snapshot_dir(state.settings, "srv", "content") / "files"
+    """The version state.json names (a path that does not exist when it names none)."""
+    snap = snapshot_dir(state.settings, "srv", "content")
+    return current_version(snap) or snap / "no-version"
+
+
+def _on_disk(state) -> list[str]:
+    snap = snapshot_dir(state.settings, "srv", "content")
+    return sorted(p.name for p in snap.iterdir()) if snap.is_dir() else []
 
 
 async def test_first_use_fetches_and_unpacks(state, fake_transport):
     await ServerFolders(state).ensure("srv", "content", 10**9)
-    assert (snapshot_dir(state.settings, "srv", "content") / "files" / "embargo.yaml").read_text() == "active: true\n"
+    assert (_files(state) / "embargo.yaml").read_text() == "active: true\n"
     assert fake_transport.requests[0] == {"path": "/srv/content", "cap": 10**9}
     st = _state_json(state)
     assert st["warning"] is None and st["fingerprint"]["bytes"] == 13
@@ -126,7 +133,7 @@ async def test_changed_fingerprint_replaces_the_copy(state, fake_transport):
     assert fake_transport.fetches == 2
     assert not (_files(state) / "old.txt").exists()
     assert (_files(state) / "embargo.yaml").read_text() == "active: false\n"
-    assert not (snapshot_dir(state.settings, "srv", "content") / "files.new").exists()
+    assert len(_on_disk(state)) == 3  # the new version, the one it replaced, state.json
 
 
 async def test_unreachable_keeps_the_copy_and_warns(state, fake_transport):
@@ -156,7 +163,7 @@ async def test_old_helper_says_run_setup_again(state, fake_transport):
     await folders.ensure("srv", "content", 10**9)
     assert "run its setup step again" in _state_json(state)["warning"]
     assert (_files(state) / "embargo.yaml").exists()
-    assert fake_transport.requests == fake_transport.requests[:2]  # nothing asked of an old helper
+    assert len(fake_transport.requests) == 2  # the first ensure's folderinfo and folderget only
 
 
 async def test_old_helper_with_no_copy_is_an_error(state, fake_transport):
@@ -204,7 +211,7 @@ async def test_archive_members_that_escape_are_refused(state, fake_transport, me
     await ServerFolders(state).ensure("srv", "content", 10**9)
     snap = snapshot_dir(state.settings, "srv", "content")
     assert "is not allowed" in _state_json(state)["error"]
-    assert not _files(state).exists() and not (snap / "files.new").exists()
+    assert not _files(state).exists()
     assert not (state.settings.data_dir / "server-folders" / "x").exists()
     assert sorted(p.name for p in snap.iterdir()) == ["state.json"]
 
@@ -228,6 +235,7 @@ async def test_a_fetch_failing_midway_keeps_the_old_copy(state, fake_transport):
     folders = ServerFolders(state)
     await folders.ensure("srv", "content", 10**9)
     before = _state_json(state)
+    kept = before["version"]
     fake_transport.files = {"embargo.yaml": b"active: false\n"}
     fake_transport.info = {**fake_transport.info, "newest": 200.0}
     fake_transport.fail_midway = True
@@ -236,13 +244,13 @@ async def test_a_fetch_failing_midway_keeps_the_old_copy(state, fake_transport):
     after = _state_json(state)
     assert after["warning"].startswith("server srv could not be reached: using the copy of ")
     assert {**after, "warning": None} == before
-    snap = snapshot_dir(state.settings, "srv", "content")
-    assert sorted(p.name for p in snap.iterdir()) == ["files", "state.json"]
+    assert _on_disk(state) == ["state.json", kept]
 
 
 async def test_an_archive_cut_at_a_member_boundary_is_a_transport_failure(state, fake_transport):
     folders = ServerFolders(state)
     await folders.ensure("srv", "content", 10**9)
+    kept = _state_json(state)["version"]
     fake_transport.files = {"a.txt": b"a" * 600, "b.txt": b"b"}
     fake_transport.info = {**fake_transport.info, "newest": 200.0}
     fake_transport.cut = 512 + 1024  # a.txt's header and its two data blocks: no b.txt, no end blocks
@@ -250,8 +258,7 @@ async def test_an_archive_cut_at_a_member_boundary_is_a_transport_failure(state,
     assert (_files(state) / "embargo.yaml").read_text() == "active: true\n"
     assert not (_files(state) / "a.txt").exists()
     assert _state_json(state)["warning"].startswith("server srv could not be reached")
-    snap = snapshot_dir(state.settings, "srv", "content")
-    assert sorted(p.name for p in snap.iterdir()) == ["files", "state.json"]
+    assert _on_disk(state) == ["state.json", kept]
 
 
 async def test_an_archive_cut_with_no_copy_is_an_error(state, fake_transport):
@@ -259,3 +266,75 @@ async def test_an_archive_cut_with_no_copy_is_an_error(state, fake_transport):
     await ServerFolders(state).ensure("srv", "content", 10**9)
     assert _state_json(state)["error"] == "server srv could not be reached: the folder's archive ended early"
     assert not _files(state).exists()
+
+
+@pytest.mark.parametrize("cut", [512 + 512, 512 + 1024])  # inside a.txt's data, on a 512-byte boundary
+async def test_an_archive_cut_inside_a_member_is_a_transport_failure(state, fake_transport, cut):
+    folders = ServerFolders(state)
+    await folders.ensure("srv", "content", 10**9)
+    kept = _state_json(state)["version"]
+    fake_transport.files = {"a.txt": b"a" * 1500}
+    fake_transport.info = {**fake_transport.info, "newest": 200.0}
+    fake_transport.cut = cut
+    await folders.ensure("srv", "content", 10**9)
+    assert (_files(state) / "embargo.yaml").read_text() == "active: true\n"
+    assert _state_json(state)["warning"].startswith("server srv could not be reached")
+    assert _on_disk(state) == ["state.json", kept]  # nothing was unpacked
+
+
+async def test_a_refresh_leaves_the_previous_version_readable(state, fake_transport):
+    folders = ServerFolders(state)
+    await folders.ensure("srv", "content", 10**9)
+    first = _files(state)  # what a node mounted before the refresh
+    fake_transport.files = {"embargo.yaml": b"active: false\n"}
+    fake_transport.info = {**fake_transport.info, "newest": 200.0}
+    await folders.ensure("srv", "content", 10**9)
+    assert _files(state) != first
+    assert (first / "embargo.yaml").read_text() == "active: true\n"
+    assert (_files(state) / "embargo.yaml").read_text() == "active: false\n"
+    assert _state_json(state)["previous"] == first.name
+
+
+async def test_a_second_refresh_removes_the_oldest(state, fake_transport):
+    folders = ServerFolders(state)
+    await folders.ensure("srv", "content", 10**9)
+    first = _files(state)
+    for newest in (200.0, 300.0):
+        fake_transport.info = {**fake_transport.info, "newest": newest}
+        await folders.ensure("srv", "content", 10**9)
+    st = _state_json(state)
+    assert not first.exists()
+    assert _on_disk(state) == sorted([st["previous"], st["version"], "state.json"])
+    assert st["previous"] < st["version"]
+
+
+async def test_a_crashed_refresh_is_cleaned_at_the_next_ensure(state, fake_transport):
+    folders = ServerFolders(state)
+    await folders.ensure("srv", "content", 10**9)
+    snap = snapshot_dir(state.settings, "srv", "content")
+    (snap / "fetch.tar").write_bytes(b"half")
+    (snap / "v-99999999999999999999").mkdir()
+    (snap / "v-99999999999999999999" / "half.txt").write_text("x")
+    await folders.ensure("srv", "content", 10**9)  # same fingerprint: nothing fetched
+    assert _on_disk(state) == ["state.json", _state_json(state)["version"]]
+
+
+async def test_a_name_collision_in_the_archive_is_a_refused_archive(state, fake_transport):
+    clash = tarfile.TarInfo("embargo.yaml/inner")
+    clash.size = 1
+    fake_transport.extra = (clash,)
+    await ServerFolders(state).ensure("srv", "content", 10**9)
+    assert "collides with another" in _state_json(state)["error"]
+    assert _on_disk(state) == ["state.json"]
+
+
+async def test_forget_removes_the_copy(state, fake_transport):
+    folders = ServerFolders(state)
+    await folders.ensure("srv", "content", 10**9)
+    forget(state.settings, "srv", "content")
+    assert _state_json(state) == {"error": "server srv has no folder content"}
+    assert _on_disk(state) == ["state.json"]
+    await folders.ensure("srv", "content", 10**9)  # still listed: fetched again
+    forget(state.settings, "srv")
+    assert _on_disk(state) == ["state.json"] and "error" in _state_json(state)
+    forget(state.settings, "srv", "../x")  # not a folder name: nothing happens

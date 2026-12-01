@@ -1,6 +1,9 @@
 """A Storage on a deploy server's folder runs on the canvas against a local snapshot of it.
 
-The snapshot lives in `snapshot_dir`: `files/` (the content) and `state.json`. Before a run,
+The snapshot lives in `snapshot_dir`: one folder per fetched version, `v-<n>/`, and `state.json`,
+which names the current one in "version". Writing `state.json` (atomically) is the swap: a mount
+taken before a refresh keeps its version through that refresh, since only the current version and
+the one it replaced are kept; no version that may be mounted is ever renamed. Before a run,
 `ServerFolders.ensure` asks the server's helper for the folder's fingerprint and fetches it again
 only when it changed. An unreachable server, or one whose helper is too old to send folders, keeps
 the last copy with a warning; a folder no longer listed, a helper's refusal or a refused archive
@@ -35,6 +38,8 @@ INFO_TIMEOUT_S = 120
 STATE = "state.json"
 _FOLDER_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")  # FolderEntry's slug; always fullmatch
 _CHUNK = 1024 * 1024
+_VERSION = re.compile(r"v-[0-9]+")  # always fullmatch
+ARCHIVE = "fetch.tar"  # the archive being fetched, beside the versions
 
 
 class _Refused(Exception):
@@ -81,6 +86,56 @@ def _write_state(snap: Path, data: dict) -> None:
     os.replace(tmp, snap / STATE)
 
 
+def current_version(snap: Path, state: dict | None = None) -> Path | None:
+    """The version folder `state.json` names, when it names one that exists as a real folder."""
+    state = read_state(snap) if state is None else state
+    name = state.get("version")
+    if "error" in state or not isinstance(name, str) or not _VERSION.fullmatch(name):
+        return None
+    path = snap / name
+    return path if path.is_dir() and not path.is_symlink() else None
+
+
+def _versions(snap: Path) -> list[str]:
+    try:
+        return [p.name for p in snap.iterdir() if _VERSION.fullmatch(p.name)]
+    except OSError:
+        return []
+
+
+def _clean(snap: Path, keep: set[str]) -> None:
+    """Remove every version folder but `keep`, and a leftover archive."""
+    for name in _versions(snap):
+        if name not in keep:
+            shutil.rmtree(snap / name, ignore_errors=True)
+    (snap / ARCHIVE).unlink(missing_ok=True)
+
+
+def _remove_copy(snap: Path, error: str) -> None:
+    """The error state first, so nothing mounts a version any more; then the versions."""
+    _write_state(snap, {"error": error})
+    _clean(snap, set())
+
+
+def forget(settings: Settings, server: str, folder: str | None = None) -> None:
+    """Remove the copy of `server`'s `folder` (every folder when None): the owner unlisted it,
+    changed its path or deleted the server, and a stale copy must not keep being used."""
+    try:
+        base = snapshot_dir(settings, server, folder or "x").parent
+    except ValueError:
+        return
+    if folder is not None:
+        snaps = [base / folder]
+    else:
+        try:
+            snaps = [p for p in base.iterdir() if _FOLDER_NAME.fullmatch(p.name) and p.is_dir()]
+        except OSError:
+            return
+    for snap in snaps:
+        if snap.is_dir():
+            _remove_copy(snap, f"server {server} has no folder {snap.name}")
+
+
 def _age(fetched_at: object) -> str:
     if not isinstance(fetched_at, (int, float)):
         return "an unknown time"
@@ -95,49 +150,82 @@ def _member_parts(m: tarfile.TarInfo) -> tuple[str, ...]:
     return path.parts
 
 
+def _members(tar: tarfile.TarFile, archive: Path, cap_bytes: int) -> list[tarfile.TarInfo]:
+    """Every member, read and checked before anything is written: names allowed, sizes within
+    the cap, and the end-of-archive marker after the last one."""
+    try:
+        members = tar.getmembers()  # seeks past each member's data: a cut anywhere shows here
+    except EOFError:
+        raise _Incomplete() from None
+    except tarfile.ReadError as exc:
+        if "unexpected end of data" in str(exc):
+            raise _Incomplete() from None
+        raise _Refused(f"the folder's archive cannot be read: {exc}") from None
+    except tarfile.TarError as exc:
+        raise _Refused(f"the folder's archive cannot be read: {exc}") from None
+    if not _ends_complete(archive, tar.offset):  # tarfile stops quietly at a member's end
+        raise _Incomplete()
+    total = 0
+    for m in members:
+        _member_parts(m)
+        if m.isreg():
+            total += m.size
+            if total > cap_bytes:
+                raise _Refused(f"the folder is over its cap of {cap_bytes} bytes")
+    return members
+
+
 def unpack(archive: Path, dest: Path, cap_bytes: int) -> None:
-    """Unpack the uncompressed tar `archive` into the new folder `dest`, member by member: files
-    0644, folders 0755, nothing else. _Refused on a member not allowed or past `cap_bytes`,
-    _Incomplete when it has no end-of-archive marker; the caller removes `dest` then."""
+    """Unpack the uncompressed tar `archive` into the new folder `dest`: files 0644, folders 0755,
+    nothing else. Every header is checked first (_Incomplete for a cut archive, _Refused for a
+    member not allowed or past `cap_bytes`), so nothing is written for an archive refused; the
+    bytes written are counted against the cap too. The caller removes `dest` on any failure."""
     size = archive.stat().st_size
     if size % tarfile.BLOCKSIZE or size < 2 * tarfile.BLOCKSIZE:
         raise _Incomplete()
-    dest.mkdir(mode=0o755)
-    total = 0
     try:
         tar = tarfile.open(archive, mode="r:")
-    except (tarfile.TarError, OSError) as exc:
+    except tarfile.ReadError as exc:
+        if "unexpected end of data" in str(exc):
+            raise _Incomplete() from None
+        raise _Refused(f"the folder's archive cannot be read: {exc}") from None
+    except tarfile.TarError as exc:
         raise _Refused(f"the folder's archive cannot be read: {exc}") from None
     with tar:
-        try:
-            for m in tar:
-                parts = _member_parts(m)
-                if not parts:
-                    continue  # "." or "./": the folder itself
-                target = dest.joinpath(*parts)
-                # dest is new and only ever gets real folders: no link can sit on the way.
-                target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-                if m.isdir():
-                    target.mkdir(mode=0o755, exist_ok=True)
-                    os.chmod(target, 0o755, follow_symlinks=False)
-                    continue
-                if total + m.size > cap_bytes:
-                    raise _Refused(f"the folder is over its cap of {cap_bytes} bytes")
-                src = tar.extractfile(m)
-                fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
-                with os.fdopen(fd, "wb") as out, src:
-                    os.fchmod(out.fileno(), 0o644)
-                    while chunk := src.read(_CHUNK):
-                        total += len(chunk)
-                        if total > cap_bytes:
-                            raise _Refused(f"the folder is over its cap of {cap_bytes} bytes")
-                        out.write(chunk)
-            if not _ends_complete(archive, tar.offset):  # tarfile stops quietly at a member's end
-                raise _Incomplete()
-        except (tarfile.TarError, EOFError) as exc:
-            raise _Refused(f"the folder's archive cannot be read: {exc}") from None
-        except FileExistsError:
-            raise _Refused("the folder's archive is refused: it names a file twice") from None
+        members = _members(tar, archive, cap_bytes)
+        dest.mkdir(mode=0o755)
+        total = 0
+        for m in members:
+            parts = _member_parts(m)
+            if not parts:
+                continue  # "." or "./": the folder itself
+            target = dest.joinpath(*parts)
+            try:
+                total = _write_member(tar, m, target, total, cap_bytes)
+            except (FileExistsError, NotADirectoryError, IsADirectoryError):
+                raise _Refused(f"the folder's archive is refused: member {m.name!r} "
+                               "collides with another") from None
+            except (tarfile.TarError, EOFError) as exc:
+                raise _Refused(f"the folder's archive cannot be read: {exc}") from None
+
+
+def _write_member(tar: tarfile.TarFile, m: tarfile.TarInfo, target: Path, total: int, cap_bytes: int) -> int:
+    # dest is new and only ever gets real folders: no link can sit on the way.
+    target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    if m.isdir():
+        target.mkdir(mode=0o755, exist_ok=True)
+        os.chmod(target, 0o755, follow_symlinks=False)
+        return total
+    src = tar.extractfile(m)
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+    with os.fdopen(fd, "wb") as out, src:
+        os.fchmod(out.fileno(), 0o644)
+        while chunk := src.read(_CHUNK):
+            total += len(chunk)
+            if total > cap_bytes:
+                raise _Refused(f"the folder is over its cap of {cap_bytes} bytes")
+            out.write(chunk)
+    return total
 
 
 class ServerFolders:
@@ -157,12 +245,16 @@ class ServerFolders:
         lock = self._locks.setdefault((server, folder), asyncio.Lock())
         async with lock:
             try:
+                if snap.is_dir():  # what a crashed refresh left: its archive, a half-made version
+                    state = read_state(snap)
+                    await asyncio.to_thread(_clean, snap, {v for v in (state.get("version"), state.get("previous"))
+                                                           if isinstance(v, str)})
                 await self._ensure(snap, server, folder, cap_bytes)
             except _Refused as exc:
-                await asyncio.to_thread(self._remove, snap, str(exc))
+                await asyncio.to_thread(_remove_copy, snap, str(exc))
             except OSError as exc:  # this machine's disk: the copy may be half-made
                 log.warning("server folder %s/%s: %s", server, folder, exc)
-                await asyncio.to_thread(self._remove, snap, f"server {server}: folder {folder} could not "
+                await asyncio.to_thread(_remove_copy, snap, f"server {server}: folder {folder} could not "
                                                             f"be stored here: {exc.strerror or exc}")
 
     async def _ensure(self, snap: Path, server: str, folder: str, cap_bytes: int) -> None:
@@ -195,12 +287,12 @@ class ServerFolders:
             raise _Refused(f"server {server}: {exc}") from None
         fingerprint = {"path": entry["path"], **info}
         current = read_state(snap)
-        if current.get("fingerprint") == fingerprint and (snap / "files").is_dir():
+        if current.get("fingerprint") == fingerprint and current_version(snap, current) is not None:
             if current.get("warning") is not None:
                 _write_state(snap, {**current, "warning": None})
             return
         snap.mkdir(parents=True, exist_ok=True)
-        archive = snap / "files.tar"
+        archive = snap / ARCHIVE
         try:
             try:
                 await t.fetch(["folderget"], request, archive, cap_bytes)
@@ -211,7 +303,7 @@ class ServerFolders:
                 self._keep(snap, f"{unreachable}: {exc}", lambda age: f"{unreachable}: using the copy of {age}")
                 return
             try:
-                await asyncio.to_thread(self._replace, snap, archive, cap_bytes, server, fingerprint)
+                await asyncio.to_thread(self._refresh, snap, archive, cap_bytes, server, fingerprint)
             except _Incomplete:
                 self._keep(snap, f"{unreachable}: the folder's archive ended early",
                            lambda age: f"{unreachable}: using the copy of {age}")
@@ -227,16 +319,19 @@ class ServerFolders:
     def _keep(snap: Path, error: str, warning) -> None:
         """The copy stays with a warning; with no copy, the error."""
         current = read_state(snap)
-        if (snap / "files").is_dir() and "error" not in current:
+        if current_version(snap, current) is not None:
             _write_state(snap, {**current, "warning": warning(_age(current.get("fetched_at")))})
         else:
             _write_state(snap, {"error": error})
 
     @staticmethod
-    def _replace(snap: Path, archive: Path, cap_bytes: int, server: str, fingerprint: dict) -> None:
-        new, old, files = snap / "files.new", snap / "files.old", snap / "files"
-        for leftover in (new, old):
-            shutil.rmtree(leftover, ignore_errors=True)
+    def _refresh(snap: Path, archive: Path, cap_bytes: int, server: str, fingerprint: dict) -> None:
+        """Unpack into a new version, name it in `state.json`, then keep only it and the one it
+        replaced."""
+        state = read_state(snap)
+        old = current_version(snap, state)
+        n = max([time.time_ns(), *(int(v[2:]) + 1 for v in _versions(snap))])
+        new = snap / f"v-{n}"
         try:
             unpack(archive, new, cap_bytes)
         except _Refused as exc:
@@ -245,15 +340,7 @@ class ServerFolders:
         except BaseException:  # _Incomplete too: the old copy stays
             shutil.rmtree(new, ignore_errors=True)
             raise
-        if files.exists():
-            os.rename(files, old)
-        os.rename(new, files)
-        shutil.rmtree(old, ignore_errors=True)
-        _write_state(snap, {"fingerprint": fingerprint, "fetched_at": time.time(), "warning": None})
-
-    @staticmethod
-    def _remove(snap: Path, error: str) -> None:
-        for name in ("files", "files.new", "files.old"):
-            shutil.rmtree(snap / name, ignore_errors=True)
-        (snap / "files.tar").unlink(missing_ok=True)
-        _write_state(snap, {"error": error})
+        previous = old.name if old is not None else None
+        _write_state(snap, {"fingerprint": fingerprint, "fetched_at": time.time(), "warning": None,
+                            "version": new.name, "previous": previous})
+        _clean(snap, {new.name} | ({previous} if previous else set()))

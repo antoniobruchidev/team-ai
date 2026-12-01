@@ -1067,6 +1067,7 @@ class RunManager:
         live = self._get(run_id)
         unpacked = unpack(workflow, live.registry)
         packed, workflow = workflow, unpacked.workflow
+        await self._ensure_server_folders(workflow, live.registry)  # before the edit takes effect, as start does
         try:
             live.scheduler.apply(workflow)
         except RuntimeError:  # finished between the lookup and the apply
