@@ -735,8 +735,10 @@ class RunManager:
         return record
 
     async def _ensure_server_folders(self, workflow: Workflow, registry: Registry) -> None:
-        """Each server folder a Storage node names brought up to date, once per (server, folder),
-        with the largest cap among its nodes. What could not be is in its state; wire_mount says."""
+        """Each server folder an approved Storage node names brought up to date, once per
+        (server, folder), with the largest cap among its approved nodes. A Storage the owner has
+        not approved is never fetched (its mount is refused by the gate anyway). What could not be
+        is in its state; wire_mount says."""
         if self.server_folders is None:
             return
         caps: dict[tuple[str, str], int] = {}
@@ -745,8 +747,11 @@ class RunManager:
                 continue
             try:
                 cfg = registry.parse_config("storage", n.config)
+                texts = registry.get(n.type).code_texts(cfg)
             except Exception:  # noqa: BLE001 - a bad config fails at the node, as before
                 continue
+            if self.code_gate is None or not all(self.code_gate.is_approved(t) for t in texts):
+                continue  # fails closed: nothing is copied before the owner approves it
             if cfg.kind == "server":
                 key = (cfg.server, cfg.folder)
                 caps[key] = max(caps.get(key, 0), int(cfg.cap_gb * 1024 ** 3))

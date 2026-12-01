@@ -472,8 +472,51 @@ async def test_an_apply_brings_its_server_folders_up_to_date_first(manager, sett
     rec = await manager.start(wf())
     assert manager.server_folders.calls == []
     edited = wf([Node(id="s9", type="storage", config={"kind": "server", "server": "srv", "folder": "c"})])
+    await _approve(manager, edited)
     await manager.apply(rec.id, edited, "operator")
     assert manager.server_folders.calls == [("srv", "c", 10 * GB)]
+    release.write_text("go")
+    for _ in range(2000):
+        if not manager.is_live(rec.id):
+            break
+        await asyncio.sleep(0.01)
+
+
+async def test_an_unapproved_server_storage_is_never_fetched(manager, settings, sb):
+    manager.server_folders = FakeServerFolders(settings)
+    wf = _server_wf()  # nothing approved: neither Storage may be copied here
+    await _failures(manager, wf)
+    assert manager.server_folders.calls == []
+
+
+async def test_only_the_approved_server_storages_are_fetched_with_their_caps(manager, settings, sb):
+    manager.server_folders = FakeServerFolders(settings)
+    wf = _server_wf()
+    await _approve(manager, wf)
+    raised = wf.model_copy(deep=True)
+    raised.nodes[-1].config["cap_gb"] = 50  # the Operator raises s2's cap: not approved
+    raised.nodes.append(Node(id="s3", type="storage", config={"kind": "server", "server": "srv", "folder": "other"}))
+    await _failures(manager, raised)
+    assert manager.server_folders.calls == [("srv", "c", 1 * GB)]  # s1's approved cap; s2 and s3 skipped
+
+
+async def test_an_apply_never_fetches_an_unapproved_server_storage(manager, settings, sb, tmp_path):
+    release = tmp_path / "release"
+    slow = (f"import os, time\nwhile not os.path.exists({str(release)!r}):\n    time.sleep(0.02)\n"
+            "result = 1")
+    base = Workflow(
+        name="T", slug="t",
+        nodes=[Node(id="slow", type="python_code", config={"code": slow, "inputs": []}),
+               Node(id="goal", type="goal", config={"objective": "o"})],
+        edges=[Edge(id="e2", source="slow", source_port="result", target="goal", target_port="result")],
+    )
+    manager.server_folders = FakeServerFolders(settings)
+    await _approve(manager, base)
+    rec = await manager.start(base)
+    edited = base.model_copy(deep=True)
+    edited.nodes.append(Node(id="s9", type="storage", config={"kind": "server", "server": "srv", "folder": "c"}))
+    await manager.apply(rec.id, edited, "operator")
+    assert manager.server_folders.calls == []
     release.write_text("go")
     for _ in range(2000):
         if not manager.is_live(rec.id):

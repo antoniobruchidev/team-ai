@@ -249,3 +249,63 @@ def test_a_storage_that_holds_a_containers_data_is_refused_and_no_folder_is_made
                         code_gate=_approved(registry, wf), scratch_root=tmp_path / "scratch", title="X",
                         volumes=record)
     assert not (settings.data_dir / "storage" / "t" / "s1").exists()
+
+
+# --- a Storage on a server folder ----------------------------------------------
+
+
+def _server_wf(**over):
+    return _wf({"kind": "server", "server": "srv", "folder": "c", "cap_gb": 2, **over})
+
+
+def _snapshot(settings, version="v-1"):
+    import json
+
+    from app.deployer.folders import snapshot_dir
+    snap = snapshot_dir(settings, "srv", "c")
+    (snap / version).mkdir(parents=True)
+    (snap / version / "embargo.yaml").write_text("active: true\n")
+    (snap / "state.json").write_text(json.dumps({"fingerprint": {}, "fetched_at": 1.0, "warning": None,
+                                                 "version": version}))
+    return snap / version
+
+
+def test_a_named_server_storage_reads_its_copy_read_only(registry, settings, tmp_path):
+    files = _snapshot(settings)
+    wf = _server_wf()
+    mounts, reads = _resolve(_spec("media"), {"media": "s1"}, wf, registry, settings,
+                             _approved(registry, wf), tmp_path)
+    assert mounts == [StorageMount("media", files.resolve(), "/storage/media", False, 2 * GB, "server",
+                                   storage_id="s1")]
+    assert reads == [StorageRead(port="media", storage_id="s1", title="Photos", kind="server")]
+
+
+def test_a_server_storage_never_fetched_says_to_run_the_workflow_first(registry, settings, tmp_path):
+    wf = _server_wf()
+    with pytest.raises(TestError, match="^storage media: server srv has no copy of folder c yet: "
+                                        "run the workflow once first$"):
+        _resolve(_spec("media"), {"media": "s1"}, wf, registry, settings, _approved(registry, wf), tmp_path)
+
+
+class Folders:
+    def __init__(self, settings):
+        self.settings = settings
+        self.calls = []
+
+    async def ensure(self, server, folder, cap):
+        self.calls.append((server, folder, cap))
+        _snapshot(self.settings)
+
+
+async def test_ensure_fetches_only_the_approved_named_server_storages(registry, settings, tmp_path):
+    from app.library.test_storage import ensure_server_folders
+    wf = _server_wf()
+    wf.nodes.append(Node(id="s2", type="storage", config={"kind": "server", "server": "srv", "folder": "d"}))
+    wf.nodes.append(Node(id="s3", type="storage", config={"kind": "server", "server": "srv", "folder": "e"}))
+    gate = _approved(registry, wf)
+    wf.nodes[2].config["cap_gb"] = 50  # s3 changed after approval
+    folders = Folders(settings)
+    await ensure_server_folders({"media": "s1", "other": "s3"}, wf, registry, gate, folders)
+    assert folders.calls == [("srv", "c", 2 * GB)]  # s2 is not named; s3 is not approved
+    await ensure_server_folders({"media": "s1"}, wf, registry, None, folders)
+    assert len(folders.calls) == 1  # no gate approves nothing

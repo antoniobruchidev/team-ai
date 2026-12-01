@@ -937,3 +937,35 @@ async def test_reading_the_card_makes_no_scratch_and_survives_any_error(w, tmp_p
     monkeypatch.setattr(w.tester, "_resolve_storage", boom)
     [read] = w.tester.storage_reads(SLUG, body)
     assert read["port"] == "media" and "disk on fire" in read["problem"]
+
+
+async def test_a_test_reading_a_server_storage_fetches_its_copy_first(w, tmp_path):
+    import json
+
+    from app.deployer.folders import snapshot_dir
+    from app.engine.graph import Node
+
+    node = Node(id="s1", type="storage", title="Embargo",
+                config={"kind": "server", "server": "srv", "folder": "c", "cap_gb": 1})
+    _storage(w, tmp_path, [node])
+    calls = []
+
+    class Folders:
+        async def ensure(self, server, folder, cap):
+            calls.append((server, folder, cap))
+            snap = snapshot_dir(w.manager.settings, server, folder)
+            (snap / "v-1").mkdir(parents=True, exist_ok=True)
+            (snap / "v-1" / "a.txt").write_text("hello")
+            (snap / "state.json").write_text(json.dumps({"fingerprint": {}, "version": "v-1"}))
+
+    w.manager.server_folders = Folders()
+    code = "y = open(inputs['media'] + '/a.txt').read()"
+    req = request(target={"spec": stored(code, ports=("media",)).model_dump()}, expected={"y": {"equals": "hello"}},
+                  storage={"media": "s1"})
+    started = await w.tester.submit(SLUG, req)
+    assert started["status"] == "waiting"
+    assert calls == [("srv", "c", 1024 ** 3)]
+    assert await w.tester.decide(started["id"], True, "telegram") is True
+    row = await done(w, started["id"])
+    assert row["status"] == "passed", row["error"]
+    assert len(calls) == 2  # brought up to date again when it starts
