@@ -593,6 +593,10 @@ async def test_a_failed_row_write_is_retried_then_logged(env, monkeypatch, caplo
 
 # ------------------------------------------------------------------------------------------ update
 
+SETTINGS = {"listen": ["127.0.0.1:7450"], "heartbeat_s": 300,  # the whole file, as the deploy wrote it
+            "teamai": {"url": "http://teamai.example:7440", "instance": "box-app"}, "agents": None}
+
+
 async def _deployed(env, **kw):
     await _build(env, _manifest(**kw.pop("v1", {})))
     row = await _deploy(env, **kw)
@@ -610,7 +614,7 @@ async def test_update_moves_instance_and_prunes(env):
     await env.deployer.settle()
     assert env.host.verbs() == ["info", "status", "install", "settings", "switch", "prune"]  # info: update_plan's
     assert env.host.calls[2][0] == ["install", "app", "2"] and env.host.calls[5][0] == ["prune", "app", "2"]
-    assert _settings_body(env) == {"provider_keys": {"anthropic": "ak-test-1"}}
+    assert _settings_body(env) == {"settings": SETTINGS, "provider_keys": {"anthropic": "ak-test-1"}}
     instance = await env.store.package_instance_get("box-app")
     assert instance["version"] == 2
     row = await env.store.deployment_get("box", "app")
@@ -630,7 +634,8 @@ async def test_update_rolls_back_without_heartbeat(env):
     env.host.beat = False
     await env.deployer.update(inp, {})
     await env.deployer.settle()
-    assert env.host.verbs() == ["info", "status", "install", "switch", "logs", "switch"]
+    assert env.host.verbs() == ["info", "status", "install", "settings", "switch", "logs", "settings", "switch"]
+    assert _settings_body(env, 1) == {"settings": SETTINGS}  # v1's, before the switch back
     assert env.host.calls[-1][0] == ["switch", "app", "1"] and env.host.pkgs["app"].current == 1
     instance = await env.store.package_instance_get("box-app")
     assert instance["version"] == 1
@@ -758,7 +763,8 @@ async def test_update_sends_a_renamed_webhook_its_secret(env):
     await _deployed(env)
     await _build(env, _manifest(2, webhook="app-renamed"))
     await _update(env, 2)
-    assert _settings_body(env) == {"hook_secrets": {"app-renamed": env.state.deploy_secrets.get("box/app")}}
+    assert _settings_body(env) == {"settings": SETTINGS,
+                                   "hook_secrets": {"app-renamed": env.state.deploy_secrets.get("box/app")}}
 
 
 # ---------------------------------------------------------------------------------- push, remove
@@ -770,7 +776,7 @@ async def test_push_sends_only_given_keys(env):
                             rotate_hook=False)
     await env.deployer.settle()
     assert env.host.verbs() == ["settings", "restart"]
-    assert _settings_body(env) == {"secrets": {"WEATHER_KEY": "new-weather-1"}}
+    assert _settings_body(env) == {"settings": SETTINGS, "secrets": {"WEATHER_KEY": "new-weather-1"}}
     assert env.state.deploy_secrets.get("box/app") == old_hook
     assert (await env.store.deployment_get("box", "app"))["state"] == "deployed"
     assert env.state.escalations.lines == [("app", "deploy box/app v1: done")]
@@ -1315,3 +1321,155 @@ async def test_a_push_unions_a_local_key(env):
                             rotate_hook=False)
     await env.deployer.settle()
     assert (await env.store.deployment_get("box", "app"))["local_keys"] == ["site-qdrant"]
+
+
+async def test_a_push_refuses_a_local_key_the_package_does_not_name(env):
+    await _deployed(env)
+    with pytest.raises(DeployRefused) as exc:
+        await env.deployer.push("box", "app", keys={"local:site-qdrant": LOCAL_KEY}, destinations=False,
+                                rotate_hook=False)
+    assert exc.value.problems == ["key local:site-qdrant: the package on box does not use it"]
+    assert env.host.calls == []
+    row = await env.store.deployment_get("box", "app")
+    assert row["state"] == "deployed" and row["local_keys"] == []
+
+
+# ------------------------------------------------------------------ the whole settings file
+
+NEW_ADDRESS = "127.0.0.1:6344"
+
+
+async def _move_service(env, address=NEW_ADDRESS, takes_key=False):
+    await env.store.deploy_server_service_put(
+        "box", {"id": "site-qdrant", "address": address, "takes_key": takes_key})
+
+
+async def test_update_sends_the_new_address(env):
+    await _with_service(env, takes_key=False)
+    await _deployed(env, v1={"local_services": ["site-qdrant"]})
+    await _move_service(env)
+    await _build(env, _manifest(2, local_services=["site-qdrant"]))
+    row = await _update(env, 2)
+    assert row["version"] == 2
+    body = _settings_body(env)
+    assert body["settings"]["local_services"]["site-qdrant"]["address"] == NEW_ADDRESS
+    assert body["settings"]["local_services_absent"] == []
+    assert body["settings"]["teamai"] == {"url": "http://teamai.example:7440", "instance": "box-app"}
+    assert body["settings"]["listen"] == [f"127.0.0.1:{row['port']}"]
+
+
+async def test_update_listens_on_the_tailnet_when_the_row_does(env):
+    env.host.answers["info"]["tailnet_ip"] = TAILNET_IP
+    row = await _deployed(env, listen_tailnet=True)
+    await _build(env, _manifest(2))
+    await _update(env, 2)
+    assert _settings_body(env)["settings"]["listen"] == [f"127.0.0.1:{row['port']}", f"{TAILNET_IP}:{row['port']}"]
+
+
+async def test_rollback_writes_the_old_versions_settings(env):
+    await _with_service(env, takes_key=False)
+    await _deployed(env)  # v1 names no service
+    await _build(env, _manifest(2, local_services=["site-qdrant"]))
+    env.host.beat = False
+    row = await _update(env, 2)
+    assert (row["version"], row["error"]) == (1, "v2 sent no heartbeat; rolled back to v1")
+    verbs = env.host.verbs()
+    assert verbs[-3:] == ["logs", "settings", "switch"] and env.host.calls[-1][0] == ["switch", "app", "1"]
+    assert "local_services" in _settings_body(env, 0)["settings"]
+    last = _settings_body(env, -1)
+    assert set(last) == {"settings"} and "local_services" not in last["settings"]
+
+
+async def test_rollback_leaves_out_a_service_the_server_no_longer_lists(env):
+    await _with_service(env, takes_key=False)
+    await _deployed(env, v1={"local_services": ["site-qdrant"]})
+    await _build(env, _manifest(2, local_services=["site-qdrant"]))
+    env.host.beat = False
+
+    async def drop_entry(verb, stdin):
+        if verb[2] == "2":
+            await env.store.deploy_server_service_delete("box", "site-qdrant")
+        return None
+
+    env.host.on["switch"] = drop_entry
+    row = await _update(env, 2)
+    assert row["version"] == 1
+    assert _settings_body(env, -1)["settings"]["local_services"] == {}
+
+
+async def test_a_rollback_whose_settings_fail_still_switches(env):
+    await _deployed(env)
+    await _build(env, _manifest(2))
+    env.host.beat = False
+    writes = 0
+
+    async def second_fails(verb, stdin):
+        nonlocal writes
+        writes += 1
+        return {"error": "disk full"} if writes == 2 else None
+
+    env.host.on["settings"] = second_fails
+    row = await _update(env, 2)
+    assert (row["state"], row["version"]) == ("deployed", 1)
+    assert row["error"] == "v2 sent no heartbeat; rolled back to v1; the old settings could not be written"
+    assert env.host.calls[-1][0] == ["switch", "app", "1"]
+
+
+async def test_push_rewrites_settings(env):
+    await _with_service(env, takes_key=False)
+    await _deployed(env, v1={"local_services": ["site-qdrant"]})
+    await _move_service(env)
+    await env.deployer.push("box", "app", keys={}, destinations=False, rotate_hook=False)
+    await env.deployer.settle()
+    assert env.host.verbs() == ["settings", "restart"]
+    body = _settings_body(env)
+    assert set(body) == {"settings"}
+    assert body["settings"]["local_services"] == {"site-qdrant": {"address": NEW_ADDRESS, "key": False}}
+
+
+async def _owner_service(env):
+    from app.services.catalog import ServiceCatalog
+    from app.store.secrets import SecretStore
+    local = env.tmp / "local.yaml"
+    local.write_text("local_services:\n  site-qdrant: {address: '127.0.0.1:6343', key: QDRANT_KEY}\n")
+    env.state.service_catalog = ServiceCatalog(env.tmp / "none.yaml", local)
+    env.state.secrets = SecretStore(env.tmp / "secrets.json")
+    env.state.secrets.set("QDRANT_KEY", LOCAL_KEY)
+
+
+async def test_local_deploy_copies_the_key_from_the_owners_store(env, caplog):
+    caplog.set_level(logging.DEBUG)
+    await _owner_service(env)
+    await _build(env, _manifest(local_services=["site-qdrant"]))
+    env.host.beat = False
+    env.host.answers["logs"] = {"lines": [f"connecting with {LOCAL_KEY}"]}
+    inp = await deploy_inputs(env.state, "local", "app", 1)
+    await env.deployer.deploy(inp, {"provider:openai": KEY}, None)
+    await env.deployer.settle()
+    body = _settings_body(env)
+    assert body["secrets"]["LOCAL_SERVICE_SITE_QDRANT"] == LOCAL_KEY
+    assert body["settings"]["local_services"] == {"site-qdrant": {"address": "127.0.0.1:6343", "key": True}}
+    row = await env.store.deployment_get("local", "app")
+    assert row["state"] == "failed" and row["log"] == ["connecting with [redacted]"]
+    assert LOCAL_KEY not in json.dumps(row) and LOCAL_KEY not in caplog.text
+    assert LOCAL_KEY not in repr(env.state.wake.sent) and LOCAL_KEY not in repr(env.state.escalations.lines)
+
+
+async def test_local_update_and_push_copy_the_key_from_the_owners_store(env):
+    await _owner_service(env)
+    await _build(env, _manifest(local_services=["site-qdrant"]))
+    inp = await deploy_inputs(env.state, "local", "app", 1)
+    await env.deployer.deploy(inp, {"provider:openai": KEY}, None)
+    await env.deployer.settle()
+    _forget(env)
+    env.state.secrets.set("QDRANT_KEY", "qd-key-rotated-1234")
+    await _build(env, _manifest(2, local_services=["site-qdrant"]))
+    inp, _, _ = await O.update_plan(env.state, "local", "app", 2)
+    await env.deployer.update(inp, {})
+    await env.deployer.settle()
+    assert (await env.store.deployment_get("local", "app"))["version"] == 2
+    assert _settings_body(env)["secrets"] == {"LOCAL_SERVICE_SITE_QDRANT": "qd-key-rotated-1234"}
+    _forget(env)
+    await env.deployer.push("local", "app", keys={}, destinations=False, rotate_hook=False)
+    await env.deployer.settle()
+    assert _settings_body(env)["secrets"] == {"LOCAL_SERVICE_SITE_QDRANT": "qd-key-rotated-1234"}

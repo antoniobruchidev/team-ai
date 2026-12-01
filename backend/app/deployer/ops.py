@@ -26,9 +26,11 @@ from collections.abc import Awaitable, Callable
 from urllib.parse import urlsplit
 
 from app.deployer import servers
+from app.deployer.entries import ServerView, local_view, server_view
 from app.deployer.inputs import (
     FIRST_PORT, LAST_PORT, DeployInputs, DeployRefused, deploy_inputs, running_keys, summary,
 )
+from app.deployer.package_settings import settings_file
 from app.deployer.remote.teamai_deploy import RUN_ID, SLUG
 from app.deployer.transport import HostKeyChanged, TransportError, clip, clip_lines, parse
 from app.nodes.builtin.operator import DEPLOY
@@ -258,6 +260,37 @@ async def _manifest(state, slug: str, version: int) -> dict:
     return record["manifest"] if record is not None else {}
 
 
+async def services_view(state, server: str, manifest: dict) -> ServerView:
+    """The services `manifest` names, as `server` lists them now (this machine: the owner's catalog)."""
+    if not manifest.get("local_services"):
+        return ServerView()
+    if server == servers.LOCAL:
+        return local_view(manifest, state.service_catalog)
+    return server_view(manifest, await state.run_store.deploy_server_services(server))
+
+
+async def local_keys_taken(state, server: str, manifest: dict) -> set[str]:
+    """The `local:<id>` key names a package running `manifest` on `server` takes: an id the manifest
+    names whose entry there takes a key."""
+    view = await services_view(state, server, manifest)
+    return {f"local:{sid}" for sid, entry in view.services.items() if entry["key"]}
+
+
+def _owner_keys(state, view: ServerView) -> dict[str, str]:
+    """This machine's view only: each service's key from the owner's store (under the catalog entry's
+    own key name), keyed by the name the package reads it by. A key the owner has not stored is left
+    out (deploy_inputs refuses that deploy)."""
+    out: dict[str, str] = {}
+    for sid, entry in view.services.items():
+        info = state.service_catalog.find_local(sid) if entry["key"] else None
+        if info is None or info.key is None:
+            continue
+        value = state.secrets.get_many([info.key]).get(info.key)
+        if value:
+            out[local_key_name(sid)] = value
+    return out
+
+
 class Deployer:
     def __init__(self, state, *, clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -390,6 +423,46 @@ class Deployer:
         if "destinations" in body:  # landed: a rotated TeamAI webhook's grace ends where its new secret went
             self.state.webhook_secrets.landed(f"{server}/{slug}", _hooks_sent(body["destinations"]))
 
+    async def _info_for(self, t, server: str, row: dict, scrub: _Scrub) -> dict:
+        """The server's `info` when the settings need it (the row listens on the tailnet), else {}."""
+        return await self._call(t, server, ["info"], scrub) if row.get("listen_tailnet") else {}
+
+    async def _settings_for(self, server: str, slug: str, row: dict, manifest: dict, info: dict) -> dict:
+        """The whole settings.json for the version whose `manifest` is given, with the services as
+        `server` lists them now. `row`: the deployment's port, listen_tailnet, instance and agents;
+        `info`: the server's `info` answer, read for its tailnet address when the row listens there."""
+        port = row["port"]
+        listen = [f"127.0.0.1:{port}"]
+        if row.get("listen_tailnet"):
+            ip = (info or {}).get("tailnet_ip")
+            if not ip:
+                raise _Failed("the server has no tailnet address to listen on")
+            listen.append(_hostport(ip, port))
+        return settings_file(listen=listen, teamai_url=await self._teamai_url(server), instance=row["instance"],
+                             agents=row.get("agents"), manifest=manifest,
+                             view=await services_view(self.state, server, manifest))
+
+    async def _owner_keys(self, server: str, manifest: dict, scrub: _Scrub) -> dict[str, str]:
+        """This machine's service keys for `manifest`, from the owner's store, already in `scrub`."""
+        if server != servers.LOCAL or not manifest.get("local_services"):
+            return {}
+        keys = _owner_keys(self.state, await services_view(self.state, server, manifest))
+        scrub.add(*keys.values())
+        return keys
+
+    async def _write_settings_of(self, t, row: dict, manifest: dict, scrub: _Scrub) -> bool:
+        """Best effort: the settings file for `manifest`, alone (keys stay on the server). False when it
+        was not written; the caller goes on regardless."""
+        server, slug = row["server"], row["slug"]
+        try:
+            info = await self._info_for(t, server, row, scrub)
+            await self._settings(t, server, slug, {
+                "settings": await self._settings_for(server, slug, row, manifest, info)}, scrub)
+        except Exception as exc:  # noqa: BLE001 - a rollback goes on to its switch whatever this says
+            log.warning("deploy %s/%s: the settings were not written: %s", server, slug, scrub(str(exc)))
+            return False
+        return True
+
     async def _wait_beat(self, instance: str) -> bool:
         deadline = self.clock() + self.first_beat_s
         while True:
@@ -516,7 +589,7 @@ class Deployer:
             self._check_host(info, listen_tailnet)
             if fresh_port:
                 port = await self._recheck_port(server, slug, port, info)
-            teamai_url = await self._teamai_url(server)
+            await self._teamai_url(server)  # refused before anything is copied
 
             step = "copying"
             await self._step(server, slug, step)
@@ -535,13 +608,11 @@ class Deployer:
                 hook = secrets.token_urlsafe(32)
                 self.state.deploy_secrets.set(hook_key, hook)
             scrub.add(health, hook)
-            listen = [f"127.0.0.1:{port}"]
-            if listen_tailnet:
-                listen.append(_hostport(info["tailnet_ip"], port))
+            owner = await self._owner_keys(server, inp.manifest, scrub)
+            facts = {"port": port, "listen_tailnet": listen_tailnet, "instance": inp.instance, "agents": agents}
             await self._settings(t, server, slug, {
-                "settings": {"listen": listen, "heartbeat_s": 300,
-                             "teamai": {"url": teamai_url, "instance": inp.instance}, "agents": agents},
-                "secrets": {**secret_map, "TEAMAI_HEALTH": health},
+                "settings": await self._settings_for(server, slug, facts, inp.manifest, info),
+                "secrets": {**owner, **secret_map, "TEAMAI_HEALTH": health},
                 "hook_secrets": {inp.manifest.get("webhook") or slug: hook},
                 "destinations": inp.destinations,
                 "provider_keys": provider_map,
@@ -654,9 +725,11 @@ class Deployer:
 
             step = "writing settings"
             await self._step(server, slug, step)
-            body: dict = {}
-            if secret_map:
-                body["secrets"] = secret_map
+            info = await self._info_for(t, server, row, scrub)
+            owner = await self._owner_keys(server, inp.manifest, scrub)
+            body: dict = {"settings": await self._settings_for(server, slug, row, inp.manifest, info)}
+            if owner or secret_map:
+                body["secrets"] = {**owner, **secret_map}
             if provider_map:
                 body["provider_keys"] = provider_map
             if set(inp.manifest.get("destinations") or []) != set(running.get("destinations") or []):
@@ -666,8 +739,7 @@ class Deployer:
             hook = self.state.deploy_secrets.get(f"{server}/{slug}")
             if new_hook != old_hook and hook:  # a renamed webhook keeps the package's one secret
                 body["hook_secrets"] = {new_hook: hook}
-            if body:
-                await self._settings(t, server, slug, body, scrub)
+            await self._settings(t, server, slug, body, scrub)
             if local_sent:
                 await store.deployment_update(
                     server, slug, local_keys=sorted({*(row.get("local_keys") or []), *local_sent}))
@@ -684,15 +756,14 @@ class Deployer:
         except (_Failed, DeployRefused, TransportError) as exc:
             error = scrub(str(exc))
             if moved:
-                return await self._roll_back(t, server, slug, instance, new, old,
+                return await self._roll_back(t, row, new, old,
                                              f"v{new} failed at {step}: {error}; rolled back to v{old}", scrub)
             error = f"update to v{new}: {error}"
             await self._save(server, slug, state=row["state"], error=error,
                                           log=await self._logs(t, server, slug, scrub))
             return False, error, new
         if not beat:
-            return await self._roll_back(t, server, slug, instance, new, old,
-                                         f"v{new} sent no heartbeat; rolled back to v{old}", scrub)
+            return await self._roll_back(t, row, new, old, f"v{new} sent no heartbeat; rolled back to v{old}", scrub)
         # The beat came: the update has succeeded, whatever the clean-up says.
         error = None
         try:
@@ -703,14 +774,20 @@ class Deployer:
                                       previous=old, error=error, log=[], healthy_version=new)
         return True, error, new
 
-    async def _roll_back(self, t, server, slug, instance, new, old, error, scrub):
-        """Switch back to v`old` by number: the host's `previous` may name another version."""
+    async def _roll_back(self, t, row, new, old, error, scrub):
+        """Write v`old`'s settings (with the services the server lists now), then switch back to
+        v`old` by number: the host's `previous` may name another version."""
+        server, slug, instance = row["server"], row["slug"], row["instance"]
         store = self.state.run_store
         lines = await self._logs(t, server, slug, scrub)
+        note = ""
+        if not await self._write_settings_of(t, row, await _manifest(self.state, slug, old), scrub):
+            note = "; the old settings could not be written"
+        error += note
         try:
             await self._call(t, server, ["switch", slug, str(old)], scrub)
         except _Failed as exc:
-            error = f"v{new} did not start and the rollback to v{old} failed: {exc}"
+            error = f"v{new} did not start and the rollback to v{old} failed: {exc}{note}"
             await self._stop_quietly(t, server, slug, scrub)
             await self._save(server, slug, state="failed", error=error, log=lines)
             return False, error, new
@@ -726,6 +803,7 @@ class Deployer:
         secret_map, provider_map = _split_keys(keys)
         async with self._lock(server):
             await self._server_exists(server)
+            await self._uses_local_keys(server, slug, _local_ids(keys))
             row = await self._claim(server, slug, "pushing", allowed=("deployed", "stopped"))
         scrub = _Scrub([*secret_map.values(), *provider_map.values(),  # what it sends, as deploy does
                         *self._held_secrets(server, slug, row.get("instance"))])
@@ -736,6 +814,16 @@ class Deployer:
 
         self._spawn(server, slug, self._guard(server, slug, "push", row["version"], body, scrub))
 
+    async def _uses_local_keys(self, server: str, slug: str, ids: list[str]) -> None:
+        """A pushed `local:<id>` key is refused unless the running version's manifest names the id."""
+        row = await self.state.run_store.deployment_get(server, slug) if ids else None
+        if row is None:
+            return
+        named = set((await _manifest(self.state, slug, _ran(row))).get("local_services") or [])
+        unknown = [i for i in ids if i not in named]
+        if unknown:
+            raise DeployRefused([f"key local:{i}: the package on {server} does not use it" for i in unknown])
+
     async def _push(self, row, secret_map, provider_map, destinations, rotate_hook, scrub, local_sent=()):
         server, slug, n = row["server"], row["slug"], row["version"]
         store = self.state.run_store
@@ -743,9 +831,12 @@ class Deployer:
         try:
             t = await self._transport(server)
             await self._step(server, slug, "writing settings")
-            body: dict = {}
-            if secret_map:
-                body["secrets"] = secret_map
+            manifest = await _manifest(self.state, slug, n)
+            info = await self._info_for(t, server, row, scrub)
+            owner = await self._owner_keys(server, manifest, scrub)
+            body: dict = {"settings": await self._settings_for(server, slug, row, manifest, info)}
+            if owner or secret_map:
+                body["secrets"] = {**owner, **secret_map}
             if provider_map:
                 body["provider_keys"] = provider_map
             if destinations:
@@ -756,10 +847,8 @@ class Deployer:
             if rotate_hook:
                 hook = secrets.token_urlsafe(32)
                 scrub.add(hook)
-                manifest = await _manifest(self.state, slug, n)
                 body["hook_secrets"] = {manifest.get("webhook") or slug: hook}
-            if body:
-                await self._settings(t, server, slug, body, scrub)
+            await self._settings(t, server, slug, body, scrub)
             if local_sent:
                 await store.deployment_update(
                     server, slug, local_keys=sorted({*(row.get("local_keys") or []), *local_sent}))

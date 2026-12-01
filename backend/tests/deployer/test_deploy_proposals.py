@@ -624,3 +624,46 @@ def test_a_proposal_may_name_a_local_service_key():
     from app.deployer.proposals import KEY_NAME
     assert KEY_NAME.fullmatch("local:site-qdrant") and KEY_NAME.fullmatch("provider:openai")
     assert not KEY_NAME.fullmatch("local:") and not KEY_NAME.fullmatch("other:x")
+
+
+LOCAL_KEY = "qd-key-77aa1c2e9f"
+
+
+def _with_service(env, takes_key):
+    env.call(env.state.run_store.deploy_server_service_put, "box",
+             {"id": "site-qdrant", "address": "127.0.0.1:6343", "takes_key": takes_key})
+
+
+def test_a_push_may_name_the_key_of_a_service_the_package_uses(client, operator, env, rec):
+    _build_version(env, 2, local_services=["site-qdrant"])
+    _deployed(env, version=2)
+    _with_service(env, takes_key=True)
+    r = _propose(operator, "settings_push", server="box", keys=["local:site-qdrant"])
+    assert r.status_code == 201, r.text
+    r = client.post(f"/api/proposals/{r.json()['id']}/approve", json={"keys": {"local:site-qdrant": LOCAL_KEY}})
+    assert r.status_code == 200, r.text
+    assert rec.calls == [("push", "box", SLUG, {"local:site-qdrant": LOCAL_KEY}, False, False)]
+
+
+@pytest.mark.parametrize("named, takes_key", [(False, True), (True, False)])
+def test_a_push_of_a_service_key_the_package_does_not_take_is_refused(client, operator, env, rec,
+                                                                      named, takes_key):
+    _build_version(env, 2, local_services=["site-qdrant"] if named else [])
+    _deployed(env, version=2)
+    _with_service(env, takes_key=takes_key)
+    r = _propose(operator, "settings_push", server="box", keys=["local:site-qdrant"])
+    assert r.status_code == 422
+    assert "key local:site-qdrant: the package on box does not use it" in r.text
+    assert rec.calls == []
+
+
+def test_a_service_key_push_is_rechecked_at_approval(client, operator, env, rec):
+    _build_version(env, 2, local_services=["site-qdrant"])
+    _deployed(env, version=2)
+    _with_service(env, takes_key=True)
+    pid = _propose(operator, "settings_push", server="box", keys=["local:site-qdrant"]).json()["id"]
+    _with_service(env, takes_key=False)  # the server's entry no longer takes a key
+    r = client.post(f"/api/proposals/{pid}/approve", json={"keys": {"local:site-qdrant": LOCAL_KEY}})
+    assert r.status_code == 422
+    assert r.json()["detail"] == {"problems": ["key local:site-qdrant: the package on box does not use it"]}
+    assert rec.calls == []
