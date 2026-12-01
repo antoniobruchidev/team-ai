@@ -213,3 +213,30 @@ async def test_folders_round_trip_and_go_with_the_server(store):
     assert await store.deploy_server_folder_delete("srv", "a") is False
     await store.deploy_server_delete("srv")
     assert await store.deploy_server_folders("srv") == []
+
+
+async def test_a_newer_teamai_marks_connected_servers_set_up_before_it(store):
+    await store.deploy_server_put(_server("old", state="connected", helper=2))
+    await store.deploy_server_put(_server("current", state="connected", helper=3))
+    await store.deploy_server_put(_server("down", state="unreachable", helper=2))
+    await store.deploy_server_put(_server("fresh", state="new", helper=None))
+    assert await store.deploy_servers_setup_old(3) == 1
+    states = {s["name"]: s["state"] for s in await store.deploy_servers_list()}
+    assert states == {"old": "setup_old", "current": "connected", "down": "unreachable", "fresh": "new"}
+    assert await store.deploy_servers_setup_old(3) == 0
+
+
+def test_start_marks_a_server_set_up_for_an_older_teamai(settings):
+    from app.deployer.remote.teamai_deploy import HELPER_VERSION
+
+    async def seed():
+        s = RunStore(settings.data_dir / "runs.sqlite")
+        await s.open()
+        await s.deploy_server_put(_server("old", state="connected", helper=HELPER_VERSION - 1))
+        await s.deploy_server_put(_server("now", state="connected", helper=HELPER_VERSION))
+        await s.close()
+    asyncio.run(seed())
+    with TestClient(create_app(settings)) as c:
+        rows = c.portal.call(c.app.state.run_store.deploy_servers_list)
+    states = {s["name"]: s["state"] for s in rows}
+    assert states == {"old": "setup_old", "now": "connected"}

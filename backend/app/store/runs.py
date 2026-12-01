@@ -1423,6 +1423,15 @@ class RunStore:
         return cur.rowcount == 1
 
     @_serialized
+    async def deploy_servers_setup_old(self, helper: int) -> int:
+        """A server's state is stored when it is tested. After TeamAI's deploy command moved to
+        version `helper`, a server last seen connected with an older one needs its setup re-run."""
+        cur = await self.db.execute(
+            "UPDATE deploy_servers SET state = 'setup_old' WHERE state = 'connected' AND helper < ?", (helper,))
+        await self.db.commit()
+        return cur.rowcount
+
+    @_serialized
     async def deployments_interrupted(self) -> int:
         """Whatever was in flight when TeamAI stopped did not finish: it failed."""
         now = time.time()

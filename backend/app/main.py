@@ -19,6 +19,7 @@ from app.deployer.ops import Deployer
 from app.deployer.proposals import kinds as deploy_kinds
 from app.deployer.listener import ServerListener
 from app.deployer.settings import DeployerSettings, DeploySecrets
+from app.deployer.remote.teamai_deploy import HELPER_VERSION
 from app.deployer.transport import DeployKey
 from app.config import Settings, get_settings
 from app.devices import DeviceStore, PairCodes
@@ -135,6 +136,7 @@ async def lifespan(app: FastAPI):
     try:
         await run_store.mark_interrupted()
         await run_store.deployments_interrupted()
+        await run_store.deploy_servers_setup_old(HELPER_VERSION)  # states are stored: an upgrade re-judges them
         register_builtin(app.state.registry)
         for version in app.state.library.versions():
             try:
