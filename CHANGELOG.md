@@ -66,6 +66,7 @@ Notable changes to TeamAI, in plain language. The format follows
 - HARNESS_PUBLIC_URL sets the address Connect phone's link uses; opened at
   localhost without it, Connect phone asks for the address instead of drawing a
   QR code the phone can't open.
+- Settings → Deployed: each server lists the services it can reach. A workflow whose library nodes use local services can now be packaged; the deploy checks the server's list and asks for each service's key.
 
 ### Changed
 

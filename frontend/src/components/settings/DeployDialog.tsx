@@ -162,7 +162,7 @@ export function DeployDialog({
                 {needsAgents && <AgentsPicker idPrefix="deploy" providers={providers} models={models} value={agents} onChange={setAgents} />}
               </>
             )}
-            <KeyFields idPrefix="deploy" names={needed} keys={keys} onChange={setKeys} />
+            <KeyFields idPrefix="deploy" names={needed} keys={keys} onChange={setKeys} server={server} />
           </div>
           <div className="modal-col">
             {preview === null && slug ? (

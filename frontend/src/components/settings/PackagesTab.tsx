@@ -173,7 +173,15 @@ export function PackagesTab() {
           </div>
           {rows.map((b) => (
             <div key={b.version} className="settings-hint">
-              v{b.version} · revision {b.revision} · {when(b.built_at)} · {kb(b.size)} · {b.manifest.nodes?.length ?? 0} nodes{' '}
+              v{b.version} · revision {b.revision} · {when(b.built_at)} · {kb(b.size)} · {b.manifest.nodes?.length ?? 0} nodes
+              {!!b.manifest.left_out?.length && (
+                <>
+                  {' · '}
+                  <span title={b.manifest.left_out.join(', ')}>
+                    {b.manifest.left_out.length} Display {b.manifest.left_out.length === 1 ? 'node' : 'nodes'} left out
+                  </span>
+                </>
+              )}{' '}
               <a href={api.packageArchiveUrl(b.slug, b.version)} download>
                 Download
               </a>

@@ -4,6 +4,7 @@ import type { Deployment, DeployListener, DeployServer, PackageBuild } from '../
 import { AddServerWizard, login } from './AddServerWizard'
 import { DeployDialog } from './DeployDialog'
 import { PackageRow, isRunning } from './DeployedPackages'
+import { ServerEntries } from './ServerEntries'
 import { message } from './WebhooksTab'
 
 const LOCAL = 'local'
@@ -115,6 +116,7 @@ function ServerRow({
             </button>
           </div>
         )}
+        {server.services && <ServerEntries server={server} onChanged={() => void onChanged()} />}
         <div className="settings-edit deployed-form">
           <label htmlFor={urlId}>TeamAI's address for this server</label>
           <input

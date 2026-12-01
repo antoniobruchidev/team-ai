@@ -1521,3 +1521,10 @@ img.dw-clip { object-fit: contain; }
   .modal-wide { --modal-w: calc(100vw - 32px); }
   .settings-window { width: 100vw; height: 100dvh; max-width: none; max-height: none; border-radius: 0; border: none; }
 }
+
+/* Settings → Deployed: a server's services, and the service keys in a deploy approval. */
+.deployed-key-head { margin: 8px 0 2px; font-size: 12px; font-weight: 600; }
+.deployed-services { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 4px 0; }
+.deployed-service { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; min-width: 0; }
+.deployed-service-id { font-family: ui-monospace, monospace; font-size: 12px; overflow-wrap: anywhere; }
+.deployed-service .settings-hint { flex: 1 1 8em; overflow-wrap: anywhere; }

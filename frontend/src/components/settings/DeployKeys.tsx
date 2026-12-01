@@ -51,24 +51,39 @@ export function KeyFields({
   names,
   keys,
   onChange,
+  server,
 }: {
   idPrefix: string
   names: string[]
   keys: Record<string, string>
   onChange: (keys: Record<string, string>) => void
+  /** The target server: a `local:<id>` key is listed under "Service keys on <server>". */
+  server?: string
 }) {
+  const field = (name: string, label: string) => {
+    const id = `${idPrefix}-key-${name.replace(/[^A-Za-z0-9_-]/g, '_')}`
+    return (
+      <div key={name} className="deployed-key">
+        <label htmlFor={id}>{label}</label>
+        <SecretInput id={id} label={label} value={keys[name] ?? ''} onChange={(v) => onChange({ ...keys, [name]: v })} />
+        <div className="settings-hint">{KEY_HINT}</div>
+      </div>
+    )
+  }
+  const services = names.filter((n) => n.startsWith('local:'))
+  const others = names.filter((n) => !n.startsWith('local:'))
+  const headId = `${idPrefix}-service-keys`
   return (
     <>
-      {names.map((name) => {
-        const id = `${idPrefix}-key-${name.replace(/[^A-Za-z0-9_-]/g, '_')}`
-        return (
-          <div key={name} className="deployed-key">
-            <label htmlFor={id}>{name}</label>
-            <SecretInput id={id} label={name} value={keys[name] ?? ''} onChange={(v) => onChange({ ...keys, [name]: v })} />
-            <div className="settings-hint">{KEY_HINT}</div>
-          </div>
-        )
-      })}
+      {others.map((n) => field(n, n))}
+      {services.length > 0 && (
+        <div role="group" aria-labelledby={headId} className="deployed-service-keys">
+          <h4 id={headId} className="deployed-key-head">
+            Service keys on {server ?? 'the server'}
+          </h4>
+          {services.map((n) => field(n, n.slice('local:'.length)))}
+        </div>
+      )}
     </>
   )
 }

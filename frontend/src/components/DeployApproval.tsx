@@ -159,7 +159,7 @@ export function DeployApproval({ proposal, onClose }: { proposal: Proposal; onCl
       {pending && (choose || needed.length > 0) && (
         <div className="settings-edit deployed-form">
           {choose && <AgentsPicker idPrefix={`pp-${proposal.id}`} providers={providers} models={models} value={agents} onChange={setAgents} />}
-          <KeyFields idPrefix={`pp-${proposal.id}`} names={needed} keys={keys} onChange={setKeys} />
+          <KeyFields idPrefix={`pp-${proposal.id}`} names={needed} keys={keys} onChange={setKeys} server={b.server as string} />
         </div>
       )}
       {errors.length > 0 && (

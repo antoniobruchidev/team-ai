@@ -147,7 +147,7 @@ function PushForm({ d, names, onDone }: { d: Deployment; names: string[]; onDone
           Replace {n}
         </label>
       ))}
-      <KeyFields idPrefix={id} names={chosen} keys={keys} onChange={setKeys} />
+      <KeyFields idPrefix={id} names={chosen} keys={keys} onChange={setKeys} server={d.server} />
       <label className="settings-switch deployed-check">
         <input type="checkbox" aria-label="Rewrite the destinations" checked={destinations} onChange={(e) => setDestinations(e.target.checked)} />
         Rewrite the destinations (sends the webhook secrets they post with)
