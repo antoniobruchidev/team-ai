@@ -18,7 +18,7 @@ log = logging.getLogger(__name__)
 
 router = APIRouter()
 ws_router = APIRouter()
-_same_slug = require_same_slug()
+_same_slug = require_same_slug(reserved=KEY)
 WS_LOCKED = 4423
 CHECK_S = 5.0  # how often an open socket with no output re-checks its unlock
 

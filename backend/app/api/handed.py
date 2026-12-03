@@ -39,7 +39,7 @@ def _known(request: Request, slug: str) -> None:
         raise HTTPException(404, "workflow not found")
 
 
-@router.post("/workflows/{slug}/files", status_code=201, dependencies=[Depends(require_same_slug())])
+@router.post("/workflows/{slug}/files", status_code=201, dependencies=[Depends(require_same_slug(reserved=KEY))])
 async def hand_file(slug: str, body: HandBody, request: Request, response: Response) -> dict:
     if slug == KEY:  # only the super-operator hands files under its key, on its own route
         raise HTTPException(404, "workflow not found")
@@ -66,14 +66,14 @@ def store_file(request: Request, slug: str, body: HandBody, response: Response) 
     return entry
 
 
-@router.get("/workflows/{slug}/files", dependencies=[Depends(require_same_slug())])
+@router.get("/workflows/{slug}/files", dependencies=[Depends(require_same_slug(reserved=KEY))])
 async def list_files(slug: str, request: Request, response: Response) -> list[dict]:
     _known(request, slug)
     response.headers.update(NOSNIFF)
     return request.app.state.handed.list(slug)
 
 
-@router.get("/workflows/{slug}/files/{file_id}", dependencies=[Depends(require_same_slug())])
+@router.get("/workflows/{slug}/files/{file_id}", dependencies=[Depends(require_same_slug(reserved=KEY))])
 async def get_file(slug: str, file_id: str, request: Request) -> Response:
     _known(request, slug)
     try:

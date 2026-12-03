@@ -604,3 +604,39 @@ def test_the_file_and_command_routes_open_only_to_its_token_from_this_machine(cl
     assert client.request(method, path, json=body, headers={"Authorization": ""}).status_code == 401
     far = {**headers, "X-Forwarded-For": "100.64.0.1"}
     assert client.request(method, path, json=body, headers=far).status_code == 401
+
+
+# -- a workflow already named "super", made before the name was reserved ------
+
+def _old_super_workflow(client):
+    """Written straight into the store's folder: create refuses the name now."""
+    from app.engine.graph import Workflow
+    wf = client.app.state.workflow_store.create("old")
+    path = client.app.state.workflow_store.dir
+    (path / "old.json").rename(path / "super.json")
+    (path / "super.json").write_text(wf.model_copy(update={"slug": "super", "name": "Super"}).model_dump_json())
+    return wf
+
+
+def test_an_operator_bound_to_a_workflow_named_super_reads_nothing_of_the_super_operators(shell_client, home):
+    headers = _super(shell_client)
+    entry = shell_client.post("/api/super/agent/files", json=_file(), headers=headers).json()
+    hid = shell_client.post("/api/super/agent/shell", json=_command(home), headers=headers).json()["id"]
+    _old_super_workflow(shell_client)
+    op = OperatorClient(shell_client, "super")
+    for path in ("/api/workflows/super/files", f"/api/workflows/super/files/{entry['id']}",
+                 "/api/workflows/super/shell", f"/api/workflows/super/shell/{hid}"):
+        assert op.get(path).status_code == 403, path
+    assert shell_client.get("/api/workflows/super/files").status_code == 200  # the owner still does
+
+
+def test_the_operator_of_a_workflow_named_super_does_not_start_but_the_workflow_can_be_renamed(client):
+    _old_super_workflow(client)
+    assert client.get("/api/workflows/super").status_code == 200
+    r = client.post("/api/workflows/super/operator/start")
+    assert r.status_code == 409 and "reserved for the super-operator" in r.json()["detail"] and "rename" in r.json()["detail"]
+    headers = _super(client)
+    r = client.post("/api/super/agent/operators/super/start", headers=headers)
+    assert r.status_code == 409 and "reserved" in r.json()["detail"]
+    r = client.post("/api/workflows/super/rename", json={"name": "Helper"})
+    assert r.status_code == 200 and r.json()["workflow"]["slug"] == "helper"

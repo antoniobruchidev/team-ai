@@ -46,7 +46,9 @@ SUPER_TOOLS: dict[str, tuple[str, dict]] = {
     "start_run": ("Starts a run of the stored workflow, in edit and monitor workflows alike. The run still "
                   "stops at every approval. Refused when a run of that workflow holds a service or the "
                   "workflow has errors.", _schema({"slug": _STR}, ("slug",))),
-    "show_file": (TOOLS["show_file"][0], TOOLS["show_file"][1]),
+    "show_file": ("Show the owner a file: it opens in their Super window in TeamAI's Files. Use it for "
+                  "anything the owner should read, instead of printing its path. Markdown, text, HTML "
+                  "(rendered with no network) or an image, up to 2 MB.", TOOLS["show_file"][1]),
     "open_shell_command": (
         "Hand the owner a command you cannot run yourself (sudo, an interactive program). It opens in a "
         "terminal window in TeamAI with your reason; nothing runs until they press Enter, and it runs as "

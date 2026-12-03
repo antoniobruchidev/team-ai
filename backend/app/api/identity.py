@@ -260,11 +260,15 @@ def _forbid_other_slug(p: Principal, slug: str) -> None:
         raise HTTPException(403, "operator token is bound to another workflow")
 
 
-def require_same_slug(slug_param: str = "slug"):
-    """Reads: an operator may only touch the workflow its token is bound to."""
+def require_same_slug(slug_param: str = "slug", reserved: str | None = None):
+    """Reads: an operator may only touch the workflow its token is bound to, and never the `reserved` key
+    (a workflow made before that name was reserved still has an Operator token bound to it)."""
 
     def dep(request: Request, p: Principal = Depends(principal)) -> Principal:
-        _forbid_other_slug(p, request.path_params[slug_param])
+        slug = request.path_params[slug_param]
+        if reserved is not None and p.kind == "operator" and slug == reserved:
+            raise HTTPException(403, f"{reserved!r} is reserved: an Operator never reaches it")
+        _forbid_other_slug(p, slug)
         return p
 
     return dep

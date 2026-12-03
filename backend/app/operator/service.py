@@ -20,6 +20,7 @@ from app.operator.wake import bus_key
 from app.operator.launcher import Launcher, PtyProcess
 from app.store.bus import Bus
 from app.store.runs import RunStore
+from app.superop.key import KEY
 from app.tokens import TokenStore
 
 log = logging.getLogger(__name__)
@@ -29,6 +30,8 @@ STOP_GRACE_S = 5.0  # between the hang-up (or SIGTERM) and the kill
 KILL_WAIT_S = 5.0  # after the kill; a session still alive then is abandoned, never waited on
 _SERVER_NAMES = {"opencode": "OpenCode", "codex": "Codex"}  # an agent's background server, for the logs
 # Start's refusal without setup 2b: the Operator never runs as the owner.
+RESERVED_SLUG = ("The name 'super' is reserved for the super-operator, so this workflow's Operator cannot "
+                 "start: rename the workflow, then start it.")
 NO_2B = ("The Operator runs as its own OS user: run sudo scripts/setup-operator-user.sh, then set the "
          "variables it prints in .env (see docs/guide/operator.md).")
 
@@ -161,6 +164,8 @@ class OperatorService:
     async def _start(self, slug: str, by: str) -> None:
         # Setup 2b only: the operator's own OS user, and its files outside the owner's tokens dir
         # (the default there is closed to another OS user).
+        if slug == KEY:
+            raise RuntimeError(RESERVED_SLUG)
         if not self.settings.operator_os_user or self.settings.operator_dir is None:
             raise RuntimeError(NO_2B)
         if self._live(slug):
