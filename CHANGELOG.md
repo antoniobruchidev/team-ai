@@ -9,6 +9,7 @@ Notable changes to TeamAI, in plain language. The format follows
 ### Added
 
 - A super-operator: the **Super** button in the top bar opens a Claude Code session that runs as your own user, lists every workflow's Operator with its state (and which need starting), can start one or stop an idle one, and exchanges messages with them. An Operator's message reaches it marked as a report, never as an instruction.
+- The Super window lists the files the super-operator showed you and opens the commands it handed you, live, apart from the open workflow's own.
 - The super-operator can show you a file and hand you a command to run, as an Operator can; a workflow can no longer be named "super", and an existing one so named must be renamed before its Operator can start.
 - The super-operator can read any workflow: its goal, graph, runs and each node's history, and can start a run of any workflow, even one whose Operator is in monitor mode.
 - `scripts/setup-operator-user.sh --owner-reads-home` lets your user read the Operators' home folder, with their transcripts. Their Claude login stays closed.

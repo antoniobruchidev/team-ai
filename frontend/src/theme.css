@@ -1551,4 +1551,9 @@ img.dw-clip { object-fit: contain; }
 .super-state-stopped, .super-state-disconnected { color: var(--mut); }
 .super-state-idle { color: var(--ok); }
 .super-state-busy, .super-state-starting { color: var(--run); }
+.super-files { border-top: 1px solid var(--line); max-height: 110px; overflow: auto; font-size: 12px; }
+.super-files-head { padding: 4px 12px 0; color: var(--mut); font-weight: 500; }
+.super-file { display: flex; gap: 10px; width: 100%; padding: 3px 12px; text-align: left; background: none; border: 0; color: inherit; cursor: pointer; }
+.super-file:hover { background: var(--line); }
+.super-file-path { color: var(--mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .super-term { flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--line); }

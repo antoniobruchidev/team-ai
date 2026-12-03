@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, apiMessage } from '../api/client'
-import { superTerminalSocketUrl } from '../api/ws'
+import { api, apiMessage, SUPER_SLUG } from '../api/client'
+import { connectHanded, superTerminalSocketUrl } from '../api/ws'
+import { createHanded, HandedContext } from '../store/handed'
+import { createShell, followDeviceLock, ShellContext } from '../store/shell'
 import type { SuperOperatorRow, SuperStatus } from '../types'
+import FileWindow from './files/FileWindow'
 import FloatingWindow from './FloatingWindow'
+import ShellWindows from './shell/ShellWindow'
 import TerminalPane from './TerminalPane'
 
 const POLL_MS = 5_000
@@ -21,6 +25,52 @@ const OPERATOR_LABEL: Record<SuperOperatorRow['state'], string> = {
   idle: 'idle',
   busy: 'working',
   disconnected: 'not reachable',
+}
+
+/** What the super-operator showed the owner, kept live from the `super` workflow socket. Its own store:
+ * the open workflow's Files never see these. */
+function SuperFiles() {
+  const [store] = useState(createHanded)
+  const files = store((s) => s.files)
+  const open = store((s) => s.open)
+
+  useEffect(() => {
+    const refetch = () => void store.getState().load(SUPER_SLUG).catch(() => {})
+    refetch()
+    const conn = connectHanded(SUPER_SLUG, (f) => store.getState().received(f), refetch)
+    return () => conn.close()
+  }, [store])
+
+  return (
+    <HandedContext.Provider value={store}>
+      <div className="super-files">
+        <div className="super-files-head">Files</div>
+        {files.length === 0 && <div className="super-note">Nothing handed to you yet.</div>}
+        {files.map((f) => (
+          <button key={f.id} type="button" className="super-file" onClick={() => store.getState().openFile(f.id)}>
+            <span className="super-file-title">{f.title}</span>
+            <span className="super-file-path">{f.path}</span>
+          </button>
+        ))}
+      </div>
+      {open.map((id) => {
+        const file = files.find((f) => f.id === id)
+        return file ? <FileWindow key={id} slug={SUPER_SLUG} file={file} /> : null
+      })}
+    </HandedContext.Provider>
+  )
+}
+
+/** The commands the super-operator handed over, in command windows of their own store. The unlock and
+ * shell status are the device's, shared with the workflow's. */
+function SuperCommands() {
+  const [store] = useState(createShell)
+  useEffect(() => followDeviceLock(store), [store])
+  return (
+    <ShellContext.Provider value={store}>
+      <ShellWindows slug={SUPER_SLUG} />
+    </ShellContext.Provider>
+  )
 }
 
 function SuperWindow({ status, onChange, onClose }: { status: SuperStatus | null; onChange: (s: SuperStatus) => void; onClose: () => void }) {
@@ -125,9 +175,11 @@ function SuperWindow({ status, onChange, onClose }: { status: SuperStatus | null
             ))}
           </tbody>
         </table>
+        <SuperFiles />
+        <SuperCommands />
         {running ? (
           <div className="super-term">
-            <TerminalPane slug="super" popout={false} fill socketUrl={superTerminalSocketUrl()} />
+            <TerminalPane slug={SUPER_SLUG} popout={false} fill socketUrl={superTerminalSocketUrl()} />
           </div>
         ) : (
           <p className="super-note">Start it to open its terminal.</p>
