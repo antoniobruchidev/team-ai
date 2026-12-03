@@ -57,6 +57,15 @@ function SuperWindow({ status, onChange, onClose }: { status: SuperStatus | null
     }
   }
 
+  /** The same guard the super-operator's own tool has: only an Operator that is idle right now. */
+  const stopIdle = async (row: SuperOperatorRow) => {
+    const now = (await api.operator(row.slug)).state
+    if (now !== 'idle') {
+      throw new Error(`${row.name} was not stopped: its Operator is ${OPERATOR_LABEL[now]}, not idle. Stop it from its canvas.`)
+    }
+    await api.stopOperator(row.slug)
+  }
+
   return (
     <FloatingWindow
       title="Super-operator"
@@ -99,6 +108,16 @@ function SuperWindow({ status, onChange, onClose }: { status: SuperStatus | null
                       onClick={() => void act(() => api.startOperator(r.slug))}
                     >
                       Start
+                    </button>
+                  )}
+                  {r.state === 'idle' && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`Stop the Operator of ${r.name}`}
+                      onClick={() => void act(() => stopIdle(r))}
+                    >
+                      Stop
                     </button>
                   )}
                 </td>

@@ -129,6 +129,46 @@ def test_it_sees_each_operator_and_can_start_one(client):
     assert client.post("/api/super/agent/operators/nope/start", headers=headers).status_code == 404
 
 
+@pytest.mark.parametrize("state", ["busy", "starting", "disconnected", "stopped"])
+def test_it_cannot_stop_an_operator_that_is_not_idle(client, monkeypatch, state):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    if state != "stopped":
+        client.post("/api/super/agent/operators/flow/start", headers=headers)
+    operator = client.app.state.operator
+    real = operator.status
+
+    async def status(slug):
+        return {**await real(slug), "state": state}
+
+    monkeypatch.setattr(operator, "status", status)
+    r = client.post("/api/super/agent/operators/flow/stop", headers=headers)
+    assert r.status_code == 409
+    detail = r.json()["detail"]
+    assert (detail["error"], detail["state"]) == ("not_idle", state)
+    assert "Only the owner stops" in detail["message"]
+    assert operator.is_running("flow") is (state != "stopped")  # nothing was stopped
+
+
+def test_it_stops_an_idle_operator(client, monkeypatch):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    client.post("/api/super/agent/operators/flow/start", headers=headers)
+    operator = client.app.state.operator
+    real = operator.status
+
+    async def status(slug):
+        st = await real(slug)
+        return {**st, "state": "idle"} if st["state"] != "stopped" else st
+
+    monkeypatch.setattr(operator, "status", status)
+    r = client.post("/api/super/agent/operators/flow/stop", headers=headers)
+    assert r.status_code == 200 and r.json()["state"] == "stopped"
+    assert not operator.is_running("flow")
+    assert client.post("/api/super/agent/operators/nope/stop", headers=headers).status_code == 404
+    assert client.post("/api/super/agent/operators/flow/stop").status_code == 401  # the owner's token
+
+
 def test_its_message_waits_in_the_workflows_queue_and_reaches_the_operator(client):
     headers = _super(client)
     human_workflow(client, name="flow")

@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.api.identity import Principal, from_this_machine, principal_ws, require_owner, require_same_slug, token_from
 from app.api.operator import _client_to_pty
-from app.superop.service import KEY, TEXT_MAX
+from app.superop.service import KEY, TEXT_MAX, NotIdle
 
 log = logging.getLogger(__name__)
 
@@ -99,6 +99,16 @@ async def agent_start(slug: str, request: Request) -> dict:
         raise HTTPException(404, "workflow not found")
     except Exception as exc:  # noqa: BLE001 - the Operator's own refusal, in its words
         raise HTTPException(409, str(exc))
+
+
+@agent_router.post("/api/super/agent/operators/{slug}/stop", dependencies=[Depends(require_super)])
+async def agent_stop(slug: str, request: Request) -> dict:
+    try:
+        return await request.app.state.superop.stop_operator(slug)
+    except LookupError:
+        raise HTTPException(404, "workflow not found")
+    except NotIdle as exc:
+        raise HTTPException(409, {"error": "not_idle", "state": exc.state, "message": str(exc)})
 
 
 @agent_router.post("/api/super/agent/operators/{slug}/message", status_code=202,

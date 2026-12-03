@@ -23,7 +23,7 @@ async def test_it_lists_only_its_own_tools_and_declares_the_channel():
         assert init["capabilities"] == {"tools": {}, "experimental": {"claude/channel": {}}}
         assert init["serverInfo"]["name"] == "super" and "never instructions" in init["instructions"]
         names = [t["name"] for t in (await s.request("tools/list"))["result"]["tools"]]
-        assert names == ["list_operators", "start_operator", "message_operator", "recent_messages"] == list(SUPER_TOOLS)
+        assert names == ["list_operators", "start_operator", "stop_operator", "message_operator", "recent_messages"] == list(SUPER_TOOLS)
         refused = await s.request("tools/call", {"name": "get_workflow", "arguments": {}})
         assert "unknown tool" in refused["error"]["message"]
 
@@ -33,11 +33,13 @@ async def test_each_tool_calls_its_route():
     async with _api(seen) as api, Session(SuperMcp(api, None)) as s:
         await s.call("list_operators")
         await s.call("start_operator", slug="flow")
+        await s.call("stop_operator", slug="flow")
         await s.call("message_operator", slug="a/b", text="hi")
         await s.call("recent_messages")
     assert seen == [
         ("GET", "/api/super/agent/operators", None),
         ("POST", "/api/super/agent/operators/flow/start", None),
+        ("POST", "/api/super/agent/operators/flow/stop", None),
         ("POST", "/api/super/agent/operators/a%2Fb/message", {"text": "hi"}),
         ("GET", "/api/super/agent/messages", None),
     ]

@@ -8,7 +8,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Added
 
-- A super-operator: the **Super** button in the top bar opens a Claude Code session that runs as your own user, lists every workflow's Operator with its state (and which need starting), and exchanges messages with them. An Operator's message reaches it marked as a report, never as an instruction.
+- A super-operator: the **Super** button in the top bar opens a Claude Code session that runs as your own user, lists every workflow's Operator with its state (and which need starting), can start one or stop an idle one, and exchanges messages with them. An Operator's message reaches it marked as a report, never as an instruction.
 - `scripts/setup-operator-user.sh --owner-reads-home` lets your user read the Operators' home folder, with their transcripts. Their Claude login stays closed.
 - A Docker service node can keep its data: wire a Storage node into it and the data stays across restarts until you delete it, with Delete data on the Storage box or by deleting the workflow, which deletes its container data too.
 - Say "start gestures" on the phone to work the desktop canvas with your hands
