@@ -167,14 +167,25 @@ def test_system_prompt_names_the_repos_folder():
     )
 
 
-def test_argv_adds_the_repos_folder_only_when_set():
-    s = _os_user_settings(operator_repos=Path("/var/lib/harness/repos"))
+def test_the_repos_folder_is_in_the_settings_file_never_a_flag(tmp_path):
+    """--add-dir asks "Adding a new directory ... trust?" in every new conversation, and an unattended
+    start waits there. A folder named in the settings file is part of the workspace without a question
+    (checked against the real CLI as the Operators' user, 2026-12-03)."""
+    repos = Path("/var/lib/harness/repos")
+    s = _os_user_settings(operator_repos=repos)
     out = files.argv(s, Path("/m.json"), Path("/s.json"), "P", None)
     assert out == [*SUDO_CLAUDE, "--mcp-config", "/m.json",
                    "--dangerously-load-development-channels", "server:harness",
-                   "--settings", "/s.json", "--add-dir", "/var/lib/harness/repos",
-                   "--append-system-prompt", "P"]
-    assert "--add-dir" not in files.argv(_os_user_settings(), Path("/m.json"), Path("/s.json"), "P", None)
+                   "--settings", "/s.json", "--append-system-prompt", "P"]
+    assert "--add-dir" not in out
+
+    def perms(**kw):
+        sf = files.write_settings(tmp_path / "op", "edit", tmp_path / "tokens", tmp_path / "tickets",
+                                  mcp_config=tmp_path / "mcp.json", python=Path("/usr/bin/python3"), **kw)
+        return json.loads(sf.read_text())["permissions"]
+
+    assert perms(repos=repos)["additionalDirectories"] == ["/var/lib/harness/repos"]
+    assert "additionalDirectories" not in perms()  # no repos folder configured: nothing is added
 
 
 def test_repos_dir_defaults_to_unset():

@@ -191,3 +191,22 @@ async def test_claude_runs_with_a_group_writable_umask(tmp_settings, run_store, 
         assert [s.umask for s in specs] == [0o007]
     finally:
         await svc.stop("wf")
+
+
+async def test_claude_start_gives_the_repos_folder_through_its_settings_file(tmp_settings, run_store, tokens, tmp_path):
+    import json
+
+    s = tmp_settings.model_copy(update={"operator_repos": tmp_path / "repos"})
+    svc = OperatorService(s, tokens, run_store, Launcher())
+    await svc.start("wf", "owner")
+    try:
+        perms = json.loads((svc.work_dir("wf") / "settings-edit.json").read_text())["permissions"]
+        assert perms["additionalDirectories"] == [str(tmp_path / "repos")]
+        import asyncio
+        for _ in range(100):
+            if b"argv:" in svc.scrollback("wf"):
+                break
+            await asyncio.sleep(0.02)
+        assert b"--add-dir" not in svc.scrollback("wf")
+    finally:
+        await svc.stop("wf")

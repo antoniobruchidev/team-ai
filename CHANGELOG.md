@@ -90,6 +90,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Fixed
 
+- A Claude Code Operator no longer stops at "Adding a new directory … trust?" for its own repos folder when it starts a new conversation. The folder is now part of its settings, so the question is never asked.
 - After an upgrade that needs the setup step run again on a deploy server, Settings → Deployed marks that server "setup is out of date" as soon as TeamAI starts. Before, it kept saying "connected" until the server was tested.
 - Installing a library node's packages through the allowed-sites proxy no longer fails with "Cannot connect to proxy".
 - A serving Docker box lists each of its addresses once; its first port no longer shows twice.
