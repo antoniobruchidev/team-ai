@@ -8,6 +8,7 @@ from pathlib import Path
 
 from app.engine.boxes import GROUP_TYPE
 from app.engine.graph import Node, Position, Workflow, slugify
+from app.superop.key import KEY
 
 
 def ensure_operator(wf: Workflow) -> Workflow:
@@ -28,6 +29,8 @@ def _uses_type(nodes, type_name: str) -> bool:
         if n.get("type") == GROUP_TYPE and isinstance(config, dict) and _uses_type(config.get("nodes"), type_name):
             return True
     return False
+
+RESERVED = f"the name {KEY!r} is reserved for the super-operator: pick another"
 
 
 class WorkflowStore:
@@ -112,6 +115,8 @@ class WorkflowStore:
         slug = slugify(name)
         if not slug:
             raise ValueError("name must contain letters or digits")
+        if slug == KEY:
+            raise ValueError(RESERVED)
         if self._exists(slug):
             raise FileExistsError(slug)
         wf = ensure_operator(
@@ -130,6 +135,8 @@ class WorkflowStore:
         base = slugify(wf.name)
         if not base:
             raise ValueError("name must contain letters or digits")
+        if base == KEY:
+            raise ValueError(RESERVED)
         slug, n = base, 1
         while self._exists(slug):
             n += 1

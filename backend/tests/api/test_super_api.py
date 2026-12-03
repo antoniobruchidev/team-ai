@@ -455,3 +455,152 @@ def test_the_new_routes_open_only_to_its_token_from_this_machine(client, path):
     assert client.get(path, headers={"Authorization": ""}).status_code == 401  # no token
     far = {**headers, "X-Forwarded-For": "100.64.0.1"}
     assert client.get(path, headers=far).status_code == 401
+
+
+# -- showing the owner a file, handing the owner a command -------------------
+
+import base64  # noqa: E402
+
+from app.operator.handed import FILE_MAX  # noqa: E402
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    h = tmp_path / "home"
+    h.mkdir()
+    monkeypatch.setenv("HOME", str(h))
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    return h
+
+
+@pytest.fixture
+def shell_client(settings, home):
+    settings.shell_handoff = True
+    with TestClient(create_app(settings)) as c:
+        c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+        c.app.state.shell_handoffs.home = home
+        yield c
+
+
+def _file(path="/home/x/report.md", data=b"# hi", **kw):
+    return {"path": path, "content_b64": base64.b64encode(data).decode(), **kw}
+
+
+def _command(home):
+    return {"command": "echo hi", "reason": "Say hi", "cwd": str(home)}
+
+
+def test_a_file_the_super_operator_shows_is_listed_for_the_owner_under_super(client):
+    headers = _super(client)
+    r = client.post("/api/super/agent/files", json=_file(title="Report"), headers=headers)
+    assert r.status_code == 201, r.text
+    entry = r.json()
+    assert entry["title"] == "Report" and entry["kind"] == "md"
+    assert [e["id"] for e in client.get("/api/workflows/super/files").json()] == [entry["id"]]
+    got = client.get(f"/api/workflows/super/files/{entry['id']}")
+    assert got.content == b"# hi" and got.headers["x-content-type-options"] == "nosniff"
+    assert client.delete(f"/api/workflows/super/files/{entry['id']}").status_code == 204
+
+
+def test_an_unsupported_or_oversized_file_is_refused_as_for_an_operator(client):
+    headers = _super(client)
+    blob = client.post("/api/super/agent/files", json=_file("/a/blob.bin", b"\xff\xfe\x00"), headers=headers)
+    assert blob.status_code == 415 and "md, text, html, png, jpg, jpeg, webp, gif" in blob.json()["detail"]
+    big = client.post("/api/super/agent/files", json=_file("/a/big.txt", b"x" * (FILE_MAX + 1)), headers=headers)
+    assert big.status_code == 413 and "2 MB" in big.json()["detail"]
+    bad = client.post("/api/super/agent/files", json={"path": "/a/b.md", "content_b64": "!!"}, headers=headers)
+    assert bad.status_code == 422
+
+
+def test_a_command_it_hands_over_is_listed_for_the_owner_under_super(shell_client, home):
+    headers = _super(shell_client)
+    r = shell_client.post("/api/super/agent/shell", json=_command(home), headers=headers)
+    assert r.status_code == 201, r.text
+    h = r.json()
+    assert h["slug"] == "super" and h["state"] == "waiting" and h["command"] == "echo hi"
+    assert [x["id"] for x in shell_client.get("/api/workflows/super/shell").json()] == [h["id"]]
+    assert shell_client.get(f"/api/workflows/super/shell/{h['id']}").json()["command"] == "echo hi"
+    assert shell_client.get(f"/api/super/agent/shell/{h['id']}", headers=headers).json()["id"] == h["id"]
+
+
+def test_a_command_it_hands_over_is_refused_as_for_an_operator(shell_client, home):
+    refused = shell_client.post("/api/super/agent/shell", json={**_command(home), "command": "a\x1bb"},
+                                headers=_super(shell_client))
+    assert refused.status_code == 422 and refused.json()["detail"]["error"] == "shell_refused"
+
+
+def test_a_command_is_refused_while_the_shell_is_off(client):
+    r = client.post("/api/super/agent/shell", json=_command("/tmp"), headers=_super(client))
+    assert r.status_code == 409 and r.json()["detail"]["error"] == "shell_off"
+
+
+def test_it_reads_back_only_its_own_handoff(shell_client, home):
+    headers = _super(shell_client)
+    other = shell_client.post("/api/workflows/flow/shell", json=_command(home)).json()
+    assert other["slug"] == "flow"
+    r = shell_client.get(f"/api/super/agent/shell/{other['id']}", headers=headers)
+    assert r.status_code == 404 and r.json()["detail"]["error"] == "unknown_handoff"
+    assert shell_client.get("/api/super/agent/shell/nope", headers=headers).status_code == 404
+
+
+def test_when_its_command_ends_it_gets_a_notice_not_a_wake(shell_client, home):
+    headers = _super(shell_client)
+    hid = shell_client.post("/api/super/agent/shell", json=_command(home), headers=headers).json()["id"]
+    with shell_client.websocket_connect("/ws/super/channel", headers=headers) as ws:
+        shell_client.portal.call(shell_client.app.state.shell_handoffs.close, hid)
+        got = ws.receive_json()
+    assert got["kind"] == "shell" and hid in got["content"] and "closed" in got["content"]
+    assert "echo hi" not in got["content"]
+    rows = shell_client.portal.call(shell_client.app.state.run_store.super_messages_recent)
+    assert [r["kind"] for r in rows] == ["shell"]
+    assert shell_client.portal.call(shell_client.app.state.wake.replay, "super") == []
+
+
+def test_the_notice_waits_when_it_is_stopped(shell_client, home):
+    headers = _super(shell_client)
+    hid = shell_client.post("/api/super/agent/shell", json=_command(home), headers=headers).json()["id"]
+    shell_client.post("/api/super/stop")
+    shell_client.portal.call(shell_client.app.state.shell_handoffs.close, hid)
+    open_ = shell_client.portal.call(shell_client.app.state.run_store.super_messages_open)
+    assert [r["kind"] for r in open_] == ["shell"] and hid in open_[0]["text"]
+
+
+def test_the_owner_cannot_hand_a_file_or_command_as_super(shell_client, home):
+    assert shell_client.post("/api/workflows/super/files", json=_file()).status_code == 404
+    assert shell_client.post("/api/workflows/super/shell", json=_command(home)).status_code == 404
+    assert shell_client.get("/api/workflows/super/shell").json() == []
+
+
+def test_an_operator_cannot_read_supers_files_or_commands(shell_client, home):
+    headers = _super(shell_client)
+    entry = shell_client.post("/api/super/agent/files", json=_file(), headers=headers).json()
+    hid = shell_client.post("/api/super/agent/shell", json=_command(home), headers=headers).json()["id"]
+    op = OperatorClient(shell_client, "flow")
+    for path in ("/api/workflows/super/files", f"/api/workflows/super/files/{entry['id']}",
+                 "/api/workflows/super/shell", f"/api/workflows/super/shell/{hid}"):
+        assert op.get(path).status_code == 403, path
+    assert op.post("/api/workflows/super/files", json=_file()).status_code == 403
+    assert op.post("/api/workflows/super/shell", json=_command(home)).status_code == 403
+
+
+def test_a_workflow_cannot_be_named_super(client):
+    r = client.post("/api/workflows", json={"name": "Super"})
+    assert r.status_code == 422 and "reserved" in r.json()["detail"]
+    human_workflow(client, name="flow")
+    r = client.post("/api/workflows/flow/rename", json={"name": "super"})
+    assert r.status_code == 422 and "reserved" in r.json()["detail"]
+    assert client.get("/api/workflows/flow").status_code == 200
+
+
+@pytest.mark.parametrize("method,path,body", [
+    ("POST", "/api/super/agent/files", _file()),
+    ("POST", "/api/super/agent/shell", {"command": "echo hi", "reason": "r", "cwd": "/tmp"}),
+    ("GET", "/api/super/agent/shell/abc", None)])
+def test_the_file_and_command_routes_open_only_to_its_token_from_this_machine(client, method, path, body):
+    headers = _super(client)
+    assert client.request(method, path, json=body, headers=headers).status_code != 401
+    assert client.request(method, path, json=body).status_code == 401  # the owner's token
+    assert client.request(method, path, json=body, headers=OperatorClient(client, "flow").headers).status_code == 401
+    assert client.request(method, path, json=body, headers={"Authorization": ""}).status_code == 401
+    far = {**headers, "X-Forwarded-For": "100.64.0.1"}
+    assert client.request(method, path, json=body, headers=far).status_code == 401

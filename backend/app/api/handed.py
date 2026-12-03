@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from app.api.identity import Principal, principal, require_owner, require_same_slug
 from app.operator.handed import FILE_MAX, kind_of
+from app.superop.key import KEY
 
 router = APIRouter()
 
@@ -30,6 +31,8 @@ class HandBody(BaseModel):
 
 
 def _known(request: Request, slug: str) -> None:
+    if slug == KEY:  # the super-operator's files: it is not a workflow
+        return
     try:
         request.app.state.workflow_store.load(slug)
     except (FileNotFoundError, ValueError):
@@ -38,7 +41,14 @@ def _known(request: Request, slug: str) -> None:
 
 @router.post("/workflows/{slug}/files", status_code=201, dependencies=[Depends(require_same_slug())])
 async def hand_file(slug: str, body: HandBody, request: Request, response: Response) -> dict:
+    if slug == KEY:  # only the super-operator hands files under its key, on its own route
+        raise HTTPException(404, "workflow not found")
     _known(request, slug)
+    return store_file(request, slug, body, response)
+
+
+def store_file(request: Request, slug: str, body: HandBody, response: Response) -> dict:
+    """Checks, stores and announces a handed file under `slug`: the Operator's route and the super-operator's."""
     if len(body.content_b64) > FILE_MAX // 3 * 4 + 8:
         raise HTTPException(413, f"file too large (limit {FILE_MAX // 1024 // 1024} MB)")
     try:

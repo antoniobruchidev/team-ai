@@ -5,11 +5,13 @@ import asyncio
 import json
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
 from app.api.identity import Principal, from_this_machine, principal_ws, require_owner, require_same_slug, token_from
+from app.api.handed import HandBody, store_file
 from app.api.operator import _client_to_pty
+from app.api.shell import HandoffBody, _of_slug, make_handoff
 from app.api.runs import StartRequest, launch_run, read_run, runs_page
 from app.api.workflows import read_workflow
 from app.superop.service import KEY, TEXT_MAX, NotIdle
@@ -161,6 +163,21 @@ async def agent_message(slug: str, body: Message, request: Request) -> dict:
         return await request.app.state.superop.message_operator(slug, body.text)
     except LookupError:
         raise HTTPException(404, "workflow not found")
+
+
+@agent_router.post("/api/super/agent/files", status_code=201, dependencies=[Depends(require_super)])
+async def agent_hand_file(body: HandBody, request: Request, response: Response) -> dict:
+    return store_file(request, KEY, body, response)
+
+
+@agent_router.post("/api/super/agent/shell", status_code=201, dependencies=[Depends(require_super)])
+async def agent_hand_command(body: HandoffBody, request: Request) -> dict:
+    return make_handoff(request, KEY, body)
+
+
+@agent_router.get("/api/super/agent/shell/{id}", dependencies=[Depends(require_super)])
+async def agent_command(id: str, request: Request) -> dict:
+    return _of_slug(request, KEY, id)
 
 
 # -- sockets -----------------------------------------------------------------

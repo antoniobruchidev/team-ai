@@ -59,7 +59,7 @@ from app.operator.service import OperatorService
 from app.operator.routing import Router
 from app.operator.replies import ReplyService
 from app.operator.telegram import NotPaired, TelegramError, TelegramService
-from app.operator.wake import WakeService
+from app.operator.wake import WakeService, shell_ended
 from app.superop.service import SuperService
 from app.packager.health import PackageHealth
 from app.pods.manager import PodManager
@@ -203,6 +203,11 @@ async def lifespan(app: FastAPI):
         app.state.superop = SuperService(settings, app.state.tokens, run_store, Launcher(), app.state.operator,
                                          wake, app.state.workflow_store)
         app.state.superop.clear_leftovers()
+
+        async def super_command_ended(h: dict) -> None:
+            await app.state.superop.notify("shell", shell_ended(h["id"], h["state"], h["exit"]))
+
+        app.state.shell_handoffs.on_super_end = super_command_ended
         step_name = partial(app.state.operator.box_files.name, kind="step")
         box_wakes = BoxWakes(wake, load=app.state.workflow_store.load,
                              running=app.state.operator.box_files.running,

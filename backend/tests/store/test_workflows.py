@@ -123,3 +123,15 @@ def test_delete_removes_only_the_users_copy(tmp_path):
     store.save(store.load("demo").model_copy(update={"name": "Mine"}))
     store.delete("demo")
     assert store.load("demo").name == "Demo"
+
+
+def test_a_workflow_cannot_be_named_super(tmp_path):
+    import pytest
+
+    store = WorkflowStore(tmp_path)
+    for name in ("super", "Super!"):
+        with pytest.raises(ValueError, match="reserved"):
+            store.create(name)
+        with pytest.raises(ValueError, match="reserved"):
+            store.add(Workflow(name=name, slug="x", nodes=[], edges=[]))
+    assert store.list() == []

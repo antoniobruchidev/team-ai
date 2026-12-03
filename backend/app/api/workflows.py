@@ -11,6 +11,8 @@ from app.engine.codegate import canvas_id
 from app.engine.graph import ValidationIssue, Workflow, slugify, validate
 from app.engine.wiring import storage_wiring
 from app.serving import volumes as volumes_mod
+from app.store.workflows import RESERVED
+from app.superop.key import KEY
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -352,6 +354,8 @@ async def rename_workflow(slug: str, body: RenameRequest, request: Request) -> d
     new = slugify(name)
     if not new:
         raise HTTPException(422, "name must contain letters or digits")
+    if new == KEY:
+        raise HTTPException(422, RESERVED)
     async with state.operator.lock(slug):
         _refuse_live(state, slug)
         wf = store.load(slug)

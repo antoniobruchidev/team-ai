@@ -466,6 +466,33 @@ class ToolError(Exception):
         self.extra = extra or {}
 
 
+async def file_body(path: str, title: str | None) -> dict:
+    """The body that hands the owner a file: read here, in the MCP process, and checked before it is sent."""
+    from app.operator.handed import FILE_MAX
+    if not os.path.isabs(path):
+        raise ToolError(f"give an absolute path, not {path!r}")
+    cap = f"{FILE_MAX // (1024 * 1024)} MB"
+    try:
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode):
+            raise ToolError(f"{path} is not a regular file")
+        if st.st_size > FILE_MAX:
+            raise ToolError(f"{path} is {st.st_size} bytes; the limit is {cap}")
+        data = await asyncio.to_thread(_read_capped, path, FILE_MAX + 1)
+    except OSError as exc:
+        raise ToolError(f"cannot read {path}: {exc.strerror or exc}") from exc
+    if len(data) > FILE_MAX:
+        raise ToolError(f"{path} is larger than the limit of {cap}")
+    return {"path": path, "title": title or os.path.basename(path),
+            "content_b64": base64.b64encode(data).decode("ascii")}
+
+
+def check_handoff_id(id: str) -> str:
+    if not isinstance(id, str) or id in ("", ".", ".."):
+        raise ToolError(f"invalid id {id!r}")
+    return id
+
+
 def _read_capped(path: str, limit: int) -> bytes:
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     try:
@@ -868,24 +895,7 @@ class HarnessMcp:
                                json={"node_id": node_id, "message_id": message_id})
 
     async def tool_show_file(self, path: str, title: str | None = None) -> dict:
-        from app.operator.handed import FILE_MAX
-        if not os.path.isabs(path):
-            raise ToolError(f"give an absolute path, not {path!r}")
-        cap = f"{FILE_MAX // (1024 * 1024)} MB"
-        try:
-            st = os.stat(path)
-            if not stat.S_ISREG(st.st_mode):
-                raise ToolError(f"{path} is not a regular file")
-            if st.st_size > FILE_MAX:
-                raise ToolError(f"{path} is {st.st_size} bytes; the limit is {cap}")
-            data = await asyncio.to_thread(_read_capped, path, FILE_MAX + 1)
-        except OSError as exc:
-            raise ToolError(f"cannot read {path}: {exc.strerror or exc}") from exc
-        if len(data) > FILE_MAX:
-            raise ToolError(f"{path} is larger than the limit of {cap}")
-        return await self._req("POST", f"{self._wf_path}/files", json={
-            "path": path, "title": title or os.path.basename(path),
-            "content_b64": base64.b64encode(data).decode("ascii")})
+        return await self._req("POST", f"{self._wf_path}/files", json=await file_body(path, title))
 
     async def _shell_req(self, method: str, path: str, **kw) -> dict:
         try:
@@ -903,9 +913,7 @@ class HarnessMcp:
                                      json={"command": command, "reason": reason, "cwd": cwd})
 
     async def tool_get_shell_command(self, id: str) -> dict:
-        if not isinstance(id, str) or id in ("", ".", ".."):
-            raise ToolError(f"invalid id {id!r}")
-        return await self._shell_req("GET", f"{self._wf_path}/shell/{_p(id)}")
+        return await self._shell_req("GET", f"{self._wf_path}/shell/{_p(check_handoff_id(id))}")
 
     async def tool_get_mode(self) -> dict:
         return {"mode": await self._mode()}

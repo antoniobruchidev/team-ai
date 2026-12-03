@@ -24,12 +24,12 @@ from app.operator.agents import server_proc
 from app.operator.agents.claude_code import UMASK, _asks_channel_confirmation
 from app.operator.launcher import Launcher, PtyProcess, SpawnSpec
 from app.store.bus import Bus
+from app.superop.key import KEY
 from app.store.runs import RunStore
 from app.tokens import TokenStore
 
 log = logging.getLogger(__name__)
 
-KEY = "super"  # the one key of both buses
 SERVER_NAME = "super"  # its MCP server's name in mcp.json, its tools' prefix and its channel
 SESSION_KEY = "super_session_id"
 SCROLLBACK_BYTES = 64 * 1024

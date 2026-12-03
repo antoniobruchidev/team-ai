@@ -148,10 +148,9 @@ def _message(row: dict, mode: str, more: int) -> dict:
         )
     elif port == SHELL:
         value = json.loads(row["value_json"])
-        how = value["state"] + (f", exit {value['exit']}" if value.get("exit") is not None else "")
         content = (
-            f"Your command for the owner ended: {how} (handoff {value['handoff_id']}). Read its last lines "
-            f"with get_shell_command. Mode: {mode}. {more} more queued.\n"
+            f"{shell_ended(value['handoff_id'], value['state'], value.get('exit'))} "
+            f"Mode: {mode}. {more} more queued.\n"
             "Informational: there is nothing to emit or mark done for it."
         )
     elif port == SUPER:
@@ -192,6 +191,12 @@ def _message(row: dict, mode: str, more: int) -> dict:
         raw["handoff_id"] = json.loads(row["value_json"])["handoff_id"]
     meta = {k: str(v) for k, v in raw.items() if v is not None}
     return {"type": "wake", "id": row["id"], "content": content, "meta": meta}
+
+
+def shell_ended(handoff_id: str, state: str, exit: int | None) -> str:
+    """The sentence that tells an agent its command for the owner ended (never the command itself)."""
+    how = state + (f", exit {exit}" if exit is not None else "")
+    return f"Your command for the owner ended: {how} (handoff {handoff_id}). Read its last lines with get_shell_command."
 
 
 class WakeService:
