@@ -935,3 +935,22 @@ def test_operator_models_skip_media_models(client):
     media = {"together/black-forest-labs/FLUX.1-kontext-pro", "together/ByteDance/Seedance-2.5",
              "deepinfra/google/nano-banana-2", "deepinfra/Wan-AI/Wan2.7-I2V"}
     assert not media & set(models)
+
+
+@pytest.mark.parametrize("kind", ["file", "symlink"])
+def test_a_start_refused_over_the_memory_folder_leaves_no_token_and_a_later_start_works(client, settings, kind):
+    mem = settings.operator_dir / "flow" / "memory"
+    mem.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "file":
+        mem.write_text("not a folder")
+    else:
+        (settings.operator_dir / "elsewhere").mkdir()
+        mem.symlink_to(settings.operator_dir / "elsewhere")
+    r = client.post("/api/workflows/flow/operator/start")
+    assert r.status_code == 409 and str(mem) in r.json()["detail"]
+    assert not (settings.tokens_dir / "operators" / "flow").exists()  # no operator token left
+    assert _status(client)["state"] == "stopped" and _last_session(client) is None
+    mem.unlink()
+    _start(client)
+    assert (settings.operator_dir / "flow" / "memory").is_dir()
+    client.post("/api/workflows/flow/operator/stop")

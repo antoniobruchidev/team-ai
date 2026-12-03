@@ -184,6 +184,8 @@ class OperatorService:
         if resume and not agent.resumable(resume, bool(last["resumable"])):
             resume = None  # no persisted transcript: --resume would abort the CLI
         os_user = self.settings.operator_os_user
+        # Before anything is issued or written, so a refusal leaves nothing of this Start behind.
+        files.ensure_memory(self._work_dir(slug))
         token = self.tokens.issue_operator(slug)
         row: dict[str, int | None] = {"id": None}
 
@@ -199,7 +201,6 @@ class OperatorService:
             if row["id"] is not None:
                 await self.run_store.operator_session_clear_server(row["id"])
 
-        files.ensure_memory(self._work_dir(slug))  # before any agent's launch, whatever its kind
         ctx = LaunchContext(slug=slug, mode=mode, model=wf["operator_model"], token=token, resume=resume,
                             os_user=os_user, work=self._work_dir(slug), perm=files.file_mode(self.settings),
                             replies=self.replies, on_server=on_server, on_server_gone=on_server_gone,
