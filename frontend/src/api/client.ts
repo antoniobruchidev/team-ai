@@ -28,6 +28,8 @@ import type {
   OperatorAgent,
   OperatorMode,
   OperatorStatus,
+  SuperOperatorRow,
+  SuperStatus,
   PortInfo,
   Limits,
   Proposal,
@@ -341,6 +343,10 @@ export const api = {
   handedFiles: (slug: string) => request<HandedFile[]>('GET', `/api/workflows/${enc(slug)}/files`),
   removeHandedFile: (slug: string, id: string) =>
     request<void>('DELETE', `/api/workflows/${enc(slug)}/files/${enc(id)}`),
+  superStatus: () => request<SuperStatus>('GET', '/api/super'),
+  startSuper: () => request<SuperStatus>('POST', '/api/super/start'),
+  stopSuper: () => request<SuperStatus>('POST', '/api/super/stop'),
+  superOperators: () => request<SuperOperatorRow[]>('GET', '/api/super/operators'),
   operator: (slug: string) => request<OperatorStatus>('GET', `/api/workflows/${enc(slug)}/operator`),
   startOperator: (slug: string) =>
     request<OperatorStatus>('POST', `/api/workflows/${enc(slug)}/operator/start`),

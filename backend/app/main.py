@@ -11,7 +11,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agent, agent_profiles, agent_steps, boxes, build, canvas_gestures, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, shell, shell_lock, storage, telegram, tests, tickets, voice, webhooks, workflows, ws
+from app.api import agent, agent_profiles, agent_steps, boxes, build, canvas_gestures, codespaces, deployer, destinations, devices, github, handed, hooks, library, limits, login, models, nodes, operator, package_health, packages, proposals, runs, secrets, settings_models, settings_services, shell, shell_lock, storage, superop, telegram, tests, tickets, voice, webhooks, workflows, ws
 from app.api.canvas_gestures import GestureBroker
 from app.api.identity import DeviceCutoff, principal
 from app.deployer.folders import ServerFolders
@@ -60,6 +60,7 @@ from app.operator.routing import Router
 from app.operator.replies import ReplyService
 from app.operator.telegram import NotPaired, TelegramError, TelegramService
 from app.operator.wake import WakeService
+from app.superop.service import SuperService
 from app.packager.health import PackageHealth
 from app.pods.manager import PodManager
 from app.posting import DirectPoster
@@ -199,6 +200,9 @@ async def lifespan(app: FastAPI):
                                              proxy=(app.state.proxy_grants, app.state.proxy_server),
                                              workflows=app.state.workflow_store, registry=app.state.registry)
         await app.state.operator.clear_leftovers()
+        app.state.superop = SuperService(settings, app.state.tokens, run_store, Launcher(), app.state.operator,
+                                         wake, app.state.workflow_store)
+        app.state.superop.clear_leftovers()
         step_name = partial(app.state.operator.box_files.name, kind="step")
         box_wakes = BoxWakes(wake, load=app.state.workflow_store.load,
                              running=app.state.operator.box_files.running,
@@ -423,6 +427,7 @@ async def lifespan(app: FastAPI):
             await app.state.server_listener.restore(app.state.deployer_settings)  # a busy port only logs
             yield
             await app.state.server_listener.stop()  # no post from a server while the rest shuts down
+            await app.state.superop.shutdown()
             await app.state.operator.shutdown()
             app.state.workflow_bus.publish_all({"type": "eof"})
             await app.state.run_manager.shutdown()
@@ -522,12 +527,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.canvas_gestures.forget_device(device)
 
     app.state.devices.on_forgotten = device_forgotten
-    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, canvas_gestures, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices, shell, shell_lock):
+    for module in (workflows, agent, agent_steps, agent_profiles, boxes, nodes, models, runs, operator, telegram, github, secrets, library, limits, proposals, tests, tickets, voice, canvas_gestures, build, codespaces, storage, settings_models, settings_services, webhooks, destinations, packages, deployer, handed, devices, shell, shell_lock, superop):
         app.include_router(module.router, prefix="/api", dependencies=[Depends(principal)])
     app.add_middleware(DeviceCutoff)  # Deny and Forget close an approved device's open sockets
     app.include_router(ws.router)
     app.include_router(operator.ws_router)
     app.include_router(shell.ws_router)
+    app.include_router(superop.agent_router)
+    app.include_router(superop.ws_router)
     app.include_router(login.router)
     app.include_router(hooks.router)  # no token: the signature is a post's identity
     app.include_router(package_health.router)  # no token: the signature is a post's identity

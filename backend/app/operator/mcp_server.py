@@ -186,6 +186,10 @@ TOOLS: dict[str, tuple[str, dict, bool]] = {
                "back-off until the owner acknowledges. Pass run_id to tie it to a run.",
                _schema({"text": _STR, "escalate": {"type": "boolean"}, "run_id": _STR}, ("text",)),
                False),
+    "tell_super": ("Send a message to the owner's super-operator (an agent that works for the owner "
+                   "across workflows; not the owner). Use it to answer a message it sent you, or to "
+                   "report something another workflow's Operator should know.",
+                   _schema({"text": _STR}, ("text",)), False),
     "relay": ("Answer a waiting Human input with an owner Telegram message, converted to the input's "
               "type (yes/no for boolean, parsed for json, verbatim for text); message_id is from the "
               "Telegram wake.",
@@ -700,6 +704,9 @@ class HarnessMcp:
             if node["id"] == node_id:
                 return node
         raise ToolError(f"no node {node_id!r} in the workflow")
+
+    async def tool_tell_super(self, text: str) -> dict:
+        return await self._req("POST", f"{self._wf_path}/super/message", json={"text": text})
 
     async def tool_get_workflow(self) -> dict:
         return await self._req("GET", self._wf_path)

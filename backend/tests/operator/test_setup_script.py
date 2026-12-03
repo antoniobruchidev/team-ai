@@ -356,3 +356,18 @@ def test_the_podman_step_prints_how_to_remove_containers_left_under_the_operator
     hint = 'sudo -u $OP_USER podman rm -f --filter label=teamai.install'
     done = text.index("# 10. What is left for the owner.")
     assert hint in text[done:] and 'if [ "$WITH_PODMAN" -eq 1 ]' in text[done:text.index("cat <<DONE")]
+
+
+def test_the_operators_home_is_closed_to_the_owner_unless_the_flag_is_given():
+    text = SCRIPT.read_text()
+    assert "OWNER_READS_HOME=0" in text and "--owner-reads-home) OWNER_READS_HOME=1" in text
+    assert 'OP_HOME_MODE=700\nif [ "$OWNER_READS_HOME" -eq 1 ]; then OP_HOME_MODE=750; fi' in text
+    assert 'chmod "$OP_HOME_MODE" "$OP_HOME"' in text  # a run without the flag closes it again
+    # the Operator's Claude login stays closed either way
+    assert 'chmod g-rwx "$OP_HOME/.claude/.credentials.json"' in text
+    # the closed-home check still runs when the flag is absent
+    assert 'elif sudo -u "$OWNER" -g "$OP_USER" test -x "$OP_HOME"; then' in text
+
+
+def test_the_flag_is_accepted_and_changes_no_sudo_rule():
+    assert print_sudoers("--owner-reads-home") == print_sudoers()

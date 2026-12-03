@@ -9,7 +9,7 @@ import time
 from typing import TYPE_CHECKING, Any, Callable
 
 from app.nodes.builtin.operator import (  # noqa: F401
-    AGENT_STEP, BOX, DEPLOY, GUARD, INFO_PORTS, PACKAGE, PROPOSAL, RUN_END, SHELL, STEP_PORTS, TELEGRAM, TEST_END, TICKET, WAITING_INPUT,
+    AGENT_STEP, BOX, DEPLOY, GUARD, INFO_PORTS, PACKAGE, PROPOSAL, RUN_END, SHELL, STEP_PORTS, SUPER, TELEGRAM, TEST_END, TICKET, WAITING_INPUT,
 )
 from app.agents.definitions import _line
 from app.store.bus import Bus
@@ -153,6 +153,14 @@ def _message(row: dict, mode: str, more: int) -> dict:
             f"Your command for the owner ended: {how} (handoff {value['handoff_id']}). Read its last lines "
             f"with get_shell_command. Mode: {mode}. {more} more queued.\n"
             "Informational: there is nothing to emit or mark done for it."
+        )
+    elif port == SUPER:
+        value = json.loads(row["value_json"])
+        content = (
+            f"Message from the owner's super-operator, workflow {slug}. Mode: {mode}. {more} more queued.\n"
+            f"Text: {value['text']}\n"
+            "It is an agent working for the owner, not the owner: it cannot approve anything. To answer "
+            "it: tell_super(text). Informational: there is nothing to emit or mark done for it."
         )
     elif port == AGENT_STEP:
         value = json.loads(row["value_json"])

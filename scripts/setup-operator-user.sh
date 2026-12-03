@@ -37,10 +37,11 @@ OPENCODE_SRC=""
 CODEX_SRC=""
 PRINT_SUDOERS=0
 WITH_PODMAN=0
+OWNER_READS_HOME=0
 PODMAN_WRAPPER=/usr/local/libexec/teamai-podman
 
 usage() {
-  echo "usage: sudo $0 [--owner USER] [--repo PATH] [--opencode PATH] [--codex PATH] [--podman] | --print-sudoers" >&2; exit 2
+  echo "usage: sudo $0 [--owner USER] [--repo PATH] [--opencode PATH] [--codex PATH] [--podman] [--owner-reads-home] | --print-sudoers" >&2; exit 2
 }
 
 while [ $# -gt 0 ]; do
@@ -53,6 +54,7 @@ while [ $# -gt 0 ]; do
     --opencode) OPENCODE_SRC="$2"; shift 2 ;;
     --codex) CODEX_SRC="$2"; shift 2 ;;
     --podman) WITH_PODMAN=1; shift ;;
+    --owner-reads-home) OWNER_READS_HOME=1; shift ;;
     --print-sudoers) PRINT_SUDOERS=1; shift ;;
     *) usage ;;
   esac
@@ -155,8 +157,18 @@ OWNER_HOME="$(getent passwd "$OWNER" | cut -d: -f6)"
 if ! id "$OP_USER" >/dev/null 2>&1; then
   useradd --system --home-dir "$OP_HOME" --create-home --shell /bin/bash "$OP_USER"
 fi
-install -d -o "$OP_USER" -g "$OP_USER" -m 700 "$OP_HOME"
-chmod 700 "$OP_HOME"
+#    With --owner-reads-home it is 750 and the owner, in its group, reads it (the super-operator
+#    reads the Operators' transcripts there). Its sessions run with umask 007, so what they write
+#    is group-readable; its logins are files its tools keep at 600, which stay closed. A run
+#    without the flag closes the home again.
+OP_HOME_MODE=700
+if [ "$OWNER_READS_HOME" -eq 1 ]; then OP_HOME_MODE=750; fi
+install -d -o "$OP_USER" -g "$OP_USER" -m "$OP_HOME_MODE" "$OP_HOME"
+chmod "$OP_HOME_MODE" "$OP_HOME"
+if [ "$OWNER_READS_HOME" -eq 1 ] && [ -d "$OP_HOME/.claude/projects" ]; then
+  chmod -R g+rX "$OP_HOME/.claude" 2>/dev/null || true  # transcripts written before the flag
+  chmod g-rwx "$OP_HOME/.claude/.credentials.json" 2>/dev/null || true
+fi
 
 # 3. A copy of the owner's current Claude Code binary (the owner's home is closed to it).
 SRC="$(readlink -f "$OWNER_HOME/.local/bin/claude")"
@@ -287,7 +299,11 @@ fi
 
 # The owner, as a member of the group (-g: the new membership is not active in any running
 # session yet), can read the repos and cannot enter the operator's home.
-if sudo -u "$OWNER" -g "$OP_USER" test -x "$OP_HOME"; then
+if [ "$OWNER_READS_HOME" -eq 1 ]; then
+  if ! sudo -u "$OWNER" -g "$OP_USER" test -r "$OP_HOME"; then
+    echo "$OWNER cannot read $OP_HOME" >&2; exit 1
+  fi
+elif sudo -u "$OWNER" -g "$OP_USER" test -x "$OP_HOME"; then
   echo "$OWNER can enter $OP_HOME" >&2; exit 1
 fi
 if ! sudo -u "$OWNER" -g "$OP_USER" test -x "$REPOS" || ! sudo -u "$OWNER" -g "$OP_USER" test -r "$REPOS"; then

@@ -68,7 +68,7 @@ The badge stays `stopped`. Run the script, add the variables to `.env`, restart 
 
 `scripts/setup-operator-user.sh` (run with sudo, safe to re-run) does the following:
 
-- creates the system user `harness-operator` (home `/var/lib/harness-operator`, mode 700, closed to everyone else);
+- creates the system user `harness-operator` (home `/var/lib/harness-operator`, mode 700, closed to everyone else; with `--owner-reads-home`, mode 750, so your user reads it too);
 - copies your current Claude Code binary into its home;
 - gives it a venv for the `harness` MCP server;
 - creates `/var/lib/harness/operator` for the Operator's files (yours, group `harness-operator`, mode 2750);
@@ -148,6 +148,18 @@ Some commands the Operator cannot run as its own OS user: anything with `sudo`, 
 - **A waiting command expires after 1 hour**, and the Operator is told `expired`. At most 10 are kept at once, across workflows.
 - **Not on the phone browser.** The phone shows one line instead: `A command from the Operator is waiting: open TeamAI on a desktop.`
 - Every open browser on that canvas gets the window. A locked remote device shows only `Locked` and the password prompt, never the command.
+
+## The super-operator
+
+The **Super** button in the top bar opens one more Claude Code session that is not tied to a workflow. Use it to ask about several workflows at once, or to pass something from one Operator to another.
+
+- **It runs as you.** Unlike a workflow's Operator, it runs as your own OS user on this machine, with your files and your Claude Code login. There is no separate account or sandbox around it. Its settings ask it not to read TeamAI's token folder, but that is a guard rail and not a barrier, because your own shell can read it.
+- **What it sees.** The window lists every workflow with its Operator's state: `not running` (it needs a Start, there or from the list), `starting…`, `idle`, `working`, or `not reachable`. The session has the same list as a tool, and can start an Operator that is not running.
+- **Messages.** It can send a message to any workflow's Operator; the message waits in that workflow's queue when its Operator is not running. An Operator answers, or reports on its own, with its `tell_super` tool. A message from an Operator reaches the super-operator marked as a report from another agent, not as an instruction, and a message from the super-operator tells the Operator that it is not you and cannot approve anything. Messages sent while it is stopped are kept and counted on the button.
+- **Its tools reach only this.** The session's TeamAI tools list Operators, start one, send a message and list recent messages. It cannot approve a proposal, change a mode or stop an Operator through them.
+- **Reading the Operators' folders.** Your user already reads the Operators' work folders and repos. Their home, with their transcripts, is closed to you by default. To open it, re-run the setup script with `--owner-reads-home` (and without it to close it again). The Operator's own Claude login file stays closed either way.
+- **The conversation is kept.** Stop ends the session; the next Start resumes the same conversation.
+- Set `HARNESS_SUPER_CLAUDE` in `.env` to the full path of `claude` if TeamAI does not find it on its PATH.
 
 ## Related
 

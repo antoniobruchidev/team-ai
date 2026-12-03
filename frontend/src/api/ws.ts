@@ -44,6 +44,11 @@ function deviceClosed(code: number | undefined): boolean {
   return true
 }
 
+/** The super-operator's terminal. */
+export function superTerminalSocketUrl(): string {
+  return `${wsBase()}/ws/super/terminal`
+}
+
 export function terminalSocketUrl(slug: string): string {
   return `${wsBase()}/ws/operator/${encodeURIComponent(slug)}/terminal`
 }

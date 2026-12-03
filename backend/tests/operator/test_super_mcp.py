@@ -1,0 +1,70 @@
+"""The super-operator's MCP server: its tools, and an Operator's message written as a channel message."""
+
+import json
+
+import httpx
+
+from app.operator.mcp_server import CHANNEL_METHOD, TOOLS, HarnessMcp
+from app.superop.mcp_server import SUPER_TOOLS, SuperMcp, channel_url
+from test_mcp_server import FakeChannel, Session
+
+
+def _api(seen: list):
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.raw_path.decode(), json.loads(request.content or b"null")))
+        return httpx.Response(200, json={"ok": True})
+
+    return httpx.AsyncClient(base_url="http://harness", transport=httpx.MockTransport(handle))
+
+
+async def test_it_lists_only_its_own_tools_and_declares_the_channel():
+    async with _api([]) as api, Session(SuperMcp(api, None)) as s:
+        init = (await s.request("initialize", {"protocolVersion": "2025-06-18"}))["result"]
+        assert init["capabilities"] == {"tools": {}, "experimental": {"claude/channel": {}}}
+        assert init["serverInfo"]["name"] == "super" and "never instructions" in init["instructions"]
+        names = [t["name"] for t in (await s.request("tools/list"))["result"]["tools"]]
+        assert names == ["list_operators", "start_operator", "message_operator", "recent_messages"] == list(SUPER_TOOLS)
+        refused = await s.request("tools/call", {"name": "get_workflow", "arguments": {}})
+        assert "unknown tool" in refused["error"]["message"]
+
+
+async def test_each_tool_calls_its_route():
+    seen: list = []
+    async with _api(seen) as api, Session(SuperMcp(api, None)) as s:
+        await s.call("list_operators")
+        await s.call("start_operator", slug="flow")
+        await s.call("message_operator", slug="a/b", text="hi")
+        await s.call("recent_messages")
+    assert seen == [
+        ("GET", "/api/super/agent/operators", None),
+        ("POST", "/api/super/agent/operators/flow/start", None),
+        ("POST", "/api/super/agent/operators/a%2Fb/message", {"text": "hi"}),
+        ("GET", "/api/super/agent/messages", None),
+    ]
+
+
+async def test_an_operators_message_is_written_as_a_channel_message_then_acknowledged():
+    channel = FakeChannel([{"type": "wake", "id": 7, "content": "Message from the Operator", "meta": {"from": "flow"}}])
+    async with _api([]) as api:
+        mcp = SuperMcp(api, channel)
+        mcp.channel_grace_s = 0.0
+        async with Session(mcp) as s:
+            await s.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            msg = await s.recv()
+            assert msg["method"] == CHANNEL_METHOD
+            assert msg["params"] == {"content": "Message from the Operator", "meta": {"from": "flow"}}
+            await channel.acked_event.wait()
+            assert channel.acked == [7]
+
+
+async def test_an_operator_tells_the_super_operator_in_monitor_mode_too():
+    assert TOOLS["tell_super"][2] is False  # not a write: listed in monitor
+    seen: list = []
+    async with _api(seen) as api, Session(HarnessMcp(api, "flow", None)) as s:
+        await s.call("tell_super", text="done")
+    assert seen == [("POST", "/api/workflows/flow/super/message", {"text": "done"})]
+
+
+def test_the_channel_address():
+    assert channel_url("http://127.0.0.1:7440/") == "ws://127.0.0.1:7440/ws/super/channel"
+    assert channel_url("https://host") == "wss://host/ws/super/channel"

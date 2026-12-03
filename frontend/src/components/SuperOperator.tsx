@@ -1,0 +1,161 @@
+import { useCallback, useEffect, useState } from 'react'
+import { api, apiMessage } from '../api/client'
+import { superTerminalSocketUrl } from '../api/ws'
+import type { SuperOperatorRow, SuperStatus } from '../types'
+import FloatingWindow from './FloatingWindow'
+import TerminalPane from './TerminalPane'
+
+const POLL_MS = 5_000
+
+const STATE_LABEL: Record<SuperStatus['state'], string> = {
+  stopped: 'stopped',
+  starting: 'starting…',
+  idle: 'idle',
+  busy: 'working',
+}
+
+/** What an Operator's state means for the owner: `stopped` is the one that needs a Start. */
+const OPERATOR_LABEL: Record<SuperOperatorRow['state'], string> = {
+  stopped: 'not running',
+  starting: 'starting…',
+  idle: 'idle',
+  busy: 'working',
+  disconnected: 'not reachable',
+}
+
+function SuperWindow({ status, onChange, onClose }: { status: SuperStatus | null; onChange: (s: SuperStatus) => void; onClose: () => void }) {
+  const [rows, setRows] = useState<SuperOperatorRow[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const running = status !== null && status.state !== 'stopped'
+
+  const loadRows = useCallback(async () => {
+    try {
+      setRows(await api.superOperators())
+    } catch (err) {
+      setError(apiMessage(err))
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadRows()
+    const timer = setInterval(() => void loadRows(), POLL_MS)
+    return () => clearInterval(timer)
+  }, [loadRows])
+
+  const act = async (fn: () => Promise<unknown>) => {
+    setBusy(true)
+    setError(null)
+    try {
+      const out = await fn()
+      if (out && typeof out === 'object' && 'unread' in out) onChange(out as SuperStatus)
+      await loadRows()
+    } catch (err) {
+      setError(apiMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <FloatingWindow
+      title="Super-operator"
+      subtitle={status ? STATE_LABEL[status.state] : '…'}
+      className="super-window"
+      onClose={onClose}
+      actions={
+        running ? (
+          <button type="button" disabled={busy} onClick={() => void act(api.stopSuper)}>Stop</button>
+        ) : (
+          <button type="button" disabled={busy || status === null} onClick={() => void act(api.startSuper)}>Start</button>
+        )
+      }
+    >
+      <div className="super-body">
+        <p className="super-note">
+          Runs as your own user on this machine, not in the Operators' restricted account.
+          {status && status.unread > 0 && ` ${status.unread} message${status.unread === 1 ? '' : 's'} from Operators waiting.`}
+          {running && !status?.channel && ' Not connected to the Operators yet.'}
+        </p>
+        {error && <p className="super-error" role="alert">{error}</p>}
+        <table className="super-operators" aria-label="Workflow Operators">
+          <thead>
+            <tr><th>Workflow</th><th>Operator</th><th>Waiting</th><th /></tr>
+          </thead>
+          <tbody>
+            {rows === null && <tr><td colSpan={4}>Loading…</td></tr>}
+            {rows?.length === 0 && <tr><td colSpan={4}>No workflows yet.</td></tr>}
+            {rows?.map((r) => (
+              <tr key={r.slug}>
+                <td title={r.slug}>{r.name}</td>
+                <td className={`super-state super-state-${r.state}`}>{OPERATOR_LABEL[r.state]}</td>
+                <td>{r.pending_wakes || ''}</td>
+                <td>
+                  {r.state === 'stopped' && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`Start the Operator of ${r.name}`}
+                      onClick={() => void act(() => api.startOperator(r.slug))}
+                    >
+                      Start
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {running ? (
+          <div className="super-term">
+            <TerminalPane slug="super" popout={false} fill socketUrl={superTerminalSocketUrl()} />
+          </div>
+        ) : (
+          <p className="super-note">Start it to open its terminal.</p>
+        )}
+      </div>
+    </FloatingWindow>
+  )
+}
+
+/** The navbar's entry to the super-operator: its state at a glance, and its window. */
+export default function SuperOperatorButton() {
+  const [status, setStatus] = useState<SuperStatus | null>(null)
+  const [open, setOpen] = useState(false)
+
+  useEffect(() => {
+    let gone = false
+    const load = async () => {
+      try {
+        const next = await api.superStatus()
+        if (!gone) setStatus(next)
+      } catch {
+        // the badge keeps its last state; the window shows errors of its own actions
+      }
+    }
+    void load()
+    const timer = setInterval(() => void load(), POLL_MS)
+    return () => {
+      gone = true
+      clearInterval(timer)
+    }
+  }, [])
+
+  const state = status?.state ?? 'stopped'
+  return (
+    <>
+      <button
+        type="button"
+        className={`super-button super-button-${state}`}
+        aria-haspopup="dialog"
+        title={`Super-operator: ${STATE_LABEL[state]}`}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="super-dot" aria-hidden="true" />
+        Super
+        {status && status.unread > 0 && <span className="super-unread">{status.unread}</span>}
+      </button>
+      {open && <SuperWindow status={status} onChange={setStatus} onClose={() => setOpen(false)} />}
+    </>
+  )
+}
