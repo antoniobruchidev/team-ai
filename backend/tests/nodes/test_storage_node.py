@@ -1,3 +1,4 @@
+import pytest
 from pathlib import Path
 
 from app.engine.codegate import CodeGate
@@ -48,3 +49,21 @@ def test_cap_gb_must_be_positive_and_finite():
         with pytest.raises(ValidationError):
             StorageConfig(cap_gb=bad)
     assert StorageConfig(cap_gb=0.5).cap_gb == 0.5
+
+
+def test_a_server_storage_is_read_only():
+    StorageConfig(kind="server", server="srv", folder="site-content")
+    with pytest.raises(ValueError, match="read-only"):
+        StorageConfig(kind="server", server="srv", folder="site-content", access="read-write")
+
+
+def test_server_storage_code_text_names_server_and_folder():
+    assert Storage().code_texts(StorageConfig(kind="server", server="srv", folder="c")) == \
+        ["storage:server\nserver:srv\nfolder:c\ncap_gb:10"]
+
+
+def test_server_storage_problem():
+    s = Storage()
+    assert not s.problems(StorageConfig(kind="server", server="srv", folder="c"))
+    for cfg in (StorageConfig(kind="server", folder="c"), StorageConfig(kind="server", server="srv")):
+        assert s.problems(cfg) == ["storage: choose a server and one of its folders"]

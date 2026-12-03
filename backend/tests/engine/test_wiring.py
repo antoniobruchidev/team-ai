@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from sandbox_fake import _keys
@@ -223,3 +225,86 @@ def test_code_approved_fails_closed(manager, monkeypatch):
     assert not manager._code_approved(live, "gone", nt, cfg)
     monkeypatch.setattr("app.engine.runner.texts_for_node", lambda *a: 1 / 0)
     assert not manager._code_approved(live, "py", nt, cfg)
+
+
+def test_wiring_of_a_server_storage(registry):
+    st = Node(id="s1", type="storage", config={"kind": "server", "server": "srv", "folder": "c"})
+    [w] = storage_wiring(_wf(st), "py", registry)
+    assert (w.kind, w.server, w.folder, w.access, w.path) == ("server", "srv", "c", "read", "")
+
+
+def _server_settings(tmp_path, state: dict | None, versions=()):
+    from app.deployer.folders import snapshot_dir
+    settings = Settings(data_dir=tmp_path / "data")
+    snap = snapshot_dir(settings, "srv", "c")
+    snap.mkdir(parents=True)
+    for v in versions:
+        (snap / v).mkdir()
+    if state is not None:
+        (snap / "state.json").write_text(json.dumps(state))
+    return settings, snap
+
+
+def test_a_server_wire_mounts_its_snapshot_read_only(tmp_path):
+    from app.engine.wiring import wire_mount
+    settings, snap = _server_settings(
+        tmp_path, {"fingerprint": {}, "fetched_at": 1.0, "warning": None, "version": "v-2", "previous": "v-1"},
+        versions=("v-1", "v-2"))
+    w = StorageWire("data", "s1", "server", "", "read", 10, "srv", "c")
+    m = wire_mount(w, settings, "t")
+    assert (m.host, m.inside, m.writable, m.kind, m.storage_id) == (
+        (snap / "v-2").resolve(), "/storage/data", False, "server", "s1")
+
+
+def test_a_server_wire_follows_the_version_state_json_names(tmp_path):
+    from app.engine.wiring import wire_mount
+    settings, snap = _server_settings(tmp_path, {"version": "v-1"}, versions=("v-1", "v-2"))
+    w = StorageWire("data", "s1", "server", "", "read", 10, "srv", "c")
+    assert wire_mount(w, settings, "t").host == (snap / "v-1").resolve()
+    (snap / "state.json").write_text(json.dumps({"version": "v-2", "previous": "v-1"}))
+    assert wire_mount(w, settings, "t").host == (snap / "v-2").resolve()
+
+
+@pytest.mark.parametrize("state", [{"version": "v-3"}, {"version": "../v-1"}, {"fingerprint": {}}])
+def test_a_server_wire_whose_version_is_missing_is_refused(tmp_path, state):
+    from app.nodes.base import NodeError
+    from app.engine.wiring import wire_mount
+    settings, _ = _server_settings(tmp_path, state, versions=("v-1",))
+    w = StorageWire("data", "s1", "server", "", "read", 10, "srv", "c")
+    with pytest.raises(NodeError, match="^storage data: server srv has no copy of folder c yet$"):
+        wire_mount(w, settings, "t")
+
+
+def test_a_server_wire_with_an_error_state_is_refused(tmp_path):
+    from app.nodes.base import NodeError
+    from app.engine.wiring import wire_mount
+    settings, _ = _server_settings(tmp_path, {"error": "server srv has no folder c"})
+    w = StorageWire("data", "s1", "server", "", "read", 10, "srv", "c")
+    with pytest.raises(NodeError, match="^storage data: server srv has no folder c$"):
+        wire_mount(w, settings, "t")
+
+
+def test_a_server_wire_with_no_snapshot_is_refused(tmp_path):
+    from app.nodes.base import NodeError
+    from app.engine.wiring import wire_mount
+    w = StorageWire("data", "s1", "server", "", "read", 10, "srv", "c")
+    with pytest.raises(NodeError, match="^storage data: "):
+        wire_mount(w, Settings(data_dir=tmp_path / "data"), "t")
+    bad = StorageWire("data", "s1", "server", "", "read", 10, "srv", "../storage")
+    with pytest.raises(NodeError, match="^storage data: "):
+        wire_mount(bad, Settings(data_dir=tmp_path / "data"), "t")
+
+
+async def test_a_server_wire_text_names_its_server_and_folder_and_asks_again_on_change(tmp_path, registry):
+    server = Node(id="s1", type="storage", config={"kind": "server", "server": "srv", "folder": "content"})
+    wf = _wf(server)
+    [wire_text] = [t for t in _py_texts(wf) if t.startswith("storage-wire")]
+    assert wire_text == (
+        f"storage-wire\ncode:{code_hash('effect:read' + chr(10) + CODE)}\nport:data\nstorage:s1\n"
+        "kind:server\npath:\naccess:read\nserver:srv\nfolder:content")
+    gate, s = await _gate(tmp_path, wf, registry)
+    for key, value in (("server", "other"), ("folder", "secrets")):
+        changed = _wf(Node(id="s1", type="storage", config={**server.config, key: value}))
+        waiting = gate.unapproved(changed, registry)
+        assert any(t.startswith("storage-wire") and f"\n{key}:{value}" in t for t in waiting["py"]), key
+    await s.close()

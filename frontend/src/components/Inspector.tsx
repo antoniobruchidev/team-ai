@@ -10,6 +10,7 @@ import OutputView from './OutputView'
 import { fmtClock, fmtCost, fmtDuration, shortId } from './runpanel/format'
 import SaveToLibrary from './SaveToLibrary'
 import SchemaForm from './SchemaForm'
+import StorageSettings from './StorageSettings'
 import SecretFields from './SecretFields'
 import { ServiceDetails } from './ServiceDetails'
 
@@ -554,14 +555,18 @@ function CanvasInspector() {
           ) : info ? (
             <>
               {node.type === 'agent_step' && <AgentStepFields key={`${node.id}-agent`} node={node} />}
-              <SchemaForm
-                key={node.id}
-                schema={node.type === 'agent_step' ? withoutProps(info.config_schema, AGENT_STEP_OWN) : info.config_schema}
-                value={node.config}
-                widgets={widgets}
-                variables={variables}
-                onChange={(patch) => updateConfig(node.id, patch)}
-              />
+              {node.type === 'storage' ? (
+                <StorageSettings key={node.id} node={node} info={info} onChange={(patch) => updateConfig(node.id, patch)} />
+              ) : (
+                <SchemaForm
+                  key={node.id}
+                  schema={node.type === 'agent_step' ? withoutProps(info.config_schema, AGENT_STEP_OWN) : info.config_schema}
+                  value={node.config}
+                  widgets={widgets}
+                  variables={variables}
+                  onChange={(patch) => updateConfig(node.id, patch)}
+                />
+              )}
               {!!info.library?.secrets.length && <SecretFields key={node.id} names={info.library.secrets} />}
               {!info.library && !!info.secrets?.length && <SecretFields key={node.id} names={info.secrets} />}
               {!!info.services?.length && <ServiceDetails key={node.id} ids={info.services} locked={runLive} />}

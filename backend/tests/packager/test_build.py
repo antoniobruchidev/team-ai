@@ -10,7 +10,7 @@ from app.library.node import library_node_type
 from app.library.spec import LibrarySpec, MasterSpec
 from app.packager.build import PackageRefused, build_package, default_webhook
 from app.packager.unit import UNIT_TEMPLATE, render_unit
-from app.services.catalog import ServiceInfo
+from app.services.catalog import LocalServiceInfo, ServiceInfo
 
 ROOT = "teamai-package/"
 GOAL = {"id": "goal", "type": "goal", "config": {"objective": "x", "criteria": ["y"]}}
@@ -409,3 +409,43 @@ def test_render_unit():
     assert "{python}" in UNIT_TEMPLATE and "{archive}" in UNIT_TEMPLATE and "{home}" in UNIT_TEMPLATE
     with pytest.raises(ValueError):
         render_unit("py", "/a\nExecStart=evil", "/h")
+
+
+def test_manifest_lists_local_services(client):
+    state = client.app.state
+    state.service_catalog.services["pdf-parse"] = ServiceInfo(
+        id="pdf-parse", charge="unit", unit="page", price=1, key="PDF_KEY", sites=["api.example.com"])
+    for sid in ("site-qdrant", "embeddings-bge"):
+        state.service_catalog.local[sid] = LocalServiceInfo(id=sid, address="127.0.0.1:6333", tests="open")
+    _add_library(client, _lib_spec(services=["site-qdrant", "pdf-parse", "embeddings-bge"], network=True))
+    wf = _save(client, "Local Things", [HOOK, {"id": "lib", "type": "lib:pdf-tool@1", "config": {}}])
+    _approve(client, wf["slug"])
+    m = _build(client, wf["slug"]).manifest
+    assert m["local_services"] == ["embeddings-bge", "site-qdrant"]
+    assert "site-qdrant" not in [s["id"] for s in m["services"]]
+    assert all(not n.startswith("LOCAL_SERVICE_") for n in m["secrets"])
+
+
+def test_manifest_lists_folder_names(client):
+    wf = _save(client, "Folder Reader", [
+        HOOK,
+        {"id": "s1", "type": "storage", "config": {"kind": "server", "server": "srv", "folder": "site-content"}},
+        {"id": "s2", "type": "storage", "config": {"kind": "server", "server": "other", "folder": "site-content"}},
+        {"id": "s3", "type": "storage", "config": {"kind": "managed"}},
+    ])
+    _approve(client, wf["slug"])
+    assert _build(client, wf["slug"]).manifest["folders"] == ["site-content"]
+
+
+def test_a_display_that_feeds_nothing_is_left_out(client):
+    wf = _save(client, "Shows", [
+        HOOK, {"id": "t", "type": "text", "config": {"text": "hi"}}, {"id": "d", "type": "display", "config": {}}],
+        [_edge(1, "t", "text", "d", "markdown")])
+    _approve(client, wf["slug"])
+    record = _build(client, wf["slug"])
+    assert record.manifest["left_out"] == ["d"]
+    assert "d" not in [n["path"] for n in record.manifest["nodes"]]
+    files = _extract(client, record)
+    shipped = json.loads(files[ROOT + "workflow.json"])
+    assert "d" not in [n["id"] for n in shipped["nodes"]] and shipped["edges"] == []
+    assert [n.id for n in client.app.state.workflow_store.load(wf["slug"]).nodes if n.id == "d"] == ["d"]

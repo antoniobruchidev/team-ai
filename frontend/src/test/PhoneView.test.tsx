@@ -355,4 +355,13 @@ describe('PhoneView Files button', () => {
     expect(client.listStorage).toHaveBeenCalledWith('demo', 'fo')
     expect(screen.queryByRole('button', { name: 'Upload' })).toBeNull()
   })
+
+  it('a server folder node shows its line, no upload and no file request', async () => {
+    withNodes(store('sv', 'Site', { kind: 'server', server: 'srv', folder: 'site-content' }))
+    render(<PhoneView footer={() => null} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Files' }))
+    expect(await screen.findByText('On srv: site-content · read-only')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Upload' })).toBeNull()
+    expect(client.listStorage).not.toHaveBeenCalled()
+  })
 })

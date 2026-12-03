@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import os
+import pwd
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from app.deployer.folders import current_version, read_state, snapshot_dir
 from app.engine.codegate import code_hash
 from app.engine.graph import Node, Workflow
 from app.nodes.base import NodeError, StorageMount
@@ -28,6 +30,8 @@ class StorageWire:
     path: str  # realpath for a folder, "" for managed (so approvals survive a rename or a moved data dir)
     access: str
     cap_gb: float
+    server: str = ""  # kind "server": the deploy server and its folder; path stays ""
+    folder: str = ""
 
 
 def refuse_containers_storage(wire: StorageWire, record, slug: str) -> None:
@@ -62,6 +66,8 @@ def storage_wiring(wf: Workflow, node_id: str, registry: Registry) -> list[Stora
             continue
         if cfg.kind == "managed":
             wires.append(StorageWire(e.target_port, src.id, "managed", "", cfg.access, cfg.cap_gb))
+        elif cfg.kind == "server":
+            wires.append(StorageWire(e.target_port, src.id, "server", "", "read", cfg.cap_gb, cfg.server, cfg.folder))
         else:
             wires.append(StorageWire(
                 e.target_port, src.id, "folder", os.path.realpath(cfg.path), cfg.access, cfg.cap_gb))
@@ -72,6 +78,8 @@ def wire_mount(w: StorageWire, settings: Settings, slug: str) -> StorageMount:
     """The mount of one Storage wire, after the checks made right before mounting: a managed
     folder stays under data_dir/storage, a chosen folder is not refused and exists, a writable one
     has free disk. NodeError when one fails."""
+    if w.kind == "server":
+        return _server_mount(w, settings)
     if w.kind == "managed":
         host = managed_dir(settings, slug, w.storage_id)
         try:
@@ -96,6 +104,77 @@ def wire_mount(w: StorageWire, settings: Settings, slug: str) -> StorageMount:
                         int(w.cap_gb * 1024 ** 3), w.kind, storage_id=w.storage_id)
 
 
+def _server_mount(w: StorageWire, settings: Settings) -> StorageMount:
+    """The snapshot of a server folder (folders.ServerFolders keeps it), always read-only."""
+    if settings.package_folders is not None:  # a package: this server's own folder, live
+        return _package_folder_mount(w, settings.package_folders, settings)
+    try:
+        snap = snapshot_dir(settings, w.server, w.folder)
+    except ValueError:
+        raise NodeError(f"storage {w.port}: {w.server}/{w.folder} is not a server folder") from None
+    state = read_state(snap)
+    if "error" in state:
+        raise NodeError(f"storage {w.port}: {state['error']}")
+    files = current_version(snap, state)  # the version state.json names: a refresh never moves it
+    if files is None:
+        raise NodeError(f"storage {w.port}: server {w.server} has no copy of folder {w.folder} yet")
+    return StorageMount(w.port, Path(os.path.realpath(files)), f"/storage/{w.port}", False,
+                        int(w.cap_gb * 1024 ** 3), "server", storage_id=w.storage_id)
+
+
+PACKAGE_SYSTEM_DIRS = ("/proc", "/sys", "/dev", "/run", "/etc", "/root", "/boot", "/var/lib")
+PACKAGE_KEY_DIRS = (".ssh", ".gnupg")
+
+
+def _within(inner: str, outer: str) -> bool:
+    return inner == outer or inner.startswith(outer.rstrip("/") + "/")
+
+
+def _homes() -> set[str]:
+    """The server user's home as $HOME says and as the password database says (they may differ),
+    each also resolved, as the helper judges it."""
+    homes = [str(Path.home())]
+    try:
+        homes.append(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:  # no passwd entry for this uid
+        pass
+    return {h for home in homes if home for h in (home, os.path.realpath(home))}
+
+
+def package_folder_refusal(real: str, settings: Settings) -> str | None:
+    """Why the resolved path `real` may not be mounted into a package's node; None when it may."""
+    if real == "/":
+        return "a system folder"
+    for folder in PACKAGE_SYSTEM_DIRS:
+        for name in {folder, os.path.realpath(folder)}:
+            if _within(real, name) or _within(name, real):
+                return "a system folder"
+    own = [os.path.realpath(p) for p in (settings.data_dir, settings.tokens_dir)]
+    if any(_within(real, o) or _within(o, real) for o in own):
+        return "it holds this package's secrets"
+    for home in _homes():
+        if _within(real, home) or _within(home, real):
+            return "the server user's home"
+    if set(Path(real).parts) & set(PACKAGE_KEY_DIRS):
+        return "a keys folder"
+    return None
+
+
+def _package_folder_mount(w: StorageWire, folders: dict[str, str], settings: Settings) -> StorageMount:
+    """The folder settings.json names for this folder, read-only; w.server is the canvas's name for the server."""
+    path = folders.get(w.folder)
+    if path is None:
+        raise NodeError(f"storage {w.port}: folder {w.folder} is not in this package's settings")
+    real = os.path.realpath(path)  # resolved once: this is the string judged and the one mounted
+    why = package_folder_refusal(real, settings)
+    if why:
+        raise NodeError(f"storage {w.port}: folder {w.folder} may not be mounted: {why}")
+    if not os.path.isdir(real) or not os.access(real, os.R_OK | os.X_OK):
+        raise NodeError(f"storage {w.port}: folder {w.folder} cannot be read on this server")
+    return StorageMount(w.port, Path(real), f"/storage/{w.port}", False,
+                        int(w.cap_gb * 1024 ** 3), "server", storage_id=w.storage_id)
+
+
 def texts_for_node(wf: Workflow, node: Node, registry: Registry,
                    wires: list[StorageWire] | None = None) -> list[str]:
     """The type's code texts plus one text per Storage wire (`wires`: ones already resolved,
@@ -114,5 +193,6 @@ def texts_for_node(wf: Workflow, node: Node, registry: Registry,
         texts.append(
             f"storage-wire\ncode:{code_id}\nport:{w.port}\nstorage:{w.storage_id}\n"
             f"kind:{w.kind}\npath:{w.path}\naccess:{w.access}"
+            + (f"\nserver:{w.server}\nfolder:{w.folder}" if w.kind == "server" else "")
         )
     return texts

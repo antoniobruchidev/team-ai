@@ -330,3 +330,84 @@ async def test_ports_in_use_of_the_wrong_type_is_not_understood(state, bad):
     state.info = {"ports_in_use": bad}
     with pytest.raises(TransportError, match="^box sent an answer TeamAI does not understand$"):
         await deploy_inputs(state, "box", "app", 1)
+
+
+# ------------------------------------------------------------------------------------ local services
+
+async def _server_services(state, *entries):
+    for e in entries:
+        await state.run_store.deploy_server_service_put("box", e)
+
+
+async def test_deploy_refused_naming_every_missing_service(state):
+    await _build(state, _manifest(local_services=["site-engine", "site-qdrant"]))
+    problems = await _refused(deploy_inputs(state, "box", "app", 1, reach=False))
+    assert "service site-engine: not in server box's services (Settings → Deployed)" in problems
+    assert "service site-qdrant: not in server box's services (Settings → Deployed)" in problems
+
+
+async def test_a_listed_service_with_a_key_is_asked_for(state):
+    await _build(state, _manifest(local_services=["site-qdrant", "embed"]))
+    await _server_services(state, {"id": "site-qdrant", "address": "127.0.0.1:6343", "takes_key": True},
+                           {"id": "embed", "address": "127.0.0.1:5368"})
+    inp = await deploy_inputs(state, "box", "app", 1, reach=False)
+    assert "local:site-qdrant" in inp.keys_needed and "local:embed" not in inp.keys_needed
+    assert inp.local_services["site-qdrant"] == {"address": "127.0.0.1:6343", "key": True}
+
+
+async def test_an_absent_service_needs_nothing(state):
+    await _build(state, _manifest(local_services=["teamai-qdrant"]))
+    await _server_services(state, {"id": "teamai-qdrant", "absent": True})
+    inp = await deploy_inputs(state, "box", "app", 1, reach=False)
+    assert inp.local_absent == ["teamai-qdrant"] and "local:teamai-qdrant" not in inp.keys_needed
+    assert inp.local_services == {}
+
+
+async def test_this_machine_asks_no_local_key_and_reports_a_missing_one(state, tmp_path):
+    from app.deployer import servers
+    from app.services.catalog import ServiceCatalog
+    from app.store.secrets import SecretStore
+    local = tmp_path / "local.yaml"
+    local.write_text("local_services:\n  site-qdrant: {address: '127.0.0.1:6343', key: QDRANT_KEY}\n")
+    state.service_catalog = ServiceCatalog(tmp_path / "none.yaml", local)
+    state.secrets = SecretStore(tmp_path / "secrets.json")
+    await _build(state, _manifest(local_services=["site-qdrant", "gone"]))
+    problems = await _refused(deploy_inputs(state, servers.LOCAL, "app", 1, reach=False))
+    assert problems == ["service gone: not in Settings → Services", "add a key for site-qdrant in Settings → Services"]
+    await _build(state, _manifest(package_version=2, local_services=["site-qdrant"]))
+    state.secrets.set("LOCAL_SERVICE_SITE_QDRANT", "k" * 20)  # not where Settings saves it
+    assert await _refused(deploy_inputs(state, servers.LOCAL, "app", 2, reach=False)) == [
+        "add a key for site-qdrant in Settings → Services"]
+    state.secrets.set("QDRANT_KEY", "k" * 20)  # the catalog entry's own key name
+    inp = await deploy_inputs(state, servers.LOCAL, "app", 2, reach=False)
+    assert not [k for k in inp.keys_needed if k.startswith("local:")]
+
+
+# ------------------------------------------------------------------------------------ server folders
+
+async def test_deploy_refused_for_a_folder_the_server_lacks(state):
+    await _build(state, _manifest(folders=["site-content"]))
+    problems = await _refused(deploy_inputs(state, "box", "app", 1, reach=False))
+    assert "folder site-content: not in server box's folders (Settings → Deployed)" in problems
+
+
+async def test_a_listed_folder_is_resolved(state):
+    await _build(state, _manifest(folders=["site-content"]))
+    await state.run_store.deploy_server_folder_put("box", {"name": "site-content", "path": "/srv/site/content"})
+    inp = await deploy_inputs(state, "box", "app", 1, reach=False)
+    assert inp.folders == {"site-content": "/srv/site/content"}
+
+
+async def test_another_server_with_the_same_folder_name_is_fine(state):
+    # the Storage names "srv"; the package is deployed to "box", which lists the folder itself
+    await _build(state, _manifest(folders=["site-content"]))
+    await state.run_store.deploy_server_folder_put("box", {"name": "site-content", "path": "/srv/other"})
+    inp = await deploy_inputs(state, "box", "app", 1, reach=False)
+    assert inp.folders == {"site-content": "/srv/other"}
+
+
+async def test_local_target_refuses_server_folders(state):
+    from app.deployer import servers
+    await _build(state, _manifest(folders=["site-content"]))
+    problems = await _refused(deploy_inputs(state, servers.LOCAL, "app", 1, reach=False))
+    assert "this machine has no server folders: deploy this package to a server" in problems

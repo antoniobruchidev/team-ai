@@ -9,7 +9,18 @@ import VolumeView from './VolumeView'
 /** The Storage node's card body: its 3 newest files and a count, listed again when a run ends.
  *  "All files" opens the whole folder, filterable, in a window. A managed Storage holding a container's
  *  data (wired into a Docker service, or still holding it after the wire went) shows that data instead. */
-export default function StorageBody({ nodeId, managed }: { nodeId: string; managed: boolean }) {
+export type ServerFolderRef = { server: string; folder: string }
+
+/** A Storage on a server folder has no file list here: the backend's file routes refuse it. */
+export function ServerFolderLine({ server, folder }: ServerFolderRef) {
+  return (
+    <div className="storage">
+      {server && folder ? `On ${server}: ${folder} · read-only` : "Choose a server folder in the node's settings."}
+    </div>
+  )
+}
+
+export default function StorageBody({ nodeId, managed, serverFolder }: { nodeId: string; managed: boolean; serverFolder?: ServerFolderRef }) {
   const slug = useWorkflow((s) => s.workflow?.slug)
   // run_finished settles the store's status to a terminal value
   const status = useRun((s) => s.status)
@@ -34,6 +45,7 @@ export default function StorageBody({ nodeId, managed }: { nodeId: string; manag
     return () => { cancelled = true }
   }, [probe, slug, nodeId, status])
   if (!slug) return null
+  if (serverFolder) return <ServerFolderLine {...serverFolder} />
   const live = status === 'running' || status === 'waiting' || status === 'paused' || status === 'serving'
   // a folder Storage cannot be a volume (the backend refuses it), so it keeps its file list
   if (managed && usedBy !== null)

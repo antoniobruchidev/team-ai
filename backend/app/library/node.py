@@ -116,7 +116,7 @@ class LibraryNodeType(NodeType):
         if cat is None:
             return
         for service in self.version.spec.services:
-            if cat.find(service) is None and cat.find_local(service) is None:
+            if cat.find(service) is None and not cat.knows_local(service):
                 raise NodeError(f"{service} is not a service in Settings → Services")
 
     def _local(self) -> dict[str, dict]:
@@ -166,7 +166,7 @@ class LibraryNodeType(NodeType):
                 ctx.warn(message)
                 return
             cat = self.service_catalog
-            if cat is not None and cat.find_local(service) is not None:
+            if cat is not None and cat.knows_local(service):
                 ctx.warn(f"{service} is a local service: nothing to spend")
                 return
             ctx.spend(service, quantity)  # it refuses a quantity that is not a number 0 or more

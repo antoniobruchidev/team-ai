@@ -1,5 +1,6 @@
 """Wired Storage folders are mounted into the code that runs, and only those."""
 import asyncio
+import json
 import os
 import sys
 from collections import namedtuple
@@ -391,3 +392,133 @@ async def test_code_mounts_a_storage_the_record_does_not_hold(manager, settings,
     wf = _wf({"kind": "managed", "access": "read-write"})
     await _approve(manager, wf)
     assert await _failures(manager, wf) == []
+
+
+class FakeServerFolders:
+    """Writes the snapshot ensure would: one file, and a warning when given one."""
+
+    def __init__(self, settings, warning=None):
+        self.settings = settings
+        self.warning = warning
+        self.calls: list[tuple[str, str, int]] = []
+
+    async def ensure(self, server, folder, cap_bytes):
+        from app.deployer.folders import snapshot_dir
+        self.calls.append((server, folder, cap_bytes))
+        snap = snapshot_dir(self.settings, server, folder)
+        (snap / "v-1").mkdir(parents=True, exist_ok=True)
+        (snap / "v-1" / "embargo.yaml").write_text("active: true\n")
+        (snap / "state.json").write_text(
+            json.dumps({"fingerprint": {}, "fetched_at": 1.0, "warning": self.warning, "version": "v-1"}))
+
+
+def _server_wf():
+    wf = _wf({"kind": "server", "server": "srv", "folder": "c", "cap_gb": 1})
+    wf.nodes.append(Node(id="s2", type="storage", config={"kind": "server", "server": "srv", "folder": "c",
+                                                          "cap_gb": 2}))
+    return wf
+
+
+async def test_a_server_folder_is_snapshotted_once_and_mounted_read_only(manager, settings, sb):
+    from app.deployer.folders import snapshot_dir
+    manager.server_folders = FakeServerFolders(settings)
+    wf = _server_wf()
+    await _approve(manager, wf)
+    assert await _failures(manager, wf) == []
+    assert manager.server_folders.calls == [("srv", "c", 2 * GB)]  # one ensure per (server, folder)
+    files = (snapshot_dir(settings, "srv", "c") / "v-1").resolve()
+    assert sb.calls[0]["mounts"] == [Mount(files, "/storage/media", False)]
+
+
+async def test_a_server_folder_warning_is_logged_once(manager, settings, sb):
+    manager.server_folders = FakeServerFolders(
+        settings, "server srv could not be reached: using the copy of 2026-11-30 14:02")
+    wf = _server_wf()
+    await _approve(manager, wf)
+    rec = await manager.start(wf)
+    for _ in range(1000):
+        if not manager.is_live(rec.id):
+            break
+        await asyncio.sleep(0.01)
+    events = await manager.run_store.events(rec.id)
+    warns = [e.payload["message"] for e in events
+             if e.type == "log" and e.node_id == "py" and e.payload.get("level") == "warn"]
+    assert warns == ["server srv could not be reached: using the copy of 2026-11-30 14:02"]
+
+
+async def test_a_server_folder_with_no_snapshot_fails_the_node(manager, settings, sb):
+    wf = _server_wf()  # no server_folders: nothing fetched
+    await _approve(manager, wf)
+    [error] = await _failures(manager, wf)
+    assert error.startswith("storage media: ")
+    assert sb.calls == []
+
+
+async def test_an_apply_brings_its_server_folders_up_to_date_first(manager, settings, sb, tmp_path):
+    release = tmp_path / "release"
+    slow = (f"import os, time\nwhile not os.path.exists({str(release)!r}):\n    time.sleep(0.02)\n"
+            "result = 1")
+
+    def wf(extra=()):
+        return Workflow(
+            name="T", slug="t",
+            nodes=[Node(id="slow", type="python_code", config={"code": slow, "inputs": []}),
+                   Node(id="goal", type="goal", config={"objective": "o"}), *extra],
+            edges=[Edge(id="e2", source="slow", source_port="result", target="goal", target_port="result")],
+        )
+
+    manager.server_folders = FakeServerFolders(settings)
+    await _approve(manager, wf())
+    rec = await manager.start(wf())
+    assert manager.server_folders.calls == []
+    edited = wf([Node(id="s9", type="storage", config={"kind": "server", "server": "srv", "folder": "c"})])
+    await _approve(manager, edited)
+    await manager.apply(rec.id, edited, "operator")
+    assert manager.server_folders.calls == [("srv", "c", 10 * GB)]
+    release.write_text("go")
+    for _ in range(2000):
+        if not manager.is_live(rec.id):
+            break
+        await asyncio.sleep(0.01)
+
+
+async def test_an_unapproved_server_storage_is_never_fetched(manager, settings, sb):
+    manager.server_folders = FakeServerFolders(settings)
+    wf = _server_wf()  # nothing approved: neither Storage may be copied here
+    await _failures(manager, wf)
+    assert manager.server_folders.calls == []
+
+
+async def test_only_the_approved_server_storages_are_fetched_with_their_caps(manager, settings, sb):
+    manager.server_folders = FakeServerFolders(settings)
+    wf = _server_wf()
+    await _approve(manager, wf)
+    raised = wf.model_copy(deep=True)
+    raised.nodes[-1].config["cap_gb"] = 50  # the Operator raises s2's cap: not approved
+    raised.nodes.append(Node(id="s3", type="storage", config={"kind": "server", "server": "srv", "folder": "other"}))
+    await _failures(manager, raised)
+    assert manager.server_folders.calls == [("srv", "c", 1 * GB)]  # s1's approved cap; s2 and s3 skipped
+
+
+async def test_an_apply_never_fetches_an_unapproved_server_storage(manager, settings, sb, tmp_path):
+    release = tmp_path / "release"
+    slow = (f"import os, time\nwhile not os.path.exists({str(release)!r}):\n    time.sleep(0.02)\n"
+            "result = 1")
+    base = Workflow(
+        name="T", slug="t",
+        nodes=[Node(id="slow", type="python_code", config={"code": slow, "inputs": []}),
+               Node(id="goal", type="goal", config={"objective": "o"})],
+        edges=[Edge(id="e2", source="slow", source_port="result", target="goal", target_port="result")],
+    )
+    manager.server_folders = FakeServerFolders(settings)
+    await _approve(manager, base)
+    rec = await manager.start(base)
+    edited = base.model_copy(deep=True)
+    edited.nodes.append(Node(id="s9", type="storage", config={"kind": "server", "server": "srv", "folder": "c"}))
+    await manager.apply(rec.id, edited, "operator")
+    assert manager.server_folders.calls == []
+    release.write_text("go")
+    for _ in range(2000):
+        if not manager.is_live(rec.id):
+            break
+        await asyncio.sleep(0.01)

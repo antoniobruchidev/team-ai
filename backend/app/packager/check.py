@@ -15,6 +15,7 @@ from app.nodes.registry import Registry
 from app.providers.catalog import Catalog
 from app.providers.hosts import is_local_url
 from app.services.catalog import ServiceCatalog
+from app.services.names import LOCAL_KEY_PREFIX
 from app.webhooks import webhook_input_problem
 
 ALLOWED_TYPES = frozenset({
@@ -36,6 +37,7 @@ _PRIVATE = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "19
 _OWNER_SUFFIXES = (".ts.net",)
 
 NOT_PACKAGEABLE = "not packageable"
+RESERVED_SECRET = "its secret name is reserved for service keys"
 OWNER_MACHINE = "reaches the owner's machine or pods"
 UNPARSED = "its config does not parse"
 DEAD = "never runs (fed by an unwired box input): remove it or wire the input"
@@ -127,13 +129,14 @@ def _type_reasons(node: Node, registry: Registry, services: ServiceCatalog, cata
         spec = node_type.version.spec
         if spec.lan or spec.host_ports or any(_on_owner_side(s, services) for s in spec.services):
             return [OWNER_MACHINE]
+        if any(n.startswith(LOCAL_KEY_PREFIX) for n in spec.secrets):
+            return [RESERVED_SECRET]
         return []
     return [NOT_PACKAGEABLE]
 
 
 def _on_owner_side(service_id: str, services: ServiceCatalog) -> bool:
-    if services.find_local(service_id) is not None:
-        return True
+    """Only a RunPod service is on the owner's side: a local service is one the deploy server reaches."""
     provider = services.provider_of(service_id)
     return provider is not None and provider.kind == "runpod"
 

@@ -86,6 +86,8 @@ def _readable_root(request: Request, wf, node, cfg, slug: str, node_id: str) -> 
     texts = state.registry.get("storage").code_texts(cfg)
     if not all(state.code_gate.is_approved(t) for t in texts):
         raise HTTPException(409, "the folder is not approved yet")
+    if cfg.kind == "server":
+        raise HTTPException(400, "a server folder is read on the server, not here")
     real = Path(os.path.realpath(cfg.path))
     why = refused_reason(real, state.settings)
     if why:

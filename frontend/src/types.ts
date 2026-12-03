@@ -921,7 +921,7 @@ export interface PackageBuild {
   revision: number
   built_at: number
   size: number
-  manifest: { nodes?: unknown[]; [key: string]: unknown }
+  manifest: { nodes?: unknown[]; left_out?: string[]; [key: string]: unknown }
 }
 
 /** A row of GET /api/packages/instances; times are unix seconds, null before the first beat. */
@@ -941,6 +941,20 @@ export interface PackageInstance {
 export type DeployServerState = 'new' | 'scanned' | 'connected' | 'host_key_changed' | 'unreachable' | 'setup_old' | 'unknown'
 
 /** One server. The owner gets the address, port and pinned fingerprint; the row named `local` is this machine. */
+/** One service a server lists: where it answers from there, or that it is not on that server. */
+export interface ServerService {
+  id: string
+  address: string | null
+  takes_key: boolean
+  absent: boolean
+}
+
+/** One named, read-only folder a server lists. */
+export interface ServerFolder {
+  name: string
+  path: string
+}
+
 export interface DeployServer {
   name: string
   state: DeployServerState
@@ -951,6 +965,10 @@ export interface DeployServer {
   teamai_url?: string | null
   helper?: number | null
   created_at?: number
+  /** The services this server lists; absent on "this machine". */
+  services?: ServerService[]
+  /** The folders this server lists; absent on "this machine". */
+  folders?: ServerFolder[]
 }
 
 /** What the deploy command's `info` answers. */
@@ -1026,6 +1044,8 @@ export interface Deployment {
   can_start?: boolean
   /** The owner's: an update is accepted to any version above this one; null when none is. */
   update_above?: number | null
+  /** The ids of the services whose key was sent to the server (never the keys). */
+  local_keys?: string[]
 }
 
 /** What the deploy dialog shows before a deploy or an update. */

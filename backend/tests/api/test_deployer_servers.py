@@ -341,3 +341,74 @@ def test_bad_names_make_no_lock(client, host):
             kw = {"json": body} if body is not None else {}
             assert client.request(method, f"/api/deployer/servers/{bad}{suffix}", **kw).status_code == 404
     assert set(client.app.state.deploy_server_locks) == set()
+
+
+def test_a_server_lists_its_services(client, operator, host):
+    _connect(client)
+    url = "/api/deployer/servers/web1/services/site-qdrant"
+    r = client.put(url, json={"address": "127.0.0.1:6343", "takes_key": True})
+    assert r.status_code == 200
+    assert r.json() == {"id": "site-qdrant", "address": "127.0.0.1:6343", "takes_key": True, "absent": False}
+    assert _row(client, "web1")["services"] == [r.json()]
+    bad = client.put(url, json={"address": "192.168.1.10:80"})
+    assert bad.status_code == 422 and bad.json()["detail"]
+    assert client.put(url, json={}).status_code == 422
+    assert client.put("/api/deployer/servers/nope/services/x", json={"absent": True}).status_code == 404
+    assert operator.put(url, json={"absent": True}).status_code == 403
+    assert operator.delete(url).status_code == 403
+    assert client.delete(url).status_code == 204
+    assert client.delete(url).status_code == 404
+    assert _row(client, "web1")["services"] == []
+
+
+def test_a_server_lists_its_folders(client, operator, host):
+    _connect(client)
+    url = "/api/deployer/servers/web1/folders/site-content"
+    r = client.put(url, json={"path": "/srv/site/content/"})
+    assert r.status_code == 200
+    assert r.json() == {"name": "site-content", "path": "/srv/site/content"}
+    assert _row(client, "web1")["folders"] == [r.json()]
+    for bad in ("relative", "/", "/srv/../etc"):
+        assert client.put(url, json={"path": bad}).status_code == 422
+    assert client.put(url, json={}).status_code == 422
+    assert client.put("/api/deployer/servers/nope/folders/x", json={"path": "/srv"}).status_code == 404
+    assert operator.put(url, json={"path": "/srv"}).status_code == 403
+    assert operator.delete(url).status_code == 403
+    assert client.delete(url).status_code == 204
+    assert client.delete(url).status_code == 404
+    assert _row(client, "web1")["folders"] == []
+
+
+def _snapshot(client, folder):
+    from app.deployer.folders import snapshot_dir
+    snap = snapshot_dir(client.app.state.settings, "web1", folder)
+    (snap / "v-1").mkdir(parents=True)
+    (snap / "v-1" / "a.txt").write_text("a")
+    (snap / "state.json").write_text('{"version": "v-1"}')
+    return snap
+
+
+def test_unlisting_a_folder_or_changing_its_path_removes_its_copy(client, host):
+    _connect(client)
+    url = "/api/deployer/servers/web1/folders/site"
+    assert client.put(url, json={"path": "/srv/site"}).status_code == 200
+    snap = _snapshot(client, "site")
+    assert client.put(url, json={"path": "/srv/site"}).status_code == 200  # the same path: kept
+    assert (snap / "v-1").is_dir()
+    assert client.put(url, json={"path": "/srv/other"}).status_code == 200
+    assert not (snap / "v-1").exists() and "error" in json.loads((snap / "state.json").read_text())
+    (snap / "state.json").unlink()
+    snap = _snapshot(client, "site")
+    assert client.delete(url).status_code == 204
+    assert not (snap / "v-1").exists() and "error" in json.loads((snap / "state.json").read_text())
+
+
+def test_deleting_a_server_removes_its_copies(client, host):
+    _connect(client)
+    for name in ("one", "two"):
+        assert client.put(f"/api/deployer/servers/web1/folders/{name}", json={"path": f"/srv/{name}"}).status_code == 200
+    snaps = [_snapshot(client, "one"), _snapshot(client, "two")]
+    assert client.delete("/api/deployer/servers/web1").status_code == 204
+    for snap in snaps:
+        assert not (snap / "v-1").exists()
+        assert "error" in json.loads((snap / "state.json").read_text())

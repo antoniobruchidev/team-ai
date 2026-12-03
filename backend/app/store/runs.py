@@ -174,11 +174,18 @@ CREATE TABLE IF NOT EXISTS deploy_servers (
     name TEXT PRIMARY KEY, address TEXT NOT NULL, port INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'new',
     host_key TEXT, fingerprint TEXT, teamai_url TEXT, helper INTEGER, created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS deploy_server_services (
+    server TEXT NOT NULL, id TEXT NOT NULL, address TEXT, takes_key INTEGER NOT NULL DEFAULT 0,
+    absent INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(server, id)
+);
+CREATE TABLE IF NOT EXISTS deploy_server_folders (
+    server TEXT NOT NULL, name TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY(server, name)
+);
 CREATE TABLE IF NOT EXISTS deployments (
     server TEXT NOT NULL, slug TEXT NOT NULL, version INTEGER NOT NULL, previous INTEGER, port INTEGER,
     listen_tailnet INTEGER NOT NULL DEFAULT 0, instance TEXT, agents TEXT, state TEXT NOT NULL,
     step TEXT, error TEXT, log TEXT NOT NULL DEFAULT '[]', updated_at REAL NOT NULL, healthy_version INTEGER,
-    PRIMARY KEY(server, slug)
+    local_keys TEXT NOT NULL DEFAULT '[]', PRIMARY KEY(server, slug)
 );
 CREATE TABLE IF NOT EXISTS outbox_state (key TEXT PRIMARY KEY, value REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS outbox (
@@ -335,6 +342,8 @@ class RunStore:
             have = {row["name"] for row in await cur.fetchall()}
         if "healthy_version" not in have:  # the last version that sent its first heartbeat
             await self._db.execute("ALTER TABLE deployments ADD COLUMN healthy_version INTEGER")
+        if "local_keys" not in have:  # ids of the local services whose key was sent to the server
+            await self._db.execute("ALTER TABLE deployments ADD COLUMN local_keys TEXT NOT NULL DEFAULT '[]'")
 
     async def close(self) -> None:
         if self._db is not None:
@@ -1266,15 +1275,16 @@ class RunStore:
                     "created_at")
     _SERVER_UPDATE = frozenset(_SERVER_COLS) - {"name", "created_at"}
     _DEPLOYMENT_COLS = ("server", "slug", "version", "previous", "port", "listen_tailnet", "instance", "agents",
-                        "state", "step", "error", "log", "updated_at", "healthy_version")
+                        "state", "step", "error", "log", "updated_at", "healthy_version", "local_keys")
     _DEPLOYMENT_UPDATE = frozenset(_DEPLOYMENT_COLS) - {"server", "slug"}
-    _DEPLOYMENT_JSON = ("agents", "log")
+    _DEPLOYMENT_JSON = ("agents", "log", "local_keys")
 
     @staticmethod
     def _deployment_row(row) -> dict:
         d = dict(row)
         d["agents"] = json.loads(d["agents"]) if d["agents"] else None
         d["log"] = json.loads(d["log"]) if d["log"] else []
+        d["local_keys"] = json.loads(d["local_keys"]) if d["local_keys"] else []
         return d
 
     @_serialized
@@ -1315,6 +1325,49 @@ class RunStore:
             if (await cur.fetchone())["n"]:
                 raise ValueError(f"server {name!r} still has deployments")
         cur = await self.db.execute("DELETE FROM deploy_servers WHERE name = ?", (name,))
+        await self.db.execute("DELETE FROM deploy_server_services WHERE server = ?", (name,))
+        await self.db.execute("DELETE FROM deploy_server_folders WHERE server = ?", (name,))
+        await self.db.commit()
+        return cur.rowcount == 1
+
+    @_serialized
+    async def deploy_server_services(self, server: str) -> list[dict]:
+        async with self.db.execute(
+                "SELECT id, address, takes_key, absent FROM deploy_server_services WHERE server = ? ORDER BY id",
+                (server,)) as cur:
+            return [{**dict(r), "takes_key": bool(r["takes_key"]), "absent": bool(r["absent"])}
+                    for r in await cur.fetchall()]
+
+    @_serialized
+    async def deploy_server_service_put(self, server: str, entry: dict) -> None:
+        await self.db.execute(
+            "INSERT OR REPLACE INTO deploy_server_services (server, id, address, takes_key, absent)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (server, entry["id"], entry.get("address"), int(bool(entry.get("takes_key"))),
+             int(bool(entry.get("absent")))))
+        await self.db.commit()
+
+    @_serialized
+    async def deploy_server_service_delete(self, server: str, id: str) -> bool:
+        cur = await self.db.execute("DELETE FROM deploy_server_services WHERE server = ? AND id = ?", (server, id))
+        await self.db.commit()
+        return cur.rowcount == 1
+
+    @_serialized
+    async def deploy_server_folders(self, server: str) -> list[dict]:
+        async with self.db.execute(
+                "SELECT name, path FROM deploy_server_folders WHERE server = ? ORDER BY name", (server,)) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def deploy_server_folder_put(self, server: str, entry: dict) -> None:
+        await self.db.execute("INSERT OR REPLACE INTO deploy_server_folders (server, name, path) VALUES (?, ?, ?)",
+                              (server, entry["name"], entry["path"]))
+        await self.db.commit()
+
+    @_serialized
+    async def deploy_server_folder_delete(self, server: str, name: str) -> bool:
+        cur = await self.db.execute("DELETE FROM deploy_server_folders WHERE server = ? AND name = ?", (server, name))
         await self.db.commit()
         return cur.rowcount == 1
 
@@ -1339,6 +1392,7 @@ class RunStore:
         data["listen_tailnet"] = int(bool(data["listen_tailnet"]))
         data["agents"] = json.dumps(data["agents"]) if data["agents"] is not None else None
         data["log"] = json.dumps(data["log"] or [])
+        data["local_keys"] = json.dumps(data["local_keys"] or [])
         data["updated_at"] = data["updated_at"] if data["updated_at"] is not None else time.time()
         await self.db.execute(
             f"INSERT OR REPLACE INTO deployments ({', '.join(self._DEPLOYMENT_COLS)})"
@@ -1367,6 +1421,15 @@ class RunStore:
         cur = await self.db.execute("DELETE FROM deployments WHERE server = ? AND slug = ?", (server, slug))
         await self.db.commit()
         return cur.rowcount == 1
+
+    @_serialized
+    async def deploy_servers_setup_old(self, helper: int) -> int:
+        """A server's state is stored when it is tested. After TeamAI's deploy command moved to
+        version `helper`, a server last seen connected with an older one needs its setup re-run."""
+        cur = await self.db.execute(
+            "UPDATE deploy_servers SET state = 'setup_old' WHERE state = 'connected' AND helper < ?", (helper,))
+        await self.db.commit()
+        return cur.rowcount
 
     @_serialized
     async def deployments_interrupted(self) -> int:

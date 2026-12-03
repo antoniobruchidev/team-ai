@@ -844,7 +844,7 @@ function WaitingTest({ test, onDecided }: { test: TestRecord; onDecided: () => P
         lines={(test.storage_reads ?? []).map((r) =>
           r.problem
             ? `Reads your files: ${r.port} ← ${r.title}, read-only — can no longer be given: ${r.problem}`
-            : `Reads your files: ${r.port} ← ${r.title} (${r.kind === 'managed' ? 'managed folder' : 'a folder you chose'}), read-only`,
+            : `Reads your files: ${r.port} ← ${r.title} (${r.kind === 'managed' ? 'managed folder' : r.kind === 'server' ? 'a server folder' : 'a folder you chose'}), read-only`,
         )}
       />
       <dl className="pp-facts">

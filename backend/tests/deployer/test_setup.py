@@ -86,6 +86,14 @@ def test_helper_is_embedded_verbatim():
         assert "install -o root -g root -m 0755" in script
 
 
+def test_the_script_carries_helper_version_3():
+    # 3: folderinfo and folderget; a server set up before them reports setup_old until re-run.
+    assert HELPER_VERSION == 3
+    for script in (_remote(), _local()):
+        assert "HELPER_VERSION = 3  # 3: folderinfo and folderget send a listed folder" in script
+        assert script.rstrip().endswith('echo "teamai setup: done (helper 3)"')
+
+
 def _run_distro_check(tmp_path: Path, content: str) -> subprocess.CompletedProcess[str]:
     os_release = tmp_path / "os-release"
     os_release.write_text(content)

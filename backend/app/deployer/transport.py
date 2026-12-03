@@ -18,6 +18,7 @@ SERVER_NAME = re.compile(r"[a-z][a-z0-9-]{0,15}")  # always fullmatch: `$` would
 LOCAL_COMMAND = "/usr/local/lib/teamai/teamai-deploy"
 STDOUT_MAX = 2 * 1024 * 1024  # a server's answer; past it the child is killed
 STDERR_MAX = 64 * 1024
+FETCH_SLACK = 16 * 1024 * 1024  # what a fetch accepts over its cap: the tar headers of many small files
 TEXT_MAX = 4096  # an error or log text stored, sent or woken
 _CHUNK = 65536
 _CUT = " [cut]"
@@ -173,9 +174,23 @@ async def _feed(proc, stdin: bytes) -> None:
             pass
 
 
-async def _talk(proc, stdin: bytes) -> tuple[bytes, bytes]:
-    """communicate(), with stdout read up to STDOUT_MAX and stderr up to STDERR_MAX."""
-    tasks = [asyncio.ensure_future(_drain(proc.stdout, STDOUT_MAX)),
+async def _pump(stream, fd: int, cap: int) -> bytes:
+    """`stream` written to the open file `fd`, at most `cap` bytes."""
+    size = 0
+    while chunk := await stream.read(_CHUNK):
+        size += len(chunk)
+        if size > cap:
+            raise _TooMuch()
+        view = memoryview(chunk)
+        while view:
+            view = view[os.write(fd, view):]
+    return b""
+
+
+async def _talk(proc, stdin: bytes, sink=None) -> tuple[bytes, bytes]:
+    """communicate(), with stdout read up to STDOUT_MAX (or handed to `sink(stream)`) and stderr
+    up to STDERR_MAX."""
+    tasks = [asyncio.ensure_future(_drain(proc.stdout, STDOUT_MAX) if sink is None else sink(proc.stdout)),
              asyncio.ensure_future(_drain(proc.stderr, STDERR_MAX)),
              asyncio.ensure_future(_feed(proc, stdin))]
     try:
@@ -188,8 +203,10 @@ async def _talk(proc, stdin: bytes) -> tuple[bytes, bytes]:
     return out, err
 
 
-async def _exec(argv: list[str], stdin: bytes = b"", timeout: float = 600, label: str | None = None) -> Result:
-    """Run `argv`; `label` names who answered in the "too much output" error (else the binary)."""
+async def _exec(argv: list[str], stdin: bytes = b"", timeout: float = 600, label: str | None = None,
+                sink=None) -> Result:
+    """Run `argv`; `label` names who answered in the "too much output" error (else the binary).
+    With `sink`, stdout goes to `sink(stream)` instead of `Result.out`."""
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv,
@@ -201,7 +218,7 @@ async def _exec(argv: list[str], stdin: bytes = b"", timeout: float = 600, label
     except OSError as exc:
         raise TransportError(f"could not run {argv[0]}: {exc}") from exc
     try:
-        out, err = await asyncio.wait_for(_talk(proc, stdin), timeout)
+        out, err = await asyncio.wait_for(_talk(proc, stdin, sink), timeout)
     except asyncio.TimeoutError:
         await asyncio.shield(_stop(proc))
         raise TransportError(f"timed out after {timeout:g} s") from None
@@ -230,6 +247,34 @@ async def scan_host_key(address: str, port: int) -> tuple[str, str]:
     return line, m.group(0)
 
 
+async def _fetch(argv: list[str], stdin: bytes, dest: Path, cap: int, timeout: float, label: str,
+                 check) -> None:
+    """Run `argv` with its stdout streamed into `dest` (made 0600), at most `cap` + FETCH_SLACK
+    bytes. `check(result)` maps the transport's own failures; any other exit but 0 raises with
+    the deploy command's refusal. `dest` is removed on any failure."""
+    dest = Path(dest)
+    try:
+        fd = os.open(dest, os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except OSError as exc:
+        raise TransportError(f"could not write {dest.name}: {exc.strerror}") from None
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+            res = await _exec(argv, stdin, timeout, label,
+                              sink=lambda stream: _pump(stream, fd, cap + FETCH_SLACK))
+            if res.code != 0:
+                res.out = os.pread(fd, STDOUT_MAX, 0)  # a refusal is one JSON line
+        finally:
+            os.close(fd)
+        check(res)
+        if res.code != 0:
+            parse(res)  # raises: with the refusal's text when it is one
+            raise TransportError("the deploy command answered something else")
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
+
+
 class SshTransport:
     def __init__(self, key: DeployKey, address: str, port: int, known_hosts: Path, name: str | None = None):
         self.key = key
@@ -248,9 +293,22 @@ class SshTransport:
             f"team-ai@{self.address}", "--", *verb,
         ]
 
+    def _label(self) -> str:
+        return self.name or _hostport(self.address, self.port)
+
     async def run(self, verb: list[str], stdin: bytes = b"", timeout: float = 600) -> Result:
         _check_verb(verb)
-        res = await _exec(self.argv(verb), stdin, timeout, label=self.name or _hostport(self.address, self.port))
+        res = await _exec(self.argv(verb), stdin, timeout, label=self._label())
+        self._check(res)
+        return res
+
+    async def fetch(self, verb: list[str], stdin: bytes, dest: Path, cap: int, timeout: float = 1800) -> None:
+        """Run `verb` with its stdout streamed into `dest`; see _fetch."""
+        _check_verb(verb)
+        await _fetch(self.argv(verb), stdin, dest, cap, timeout, self._label(), self._check)
+
+    def _check(self, res: Result) -> None:
+        """ssh's own failures (exit 255) as errors that say what to do."""
         if res.code == 255:
             err = res.err.decode(errors="replace")
             if ("Host key verification failed" in err
@@ -266,7 +324,6 @@ class SshTransport:
                     "`tailscale set --ssh=false`, or use an address where port 22 is the server's sshd"))
             last = next((ln for ln in reversed(err.splitlines()) if ln.strip()), "")
             raise TransportError(clip(f"could not reach {where}: {last.strip()}"))
-        return res
 
 
 class LocalTransport:
@@ -276,9 +333,18 @@ class LocalTransport:
     async def run(self, verb: list[str], stdin: bytes = b"", timeout: float = 600) -> Result:
         _check_verb(verb)
         res = await _exec(self.argv(verb), stdin, timeout, label="local")
+        self._check(res)
+        return res
+
+    async def fetch(self, verb: list[str], stdin: bytes, dest: Path, cap: int, timeout: float = 1800) -> None:
+        """Run `verb` with its stdout streamed into `dest`; see _fetch."""
+        _check_verb(verb)
+        await _fetch(self.argv(verb), stdin, dest, cap, timeout, "local", self._check)
+
+    @staticmethod
+    def _check(res: Result) -> None:
         if res.code == 1 and b"a password is required" in res.err:
             raise TransportError("this machine is not set up: run Set up this machine")
-        return res
 
 
 def parse(result: Result) -> dict:

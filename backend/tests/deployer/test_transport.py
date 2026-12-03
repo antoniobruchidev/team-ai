@@ -204,3 +204,103 @@ async def test_tailscale_ssh_answering_port_22_says_so(bindir, tmp_path):
         '(tailscale: tailnet policy does not permit you to SSH as user "team-ai"). '
         "TeamAI logs in with its key through sshd: on the server run `tailscale set --ssh=false`, "
         "or use an address where port 22 is the server's sshd")
+
+
+# ------------------------------------------------------------------ fetch: a stream into a file
+
+async def test_fetch_writes_the_stream_to_dest(bindir, tmp_path):
+    log = recorder(bindir, "ssh", out="TARBYTES\\0\\001")
+    k = key_in(tmp_path)
+    dest = tmp_path / "out.tar"
+    await T.SshTransport(k, "server.example", 22, tmp_path / "kh").fetch(["folderget"], b'{"p": 1}', dest, cap=100)
+    assert dest.read_bytes() == b"TARBYTES\0\1"
+    assert stat.S_IMODE(dest.stat().st_mode) == 0o600
+    assert log.read_text().splitlines()[-3:] == ["team-ai@server.example", "--", "folderget"]
+    assert (bindir / "ssh.stdin").read_bytes() == b'{"p": 1}'
+
+
+async def test_fetch_streams_more_than_a_run_answer_may_hold(bindir, tmp_path):
+    fake(bindir, "ssh", "cat >/dev/null\nhead -c 5000000 /dev/zero\n")
+    dest = tmp_path / "out.tar"
+    await T.SshTransport(key_in(tmp_path), "server.example", 22, tmp_path / "kh").fetch(
+        ["folderget"], b"", dest, cap=5000000)
+    assert dest.stat().st_size == 5000000
+
+
+async def test_fetch_refusal_raises_the_helpers_text_and_leaves_no_file(bindir, tmp_path):
+    recorder(bindir, "ssh", code=2, out='{"error": "/etc: /etc is a system folder"}\\n')
+    dest = tmp_path / "out.tar"
+    with pytest.raises(T.TransportError, match="^/etc: /etc is a system folder$"):
+        await T.SshTransport(key_in(tmp_path), "server.example", 22, tmp_path / "kh").fetch(
+            ["folderget"], b"", dest, cap=100)
+    assert not dest.exists()
+
+
+async def test_fetch_a_failure_mid_stream_leaves_no_file(bindir, tmp_path):
+    recorder(bindir, "ssh", code=2, out="half a tar")
+    dest = tmp_path / "out.tar"
+    with pytest.raises(T.TransportError, match="answered something else"):
+        await T.SshTransport(key_in(tmp_path), "server.example", 22, tmp_path / "kh").fetch(
+            ["folderget"], b"", dest, cap=100)
+    assert not dest.exists()
+
+
+async def test_fetch_over_the_cap_raises_and_leaves_no_file(bindir, tmp_path):
+    fake(bindir, "ssh", f"cat >/dev/null\nhead -c {T.FETCH_SLACK + 101} /dev/zero\n")
+    dest = tmp_path / "out.tar"
+    with pytest.raises(T.TransportError, match="^box sent too much output$"):
+        await T.SshTransport(key_in(tmp_path), "server.example", 22, tmp_path / "kh", name="box").fetch(
+            ["folderget"], b"", dest, cap=100, timeout=60)
+    assert not dest.exists()
+
+
+async def test_fetch_exactly_the_cap_and_slack_is_kept(bindir, tmp_path):
+    fake(bindir, "ssh", f"cat >/dev/null\nhead -c {T.FETCH_SLACK + 100} /dev/zero\n")
+    dest = tmp_path / "out.tar"
+    await T.SshTransport(key_in(tmp_path), "server.example", 22, tmp_path / "kh").fetch(
+        ["folderget"], b"", dest, cap=100, timeout=60)
+    assert dest.stat().st_size == T.FETCH_SLACK + 100
+
+
+async def test_fetch_maps_ssh_failures_and_timeouts(bindir, tmp_path):
+    t = T.SshTransport(key_in(tmp_path), "server.example", 22, tmp_path / "kh")
+    dest = tmp_path / "out.tar"
+    recorder(bindir, "ssh", code=255, err="Host key verification failed.\n")
+    with pytest.raises(T.HostKeyChanged):
+        await t.fetch(["folderget"], b"", dest, cap=100)
+    assert not dest.exists()
+    recorder(bindir, "ssh", code=255, err="ssh: connect to host server.example port 22: Connection refused\n")
+    with pytest.raises(T.TransportError, match="^could not reach server.example:22: ssh: connect"):
+        await t.fetch(["folderget"], b"", dest, cap=100)
+    assert not dest.exists()
+    fake(bindir, "ssh", "printf partial\nsleep 5\n")
+    with pytest.raises(T.TransportError, match=r"timed out after 0\.3 s"):
+        await t.fetch(["folderget"], b"", dest, cap=100, timeout=0.3)
+    assert not dest.exists()
+
+
+async def test_fetch_checks_the_verb(bindir, tmp_path):
+    recorder(bindir, "ssh")
+    with pytest.raises(ValueError):
+        await T.SshTransport(key_in(tmp_path), "server.example", 22, tmp_path / "kh").fetch(
+            ["folderget", "a b"], b"", tmp_path / "out.tar", cap=100)
+    with pytest.raises(ValueError):
+        await T.LocalTransport().fetch(["folderget", "-x"], b"", tmp_path / "out.tar", cap=100)
+    assert not (tmp_path / "out.tar").exists()
+
+
+async def test_local_fetch(bindir, tmp_path):
+    log = recorder(bindir, "sudo", out="LOCALTAR")
+    dest = tmp_path / "out.tar"
+    await T.LocalTransport().fetch(["folderget"], b"{}", dest, cap=100)
+    assert dest.read_bytes() == b"LOCALTAR" and stat.S_IMODE(dest.stat().st_mode) == 0o600
+    assert log.read_text().splitlines() == [
+        "-n", "-u", "team-ai", "/usr/local/lib/teamai/teamai-deploy", "folderget"]
+    recorder(bindir, "sudo", code=1, err="sudo: a password is required\n")
+    with pytest.raises(T.TransportError, match="this machine is not set up"):
+        await T.LocalTransport().fetch(["folderget"], b"{}", dest, cap=100)
+    assert not dest.exists()
+    recorder(bindir, "sudo", code=2, out='{"error": "nope"}')
+    with pytest.raises(T.TransportError, match="^nope$"):
+        await T.LocalTransport().fetch(["folderget"], b"{}", dest, cap=100)
+    assert not dest.exists()

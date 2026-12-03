@@ -13,6 +13,7 @@ import stat
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from app.deployer.folders import read_state, snapshot_dir
 from app.engine.graph import Workflow
 from app.engine.runner import CODE_WAITS
 from app.engine.wiring import StorageWire, refuse_containers_storage, wire_mount
@@ -63,8 +64,11 @@ def resolve_storage(*, ports: list[str], named: dict[str, str], workflow: Workfl
         if code_gate is None or not all(code_gate.is_approved(t) for t in texts):
             raise TestError(unapproved)
         path = os.path.realpath(cfg.path) if cfg.kind == "folder" else ""
+        if cfg.kind == "server":
+            _require_copy(port, cfg, settings)
         # Read-only whatever the Storage node allows: a test never writes into real storage.
-        wire = replace(StorageWire(port, sid, cfg.kind, path, cfg.access, cfg.cap_gb), access="read")
+        wire = replace(StorageWire(port, sid, cfg.kind, path, cfg.access, cfg.cap_gb, cfg.server, cfg.folder),
+                       access="read")
         try:
             refuse_containers_storage(wire, volumes, workflow.slug)  # before an empty folder is made
             mounts.append(wire_mount(wire, settings, workflow.slug))
@@ -82,6 +86,48 @@ def resolve_storage(*, ports: list[str], named: dict[str, str], workflow: Workfl
         mounts.append(StorageMount(port, Path(os.path.realpath(host)), f"/storage/{port}", True,
                                    SCRATCH_CAP_GB * 1024 ** 3, "managed"))
     return mounts, reads
+
+
+def _require_copy(port: str, cfg, settings) -> None:
+    """A server folder never fetched (no copy and no recorded error): the owner runs the workflow
+    once to make one. Every other case is wire_mount's to judge."""
+    try:
+        snap = snapshot_dir(settings, cfg.server, cfg.folder)
+    except ValueError:
+        return  # wire_mount refuses the name
+    if not read_state(snap):
+        raise TestError(f"storage {port}: server {cfg.server} has no copy of folder {cfg.folder} yet: "
+                        "run the workflow once first")
+
+
+async def ensure_server_folders(named: dict[str, str], workflow: Workflow, registry, code_gate,
+                                server_folders) -> None:
+    """Bring the server folders the named Storage nodes read up to date before a test checks or
+    mounts them, as a run does before it starts: only approved Storage nodes, once per (server,
+    folder), with the largest cap. Never raises: what could not be is in the snapshot's state, and
+    resolve_storage says so."""
+    if server_folders is None or code_gate is None:
+        return
+    by_id = {n.id: n for n in workflow.nodes}
+    caps: dict[tuple[str, str], int] = {}
+    for sid in named.values():
+        node = by_id.get(sid)
+        if node is None or node.type != "storage":
+            continue
+        try:
+            cfg = registry.parse_config("storage", node.config)
+            texts = registry.get(node.type).code_texts(cfg)
+        except Exception:  # noqa: BLE001 - resolve_storage refuses it
+            continue
+        if cfg.kind != "server" or not all(code_gate.is_approved(t) for t in texts):
+            continue
+        key = (cfg.server, cfg.folder)
+        caps[key] = max(caps.get(key, 0), int(cfg.cap_gb * 1024 ** 3))
+    for (server, folder), cap in caps.items():
+        try:
+            await server_folders.ensure(server, folder, cap)
+        except Exception:  # noqa: BLE001 - the check that follows fails with the snapshot's state
+            log.exception("server folder %s/%s could not be brought up to date", server, folder)
 
 
 def _files(root: Path) -> list[dict]:

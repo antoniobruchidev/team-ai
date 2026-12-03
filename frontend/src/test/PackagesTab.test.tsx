@@ -51,6 +51,13 @@ describe('PackagesTab', () => {
     expect(inst.getByText(/2025/)).toBeInTheDocument()
   })
 
+  it('says how many Display nodes a build left out', async () => {
+    vi.mocked(api.packages).mockResolvedValue([{ ...BUILD, manifest: { nodes: [{}], left_out: ['a/display', 'b/display'] } }])
+    render(<PackagesTab />)
+    const card = within(await screen.findByRole('group', { name: 'Builds of box' }))
+    expect(card.getByText('2 Display nodes left out')).toBeInTheDocument()
+  })
+
   it('shows a refusal as its problems list', async () => {
     vi.mocked(api.buildPackage).mockRejectedValue(new ApiError(422, { problems: ['node a has no pin', 'no Webhook node'] }))
     render(<PackagesTab />)

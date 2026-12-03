@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
+from app.deployer.folders import read_state, snapshot_dir
 from app.engine.boxes import GROUP_TYPE, SEP, InnerGraph, Unpacked, unpack
 from app.engine.codegate import CodeGate
 from app.engine.events import EventType, RunEvent
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
     from app.serving.manager import ServiceManager
     from app.store.volumes import VolumeRecord
     from app.config import Settings
+    from app.deployer.folders import ServerFolders
     from app.providers.keys import KeySource
 
 log = logging.getLogger(__name__)
@@ -351,7 +353,13 @@ class NodeContext:
         record = self._m.volumes
         for w in wires:  # before wire_mount makes an empty managed folder in the container's place
             refuse_containers_storage(w, record, self._live.slug)
-        return [wire_mount(w, settings, self._live.slug) for w in wires]
+        mounts = [wire_mount(w, settings, self._live.slug) for w in wires]
+        for w in wires:
+            if w.kind == "server" and settings.package_folders is None:
+                warning = read_state(snapshot_dir(settings, w.server, w.folder)).get("warning")
+                if isinstance(warning, str) and warning:
+                    self.warn(warning)  # kept once per node run
+        return mounts
 
     def storage_wires(self, node_type: NodeType, config) -> list[StorageWire]:
         """The Storage wires into this node's storage ports, from the live workflow with the config
@@ -505,6 +513,7 @@ class RunManager:
         self.service_manager: ServiceManager | None = None
         self.volumes: VolumeRecord | None = None  # which Podman volume is whose; set by the app
         self.poster: Poster | None = None  # sends Webhook posts; set by the app (a package sets an outbox)
+        self.server_folders: ServerFolders | None = None  # snapshots of server folders; set by the app
         self._live: dict[str, _LiveRun] = {}
         self._subs: dict[str, set[asyncio.Queue]] = {}
         self._drivers: set[asyncio.Task] = set()
@@ -675,6 +684,7 @@ class RunManager:
         # A box's inputs seeded here count as wired: the run feeds them itself.
         unpacked = unpack(workflow, registry, wired={(seeded, port) for port in (inputs or {}).get(seeded, {})})
         packed, workflow = workflow, unpacked.workflow
+        await self._ensure_server_folders(workflow, registry)
         goal = self._goal(workflow)
         seed = None
         start: str | list[str] | None = from_node
@@ -723,6 +733,33 @@ class RunManager:
         self._drivers.add(task)
         task.add_done_callback(self._drivers.discard)
         return record
+
+    async def _ensure_server_folders(self, workflow: Workflow, registry: Registry) -> None:
+        """Each server folder an approved Storage node names brought up to date, once per
+        (server, folder), with the largest cap among its approved nodes. A Storage the owner has
+        not approved is never fetched (its mount is refused by the gate anyway). What could not be
+        is in its state; wire_mount says."""
+        if self.server_folders is None:
+            return
+        caps: dict[tuple[str, str], int] = {}
+        for n in workflow.nodes:
+            if n.type != "storage":
+                continue
+            try:
+                cfg = registry.parse_config("storage", n.config)
+                texts = registry.get(n.type).code_texts(cfg)
+            except Exception:  # noqa: BLE001 - a bad config fails at the node, as before
+                continue
+            if self.code_gate is None or not all(self.code_gate.is_approved(t) for t in texts):
+                continue  # fails closed: nothing is copied before the owner approves it
+            if cfg.kind == "server":
+                key = (cfg.server, cfg.folder)
+                caps[key] = max(caps.get(key, 0), int(cfg.cap_gb * 1024 ** 3))
+        for (server, folder), cap in caps.items():
+            try:
+                await self.server_folders.ensure(server, folder, cap)
+            except Exception:  # noqa: BLE001 - the run starts; the node that mounts it fails with its state
+                log.exception("server folder %s/%s could not be brought up to date", server, folder)
 
     # --- cost --------------------------------------------------------------
 
@@ -1035,6 +1072,7 @@ class RunManager:
         live = self._get(run_id)
         unpacked = unpack(workflow, live.registry)
         packed, workflow = workflow, unpacked.workflow
+        await self._ensure_server_folders(workflow, live.registry)  # before the edit takes effect, as start does
         try:
             live.scheduler.apply(workflow)
         except RuntimeError:  # finished between the lookup and the apply

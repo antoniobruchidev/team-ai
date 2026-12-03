@@ -66,6 +66,8 @@ Notable changes to TeamAI, in plain language. The format follows
 - HARNESS_PUBLIC_URL sets the address Connect phone's link uses; opened at
   localhost without it, Connect phone asks for the address instead of drawing a
   QR code the phone can't open.
+- Settings → Deployed: each server lists the services it can reach. A workflow whose library nodes use local services can now be packaged; the deploy checks the server's list and asks for each service's key, and a settings push asks for the key of a service that has come to take one since.
+- A Storage node can point at a folder on a deploy server, read-only: the canvas runs against a copy of the server's files (a run warns when links, special or unreadable files were left out of it, and key folders such as .ssh are never copied) and a package mounts the folder itself. Servers set up before this need their setup step run once more; until then the Operator cannot read the runs of packages deployed on them.
 
 ### Changed
 
@@ -82,9 +84,11 @@ Notable changes to TeamAI, in plain language. The format follows
   secret you pasted.
 - Docker containers run as their own user, harness-containers, which the Operator
   cannot reach. Re-run sudo scripts/setup-operator-user.sh --podman once.
+- A Display node that feeds nothing is left out of a package instead of blocking it.
 
 ### Fixed
 
+- After an upgrade that needs the setup step run again on a deploy server, Settings → Deployed marks that server "setup is out of date" as soon as TeamAI starts. Before, it kept saying "connected" until the server was tested.
 - Installing a library node's packages through the allowed-sites proxy no longer fails with "Cannot connect to proxy".
 - A serving Docker box lists each of its addresses once; its first port no longer shows twice.
 

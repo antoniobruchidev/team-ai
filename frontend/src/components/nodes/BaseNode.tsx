@@ -93,7 +93,13 @@ function BaseNode({ data, selected, isConnectable }: NodeProps<HarnessFlowNode>)
       )}
       <NodeNotices node={node} info={info} readOnly={readOnly} />
       {node.type === 'operator' && <OperatorBody outputs={ports.outputs} />}
-      {node.type === 'storage' && <StorageBody nodeId={node.id} managed={node.config.kind !== 'folder'} />}
+      {node.type === 'storage' && (
+        <StorageBody
+          nodeId={node.id}
+          managed={node.config.kind !== 'folder' && node.config.kind !== 'server'}
+          serverFolder={node.config.kind === 'server' ? { server: String(node.config.server ?? ''), folder: String(node.config.folder ?? '') } : undefined}
+        />
+      )}
       {writing !== undefined && (
         <button type="button" className="hnode-approve nodrag" onClick={() => useApprovals.getState().showWrite(writing)}>
           Approve write…

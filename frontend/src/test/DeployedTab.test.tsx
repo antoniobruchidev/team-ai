@@ -639,6 +639,38 @@ describe('Deployed packages', () => {
     expect(pkg.queryByDisplayValue('sk-new-key-9999')).toBeNull()
   })
 
+  it('a push must carry a service key never sent, listed under the server with its address', async () => {
+    const services = [
+      { id: 'site-qdrant', address: '127.0.0.1:6343', takes_key: true, absent: false },
+      { id: 'sent-before', address: '127.0.0.1:6344', takes_key: true, absent: false },
+      { id: 'keyless', address: '127.0.0.1:6345', takes_key: false, absent: false },
+    ]
+    vi.mocked(deployerApi.servers).mockResolvedValue([{ ...BOX, services }, LOCAL] as never)
+    const build = { ...BUILD(1), manifest: { providers: ['openai'], local_services: ['site-qdrant', 'sent-before', 'keyless'] } }
+    vi.mocked(api.packages).mockResolvedValue([build] as never)
+    vi.mocked(deployOpsApi.deployments).mockResolvedValue([{ ...DEP, local_keys: ['sent-before'] }] as never)
+    vi.mocked(deployOpsApi.push).mockResolvedValue({ id: 4, status: 'approved' } as never)
+    render(<DeployedTab />)
+    const pkg = within(await screen.findByRole('group', { name: 'Package flow on box' }))
+    await waitFor(() => expect(deployerApi.servers).toHaveBeenCalled())
+    await userEvent.click(pkg.getByRole('button', { name: 'Settings push' }))
+    const required = pkg.getByLabelText('Send local:site-qdrant')
+    expect(required).toBeChecked()
+    expect(required).toBeDisabled()
+    expect(pkg.getByText('Send local:site-qdrant (required: never sent)')).toBeInTheDocument()
+    expect(pkg.getByLabelText('Replace local:sent-before')).not.toBeChecked()
+    expect(pkg.queryByLabelText(/local:keyless/)).toBeNull()
+    const group = within(pkg.getByRole('group', { name: 'Service keys on box' }))
+    const field = group.getByLabelText('site-qdrant at 127.0.0.1:6343')
+    const push = pkg.getByRole('button', { name: 'Push and restart' })
+    expect(push).toBeDisabled() // the required key is empty
+    await userEvent.type(field, 'qd-key-77aa1c2e9f')
+    await userEvent.click(push)
+    expect(deployOpsApi.push).toHaveBeenCalledWith({
+      server: 'box', slug: 'flow', keys: { 'local:site-qdrant': 'qd-key-77aa1c2e9f' }, destinations: false, rotate_hook: false,
+    })
+  })
+
   it('Deploy… opens the deploy dialog for that server', async () => {
     vi.mocked(api.packages).mockResolvedValue([BUILD(1)] as never)
     vi.mocked(deployOpsApi.preview).mockResolvedValue({ summary: 'package: flow v1', keys_needed: [], agent_providers: [], problems: [] })

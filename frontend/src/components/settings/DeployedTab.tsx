@@ -4,6 +4,7 @@ import type { Deployment, DeployListener, DeployServer, PackageBuild } from '../
 import { AddServerWizard, login } from './AddServerWizard'
 import { DeployDialog } from './DeployDialog'
 import { PackageRow, isRunning } from './DeployedPackages'
+import { ServerEntries } from './ServerEntries'
 import { message } from './WebhooksTab'
 
 const LOCAL = 'local'
@@ -115,6 +116,7 @@ function ServerRow({
             </button>
           </div>
         )}
+        {server.services && <ServerEntries server={server} onChanged={() => void onChanged()} />}
         <div className="settings-edit deployed-form">
           <label htmlFor={urlId}>TeamAI's address for this server</label>
           <input
@@ -378,6 +380,7 @@ export function DeployedTab() {
           builds={builds}
           connected={connected(server)}
           gone={servers !== null && !connected(server)}
+          services={(servers ?? []).find((s) => s.name === server)?.services}
           onChanged={loadDeployments}
           onUpdate={(row, version) => setDialog({ server: row.server, mode: 'update', slug: row.slug, version })}
         />
@@ -437,6 +440,7 @@ export function DeployedTab() {
         <DeployDialog
           key={`${dialog.server}/${dialog.mode}/${dialog.slug ?? ''}`}
           server={dialog.server}
+          services={(servers ?? []).find((s) => s.name === dialog.server)?.services}
           mode={dialog.mode}
           slug={dialog.slug}
           version={dialog.version}

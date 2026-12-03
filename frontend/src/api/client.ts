@@ -416,7 +416,7 @@ export const apiMessage = (err: unknown): string => {
 }
 
 // ---------------------------------------------------------------- deployer: servers (Settings → Deployed)
-import type { DeployListener, DeployServer, DeployServerCheck, LocalSetupResult } from '../types'
+import type { DeployListener, DeployServer, DeployServerCheck, LocalSetupResult, ServerFolder, ServerService } from '../types'
 
 /** The deployer's server routes; every one is the owner's. A refusal is an ApiError with the server's text. */
 export const deployerApi = {
@@ -436,6 +436,14 @@ export const deployerApi = {
   setTeamaiUrl: (name: string, teamai_url: string) =>
     request<DeployServer>('PUT', `/api/deployer/servers/${enc(name)}`, { teamai_url }),
   forget: (name: string) => request<void>('DELETE', `/api/deployer/servers/${enc(name)}`),
+  putService: (server: string, id: string, body: { address?: string; takes_key?: boolean; absent?: boolean }) =>
+    request<ServerService>('PUT', `/api/deployer/servers/${enc(server)}/services/${enc(id)}`, body),
+  deleteService: (server: string, id: string) =>
+    request<void>('DELETE', `/api/deployer/servers/${enc(server)}/services/${enc(id)}`),
+  putFolder: (server: string, name: string, path: string) =>
+    request<ServerFolder>('PUT', `/api/deployer/servers/${enc(server)}/folders/${enc(name)}`, { path }),
+  deleteFolder: (server: string, name: string) =>
+    request<void>('DELETE', `/api/deployer/servers/${enc(server)}/folders/${enc(name)}`),
   setupLocal: () => request<LocalSetupResult>('POST', '/api/deployer/local/setup'),
   listener: () => request<DeployListener>('GET', '/api/deployer/listener'),
   setListener: (enabled: boolean, port: number | null) =>

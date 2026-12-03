@@ -52,7 +52,8 @@ TOO_MUCH = "too many keys or ports to show on one page"
 UNREVIEWED = "Unreviewed code. Its outputs and log go back to the Operator."
 RESTARTED = "TeamAI restarted before the test ended"
 SCRATCH_DIR = "test-scratch"  # under data_dir: each test's scratch Storage folders, thrown away at its end
-WHERE = {"managed": "managed folder", "folder": "a folder you chose"}
+WHERE = {"managed": "managed folder", "folder": "a folder you chose",
+         "server": "a server folder"}
 
 
 def _asks_local(spec: LibrarySpec) -> bool:
@@ -623,7 +624,21 @@ class Tester:
             return []
         return sorted({site for sid, f in request.new_services.items() if sid in spec.services for site in f.sites})
 
+    async def _ensure_server_folders(self, slug: str, request: TestRequest) -> None:
+        """The server folders the test's named Storage nodes read, brought up to date as a run does."""
+        if not request.storage or self.workflows is None:
+            return
+        from app.library.test_storage import ensure_server_folders
+
+        try:
+            workflow = self.workflows.load(slug)
+        except Exception:  # noqa: BLE001 - _resolve_storage says why it cannot be read
+            return
+        await ensure_server_folders(request.storage, workflow, self.registry, self.manager.code_gate,
+                                    getattr(self.manager, "server_folders", None))
+
     async def submit(self, slug: str, request: TestRequest) -> dict:
+        await self._ensure_server_folders(slug, request)
         spec, need, text = self._asked(slug, request)  # refused before anything is stored
         body = request.model_dump(mode="json", by_alias=True, exclude_unset=True)
         async with self._lock:
@@ -756,6 +771,7 @@ class Tester:
         mounts: list | None = None  # None: the node has no Storage
         scratch: Path | None = None
         try:
+            await self._ensure_server_folders(slug, request)  # the copy may have changed since it was asked for
             spec, type_key = self._target(request)
             inputs = request.inputs
             if isinstance(spec, MasterSpec):

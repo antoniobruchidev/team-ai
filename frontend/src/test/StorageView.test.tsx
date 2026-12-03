@@ -25,6 +25,9 @@ beforeEach(() => {
 })
 afterEach(() => vi.restoreAllMocks())
 
+/** Under a loaded full run the default 1 s wait was too short for the fake-timer tests (flaky once in four). */
+const SLOW = { timeout: 5000 }
+
 describe('StorageView', () => {
   it('lists the files with human sizes', async () => {
     vi.mocked(client.listStorage).mockResolvedValue(
@@ -170,6 +173,29 @@ describe('StorageBody', () => {
   })
 })
 
+describe('StorageBody on a server folder', () => {
+  beforeEach(() => {
+    useWorkflow.setState({ workflow: { slug: 'wf' } as Workflow })
+    vi.spyOn(client.api, 'storageVolume').mockRejectedValue(new client.ApiError(404, 'no volume'))
+  })
+
+  it('names the folder and offers no files, upload or Delete, and asks the backend nothing', async () => {
+    render(<StorageBody nodeId="st" managed={false} serverFolder={{ server: 'srv', folder: 'site-content' }} />)
+    expect(screen.getByText('On srv: site-content · read-only')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Upload' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'All files' })).toBeNull()
+    await Promise.resolve()
+    expect(client.listStorage).not.toHaveBeenCalled()
+    expect(client.api.storageVolume).not.toHaveBeenCalled()
+  })
+
+  it('asks to choose a folder while the server or folder is empty', () => {
+    render(<StorageBody nodeId="st" managed={false} serverFolder={{ server: 'srv', folder: '' }} />)
+    expect(screen.getByText("Choose a server folder in the node's settings.")).toBeTruthy()
+  })
+})
+
 describe('StorageBody wired into a Docker service', () => {
   const MB = 1024 * 1024
   const wired = () =>
@@ -275,16 +301,16 @@ describe('StorageBody wired into a Docker service', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
       render(<StorageBody nodeId="st" managed />)
-      await screen.findByText('Used by Qdrant')
+      await screen.findByText('Used by Qdrant', {}, SLOW)
       expect(client.api.storageVolume).toHaveBeenCalledTimes(1)
       await act(() => vi.advanceTimersByTimeAsync(60_000))
       expect(client.api.storageVolume).toHaveBeenCalledTimes(2)
       act(() => useRun.setState({ status: 'serving' }))  // a status change measures at once, and the timer goes on
-      await waitFor(() => expect(client.api.storageVolume).toHaveBeenCalledTimes(3))
+      await waitFor(() => expect(client.api.storageVolume).toHaveBeenCalledTimes(3), SLOW)
       await act(() => vi.advanceTimersByTimeAsync(60_000))
       expect(client.api.storageVolume).toHaveBeenCalledTimes(4)
       act(() => useRun.setState({ status: 'completed' }))
-      await waitFor(() => expect(client.api.storageVolume).toHaveBeenCalledTimes(5))
+      await waitFor(() => expect(client.api.storageVolume).toHaveBeenCalledTimes(5), SLOW)
       await act(() => vi.advanceTimersByTimeAsync(180_000))
       expect(client.api.storageVolume).toHaveBeenCalledTimes(5)
     } finally {
@@ -296,10 +322,10 @@ describe('StorageBody wired into a Docker service', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
       render(<StorageBody nodeId="st" managed />)
-      await screen.findByText('5 MB of 10 MB')
+      await screen.findByText('5 MB of 10 MB', {}, SLOW)
       vi.mocked(client.api.storageVolume).mockResolvedValue({ bytes: 12 * MB, cap_bytes: 10 * MB, used_by: 'Qdrant' })
       await act(() => vi.advanceTimersByTimeAsync(60_000))
-      expect(await screen.findByText('Over its cap')).toBeInTheDocument()
+      expect(await screen.findByText('Over its cap', {}, SLOW)).toBeInTheDocument()
     } finally {
       vi.useRealTimers()
     }

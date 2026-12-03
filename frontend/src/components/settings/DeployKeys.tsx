@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { ApiError } from '../../api/client'
-import type { DeployAgentsChoice } from '../../types'
+import type { DeployAgentsChoice, ServerService } from '../../types'
 import { SecretInput, message } from './WebhooksTab'
 
 /** Under every pasted key: the owner makes one key per server, with its own limit. */
@@ -45,30 +45,56 @@ export function usePruneKeys(needed: string[], setKeys: (f: (k: Record<string, s
   }, [names, setKeys])
 }
 
+/** Each service's address on its server, by service id: the label of its key field. Absent ones have none. */
+export function serviceAddresses(services: ServerService[] | undefined): Record<string, string> {
+  return Object.fromEntries((services ?? []).filter((s) => !s.absent && s.address).map((s) => [s.id, s.address as string]))
+}
+
 /** One password field (with Show) per key name, each with the hint. The values live only until the request is sent. */
 export function KeyFields({
   idPrefix,
   names,
   keys,
   onChange,
+  server,
+  addresses = {},
 }: {
   idPrefix: string
   names: string[]
   keys: Record<string, string>
   onChange: (keys: Record<string, string>) => void
+  /** The target server: a `local:<id>` key is listed under "Service keys on <server>". */
+  server?: string
+  /** Service id to its address on that server (see serviceAddresses): shown beside the id when known. */
+  addresses?: Record<string, string>
 }) {
+  const field = (name: string, label: string) => {
+    const id = `${idPrefix}-key-${name.replace(/[^A-Za-z0-9_-]/g, '_')}`
+    return (
+      <div key={name} className="deployed-key">
+        <label htmlFor={id}>{label}</label>
+        <SecretInput id={id} label={label} value={keys[name] ?? ''} onChange={(v) => onChange({ ...keys, [name]: v })} />
+        <div className="settings-hint">{KEY_HINT}</div>
+      </div>
+    )
+  }
+  const services = names.filter((n) => n.startsWith('local:'))
+  const others = names.filter((n) => !n.startsWith('local:'))
+  const headId = `${idPrefix}-service-keys`
   return (
     <>
-      {names.map((name) => {
-        const id = `${idPrefix}-key-${name.replace(/[^A-Za-z0-9_-]/g, '_')}`
-        return (
-          <div key={name} className="deployed-key">
-            <label htmlFor={id}>{name}</label>
-            <SecretInput id={id} label={name} value={keys[name] ?? ''} onChange={(v) => onChange({ ...keys, [name]: v })} />
-            <div className="settings-hint">{KEY_HINT}</div>
-          </div>
-        )
-      })}
+      {others.map((n) => field(n, n))}
+      {services.length > 0 && (
+        <div role="group" aria-labelledby={headId} className="deployed-service-keys">
+          <h4 id={headId} className="deployed-key-head">
+            Service keys on {server ?? 'the server'}
+          </h4>
+          {services.map((n) => {
+            const sid = n.slice('local:'.length)
+            return field(n, addresses[sid] ? `${sid} at ${addresses[sid]}` : sid)
+          })}
+        </div>
+      )}
     </>
   )
 }

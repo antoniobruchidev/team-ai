@@ -28,7 +28,7 @@ def _server(name="box", **kw):
 def _dep(server="box", slug="app", **kw):
     return {"server": server, "slug": slug, "version": 1, "previous": None, "port": 9001, "listen_tailnet": False,
             "instance": None, "agents": {"provider": "p", "model": "m"}, "state": "deployed", "step": None,
-            "error": None, "log": ["a"], "updated_at": 5.0, "healthy_version": None, **kw}
+            "error": None, "log": ["a"], "updated_at": 5.0, "healthy_version": None, "local_keys": [], **kw}
 
 
 async def test_server_round_trip(store):
@@ -180,3 +180,63 @@ async def test_an_older_database_gains_healthy_version(tmp_path):
         assert (await s.deployment_get("box", "old"))["healthy_version"] == 2
     finally:
         await s.close()
+
+
+async def test_services_round_trip_and_go_with_the_server(store):
+    await store.deploy_server_put(_server("srv"))
+    await store.deploy_server_service_put("srv", {"id": "b", "address": "127.0.0.1:2", "takes_key": True, "absent": False})
+    await store.deploy_server_service_put("srv", {"id": "a", "address": None, "takes_key": False, "absent": True})
+    assert [e["id"] for e in await store.deploy_server_services("srv")] == ["a", "b"]
+    await store.deploy_server_service_put("srv", {"id": "b", "address": "127.0.0.1:3", "takes_key": False, "absent": False})
+    assert (await store.deploy_server_services("srv"))[1]["address"] == "127.0.0.1:3"   # one entry per id
+    assert (await store.deploy_server_services("srv"))[0]["absent"] is True
+    assert await store.deploy_server_service_delete("srv", "a") is True
+    assert await store.deploy_server_service_delete("srv", "a") is False
+    await store.deploy_server_delete("srv")
+    assert await store.deploy_server_services("srv") == []
+
+
+async def test_deployment_local_keys_are_a_list_and_migrate(store):
+    await store.deployment_put(_dep(slug="a"))
+    await store.deployment_update("box", "a", local_keys=["site-qdrant"])
+    assert (await store.deployment_get("box", "a"))["local_keys"] == ["site-qdrant"]
+
+
+async def test_folders_round_trip_and_go_with_the_server(store):
+    await store.deploy_server_put(_server("srv"))
+    await store.deploy_server_folder_put("srv", {"name": "b", "path": "/srv/b"})
+    await store.deploy_server_folder_put("srv", {"name": "a", "path": "/srv/a"})
+    assert [e["name"] for e in await store.deploy_server_folders("srv")] == ["a", "b"]
+    await store.deploy_server_folder_put("srv", {"name": "b", "path": "/srv/c"})
+    assert (await store.deploy_server_folders("srv"))[1] == {"name": "b", "path": "/srv/c"}
+    assert await store.deploy_server_folder_delete("srv", "a") is True
+    assert await store.deploy_server_folder_delete("srv", "a") is False
+    await store.deploy_server_delete("srv")
+    assert await store.deploy_server_folders("srv") == []
+
+
+async def test_a_newer_teamai_marks_connected_servers_set_up_before_it(store):
+    await store.deploy_server_put(_server("old", state="connected", helper=2))
+    await store.deploy_server_put(_server("current", state="connected", helper=3))
+    await store.deploy_server_put(_server("down", state="unreachable", helper=2))
+    await store.deploy_server_put(_server("fresh", state="new", helper=None))
+    assert await store.deploy_servers_setup_old(3) == 1
+    states = {s["name"]: s["state"] for s in await store.deploy_servers_list()}
+    assert states == {"old": "setup_old", "current": "connected", "down": "unreachable", "fresh": "new"}
+    assert await store.deploy_servers_setup_old(3) == 0
+
+
+def test_start_marks_a_server_set_up_for_an_older_teamai(settings):
+    from app.deployer.remote.teamai_deploy import HELPER_VERSION
+
+    async def seed():
+        s = RunStore(settings.data_dir / "runs.sqlite")
+        await s.open()
+        await s.deploy_server_put(_server("old", state="connected", helper=HELPER_VERSION - 1))
+        await s.deploy_server_put(_server("now", state="connected", helper=HELPER_VERSION))
+        await s.close()
+    asyncio.run(seed())
+    with TestClient(create_app(settings)) as c:
+        rows = c.portal.call(c.app.state.run_store.deploy_servers_list)
+    states = {s["name"]: s["state"] for s in rows}
+    assert states == {"old": "setup_old", "now": "connected"}
