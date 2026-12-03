@@ -299,3 +299,111 @@ def test_an_operators_message_still_has_kind_operator(client):
     assert f["kind"] == "operator"
     assert f["content"].endswith('Text: hi\nTo answer it: message_operator("wf", text).')
     assert f["meta"] == {"from": "wf", "message_id": str(f["id"])}
+
+
+# -- looking at workflows and runs -------------------------------------------
+
+from runs_helpers import llm_workflow, start, wait_status  # noqa: E402
+
+CLOSED = ("Operators' transcripts cannot be read: their home is closed. "
+          "The owner opens it with: sudo scripts/setup-operator-user.sh --owner-reads-home")
+
+
+def _finished_run(client, name="feed", objective="Summarise the feed"):
+    wf = llm_workflow(client, name, "hello")
+    goal = next(n for n in wf["nodes"] if n["type"] == "goal")
+    goal["config"]["objective"] = objective
+    assert client.put(f"/api/workflows/{wf['slug']}", json=wf).status_code == 200
+    run = start(client, wf["slug"])
+    wait_status(client, run["id"], "completed")
+    return wf["slug"], run["id"]
+
+
+def test_the_overview_names_each_workflows_goal_operator_and_last_run(client, settings):
+    headers = _super(client)
+    slug, run_id = _finished_run(client)
+    human_workflow(client, name="idle")
+    body = client.get("/api/super/agent/workflows", headers=headers).json()
+    rows = {r["slug"]: r for r in body["workflows"]}
+    feed = rows[slug]
+    assert feed["objective"] == "Summarise the feed" and feed["criteria"] == ["loud"]
+    assert feed["operator"] == {"state": "stopped", "agent": "claude_code", "mode": "edit"}
+    assert feed["last_run"]["id"] == run_id and feed["last_run"]["status"] == "completed"
+    assert set(feed["last_run"]) == {"id", "status", "started_at", "ended_at"}
+    assert feed["last_run"]["ended_at"] is not None
+    assert feed["memory"] == str(settings.operator_dir / slug / "memory")
+    assert rows["idle"]["last_run"] is None and rows["idle"]["objective"] == "shout"
+
+
+def test_the_overview_has_no_memory_folder_without_operator_dir(client):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    client.app.state.settings.operator_dir = None
+    (row,) = client.get("/api/super/agent/workflows", headers=headers).json()["workflows"]
+    assert row["memory"] is None
+
+
+@pytest.mark.parametrize("readable, notes", [(False, [CLOSED]), (True, []), (None, [])])
+def test_the_overview_says_once_when_the_operators_home_is_closed(client, monkeypatch, readable, notes):
+    headers = _super(client)
+    human_workflow(client, name="a")
+    human_workflow(client, name="b")
+    monkeypatch.setattr("app.superop.service.home_readable", lambda settings: readable)
+    assert client.get("/api/super/agent/workflows", headers=headers).json()["notes"] == notes
+
+
+def test_home_readable_is_none_without_an_operators_user(settings):
+    from app.superop.service import home_readable
+
+    assert home_readable(settings.model_copy(update={"operator_os_user": ""})) is None
+    assert home_readable(settings.model_copy(update={"operator_os_user": "no-such-user-xyz"})) is None
+
+
+def test_a_workflow_is_read_whole_and_selecting_it_is_not_recorded(client):
+    headers = _super(client)
+    slug, _ = _finished_run(client)
+    before = client.portal.call(client.app.state.run_store.tg_state_get, "last_selected")
+    body = client.get(f"/api/super/agent/workflows/{slug}", headers=headers).json()
+    assert body == client.get(f"/api/workflows/{slug}").json()
+    assert {n["id"] for n in body["workflow"]["nodes"]} >= {"goal", "txt", "llm"}
+    assert body["workflow"]["edges"] and "issues" in body
+    assert client.portal.call(client.app.state.run_store.tg_state_get, "last_selected") == before
+
+
+def test_runs_and_one_run_are_read_for_any_workflow(client):
+    headers = _super(client)
+    slug, run_id = _finished_run(client)
+    runs = client.get(f"/api/super/agent/workflows/{slug}/runs?limit=5", headers=headers).json()
+    assert [r["id"] for r in runs] == [run_id] and "workflow_snapshot" not in runs[0]
+    assert client.get(f"/api/super/agent/workflows/{slug}/runs?before=1", headers=headers).json() == []
+    assert runs == client.get(f"/api/runs?workflow={slug}").json()
+    one = client.get(f"/api/super/agent/runs/{run_id}", headers=headers).json()
+    assert one == client.get(f"/api/runs/{run_id}").json() and one["events"]
+
+
+def test_node_history_is_read_for_any_workflow(client):
+    headers = _super(client)
+    slug, _ = _finished_run(client)
+    r = client.get(f"/api/super/agent/workflows/{slug}/nodes/txt/history", headers=headers)
+    assert r.status_code == 200 and r.json() and r.json() == client.get(f"/api/workflows/{slug}/nodes/txt/history").json()
+
+
+def test_unknown_workflow_or_run_is_404(client):
+    headers = _super(client)
+    for path in ("/api/super/agent/workflows/nope", "/api/super/agent/workflows/nope/runs",
+                 "/api/super/agent/runs/nope", "/api/super/agent/workflows/nope/nodes/x/history"):
+        assert client.get(path, headers=headers).status_code == 404, path
+
+
+@pytest.mark.parametrize("path", [
+    "/api/super/agent/workflows", "/api/super/agent/workflows/flow", "/api/super/agent/workflows/flow/runs",
+    "/api/super/agent/runs/r1", "/api/super/agent/workflows/flow/nodes/ask/history"])
+def test_the_new_routes_open_only_to_its_token_from_this_machine(client, path):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    assert client.get(path, headers=headers).status_code != 401
+    assert client.get(path).status_code == 401  # the owner's token
+    assert OperatorClient(client, "flow").get(path).status_code == 401
+    assert client.get(path, headers={"Authorization": ""}).status_code == 401  # no token
+    far = {**headers, "X-Forwarded-For": "100.64.0.1"}
+    assert client.get(path, headers=far).status_code == 401

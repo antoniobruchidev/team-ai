@@ -104,6 +104,11 @@ async def list_runs(
         if workflow not in (None, p.slug):
             raise HTTPException(403, "operator token is bound to another workflow")
         workflow = p.slug
+    return await runs_page(request, workflow, before, before_id, limit)
+
+
+async def runs_page(request: Request, workflow: str | None, before: float | None, before_id: str | None,
+                    limit: int) -> list[dict]:
     records = await request.app.state.run_store.list_runs(workflow, before=before, before_id=before_id, limit=limit)
     # the snapshot is the heavy part of a run; GET /runs/{id} carries it for the one run that needs it
     pending = await request.app.state.run_store.runs_cost_pending([r.id for r in records])
@@ -113,6 +118,10 @@ async def list_runs(
 
 @router.get("/runs/{run_id}", dependencies=[Depends(require_same_slug_for_run())])
 async def get_run(run_id: str, request: Request) -> dict:
+    return await read_run(request, run_id)
+
+
+async def read_run(request: Request, run_id: str) -> dict:
     try:
         record = _manager(request).overlay(await request.app.state.run_store.get_run(run_id))
     except KeyError:

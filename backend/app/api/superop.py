@@ -5,11 +5,13 @@ import asyncio
 import json
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
 from app.api.identity import Principal, from_this_machine, principal_ws, require_owner, require_same_slug, token_from
 from app.api.operator import _client_to_pty
+from app.api.runs import read_run, runs_page
+from app.api.workflows import read_workflow
 from app.superop.service import KEY, TEXT_MAX, NotIdle
 
 log = logging.getLogger(__name__)
@@ -89,6 +91,41 @@ async def agent_operators(request: Request) -> list[dict]:
 @agent_router.get("/api/super/agent/messages", dependencies=[Depends(require_super)])
 async def agent_messages(request: Request) -> list[dict]:
     return await request.app.state.run_store.super_messages_recent()
+
+
+@agent_router.get("/api/super/agent/workflows", dependencies=[Depends(require_super)])
+async def agent_workflows(request: Request) -> dict:
+    return await request.app.state.superop.workflows_overview()
+
+
+@agent_router.get("/api/super/agent/workflows/{slug}", dependencies=[Depends(require_super)])
+async def agent_workflow(slug: str, request: Request) -> dict:
+    return read_workflow(request, slug)
+
+
+@agent_router.get("/api/super/agent/workflows/{slug}/runs", dependencies=[Depends(require_super)])
+async def agent_runs(slug: str, request: Request, before: float | None = None, before_id: str | None = None,
+                     limit: int = Query(50, ge=1, le=200)) -> list[dict]:
+    _known(request, slug)
+    return await runs_page(request, slug, before, before_id, limit)
+
+
+@agent_router.get("/api/super/agent/runs/{run_id}", dependencies=[Depends(require_super)])
+async def agent_run(run_id: str, request: Request) -> dict:
+    return await read_run(request, run_id)
+
+
+@agent_router.get("/api/super/agent/workflows/{slug}/nodes/{node_id}/history", dependencies=[Depends(require_super)])
+async def agent_node_history(slug: str, node_id: str, request: Request) -> list[dict]:
+    _known(request, slug)
+    return await request.app.state.run_store.node_history(slug, node_id)
+
+
+def _known(request: Request, slug: str) -> None:
+    try:
+        request.app.state.superop._known(slug)
+    except LookupError:
+        raise HTTPException(404, "workflow not found")
 
 
 @agent_router.post("/api/super/agent/operators/{slug}/start", dependencies=[Depends(require_super)])

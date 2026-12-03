@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import pwd
 import shutil
 import sys
@@ -46,6 +47,21 @@ PROMPT = (
     "{folders}"
     "Always answer in English, even when the owner writes or speaks in Italian or mixes the two."
 )
+
+
+CLOSED_HOME = ("Operators' transcripts cannot be read: their home is closed. "
+               "The owner opens it with: sudo scripts/setup-operator-user.sh --owner-reads-home")
+
+
+def home_readable(settings: Settings) -> bool | None:
+    """Whether the backend's user can enter the Operators' home; None without an Operators' user."""
+    if not settings.operator_os_user:
+        return None
+    try:
+        home = pwd.getpwnam(settings.operator_os_user).pw_dir
+    except KeyError:
+        return None
+    return os.access(home, os.R_OK | os.X_OK)
 
 
 class NotIdle(Exception):
@@ -261,6 +277,32 @@ class SuperService:
             out.append({"slug": row["slug"], "name": row.get("name") or row["slug"], "state": st["state"],
                         "agent": st["agent"], "mode": st["mode"], "pending_wakes": st["pending_wakes"]})
         return out
+
+    async def workflows_overview(self) -> dict:
+        """Each workflow's goal, its Operator and its last run, for the super-operator to choose from."""
+        out = []
+        for op in await self.operators():
+            slug = op["slug"]
+            try:
+                goal = next((n for n in self.workflows.load(slug).nodes if n.type == "goal"), None)
+            except FileNotFoundError:
+                goal = None
+            cfg = goal.config if goal is not None else {}
+            (last,) = await self.run_store.list_runs(slug, limit=1) or [None]
+            out.append({
+                "slug": slug, "name": op["name"],
+                "objective": cfg.get("objective") or "", "criteria": list(cfg.get("criteria") or []),
+                "operator": {"state": op["state"], "agent": op["agent"], "mode": op["mode"]},
+                "last_run": None if last is None else {"id": last.id, "status": last.status,
+                                                       "started_at": last.started_at, "ended_at": last.finished_at},
+                "memory": self._memory_dir(slug),
+            })
+        notes = [CLOSED_HOME] if home_readable(self.settings) is False else []
+        return {"workflows": out, "notes": notes}
+
+    def _memory_dir(self, slug: str) -> str | None:
+        base = self.settings.operator_dir
+        return None if base is None else str(base / slug / "memory")  # Task 6: files.memory_dir
 
     def _known(self, slug: str) -> None:
         if not any(r["slug"] == slug for r in self.workflows.list()):
