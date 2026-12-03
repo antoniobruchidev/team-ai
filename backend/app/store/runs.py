@@ -24,6 +24,7 @@ LAST_RUN_LOGS = 500
 AGENTS = ("claude_code", "opencode", "codex")
 _TERMINAL = ("completed", "failed", "stopped", "interrupted")
 _LIVE = ("running", "waiting", "paused", "serving")
+SUPER_KEEP = 500  # messages from Operators to the super-operator kept, newest first out last
 # Every table with a run_id column: what pruning a run deletes with it (`runs` itself goes last).
 _RUN_TABLES = ("events", "blobs", "node_io", "wake_queue", "telegram_messages", "escalations",
                "write_approvals", "budget_pings", "pods", "node_tests", "webhook_posts", "package_jobs")
@@ -33,7 +34,8 @@ _RUN_TABLES = ("events", "blobs", "node_io", "wake_queue", "telegram_messages", 
 # Nor package_health_ids: its run_id is a package's, and it keeps its own newest PACKAGE_HEALTH_IDS_KEEP.
 # Every table with a workflow_slug column: what a rename moves.
 _SLUG_TABLES = ("runs", "memory", "workflow_settings", "operator_sessions", "wake_queue",
-                "telegram_messages", "escalations", "write_approvals", "proposals", "pods", "node_tests")
+                "telegram_messages", "escalations", "write_approvals", "proposals", "pods", "node_tests",
+                "super_messages")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -85,6 +87,10 @@ CREATE TABLE IF NOT EXISTS wake_queue (
     delivered REAL, closed REAL, closed_by TEXT
 );
 CREATE INDEX IF NOT EXISTS wake_queue_open ON wake_queue(workflow_slug, closed);
+CREATE TABLE IF NOT EXISTS super_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL, text TEXT NOT NULL,
+    created REAL NOT NULL, delivered REAL
+);
 CREATE TABLE IF NOT EXISTS telegram_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT, direction TEXT NOT NULL, text TEXT NOT NULL,
     tg_message_id INTEGER, chat_id INTEGER, reply_to_tg INTEGER,
@@ -508,6 +514,34 @@ class RunStore:
         async with self.db.execute(sql + " ORDER BY id DESC LIMIT 1", args) as cur:
             row = await cur.fetchone()
         return dict(row) if row is not None else None
+
+    @_serialized
+    async def super_message_add(self, slug: str, text: str) -> dict:
+        """A workflow Operator's message for the super-operator; only the newest SUPER_KEEP are kept."""
+        now = time.time()
+        cur = await self.db.execute(
+            "INSERT INTO super_messages (workflow_slug, text, created) VALUES (?, ?, ?)", (slug, text, now))
+        await self.db.execute(
+            "DELETE FROM super_messages WHERE id <= ?", (cur.lastrowid - SUPER_KEEP,))
+        await self.db.commit()
+        return {"id": cur.lastrowid, "workflow_slug": slug, "text": text, "created": now, "delivered": None}
+
+    @_serialized
+    async def super_messages_open(self) -> list[dict]:
+        async with self.db.execute("SELECT * FROM super_messages WHERE delivered IS NULL ORDER BY id") as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def super_messages_recent(self, limit: int = 50) -> list[dict]:
+        async with self.db.execute("SELECT * FROM super_messages ORDER BY id DESC LIMIT ?", (limit,)) as cur:
+            return [dict(r) for r in await cur.fetchall()][::-1]
+
+    @_serialized
+    async def super_message_delivered(self, id: int) -> bool:
+        cur = await self.db.execute(
+            "UPDATE super_messages SET delivered = ? WHERE id = ? AND delivered IS NULL", (time.time(), id))
+        await self.db.commit()
+        return cur.rowcount == 1
 
     @_serialized
     async def wake_add(self, slug: str, run_id: str, port: str, iteration: int | None, value: Any) -> int:

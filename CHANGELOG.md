@@ -8,6 +8,8 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Added
 
+- A super-operator: the **Super** button in the top bar opens a Claude Code session that runs as your own user, lists every workflow's Operator with its state (and which need starting), can start one or stop an idle one, and exchanges messages with them. An Operator's message reaches it marked as a report, never as an instruction.
+- `scripts/setup-operator-user.sh --owner-reads-home` lets your user read the Operators' home folder, with their transcripts. Their Claude login stays closed.
 - A Docker service node can keep its data: wire a Storage node into it and the data stays across restarts until you delete it, with Delete data on the Storage box or by deleting the workflow, which deletes its container data too.
 - Say "start gestures" on the phone to work the desktop canvas with your hands
   in front of the webcam: pinch to select, pinch twice to open, pinch and move
@@ -88,6 +90,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Fixed
 
+- A Claude Code Operator no longer stops at "Adding a new directory … trust?" for its own repos folder when it starts a new conversation. The folder is now part of its settings, so the question is never asked.
 - After an upgrade that needs the setup step run again on a deploy server, Settings → Deployed marks that server "setup is out of date" as soon as TeamAI starts. Before, it kept saying "connected" until the server was tested.
 - Installing a library node's packages through the allowed-sites proxy no longer fails with "Cannot connect to proxy".
 - A serving Docker box lists each of its addresses once; its first port no longer shows twice.

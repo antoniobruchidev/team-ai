@@ -11,6 +11,7 @@ vi.mock('../components/settings/SettingsWindow', () => ({
 }))
 vi.mock('../components/Proposals', () => ({ default: () => null }))
 vi.mock('../components/Tickets', () => ({ default: () => null }))
+vi.mock('../components/SuperOperator', () => ({ default: () => null }))
 vi.mock('../components/SandboxNotice', () => ({ default: () => null }))
 vi.mock('../components/WorkflowPicker', () => ({ default: () => null }))
 

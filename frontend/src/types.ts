@@ -344,6 +344,29 @@ export type OperatorMode = 'edit' | 'monitor'
 
 export type OperatorAgent = 'claude_code' | 'opencode' | 'codex'
 
+export type SuperState = 'stopped' | 'starting' | 'idle' | 'busy'
+
+export interface SuperStatus {
+  state: SuperState
+  pid: number | null
+  started_at: number | null
+  /** Its MCP server is connected: messages from the Operators reach it. */
+  channel: boolean
+  session_id: string | null
+  /** Messages from Operators it has not been given yet. */
+  unread: number
+}
+
+/** A workflow and its Operator, as the super-operator sees it. */
+export interface SuperOperatorRow {
+  slug: string
+  name: string
+  state: 'stopped' | 'starting' | 'idle' | 'busy' | 'disconnected'
+  agent: string
+  mode: string
+  pending_wakes: number
+}
+
 export interface OperatorStatus {
   agent: OperatorAgent
   model: string

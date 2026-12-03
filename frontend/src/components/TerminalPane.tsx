@@ -64,10 +64,12 @@ interface TerminalPaneProps {
   fill?: boolean
   /** Called after output is written (at most every 150 ms) with the live screen rows. */
   onScreen?: (lines: string[]) => void
+  /** Another session's terminal socket (the super-operator's); the workflow Operator's when absent. */
+  socketUrl?: string
 }
 
 /** Floating window over the canvas showing the Operator's session (Claude Code, OpenCode or Codex). */
-export default function TerminalPane({ slug, popout, readOnly, fill, onScreen }: TerminalPaneProps) {
+export default function TerminalPane({ slug, popout, readOnly, fill, onScreen, socketUrl }: TerminalPaneProps) {
   const onScreenRef = useRef(onScreen)
   useEffect(() => {
     onScreenRef.current = onScreen
@@ -118,7 +120,7 @@ export default function TerminalPane({ slug, popout, readOnly, fill, onScreen }:
       if (text !== null) void copyText(text)
       return true
     })
-    const ws = new WebSocket(terminalSocketUrl(slug))
+    const ws = new WebSocket(socketUrl ?? terminalSocketUrl(slug))
     ws.binaryType = 'arraybuffer'
     const encoder = new TextEncoder()
 
@@ -171,7 +173,7 @@ export default function TerminalPane({ slug, popout, readOnly, fill, onScreen }:
       term.dispose()
       termRef.current = null
     }
-  }, [slug, readOnly])
+  }, [slug, readOnly, socketUrl])
 
   const copy = async () => {
     const term = termRef.current

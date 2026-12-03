@@ -28,6 +28,7 @@ class TokenStore:
         self._remote_file = tokens_dir / "remote_token"
         self._operators = tokens_dir / "operators"
         self._boxes = tokens_dir / "boxes"
+        self._super_file = tokens_dir / "super" / "token"
 
     def owner_token(self) -> str:
         if self._owner_file.is_file():
@@ -70,6 +71,21 @@ class TokenStore:
             for f in self._operators.iterdir():
                 if f.is_file():
                     f.unlink(missing_ok=True)
+
+    def issue_super(self) -> str:
+        """The super-operator's token: it opens only the super-operator's own routes."""
+        token = secrets.token_hex(32)
+        _write_secret(self._super_file, token)
+        return token
+
+    def revoke_super(self) -> None:
+        self._super_file.unlink(missing_ok=True)
+
+    def is_super(self, token: str | None) -> bool:
+        """True for the live super-operator's token. Never a Principal: no other route knows it."""
+        if not token or not self._super_file.is_file():
+            return False
+        return hmac.compare_digest(token.encode(), self._super_file.read_text().strip().encode())
 
     def _box_file(self, slug: str, box: str) -> Path:
         """`boxes/<slug>/<box>`: a box path is node ids joined by dots, so a name with a slash, a

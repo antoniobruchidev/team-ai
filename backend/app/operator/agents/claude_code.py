@@ -72,7 +72,8 @@ class ClaudeCodeAgent:
                                          py, ctx.perm)
             sf = files.write_settings(ctx.work, ctx.mode, self.settings.tokens_dir, self.settings.tickets_dir,
                                       ctx.perm, mcp_config=mcp, python=py, steps_dir=ctx.work / "steps",
-                                      web="web" in step_tools, files="files" in step_tools)
+                                      web="web" in step_tools, files="files" in step_tools,
+                                      repos=self.settings.operator_repos)
             prompt = files.system_prompt(ctx.slug, REPO, ctx.mode, self.settings.operator_repos)
             # The harness variables claude needs are set in mcp.json; none of the backend's leak.
             env = self._base_env()

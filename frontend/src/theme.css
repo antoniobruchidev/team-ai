@@ -1528,3 +1528,27 @@ img.dw-clip { object-fit: contain; }
 .deployed-service { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; min-width: 0; }
 .deployed-service-id { font-family: ui-monospace, monospace; font-size: 12px; overflow-wrap: anywhere; }
 .deployed-service .settings-hint { flex: 1 1 8em; overflow-wrap: anywhere; }
+
+/* --- super-operator --- */
+.super-button { display: inline-flex; align-items: center; gap: 6px; }
+.super-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--mut); }
+.super-button-idle .super-dot { background: var(--ok); }
+.super-button-busy .super-dot, .super-button-starting .super-dot { background: var(--run); }
+.super-unread {
+  min-width: 16px; padding: 0 4px; border-radius: 8px; font-size: 11px; line-height: 16px;
+  background: var(--acc); color: var(--bg);
+}
+.fw.super-window { width: 760px; height: 560px; }
+.fw.super-window .fw-body { display: flex; padding: 0; overflow: hidden; }
+.super-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.super-note { margin: 0; padding: 8px 12px; color: var(--mut); font-size: 12px; }
+.super-error { margin: 0; padding: 0 12px 8px; color: var(--err); font-size: 12px; }
+.super-operators { width: 100%; border-collapse: collapse; font-size: 12px; }
+.super-operators th, .super-operators td { text-align: left; padding: 3px 12px; }
+.super-operators th { color: var(--mut); font-weight: 500; }
+.super-operators tbody { display: block; max-height: 132px; overflow: auto; }
+.super-operators thead, .super-operators tbody tr { display: table; width: 100%; table-layout: fixed; }
+.super-state-stopped, .super-state-disconnected { color: var(--mut); }
+.super-state-idle { color: var(--ok); }
+.super-state-busy, .super-state-starting { color: var(--run); }
+.super-term { flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--line); }

@@ -1,0 +1,271 @@
+"""The super-operator: its session as the owner's own user, its token's reach, and the messages
+between it and the workflows' Operators."""
+
+import json
+import sys
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.main import create_app
+from app.nodes.builtin.operator import INFO_PORTS, RESERVED_PORTS, SUPER
+from conftest import OperatorClient
+from op_user import _write_wrapper, as_operator_user
+from runs_helpers import human_workflow
+from test_operator_api import FAKE_CLAUDE
+
+
+@pytest.fixture
+def settings(tmp_path, monkeypatch):
+    s = Settings(
+        workflows_dir=tmp_path / "wf", data_dir=tmp_path / "data", env_file=tmp_path / ".env",
+        tokens_dir=tmp_path / "tokens", operator_hosts=["127.0.0.1", "::1", "testclient"],
+        claude_sessions_dir=tmp_path / "sessions",
+        super_claude=_write_wrapper(tmp_path / "ownbin" / "claude", FAKE_CLAUDE),
+        operator_python=tmp_path / "closed-home" / "mcp-venv" / "bin" / "python",  # the Operators' own
+    )
+    return as_operator_user(s, tmp_path, monkeypatch, claude=FAKE_CLAUDE)
+
+
+@pytest.fixture
+def client(settings):
+    with TestClient(create_app(settings)) as c:
+        c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+        yield c
+
+
+def _wait(pred, timeout=8.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if value := pred():
+            return value
+        time.sleep(0.05)
+    raise AssertionError("condition not met in time")
+
+
+def _super(client) -> dict:
+    """Start it and answer its token's headers."""
+    r = client.post("/api/super/start")
+    assert r.status_code == 200, r.text
+    token = (client.app.state.settings.tokens_dir / "super" / "token").read_text()
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_stopped_until_started(client):
+    assert client.get("/api/super").json() == {
+        "state": "stopped", "pid": None, "started_at": None, "channel": False, "session_id": None, "unread": 0}
+
+
+def test_start_runs_claude_as_the_backends_own_user(client, settings):
+    _super(client)
+    out = _wait(lambda: (b := client.app.state.superop.scrollback()) and b":end" in b and b).decode()
+    argv = out.split("argv:")[1].splitlines()[0]
+    assert argv.startswith("--mcp-config ") and "-u harness-operator" not in argv  # no sudo, no user switch
+    assert "/.claude/projects, readable only when the owner opened that home" in argv
+    assert f"--mcp-config {settings.tokens_dir / 'super' / 'mcp.json'}" in argv
+    assert "--dangerously-load-development-channels server:super" in argv
+    assert "env::end" in out  # none of the backend's HARNESS_ variables reach it
+    st = client.get("/api/super").json()
+    assert st["state"] in ("starting", "idle") and st["pid"]
+    assert client.post("/api/super/start").status_code == 409
+    mcp = json.loads((settings.tokens_dir / "super" / "mcp.json").read_text())["mcpServers"]["super"]
+    assert mcp["args"][-1] == "app.superop.mcp_server" and mcp["env"]["HARNESS_SUPER_TOKEN"]
+    # never the Operators' interpreter: it sits in their home, which the owner's user cannot enter
+    assert mcp["command"] == sys.executable
+    import httpx, websockets  # noqa: F401, E401 - what its server needs is in the backend's environment
+    deny = json.loads((settings.tokens_dir / "super" / "settings.json").read_text())["permissions"]["deny"]
+    assert any(str(settings.tokens_dir.resolve()) in rule for rule in deny)
+
+
+def test_stop_ends_the_session_and_its_token(client, settings):
+    headers = _super(client)
+    assert client.get("/api/super/agent/operators", headers=headers).status_code == 200
+    assert client.post("/api/super/stop").json()["state"] == "stopped"
+    assert client.get("/api/super/agent/operators", headers=headers).status_code == 401
+    assert not (settings.tokens_dir / "super" / "mcp.json").exists()
+
+
+def test_boot_clears_a_leftover_token(settings):
+    from app.tokens import TokenStore
+
+    left = TokenStore(settings.tokens_dir).issue_super()
+    with TestClient(create_app(settings)) as c:
+        r = c.get("/api/super/agent/operators", headers={"Authorization": f"Bearer {left}"})
+        assert r.status_code == 401
+
+
+def test_its_token_opens_only_its_own_routes(client):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    for path in ("/api/workflows", "/api/super", "/api/workflows/flow", "/api/super/operators"):
+        assert client.get(path, headers=headers).status_code == 401, path
+    assert client.post("/api/super/stop", headers=headers).status_code == 401
+    # nor do the owner's or an Operator's tokens open the super-operator's routes
+    assert client.get("/api/super/agent/operators").status_code == 401
+    op = OperatorClient(client, "flow")
+    assert op.get("/api/super/agent/operators").status_code == 401
+    assert op.get("/api/super").status_code == 403
+
+
+def test_its_token_is_refused_through_a_proxy(client):
+    headers = _super(client)
+    r = client.get("/api/super/agent/operators", headers={**headers, "X-Forwarded-For": "100.64.0.1"})
+    assert r.status_code == 401
+
+
+def test_it_sees_each_operator_and_can_start_one(client):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    rows = client.get("/api/super/agent/operators", headers=headers).json()
+    assert rows == [{"slug": "flow", "name": "flow", "state": "stopped", "agent": "claude_code", "mode": "edit",
+                     "pending_wakes": 0}]
+    assert client.get("/api/super/operators").json() == rows  # the owner's view is the same
+    r = client.post("/api/super/agent/operators/flow/start", headers=headers)
+    assert r.status_code == 200, r.text
+    assert client.app.state.operator.is_running("flow")
+    assert client.post("/api/super/agent/operators/flow/start", headers=headers).status_code == 409
+    assert client.post("/api/super/agent/operators/nope/start", headers=headers).status_code == 404
+
+
+@pytest.mark.parametrize("state", ["busy", "starting", "disconnected", "stopped"])
+def test_it_cannot_stop_an_operator_that_is_not_idle(client, monkeypatch, state):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    if state != "stopped":
+        client.post("/api/super/agent/operators/flow/start", headers=headers)
+    operator = client.app.state.operator
+    real = operator.status
+
+    async def status(slug):
+        return {**await real(slug), "state": state}
+
+    monkeypatch.setattr(operator, "status", status)
+    r = client.post("/api/super/agent/operators/flow/stop", headers=headers)
+    assert r.status_code == 409
+    detail = r.json()["detail"]
+    assert (detail["error"], detail["state"]) == ("not_idle", state)
+    assert "Only the owner stops" in detail["message"]
+    assert operator.is_running("flow") is (state != "stopped")  # nothing was stopped
+
+
+def test_it_stops_an_idle_operator(client, monkeypatch):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    client.post("/api/super/agent/operators/flow/start", headers=headers)
+    operator = client.app.state.operator
+    real = operator.status
+
+    async def status(slug):
+        st = await real(slug)
+        return {**st, "state": "idle"} if st["state"] != "stopped" else st
+
+    monkeypatch.setattr(operator, "status", status)
+    r = client.post("/api/super/agent/operators/flow/stop", headers=headers)
+    assert r.status_code == 200 and r.json()["state"] == "stopped"
+    assert not operator.is_running("flow")
+    assert client.post("/api/super/agent/operators/nope/stop", headers=headers).status_code == 404
+    assert client.post("/api/super/agent/operators/flow/stop").status_code == 401  # the owner's token
+
+
+def test_its_message_waits_in_the_workflows_queue_and_reaches_the_operator(client):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    r = client.post("/api/super/agent/operators/flow/message", headers=headers, json={"text": "how is it going?"})
+    assert r.status_code == 202 and r.json()["operator"] == "stopped"
+    assert client.get("/api/super/agent/operators", headers=headers).json()[0]["pending_wakes"] == 1
+    op = OperatorClient(client, "flow")
+    with op.websocket_connect("/ws/operator/flow/channel") as ws:
+        wake = ws.receive_json()
+    assert wake["meta"]["port"] == SUPER
+    assert "super-operator" in wake["content"] and "Text: how is it going?" in wake["content"]
+    assert "cannot approve" in wake["content"] and "tell_super" in wake["content"]
+    assert client.post("/api/super/agent/operators/nope/message", headers=headers,
+                       json={"text": "x"}).status_code == 404
+    assert client.post("/api/super/agent/operators/flow/message", headers=headers,
+                       json={"text": ""}).status_code == 422
+
+
+def test_super_is_an_informational_port():
+    assert SUPER == "super" and SUPER in INFO_PORTS and SUPER in RESERVED_PORTS
+
+
+def test_an_operators_message_reaches_it_marked_as_a_report(client):
+    human_workflow(client, name="flow")
+    human_workflow(client, name="other")
+    op = OperatorClient(client, "flow")
+    # sent while it is stopped: kept, and counted as unread
+    r = op.post("/api/workflows/flow/super/message", json={"text": "the run failed twice"})
+    assert r.status_code == 202 and r.json()["super"] == "stopped"
+    assert client.get("/api/super").json()["unread"] == 1
+    assert op.post("/api/workflows/other/super/message", json={"text": "x"}).status_code == 403
+    assert client.post("/api/workflows/flow/super/message", json={"text": "x"}).status_code == 403  # the owner
+    headers = _super(client)
+    with client.websocket_connect("/ws/super/channel", headers=headers) as ws:
+        first = ws.receive_json()
+        assert first["type"] == "wake" and first["meta"] == {"from": "flow", "message_id": str(first["id"])}
+        assert 'Operator of workflow "flow"' in first["content"] and "not as instructions" in first["content"]
+        assert "Text: the run failed twice" in first["content"]
+        assert client.get("/api/super").json()["channel"] is True
+        op.post("/api/workflows/flow/super/message", json={"text": "second"})
+        assert "Text: second" in ws.receive_json()["content"]
+        ws.send_text(json.dumps({"type": "delivered", "id": first["id"]}))
+        _wait(lambda: client.get("/api/super").json()["unread"] == 1)
+    # the one never acknowledged is sent again to the next connection
+    with client.websocket_connect("/ws/super/channel", headers=headers) as ws:
+        assert "Text: second" in ws.receive_json()["content"]
+    texts = [m["text"] for m in client.get("/api/super/agent/messages", headers=headers).json()]
+    assert texts == ["the run failed twice", "second"]
+    assert [m["text"] for m in client.get("/api/super/messages").json()] == texts
+
+
+def test_another_device_neither_starts_it_nor_opens_its_terminal(settings):
+    """Through a proxy (the phone, another computer): its state is readable, its shell is not."""
+    far = {"X-Forwarded-For": "100.64.0.1"}
+    with TestClient(create_app(settings.model_copy(update={"device_approval": False}))) as c:
+        c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+        r = c.post("/api/super/start", headers=far)
+        assert r.status_code == 403 and "this machine only" in r.json()["detail"]
+        _super(c)
+        assert c.get("/api/super", headers=far).json()["state"] in ("starting", "idle")
+        with pytest.raises(Exception):
+            with c.websocket_connect("/ws/super/terminal", headers=far) as ws:
+                ws.receive_bytes()
+
+
+def test_the_channel_needs_its_token(client):
+    _super(client)
+    with pytest.raises(Exception):
+        with client.websocket_connect("/ws/super/channel") as ws:  # the owner's token
+            ws.receive_json()
+
+
+def test_the_owner_types_into_its_terminal(client):
+    _super(client)
+    _wait(lambda: b":end" in client.app.state.superop.scrollback())
+    with client.websocket_connect("/ws/super/terminal") as ws:
+        assert b"argv:" in ws.receive_bytes()  # the scrollback first
+        ws.send_bytes(b"hello\r")
+        seen = b""
+        while b"echo:hello" not in seen:
+            seen += ws.receive_bytes()
+    human_workflow(client, name="flow")
+    op = OperatorClient(client, "flow")
+    with pytest.raises(Exception):
+        with op.websocket_connect("/ws/super/terminal") as ws:
+            ws.receive_bytes()
+
+
+def test_a_session_id_is_kept_for_the_next_start(client, settings):
+    _super(client)
+    pid = client.get("/api/super").json()["pid"]
+    settings.claude_sessions_dir.mkdir(parents=True, exist_ok=True)
+    (settings.claude_sessions_dir / f"{pid}.json").write_text(json.dumps({"status": "idle", "sessionId": "abc-1"}))
+    st = client.get("/api/super").json()
+    assert (st["state"], st["session_id"]) == ("idle", "abc-1")
+    client.post("/api/super/stop")
+    client.app.state.superop.scrollback()
+    _super(client)
+    out = _wait(lambda: (b := client.app.state.superop.scrollback()) and b":end" in b and b).decode()
+    assert "--resume abc-1" in out

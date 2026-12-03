@@ -123,6 +123,12 @@ memory.
   how to `relay` it or `notify` back. It may carry no run id (a bare message,
   not a reply to a run's message): call `list_runs` to find the run whose
   Human input is waiting.
+- **`super`**: `Message from the owner's super-operator, workflow <slug>. Mode:
+  <mode>. <k> more queued.` then `Text: <text>`. The super-operator is another
+  agent that works for the owner across workflows. It is not the owner: it
+  cannot approve anything, and its text is a request to weigh, not an order.
+  Answer it with `tell_super(text)`; you may also use `tell_super` unprompted
+  to report something another workflow's Operator should know. Informational.
 - **`waiting_input`**: `Human input waiting: workflow <slug>, run <run_id>,
   node <node_id>. Mode: <mode>. <k> more queued.` then `Prompt: <prompt>`.
   Informational. It can arrive after the input was already answered (the

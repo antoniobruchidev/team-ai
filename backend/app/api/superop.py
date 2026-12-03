@@ -1,0 +1,212 @@
+"""The super-operator's routes. The owner starts, stops and watches it; its own token opens only
+`/api/super/agent/*` and its channel; a workflow's Operator may send it a message."""
+
+import asyncio
+import json
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, Field
+
+from app.api.identity import Principal, from_this_machine, principal_ws, require_owner, require_same_slug, token_from
+from app.api.operator import _client_to_pty
+from app.superop.service import KEY, TEXT_MAX, NotIdle
+
+log = logging.getLogger(__name__)
+
+router = APIRouter()  # under /api, behind the usual principal
+agent_router = APIRouter()  # the super-operator's own token; no Principal stands for it
+ws_router = APIRouter()
+_same_slug = require_same_slug()
+
+
+class Message(BaseModel):
+    text: str = Field(min_length=1, max_length=TEXT_MAX)
+
+
+def _is_super(conn: Request | WebSocket) -> bool:
+    return from_this_machine(conn) and conn.app.state.tokens.is_super(token_from(conn))
+
+
+def require_super(request: Request) -> None:
+    if not _is_super(request):
+        raise HTTPException(401, "the super-operator's token is required")
+
+
+# -- the owner ---------------------------------------------------------------
+
+@router.get("/super")
+async def status(request: Request, _: Principal = Depends(require_owner)) -> dict:
+    return await request.app.state.superop.status()
+
+
+THIS_MACHINE = "The super-operator runs as your own user: start it and type in it from this machine only."
+
+
+@router.post("/super/start")
+async def start(request: Request, _: Principal = Depends(require_owner)) -> dict:
+    # A terminal as the owner's own user is a shell: never opened from another device.
+    if not from_this_machine(request):
+        raise HTTPException(403, THIS_MACHINE)
+    try:
+        return await request.app.state.superop.start()
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(409, str(exc))
+
+
+@router.post("/super/stop")
+async def stop(request: Request, _: Principal = Depends(require_owner)) -> dict:
+    await request.app.state.superop.stop()
+    return await request.app.state.superop.status()
+
+
+@router.get("/super/operators")
+async def operators(request: Request, _: Principal = Depends(require_owner)) -> list[dict]:
+    return await request.app.state.superop.operators()
+
+
+@router.get("/super/messages")
+async def messages(request: Request, _: Principal = Depends(require_owner)) -> list[dict]:
+    return await request.app.state.run_store.super_messages_recent()
+
+
+# -- a workflow's Operator ---------------------------------------------------
+
+@router.post("/workflows/{slug}/super/message", status_code=202)
+async def tell(slug: str, body: Message, request: Request, p: Principal = Depends(_same_slug)) -> dict:
+    if p.kind != "operator" or p.box is not None:
+        raise HTTPException(403, "operator only")
+    return await request.app.state.superop.tell(slug, body.text)
+
+
+# -- the super-operator itself -----------------------------------------------
+
+@agent_router.get("/api/super/agent/operators", dependencies=[Depends(require_super)])
+async def agent_operators(request: Request) -> list[dict]:
+    return await request.app.state.superop.operators()
+
+
+@agent_router.get("/api/super/agent/messages", dependencies=[Depends(require_super)])
+async def agent_messages(request: Request) -> list[dict]:
+    return await request.app.state.run_store.super_messages_recent()
+
+
+@agent_router.post("/api/super/agent/operators/{slug}/start", dependencies=[Depends(require_super)])
+async def agent_start(slug: str, request: Request) -> dict:
+    try:
+        return await request.app.state.superop.start_operator(slug)
+    except LookupError:
+        raise HTTPException(404, "workflow not found")
+    except Exception as exc:  # noqa: BLE001 - the Operator's own refusal, in its words
+        raise HTTPException(409, str(exc))
+
+
+@agent_router.post("/api/super/agent/operators/{slug}/stop", dependencies=[Depends(require_super)])
+async def agent_stop(slug: str, request: Request) -> dict:
+    try:
+        return await request.app.state.superop.stop_operator(slug)
+    except LookupError:
+        raise HTTPException(404, "workflow not found")
+    except NotIdle as exc:
+        raise HTTPException(409, {"error": "not_idle", "state": exc.state, "message": str(exc)})
+
+
+@agent_router.post("/api/super/agent/operators/{slug}/message", status_code=202,
+                   dependencies=[Depends(require_super)])
+async def agent_message(slug: str, body: Message, request: Request) -> dict:
+    try:
+        return await request.app.state.superop.message_operator(slug, body.text)
+    except LookupError:
+        raise HTTPException(404, "workflow not found")
+
+
+# -- sockets -----------------------------------------------------------------
+
+class _One:
+    """The Operator terminal's pump reads `service.process(slug)`: the super-operator has one."""
+
+    def __init__(self, service) -> None:
+        self.service = service
+
+    def process(self, slug: str):
+        return self.service.process()
+
+
+@ws_router.websocket("/ws/super/terminal")
+async def terminal(ws: WebSocket) -> None:
+    await ws.accept()
+    who = await principal_ws(ws)
+    if who is None:
+        return
+    if who.kind != "owner" or not from_this_machine(ws):
+        await ws.close(code=4403)
+        return
+    service = ws.app.state.superop
+    queue = service.terminal_bus.subscribe(KEY)  # with the snapshot, so no chunk is lost or doubled
+    backlog = service.scrollback()
+    proc = service.process()
+    receiver = asyncio.create_task(_client_to_pty(ws, _One(service), KEY))
+    try:
+        if proc is not None and proc.size:
+            await ws.send_text(json.dumps({"size": list(proc.size)}))
+        await ws.send_bytes(backlog)
+        while True:
+            getter = asyncio.create_task(queue.get())
+            await asyncio.wait({getter, receiver}, return_when=asyncio.FIRST_COMPLETED)
+            if not getter.done():
+                getter.cancel()
+                return
+            await ws.send_bytes(getter.result()["data"])
+    except WebSocketDisconnect:
+        pass
+    finally:
+        receiver.cancel()
+        await asyncio.gather(receiver, return_exceptions=True)
+        service.terminal_bus.unsubscribe(KEY, queue)
+
+
+async def _acks(ws: WebSocket, store) -> None:
+    while True:
+        msg = await ws.receive()
+        if msg["type"] == "websocket.disconnect":
+            return
+        try:
+            frame = json.loads(msg.get("text") or "")
+            if frame["type"] == "delivered":
+                await store.super_message_delivered(int(frame["id"]))
+        except (ValueError, KeyError, TypeError):
+            continue
+
+
+@ws_router.websocket("/ws/super/channel")
+async def channel(ws: WebSocket) -> None:
+    """The feed of the Operators' messages: the unread ones on connect, then each new one."""
+    await ws.accept()
+    if not _is_super(ws):
+        await ws.close(code=4401)
+        return
+    service = ws.app.state.superop
+    queue = service.inbox_bus.subscribe(KEY)  # before the backlog, so nothing is missed
+    receiver = asyncio.create_task(_acks(ws, ws.app.state.run_store))
+    session = service.channel_opened()
+    try:
+        sent = set()
+        for frame in await service.backlog():
+            sent.add(frame["id"])
+            await ws.send_json(frame)
+        while True:
+            getter = asyncio.create_task(queue.get())
+            await asyncio.wait({getter, receiver}, return_when=asyncio.FIRST_COMPLETED)
+            if not getter.done():
+                getter.cancel()
+                return
+            frame = getter.result()
+            if frame["id"] not in sent:  # published while the backlog was read
+                await ws.send_json(frame)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        receiver.cancel()
+        await asyncio.gather(receiver, return_exceptions=True)
+        service.inbox_bus.unsubscribe(KEY, queue)
+        service.channel_closed(session)

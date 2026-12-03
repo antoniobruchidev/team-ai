@@ -94,7 +94,7 @@ async def sudo_kill(settings: Settings, os_user: str, pid: int, sig: str = "KILL
 
 def write_settings(dir: Path, mode: str, tokens_dir: Path, tickets_dir: Path, perm: int = 0o600, *,
                    mcp_config: Path, python: Path, steps_dir: Path | None = None, web: bool = False,
-                   files: bool = False) -> Path:
+                   files: bool = False, repos: Path | None = None) -> Path:
     """`web` and `files`: whether an agent step of the workflow has a profile with that tool, as
     read at Start. `files` opens only `steps_dir`, which holds each waiting step's scratch folder."""
     # Claude Code reads `//path` as absolute; `/path` would be relative to the settings file.
@@ -119,8 +119,14 @@ def write_settings(dir: Path, mode: str, tokens_dir: Path, tickets_dir: Path, pe
     if files and steps_dir is not None:
         abs_steps = steps_dir.resolve()
         allow += [f"Read(/{abs_steps}/**)", f"Edit(/{abs_steps}/**)"]
+    permissions: dict = {"allow": allow, "deny": deny}
+    if repos is not None:
+        # The Operator's own repos folder, here and not as --add-dir: the flag asks "Adding a new
+        # directory ... trust?" in every new conversation (its answer holds for one session only),
+        # and a start nobody watches then waits there. A folder named in the settings file is not asked.
+        permissions["additionalDirectories"] = [str(repos)]
     data = {
-        "permissions": {"allow": allow, "deny": deny},
+        "permissions": permissions,
         "hooks": {"Stop": [{"hooks": [{"type": "command", "command": hook, "timeout": 10}]}]},
     }
     return _write_private(dir / f"settings-{mode}.json", data, perm)
@@ -147,6 +153,5 @@ def argv(settings: Settings, mcp_config: Path, settings_file: Path, prompt: str,
         # The session shows a one-time confirmation for it at startup, in the terminal pane.
         "--dangerously-load-development-channels", f"server:{SERVER_NAME}",
         "--settings", str(settings_file),
-        *(["--add-dir", str(settings.operator_repos)] if settings.operator_repos else []),
         "--append-system-prompt", prompt,
     ] + (["--resume", session_id] if session_id else [])
