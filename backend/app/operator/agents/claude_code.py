@@ -22,11 +22,6 @@ UMASK = 0o007
 
 # "Yes, add it" is the second choice of the --add-dir prompt; the CLI highlights "No, exit".
 ADD_DIR_KEYS = b"\x1b[B\r"
-# The prompt ignores keys in its first moments (tried on the real CLI: at once and after 0.3 s the
-# keys did nothing, after 0.7 s and more they worked), so the answer is written after this long.
-ADD_DIR_SETTLE_S = 1.5
-# "Enter to confirm · Esc to cancel", or "Esc to exit · To add it, press ↓ to Yes, then Enter".
-ADD_DIR_ENDS = (b"Entertoconfirm", b"toYes,thenEnter")
 
 
 def _painted(scrollback: bytes, markers: tuple[bytes, ...]) -> bool:
@@ -49,8 +44,7 @@ def _asks_channel_confirmation(scrollback: bytes) -> bool:
 def _asks_to_add(scrollback: bytes, folder: Path) -> bool:
     """True once the CLI's --add-dir prompt is fully painted, for exactly this folder."""
     named = b"Addinganewdirectory:" + re.sub(rb"\s+", b"", str(folder).encode()) + b"This"
-    # The prompt's last line differs between CLI versions; it is the last thing painted in both.
-    return any(_painted(scrollback, (named, b"Yes,addit", end)) for end in ADD_DIR_ENDS)
+    return _painted(scrollback, (named, b"Yes,addit", b"Entertoconfirm"))
 
 
 def _strip_ansi(data: bytes) -> bytes:
@@ -115,16 +109,14 @@ class ClaudeCodeAgent:
             raise
         return Launched(proc=proc, session_id=None, files=[mcp], state={"confirmed": False})
 
-    def on_output(self, launched: Launched, scrollback: bytes) -> bytes | tuple[float, bytes] | None:
-        """What to type in answer to what was painted: bytes to write now, or (seconds, bytes) to
-        write after a delay."""
+    def on_output(self, launched: Launched, scrollback: bytes) -> bytes | None:
         state = launched.state if isinstance(launched.state, dict) else {}
         repos = self.settings.operator_repos
         # The CLI asks at every start whether to trust the --add-dir folder. Only the harness's own
         # repos folder is answered here; a prompt naming any other folder stays the owner's.
         if repos is not None and not state.get("added") and _asks_to_add(scrollback, repos):
             launched.state = {**state, "added": True}
-            return ADD_DIR_SETTLE_S, ADD_DIR_KEYS
+            return ADD_DIR_KEYS
         # The CLI confirms --dangerously-load-development-channels interactively
         # at every start; the first choice is the local-development one.
         if not state.get("confirmed") and _asks_channel_confirmation(scrollback):
