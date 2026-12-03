@@ -76,7 +76,8 @@ def test_claude_on_output_confirms_once():
 DIR_PROMPT = (b"Adding a new directory:\r\n%s\r\nThis session hasn't worked here before. Is this a directory "
               b"you created or one you trust?\r\nSecurity guide\r\n\x1b[1mNo, exit\x1b[0m\r\nYes, add it\r\n")
 DIR_PROMPT_END = b"Enter to confirm \xc2\xb7 Esc to cancel"
-ADD_IT = b"\x1b[B\r"  # Down to "Yes, add it" (the CLI highlights "No, exit"), then Enter
+# Down to "Yes, add it" (the CLI highlights "No, exit"), then Enter: written after the prompt settles
+ADD_IT = (1.5, b"\x1b[B\r")
 
 
 def _claude_with_repos():
@@ -90,6 +91,27 @@ def test_claude_adds_its_own_repos_folder_once():
     assert a.on_output(launched, half) is None  # not fully painted yet
     assert a.on_output(launched, half + DIR_PROMPT_END) == ADD_IT
     assert a.on_output(launched, half + DIR_PROMPT_END) is None
+
+
+# As the CLI painted it on 2026-12-03: more text, and another last line.
+DIR_PROMPT_NEWER = (
+    "Adding a new directory:\r\n /var/lib/harness/repos\r\n This session hasn't worked here before. Is this a "
+    "directory you created or one you trust?\r\n Claude Code'll be able to read, edit, and execute files here. Its "
+    "skills, commands, and agents\r\n load and can run commands, and so can the git settings of its repository. "
+    "Your answer holds\r\n for this session.\r\n Security guide\r\n \u276f No, exit\r\n   Yes, add it\r\n"
+).encode()
+DIR_PROMPT_NEWER_END = " Esc to exit \u00b7 To add it, press \u2193 to Yes, then Enter".encode()
+
+
+def test_claude_adds_its_repos_folder_at_the_newer_prompt_too():
+    a = _claude_with_repos()
+    launched = Launched(proc=None, session_id=None, files=[])
+    assert a.on_output(launched, DIR_PROMPT_NEWER) is None  # its last line is not painted yet
+    assert a.on_output(launched, DIR_PROMPT_NEWER + DIR_PROMPT_NEWER_END) == ADD_IT
+    assert a.on_output(launched, DIR_PROMPT_NEWER + DIR_PROMPT_NEWER_END) is None
+    other = DIR_PROMPT_NEWER.replace(b"/var/lib/harness/repos", b"/var/lib/harness/repos2")
+    assert _claude_with_repos().on_output(Launched(proc=None, session_id=None, files=[]),
+                                          other + DIR_PROMPT_NEWER_END) is None
 
 
 def test_claude_leaves_another_folders_prompt_to_the_owner():
@@ -158,6 +180,35 @@ async def test_service_uses_injected_agent(tmp_settings, run_store, tokens):
     await svc.stop("wf")
     assert not mcp.exists()
     assert svc.session_for("wf") is None
+
+
+async def test_service_writes_a_delayed_answer_only_after_its_delay(tmp_settings, run_store, tokens):
+    """A prompt that ignores early keys: the agent asks for its answer to be typed later."""
+    import asyncio
+
+    class Late(ClaudeCodeAgent):
+        def on_output(self, launched, scrollback):
+            if b"argv:" in scrollback and not launched.state.get("answered"):
+                launched.state["answered"] = True
+                return 0.4, b"late\n"
+            return None
+
+    svc = OperatorService(tmp_settings, tokens, run_store, Launcher(), agents=lambda n: Late(tmp_settings))
+    await svc.start("wf", "owner")
+    try:
+        for _ in range(100):
+            if b"argv:" in svc.scrollback("wf"):
+                break
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.15)
+        assert b"echo:late" not in svc.scrollback("wf")  # not typed yet
+        for _ in range(100):
+            if b"echo:late" in svc.scrollback("wf"):
+                break
+            await asyncio.sleep(0.02)
+        assert b"echo:late" in svc.scrollback("wf")
+    finally:
+        await svc.stop("wf")
 
 
 def test_get_agent_opencode_sees_local_models(tmp_path):

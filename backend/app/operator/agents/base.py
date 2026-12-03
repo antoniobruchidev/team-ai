@@ -48,7 +48,8 @@ class OperatorAgent(Protocol):
 
     async def launch(self, ctx: LaunchContext) -> Launched: ...
 
-    def on_output(self, launched: Launched, scrollback: bytes) -> bytes | None: ...  # bytes to write back
+    # bytes to write back now, or (seconds, bytes) to write them after a delay
+    def on_output(self, launched: Launched, scrollback: bytes) -> bytes | tuple[float, bytes] | None: ...
 
     async def deliver(self, launched: Launched, wake: dict, busy: bool) -> bool: ...  # push agents only
 

@@ -289,12 +289,19 @@ class OperatorService:
                     del session.scrollback[: len(session.scrollback) - SCROLLBACK_BYTES]
                 self.terminal_bus.publish(slug, {"data": chunk})
                 reply = session.agent.on_output(session.launched, session.scrollback)
-                if reply:
+                if isinstance(reply, tuple):  # (seconds, bytes): a prompt that is not ready for keys yet
+                    asyncio.get_running_loop().call_later(reply[0], self._write_late, session, reply[1])
+                elif reply:
                     session.proc.write(reply)
             while session.proc.alive():  # EOF can precede the exit by a moment
                 await asyncio.sleep(0.05)
         finally:
             await self._close(slug, session)
+
+    @staticmethod
+    def _write_late(session: _Session, data: bytes) -> None:
+        if session.proc.alive() and not session.stopping:
+            session.proc.write(data)
 
     async def _close(self, slug: str, session: _Session) -> None:
         if session.pusher is not None:
