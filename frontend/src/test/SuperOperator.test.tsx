@@ -184,7 +184,7 @@ describe('SuperOperatorButton', () => {
   it('shows a waiting command with its reason', async () => {
     shell.super = [handoff('super', 'h1', 'Install ripgrep for the search node')]
     await open()
-    const cmd = await screen.findByRole('dialog', { name: 'Command from the Operator' })
+    const cmd = await screen.findByRole('dialog', { name: 'Command from the super-operator' })
     expect(await within(cmd).findByText('Install ripgrep for the search node')).toBeInTheDocument()
   })
 

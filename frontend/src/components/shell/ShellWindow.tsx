@@ -34,7 +34,7 @@ function Detail({ d }: { d: Handoff }) {
 
 /** One handed-over command: Locked and the unlock prompt on a locked remote device; otherwise the
  * full command as text above its terminal, where only a bare Enter runs it (the backend's rule). */
-export function ShellWindow({ slug, h }: { slug: string; h: Handoff }) {
+export function ShellWindow({ slug, h, title = SHELL_TITLE }: { slug: string; h: Handoff; title?: string }) {
   const handoffStore = useHandoffStore()
   const status = useShell((s) => s.status)
   const unlock = useShell((s) => s.unlock)
@@ -129,7 +129,7 @@ export function ShellWindow({ slug, h }: { slug: string; h: Handoff }) {
   const marker = endMarker(h)
   return (
     <FloatingWindow
-      title={SHELL_TITLE}
+      title={title}
       subtitle={live ? h.state : undefined}
       onClose={() => void close()}
       closeTitle={live ? 'Close: a waiting command never runs, a running one is stopped' : 'Close the window'}
@@ -176,7 +176,7 @@ export function ShellWindow({ slug, h }: { slug: string; h: Handoff }) {
 
 /** The open workflow's handed-over commands: the list, the bus, and a window per open one. On the
  * phone no window opens: one line says a command is waiting. */
-export default function ShellWindows({ slug }: { slug: string }) {
+export default function ShellWindows({ slug, title }: { slug: string; title?: string }) {
   const { phone } = usePhone()
   const handoffStore = useHandoffStore()
   const handoffs = handoffStore((s) => s.handoffs)
@@ -205,7 +205,7 @@ export default function ShellWindows({ slug }: { slug: string }) {
     <>
       {open.map((id) => {
         const h = handoffs.find((x) => x.id === id)
-        return h ? <ShellWindow key={id} slug={slug} h={h} /> : null
+        return h ? <ShellWindow key={id} slug={slug} h={h} title={title} /> : null
       })}
     </>
   )

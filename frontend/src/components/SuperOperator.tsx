@@ -68,7 +68,7 @@ function SuperCommands() {
   useEffect(() => followDeviceLock(store), [store])
   return (
     <ShellContext.Provider value={store}>
-      <ShellWindows slug={SUPER_SLUG} />
+      <ShellWindows slug={SUPER_SLUG} title="Command from the super-operator" />
     </ShellContext.Provider>
   )
 }

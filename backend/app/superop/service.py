@@ -100,8 +100,10 @@ def frame(row: dict) -> dict:
     else:
         content = f"TeamAI notice ({kind}): {row['text']}"
     # Claude Code validates meta as record<string, string>.
+    # A notice says from "TeamAI": workflow slugs are lowercase, so no Operator can match it.
+    sender = slug if kind == "operator" else "TeamAI"
     return {"type": "wake", "id": row["id"], "kind": kind, "content": content,
-            "meta": {"from": slug or "teamai", "message_id": str(row["id"])}}
+            "meta": {"from": sender, "kind": kind, "message_id": str(row["id"])}}
 
 
 class SuperService:

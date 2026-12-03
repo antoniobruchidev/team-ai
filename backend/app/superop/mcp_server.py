@@ -36,8 +36,8 @@ SUPER_TOOLS: dict[str, tuple[str, dict]] = {
     "get_workflow": ("Read-only. One workflow whole: its nodes, edges and validation issues.",
                      _schema({"slug": _STR}, ("slug",))),
     "list_runs": ("Read-only. A workflow's runs, newest first. Pass before (the oldest started_at "
-                  "already seen) to page back.",
-                  _schema({"slug": _STR, "before": {"type": "number"}, "limit": {"type": "integer"}}, ("slug",))),
+                  "already seen) and before_id (that run's id) to page back.",
+                  _schema({"slug": _STR, "before": {"type": "number"}, "before_id": _STR, "limit": {"type": "integer"}}, ("slug",))),
     "get_run": ("Read-only. One run with its events.", _schema({"run_id": _STR}, ("run_id",))),
     "node_history": ("Read-only. What one node produced in the workflow's past runs.",
                      _schema({"slug": _STR, "node_id": _STR}, ("slug", "node_id"))),
@@ -95,8 +95,9 @@ class SuperMcp(HarnessMcp):
     async def tool_get_workflow(self, slug: str):
         return await self._req("GET", f"/api/super/agent/workflows/{_p(slug)}")
 
-    async def tool_list_runs(self, slug: str, before: float | None = None, limit: int | None = None):
-        params = {k: v for k, v in (("before", before), ("limit", limit)) if v is not None}
+    async def tool_list_runs(self, slug: str, before: float | None = None,
+                              before_id: str | None = None, limit: int | None = None):
+        params = {k: v for k, v in (("before", before), ("before_id", before_id), ("limit", limit)) if v is not None}
         return await self._req("GET", f"/api/super/agent/workflows/{_p(slug)}/runs", params=params or None)
 
     async def tool_get_run(self, run_id: str):

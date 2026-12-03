@@ -56,6 +56,7 @@ async def test_the_reading_tools_call_their_routes_with_the_slug_percent_encoded
         await s.call("get_workflow", slug="a/b")
         await s.call("list_runs", slug="a/b")
         await s.call("list_runs", slug="flow", before=12.5, limit=10)
+        await s.call("list_runs", slug="flow", before=12.5, before_id="r/9")
         await s.call("get_run", run_id="r/1")
         await s.call("node_history", slug="a/b", node_id="n/1")
     assert seen == [
@@ -63,6 +64,7 @@ async def test_the_reading_tools_call_their_routes_with_the_slug_percent_encoded
         ("GET", "/api/super/agent/workflows/a%2Fb", None),
         ("GET", "/api/super/agent/workflows/a%2Fb/runs", None),
         ("GET", "/api/super/agent/workflows/flow/runs?before=12.5&limit=10", None),
+        ("GET", "/api/super/agent/workflows/flow/runs?before=12.5&before_id=r%2F9", None),
         ("GET", "/api/super/agent/runs/r%2F1", None),
         ("GET", "/api/super/agent/workflows/a%2Fb/nodes/n%2F1/history", None),
     ]

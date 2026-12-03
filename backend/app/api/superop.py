@@ -14,6 +14,7 @@ from app.api.operator import _client_to_pty
 from app.api.shell import HandoffBody, _of_slug, make_handoff
 from app.api.runs import StartRequest, launch_run, read_run, runs_page
 from app.api.workflows import read_workflow
+from app.operator.service import RESERVED_SLUG
 from app.superop.service import KEY, TEXT_MAX, NotIdle
 
 log = logging.getLogger(__name__)
@@ -126,6 +127,8 @@ async def agent_node_history(slug: str, node_id: str, request: Request) -> list[
 @agent_router.post("/api/super/agent/workflows/{slug}/runs", status_code=201, dependencies=[Depends(require_super)])
 async def agent_start_run(slug: str, request: Request) -> dict:
     """A run of any workflow, monitor ones too: the ordinary refusals (errors, a serving run) still hold."""
+    if slug == KEY:  # a workflow file of that name from before the reservation: readable, never run
+        raise HTTPException(409, RESERVED_SLUG)
     return (await launch_run(request, slug, StartRequest())).model_dump()
 
 
