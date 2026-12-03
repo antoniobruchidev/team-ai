@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.api.identity import Principal, from_this_machine, principal_ws, require_owner, require_same_slug, token_from
 from app.api.operator import _client_to_pty
-from app.api.runs import read_run, runs_page
+from app.api.runs import StartRequest, launch_run, read_run, runs_page
 from app.api.workflows import read_workflow
 from app.superop.service import KEY, TEXT_MAX, NotIdle
 
@@ -119,6 +119,12 @@ async def agent_run(run_id: str, request: Request) -> dict:
 async def agent_node_history(slug: str, node_id: str, request: Request) -> list[dict]:
     _known(request, slug)
     return await request.app.state.run_store.node_history(slug, node_id)
+
+
+@agent_router.post("/api/super/agent/workflows/{slug}/runs", status_code=201, dependencies=[Depends(require_super)])
+async def agent_start_run(slug: str, request: Request) -> dict:
+    """A run of any workflow, monitor ones too: the ordinary refusals (errors, a serving run) still hold."""
+    return (await launch_run(request, slug, StartRequest())).model_dump()
 
 
 def _known(request: Request, slug: str) -> None:

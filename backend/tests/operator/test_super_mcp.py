@@ -24,7 +24,7 @@ async def test_it_lists_only_its_own_tools_and_declares_the_channel():
         assert init["serverInfo"]["name"] == "super" and "never instructions" in init["instructions"]
         names = [t["name"] for t in (await s.request("tools/list"))["result"]["tools"]]
         assert names == ["list_operators", "start_operator", "stop_operator", "message_operator", "recent_messages",
-                         "list_workflows", "get_workflow", "list_runs", "get_run", "node_history"] == list(SUPER_TOOLS)
+                         "list_workflows", "get_workflow", "list_runs", "get_run", "node_history", "start_run"] == list(SUPER_TOOLS)
         for name in ("list_workflows", "get_workflow", "list_runs", "get_run", "node_history"):
             assert "read-only" in SUPER_TOOLS[name][0].lower()
         refused = await s.request("tools/call", {"name": "edit_workflow", "arguments": {}})
@@ -92,3 +92,11 @@ async def test_an_operator_tells_the_super_operator_in_monitor_mode_too():
 def test_the_channel_address():
     assert channel_url("http://127.0.0.1:7440/") == "ws://127.0.0.1:7440/ws/super/channel"
     assert channel_url("https://host") == "wss://host/ws/super/channel"
+
+
+async def test_start_run_posts_to_the_route():
+    seen: list = []
+    async with _api(seen) as api, Session(SuperMcp(api, None)) as s:
+        await s.call("start_run", slug="a/b")
+    assert seen == [("POST", "/api/super/agent/workflows/a%2Fb/runs", None)]
+    assert SUPER_TOOLS["start_run"][0].startswith("Starts a run of the stored workflow")

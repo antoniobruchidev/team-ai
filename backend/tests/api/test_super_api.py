@@ -303,7 +303,7 @@ def test_an_operators_message_still_has_kind_operator(client):
 
 # -- looking at workflows and runs -------------------------------------------
 
-from runs_helpers import llm_workflow, start, wait_status  # noqa: E402
+from runs_helpers import edge, llm_workflow, save, start, wait_status  # noqa: E402
 
 CLOSED = ("Operators' transcripts cannot be read: their home is closed. "
           "The owner opens it with: sudo scripts/setup-operator-user.sh --owner-reads-home")
@@ -393,6 +393,54 @@ def test_unknown_workflow_or_run_is_404(client):
     for path in ("/api/super/agent/workflows/nope", "/api/super/agent/workflows/nope/runs",
                  "/api/super/agent/runs/nope", "/api/super/agent/workflows/nope/nodes/x/history"):
         assert client.get(path, headers=headers).status_code == 404, path
+
+
+def test_the_super_operator_starts_a_run(client):
+    headers = _super(client)
+    slug = llm_workflow(client, "feed", "hello")["slug"]
+    r = client.post(f"/api/super/agent/workflows/{slug}/runs", headers=headers)
+    assert r.status_code == 201, r.text
+    run_id = r.json()["id"]
+    wait_status(client, run_id, "completed")
+    found = client.get(f"/api/super/agent/runs/{run_id}", headers=headers)
+    assert found.status_code == 200 and found.json()["run"]["id"] == run_id
+
+
+def test_it_starts_a_run_of_a_monitor_workflow(client):
+    headers = _super(client)
+    slug = llm_workflow(client, "feed", "hello")["slug"]
+    assert client.put(f"/api/workflows/{slug}/operator/mode", json={"mode": "monitor"}).status_code == 200
+    assert client.portal.call(
+        client.app.state.run_store.get_workflow_settings, slug)["operator_mode"] == "monitor"
+    r = client.post(f"/api/super/agent/workflows/{slug}/runs", headers=headers)
+    assert r.status_code == 201, r.text
+
+
+def test_a_workflow_with_errors_is_refused_as_for_anyone(client):
+    headers = _super(client)
+    slug = save(client, "broken", [{"id": "hook", "type": "webhook_post", "config": {}}],
+                [edge(1, "hook", "reply", "goal", "result")])["slug"]
+    ordinary = client.post(f"/api/workflows/{slug}/runs", json={})
+    assert ordinary.status_code == 400
+    r = client.post(f"/api/super/agent/workflows/{slug}/runs", headers=headers)
+    assert r.status_code == 400 and r.json() == ordinary.json() and r.json()["detail"]["issues"]
+
+
+def test_starting_an_unknown_workflow_is_404(client):
+    headers = _super(client)
+    assert client.post("/api/super/agent/workflows/nope/runs", headers=headers).status_code == 404
+
+
+def test_the_start_route_opens_only_to_its_token_from_this_machine(client):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    path = "/api/super/agent/workflows/flow/runs"
+    assert client.post(path, headers=headers).status_code == 201
+    assert client.post(path).status_code == 401  # the owner's token
+    assert OperatorClient(client, "flow").post(path).status_code == 401
+    assert client.post(path, headers={"Authorization": ""}).status_code == 401  # no token
+    far = {**headers, "X-Forwarded-For": "100.64.0.1"}
+    assert client.post(path, headers=far).status_code == 401
 
 
 @pytest.mark.parametrize("path", [
