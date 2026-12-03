@@ -269,3 +269,33 @@ def test_a_session_id_is_kept_for_the_next_start(client, settings):
     _super(client)
     out = _wait(lambda: (b := client.app.state.superop.scrollback()) and b":end" in b and b).decode()
     assert "--resume abc-1" in out
+
+
+def _notify(client, kind, text, slug=""):
+    return client.portal.call(client.app.state.superop.notify, kind, text, slug)
+
+
+def test_a_notice_is_kept_and_framed_as_teamais_own(client):
+    headers = _super(client)
+    with client.websocket_connect("/ws/super/channel", headers=headers) as ws:
+        _notify(client, "shell", "Command abc ended: exit 0.")
+        got = ws.receive_json()
+    assert got["kind"] == "shell"
+    assert "TeamAI notice (shell)" in got["content"] and "exit 0" in got["content"]
+    assert "report" not in got["content"]
+
+
+def test_a_notice_sent_while_stopped_is_in_the_backlog(client):
+    row = _notify(client, "shell", "Command abc ended: exit 0.")
+    assert row["kind"] == "shell"
+    backlog = client.portal.call(client.app.state.superop.backlog)
+    assert [f["id"] for f in backlog] == [row["id"]]
+    assert backlog[0]["kind"] == "shell" and "TeamAI notice (shell)" in backlog[0]["content"]
+
+
+def test_an_operators_message_still_has_kind_operator(client):
+    client.portal.call(client.app.state.superop.tell, "wf", "hi")
+    (f,) = client.portal.call(client.app.state.superop.backlog)
+    assert f["kind"] == "operator"
+    assert f["content"].endswith('Text: hi\nTo answer it: message_operator("wf", text).')
+    assert f["meta"] == {"from": "wf", "message_id": str(f["id"])}

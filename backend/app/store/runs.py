@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS wake_queue (
 CREATE INDEX IF NOT EXISTS wake_queue_open ON wake_queue(workflow_slug, closed);
 CREATE TABLE IF NOT EXISTS super_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL, text TEXT NOT NULL,
-    created REAL NOT NULL, delivered REAL
+    created REAL NOT NULL, delivered REAL, kind TEXT NOT NULL DEFAULT 'operator'
 );
 CREATE TABLE IF NOT EXISTS telegram_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT, direction TEXT NOT NULL, text TEXT NOT NULL,
@@ -344,6 +344,10 @@ class RunStore:
             have = {row["name"] for row in await cur.fetchall()}
         if "count" not in have:  # repeats of the same refusal, coalesced into one row
             await self._db.execute("ALTER TABLE webhook_posts ADD COLUMN count INTEGER NOT NULL DEFAULT 1")
+        async with self._db.execute("PRAGMA table_info(super_messages)") as cur:
+            have = {row["name"] for row in await cur.fetchall()}
+        if "kind" not in have:  # 'operator' for an Operator's message, else TeamAI's own notice
+            await self._db.execute("ALTER TABLE super_messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'operator'")
         async with self._db.execute("PRAGMA table_info(deployments)") as cur:
             have = {row["name"] for row in await cur.fetchall()}
         if "healthy_version" not in have:  # the last version that sent its first heartbeat
@@ -516,15 +520,18 @@ class RunStore:
         return dict(row) if row is not None else None
 
     @_serialized
-    async def super_message_add(self, slug: str, text: str) -> dict:
-        """A workflow Operator's message for the super-operator; only the newest SUPER_KEEP are kept."""
+    async def super_message_add(self, slug: str, text: str, kind: str = "operator") -> dict:
+        """A message for the super-operator, an Operator's or (kind != "operator") TeamAI's own notice;
+        only the newest SUPER_KEEP are kept."""
         now = time.time()
         cur = await self.db.execute(
-            "INSERT INTO super_messages (workflow_slug, text, created) VALUES (?, ?, ?)", (slug, text, now))
+            "INSERT INTO super_messages (workflow_slug, text, created, kind) VALUES (?, ?, ?, ?)",
+            (slug, text, now, kind))
         await self.db.execute(
             "DELETE FROM super_messages WHERE id <= ?", (cur.lastrowid - SUPER_KEEP,))
         await self.db.commit()
-        return {"id": cur.lastrowid, "workflow_slug": slug, "text": text, "created": now, "delivered": None}
+        return {"id": cur.lastrowid, "workflow_slug": slug, "text": text, "created": now, "delivered": None,
+                "kind": kind}
 
     @_serialized
     async def super_messages_open(self) -> list[dict]:

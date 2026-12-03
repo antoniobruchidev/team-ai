@@ -230,3 +230,28 @@ async def test_list_runs_pages_through_runs_sharing_a_start_time(store):
     assert [r.id for r in first] == newest_first[:2]
     second = await store.list_runs("flow", before=first[-1].started_at, before_id=first[-1].id, limit=2)
     assert [r.id for r in second] == newest_first[2:]
+
+
+async def test_opening_a_super_messages_table_without_kind_adds_it(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.sqlite"
+    first = RunStore(path)
+    await first.open()
+    await first.close()
+    db = sqlite3.connect(path)  # super_messages as it was before notices
+    db.executescript(
+        "DROP TABLE super_messages;"
+        "CREATE TABLE super_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL,"
+        " text TEXT NOT NULL, created REAL NOT NULL, delivered REAL);"
+        "INSERT INTO super_messages (workflow_slug, text, created) VALUES ('wf', 'old', 1.0);")
+    db.commit()
+    db.close()
+    s = RunStore(path)
+    await s.open()
+    try:
+        assert [m["kind"] for m in await s.super_messages_open()] == ["operator"]
+        row = await s.super_message_add("", "n", "shell")
+        assert row["kind"] == "shell"
+        assert [m["kind"] for m in await s.super_messages_recent()] == ["operator", "shell"]
+    finally:
+        await s.close()
