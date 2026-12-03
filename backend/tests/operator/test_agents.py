@@ -1,4 +1,5 @@
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -70,6 +71,56 @@ def test_claude_on_output_confirms_once():
     prompt = b"Loading development channels ... Enter to confirm"
     assert a.on_output(launched, prompt) == b"\r"
     assert a.on_output(launched, prompt) is None
+
+
+DIR_PROMPT = (b"Adding a new directory:\r\n%s\r\nThis session hasn't worked here before. Is this a directory "
+              b"you created or one you trust?\r\nSecurity guide\r\n\x1b[1mNo, exit\x1b[0m\r\nYes, add it\r\n")
+DIR_PROMPT_END = b"Enter to confirm \xc2\xb7 Esc to cancel"
+ADD_IT = b"\x1b[B\r"  # Down to "Yes, add it" (the CLI highlights "No, exit"), then Enter
+
+
+def _claude_with_repos():
+    return get_agent("claude_code", Settings(operator_repos=Path("/var/lib/harness/repos")))
+
+
+def test_claude_adds_its_own_repos_folder_once():
+    a = _claude_with_repos()
+    launched = Launched(proc=None, session_id=None, files=[])
+    half = DIR_PROMPT % b"/var/lib/harness/repos"
+    assert a.on_output(launched, half) is None  # not fully painted yet
+    assert a.on_output(launched, half + DIR_PROMPT_END) == ADD_IT
+    assert a.on_output(launched, half + DIR_PROMPT_END) is None
+
+
+def test_claude_leaves_another_folders_prompt_to_the_owner():
+    a = _claude_with_repos()
+    launched = Launched(proc=None, session_id=None, files=[])
+    for other in (b"/home/someone/elsewhere", b"/var/lib/harness/repos-evil", b"/tmp/var/lib/harness/repos"):
+        assert a.on_output(launched, DIR_PROMPT % other + DIR_PROMPT_END) is None
+    plain = get_agent("claude_code", Settings())  # no repos folder configured: nothing to accept
+    assert plain.on_output(launched, DIR_PROMPT % b"/var/lib/harness/repos" + DIR_PROMPT_END) is None
+
+
+def test_claude_answers_the_folder_prompt_then_the_channel_prompt():
+    a = _claude_with_repos()
+    launched = Launched(proc=None, session_id=None, files=[])
+    seen = DIR_PROMPT % b"/var/lib/harness/repos" + DIR_PROMPT_END
+    assert a.on_output(launched, seen) == ADD_IT
+    seen += b"\r\nLoading development channels ..."
+    assert a.on_output(launched, seen) is None  # the folder prompt's "Enter to confirm" is not this one's
+    seen += b" Enter to confirm"
+    assert a.on_output(launched, seen) == b"\r"
+    assert a.on_output(launched, seen) is None
+
+
+def test_claude_answers_the_channel_prompt_then_the_folder_prompt():
+    a = _claude_with_repos()
+    launched = Launched(proc=None, session_id=None, files=[])
+    seen = b"Loading development channels ... Enter to confirm"
+    assert a.on_output(launched, seen) == b"\r"
+    seen += b"\r\n" + DIR_PROMPT % b"/var/lib/harness/repos"
+    assert a.on_output(launched, seen) is None
+    assert a.on_output(launched, seen + DIR_PROMPT_END) == ADD_IT
 
 
 def test_claude_resumes_only_a_session_that_reported_it():

@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+from pathlib import Path
 
 from app.config import REPO, Settings
 from app.operator import files
@@ -19,10 +20,31 @@ _KEEP = {"\n", "\t"}
 UMASK = 0o007
 
 
+# "Yes, add it" is the second choice of the --add-dir prompt; the CLI highlights "No, exit".
+ADD_DIR_KEYS = b"\x1b[B\r"
+
+
+def _painted(scrollback: bytes, markers: tuple[bytes, ...]) -> bool:
+    """True once the markers appear in this order, from the last time the first one was painted:
+    an earlier prompt's "Enter to confirm" never counts for a later prompt."""
+    plain = re.sub(rb"\s+", b"", _strip_ansi(bytes(scrollback)))
+    at = plain.rfind(markers[0])
+    for m in markers[1:]:
+        if at < 0:
+            return False
+        at = plain.find(m, at + 1)
+    return at >= 0
+
+
 def _asks_channel_confirmation(scrollback: bytes) -> bool:
     """True once the CLI's --dangerously-load-development-channels prompt is fully painted."""
-    plain = re.sub(rb"\s+", b"", _strip_ansi(bytes(scrollback)))
-    return all(m in plain for m in CHANNEL_PROMPT_MARKERS)
+    return _painted(scrollback, CHANNEL_PROMPT_MARKERS)
+
+
+def _asks_to_add(scrollback: bytes, folder: Path) -> bool:
+    """True once the CLI's --add-dir prompt is fully painted, for exactly this folder."""
+    named = b"Addinganewdirectory:" + re.sub(rb"\s+", b"", str(folder).encode()) + b"This"
+    return _painted(scrollback, (named, b"Yes,addit", b"Entertoconfirm"))
 
 
 def _strip_ansi(data: bytes) -> bytes:
@@ -88,14 +110,19 @@ class ClaudeCodeAgent:
         return Launched(proc=proc, session_id=None, files=[mcp], state={"confirmed": False})
 
     def on_output(self, launched: Launched, scrollback: bytes) -> bytes | None:
-        if isinstance(launched.state, dict) and launched.state.get("confirmed"):
-            return None
-        if not _asks_channel_confirmation(scrollback):
-            return None
+        state = launched.state if isinstance(launched.state, dict) else {}
+        repos = self.settings.operator_repos
+        # The CLI asks at every start whether to trust the --add-dir folder. Only the harness's own
+        # repos folder is answered here; a prompt naming any other folder stays the owner's.
+        if repos is not None and not state.get("added") and _asks_to_add(scrollback, repos):
+            launched.state = {**state, "added": True}
+            return ADD_DIR_KEYS
         # The CLI confirms --dangerously-load-development-channels interactively
         # at every start; the first choice is the local-development one.
-        launched.state = {"confirmed": True}
-        return b"\r"
+        if not state.get("confirmed") and _asks_channel_confirmation(scrollback):
+            launched.state = {**state, "confirmed": True}
+            return b"\r"
+        return None
 
     async def deliver(self, launched: Launched, wake: dict, busy: bool) -> bool:
         raise NotImplementedError("Claude Code pulls its wakes through the channel")
