@@ -301,8 +301,8 @@ class SuperService:
         return {"workflows": out, "notes": notes}
 
     def _memory_dir(self, slug: str) -> str | None:
-        base = self.settings.operator_dir
-        return None if base is None else str(base / slug / "memory")  # Task 6: files.memory_dir
+        mem = files.memory_dir(self.settings, slug)
+        return None if mem is None else str(mem)
 
     def _known(self, slug: str) -> None:
         if not any(r["slug"] == slug for r in self.workflows.list()):

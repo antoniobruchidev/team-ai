@@ -272,7 +272,8 @@ class CodexAgent:
         # Both a resume and a new thread take the current mode's instructions and the model.
         params: dict[str, Any] = {
             "cwd": str(workspace),
-            "developerInstructions": files.system_prompt(ctx.slug, REPO, ctx.mode, self.settings.operator_repos),
+            "developerInstructions": files.system_prompt(ctx.slug, REPO, ctx.mode, self.settings.operator_repos,
+                                                  files.memory_dir(self.settings, ctx.slug)),
         }
         if ctx.model:
             params["model"] = ctx.model

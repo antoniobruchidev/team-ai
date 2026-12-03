@@ -162,7 +162,9 @@ async def test_claude_start_opens_the_tools_of_its_agent_steps(tmp_settings, run
         await svc.start("wf", "owner")
         try:
             settings = json.loads((svc.work_dir("wf") / "settings-edit.json").read_text())
-            return settings["permissions"]["allow"], svc.work_dir("wf") / "steps"
+            mem = f"/{(svc.work_dir('wf') / 'memory').resolve()}/**"  # always open; not what is tested here
+            allow_rules = [r for r in settings["permissions"]["allow"] if r not in (f"Read({mem})", f"Edit({mem})")]
+            return allow_rules, svc.work_dir("wf") / "steps"
         finally:
             await svc.stop("wf")
 
@@ -208,5 +210,25 @@ async def test_claude_start_gives_the_repos_folder_through_its_settings_file(tmp
                 break
             await asyncio.sleep(0.02)
         assert b"--add-dir" not in svc.scrollback("wf")
+    finally:
+        await svc.stop("wf")
+
+
+async def test_claude_start_creates_the_memory_folder_and_names_it_in_the_prompt(tmp_settings, run_store, tokens):
+    import json
+
+    svc = OperatorService(tmp_settings, tokens, run_store, Launcher())
+    await svc.start("wf", "owner")
+    try:
+        mem = svc.work_dir("wf") / "memory"
+        assert mem.is_dir() and mem.stat().st_mode & 0o7777 == 0o2770
+        allow = json.loads((svc.work_dir("wf") / "settings-edit.json").read_text())["permissions"]["allow"]
+        assert f"Edit(/{mem.resolve()}/**)" in allow
+        import asyncio
+        for _ in range(100):
+            if b"argv:" in svc.scrollback("wf"):
+                break
+            await asyncio.sleep(0.02)
+        assert str(mem).encode() in svc.scrollback("wf")
     finally:
         await svc.stop("wf")

@@ -68,13 +68,14 @@ class ClaudeCodeAgent:
             if ctx.box_files is not None:
                 # before the CLI starts, so its first agent scan sees them
                 step_tools = await ctx.box_files() or set()
+            memory = files.memory_dir(self.settings, ctx.slug)
             mcp = files.write_mcp_config(ctx.work, f"http://127.0.0.1:{self.settings.port}", ctx.token, ctx.slug,
                                          py, ctx.perm)
             sf = files.write_settings(ctx.work, ctx.mode, self.settings.tokens_dir, self.settings.tickets_dir,
                                       ctx.perm, mcp_config=mcp, python=py, steps_dir=ctx.work / "steps",
                                       web="web" in step_tools, files="files" in step_tools,
-                                      repos=self.settings.operator_repos)
-            prompt = files.system_prompt(ctx.slug, REPO, ctx.mode, self.settings.operator_repos)
+                                      repos=self.settings.operator_repos, memory=memory)
+            prompt = files.system_prompt(ctx.slug, REPO, ctx.mode, self.settings.operator_repos, memory)
             # The harness variables claude needs are set in mcp.json; none of the backend's leak.
             env = self._base_env()
             env["TERM"] = "xterm-256color"
