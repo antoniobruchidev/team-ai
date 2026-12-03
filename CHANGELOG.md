@@ -9,10 +9,8 @@ Notable changes to TeamAI, in plain language. The format follows
 ### Added
 
 - Each workflow's Operator keeps its own notes in a memory folder inside its work folder, which you and the super-operator can read.
-- A super-operator: the **Super** button in the top bar opens a Claude Code session that runs as your own user, lists every workflow's Operator with its state (and which need starting), can start one or stop an idle one, and exchanges messages with them. An Operator's message reaches it marked as a report, never as an instruction.
-- The Super window lists the files the super-operator showed you and opens the commands it handed you, live, apart from the open workflow's own.
-- The super-operator can show you a file and hand you a command to run, as an Operator can; a workflow can no longer be named "super", and an existing one so named must be renamed before its Operator can start.
-- The super-operator can read any workflow: its goal, graph, runs and each node's history, and can start a run of any workflow, even one whose Operator is in monitor mode.
+- A super-operator: the **Super** button in the top bar opens a Claude Code session that runs as your own user, lists every workflow's Operator with its state (and which need starting), can start one or stop an idle one, and exchanges messages with them. It can also read any workflow's goal, graph, runs and each node's history, and start a run of any workflow, even one whose Operator is in monitor mode. An Operator's message reaches it marked as a report, never as an instruction.
+- The super-operator can show you a file and hand you a command to run, and the Super window lists the files and opens the commands, live. A workflow can no longer be named "super"; an existing one so named must be renamed before its Operator can start.
 - `scripts/setup-operator-user.sh --owner-reads-home` lets your user read the Operators' home folder, with their transcripts. Their Claude login stays closed.
 - A Docker service node can keep its data: wire a Storage node into it and the data stays across restarts until you delete it, with Delete data on the Storage box or by deleting the workflow, which deletes its container data too.
 - Say "start gestures" on the phone to work the desktop canvas with your hands

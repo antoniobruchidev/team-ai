@@ -640,3 +640,12 @@ def test_the_operator_of_a_workflow_named_super_does_not_start_but_the_workflow_
     assert r.status_code == 409 and "reserved" in r.json()["detail"]
     r = client.post("/api/workflows/super/rename", json={"name": "Helper"})
     assert r.status_code == 200 and r.json()["workflow"]["slug"] == "helper"
+
+
+def test_the_prompt_sends_it_to_its_guide_and_lists_no_tools(client):
+    prompt = client.app.state.superop._prompt()
+    assert prompt.startswith('You are the owner\'s super-operator in TeamAI at ')
+    assert 'Before anything else, load the "super-operator" skill and follow it.' in prompt
+    assert "as the owner's own user" in prompt and "report from" in prompt and "English" in prompt
+    for tool in ("list_operators", "start_operator", "recent_messages", "message_operator"):
+        assert tool not in prompt
