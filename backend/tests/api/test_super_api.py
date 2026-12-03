@@ -24,6 +24,7 @@ def settings(tmp_path, monkeypatch):
         tokens_dir=tmp_path / "tokens", operator_hosts=["127.0.0.1", "::1", "testclient"],
         claude_sessions_dir=tmp_path / "sessions",
         super_claude=_write_wrapper(tmp_path / "ownbin" / "claude", FAKE_CLAUDE),
+        operator_python=tmp_path / "closed-home" / "mcp-venv" / "bin" / "python",  # the Operators' own
     )
     return as_operator_user(s, tmp_path, monkeypatch, claude=FAKE_CLAUDE)
 
@@ -71,6 +72,9 @@ def test_start_runs_claude_as_the_backends_own_user(client, settings):
     assert client.post("/api/super/start").status_code == 409
     mcp = json.loads((settings.tokens_dir / "super" / "mcp.json").read_text())["mcpServers"]["super"]
     assert mcp["args"][-1] == "app.superop.mcp_server" and mcp["env"]["HARNESS_SUPER_TOKEN"]
+    # never the Operators' interpreter: it sits in their home, which the owner's user cannot enter
+    assert mcp["command"] == sys.executable
+    import httpx, websockets  # noqa: F401, E401 - what its server needs is in the backend's environment
     deny = json.loads((settings.tokens_dir / "super" / "settings.json").read_text())["permissions"]["deny"]
     assert any(str(settings.tokens_dir.resolve()) in rule for rule in deny)
 

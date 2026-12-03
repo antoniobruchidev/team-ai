@@ -11,6 +11,7 @@ import json
 import logging
 import pwd
 import shutil
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -136,7 +137,8 @@ class SuperService:
         return PROMPT.format(repo=REPO, folders=folders)
 
     def _write_files(self, token: str) -> tuple[Path, Path]:
-        py = files.python(self.settings)
+        # The backend's own interpreter: the Operators' one lives in their home, closed to the owner.
+        py = sys.executable
         server = {
             "command": str(py), "args": ["-P", "-m", "app.superop.mcp_server"],
             "env": {"HARNESS_API": f"http://127.0.0.1:{self.settings.port}", "HARNESS_SUPER_TOKEN": token,
