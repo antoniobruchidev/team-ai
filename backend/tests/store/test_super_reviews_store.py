@@ -94,3 +94,50 @@ async def test_an_old_database_gains_held(tmp_path):
         assert (await s.esc_get(id))["held"] == 1
     finally:
         await s.close()
+
+
+async def _run(store):
+    from app.engine.graph import Workflow
+
+    return (await store.create_run(Workflow(name="flow", slug="flow", nodes=[], edges=[]))).id
+
+
+async def _event(store, run_id, type_, node_id, iteration=None, payload=None):
+    from app.engine.events import RunEvent
+
+    ev = RunEvent(seq=0, run_id=run_id, ts=1.0, type=type_, node_id=node_id, iteration=iteration,
+                  payload=payload or {})
+    await store.append(ev)
+    return ev.seq
+
+
+async def test_node_ended_since_reads_its_iteration_after_the_request(store):
+    run = await _run(store)
+    asked = await _event(store, run, "write_approval_requested", "a", 0, {"approval_id": 1})
+    assert not await store.node_ended_since(run, "a", 0, asked)
+    await _event(store, run, "node_finished", "a", 1)  # another iteration
+    await _event(store, run, "node_finished", "b", 0)  # another node
+    assert not await store.node_ended_since(run, "a", 0, asked)
+    await _event(store, run, "node_failed", "a", 0)
+    assert await store.node_ended_since(run, "a", 0, asked)
+    assert not await store.node_ended_since(run, "a", 0, asked + 10)  # before the request does not count
+
+
+async def test_node_ended_since_counts_a_tool_call_answered(store):
+    run = await _run(store)
+    asked = await _event(store, run, "write_approval_requested", "tool", 0, {"approval_id": 1})
+    await _event(store, run, "tool_result", "llm", 0, {"tool": "t", "node_id": "other", "iteration": 0})
+    assert not await store.node_ended_since(run, "tool", 0, asked)
+    await _event(store, run, "tool_result", "llm", 0, {"tool": "t", "node_id": "tool", "iteration": 0})
+    assert await store.node_ended_since(run, "tool", 0, asked)
+
+
+async def test_write_approvals_open_of_run_leaves_out_rejected_and_cancelled(store):
+    run = await _run(store)
+    ids = [await store.write_approval_add(run, "flow", f"n{i}", None, {}) for i in range(4)]
+    await store.write_approval_decide(ids[1], True, None, "owner")
+    await store.write_approval_decide(ids[2], False, None, "owner")
+    await store.write_approval_cancel(ids[3], "interrupted")
+    other = await _run(store)
+    await store.write_approval_add(other, "flow", "x", None, {})
+    assert [r["id"] for r in await store.write_approvals_open_of_run(run)] == ids[:2]

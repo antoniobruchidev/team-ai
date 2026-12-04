@@ -723,17 +723,24 @@ class RunStore:
                          iteration=r["iteration"], payload=json.loads(r["payload_json"])) for r in rows]
 
     @_serialized
-    async def events_of(self, run_id: str, types: tuple[str, ...]) -> list[RunEvent]:
-        """Only the events of these types, in order."""
-        return await self._events_of(run_id, types)
-
-    @_serialized
     async def write_request_event(self, run_id: str, approval_id: int) -> RunEvent | None:
         """The run's one `write_approval_requested` event for this approval; None when there is none
         or more than one."""
         found = [e for e in await self._events_of(run_id, ("write_approval_requested",))
                  if e.payload.get("approval_id") == approval_id]
         return found[0] if len(found) == 1 else None
+
+    @_serialized
+    async def node_ended_since(self, run_id: str, node_id: str, iteration: int | None, after_seq: int) -> bool:
+        """Whether node_id ended (finished or failed in this iteration, or, called as a tool, its
+        call answered) after the event `after_seq`."""
+        async with self.db.execute(
+            "SELECT 1 FROM events WHERE run_id = ? AND seq > ? AND ("
+            "(type IN ('node_finished', 'node_failed') AND node_id = ? AND iteration IS ?)"
+            " OR (type = 'tool_result' AND json_extract(payload_json, '$.node_id') = ?)) LIMIT 1",
+            (run_id, after_seq, node_id, iteration, node_id),
+        ) as cur:
+            return await cur.fetchone() is not None
 
     @_serialized
     async def set_status(
@@ -1300,25 +1307,6 @@ class RunStore:
             "SELECT * FROM reviews WHERE state IN ('waiting', 'reviewing') ORDER BY id"
         ) as cur:
             return [self._review(r) for r in await cur.fetchall()]
-
-    @_serialized
-    async def write_reviews_of_run(self, run_id: str, states: tuple[str, ...]) -> list[dict]:
-        """Reviews of write approvals of one run in these states, each with its approval's node_id
-        and iteration."""
-        marks = ", ".join("?" for _ in states)
-        async with self.db.execute(
-            "SELECT r.*, w.node_id AS node_id, w.iteration AS iteration FROM reviews r"
-            " JOIN write_approvals w ON w.id = r.ref"
-            f" WHERE r.kind = 'write' AND w.run_id = ? AND r.state IN ({marks}) ORDER BY r.id",
-            (run_id, *states),
-        ) as cur:
-            rows = await cur.fetchall()
-        out = []
-        for r in rows:
-            d = dict(r)
-            node_id, iteration = d.pop("node_id"), d.pop("iteration")
-            out.append({**self._review(d), "node_id": node_id, "iteration": iteration})
-        return out
 
     @_serialized
     async def reviews_recent(self, limit: int = 100) -> list[dict]:
@@ -1976,6 +1964,15 @@ class RunStore:
         async with self.db.execute("SELECT * FROM write_approvals WHERE id = ?", (id,)) as cur:
             row = await cur.fetchone()
         return dict(row) if row is not None else None
+
+    @_serialized
+    async def write_approvals_open_of_run(self, run_id: str) -> list[dict]:
+        """The run's write approvals still pending or approved (not rejected, not cancelled)."""
+        async with self.db.execute(
+            "SELECT * FROM write_approvals WHERE run_id = ? AND status IN ('pending', 'approved') ORDER BY id",
+            (run_id,),
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
 
     @_serialized
     async def write_approval_decide(self, id: int, approved: bool, reason: str | None, via: str) -> None:

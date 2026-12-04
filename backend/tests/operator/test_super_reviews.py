@@ -200,13 +200,13 @@ async def a_run(store, manager, *, nodes=(("n1", "free"),), cost=0.0, slug="flow
     return live
 
 
-async def ask_write(store, esc, live, node_id="n1", price=None):
-    aid = await store.write_approval_add(live.run_id, live.slug, node_id, None, {})
+async def ask_write(store, esc, live, node_id="n1", price=None, iteration=None):
+    aid = await store.write_approval_add(live.run_id, live.slug, node_id, iteration, {})
     payload = {"approval_id": aid, "inputs": {}, "config": {}}
     if price is not None:
         payload["quote"] = {"cost_usd": price, "lines": []}
     await store.append(RunEvent(seq=0, run_id=live.run_id, ts=1.0, type="write_approval_requested",
-                                node_id=node_id, payload=payload))
+                                node_id=node_id, iteration=iteration, payload=payload))
     page = await esc.open(live.slug, "write?", live.run_id, kind="write", ref=aid)
     return aid, page
 
@@ -403,8 +403,69 @@ async def test_parallel_paid_writes_share_one_budget(reviews, store, esc, manage
     live.cost = 6.0
     await store.append(RunEvent(seq=0, run_id=live.run_id, ts=2.0, type="node_finished", node_id="a", payload={}))
     third, p3 = await ask_write(store, esc, live, "c", price=3.0)
-    assert await held(store, p3)
+    assert not await held(store, p3)  # b, paged to the owner and still pending, is reserved: 6 + 3 + 6 > 10
+    await store.write_approval_decide(second, False, None, "telegram")  # the owner rejects b
+    await store.write_approval_decide(third, False, None, "telegram")  # and that first c
+    third, p3 = await ask_write(store, esc, live, "c", price=3.0)
+    assert await held(store, p3)  # 6 + 3 <= 10
     assert (await store.review_for("write", third))["state"] == "waiting"
+
+
+async def test_a_paid_write_the_owner_approved_is_still_reserved(reviews, store, esc, manager):
+    await reviews.turn_on()
+    live = await a_run(store, manager, nodes=(("a", "paid"), ("b", "paid")), budget=10.0)
+    first, p1 = await ask_write(store, esc, live, "a", price=6.0)
+    assert await held(store, p1)
+    await reviews.turn_off("dogs are back in")  # returned to the owner, who approves it
+    await store.write_approval_decide(first, True, None, "telegram")
+    await reviews.turn_on()
+    second, p2 = await ask_write(store, esc, live, "b", price=6.0)  # node a still running
+    assert not await held(store, p2) and await store.review_for("write", second) is None
+
+
+async def test_a_write_never_reviewed_is_reserved_too(reviews, store, esc, manager):
+    live = await a_run(store, manager, nodes=(("a", "paid"), ("b", "paid")), budget=10.0)
+    await ask_write(store, esc, live, "a", price=6.0)  # off: paged to the owner, still pending
+    await reviews.turn_on()
+    _, p2 = await ask_write(store, esc, live, "b", price=6.0)
+    assert not await held(store, p2)
+
+
+@pytest.mark.parametrize("decide", ["rejected", "cancelled"])
+async def test_a_rejected_or_cancelled_write_is_not_reserved(reviews, store, esc, manager, decide):
+    await reviews.turn_on()
+    live = await a_run(store, manager, nodes=(("a", "paid"), ("b", "paid")), budget=10.0)
+    first, _ = await ask_write(store, esc, live, "a", price=6.0)
+    if decide == "rejected":
+        await store.write_approval_decide(first, False, None, "telegram")
+    else:
+        await store.write_approval_cancel(first, "interrupted")
+    _, p2 = await ask_write(store, esc, live, "b", price=6.0)
+    assert await held(store, p2)
+
+
+async def test_a_tool_call_answered_ends_its_write(reviews, store, esc, manager):
+    await reviews.turn_on()
+    live = await a_run(store, manager, nodes=(("llm", "free"), ("t", "paid"), ("b", "paid")), budget=10.0)
+    _, p1 = await ask_write(store, esc, live, "t", price=6.0)
+    assert await held(store, p1)
+    live.cost = 6.0
+    await store.append(RunEvent(seq=0, run_id=live.run_id, ts=2.0, type="tool_result", node_id="llm",
+                                payload={"tool": "t", "node_id": "t", "iteration": None, "outputs": {}}))
+    _, p2 = await ask_write(store, esc, live, "b", price=3.0)
+    assert await held(store, p2)
+
+
+async def test_an_earlier_iteration_that_finished_is_not_reserved(reviews, store, esc, manager):
+    await reviews.turn_on()
+    live = await a_run(store, manager, nodes=(("a", "paid"),), budget=10.0)
+    _, p0 = await ask_write(store, esc, live, "a", price=6.0, iteration=0)
+    assert await held(store, p0)
+    live.cost = 6.0
+    await store.append(RunEvent(seq=0, run_id=live.run_id, ts=2.0, type="node_finished", node_id="a",
+                                iteration=0, payload={}))
+    _, p1 = await ask_write(store, esc, live, "a", price=3.0, iteration=1)
+    assert await held(store, p1)
 
 
 async def test_the_price_is_read_without_loading_every_event(reviews, store, esc, manager, monkeypatch):
@@ -467,6 +528,14 @@ async def test_with_a_budget_a_test_with_real_keys_is_taken(reviews, store, esc,
     assert await held(store, page) and (await store.review_for("test", tid))["state"] == "waiting"
 
 
+async def test_with_a_budget_of_0_a_test_with_real_keys_is_not_taken(reviews, store, esc, tester):
+    await store.set_limits("flow", 0.0, None, "test")
+    tester.need = {"keys": ["OPENAI_API_KEY"], "services": []}
+    await reviews.turn_on()
+    tid, page = await a_test(store, esc)
+    assert not await held(store, page) and await store.review_for("test", tid) is None
+
+
 async def test_a_test_that_cannot_be_read_is_not_taken(reviews, store, esc, tester):
     await reviews.turn_on()
     tid = await store.test_add("flow", {"target": {}}, None, "waiting")
@@ -524,6 +593,29 @@ async def test_a_take_cancelled_while_storing_its_review_leaves_none_waiting(rev
     assert (await store.review_for("test", tid))["state"] == "returned"
 
 
+async def test_a_cancelled_take_never_strands_another_takes_page(reviews, store, esc, monkeypatch):
+    await reviews.turn_on()
+    pid = await store.proposal_add("flow", "node", {}, None)
+    real = store.review_add
+    first = asyncio.Event()
+
+    async def slow_first(*a, **kw):
+        if not first.is_set():
+            first.set()
+            await asyncio.sleep(60)  # cut off before it stores anything
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(store, "review_add", slow_first)
+    monkeypatch.setattr("app.operator.escalation.TAKE_TIMEOUT_S", 0.3)
+    a = asyncio.create_task(esc.open("flow", "page a", kind="proposal", ref=pid))
+    await first.wait()
+    b = await esc.open("flow", "page b", kind="proposal", ref=pid)  # stores its review, held
+    assert await held(store, b)
+    a_page = await a  # A times out: its undo finds B's review and closes it
+    assert await store.reviews_open() == []
+    assert not await held(store, a_page) and not await held(store, b)
+
+
 # -- giving it back ----------------------------------------------------------
 
 
@@ -576,6 +668,20 @@ async def test_turning_on_again_mid_turn_off_keeps_new_holds(reviews, store, esc
 
     monkeypatch.setattr(reviews, "_return_open", and_back_on)
     await reviews.turn_off("dogs are back in")
+    assert len(await store.esc_held()) == 1
+
+
+async def test_the_off_timer_keeps_holds_made_after_turning_on_again(reviews, store, esc, monkeypatch):
+    real = reviews._return_open
+
+    async def and_back_on(why, *a):
+        n = await real(why, *a)
+        await reviews.turn_on()
+        await esc.open("flow", "test?", kind="test", ref=(await a_test_row(store)))
+        return n
+
+    monkeypatch.setattr(reviews, "_return_open", and_back_on)
+    await reviews.tick()  # off, flag down: the off branch
     assert len(await store.esc_held()) == 1
 
 

@@ -36,8 +36,6 @@ TOO_LONG = "the review took too long"
 RESTARTED = "TeamAI restarted"
 NOT_HELD = "it could not be held for review"
 UNDECIDED = ("waiting", "reviewing")
-UNCHARGED = ("waiting", "reviewing", "approved")  # a taken write whose cost may still be to come
-NODE_ENDS = ("node_finished", "node_failed")
 
 ON_LINE = "Dogs out: approvals in edit workflows go to the reviewer."
 NOTICE = ('Review request #{id}: a {kind} approval for workflow "{slug}" is waiting.\n'
@@ -186,7 +184,13 @@ class Reviews:
                 return
             if found is None or found["state"] not in UNDECIDED or (before is not None and found["id"] <= before["id"]):
                 return
-            review = found
+            # Maybe another take's review, with a page held behind it: none may stay held now.
+            await self._drop(found)
+            try:
+                await self.escalations.release(kind, ref, NOT_HELD, send=False)
+            except Exception:  # noqa: BLE001
+                log.exception("review of %s %s: its pages could not be released", kind, ref)
+            return
         await self._drop(review)
 
     async def _notice(self, review: dict, kind: str, slug: str) -> None:
@@ -222,7 +226,7 @@ class Reviews:
         return row["kind"] not in NEVER and row["kind"] not in self.proposals.extra_kinds
 
     async def _test_ok(self, ref: int, slug: str, budget: float | None) -> bool:
-        """With a budget set, taken: a test's run is watched against the workflow's budget and
+        """With a budget above 0 set, taken: a test's run is watched against the workflow's budget and
         ceiling like any run (RunManager.add_cost -> RunLimits.on_cost, by the run's slug, which the
         tester sets to the workflow's). Without one, not when approving it would hand the draft real
         keys or reach a service that is not local (paid, keyed, a pod, or new); a test asking only
@@ -232,7 +236,7 @@ class Reviews:
             return False
         request = TestRequest.model_validate(row["body"])
         _spec, need, _text = self.tester._asked(slug, request)
-        if need is None or _amount(budget):
+        if need is None or (_amount(budget) and budget > 0):  # a budget of 0: nothing may be spent
             return True
         needs = list(need["nodes"].values()) if "nodes" in need and "keys" not in need else [need]
         catalog = self.tester.services
@@ -289,27 +293,29 @@ class Reviews:
         return _paid(node, live.registry, self.manager.catalog, self.manager.services)
 
     async def _uncharged(self, live, run_id: str, ref: int) -> float | None:
-        """What this run's other writes taken for review will still cost: those not yet ended
-        after their approval was asked. None when it cannot be told."""
-        others = [r for r in await self.run_store.write_reviews_of_run(run_id, UNCHARGED) if r["ref"] != ref]
-        if not others:
-            return 0.0
-        events = await self.run_store.events_of(run_id, ("write_approval_requested", *NODE_ENDS))
+        """What this run's other paid writes will still cost: every other write approval of the
+        run pending or approved (by the owner or a review alike) whose node spends money and has not
+        ended since it asked. A card with no price counts 0. None when it cannot be told."""
         total = 0.0
-        for other in others:
-            asked = [e for e in events if e.type == "write_approval_requested"
-                     and e.payload.get("approval_id") == other["ref"]]
-            if len(asked) != 1:
-                return None
-            ended = any(e.type in NODE_ENDS and e.seq > asked[0].seq and e.node_id == other["node_id"]
-                        and e.iteration == other["iteration"] for e in events)
-            if ended:
+        for other in await self.run_store.write_approvals_open_of_run(run_id):
+            if other["id"] == ref:
                 continue
-            if "quote" in asked[0].payload:  # no price on its card: counted as 0
-                price = _price(asked[0])
-                if price is None:
-                    return None
-                total += price
+            node = self._node(live, other["node_id"])
+            if node is None:
+                return None
+            if not self._is_paid(live, node):
+                continue
+            asked = await self.run_store.write_request_event(run_id, other["id"])
+            if asked is None:
+                return None
+            if await self.run_store.node_ended_since(run_id, other["node_id"], other["iteration"], asked.seq):
+                continue
+            if "quote" not in asked.payload:
+                continue  # no price on its card: counted as 0
+            price = _price(asked)
+            if price is None:
+                return None
+            total += price
         return total
 
     # -- the timer and a restart -----------------------------------------------
@@ -321,7 +327,8 @@ class Reviews:
                 return
             # Off: nothing may stay under review or held.
             await self._return_open(BACK_IN)
-            await self._release_all()
+            if not self._flag:  # the owner may have turned it on again meanwhile
+                await self._release_all()
             return
         now = self.clock()
         for review in await self.run_store.reviews_open():
