@@ -463,7 +463,7 @@ async def test_release_sends_now_with_the_note(esc, tg, clock, run_store):
     clock.t = 50
     assert await esc.release("proposal", 4, "looks odd") == 1
     assert len(tg.sent) == 1 and tg.sent[0]["escalation_id"] == id
-    assert "go? Reviewer: looks odd" in tg.sent[0]["text"]
+    assert "Reviewer: looks odd go?" in tg.sent[0]["text"]
     row = await run_store.esc_get(id)
     assert row["held"] == 0 and row["next_send"] == 350
     assert await esc.release("proposal", 4, "again") == 0  # no longer held
@@ -535,3 +535,67 @@ async def test_retext_reaches_a_held_page(esc, tg, run_store):
     id = await esc.open("flow", "go?", None, kind="write", ref=1)
     await esc.retext("write", 1, "new text")
     assert (await run_store.esc_get(id))["text"] == "new text"
+
+
+async def test_release_all_during_a_slow_take_sends_exactly_once(esc, tg, run_store):
+    gate = asyncio.Event()
+
+    async def slow(kind, ref, slug, text):
+        gate.set()
+        await asyncio.sleep(0.05)
+        return False
+
+    esc.take = slow
+    opener = asyncio.create_task(esc.open("flow", "go?", None, kind="write", ref=1))
+    await gate.wait()
+    assert await esc.release_all() == 1
+    await opener
+    assert len(tg.sent) == 1
+
+
+async def test_a_take_that_hangs_pages_after_the_timeout(esc, tg, monkeypatch):
+    import app.operator.escalation as mod
+    monkeypatch.setattr(mod, "TAKE_TIMEOUT_S", 0.05)
+
+    async def hang(kind, ref, slug, text):
+        await asyncio.sleep(60)
+
+    esc.take = hang
+    await esc.open("flow", "go?", None, kind="write", ref=1)
+    assert len(tg.sent) == 1
+
+
+async def test_a_take_that_raises_sends_once(esc, tg, run_store):
+    esc.take = _taker([], RuntimeError("boom"))
+    id = await esc.open("flow", "go?", None, kind="proposal", ref=1)
+    assert len(tg.sent) == 1
+    assert (await run_store.esc_get(id))["held"] == 0
+
+
+async def test_note_is_one_line_and_first(esc, tg):
+    esc.take = _taker([])
+    await esc.open("flow", "go?", None, kind="write", ref=1)
+    await esc.release("write", 1, "line one\nline\ttwo‮")
+    assert tg.sent[0]["text"].startswith("[flow] Reviewer: line one line two go?")
+
+
+async def test_note_survives_a_page_at_the_limit(esc, tg):
+    esc.take = _taker([])
+    await esc.open("flow", "x" * 4000, None, kind="write", ref=1)
+    await esc.release("write", 1, "check the diff")
+    assert "Reviewer: check the diff" in tg.sent[0]["text"]
+    assert len(tg.sent[0]["text"]) <= 4096
+
+
+async def test_held_page_records_notified_only_on_release(esc, tg, events):
+    esc.take = _taker([])
+    await esc.open("flow", "go?", "r1", kind="write", ref=1)
+    assert events == []
+    await esc.release("write", 1)
+    assert [e[1] for e in events] == ["notified"]
+
+
+async def test_a_declined_take_records_notified(esc, tg, events):
+    esc.take = _taker([], False)
+    await esc.open("flow", "go?", "r1", kind="write", ref=1)
+    assert [e[1] for e in events] == ["notified"]

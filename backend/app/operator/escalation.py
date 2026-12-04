@@ -16,6 +16,8 @@ log = logging.getLogger(__name__)
 
 DEFAULT_INTERVAL_S = 300
 DEFAULT_CAP_S = 1800
+TAKE_TIMEOUT_S = 5  # how long a reviewer may take to say it holds a page
+MAX_NOTE = 500
 MAX_TEXT = 4000  # Telegram refuses a message over 4096 characters
 
 
@@ -103,35 +105,49 @@ class EscalationService:
                       ref: int | None = None, interval_s: float | None = None, held: bool = False) -> dict:
         interval, cap = self._timing(slug) if interval_s is None else (interval_s, interval_s)
         id = await self.run_store.esc_add(slug, run_id, text, interval, cap, self.clock(), kind, ref, held)
-        if run_id is not None:
-            await self.record_event(run_id, "notified", {"escalation_id": id, "text": text, "escalate": True})
-        return await self.run_store.esc_get(id)
+        row = await self.run_store.esc_get(id)
+        if not held:
+            await self._notify(row)
+        return row
 
     async def open(self, slug: str, text: str, run_id: str | None = None, *, kind: str = "page",
                    ref: int | None = None, interval_s: float | None = None) -> int:
-        held = False
-        if self.take is not None and kind in TAKEN_KINDS and ref is not None:
+        taken = self.take is not None and kind in TAKEN_KINDS and ref is not None
+        row = await self._create(slug, text, run_id, kind, ref, interval_s, held=taken)
+        if taken:
             try:
-                held = bool(await self.take(kind, ref, slug, text))
+                keep = bool(await asyncio.wait_for(self.take(kind, ref, slug, text), TAKE_TIMEOUT_S))
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001 - a broken reviewer must never silence a page
+            except Exception:  # noqa: BLE001 - a broken or slow reviewer must never silence a page
                 log.exception("take failed for %s %s: paging as usual", kind, ref)
-        row = await self._create(slug, text, run_id, kind, ref, interval_s, held)
-        if not held:
-            await self._send(row)
+                keep = False
+            if keep:
+                return row["id"]
+            # The un-hold is the single winner: a release that got there first has sent it already.
+            if not await self.run_store.esc_release(row["id"], self.clock()):
+                return row["id"]
+            row = await self.run_store.esc_get(row["id"])
+            await self._notify(row)
+        await self._send(row)
         return row["id"]
 
+    async def _notify(self, row: dict) -> None:
+        if row["run_id"] is not None:
+            await self.record_event(row["run_id"], "notified",
+                                    {"escalation_id": row["id"], "text": row["text"], "escalate": True})
+
     async def _release_rows(self, rows: list[dict], note: str | None) -> int:
+        note = clip(visible(" ".join((note or "").split())), MAX_NOTE)
         released = 0
         for row in rows:
-            text = f"{row['text']} Reviewer: {note}" if note else row["text"]
-            if note:
-                await self.run_store.esc_set_text(row["id"], text)
-            if not await self.run_store.esc_release(row["id"], self.clock()):
+            text = clip(f"Reviewer: {note} {row['text']}", MAX_TEXT) if note else None
+            if not await self.run_store.esc_release(row["id"], self.clock(), text):
                 continue
             released += 1
-            await self._send_logged(await self.run_store.esc_get(row["id"]))
+            fresh = await self.run_store.esc_get(row["id"])
+            await self._notify(fresh)
+            await self._send_logged(fresh)
         return released
 
     async def release(self, kind: str, ref: int, note: str | None = None) -> int:

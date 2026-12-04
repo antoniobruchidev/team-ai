@@ -16,6 +16,7 @@ from app.webhooks import WEBHOOK_LOG_KEEP, WEBHOOK_POST_IDS_KEEP
 
 RunStatus = Literal["running", "waiting", "paused", "serving", "completed", "failed", "stopped", "interrupted"]
 
+REVIEW_STATES = ("waiting", "reviewing", "approved", "rejected", "passed", "returned", "owner")
 PACKAGE_POST_IDS_KEEP = 1000  # post ids a package remembers
 PACKAGE_HEALTH_IDS_KEEP = 1000  # health post ids TeamAI remembers per package instance
 BLOB_THRESHOLD = 4096
@@ -1169,11 +1170,13 @@ class RunStore:
         await self.db.commit()
 
     @_serialized
-    async def esc_release(self, id: int, now: float) -> bool:
-        """Un-hold an open held row and make it due now; False when it is not held or already ended."""
+    async def esc_release(self, id: int, now: float, text: str | None = None) -> bool:
+        """Un-hold an open held row, set its text when given, and make it due now, in one UPDATE;
+        False (and nothing changed) when it is not held or already ended."""
         cur = await self.db.execute(
-            "UPDATE escalations SET held = 0, next_send = ? WHERE id = ? AND held = 1 AND acked_at IS NULL",
-            (now, id),
+            "UPDATE escalations SET held = 0, next_send = ?, text = COALESCE(?, text)"
+            " WHERE id = ? AND held = 1 AND acked_at IS NULL",
+            (now, text, id),
         )
         await self.db.commit()
         return cur.rowcount == 1
@@ -1190,7 +1193,7 @@ class RunStore:
         """Take the right to send this row now; only one caller wins a given schedule slot."""
         cur = await self.db.execute(
             "UPDATE escalations SET next_send = ?, interval_s = ?"
-            " WHERE id = ? AND next_send = ? AND acked_at IS NULL",
+            " WHERE id = ? AND next_send = ? AND acked_at IS NULL AND held = 0",
             (next_send, interval_s, id, expected_next_send),
         )
         await self.db.commit()
@@ -1253,9 +1256,11 @@ class RunStore:
         unknown = set(fields) - self._REVIEW_FIELDS
         if unknown:
             raise ValueError(f"unknown review fields: {sorted(unknown)}")
+        if "state" in fields and fields["state"] not in REVIEW_STATES:
+            raise ValueError(f"unknown review state: {fields['state']!r}")
         for key in ("reasons", "flags"):
             if key in fields:
-                fields[key] = json.dumps(fields[key])
+                fields[key] = json.dumps(fields[key] or [])
         if fields:
             await self.db.execute(
                 f"UPDATE reviews SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?", (*fields.values(), id)

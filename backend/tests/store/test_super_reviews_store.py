@@ -54,3 +54,43 @@ async def test_rename_carries_reviews(store):
     r = await store.review_add("proposal", 1, "a")
     await store.rename_workflow("a", "b")
     assert (await store.review_get(r["id"]))["slug"] == "b"
+
+
+async def test_set_none_lists_store_empty_and_state_is_checked(store):
+    r = await store.review_add("write", 1, "flow")
+    out = await store.review_set(r["id"], reasons=None, flags=None)
+    assert out["reasons"] == [] and out["flags"] == []
+    with pytest.raises(ValueError):
+        await store.review_set(r["id"], state="bogus")
+
+
+async def test_release_is_one_update_and_a_lost_race_changes_nothing(store):
+    id = await store.esc_add("flow", None, "t", 300, 1800, 0.0, "write", 1, True)
+    assert await store.esc_release(id, 5.0, "new") is True
+    assert await store.esc_release(id, 9.0, "again") is False
+    row = await store.esc_get(id)
+    assert row["text"] == "new" and row["next_send"] == 5.0 and row["held"] == 0
+
+
+async def test_claim_refuses_a_held_row(store):
+    id = await store.esc_add("flow", None, "t", 300, 1800, 0.0, "write", 1, True)
+    assert await store.esc_claim(id, 0.0, 300.0, 300) is False
+
+
+async def test_an_old_database_gains_held(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.sqlite"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE escalations (id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL,"
+                " run_id TEXT, text TEXT NOT NULL, created REAL NOT NULL, next_send REAL NOT NULL,"
+                " interval_s REAL NOT NULL, cap_s REAL NOT NULL, sends INTEGER NOT NULL DEFAULT 0,"
+                " acked_at REAL, acked_via TEXT, last_error TEXT, kind TEXT NOT NULL DEFAULT 'page', ref INTEGER)")
+    con.commit()
+    con.close()
+    s = RunStore(path)
+    await s.open()
+    try:
+        id = await s.esc_add("flow", None, "t", 300, 1800, 0.0, "write", 1, True)
+        assert (await s.esc_get(id))["held"] == 1
+    finally:
+        await s.close()
