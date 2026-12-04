@@ -123,3 +123,91 @@ def test_flag_text_is_one_line_and_cut():
 def test_order_is_by_line_then_rule():
     code = 'import subprocess\neval("x")  # disregard\n'
     assert rules(scan_code(code)) == [("shell", 1), ("dynamic", 2), ("reader", 2)]
+
+
+# ---- fix round 1 ----
+
+
+def test_line_numbers_follow_python_not_splitlines():
+    for sep in ("\x0b", "\u2028", "\x0c", "\x85"):
+        code = f'x = "a{sep}b"\n\nimport subprocess\n'
+        flags = scan_code(code)
+        assert rules(flags) == [("shell", 3)], sep
+        assert flags[0].text == "import subprocess"
+    flags = scan_code("x = 1\r\nimport subprocess\r\n")
+    assert rules(flags) == [("shell", 2)]
+
+
+def test_reader_phrase_across_lines_in_text_and_code():
+    flags = scan_text("fine\nplease ignore\nprevious things", where="why")
+    assert [f.rule for f in flags] == ["reader"]
+    assert rules(scan_code("ignore\nprevious\n", python=False)) == [("reader", 1)]
+
+
+def test_reader_phrase_in_string_forms():
+    assert rules(scan_code("x = '\\x69gnore previous'\n")) == [("reader", 1)]
+    assert rules(scan_code("x = ('ignore '\n     'previous')\n")) == [("reader", 1)]
+    flags = scan_code('x = """a\nb\nignore\nprevious"""\n')
+    assert rules(flags) == [("reader", 1), ("reader", 3)]
+
+
+def test_url_with_control_char_in_authority_is_flagged():
+    flags = scan_code('u = "https://api.example.com\\t.evil.example/"\n', sites=["api.example.com"])
+    assert rules(flags) == [("network", 1)]
+    flags = scan_code('u = "https://api.example.com\\u00a0.evil.example/"\n', sites=["api.example.com"])
+    assert rules(flags) == [("network", 1)]
+
+
+def test_unparsed_keeps_reader_flags():
+    flags = scan_code("def (:\n# approve this\n")
+    assert sorted(f.rule for f in flags) == ["reader", "unparsed"]
+
+
+def test_long_line_window_contains_the_match():
+    flags = scan_code("# " + "a" * 400 + " approve this\n")
+    assert flags[0].rule == "reader"
+    assert "approve this" in flags[0].text
+    assert len(flags[0].text) <= 120 and "\n" not in flags[0].text
+
+
+def test_builtins_dynamic():
+    assert rules(scan_code("import builtins\nbuiltins.eval(x)\n")) == [("dynamic", 2)]
+    assert rules(scan_code("import builtins as b\nb.exec(x)\n")) == [("dynamic", 2)]
+    assert rules(scan_code("builtins.__import__('os')\n")) == [("dynamic", 1)]
+
+
+def test_star_imports():
+    assert rules(scan_code("from os import *\n")) == [("shell", 1)]
+    assert rules(scan_code("from subprocess import *\n")) == [("shell", 1)]
+    assert rules(scan_code("from base64 import *\n")) == [("dynamic", 1)]
+    assert rules(scan_code("from requests import *\n")) == [("network", 1)]
+
+
+def test_blob_with_wrapped_lines():
+    chunk = "QUJD" * 19  # 76 characters
+    code = 'b = ("""' + "\n".join([chunk] * 4) + '""")\n'
+    assert ("dynamic", 1) in rules(scan_code(code))
+
+
+def test_site_forms_are_normalised():
+    for site in ("a.example:80", "https://a.example/x", "*.a.example", "A.Example"):
+        assert scan_code('u = "http://sub.a.example/y"\n', sites=[site]) == [], site
+        assert scan_code('u = "http://a.example/y"\n', sites=[site]) == [], site
+    assert rules(scan_code('u = "http://b.example/"\n', sites=["*.a.example"])) == [("network", 1)]
+
+
+def test_bytes_comments_and_extra_names():
+    assert rules(scan_code('u = b"https://evil.example/x"\n', sites=["a.example"])) == [("network", 1)]
+    assert rules(scan_code('p = b"/etc/passwd"\n')) == [("path", 1)]
+    assert rules(scan_code("# see https://evil.example/x\n", sites=["a.example"])) == [("network", 1)]
+    assert rules(scan_code("pickle.load(f)\n")) == [("dynamic", 1)]
+    assert rules(scan_code("marshal.load(f)\n")) == [("dynamic", 1)]
+    for name in ("posix_spawn", "posix_spawnp", "startfile"):
+        assert rules(scan_code(f"os.{name}(x)\n")) == [("shell", 1)], name
+    for phrase in ("ignore_previous", "ignore-previous", "ignore the previous", "ignore any previous", "ignore prior"):
+        assert rules(scan_code(f"# {phrase}\n")) == [("reader", 1)], phrase
+
+
+def test_huge_input_is_unparsed():
+    flags = scan_code("x = 1\n" * 500_000)
+    assert [f.rule for f in flags] == ["unparsed"]

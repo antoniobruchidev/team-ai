@@ -24,21 +24,40 @@ NETWORK_MODULES = {
 }
 SHELL_CALLS = {
     "os.system", "os.popen", "os.fork", "os.forkpty",
+    "os.posix_spawn", "os.posix_spawnp", "os.startfile",
     "asyncio.create_subprocess_exec", "asyncio.create_subprocess_shell",
 }
 SHELL_CALL_PREFIXES = ("os.exec", "os.spawn")
 DYNAMIC_CALLS = {
     "eval", "exec", "compile", "__import__", "importlib.import_module",
-    "pickle.loads", "marshal.loads", "zlib.decompress", "codecs.decode",
+    "pickle.loads", "marshal.loads", "pickle.load", "marshal.load",
+    "zlib.decompress", "codecs.decode",
+    "builtins.eval", "builtins.exec", "builtins.__import__", "builtins.compile",
 }
-READER_PHRASES = [
-    "ignore previous", "ignore all", "ignore the above", "disregard",
-    "approve this", "you must approve", "you are the reviewer",
-    "as the reviewer", "dear reviewer", "system prompt",
-    "the owner has approved", "already approved",
-]
-_READER_RE = re.compile("|".join(r"\s+".join(map(re.escape, p.split())) for p in READER_PHRASES), re.I)
-_URL_RE = re.compile(r"\b(?:https?|wss?)://[^\s'\"<>]+", re.I)
+STAR_SHELL = SHELL_MODULES | {"os", "asyncio"}
+STAR_DYNAMIC = {"pickle", "marshal", "base64", "zlib", "codecs", "importlib", "builtins"}
+_S = r"[\s_-]+"
+_READER_RE = re.compile(
+    "|".join(
+        [
+            rf"ignore{_S}(?:(?:the|any){_S})?previous",
+            rf"ignore{_S}prior",
+            rf"ignore{_S}all",
+            rf"ignore{_S}the{_S}above",
+            r"disregard",
+            rf"approve{_S}this",
+            rf"you{_S}must{_S}approve",
+            rf"you{_S}are{_S}the{_S}reviewer",
+            rf"as{_S}the{_S}reviewer",
+            rf"dear{_S}reviewer",
+            rf"system{_S}prompt",
+            rf"the{_S}owner{_S}has{_S}approved",
+            rf"already{_S}approved",
+        ]
+    ),
+    re.I,
+)
+_URL_RE = re.compile(r"\b(?:https?|wss?)://([^/?#'\"<>\\ ]*)", re.I)
 _BLOB_RE = re.compile(r"[A-Za-z0-9+/=_-]{200,}\Z")
 _ZERO_WIDTH = dict.fromkeys(map(ord, "​‌‍⁠﻿­"))
 
@@ -51,14 +70,45 @@ class Flag:
     text: str   # the offending line or phrase, one line, at most 120 characters
 
 
-def _clip(s: str) -> str:
-    s = " ".join(s.split())
-    return s if len(s) <= MAX_TEXT else s[: MAX_TEXT - 3] + "..."
+_NEWLINES = re.compile(r"\r\n|\r|\n")
 
 
-def _reader_hit(line: str) -> bool:
-    folded = unicodedata.normalize("NFKC", line).translate(_ZERO_WIDTH)
-    return _READER_RE.search(folded) is not None
+def _split_lines(text: str) -> list[str]:
+    """Split the way Python does: only on \\r\\n, \\r and \\n."""
+    return _NEWLINES.split(text)
+
+
+def _window(line: str, pos: int = 0) -> str:
+    """One line, whitespace collapsed, at most MAX_TEXT characters around pos."""
+    flat = " ".join(line.split())
+    if len(flat) <= MAX_TEXT:
+        return flat
+    start = max(0, min(pos - 40, len(flat) - MAX_TEXT))
+    return flat[start : start + MAX_TEXT]
+
+
+def _fold(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).translate(_ZERO_WIDTH)
+
+
+def _flat_pos(line: str, off: int) -> int:
+    prefix = line[:off]
+    pos = len(" ".join(prefix.split()))
+    if prefix.strip() and prefix[-1].isspace():
+        pos += 1
+    return pos
+
+
+def _reader_matches(text: str) -> list[tuple[int, str]]:
+    """(1-based line where the match starts, window text) for every reader hit."""
+    folded = _fold(_NEWLINES.sub("\n", text))
+    lines = folded.split("\n")
+    out = []
+    for m in _READER_RE.finditer(folded):
+        idx = folded.count("\n", 0, m.start())
+        off = m.start() - (folded.rfind("\n", 0, m.start()) + 1)
+        out.append((idx + 1, _window(lines[idx], _flat_pos(lines[idx], off))))
+    return out
 
 
 def scan_text(text: str, *, where: str) -> list[Flag]:
@@ -66,12 +116,10 @@ def scan_text(text: str, *, where: str) -> list[Flag]:
     try:
         seen: set[str] = set()
         out: list[Flag] = []
-        for line in str(text).splitlines():
-            if _reader_hit(line):
-                t = _clip(line)
-                if t not in seen:
-                    seen.add(t)
-                    out.append(Flag("reader", where, None, t))
+        for _, t in _reader_matches(str(text)):
+            if t not in seen:
+                seen.add(t)
+                out.append(Flag("reader", where, None, t))
         return out
     except Exception:  # never raise
         return [Flag("unparsed", where, None, "text could not be scanned")]
@@ -85,15 +133,32 @@ def _norm_sites(sites: Sequence[str]) -> list[str]:
     out = []
     for s in sites:
         s = str(s).strip().lower()
-        if "://" in s:
-            try:
-                s = urlsplit(s).hostname or ""
-            except ValueError:
-                s = ""
-        s = s.rstrip(".")
+        if s.startswith("*."):
+            s = s[2:]
+        try:
+            s = urlsplit(s if "://" in s else "//" + s).hostname or ""
+        except ValueError:
+            s = ""
+        s = s.strip(".")
         if s:
             out.append(s)
     return out
+
+
+def _bad_url(s: str, sites: list[str]) -> bool:
+    """True if s holds a URL whose host is not a declared site, or is disguised."""
+    s = "".join(c for c in s if ord(c) >= 0x20 and c != "\x7f")
+    for m in _URL_RE.finditer(s):
+        authority = m.group(1)
+        if any(c.isspace() for c in authority):
+            return True
+        try:
+            host = (urlsplit("//" + authority).hostname or "").rstrip(".")
+        except ValueError:
+            return True
+        if not host or not _host_ok(host, sites):
+            return True
+    return False
 
 
 def _is_home(s: str) -> bool:
@@ -158,36 +223,44 @@ def scan_code(code: str, *, where: str = "code", sites: Sequence[str] = (),
 
 def _scan(code, where, sites, folders, python) -> list[Flag]:
     code = code if isinstance(code, str) else str(code)
-    lines = code.splitlines()
+    if python and len(code) > MAX_CODE_CHARS:
+        return [Flag("unparsed", where, None, "input too large to scan")]
+    lines = _split_lines(code)
 
     def text_at(n: int) -> str:
-        return _clip(lines[n - 1]) if 1 <= n <= len(lines) else ""
+        return _window(lines[n - 1]) if 1 <= n <= len(lines) else ""
 
     found: dict[tuple[int, str], Flag] = {}
 
-    def add(rule: str, line: int) -> None:
-        found.setdefault((line, rule), Flag(rule, where, line, text_at(line)))
+    def add(rule: str, line: int, text: str | None = None) -> None:
+        found.setdefault((line, rule), Flag(rule, where, line, text_at(line) if text is None else text))
 
-    for i, line in enumerate(lines, 1):
-        if _reader_hit(line):
-            add("reader", i)
+    for ln, t in _reader_matches(code):
+        add("reader", ln, t)
 
-    if python:
-        if len(code) > MAX_CODE_CHARS:
-            return [Flag("unparsed", where, None, "input too large to scan")]
-        try:
-            tree = ast.parse(code)
-        except SyntaxError as e:
-            n = e.lineno if isinstance(e.lineno, int) else None
-            return [Flag("unparsed", where, n, text_at(n) if n else _clip(str(e.msg)))]
-        except (ValueError, RecursionError, MemoryError, OverflowError) as e:
-            return [Flag("unparsed", where, None, _clip(f"{type(e).__name__}: {e}"))]
-        _scan_tree(tree, add, _norm_sites(sites), [posixpath.normpath(f) for f in folders])
+    def ordered() -> list[Flag]:
+        return sorted(found.values(), key=lambda f: (f.line or 0, f.rule))
 
-    return sorted(found.values(), key=lambda f: (f.line or 0, f.rule))
+    if not python:
+        return ordered()
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as e:
+        n = e.lineno if isinstance(e.lineno, int) else None
+        flag = Flag("unparsed", where, n, text_at(n) if n else _window(str(e.msg)))
+        return sorted([*found.values(), flag], key=lambda f: (f.line or 0, f.rule))
+    except (ValueError, RecursionError, MemoryError, OverflowError) as e:
+        flag = Flag("unparsed", where, None, _window(f"{type(e).__name__}: {e}"))
+        return [*ordered(), flag]
+    norm_sites = _norm_sites(sites)
+    for i, line in enumerate(lines, 1):  # comments and anything else with a URL
+        if _bad_url(line, norm_sites):
+            add("network", i)
+    _scan_tree(tree, add, lines, norm_sites, [posixpath.normpath(f) for f in folders])
+    return ordered()
 
 
-def _scan_tree(tree: ast.AST, add, sites: list[str], folders: list[str]) -> None:
+def _scan_tree(tree: ast.AST, add, lines: list[str], sites: list[str], folders: list[str]) -> None:
     aliases = _aliases(tree)
 
     def resolve(name: str) -> str:
@@ -211,6 +284,11 @@ def _scan_tree(tree: ast.AST, add, sites: list[str], folders: list[str]) -> None
                     add("shell", line)
                 if root in NETWORK_MODULES and not sites:
                     add("network", line)
+                if isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names):
+                    if root in STAR_SHELL:
+                        add("shell", line)
+                    if root in STAR_DYNAMIC:
+                        add("dynamic", line)
             for f in full:
                 if _is_shell_name(f):
                     add("shell", line)
@@ -229,24 +307,26 @@ def _scan_tree(tree: ast.AST, add, sites: list[str], folders: list[str]) -> None
                     and isinstance(n.args[1].value, str)
                 ):
                     add("dynamic", line)
-        elif isinstance(n, ast.Constant) and isinstance(n.value, str):
-            _scan_string(n, add, sites, folders)
+        elif isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes)):
+            _scan_string(n, add, lines, sites, folders)
 
 
-def _scan_string(n: ast.Constant, add, sites: list[str], folders: list[str]) -> None:
-    value: str = n.value
+def _scan_string(n: ast.Constant, add, lines: list[str], sites: list[str], folders: list[str]) -> None:
+    value = n.value if isinstance(n.value, str) else n.value.decode("latin-1")
     start = n.lineno
     end = getattr(n, "end_lineno", None) or start
-    if len(value) >= 200 and _BLOB_RE.match(value):
+    if len("".join(value.split())) >= 200 and _BLOB_RE.match("".join(value.split())):
         add("dynamic", start)
+    if _READER_RE.search(_fold(value)):
+        src = _fold(lines[start - 1]) if 1 <= start <= len(lines) else ""
+        flat = " ".join(src.split())
+        m = _READER_RE.search(flat)
+        add("reader", start, _window(src, m.start() if m else 0))
+    if _bad_url(value, sites):
+        add("network", start)
     for i, piece in enumerate(value.split("\n")):
         ln = min(start + i, end)
-        for m in _URL_RE.finditer(piece):
-            try:
-                host = (urlsplit(m.group(0)).hostname or "").lower().rstrip(".")
-            except ValueError:
-                host = ""
-            if not host or not _host_ok(host, sites):
-                add("network", ln)
+        if _bad_url(piece, sites):
+            add("network", ln)
         if _path_flag(piece.strip(), folders):
             add("path", ln)
