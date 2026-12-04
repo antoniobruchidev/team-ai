@@ -5,9 +5,12 @@ Its argv is fixed here; nothing from a request reaches the argv or the environme
 on stdin only. The session runs in its own process group in an empty temporary folder, and that group
 is killed and the folder removed however the run ends.
 
-TeamAI then judges the answer with its own rules: anything it cannot read, an approve of a packet that
-was cut, and an approve that leaves a scan flag unexplained all become `pass`. `review` never raises,
-except that a cancellation is passed on once the process group is gone.
+TeamAI then judges the answer with its own rules: an answer that is not exactly of the schema's shape,
+an approve of a packet that was cut, and an approve that leaves a scan flag unexplained all become
+`pass`. `review` never raises, except that a cancellation is passed on once the process group is gone.
+
+Not covered: a descendant that leaves the process group (`setsid`, or a double fork into a new session)
+is not in the group TeamAI kills, and survives the run.
 """
 
 from __future__ import annotations
@@ -15,7 +18,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
+import re
 import shutil
 import signal
 import tempfile
@@ -34,10 +39,12 @@ KILL_GRACE_S = 5
 PROMPT_FILE = Path(__file__).with_name("reviewer.md")
 MAX_OUT = 2 * 1024 * 1024  # bytes of stdout read; more is an answer that cannot be read
 DRAIN_S = 1.0  # after the process exits, how long its pipes are still read
+REAP_S = 2  # after the grace, how long the kill and reap may still take: _end ends by GRACE + REAP
 REASONS_MAX = 10
 REASON_CHARS = 500
 ERROR_CHARS = 200
-_SCAN_TRIES = 200  # '{' positions tried when looking for the one object inside a prose answer
+_FENCE = re.compile(r"```json[ \t]*\n(.*?)\n[ \t]*```", re.DOTALL)
+_LOGIN = frozenset({"CLAUDE_CODE_OAUTH_TOKEN"})  # a CLAUDE_CODE_ variable the login needs: kept
 
 SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["verdict", "reasons", "flags"],
@@ -56,6 +63,7 @@ CUT = "the packet was too long to review whole"
 UNEXPLAINED = "approve refused: flag {ids} not explained"
 NO_CLAUDE = "claude was not found"
 NO_PROMPT = "its instructions are missing"
+BAD_MODEL = "reviewer_model is not a model name"
 
 VERDICTS = ("approve", "reject", "pass")
 
@@ -78,24 +86,34 @@ def _prompt() -> str:
         return ""
 
 
-def argv(claude: str, model: str | None) -> list[str]:
+def argv(claude: str, model: str | None, prompt: str | None = None) -> list[str]:
+    """The reviewer's whole command line. `prompt` is reviewer.md's text; None reads it now."""
     return [claude, "-p", "--output-format", "json",
             "--json-schema", json.dumps(SCHEMA, separators=(",", ":")),
-            "--system-prompt", _prompt(),
+            "--system-prompt", _prompt() if prompt is None else prompt,
             "--tools", "", "--strict-mcp-config", "--setting-sources", "",
             "--disable-slash-commands", "--no-session-persistence",
             *(["--model", model] if model else [])]
 
 
+def _dropped(name: str) -> bool:
+    if name == "CLAUDECODE" or (name.startswith("CLAUDE_CODE_") and name not in _LOGIN):
+        return True  # a parent Claude Code session's markers
+    return name.endswith("_BASE_URL") and name.startswith(("ANTHROPIC_", "CLAUDE_"))  # another endpoint
+
+
 def _env() -> dict[str, str]:
-    """The backend's environment without TeamAI's own variables or a parent Claude Code's markers."""
-    return server_proc.agent_env("HARNESS_", "CLAUDE_CODE_", drop={"CLAUDECODE"})
+    """What the super-operator's own session gets (the backend's environment without HARNESS_* and
+    the desktop session), without a parent Claude Code's markers and without any variable that would
+    send the packet to another endpoint. The login variables (HOME, CLAUDE_CONFIG_DIR,
+    ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, ...) pass, so it signs in as the super-operator does."""
+    return {k: v for k, v in server_proc.agent_env("HARNESS_").items() if not _dropped(k)}
 
 
 def _one_line(text: str) -> str:
     """Whitespace collapsed, control and format characters removed."""
     text = " ".join(text.split())
-    text = "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf"))
+    text = "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf", "Cs"))
     return " ".join(text.split())
 
 
@@ -189,13 +207,15 @@ def _signal(pgid: int, sig: int) -> bool:
 
 
 async def _end(proc: asyncio.subprocess.Process) -> None:
-    """Kill the reviewer's whole process group, even after a clean exit, and reap the child."""
+    """Kill the reviewer's whole process group, even after a clean exit, and reap the child, all
+    within KILL_GRACE_S + REAP_S."""
     pgid = proc.pid
     loop = asyncio.get_running_loop()
+    grace = loop.time() + KILL_GRACE_S
+    deadline = grace + REAP_S
     try:
         if _signal(pgid, signal.SIGTERM):
-            deadline = loop.time() + KILL_GRACE_S
-            while _signal(pgid, 0) and loop.time() < deadline:
+            while _signal(pgid, 0) and loop.time() < grace:
                 await asyncio.sleep(0.05)
     finally:
         _signal(pgid, signal.SIGKILL)
@@ -207,7 +227,7 @@ async def _end(proc: asyncio.subprocess.Process) -> None:
 
     try:  # the pipes must reach their end before wait() returns
         await asyncio.wait_for(asyncio.gather(sink(proc.stdout), sink(proc.stderr), proc.wait()),
-                               KILL_GRACE_S)
+                               max(0.1, deadline - loop.time()))
     except (TimeoutError, OSError, ValueError):
         log.warning("reviewer: process %s not reaped in time", pgid)
 
@@ -215,41 +235,51 @@ async def _end(proc: asyncio.subprocess.Process) -> None:
 # ---- reading the answer ------------------------------------------------------------------------
 
 
+class _Duplicate(ValueError):
+    pass
+
+
+def _no_duplicates(pairs: list[tuple[str, object]]) -> dict:
+    keys = [k for k, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise _Duplicate("duplicate key")
+    return dict(pairs)
+
+
+def _loads(text: str):
+    """JSON, refusing an object with a key given twice anywhere in it."""
+    return json.loads(text, object_pairs_hook=_no_duplicates)
+
+
 def _object_in(text: str) -> dict | None:
-    """The single top-level JSON object in `text`: the whole of it, or one object inside prose or a
-    fence. None when there is none or more than one."""
+    """The verdict object in `result`: the whole string after strip() as one JSON object, or exactly
+    one ```json fence with nothing but whitespace around it. Nothing is looked for inside prose."""
     text = text.strip()
     try:
-        whole = json.loads(text)
+        whole = _loads(text)
     except ValueError:
         whole = None
     if isinstance(whole, dict):
         return whole
-    decoder = json.JSONDecoder()
-    found: list[dict] = []
-    i, tries = 0, 0
-    while (j := text.find("{", i)) >= 0:
-        tries += 1
-        if tries > _SCAN_TRIES:
-            return None
-        try:
-            obj, end = decoder.raw_decode(text, j)
-        except ValueError:
-            i = j + 1
-            continue
-        if isinstance(obj, dict):
-            found.append(obj)
-            if len(found) > 1:
-                return None
-        i = end
-    return found[0] if found else None
+    m = _FENCE.fullmatch(text)
+    if m is None or "```" in m.group(1):
+        return None
+    try:
+        inner = _loads(m.group(1))
+    except ValueError:
+        return None
+    return inner if isinstance(inner, dict) else None
+
+
+_KEYS = {"verdict", "reasons", "flags"}
+_FLAG_KEYS = {"id", "explanation"}
 
 
 def _shape(obj) -> tuple[str, list[str], dict[int, str]] | None:
-    """(verdict, reasons, {flag id: explanation}) when `obj` has the schema's shape, else None."""
-    if not isinstance(obj, dict):
+    """(verdict, reasons, {flag id: explanation}) when `obj` has exactly the schema's shape, else None."""
+    if not isinstance(obj, dict) or set(obj) != _KEYS:
         return None
-    verdict, reasons, flags = obj.get("verdict"), obj.get("reasons"), obj.get("flags", [])
+    verdict, reasons, flags = obj["verdict"], obj["reasons"], obj["flags"]
     if not isinstance(verdict, str) or verdict not in VERDICTS:
         return None
     if not isinstance(reasons, list) or not reasons or not all(isinstance(r, str) for r in reasons):
@@ -258,28 +288,33 @@ def _shape(obj) -> tuple[str, list[str], dict[int, str]] | None:
         return None
     explained: dict[int, str] = {}
     for f in flags:
-        if not isinstance(f, dict):
+        if not isinstance(f, dict) or set(f) != _FLAG_KEYS:
             return None
-        fid, why = f.get("id"), f.get("explanation")
-        if isinstance(fid, bool) or not isinstance(fid, int) or not isinstance(why, str):
+        fid, why = f["id"], f["explanation"]
+        if type(fid) is not int or not isinstance(why, str):
             return None
-        if len(why) > len(explained.get(fid, "")):
+        why = _one_line(why)
+        if len(why) >= len(explained.get(fid, "")):
             explained[fid] = why  # a duplicate id: the longest counts
-        else:
-            explained.setdefault(fid, why)
-    cleaned = [_one_line(r)[:REASON_CHARS] for r in reasons[:REASONS_MAX]]
-    if not any(cleaned):
+    cleaned = [c[:REASON_CHARS] for r in reasons if (c := _one_line(r))][:REASONS_MAX]
+    if not cleaned:
         return None
     return verdict, cleaned, explained
 
 
-def _explains(why: str, flag_text: str) -> bool:
-    """At least MIN_EXPLANATION characters of the reviewer's own words, not the flag's text repeated."""
-    own = " ".join(why.split()).casefold()
-    quoted = " ".join(flag_text.split()).casefold()
-    if quoted:
-        own = " ".join(own.replace(quoted, " ").split())
-    return len(own) >= MIN_EXPLANATION
+_WORD = re.compile(r"[^\W\d_]{2,}")
+
+
+def _explains(why: str, flag_texts: list[str]) -> bool:
+    """At least MIN_EXPLANATION characters, with at least 3 distinct words of letters, left once
+    every flag's own text in the packet is taken out: the reviewer's own words, not a quotation."""
+    own = _one_line(why).casefold()
+    for text in flag_texts:
+        quoted = _one_line(text).casefold()
+        if quoted:
+            own = own.replace(quoted, " ")
+    own = " ".join(own.split())
+    return len(own) >= MIN_EXPLANATION and len(set(_WORD.findall(own))) >= 3
 
 
 # ---- the review ----------------------------------------------------------------------------------
@@ -310,14 +345,17 @@ async def review(packet, *, settings) -> Verdict:
 
 
 async def _review(packet, settings, model: str, passed, digest: str) -> Verdict:
-    if not _prompt().strip():
+    prompt = _prompt()  # read once per review: the owner's edits apply from the next one
+    if not prompt.strip():
         return passed(NO_ANSWER.format(error=NO_PROMPT))
+    if model and (model.startswith("-") or any(c.isspace() for c in model)):
+        return passed(NO_ANSWER.format(error=BAD_MODEL))
     claude = _claude(settings)
     if claude is None:
         return passed(NO_ANSWER.format(error=NO_CLAUDE))
     data = packet.text().encode("utf-8")
     cut = bool(packet.cut)  # text() sets it
-    args = argv(claude, getattr(settings, "reviewer_model", None))
+    args = argv(claude, model or None, prompt)
 
     run = _Run()
     folder = tempfile.mkdtemp(prefix="teamai-reviewer-")
@@ -349,21 +387,23 @@ async def _review(packet, settings, model: str, passed, digest: str) -> Verdict:
         return passed(NO_ANSWER.format(error=run.err or f"it exited with code {run.code}"))
 
     try:
-        outer = json.loads(run.out.decode("utf-8"))
-    except ValueError:
+        outer = _loads(run.out.decode("utf-8"))
+    except ValueError:  # UnicodeDecodeError and a duplicate key included
         return passed(UNREADABLE)
     if not isinstance(outer, dict):
         return passed(UNREADABLE)
     cost = outer.get("total_cost_usd")
-    cost = float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else 0.0
+    ok = isinstance(cost, (int, float)) and not isinstance(cost, bool) and math.isfinite(cost) and cost >= 0
+    cost = float(cost) if ok else 0.0
     used = outer.get("model") if isinstance(outer.get("model"), str) and outer.get("model") else ""
     usage = outer.get("modelUsage")
     if not used and isinstance(usage, dict) and usage:
         used = str(next(iter(usage)))
     used = _one_line(used)[:200] or model
-    if outer.get("is_error") is True:
+    if outer.get("is_error") is not False or outer.get("subtype", "success") != "success":
         said = outer.get("result")
-        error = run.err or (_one_line(said)[:ERROR_CHARS] if isinstance(said, str) else "") or "it reported an error"
+        error = (run.err or (_one_line(said)[:ERROR_CHARS] if isinstance(said, str) else "")
+                 or _one_line(str(outer.get("subtype") or ""))[:ERROR_CHARS] or "it reported an error")
         return passed(NO_ANSWER.format(error=error), used=used, cost=cost)
 
     body = outer.get("structured_output")
@@ -377,8 +417,8 @@ async def _review(packet, settings, model: str, passed, digest: str) -> Verdict:
     if verdict == "approve":
         if cut:
             return passed(CUT, reasons, used, cost)
-        missing = [f["id"] for f in packet.flags
-                   if not _explains(explained.get(f["id"], ""), str(f.get("text") or ""))]
+        texts = [str(f.get("text") or "") for f in packet.flags]
+        missing = [f["id"] for f in packet.flags if not _explains(explained.get(f["id"], ""), texts)]
         if missing:
             return passed(UNEXPLAINED.format(ids=", ".join(str(i) for i in missing)), reasons, used, cost)
     return Verdict(verdict, reasons, "", used, cost, digest)
