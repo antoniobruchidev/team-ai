@@ -22,12 +22,17 @@ const START_PX = 80
 
 // Where the next window opens: 24px down and right of the last one, back at the start when it would leave the viewport.
 let lastOpen: { left: number; top: number } | null = null
-function nextOpenPosition(width = 480, height = 360) {
+function nextOpenPosition(width = 480, height = 360, clamp = false) {
   let left = lastOpen ? lastOpen.left + CASCADE_PX : START_PX
   let top = lastOpen ? lastOpen.top + CASCADE_PX : START_PX
   if (left + width > window.innerWidth || top + height > window.innerHeight) {
     left = START_PX
     top = START_PX
+  }
+  if (clamp) {
+    // a window given its size opens whole on screen when the viewport allows, else at the corner
+    left = Math.max(0, Math.min(left, window.innerWidth - width))
+    top = Math.max(0, Math.min(top, window.innerHeight - height))
   }
   return (lastOpen = { left, top })
 }
@@ -39,6 +44,7 @@ export default function FloatingWindow({
   className,
   collapse,
   actions,
+  size,
   closeLabel = 'Close',
   closeTitle,
   children,
@@ -51,13 +57,15 @@ export default function FloatingWindow({
   collapse?: { collapsed: boolean; onToggle: () => void; marked?: boolean }
   /** Extra header buttons, placed before the close button. */
   actions?: ReactNode
+  /** The size the window opens at, only to place it so that it opens whole on screen. */
+  size?: { w: number; h: number }
   /** The close button's text. */
   closeLabel?: string
   /** Tooltip for the close button. */
   closeTitle?: string
   children: ReactNode
 }) {
-  const [pos, setPos] = useState(() => nextOpenPosition())
+  const [pos, setPos] = useState(() => nextOpenPosition(size?.w, size?.h, size !== undefined))
   const [z, setZ] = useState(() => ++topZ)
   const win = useRef<HTMLDivElement>(null)
   const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null)
@@ -73,7 +81,7 @@ export default function FloatingWindow({
     if (e.key === 'Escape') onClose()
   }
   const onDown = (e: PointerEvent<HTMLElement>) => {
-    if ((e.target as HTMLElement).closest('button')) return
+    if ((e.target as HTMLElement).closest('button, [data-no-drag]')) return
     drag.current = { x: e.clientX, y: e.clientY, left: pos.left, top: pos.top }
     e.currentTarget.setPointerCapture?.(e.pointerId)
   }

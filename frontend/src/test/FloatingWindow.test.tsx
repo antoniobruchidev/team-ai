@@ -129,4 +129,31 @@ describe('FloatingWindow', () => {
       window.innerWidth = prev
     }
   })
+  it('given a size, opens whole on screen when it fits and at the corner when it does not', () => {
+    const w = window.innerWidth, h = window.innerHeight
+    const pos = (name: string) => {
+      const d = screen.getByRole('dialog', { name })
+      return [parseFloat(d.style.left), parseFloat(d.style.top)]
+    }
+    try {
+      window.innerWidth = 1200
+      window.innerHeight = 800
+      render(<FloatingWindow title="Big" size={{ w: 1100, h: 780 }} onClose={() => {}}>b</FloatingWindow>)
+      const [l, t] = pos('Big')
+      expect(l).toBeGreaterThanOrEqual(0)
+      expect(t).toBeGreaterThanOrEqual(0)
+      expect(l + 1100).toBeLessThanOrEqual(1200)
+      expect(t + 780).toBeLessThanOrEqual(800)
+      window.innerWidth = 600
+      window.innerHeight = 400
+      render(<FloatingWindow title="Huge" size={{ w: 1100, h: 780 }} onClose={() => {}}>b</FloatingWindow>)
+      expect(pos('Huge')).toEqual([0, 0])
+      // without a size the cascade is as before: 24px from the last one
+      render(<FloatingWindow title="Plain" onClose={() => {}}>p</FloatingWindow>)
+      expect(pos('Plain')).toEqual([24, 24])
+    } finally {
+      window.innerWidth = w
+      window.innerHeight = h
+    }
+  })
 })

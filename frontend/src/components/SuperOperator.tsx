@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { api, apiMessage, SUPER_SLUG } from '../api/client'
 import { connectHanded, superTerminalSocketUrl } from '../api/ws'
-import { createHanded, HandedContext } from '../store/handed'
+import { createHanded, HandedContext, type HandedStore } from '../store/handed'
 import { createShell, followDeviceLock, ShellContext } from '../store/shell'
 import type { Incident, IncidentNote, SuperOperatorRow, SuperStatus } from '../types'
 import FileWindow from './files/FileWindow'
@@ -31,7 +31,7 @@ type MenuName = 'incidents' | 'files'
 
 /** A button in the window header that opens a panel under the header, over the body. Only the owner of
  * `open` decides which one is open; a click outside or Escape closes it (and Escape stops there, so the
- * window is not hidden). The pointer-down is kept from the header so neither the button nor the panel drags the window. */
+ * window is not hidden). `data-no-drag` keeps the header from starting a drag from the button or the panel. */
 function HeaderMenu({ label, count, alert, open, onToggle, onClose, children }: {
   label: string
   count?: number
@@ -63,7 +63,7 @@ function HeaderMenu({ label, count, alert, open, onToggle, onClose, children }: 
   }, [open, onClose])
 
   return (
-    <span ref={wrap} className="super-menu" onPointerDown={(e) => e.stopPropagation()}>
+    <span ref={wrap} className="super-menu" data-no-drag>
       <button
         type="button"
         className={alert ? 'super-menu-alert' : undefined}
@@ -82,12 +82,10 @@ function HeaderMenu({ label, count, alert, open, onToggle, onClose, children }: 
   )
 }
 
-/** What the super-operator showed the owner, kept live from the `super` workflow socket. Its own store:
- * the open workflow's Files never see these. It is the Files menu of the header. */
-function SuperFiles({ open: menuOpen, onToggle, onClose }: { open: boolean; onToggle: () => void; onClose: () => void }) {
-  const [store] = useState(createHanded)
+/** The Files menu of the header: what the super-operator showed the owner, kept live from the `super` workflow
+ * socket. The store is the window's own, so the open workflow's Files never see these. */
+function SuperFiles({ store, open: menuOpen, onToggle, onClose }: { store: HandedStore; open: boolean; onToggle: () => void; onClose: () => void }) {
   const files = store((s) => s.files)
-  const open = store((s) => s.open)
 
   useEffect(() => {
     const refetch = () => void store.getState().load(SUPER_SLUG).catch(() => {})
@@ -117,6 +115,16 @@ function SuperFiles({ open: menuOpen, onToggle, onClose }: { open: boolean; onTo
           ))}
         </div>
       </HeaderMenu>
+    </HandedContext.Provider>
+  )
+}
+
+/** The file windows, outside the Super window's header: their events must not reach its drag and Escape handlers. */
+function SuperFileWindows({ store }: { store: HandedStore }) {
+  const files = store((s) => s.files)
+  const open = store((s) => s.open)
+  return (
+    <HandedContext.Provider value={store}>
       {open.map((id) => {
         const file = files.find((f) => f.id === id)
         return file ? <FileWindow key={id} slug={SUPER_SLUG} file={file} /> : null
@@ -207,6 +215,7 @@ function SuperWindow({ status, onChange, onClose, workflowsOpen, onWorkflowsOpen
   onWorkflowsOpen: (open: boolean) => void
 }) {
   const [menu, setMenu] = useState<MenuName | null>(null)
+  const [handed] = useState(createHanded)
   const closeMenu = useCallback(() => setMenu(null), [])
   const toggle = (name: MenuName) => () => setMenu((m) => (m === name ? null : name))
   const [rows, setRows] = useState<SuperOperatorRow[] | null>(null)
@@ -282,8 +291,10 @@ function SuperWindow({ status, onChange, onClose, workflowsOpen, onWorkflowsOpen
   }
 
   return (
+    <>
     <FloatingWindow
       title="Super-operator"
+      size={{ w: 1100, h: 780 }}
       subtitle={status ? STATE_LABEL[status.state] : '…'}
       className="super-window"
       onClose={onClose}
@@ -306,7 +317,7 @@ function SuperWindow({ status, onChange, onClose, workflowsOpen, onWorkflowsOpen
           >
             <Incidents list={incidents} busy={busy || clearing} error={incidentsError} onClear={(i) => void clear(i)} />
           </HeaderMenu>
-          <SuperFiles open={menu === 'files'} onToggle={toggle('files')} onClose={closeMenu} />
+          <SuperFiles store={handed} open={menu === 'files'} onToggle={toggle('files')} onClose={closeMenu} />
         </>
       }
     >
@@ -372,6 +383,8 @@ function SuperWindow({ status, onChange, onClose, workflowsOpen, onWorkflowsOpen
         )}
       </div>
     </FloatingWindow>
+    <SuperFileWindows store={handed} />
+    </>
   )
 }
 

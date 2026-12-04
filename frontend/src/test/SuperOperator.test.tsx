@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -22,6 +22,7 @@ vi.mock('../components/TerminalPane', () => ({
 }))
 
 import { api } from '../api/client'
+import FloatingWindow from '../components/FloatingWindow'
 import SuperOperatorButton from '../components/SuperOperator'
 import FilesButton from '../components/files/FilesButton'
 import ShellWindows from '../components/shell/ShellWindow'
@@ -527,5 +528,72 @@ describe('SuperOperatorButton', () => {
     await userEvent.click(screen.getByRole('button', { name: /Super/ }))
     const again = await screen.findByRole('dialog', { name: 'Super-operator' })
     expect(within(again).getByRole('button', { name: /^Workflows/ })).toHaveAttribute('aria-expanded', 'true')
+  })
+  it('a pointer-down and move inside a file window does not drag the Super window', async () => {
+    files.super = [file('f1', 'Quarterly notes')]
+    const win = await open()
+    const at = () => win.style.left + '/' + win.style.top
+    const before = at()
+    await menu(win, 'Files')
+    await userEvent.click(await within(win).findByRole('button', { name: /Quarterly notes/ }))
+    const fileWin = await screen.findByRole('dialog', { name: 'Quarterly notes' })
+    fireEvent.pointerDown(fileWin, { clientX: 100, clientY: 100, pointerId: 1, button: 0 })
+    fireEvent.pointerMove(fileWin, { clientX: 220, clientY: 180, pointerId: 1 })
+    fireEvent.pointerUp(fileWin, { pointerId: 1 })
+    expect(at()).toBe(before)
+  })
+
+  it('Escape inside a file window does not hide the Super window', async () => {
+    files.super = [file('f1', 'Quarterly notes')]
+    const win = await open()
+    await menu(win, 'Files')
+    await userEvent.click(await within(win).findByRole('button', { name: /Quarterly notes/ }))
+    const fileWin = await screen.findByRole('dialog', { name: 'Quarterly notes' })
+    fireEvent.keyDown(fileWin, { key: 'Escape' })
+    expect(screen.getByRole('dialog', { name: 'Super-operator' })).toBeInTheDocument()
+  })
+
+  it('opens whole on screen when the viewport allows', async () => {
+    const w = window.innerWidth, h = window.innerHeight
+    window.innerWidth = 1200
+    window.innerHeight = 800
+    try {
+      const win = await open()
+      expect(parseFloat(win.style.left) + 1100).toBeLessThanOrEqual(1200)
+      expect(parseFloat(win.style.top) + 780).toBeLessThanOrEqual(800)
+    } finally {
+      window.innerWidth = w
+      window.innerHeight = h
+    }
+  })
+
+  it('a pointer-down on a menu button or its panel does not drag', async () => {
+    const win = await open()
+    const before = win.style.left + '/' + win.style.top
+    const z = win.style.zIndex
+    const button = within(win).getByRole('button', { name: 'Incidents' })
+    fireEvent.pointerDown(button, { clientX: 100, clientY: 100, pointerId: 1, button: 0 })
+    fireEvent.pointerMove(button, { clientX: 300, clientY: 300, pointerId: 1 })
+    expect(win.style.left + '/' + win.style.top).toBe(before)
+    expect(Number(win.style.zIndex)).toBeGreaterThan(Number(z)) // raised, not dragged
+    const panel = await menu(win, 'Incidents')
+    fireEvent.pointerDown(panel, { clientX: 100, clientY: 100, pointerId: 1, button: 0 })
+    fireEvent.pointerMove(panel, { clientX: 300, clientY: 300, pointerId: 1 })
+    expect(win.style.left + '/' + win.style.top).toBe(before)
+  })
+
+  it('a pointer-down in a menu raises the window above another one', async () => {
+    const win = await open()
+    render(<FloatingWindow title="Other" onClose={() => {}}>x</FloatingWindow>)
+    const other = screen.getByRole('dialog', { name: 'Other' })
+    expect(Number(other.style.zIndex)).toBeGreaterThan(Number(win.style.zIndex))
+    fireEvent.pointerDown(within(win).getByRole('button', { name: 'Files' }))
+    expect(Number(win.style.zIndex)).toBeGreaterThan(Number(other.style.zIndex))
+  })
+
+  it('the heading shows no waiting count when nothing waits', async () => {
+    vi.mocked(api.superOperators).mockResolvedValue([{ ...rows[1] }])
+    const win = await open()
+    expect(await within(win).findByRole('button', { name: 'Workflows (1)' })).toBeInTheDocument()
   })
 })

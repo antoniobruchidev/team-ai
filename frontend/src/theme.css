@@ -1538,8 +1538,9 @@ img.dw-clip { object-fit: contain; }
   min-width: 16px; padding: 0 4px; border-radius: 8px; font-size: 11px; line-height: 16px;
   background: var(--acc); color: var(--bg);
 }
-.fw.super-window { width: 1100px; height: 780px; }
-.fw.super-window .fw-head { position: relative; }
+@media (min-width: 641px) {
+  .fw.super-window { width: 1100px; height: 780px; }
+}
 .fw.super-window .fw-head button { margin-left: 0; }
 .fw.super-window .fw-body { display: flex; padding: 0; overflow: hidden; }
 .super-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -1550,7 +1551,7 @@ img.dw-clip { object-fit: contain; }
 .super-operators th { color: var(--mut); font-weight: 500; }
 /* Workflows: folded, the terminal takes the height; open (.super-split), the two share it half and half */
 .super-workflows { flex: 0 0 auto; display: flex; flex-direction: column; min-height: 0; }
-.super-workflows-head { display: block; width: 100%; padding: 4px 12px; text-align: left; background: none; border: 0; border-top: 1px solid var(--line); color: var(--mut); font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; }
+.super-workflows-head { display: block; width: 100%; padding: 4px 12px; text-align: left; background: none; border: 0; border-top: 1px solid var(--line); color: var(--mut); font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; position: sticky; top: 0; z-index: 1; background: var(--panel); }
 .super-workflows-head:hover { background: var(--line); }
 .super-split .super-workflows { flex: 1 1 0; overflow: auto; }
 .super-split .super-term { flex: 1 1 0; }
@@ -1558,7 +1559,7 @@ img.dw-clip { object-fit: contain; }
 .super-menu { display: inline-block; }
 .super-menu-alert { border-color: var(--err); color: var(--err); }
 .fw.super-window .super-menu-panel {
-  position: absolute; top: 100%; right: 0; z-index: 5; width: min(560px, 100%); max-height: min(60vh, 520px); overflow: auto;
+  position: absolute; top: 40px; right: 0; z-index: 30; width: min(560px, 100%); max-height: calc(100% - 40px); overflow: auto;
   background: var(--panel); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 6px 6px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5); cursor: auto; user-select: text; font-size: 12px; font-weight: 400;
 }
