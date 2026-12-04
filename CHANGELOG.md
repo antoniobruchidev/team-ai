@@ -106,6 +106,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Security
 
+- The super-operator and the reviewer always run under your Claude subscription: an API key, auth token or cloud-provider switch in the backend's environment no longer reaches them.
 - A stolen sign-in link or token alone no longer reaches TeamAI from another
   device.
 - Sandboxed code can no longer reach reserved, benchmarking or broadcast

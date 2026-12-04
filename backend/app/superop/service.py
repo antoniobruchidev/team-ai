@@ -196,7 +196,7 @@ class SuperService:
             token = self.tokens.issue_super()
             try:
                 mcp, sf = self._write_files(token)
-                env = server_proc.agent_env("HARNESS_")
+                env = server_proc.subscription_env("HARNESS_")  # never an API key: the subscription
                 env["TERM"] = "xterm-256color"
                 argv = [claude, "--mcp-config", str(mcp),
                         "--dangerously-load-development-channels", f"server:{SERVER_NAME}",

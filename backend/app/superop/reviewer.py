@@ -97,17 +97,15 @@ def argv(claude: str, model: str | None, prompt: str | None = None) -> list[str]
 
 
 def _dropped(name: str) -> bool:
-    if name == "CLAUDECODE" or (name.startswith("CLAUDE_CODE_") and name not in _LOGIN):
-        return True  # a parent Claude Code session's markers
-    return name.endswith("_BASE_URL") and name.startswith(("ANTHROPIC_", "CLAUDE_"))  # another endpoint
+    return name == "CLAUDECODE" or (name.startswith("CLAUDE_CODE_") and name not in _LOGIN)  # a parent session's markers
 
 
 def _env() -> dict[str, str]:
-    """What the super-operator's own session gets (the backend's environment without HARNESS_* and
-    the desktop session), without a parent Claude Code's markers and without any variable that would
-    send the packet to another endpoint. The login variables (HOME, CLAUDE_CONFIG_DIR,
-    ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, ...) pass, so it signs in as the super-operator does."""
-    return {k: v for k, v in server_proc.agent_env("HARNESS_").items() if not _dropped(k)}
+    """What the super-operator's own session gets (the backend's environment without HARNESS_*, the
+    desktop session, any API key or auth token, any cloud-provider switch and any other endpoint:
+    it runs under the owner's subscription), without a parent Claude Code's markers. HOME,
+    CLAUDE_CONFIG_DIR and CLAUDE_CODE_OAUTH_TOKEN pass, so it signs in as the super-operator does."""
+    return {k: v for k, v in server_proc.subscription_env("HARNESS_").items() if not _dropped(k)}
 
 
 def _one_line(text: str) -> str:

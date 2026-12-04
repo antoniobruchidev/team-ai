@@ -532,8 +532,19 @@ def test_no_variable_can_send_the_packet_elsewhere(tmp_path, monkeypatch):
     _run(_packet(), s)
     env = json.loads((s.rec / "env.json").read_text())
     assert not any(k.endswith("_BASE_URL") and k.startswith(("ANTHROPIC_", "CLAUDE_")) for k in env)
-    for kept in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "OTHER_BASE_URL"):
+    for kept in ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "OTHER_BASE_URL"):
         assert kept in env
+
+
+def test_the_reviewer_runs_under_the_subscription_never_an_api_key(tmp_path, monkeypatch):
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"):
+        monkeypatch.setenv(name, "k")
+    s = _fake(tmp_path, _answer(_result(APPROVE)))
+    _run(_packet(), s)
+    env = json.loads((s.rec / "env.json").read_text())
+    for gone in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"):
+        assert gone not in env
+    assert "HOME" in env and "PATH" in env
 
 
 def test_a_descendant_that_left_the_group_cannot_hold_the_review_past_its_deadline(tmp_path, monkeypatch):
