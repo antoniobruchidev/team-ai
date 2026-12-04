@@ -276,8 +276,9 @@ The super-operator session cannot approve by any other path. It has no approve t
 request becomes approved without the owner is a parsed `approve` from the reviewer. Text in a
 proposal can therefore steer nothing but a verdict, and an unexplained flag forces `pass`.
 
-How the reviewer is run (a headless agent call from the backend, or a subagent of the session
-constrained by TeamAI) is the builder's choice, with two conditions: the verdict TeamAI applies must
+The reviewer is a Claude Code agent: a fresh session launched with the reviewer's prompt (the
+owner's decision, 2026-12-04). TeamAI's backend launches it, headless and with no tools **(my
+call: the backend, not the super-operator's session)**. Two conditions hold: the verdict TeamAI applies must
 come from the reviewer and not be retyped by the session, and running it must not leave stray
 processes (the first-day mistake).
 
