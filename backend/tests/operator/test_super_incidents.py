@@ -386,3 +386,11 @@ async def test_messaged_records_a_note_on_a_handed_incident_and_arms(store, inc)
     got = await inc.get("a")
     assert [n["text"] for n in got["notes"] if n["kind"] == "message"] == [
         "The super-operator messaged this workflow's Operator after the handover."]
+
+
+async def test_the_notice_says_when_the_run_ended(store, inc, sup):
+    run = await store.create_run(Workflow(name="a", slug="a", nodes=[], edges=[]))
+    await inc.on_run_finished(SimpleNamespace(run_id=run.id, slug="a"),
+                              SimpleNamespace(payload={"status": "failed"}, ts=86400.0))
+    first = sup.notices[0][1].splitlines()[0]
+    assert first.endswith("at 1970-01-02 00:00:00 UTC.")
