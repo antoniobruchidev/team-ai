@@ -567,8 +567,9 @@ def test_a_text_that_only_looks_like_a_wire_is_shown_as_code():
     assert wires == [{"port": "data", "storage": "st", "kind": "folder", "path": "/srv/x", "access": "read"}]
 
 
-def test_a_write_packet_describes_the_config_bound_at_launch(app):
-    """I3: an apply while the write waits does not change what the packet says will run."""
+def test_a_write_packet_after_a_live_apply_goes_to_the_owner(app):
+    """I3, tightened by the re-review: after an apply since the node started, the live node may not be
+    the one that asks, so the packet is not built (the request is the owner's)."""
     wf = save(app, "Flow", [{"id": "src", "type": "text", "config": {"text": "hi"}},
                             {"id": "py", "type": "python_code",
                              "config": {"code": "result = inputs['input']", "effect": "write", "network": True}}],
@@ -586,10 +587,8 @@ def test_a_write_packet_describes_the_config_bound_at_launch(app):
     while app.app.state.run_manager.live_run(run["id"]).workflow.nodes[-1].config.get("network") is not False:
         assert time.monotonic() < deadline, "the apply never landed"
         time.sleep(0.02)
-    p = _packet(app, "write", ev["payload"]["approval_id"])
-    assert p.facts["network"] == "network: on"
-    [block] = p.blocks
-    assert block["code"] == "effect:write\nnetwork:on\nresult = inputs['input']"
+    with pytest.raises(PacketError, match="applied to the run after its node started"):
+        _packet(app, "write", ev["payload"]["approval_id"])
 
 
 def test_an_input_cut_cuts_the_packet(app):

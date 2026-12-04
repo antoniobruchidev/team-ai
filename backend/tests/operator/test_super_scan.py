@@ -329,3 +329,25 @@ def test_removing_files_and_the_home_folder():
 
 def test_a_long_attribute_chain_is_fast():
     assert _timed(scan_code, "x = a" + ".b" * 5_000 + "\nimport os\nos.b" + ".c" * 5_000 + "\n") == []
+
+
+# ---- re-review ----
+
+
+def test_getattr_of_a_flagged_member_on_anything():
+    assert rules(scan_code("getattr(thing, 'system')('x')\n")) == [("dynamic", 1)]
+    assert rules(scan_code("getattr(thing, 'execv')\n")) == [("dynamic", 1)]
+    assert rules(scan_code("getattr(thing, 'environ')\n")) == [("dynamic", 1)]
+    assert scan_code("getattr(thing, 'name')\n") == []
+
+
+def test_namespaces_read_by_key():
+    assert rules(scan_code("import os\nvars(os)['system']('x')\n")) == [("dynamic", 2)]
+    assert rules(scan_code("f = thing.__dict__['run']\n")) == [("dynamic", 1)]
+    assert scan_code("v = vars(obj)\n") == []
+
+
+def test_home_through_the_environment():
+    assert rules(scan_code("import os\nos.path.expandvars(p)\n")) == [("path", 2)]
+    assert rules(scan_code("p = '$HOME/.ssh/id_rsa'\n")) == [("path", 1)]
+    assert rules(scan_code("p = '${HOME}/x'\n")) == [("path", 1)]

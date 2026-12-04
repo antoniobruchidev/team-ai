@@ -50,6 +50,7 @@ NOT_WAITING = "This request is not waiting for a review."
 OWNER_FIRST = "the owner decided first"
 NOT_ELIGIBLE = "it no longer qualifies for a review (its workflow, mode or budget changed)"
 CHANGED = "the request changed while it was reviewed"
+TOO_MANY = "three requests of this workflow were already rejected or passed; this one is yours"
 UNREADABLE = "the request could not be read: "
 NOT_APPLIED = "approved by the reviewer but not applied: "
 NOT_REJECTED = "rejected by the reviewer but not applied: "
@@ -274,8 +275,9 @@ class Reviews:
         return await self.run_store.review_endings(slug, self._on_since)
 
     async def _too_many(self, slug: str) -> bool:
-        """MAX_UNAPPROVED reviews of this workflow ended rejected or passed since the switch went on:
-        resubmitting until a verdict lands is not a way around the owner."""
+        """MAX_UNAPPROVED reviews of this workflow ended rejected, or passed on the reviewer's own pass,
+        since the switch went on: resubmitting until a verdict lands is not a way around the owner.
+        Checked when a request is taken and again before each review goes on (a burst taken at 0)."""
         n = await self.endings(slug)
         return n["rejected"] + n["passed"] >= MAX_UNAPPROVED
 
@@ -302,10 +304,33 @@ class Reviews:
         kind = row["kind"]
         if kind not in KINDS or kind in NEVER or kind in self.proposals.extra_kinds:
             return False
+        if kind == "sites":
+            # New sites for a keyed or paid service: what reaches it may spend, as for a test of it.
+            return self._money_ok(self._sites_need(row), budget)
         if kind not in ("node", "master"):
             return True
         # New code that would be handed a paid service's keys: the money rule, as for a test of it.
         return self._money_ok(self._proposal_need(row), budget)
+
+    def _sites_need(self, row: dict) -> dict | None:
+        """What a `sites` proposal's service asks, as Tester.approval_needed would put it: its key, and
+        it is in `services` when it is paid (a price above 0 or a RunPod provider) or keyed. Raises
+        when the service cannot be read (the caller then pages the owner)."""
+        sid = (row["body"] or {})["service"]
+        cat = self.proposals.services
+        if not isinstance(sid, str) or cat is None:
+            raise LookupError("the service of a sites proposal cannot be read")
+        if cat.find_local(sid) is not None:
+            return None
+        info = cat.find(sid)
+        if info is None:
+            raise LookupError(f"no service {sid}")
+        provider = cat.provider_of(sid)
+        key = cat.key_of(sid)
+        paid = (info.price is not None and info.price > 0) or (provider is not None and provider.kind == "runpod")
+        if not key and not paid:
+            return None
+        return {"keys": [key] if key else [], "services": [sid]}
 
     def _proposal_need(self, row: dict) -> dict | None:
         """What a test of exactly this proposal's spec would need approved (Tester.approval_needed);
@@ -358,9 +383,10 @@ class Reviews:
         request = await self.run_store.write_request_event(approval["run_id"], ref)
         if request is None:
             return False
-        if await self.run_store.applied_since(approval["run_id"], request.seq):
-            # A live apply after the card was asked for: the node now in the run is not the one
-            # the card describes (a paid one could have been swapped for a free one).
+        if await self.run_store.applied_since_launch(approval["run_id"], approval["node_id"],
+                                                     approval["iteration"], request.seq):
+            # A live apply since the asking node was launched: the node now in the run may not be the
+            # one that asks (a paid one could have been swapped for a free one).
             return False
         # A card with a price is paid whatever the live node's type says now.
         if "quote" not in request.payload and not self._is_paid(live, node):
@@ -519,6 +545,8 @@ class Reviews:
 
         if verdict.verdict not in ("approve", "reject"):
             said = [verdict.note] if verdict.note and verdict.note not in verdict.reasons else []
+            if not verdict.note:  # the reviewer's own pass (TeamAI's reasons leave a note): it counts
+                await self.run_store.review_set(id, own_pass=1)
             return await self._finish(rev, owned, "passed", ("pass. " + "; ".join(said + verdict.reasons))[:PASS_MAX])
         return await self._apply(rev, owned, verdict, packet)
 
@@ -551,6 +579,8 @@ class Reviews:
             return await self._ended(rev["kind"], rev["ref"])
         if not await self._eligible(rev["kind"], rev["ref"], rev["slug"]):
             return "returned", NOT_ELIGIBLE
+        if await self._too_many(rev["slug"]):
+            return "returned", TOO_MANY
         return None
 
     async def _pending(self, kind: str, ref: int) -> bool:

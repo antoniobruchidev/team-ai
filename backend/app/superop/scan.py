@@ -37,7 +37,7 @@ NETWORK_NAMES = {
 ENV_NAMES = {"os.environ", "os.environb", "os.getenv", "os.getenvb", "os.putenv", "os.unsetenv"}
 PATH_NAMES = {
     "shutil.rmtree", "os.remove", "os.unlink", "os.rmdir",
-    "pathlib.Path.home", "os.path.expanduser",
+    "pathlib.Path.home", "os.path.expanduser", "os.path.expandvars",
 }
 # Calls whose first argument is a path: an absolute one outside the declared folders is flagged,
 # however short (`/etc`). A relative path is not.
@@ -55,6 +55,12 @@ DYNAMIC_CALLS = {
     "zlib.decompress", "codecs.decode",
     "builtins.eval", "builtins.exec", "builtins.__import__", "builtins.compile",
 }
+# getattr(anything, "<member>") reaches the same member as a flagged name does: its last part.
+FLAGGED_MEMBERS = frozenset(
+    name.rsplit(".", 1)[-1]
+    for name in (*SHELL_CALLS, *DYNAMIC_CALLS, *NETWORK_NAMES, *ENV_NAMES, *PATH_NAMES)
+) | {"system", "popen", "modules", "__dict__", "__builtins__"}
+_EXEC_MEMBER = re.compile(r"(?:exec|spawn)(?:l|le|lp|lpe|v|ve|vp|vpe)\Z|create_subprocess_\w+\Z")
 STAR_SHELL = SHELL_MODULES | {"os", "asyncio"}
 STAR_DYNAMIC = {"pickle", "marshal", "base64", "zlib", "codecs", "importlib", "builtins"}
 _S = r"[\s_-]+"
@@ -190,7 +196,7 @@ def _bad_url(s: str, sites: list[str]) -> bool:
 
 
 def _is_home(s: str) -> bool:
-    return s.startswith("~") or "/home/" in s or "/root" in s
+    return (s.startswith(("~", "$HOME", "${HOME}")) or "/home/" in s or "/root" in s)
 
 
 def _path_flag(s: str, folders: list[str]) -> bool:
@@ -383,6 +389,13 @@ def _scan_tree(tree: ast.AST, add, found, lines: list[str], sites: list[str], fo
             raw = n.id if isinstance(n, ast.Name) else _dotted(n, MAX_DOTTED)
             if raw is not None:
                 by_name(resolve(raw), line, col)
+            if isinstance(n, ast.Attribute) and n.attr == "__dict__":  # a namespace read by key
+                add("dynamic", line, col=col)
+        elif isinstance(n, ast.Subscript):
+            # vars(<module or name>)[...]: a namespace read by key
+            v = n.value
+            if isinstance(v, ast.Call) and v.args and isinstance(v.func, ast.Name) and v.func.id == "vars":
+                add("dynamic", line, col=col)
         elif isinstance(n, ast.Call):
             raw = _dotted(n.func, MAX_DOTTED)
             if raw is None:
@@ -394,6 +407,8 @@ def _scan_tree(tree: ast.AST, add, found, lines: list[str], sites: list[str], fo
                     add("dynamic", line, col=col)
                 elif n.args and _on_module(n.args[0], imported):
                     add("dynamic", line, col=col)
+                elif n.args[1].value in FLAGGED_MEMBERS or _EXEC_MEMBER.match(n.args[1].value):
+                    add("dynamic", line, col=col)  # whatever it is taken from
             if name in PATH_ARG_CALLS and n.args:
                 first = n.args[0]
                 if isinstance(first, ast.Constant) and isinstance(first.value, str) and \

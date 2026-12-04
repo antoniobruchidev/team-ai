@@ -118,6 +118,7 @@ class FakeProposals:
 
     def __init__(self):
         self.extra_kinds = {"deploy": object(), "update": object()}
+        self.services = None  # the service catalog: a sites proposal reads it
         self.calls = []
         self.answer = None  # a dict returned instead of deciding
         self.raises = None
@@ -1519,6 +1520,8 @@ def test_a_real_sites_proposal_is_approved_end_to_end(tmp_path, monkeypatch):
         state.service_store.add_if_missing("have", {"title": "Have", "charge": "hour", "price": 2.0,
                                                     "sites": ["api.example.com"]})
         monkeypatch.setattr(state.superop, "is_running", lambda: True)
+        # a paid service: new sites for it are reviewed only with a budget (the money rule)
+        c.portal.call(state.run_store.set_limits, "flow", 5.0, None, "test")
         c.portal.call(state.reviews.turn_on)
         pid = c.portal.call(state.proposals.submit, "flow", "sites",
                             {"service": "have", "sites": ["api.example.com", "cdn.example.com"],
@@ -1895,7 +1898,7 @@ async def test_a_card_with_a_price_is_paid_whatever_the_live_node_says(reviews, 
     assert await held(store, page)
 
 
-async def _write_then(store, esc, live, *, applied_before=False, applied_after=False):
+async def _write_then(store, esc, live, *, applied_before=False, applied_after=False, applied_running=False):
     aid = await store.write_approval_add(live.run_id, live.slug, "n1", None, {})
 
     async def applied():
@@ -1903,6 +1906,10 @@ async def _write_then(store, esc, live, *, applied_before=False, applied_after=F
                                     payload={"revision": 2, "by": "operator"}))
 
     if applied_before:
+        await applied()
+    await store.append(RunEvent(seq=0, run_id=live.run_id, ts=1.0, type="node_started", node_id="n1",
+                                payload={"inputs": {}}))
+    if applied_running:  # swapped while the node it launched runs, before that node asks
         await applied()
     await store.append(RunEvent(seq=0, run_id=live.run_id, ts=1.0, type="write_approval_requested", node_id="n1",
                                 payload={"approval_id": aid, "inputs": {}, "config": {}}))
@@ -1933,9 +1940,10 @@ async def test_a_live_apply_while_waiting_returns_the_write(reviews, store, esc,
     assert manager.calls == []
 
 
-async def _ended(store, slug, state, created):
+async def _ended(store, slug, state, created, own=True):
+    """A review that ended in `state`; a `passed` one on the reviewer's own pass unless `own` is False."""
     r = await store.review_add("proposal", 9000 + len(await store.reviews_recent()), slug, created=created)
-    await store.review_set(r["id"], state=state)
+    await store.review_set(r["id"], state=state, own_pass=int(own and state == "passed"))
 
 
 async def test_three_unapproved_reviews_send_the_workflow_to_the_owner(reviews, store, esc, clock, sup):
@@ -1987,3 +1995,90 @@ async def test_a_waiting_review_the_owner_decided_ends_owner_at_once(reviews, st
     await store.test_update(tid, status="error", via="system")
     await reviews.tick()
     assert (await store.review_for("test", tid))["state"] == "waiting"
+
+
+# -- re-review: a swapped live node, a burst, what counts, sites ----------------
+
+
+async def test_a_node_swapped_before_it_asks_is_not_taken(reviews, store, esc, manager):
+    await reviews.turn_on()
+    live = await a_run(store, manager)  # free now; the running instance launched before the apply
+    aid, page = await _write_then(store, esc, live, applied_running=True)
+    assert not await held(store, page) and await store.review_for("write", aid) is None
+
+
+async def test_applied_since_launch_reads_the_launch_of_that_iteration(store):
+    run = await store.create_run(Workflow(name="flow", slug="flow", nodes=[], edges=[]))
+
+    async def ev(type_, node_id=None, iteration=None):
+        await store.append(RunEvent(seq=0, run_id=run.id, ts=1.0, type=type_, node_id=node_id,
+                                    iteration=iteration, payload={}))
+        return (await store.events(run.id))[-1].seq
+
+    await ev("node_started", "n", 0)
+    await ev("workflow_applied")
+    await ev("node_started", "n", 1)
+    request = await ev("write_approval_requested", "n", 1)
+    assert not await store.applied_since_launch(run.id, "n", 1, request)  # iteration 1 launched after it
+    assert await store.applied_since_launch(run.id, "n", 0, request)
+    assert await store.applied_since_launch(run.id, "tool", None, request)  # no launch on record
+
+
+async def test_a_burst_taken_at_zero_still_stops_at_three(reviews, store, esc, manager, clock, reviewer):
+    await reviews.turn_on()
+    refs = [await request("test", store, esc, manager) for _ in range(2)]
+    for state in ("rejected", "rejected"):
+        await _ended(store, "flow", state, clock.t)
+    await _ended(store, "flow", "passed", clock.t)
+    await store.review_set((await store.reviews_recent(1))[0]["id"], own_pass=1)
+    _, page, rid = refs[0]
+    out = await reviews.run(rid)
+    assert out["state"] == "returned" and out["note"] == reviews_mod.TOO_MANY
+    assert not await held(store, page) and reviews.tester.calls == []
+
+
+async def test_only_rejects_and_the_reviewers_own_passes_count(reviews, store, esc, manager, clock, reviewer):
+    await reviews.turn_on()
+    for _ in range(3):
+        await _ended(store, "flow", "passed", clock.t, own=False)  # TeamAI's passes: a failure, a changed request
+    assert await reviews.endings("flow") == {"rejected": 0, "passed": 0}
+    reviewer.verdict = verdict("pass", ["unsure"])  # the reviewer's own pass
+    _, _, rid = await request("test", store, esc, manager)
+    assert (await reviews.run(rid))["own_pass"] == 1
+    reviewer.verdict = verdict("pass", ["x"], note="the reviewer did not answer: boom")  # TeamAI's
+    _, _, rid = await request("test", store, esc, manager)
+    assert (await reviews.run(rid))["own_pass"] == 0
+    assert await reviews.endings("flow") == {"rejected": 0, "passed": 1}
+
+
+class FakeServices:
+    def __init__(self):
+        self.entries = {"free": SimpleNamespace(price=None), "paid": SimpleNamespace(price=0.5),
+                        "keyed": SimpleNamespace(price=None)}
+
+    def find_local(self, sid):
+        return object() if sid == "ollama" else None
+
+    def find(self, sid):
+        return self.entries.get(sid)
+
+    def key_of(self, sid):
+        return "KEYED_KEY" if sid == "keyed" else None
+
+    def provider_of(self, sid):
+        return None
+
+
+@pytest.mark.parametrize("service,taken", [("free", True), ("ollama", True), ("paid", False), ("keyed", False),
+                                           ("missing", False)])
+async def test_a_sites_proposal_follows_the_money_rule(reviews, store, esc, service, taken):
+    reviews.proposals.services = FakeServices()
+    await reviews.turn_on()
+    _, page = await proposal(store, esc, kind="sites", body={"service": service, "sites": ["a.example"],
+                                                               "reason": "r"})
+    assert await held(store, page) is taken
+    if service in ("paid", "keyed"):
+        await store.set_limits("flow", 5.0, None, "test")
+        _, page = await proposal(store, esc, kind="sites", body={"service": service, "sites": ["b.example"],
+                                                                   "reason": "r"})
+        assert await held(store, page)

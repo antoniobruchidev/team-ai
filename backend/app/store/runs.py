@@ -111,7 +111,7 @@ CREATE TABLE IF NOT EXISTS escalations (
 CREATE TABLE IF NOT EXISTS reviews (
     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, ref INTEGER NOT NULL, workflow_slug TEXT NOT NULL,
     state TEXT NOT NULL DEFAULT 'waiting', verdict TEXT, reasons TEXT, flags TEXT, note TEXT, model TEXT,
-    cost REAL NOT NULL DEFAULT 0, created REAL NOT NULL, decided REAL
+    cost REAL NOT NULL DEFAULT 0, created REAL NOT NULL, decided REAL, own_pass INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS library_runs (type TEXT PRIMARY KEY, last_ran REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS write_approvals (
@@ -373,6 +373,10 @@ class RunStore:
             await self._db.execute("ALTER TABLE deployments ADD COLUMN healthy_version INTEGER")
         if "local_keys" not in have:  # ids of the local services whose key was sent to the server
             await self._db.execute("ALTER TABLE deployments ADD COLUMN local_keys TEXT NOT NULL DEFAULT '[]'")
+        async with self._db.execute("PRAGMA table_info(reviews)") as cur:
+            have = {row["name"] for row in await cur.fetchall()}
+        if "own_pass" not in have:  # a pass that was the reviewer's own verdict, not TeamAI's
+            await self._db.execute("ALTER TABLE reviews ADD COLUMN own_pass INTEGER NOT NULL DEFAULT 0")
 
     async def close(self) -> None:
         if self._db is not None:
@@ -743,11 +747,15 @@ class RunStore:
             return await cur.fetchone() is not None
 
     @_serialized
-    async def applied_since(self, run_id: str, after_seq: int) -> bool:
-        """Whether a `workflow_applied` event (a live apply) came after the event `after_seq`."""
+    async def applied_since_launch(self, run_id: str, node_id: str, iteration: int | None, request_seq: int) -> bool:
+        """Whether a `workflow_applied` event (a live apply) came after the launch of the node instance
+        that asked at `request_seq`: its last `node_started` (this node, this iteration) before the
+        request. With no such launch on record (a node called as a tool), any apply in the run counts."""
         async with self.db.execute(
-            "SELECT 1 FROM events WHERE run_id = ? AND seq > ? AND type = 'workflow_applied' LIMIT 1",
-            (run_id, after_seq),
+            "SELECT 1 FROM events WHERE run_id = ? AND type = 'workflow_applied' AND seq > COALESCE("
+            "(SELECT MAX(seq) FROM events WHERE run_id = ? AND type = 'node_started' AND node_id = ?"
+            " AND iteration IS ? AND seq < ?), -1) LIMIT 1",
+            (run_id, run_id, node_id, iteration, request_seq),
         ) as cur:
             return await cur.fetchone() is not None
 
@@ -1255,7 +1263,8 @@ class RunStore:
         await self.db.commit()
         return cur.rowcount == 1
 
-    _REVIEW_FIELDS = frozenset({"state", "verdict", "reasons", "flags", "note", "model", "cost", "decided"})
+    _REVIEW_FIELDS = frozenset({"state", "verdict", "reasons", "flags", "note", "model", "cost", "decided",
+                                "own_pass"})
 
     @staticmethod
     def _review(row) -> dict:
@@ -1359,10 +1368,11 @@ class RunStore:
     @_serialized
     async def review_endings(self, slug: str, since: float) -> dict[str, int]:
         """How many reviews of this workflow created at or after `since` ended rejected, and how many
-        passed: {"rejected": n, "passed": m}. One bounded aggregate."""
+        passed on the reviewer's own `pass` (not a pass TeamAI made: a packet that could not be built,
+        a reviewer that failed, a request that changed): {"rejected": n, "passed": m}. One aggregate."""
         async with self.db.execute(
             "SELECT state, COUNT(*) AS n FROM reviews WHERE workflow_slug = ? AND created >= ?"
-            " AND state IN ('rejected', 'passed') GROUP BY state", (slug, since),
+            " AND (state = 'rejected' OR (state = 'passed' AND own_pass = 1)) GROUP BY state", (slug, since),
         ) as cur:
             counts = {r["state"]: r["n"] for r in await cur.fetchall()}
         return {"rejected": counts.get("rejected", 0), "passed": counts.get("passed", 0)}

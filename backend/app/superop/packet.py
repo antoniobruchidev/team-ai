@@ -940,6 +940,9 @@ async def _write(ref: int, slug: str, proposals, run_store, manager, mask) -> _P
     asked = await run_store.write_request_event(row["run_id"], ref)
     if asked is None:
         raise PacketError(f"write approval {ref} has no request on record")
+    if await run_store.applied_since_launch(row["run_id"], row["node_id"], row["iteration"], asked.seq):
+        # The live node may not be the one that asks: what runs cannot be described from the run.
+        raise PacketError(f"write approval {ref}: the workflow was applied to the run after its node started")
     payload = asked.payload
     node = next((x for x in live.workflow.nodes if x.id == row["node_id"]), None)
     if node is None:
