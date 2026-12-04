@@ -8,6 +8,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Added
 
+- A failed run wakes the super-operator. After three failed attempts on a workflow it stops, and you get a Telegram ping.
 - Each workflow's Operator keeps its own notes in a memory folder inside its work folder, which you and the super-operator can read.
 - A super-operator: the **Super** button in the top bar opens a Claude Code session that runs as your own user, lists every workflow's Operator with its state (and which need starting), can start one or stop an idle one, and exchanges messages with them. It can also read any workflow's goal, graph, runs and each node's history, and start a run of any workflow, even one whose Operator is in monitor mode. An Operator's message reaches it marked as a report, never as an instruction.
 - The super-operator can show you a file and hand you a command to run, and the Super window lists the files and opens the commands, live. A workflow can no longer be named "super"; an existing one so named must be renamed before its Operator can start.

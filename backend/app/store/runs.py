@@ -203,6 +203,8 @@ CREATE TABLE IF NOT EXISTS incident_notes (
     id INTEGER PRIMARY KEY AUTOINCREMENT, incident_id INTEGER NOT NULL, at REAL NOT NULL, kind TEXT NOT NULL,
     text TEXT NOT NULL, run_id TEXT
 );
+CREATE UNIQUE INDEX IF NOT EXISTS incidents_live ON incidents(workflow_slug) WHERE state IN ('open','handed');
+CREATE INDEX IF NOT EXISTS incident_notes_inc ON incident_notes(incident_id);
 CREATE TABLE IF NOT EXISTS outbox_state (key TEXT PRIMARY KEY, value REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS outbox (
     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, destination TEXT NOT NULL, post_id TEXT NOT NULL,

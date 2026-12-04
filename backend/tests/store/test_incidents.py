@@ -76,3 +76,14 @@ async def test_delete_leaves_no_live_incident(store):
     await store.incident_create("a", "r1")
     await store.webhooks_delete_workflow("a")
     assert await store.incident_open("a") is None
+
+
+async def test_a_second_live_incident_for_one_workflow_is_refused(store):
+    first = await store.incident_create("a", "r1")
+    with pytest.raises(Exception):
+        await store.incident_create("a", "r2")
+    await store.incident_hand(first["id"], "x")
+    with pytest.raises(Exception):  # handed is still live
+        await store.incident_create("a", "r2")
+    await store.incident_close(first["id"], "owner")
+    assert (await store.incident_create("a", "r3"))["run_id"] == "r3"
