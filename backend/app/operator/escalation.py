@@ -57,6 +57,7 @@ OUT_OF_DATE = "This page is out of date — use the newest message"
 
 # Callback prefix of the approve/reject buttons per kind.
 DECISION_PREFIX = {"proposal": "prop", "write": "wr", "budget": "bud", "test": "tst"}
+TAKEN_KINDS = ("proposal", "write", "test")  # the pages a reviewer may hold back
 _KIND_BY_PREFIX = {v: k for k, v in DECISION_PREFIX.items()}
 
 
@@ -85,6 +86,8 @@ class EscalationService:
         # proposals and write approvals.
         # (kind, ref, approved, page): `page` is the escalation the tapped buttons were on, or None.
         self.on_decision: Callable[[str, int, bool, int | None], Awaitable[bool]] | None = None
+        # (kind, ref, slug, text): True means someone else holds this page back and will `release` it.
+        self.take: Callable[[str, int, str, str], Awaitable[bool]] | None = None
 
     def _timing(self, slug: str) -> tuple[int, int]:
         try:
@@ -97,18 +100,47 @@ class EscalationService:
                 int(cfg.get("escalation_cap_s", DEFAULT_CAP_S)))
 
     async def _create(self, slug: str, text: str, run_id: str | None, kind: str = "page",
-                      ref: int | None = None, interval_s: float | None = None) -> dict:
+                      ref: int | None = None, interval_s: float | None = None, held: bool = False) -> dict:
         interval, cap = self._timing(slug) if interval_s is None else (interval_s, interval_s)
-        id = await self.run_store.esc_add(slug, run_id, text, interval, cap, self.clock(), kind, ref)
+        id = await self.run_store.esc_add(slug, run_id, text, interval, cap, self.clock(), kind, ref, held)
         if run_id is not None:
             await self.record_event(run_id, "notified", {"escalation_id": id, "text": text, "escalate": True})
         return await self.run_store.esc_get(id)
 
     async def open(self, slug: str, text: str, run_id: str | None = None, *, kind: str = "page",
                    ref: int | None = None, interval_s: float | None = None) -> int:
-        row = await self._create(slug, text, run_id, kind, ref, interval_s)
-        await self._send(row)
+        held = False
+        if self.take is not None and kind in TAKEN_KINDS and ref is not None:
+            try:
+                held = bool(await self.take(kind, ref, slug, text))
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - a broken reviewer must never silence a page
+                log.exception("take failed for %s %s: paging as usual", kind, ref)
+        row = await self._create(slug, text, run_id, kind, ref, interval_s, held)
+        if not held:
+            await self._send(row)
         return row["id"]
+
+    async def _release_rows(self, rows: list[dict], note: str | None) -> int:
+        released = 0
+        for row in rows:
+            text = f"{row['text']} Reviewer: {note}" if note else row["text"]
+            if note:
+                await self.run_store.esc_set_text(row["id"], text)
+            if not await self.run_store.esc_release(row["id"], self.clock()):
+                continue
+            released += 1
+            await self._send_logged(await self.run_store.esc_get(row["id"]))
+        return released
+
+    async def release(self, kind: str, ref: int, note: str | None = None) -> int:
+        """Page the owner now for every held page of this request; returns how many."""
+        rows = [r for r in await self.run_store.esc_open_ref(kind, ref) if r["held"]]
+        return await self._release_rows(rows, note)
+
+    async def release_all(self) -> int:
+        return await self._release_rows(await self.run_store.esc_held(), None)
 
     async def _send(self, row: dict) -> None:
         """One attempt. The row is claimed first (the next slot is booked and the gap doubled), so
@@ -154,6 +186,8 @@ class EscalationService:
         """The bot was just paired: page every open escalation that never landed, now."""
         now = self.clock()
         for row in await self.run_store.esc_open():
+            if row["held"]:
+                continue
             if row["sends"] == 0 and row["next_send"] > now:
                 await self.run_store.esc_claim(row["id"], row["next_send"], now, row["interval_s"])
         await self.tick()
