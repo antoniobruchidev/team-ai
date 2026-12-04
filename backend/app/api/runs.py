@@ -309,6 +309,7 @@ async def apply_to_run(
     wf, issues = validate(wf, request.app.state.registry, for_run=True)
     if any(i.level == "error" for i in issues):
         raise HTTPException(400, {"issues": [i.model_dump() for i in issues]})
+    await refuse_unpriced(request, slug, wf)  # a budgeted run never picks up spending it cannot see
     await _control(request, "apply", run_id, wf, p.kind)
     return {"revision": wf.revision}
 

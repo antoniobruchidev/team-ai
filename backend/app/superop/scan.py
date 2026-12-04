@@ -19,17 +19,36 @@ from urllib.parse import urlsplit
 MAX_CODE_CHARS = 2_000_000
 MAX_TEXT = 120
 
-SHELL_MODULES = {"subprocess", "pty", "ctypes", "multiprocessing"}
+SHELL_MODULES = {"subprocess", "pty", "ctypes", "multiprocessing", "posix", "nt"}
 NETWORK_MODULES = {
     "socket", "http", "urllib", "requests", "httpx", "aiohttp",
-    "websockets", "ftplib", "smtplib",
+    "websockets", "ftplib", "smtplib", "ssl",
 }
 SHELL_CALLS = {
     "os.system", "os.popen", "os.fork", "os.forkpty",
     "os.posix_spawn", "os.posix_spawnp", "os.startfile",
     "asyncio.create_subprocess_exec", "asyncio.create_subprocess_shell",
 }
-SHELL_CALL_PREFIXES = ("os.exec", "os.spawn")
+SHELL_CALL_PREFIXES = ("os.exec", "os.spawn", "asyncio.create_subprocess_", "asyncio.subprocess")
+NETWORK_NAMES = {
+    "asyncio.open_connection", "asyncio.start_server",
+    "asyncio.open_unix_connection", "asyncio.start_unix_server",
+}
+ENV_NAMES = {"os.environ", "os.environb", "os.getenv", "os.getenvb", "os.putenv", "os.unsetenv"}
+PATH_NAMES = {
+    "shutil.rmtree", "os.remove", "os.unlink", "os.rmdir",
+    "pathlib.Path.home", "os.path.expanduser",
+}
+# Calls whose first argument is a path: an absolute one outside the declared folders is flagged,
+# however short (`/etc`). A relative path is not.
+PATH_ARG_CALLS = {
+    "open", "io.open", "builtins.open", "os.open", "os.listdir", "os.scandir", "os.walk",
+    "os.path.join", "os.stat", "pathlib.Path", "glob.glob",
+}
+# getattr on one of these (or on any name the code imported) reaches what a call would name.
+KNOWN_MODULES = {"os", "sys", "builtins", "subprocess", "importlib", "socket", "asyncio", "shutil",
+                 "pathlib", "posix", "nt", "__builtins__"}
+MAX_DOTTED = 6  # a reference longer than this is never one of the names above
 DYNAMIC_CALLS = {
     "eval", "exec", "compile", "__import__", "importlib.import_module",
     "pickle.loads", "marshal.loads", "pickle.load", "marshal.load",
@@ -66,7 +85,7 @@ _ZERO_WIDTH = dict.fromkeys(map(ord, "​‌‍⁠﻿­"))
 
 @dataclass(frozen=True)
 class Flag:
-    rule: str   # shell | network | path | dynamic | reader | unparsed
+    rule: str   # shell | network | path | env | dynamic | reader | unparsed
     where: str  # which block or field: "code", "why", "node:fetch", ...
     line: int | None  # 1-based line in that block; None for a free-text field
     text: str   # the offending line or phrase, one line, at most 120 characters
@@ -186,10 +205,14 @@ def _path_flag(s: str, folders: list[str]) -> bool:
     return not any(norm == f or norm.startswith(f + "/") for f in folders)
 
 
-def _dotted(node: ast.AST) -> str | None:
+def _dotted(node: ast.AST, limit: int | None = None) -> str | None:
+    """`a.b.c` for a chain of attributes on a name; None for anything else, or for a chain longer
+    than `limit` (so reading every attribute of a long chain stays linear)."""
     parts: list[str] = []
     while isinstance(node, ast.Attribute):
         parts.append(node.attr)
+        if limit is not None and len(parts) > limit:
+            return None
         node = node.value
     if isinstance(node, ast.Name):
         parts.append(node.id)
@@ -217,7 +240,33 @@ def _is_shell_name(name: str) -> bool:
 def _is_dynamic_name(name: str) -> bool:
     if name in DYNAMIC_CALLS:
         return True
+    if name == "__builtins__" or name.startswith("__builtins__."):
+        return True
+    if name == "sys.modules" or name.startswith("sys.modules."):
+        return True
     return name.startswith("base64.") and name.endswith("decode")
+
+
+def _imported(tree: ast.AST) -> set[str]:
+    """Every name an import binds."""
+    out: set[str] = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                out.add(a.asname or a.name.split(".")[0])
+        elif isinstance(n, ast.ImportFrom):
+            for a in n.names:
+                if a.name != "*":
+                    out.add(a.asname or a.name)
+    return out
+
+
+def _abs_outside(value: str, folders: list[str]) -> bool:
+    """An absolute path, of any length, outside the declared folders."""
+    if not value.startswith("/"):
+        return False
+    norm = posixpath.normpath(value)
+    return not any(norm == f or norm.startswith(f.rstrip("/") + "/") for f in folders)
 
 
 def scan_code(code: str, *, where: str = "code", sites: Sequence[str] = (),
@@ -278,12 +327,32 @@ def _scan(code, where, sites, folders, python) -> list[Flag]:
 
 def _scan_tree(tree: ast.AST, add, found, lines: list[str], sites: list[str], folders: list[str]) -> None:
     aliases = _aliases(tree)
+    imported = _imported(tree)
 
     def resolve(name: str) -> str:
         head, _, rest = name.partition(".")
         if head in aliases:
             return aliases[head] + ("." + rest if rest else "")
         return name
+
+    def network(line: int, col: int | None) -> None:
+        # With sites declared the reviewer still explains it: a client library reaches any host.
+        if sites:
+            add("network", line, f"sites are declared, and this reaches the network: {_line_text(lines, line)}"[:MAX_TEXT])
+        else:
+            add("network", line, col=col)
+
+    def by_name(name: str, line: int, col: int | None) -> None:
+        if _is_shell_name(name):
+            add("shell", line, col=col)
+        if _is_dynamic_name(name):
+            add("dynamic", line, col=col)
+        if name in NETWORK_NAMES:
+            network(line, col)
+        if name in ENV_NAMES:
+            add("env", line, col=col)
+        if name in PATH_NAMES:
+            add("path", line, col=col)
 
     fold_cache: dict[int, str] = {}
     for n in ast.walk(tree):
@@ -298,35 +367,53 @@ def _scan_tree(tree: ast.AST, add, found, lines: list[str], sites: list[str], fo
                 full = [f"{n.module}.{a.name}" for a in n.names] if n.module and not n.level else []
             for m in mods:
                 root = m.split(".")[0]
-                if root in SHELL_MODULES:
+                if root in SHELL_MODULES or _is_shell_name(m):
                     add("shell", line, col=col)
-                if root in NETWORK_MODULES and not sites:
-                    add("network", line, col=col)
+                if root in NETWORK_MODULES:
+                    network(line, col)
                 if isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names):
                     if root in STAR_SHELL:
                         add("shell", line, col=col)
                     if root in STAR_DYNAMIC:
                         add("dynamic", line, col=col)
             for f in full:
-                if _is_shell_name(f):
-                    add("shell", line, col=col)
-                if _is_dynamic_name(f):
-                    add("dynamic", line, col=col)
-        elif isinstance(n, ast.Call):
-            raw = _dotted(n.func)
+                by_name(f, line, col)
+        elif isinstance(n, (ast.Attribute, ast.Name)):
+            # A reference, called or not (`f = os.system`): what it names, as the imports resolve it.
+            raw = n.id if isinstance(n, ast.Name) else _dotted(n, MAX_DOTTED)
             if raw is not None:
-                name = resolve(raw)
-                if _is_shell_name(name):
-                    add("shell", line, col=col)
-                if _is_dynamic_name(name):
+                by_name(resolve(raw), line, col)
+        elif isinstance(n, ast.Call):
+            raw = _dotted(n.func, MAX_DOTTED)
+            if raw is None:
+                continue
+            name = resolve(raw)
+            if name == "getattr":
+                if not (len(n.args) >= 2 and isinstance(n.args[1], ast.Constant)
+                        and isinstance(n.args[1].value, str)):
                     add("dynamic", line, col=col)
-                if name == "getattr" and not (
-                    len(n.args) >= 2 and isinstance(n.args[1], ast.Constant)
-                    and isinstance(n.args[1].value, str)
-                ):
+                elif n.args and _on_module(n.args[0], imported):
                     add("dynamic", line, col=col)
+            if name in PATH_ARG_CALLS and n.args:
+                first = n.args[0]
+                if isinstance(first, ast.Constant) and isinstance(first.value, str) and \
+                        _abs_outside(first.value.strip(), folders):
+                    add("path", line, col=col)
         elif isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes)):
             _scan_string(n, add, found, lines, fold_cache, sites, folders)
+
+
+def _on_module(node: ast.AST, imported: set[str]) -> bool:
+    """getattr's first argument is a module, or something the code imported (`getattr(os, "system")`)."""
+    raw = _dotted(node, MAX_DOTTED)
+    if raw is None:
+        return False
+    head = raw.partition(".")[0]
+    return head in imported or head in KNOWN_MODULES
+
+
+def _line_text(lines: list[str], n: int) -> str:
+    return _window(lines[n - 1]) if 1 <= n <= len(lines) else ""
 
 
 def _scan_string(n: ast.Constant, add, found, lines: list[str], fold_cache: dict[int, str],

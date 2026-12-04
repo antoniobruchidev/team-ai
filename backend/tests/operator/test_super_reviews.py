@@ -89,9 +89,18 @@ class FakeTester:
         self.need = None
         self.services = FakeCatalog({"ollama"})
         self.calls = []
+        self.asked = []  # what a proposal's spec was checked as
 
     def _asked(self, slug, request):
         return None, self.need, "text"
+
+    def approval_needed(self, spec, *, draft=False, reads=(), new=None):
+        self.asked.append(("node", spec.name, draft))
+        return self.need
+
+    def approval_needed_box(self, spec, *, reads=(), new=None):
+        self.asked.append(("master", spec.name))
+        return self.need
 
     async def decide(self, id, approved, via, reason=None):
         self.calls.append({"id": id, "approved": approved, "via": via, "reason": reason})
@@ -236,8 +245,9 @@ async def a_test(store, esc, slug="flow"):
 
 
 
-async def proposal(store, esc, slug="flow", kind="node", page_slug=None):
-    pid = await store.proposal_add(slug, kind, {}, None)
+async def proposal(store, esc, slug="flow", kind="group", page_slug=None, body=None):
+    """A held-or-paged proposal; `group` by default: a kind with no code and nothing to pay for."""
+    pid = await store.proposal_add(slug, kind, body or {}, None)
     page = await esc.open(page_slug or slug, f"proposal {pid}", kind="proposal", ref=pid)
     return pid, page
 
@@ -647,7 +657,7 @@ async def test_a_take_cancelled_while_storing_its_review_leaves_none_waiting(rev
 
 async def test_a_cancelled_take_never_strands_another_takes_page(reviews, store, esc, monkeypatch):
     await reviews.turn_on()
-    pid = await store.proposal_add("flow", "node", {}, None)
+    pid = await store.proposal_add("flow", "group", {}, None)
     real = store.review_add
     first = asyncio.Event()
 
@@ -1804,3 +1814,176 @@ async def test_a_note_that_cannot_be_stored_after_the_decision_releases_nothing(
     out = await reviews.run(rid)
     assert out["state"] == "approved" and released == []
     assert await held(store, page)  # nothing released: the request is decided
+
+
+# -- whole-branch review: what the money rule keeps for the owner -------------
+
+CASE = {"why": "because the workflow needs it and nothing that exists does it. " * 4, "reach": "one site",
+        "effect": "read"}
+SPEC = {"name": "shout", "title": "Shout", "description": "upper-cases", "effect": "read",
+        "inputs": [{"name": "text", "type": "text", "description": "in"}],
+        "outputs": [{"name": "out", "type": "text"}], "code": "out = inputs['text'].upper()"}
+NODE_BODY = {"case": CASE, "spec": SPEC, "test_id": 1}
+KEYED = {"keys": ["SHOUT_KEY"], "services": []}
+
+
+def master_body():
+    from tests.library.test_master_proposals import master, nested_graph
+
+    spec = master(nested_graph(), drafts={"louder": {**SPEC, "code": "out = inputs['text'].upper() + '!'"}})
+    return {"case": CASE, "spec": spec.model_dump(mode="json"), "test_id": 1,
+            "draft_names": {"louder": {"name": "shout"}}}
+
+
+@pytest.mark.parametrize("need", [KEYED, {"keys": [], "services": ["replicate"]},
+                                  {"keys": [], "services": [], "new": {"x": {}}}])
+async def test_a_node_proposal_handing_out_keys_needs_a_budget(reviews, store, esc, tester, need):
+    tester.need = need
+    await reviews.turn_on()
+    pid, page = await proposal(store, esc, kind="node", body=NODE_BODY)
+    assert not await held(store, page) and await store.review_for("proposal", pid) is None
+    assert tester.asked == [("node", "shout", True)]  # checked as new code, as a test of it would be
+    await store.set_limits("flow", 5.0, None, "test")
+    pid, page = await proposal(store, esc, kind="node", body=NODE_BODY)
+    assert await held(store, page)
+
+
+async def test_a_node_proposal_asking_nothing_paid_is_taken(reviews, store, esc, tester):
+    tester.need = {"keys": [], "services": ["ollama"], "lan": True, "host_ports": [8080]}
+    await reviews.turn_on()
+    _, page = await proposal(store, esc, kind="node", body=NODE_BODY)
+    assert await held(store, page)
+
+
+async def test_a_budget_of_0_keeps_a_keyed_node_proposal_for_the_owner(reviews, store, esc, tester):
+    await store.set_limits("flow", 0.0, None, "test")
+    tester.need = KEYED
+    await reviews.turn_on()
+    _, page = await proposal(store, esc, kind="node", body=NODE_BODY)
+    assert not await held(store, page)
+
+
+async def test_a_master_proposal_handing_out_keys_needs_a_budget(reviews, store, esc, tester):
+    tester.need = {"nodes": {"up": KEYED}, "storage": []}
+    await reviews.turn_on()
+    _, page = await proposal(store, esc, kind="master", body=master_body())
+    assert not await held(store, page)
+    assert tester.asked == [("master", "loud")]
+    await store.set_limits("flow", 5.0, None, "test")
+    _, page = await proposal(store, esc, kind="master", body=master_body())
+    assert await held(store, page)
+
+
+@pytest.mark.parametrize("kind", ["node", "master"])
+async def test_a_code_proposal_that_cannot_be_read_is_not_taken(reviews, store, esc, kind):
+    await reviews.turn_on()
+    pid, page = await proposal(store, esc, kind=kind, body={"spec": "not one"})
+    assert not await held(store, page) and await store.review_for("proposal", pid) is None
+
+
+async def test_an_unknown_proposal_kind_is_not_taken(reviews, store, esc):
+    await reviews.turn_on()
+    pid, page = await proposal(store, esc, kind="mystery")
+    assert not await held(store, page) and await store.review_for("proposal", pid) is None
+
+
+async def test_a_card_with_a_price_is_paid_whatever_the_live_node_says(reviews, store, esc, manager):
+    await reviews.turn_on()
+    aid, page = await write(store, esc, manager, node_type="free", price=1.0)  # no budget
+    assert not await held(store, page) and await store.review_for("write", aid) is None
+    aid, page = await write(store, esc, manager, node_type="free", price=1.0, budget=5.0)
+    assert await held(store, page)
+
+
+async def _write_then(store, esc, live, *, applied_before=False, applied_after=False):
+    aid = await store.write_approval_add(live.run_id, live.slug, "n1", None, {})
+
+    async def applied():
+        await store.append(RunEvent(seq=0, run_id=live.run_id, ts=1.0, type="workflow_applied", node_id=None,
+                                    payload={"revision": 2, "by": "operator"}))
+
+    if applied_before:
+        await applied()
+    await store.append(RunEvent(seq=0, run_id=live.run_id, ts=1.0, type="write_approval_requested", node_id="n1",
+                                payload={"approval_id": aid, "inputs": {}, "config": {}}))
+    if applied_after:
+        await applied()
+    return aid, await esc.open(live.slug, "write?", live.run_id, kind="write", ref=aid)
+
+
+async def test_a_write_asked_before_a_live_apply_is_not_taken(reviews, store, esc, manager):
+    await reviews.turn_on()
+    live = await a_run(store, manager)  # a free node now: it may have been a paid one when it asked
+    aid, page = await _write_then(store, esc, live, applied_after=True)
+    assert not await held(store, page) and await store.review_for("write", aid) is None
+    live = await a_run(store, manager)
+    _, page = await _write_then(store, esc, live, applied_before=True)  # applied first: the card is current
+    assert await held(store, page)
+
+
+async def test_a_live_apply_while_waiting_returns_the_write(reviews, store, esc, manager, reviewer):
+    await reviews.turn_on()
+    live = await a_run(store, manager)
+    aid, page = await _write_then(store, esc, live)
+    rid = (await store.review_for("write", aid))["id"]
+    await store.append(RunEvent(seq=0, run_id=live.run_id, ts=2.0, type="workflow_applied", node_id=None,
+                                payload={"revision": 2, "by": "operator"}))
+    out = await reviews.run(rid)
+    assert out["state"] == "returned" and out["note"] == reviews_mod.NOT_ELIGIBLE
+    assert manager.calls == []
+
+
+async def _ended(store, slug, state, created):
+    r = await store.review_add("proposal", 9000 + len(await store.reviews_recent()), slug, created=created)
+    await store.review_set(r["id"], state=state)
+
+
+async def test_three_unapproved_reviews_send_the_workflow_to_the_owner(reviews, store, esc, clock, sup):
+    await _ended(store, "flow", "rejected", clock.t - 10)  # before the switch went on: not counted
+    await reviews.turn_on()
+    for state in ("rejected", "passed"):
+        await _ended(store, "flow", state, clock.t)
+    _, page = await proposal(store, esc)
+    assert await held(store, page)  # two so far
+    await _ended(store, "flow", "approved", clock.t)  # an approval does not count
+    await _ended(store, "flow", "passed", clock.t)
+    pid, page = await proposal(store, esc)
+    assert not await held(store, page) and await store.review_for("proposal", pid) is None
+    _, other = await proposal(store, esc, slug="other")  # another workflow is still reviewed
+    assert await held(store, other)
+    await reviews.turn_off("dogs are back in")
+    clock.t += 1
+    await reviews.turn_on()  # a fresh start
+    _, page = await proposal(store, esc)
+    assert await held(store, page)
+
+
+async def test_the_packet_is_told_the_earlier_endings(reviews, store, esc, manager, clock, reviewer, monkeypatch):
+    seen = []
+
+    async def build(review, **kw):
+        seen.append(kw["earlier"])
+        return packet()
+
+    monkeypatch.setattr(reviews_mod, "build_packet", build)
+    await reviews.turn_on()
+    await _ended(store, "flow", "rejected", clock.t)
+    _, _, rid = await request("test", store, esc, manager)
+    reviewer.verdict = verdict("pass", ["unsure"])
+    await reviews.run(rid)
+    assert seen[0] == {"rejected": 1, "passed": 0}
+
+
+async def test_a_waiting_review_the_owner_decided_ends_owner_at_once(reviews, store, esc, manager, clock, tg):
+    await reviews.turn_on()
+    tid, page = await a_test(store, esc)
+    rid = (await store.review_for("test", tid))["id"]
+    await store.test_update(tid, status="rejected", via="telegram")
+    await reviews.tick()  # well within the ten minutes
+    r = await store.review_get(rid)
+    assert r["state"] == "owner" and r["note"] == "the owner decided first"
+    # a request the system ended (not the owner) still waits for the timer
+    tid, _ = await a_test(store, esc)
+    await store.test_update(tid, status="error", via="system")
+    await reviews.tick()
+    assert (await store.review_for("test", tid))["state"] == "waiting"

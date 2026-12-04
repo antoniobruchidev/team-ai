@@ -459,7 +459,9 @@ class ProposalService:
             node_type, config = self._code_config(slug, proposal)
             net = network_text(*node_type.network(config))
             limits = _limits_text(getattr(config, "limits", None))
-            stored = proposal.model_dump(mode="json")
+            # The node's type at submit, on record: what the texts were made for (a review reads them so).
+            stored = {**proposal.model_dump(mode="json"),
+                      "node_type": self._code_node(self.workflow_store.load(slug), proposal.node_id)[1].type}
         elif kind == "node":
             proposal = NodeProposal.model_validate(body)
             # Checked under the lock an approval publishes under: no check sees a publish half done.

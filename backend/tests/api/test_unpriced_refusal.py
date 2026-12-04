@@ -189,3 +189,26 @@ def test_a_budgeted_workflow_with_a_free_model_starts(client):
     assert client.put(f"{sm}/models/acme/m", json={"free": True, "file": "local"}).status_code == 200
     r = client.post(f"/api/workflows/{slug}/runs", json={})
     assert r.status_code == 201, r.text
+
+
+def test_a_live_apply_that_adds_an_unpriced_service_is_refused(client):
+    """A budgeted live run never picks up spending its budget could not see."""
+    from runs_helpers import human_workflow, wait_status
+
+    wf = human_workflow(client, "flow")
+    _budget(client, "flow")
+    run = client.post("/api/workflows/flow/runs", json={}).json()
+    wait_status(client, run["id"], "waiting")
+    try:
+        client.app.state.registry.get("lib_pdf_parse")
+    except KeyError:
+        client.app.state.registry.register(_svc_type("lib_pdf_parse", "pdf-parse"))
+    wf["nodes"].append({"id": "n9", "type": "lib_pdf_parse"})
+    assert client.put("/api/workflows/flow", json=wf).status_code == 200
+    r = client.post(f"/api/runs/{run['id']}/apply")
+    assert r.status_code == 409 and r.json()["detail"] == _refusal("service pdf-parse (node n9)")
+    events = client.get(f"/api/runs/{run['id']}").json()["events"]
+    assert not any(e["type"] == "workflow_applied" for e in events)
+    _price(client, "pdf-parse")
+    assert client.post(f"/api/runs/{run['id']}/apply").status_code == 202
+    client.post(f"/api/runs/{run['id']}/stop")

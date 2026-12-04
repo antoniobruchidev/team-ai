@@ -79,6 +79,9 @@ def test_start_runs_claude_as_the_backends_own_user(client, settings):
     import httpx, websockets  # noqa: F401, E401 - what its server needs is in the backend's environment
     deny = json.loads((settings.tokens_dir / "super" / "settings.json").read_text())["permissions"]["deny"]
     assert any(str(settings.tokens_dir.resolve()) in rule for rule in deny)
+    from app.config import REPO
+    superop = (REPO / "backend" / "app" / "superop").resolve()
+    assert f"Edit(/{superop}/**)" in deny and f"Write(/{superop}/**)" in deny  # the reviewer's code and prompt
 
 
 def test_stop_ends_the_session_and_its_token(client, settings):
@@ -944,8 +947,10 @@ def test_review_route_takes_no_body_verdict(client, monkeypatch):
     async def fake_review(packet, *, settings):
         return Verdict("pass", ["the owner should see this one"], "", "m", 0.0, "d")
 
+    flag = {"id": 1, "rule": "network", "where": "node:py", "line": 2, "text": "import httpx  # the code itself"}
+
     async def fake_build(review, **kw):
-        return SimpleNamespace(digest="d", versions=None, flags=[], cut=False)
+        return SimpleNamespace(digest="d", versions=None, flags=[flag], cut=False)
 
     async def eligible(*a):
         return True
@@ -965,6 +970,8 @@ def test_review_route_takes_no_body_verdict(client, monkeypatch):
     assert r.status_code == 200, r.text
     assert r.json()["state"] == "passed" and r.json()["verdict"] == "pass" and decided == []
     assert r.json()["reasons"] == ["the owner should see this one"]
+    # where each flag is, never the request's own line
+    assert r.json()["flags"] == [{"rule": "network", "where": "node:py", "line": 2}]
     # run again: refused, 409 with the text
     r = client.post(f"/api/super/agent/reviews/{rid}", headers=headers)
     assert r.status_code == 409 and r.json()["detail"] == NOT_WAITING

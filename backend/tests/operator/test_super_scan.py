@@ -41,7 +41,13 @@ def test_network_host_matching_is_strict():
 
 def test_network_import_with_no_sites():
     assert rules(scan_code("import requests\n", sites=())) == [("network", 1)]
-    assert scan_code("import requests\n", sites=["a.example"]) == []
+
+
+def test_network_import_is_flagged_even_with_sites_declared():
+    """A client library reaches any host: with sites declared the flag says so, the reviewer explains it."""
+    [flag] = scan_code("import requests\n", sites=["a.example"])
+    assert (flag.rule, flag.line) == ("network", 1)
+    assert flag.text.startswith("sites are declared") and "import requests" in flag.text
 
 
 def test_path_outside_folders_and_home():
@@ -262,3 +268,64 @@ def test_other_rules_window_around_the_column():
     assert "/etc/passwd" in flags[0].text and len(flags[0].text) <= 120
     flags = scan_code("x='" + "a " * 100 + "'; eval(y)\n")
     assert "eval(y)" in flags[0].text
+
+
+# ---- whole-branch review: more ways to spawn, connect and read ----
+
+
+def test_a_reference_is_flagged_not_only_a_call():
+    assert rules(scan_code("import os\nf = os.system\nf('x')\n")) == [("shell", 2)]
+    assert rules(scan_code("from os import system as s\nrun = s\n")) == [("shell", 1), ("shell", 2)]
+    assert rules(scan_code("e = eval\n")) == [("dynamic", 1)]
+
+
+def test_getattr_on_a_module_is_dynamic():
+    assert rules(scan_code("import os\ngetattr(os, 'system')('x')\n")) == [("dynamic", 2)]
+    assert rules(scan_code("import subprocess as sp\ngetattr(sp, 'run')\n")) == [("shell", 1), ("dynamic", 2)]
+    assert rules(scan_code("getattr(builtins, 'eval')\n")) == [("dynamic", 1)]
+    assert scan_code("getattr(obj, 'name')\n") == []
+
+
+def test_asyncio_subprocess_and_connections():
+    assert rules(scan_code("import asyncio\nasyncio.subprocess.PIPE\n")) == [("shell", 2)]
+    assert rules(scan_code("import asyncio.subprocess\n")) == [("shell", 1)]
+    assert rules(scan_code("from asyncio import subprocess\n")) == [("shell", 1)]
+    assert rules(scan_code("import asyncio\nasyncio.create_subprocess_foo('x')\n")) == [("shell", 2)]
+    assert rules(scan_code("import asyncio\nasyncio.open_connection('h', 1)\n")) == [("network", 2)]
+    assert rules(scan_code("import asyncio\nasyncio.start_server(cb)\n")) == [("network", 2)]
+    assert rules(scan_code("import ssl\n")) == [("network", 1)]
+
+
+def test_environment_reads():
+    assert rules(scan_code("import os\nk = os.environ['KEY']\n")) == [("env", 2)]
+    assert rules(scan_code("import os\nk = os.getenv('KEY')\n")) == [("env", 2)]
+    assert rules(scan_code("from os import environ\n")) == [("env", 1)]
+
+
+def test_builtins_modules_and_posix():
+    assert rules(scan_code("__builtins__.eval('1')\n")) == [("dynamic", 1)]
+    assert rules(scan_code("__builtins__['eval']('1')\n")) == [("dynamic", 1)]
+    assert rules(scan_code("import sys\nsys.modules['os'].system('x')\n")) == [("dynamic", 2)]
+    assert rules(scan_code("import posix\n")) == [("shell", 1)]
+    assert rules(scan_code("import nt\n")) == [("shell", 1)]
+
+
+def test_absolute_paths_in_calls_even_one_segment():
+    assert rules(scan_code("import os\nos.listdir('/etc')\n")) == [("path", 2)]
+    assert rules(scan_code("import os\nos.path.join('/etc', x)\n")) == [("path", 2)]
+    assert rules(scan_code("open('/etc')\n")) == [("path", 1)]
+    assert rules(scan_code("open('/')\n")) == [("path", 1)]
+    assert scan_code("open('/data', 'w')\n", folders=["/data"]) == []
+    assert scan_code("open('x')\n") == []
+    assert scan_code("open('out/x.csv')\n") == []
+
+
+def test_removing_files_and_the_home_folder():
+    assert rules(scan_code("import shutil\nshutil.rmtree(p)\n")) == [("path", 2)]
+    assert rules(scan_code("import os\nos.remove(p)\nos.unlink(p)\n")) == [("path", 2), ("path", 3)]
+    assert rules(scan_code("from pathlib import Path\nh = Path.home()\n")) == [("path", 2)]
+    assert rules(scan_code("import pathlib\npathlib.Path.home()\n")) == [("path", 2)]
+
+
+def test_a_long_attribute_chain_is_fast():
+    assert _timed(scan_code, "x = a" + ".b" * 5_000 + "\nimport os\nos.b" + ".c" * 5_000 + "\n") == []

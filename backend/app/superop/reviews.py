@@ -31,6 +31,10 @@ log = logging.getLogger(__name__)
 REVIEW_WAIT_S = 600
 REVIEWING_MAX_S = 900
 NEVER = frozenset({"limits"})  # plus every key of ProposalService.extra_kinds (the deploy kinds)
+# The proposal kinds a review may take: every kind ProposalService.submit knows except `limits` (the
+# deploy kinds are ProposalService.extra_kinds, never listed here). A kind not listed is the owner's.
+KINDS = frozenset({"code", "node", "master", "registry", "sites", "group", "service_stop", "box_agent", "profile"})
+MAX_UNAPPROVED = 3  # reviews of one workflow ending rejected or passed since the switch went on
 
 NO_SUPER = "Start the super-operator first."
 NO_CLAUDE = "The claude command was not found: the reviewer cannot run."
@@ -81,6 +85,7 @@ class Reviews:
         self.settings = settings
         self.clock = clock
         self._flag = False
+        self._on_since: float | None = None  # when the switch last went on (memory only, like the switch)
         self._background: set[asyncio.Task] = set()
         # One review at a time; only `run` takes this lock, so take, tick, turn_off and startup never
         # wait behind a reviewer (which may run for minutes).
@@ -115,6 +120,7 @@ class Reviews:
             raise ValueError(reason)
         if self._flag:
             return
+        self._on_since = self.clock()
         self._flag = True
         self._say(ON_LINE)
 
@@ -204,6 +210,8 @@ class Reviews:
         try:
             if not await self._eligible(kind, ref, slug):
                 return False
+            if await self._too_many(slug):
+                return False
         except Exception:  # noqa: BLE001 - a lookup that fails means the owner decides
             log.exception("dogs out: could not tell whether %s %s may be reviewed", kind, ref)
             return False
@@ -259,6 +267,18 @@ class Reviews:
         except Exception:  # noqa: BLE001
             log.exception("review %s: could not be closed", review["id"])
 
+    async def endings(self, slug: str) -> dict[str, int]:
+        """How many reviews of this workflow ended rejected and passed since the switch last went on."""
+        if self._on_since is None:
+            return {"rejected": 0, "passed": 0}
+        return await self.run_store.review_endings(slug, self._on_since)
+
+    async def _too_many(self, slug: str) -> bool:
+        """MAX_UNAPPROVED reviews of this workflow ended rejected or passed since the switch went on:
+        resubmitting until a verdict lands is not a way around the owner."""
+        n = await self.endings(slug)
+        return n["rejected"] + n["passed"] >= MAX_UNAPPROVED
+
     async def _eligible(self, kind: str, ref: int, slug: str) -> bool:
         try:
             self.workflows.load(slug)
@@ -268,30 +288,51 @@ class Reviews:
         if settings["operator_mode"] != "edit":
             return False
         if kind == "proposal":
-            return await self._proposal_ok(ref, slug)
+            return await self._proposal_ok(ref, slug, settings["budget_usd"])
         if kind == "write":
             return await self._write_ok(ref, slug, settings["budget_usd"])
         if kind == "test":
             return await self._test_ok(ref, slug, settings["budget_usd"])
         return False
 
-    async def _proposal_ok(self, ref: int, slug: str) -> bool:
+    async def _proposal_ok(self, ref: int, slug: str, budget: float | None) -> bool:
         row = await self.run_store.proposal_get(ref)
         if row is None or row["workflow_slug"] != slug:
             return False
-        return row["kind"] not in NEVER and row["kind"] not in self.proposals.extra_kinds
+        kind = row["kind"]
+        if kind not in KINDS or kind in NEVER or kind in self.proposals.extra_kinds:
+            return False
+        if kind not in ("node", "master"):
+            return True
+        # New code that would be handed a paid service's keys: the money rule, as for a test of it.
+        return self._money_ok(self._proposal_need(row), budget)
+
+    def _proposal_need(self, row: dict) -> dict | None:
+        """What a test of exactly this proposal's spec would need approved (Tester.approval_needed);
+        raises when it cannot be told (the caller then pages the owner)."""
+        from app.library.proposals import MasterProposal, _StoredNodeProposal
+
+        if row["kind"] == "node":
+            proposal = _StoredNodeProposal.model_validate(row["body"])
+            return self.tester.approval_needed(proposal.spec, draft=True, new=proposal.new_services)
+        proposal = MasterProposal.model_validate(row["body"])
+        return self.tester.approval_needed_box(proposal.spec)
 
     async def _test_ok(self, ref: int, slug: str, budget: float | None) -> bool:
-        """With a budget above 0 set, taken: a test's run is watched against the workflow's budget and
-        ceiling like any run (RunManager.add_cost -> RunLimits.on_cost, by the run's slug, which the
-        tester sets to the workflow's). Without one, not when approving it would hand the draft real
-        keys or reach a service that is not local (paid, keyed, a pod, or new); a test asking only
-        for the home network, this machine's ports or to read Storage is taken."""
         row = await self.run_store.test_get(ref)
         if row is None or row["workflow_slug"] != slug:
             return False
         request = TestRequest.model_validate(row["body"])
         _spec, need, _text = self.tester._asked(slug, request)
+        return self._money_ok(need, budget)
+
+    def _money_ok(self, need: dict | None, budget: float | None) -> bool:
+        """With a budget above 0 set, taken: a test's run is watched against the workflow's budget and
+        ceiling like any run (RunManager.add_cost -> RunLimits.on_cost, by the run's slug, which the
+        tester sets to the workflow's). Without one, not when approving it would hand the code real
+        keys or reach a service that is not local (paid, keyed, a pod, or new); asking only for the
+        home network, this machine's ports or to read Storage is taken. `need`: what
+        Tester.approval_needed or approval_needed_box answers."""
         if need is None or (_amount(budget) and budget > 0):  # a budget of 0: nothing may be spent
             return True
         needs = list(need["nodes"].values()) if "nodes" in need and "keys" not in need else [need]
@@ -314,12 +355,17 @@ class Reviews:
         node = self._node(live, approval["node_id"])
         if node is None:
             return False
-        if not self._is_paid(live, node):
-            return True
-        if budget is None:
-            return False
         request = await self.run_store.write_request_event(approval["run_id"], ref)
         if request is None:
+            return False
+        if await self.run_store.applied_since(approval["run_id"], request.seq):
+            # A live apply after the card was asked for: the node now in the run is not the one
+            # the card describes (a paid one could have been swapped for a free one).
+            return False
+        # A card with a price is paid whatever the live node's type says now.
+        if "quote" not in request.payload and not self._is_paid(live, node):
+            return True
+        if budget is None:
             return False
         cost = live.cost
         if not _amount(cost) or not _amount(budget):
@@ -478,7 +524,8 @@ class Reviews:
 
     async def _packet(self, rev: dict):
         return await build_packet(rev, proposals=self.proposals, run_store=self.run_store, manager=self.manager,
-                                  tester=self.tester, workflows=self.workflows, escalations=self.escalations)
+                                  tester=self.tester, workflows=self.workflows, escalations=self.escalations,
+                                  earlier=await self.endings(rev["slug"]))
 
     async def _reviewed(self, rev: dict, packet):
         """The reviewer's verdict, or None when it was cancelled (by turn_off, tick or close). Run
@@ -637,11 +684,27 @@ class Reviews:
         now = self.clock()
         for review in await self.run_store.reviews_open():
             age = now - review["created"]
+            if review["state"] == "waiting" and await self._owner_decided(review):
+                continue
             if review["state"] == "waiting" and age > REVIEW_WAIT_S:
                 await self._return(review, OVERDUE)
             elif review["state"] == "reviewing" and age > REVIEWING_MAX_S:
                 await self._return(review, TOO_LONG)
         await self._release_unreviewed(now)
+
+    async def _owner_decided(self, review: dict) -> bool:
+        """A waiting review whose request the owner has decided ends `owner` at once."""
+        try:
+            if await self._pending(review["kind"], review["ref"]):
+                return False
+            state, note = await self._ended(review["kind"], review["ref"])
+            if state != "owner":
+                return False
+            await self.run_store.review_move(review["id"], "waiting", "owner", note=note, decided=self.clock())
+            return True
+        except Exception:  # noqa: BLE001 - the next tick, or the 10 minutes, end it
+            log.exception("review %s: could not be checked", review["id"])
+            return False
 
     async def _release_unreviewed(self, now: float) -> None:
         """No page stays held without a review open for it (a release that failed, a take cut off)."""

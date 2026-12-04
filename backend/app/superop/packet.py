@@ -19,13 +19,14 @@ import difflib
 import hashlib
 import json
 import logging
+import os
 import re
 import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
 from app.engine.paid import _paid
-from app.superop.scan import Flag, scan_code, scan_text
+from app.superop.scan import Flag, _is_home, scan_code, scan_text
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +47,8 @@ VALUE_CUT_LINE = "PACKET CUT: an input was too long to show whole"
 VALUE_MAX = 8000  # a write's or a test's input: longer ones are cut, marked, and the packet is cut
 LOG_MAX = 2000  # a proposal's test log and outputs (TeamAI's records of a past run)
 AS_ASKED = "as asked (TeamAI did not verify)"
+EARLIER = "earlier reviews of this workflow since the dogs went out: {rejected} rejected, {passed} passed"
+HOME_FOLDER = "a folder under a home folder: {path}"
 RUNS_LOOKED_AT = 20  # a code proposal's previous code: the newest runs searched for it
 _NEWLINES = re.compile(r"\r\n|\r|\n")  # the scan's line breaks: numbering agrees with its flags
 _WIRE_RE = re.compile(
@@ -163,6 +166,7 @@ class Packet:
     cut: bool = False  # text() is cut, or a value in it is: the reviewer did not see it all
     digest: str = ""  # sha256 of what was shown as the request's content: re-checked before applying
     values_cut: bool = False  # an input was cut to VALUE_MAX
+    history: str = ""  # TeamAI's line on this workflow's earlier reviews since the switch went on
 
     def _whole(self) -> str:
         out = [HEADINGS[0], INTRO, f"review: {int(self.review_id)}", f"kind: {self.kind}", "workflow:"]
@@ -174,6 +178,8 @@ class Packet:
             out.append("page TeamAI would have sent the owner: none is open for this request")
 
         out += ["", HEADINGS[1]]
+        if self.history:
+            out.append(self.history)
         for key, value in self.facts.items():
             out.append(f"{key}:")
             out += _gutter(_json(value))
@@ -243,22 +249,28 @@ class _Parts:
     content: Any = None  # what the digest covers
     goal: dict | None = None  # the run's own goal (a write)
     values_cut: bool = False
+    found: list[Flag] = field(default_factory=list)  # flags TeamAI raised itself (a home folder)
 
 
 # ---- building -------------------------------------------------------------------------------
 
 
-async def build_packet(review: dict, *, proposals, run_store, manager, tester, workflows, escalations) -> Packet:
+async def build_packet(review: dict, *, proposals, run_store, manager, tester, workflows, escalations,
+                       earlier: dict | None = None) -> Packet:
     """The packet for one review. PacketError when the request vanished, was decided meanwhile, or
-    cannot be read; nothing is written, opened or started."""
+    cannot be read; nothing is written, opened or started. `earlier`: {"rejected": n, "passed": m},
+    this workflow's reviews that ended so since the switch went on."""
     try:
-        return await _build(review, proposals=proposals, run_store=run_store, manager=manager,
-                            tester=tester, workflows=workflows)
+        packet = await _build(review, proposals=proposals, run_store=run_store, manager=manager,
+                              tester=tester, workflows=workflows)
     except PacketError:
         raise
     except Exception as exc:  # noqa: BLE001 - one clear error the caller turns into "pass"
         log.exception("review %s: the packet could not be built", review.get("id"))
         raise PacketError(f"the request could not be read: {type(exc).__name__}: {exc}") from exc
+    if earlier is not None:
+        packet.history = EARLIER.format(rejected=int(earlier.get("rejected", 0)), passed=int(earlier.get("passed", 0)))
+    return packet
 
 
 async def _build(review, *, proposals, run_store, manager, tester, workflows) -> Packet:
@@ -278,7 +290,7 @@ async def _build(review, *, proposals, run_store, manager, tester, workflows) ->
     facts = mask(parts.facts)
     claims = {str(k): str(v) for k, v in mask(parts.claims).items()}
 
-    blocks, found = [], []
+    blocks, found = [], [Flag(f.rule, mask(f.where), f.line, mask(f.text)) for f in parts.found]
     for b in parts.blocks:
         code = mask(b["code"])
         previous = None if b.get("previous") is None else mask(b["previous"])
@@ -528,58 +540,66 @@ async def _last_ran(run_store, code_gate, registry, slug: str, node_id: str, nod
 async def _code(row, slug, proposals, run_store, workflows) -> _Parts:
     """What the approval passes is `row["code"]`, the node's texts at submit: the code shown and
     the folders it may reach come from those, never from the node as saved now (it may be
-    rewired after submitting and back after approval). The node as saved now is a comparison."""
+    rewired after submitting and back after approval). The node as saved now is a comparison.
+
+    How the texts are read and scanned (their language, which texts are code and which are wires)
+    comes from the node type they were submitted for, on record in the proposal. A node that is gone,
+    or now of another type, raises PacketError: the owner decides."""
     from app.engine.wiring import texts_for_node
     from app.library.proposals import CodeProposal, _limits_text
     from app.nodes.base import network_text
 
     proposal = CodeProposal.model_validate(row["body"])
+    made_for = (row["body"] or {}).get("node_type")
+    if not isinstance(made_for, str) or not made_for:
+        raise PacketError(f"proposal {row['id']}: the node type its code was made for is not on record")
     texts = list(row["code"] or [])
     registry = proposals.registry
     try:
         graph, node = proposals._code_node(workflows.load(slug), proposal.node_id)
-    except Exception:  # noqa: BLE001 - the workflow no longer reads: the stored texts still do
-        graph, node = None, None
-    node_type_name = node.type if node is not None else None
+    except Exception as exc:  # the workflow no longer reads: what the texts run as cannot be told
+        raise PacketError(f"proposal {row['id']}: the workflow could not be read") from exc
+    if node is None:
+        raise PacketError(f"proposal {row['id']}: no node {proposal.node_id} in the saved workflow now")
+    if node.type != made_for:
+        raise PacketError(f"proposal {row['id']}: node {proposal.node_id} is now a {node.type}, "
+                          f"not the {made_for} its code was made for")
+    node_type_name = made_for
     codes, wires = _split_texts(texts, node_type_name)
     facts: dict = {"what": "run new code", "node": {"id": proposal.node_id, "type": node_type_name},
                    "storage_wires": wires or "none"}
-    as_asked: dict = {}
+    as_asked: dict = {"node title": node.title or ""}
     head = ""
-    if node is None:
-        facts["node_problem"] = f"no node {proposal.node_id} in the saved workflow now"
+    try:
+        node_type = registry.get(node.type)
+        config = registry.parse_config(node.type, node.config)
+        texts_now = texts_for_node(graph, node, registry)
+    except Exception:  # noqa: BLE001 - a node that no longer parses: said so
+        node_type = config = None
+        texts_now = None
+    codes_now, wires_now = _split_texts(texts_now, node.type) if texts_now is not None else (None, None)
+    if config is not None and codes_now == codes:
+        # The saved config gives exactly the code approved: its header and grants are the approved ones.
+        head = _header(node_type, config) if node.type == "python_code" else ""
+        facts["effect"] = node_type.effect(config)
+        facts["network"] = network_text(*node_type.network(config)) or "none"
+        facts["limits"] = _limits_text(getattr(config, "limits", None)) or "default"
+        if head:
+            facts["python_header"] = _lines(head)[:-1]
     else:
-        as_asked["node title"] = node.title or ""
-        try:
-            node_type = registry.get(node.type)
-            config = registry.parse_config(node.type, node.config)
-            texts_now = texts_for_node(graph, node, registry)
-        except Exception:  # noqa: BLE001 - a node that no longer parses: said so
-            node_type = config = None
-            texts_now = None
-        codes_now, wires_now = _split_texts(texts_now, node.type) if texts_now is not None else (None, None)
-        if config is not None and codes_now == codes:
-            # The saved config gives exactly the code approved: its header and grants are the approved ones.
-            head = _header(node_type, config) if node.type == "python_code" else ""
-            facts["effect"] = node_type.effect(config)
-            facts["network"] = network_text(*node_type.network(config)) or "none"
-            facts["limits"] = _limits_text(getattr(config, "limits", None)) or "default"
-            if head:
-                facts["python_header"] = _lines(head)[:-1]
-        else:
-            if node.type == "python_code" and codes:
-                try:
-                    head = _strict_head(codes[0], registry.get("python_code"))
-                except Exception:  # noqa: BLE001 - no header confirmed: the whole text is scanned
-                    head = ""
-            facts["effect_network_limits"] = (
-                "the node's saved config no longer gives this code: read them in the code itself "
-                "(a python_code text begins with its effect, network, LAN and limits lines)")
-        if texts_now != texts:
-            facts["saved_now_differs"] = True
-            facts["saved_now"] = {"code_differs": codes_now != codes, "storage_wires": wires_now}
-        else:
-            facts["saved_now_differs"] = False
+        if node.type == "python_code" and codes:
+            try:
+                head = _strict_head(codes[0], registry.get("python_code"))
+            except Exception:  # noqa: BLE001 - no header confirmed: the whole text is scanned
+                head = ""
+        facts["effect_network_limits"] = (
+            "the node's saved config no longer gives this code: read them in the code itself "
+            "(a python_code text begins with its effect, network, LAN and limits lines)")
+    if texts_now != texts:
+        facts["saved_now_differs"] = True
+        facts["saved_now"] = {"code_differs": codes_now != codes, "storage_wires": wires_now}
+    else:
+        facts["saved_now_differs"] = False
     facts["secrets"] = []
     facts["packages"] = []
     blocks = _code_blocks(codes, proposal.node_id, node_type_name, head=head, folders=_wire_folders(wires))
@@ -591,9 +611,40 @@ async def _code(row, slug, proposals, run_store, workflows) -> _Parts:
             if i < len(then) and then[i] != b["code"]:
                 b["previous"] = then[i]
                 b["previous_label"] = f"the code this node last ran with (run {run_id[:8]})"
+    found = _home_wires(wires, f"node:{proposal.node_id}")
+    if node_type_name == "storage":
+        found += _home_storage(codes, proposal.node_id)
     if as_asked:
         facts[AS_ASKED] = as_asked
-    return _Parts(facts=facts, blocks=blocks, claims={"why": proposal.case.why, "reach": proposal.case.reach})
+    return _Parts(facts=facts, blocks=blocks, claims={"why": proposal.case.why, "reach": proposal.case.reach},
+                  found=found)
+
+
+def _home(path: str) -> bool:
+    """A path under a home folder, /root or ~."""
+    p = str(path).strip()
+    return bool(p) and (_is_home(p) or _is_home(p.rstrip("/") + "/"))
+
+
+def _home_wires(wires: list[dict], where: str) -> list[Flag]:
+    """A `path` flag for each folder wire under a home folder: the reviewer explains it or passes."""
+    return [Flag("path", f"{where} storage wire {w.get('port', '')}", None, HOME_FOLDER.format(path=w["path"]))
+            for w in wires if w.get("kind") == "folder" and _home(w.get("path", ""))]
+
+
+def _home_storage(codes: list[str], node_id: str) -> list[Flag]:
+    """A Storage node's own text (`storage:folder` then `path:<path>`): a `path` flag when that folder is
+    under a home folder."""
+    out = []
+    for i, text in enumerate(codes):
+        lines = _lines(text)
+        if not lines or lines[0] != "storage:folder":
+            continue
+        name = f"node:{node_id}" if len(codes) == 1 else f"node:{node_id}#{i + 1}"
+        for n, line in enumerate(lines, 1):
+            if line.startswith("path:") and _home(line[len("path:"):]):
+                out.append(Flag("path", name, n, HOME_FOLDER.format(path=line[len("path:"):])))
+    return out
 
 
 def _library_code(proposals, name: str, version: int) -> str | None:
@@ -756,7 +807,10 @@ async def _master(row, slug, proposals, run_store, workflows) -> _Parts:
     for path, names in proposal.group_names.items():
         if names.title:
             claims[f"group {path} title"] = names.title
-    return _Parts(facts=facts, blocks=blocks, claims=claims, versions=body.get("versions"), values_cut=cut)
+    found = [Flag("path", f"inside {path} storage", None, HOME_FOLDER.format(path=f))
+             for path, fs in paths_folders.items() for f in fs if _home(f)]
+    return _Parts(facts=facts, blocks=blocks, claims=claims, versions=body.get("versions"), values_cut=cut,
+                  found=found)
 
 
 async def _registry(row, slug, proposals, run_store, workflows) -> _Parts:
@@ -883,11 +937,10 @@ async def _write(ref: int, slug: str, proposals, run_store, manager, mask) -> _P
     live = manager.live_run(row["run_id"])
     if live is None or live.slug != slug:
         raise PacketError(f"the run of write approval {ref} has ended")
-    asked = [e for e in await run_store.events(row["run_id"])
-             if e.type == "write_approval_requested" and e.payload.get("approval_id") == ref]
-    if len(asked) != 1:
+    asked = await run_store.write_request_event(row["run_id"], ref)
+    if asked is None:
         raise PacketError(f"write approval {ref} has no request on record")
-    payload = asked[0].payload
+    payload = asked.payload
     node = next((x for x in live.workflow.nodes if x.id == row["node_id"]), None)
     if node is None:
         raise PacketError(f"write approval {ref}: its node is not in the run")
@@ -928,7 +981,8 @@ async def _write(ref: int, slug: str, proposals, run_store, manager, mask) -> _P
         blocks = _code_blocks(codes, node.id, node.type, head=head)
     except Exception:  # noqa: BLE001 - a node with no readable code: none shown
         blocks = []
-    content = {"config": bound, "inputs": payload.get("inputs"), "node_id": row["node_id"], "run_id": row["run_id"]}
+    content = {"config": bound, "inputs": payload.get("inputs"), "node_id": row["node_id"], "run_id": row["run_id"],
+               "node_type": node.type}  # the live node's: a live apply that swaps its type changes the digest
     return _Parts(facts=facts, blocks=blocks, texts=texts, content=content,
                   goal=live.goal if live.goal is not None else None, values_cut=cut)
 
@@ -987,7 +1041,8 @@ async def _test(ref: int, slug: str, proposals, run_store, tester, mask) -> _Par
                            "folders": _storage_inside(spec), "python": True})
         claims["title"] = spec.title
         claims["description"] = spec.description
-    facts["reads_your_folders"] = tester.storage_reads(slug, row["body"])
+    reads, titles = _test_reads(tester, slug, row["body"])
+    facts["reads_your_folders"] = reads
     facts["local_services_reached"] = tester.overlaps(row["body"])
     facts["new_services"] = {sid: f.model_dump(mode="json") for sid, f in new.items()}
     inputs, cut = _cut_all(mask(request.inputs))
@@ -997,10 +1052,46 @@ async def _test(ref: int, slug: str, proposals, run_store, tester, mask) -> _Par
              "sites it should reach": request.sites}
     if request.agent_answers:
         asked["agent answers"] = answers
+    if titles:
+        asked["storage node titles"] = titles
     facts[AS_ASKED] = asked
     texts = [(f"input:{k}", _as_text(v)) for k, v in request.inputs.items()]
     texts += [("expected", _as_text(expected)), ("config", _as_text(request.config))]
     if request.agent_answers:
         texts.append(("agent answers", _as_text(request.agent_answers)))
-    return _Parts(facts=facts, blocks=blocks, claims=claims, texts=texts, content=row["body"],
-                  values_cut=cut or cut2)
+    found = [Flag("path", f"storage {r['port']}", None, HOME_FOLDER.format(path=r["path"]))
+             for r in reads if r.get("kind") == "folder" and _home(r.get("path", ""))]
+    # The folders as resolved now are in the digest: a Storage node repointed before the decision changes it.
+    content = {"body": row["body"], "reads": reads}
+    return _Parts(facts=facts, blocks=blocks, claims=claims, texts=texts, content=content,
+                  values_cut=cut or cut2, found=found)
+
+
+def _test_reads(tester, slug: str, body: dict) -> tuple[list[dict], dict]:
+    """The real folders a test reads, each as TeamAI resolves it from the Storage node saved now
+    (port, storage id, kind, the real path, access: a test reads read-only), and the node titles by
+    port (the Operator's words). A read that cannot be resolved keeps its `problem`."""
+    reads = tester.storage_reads(slug, body)
+    if not reads:
+        return [], {}
+    nodes = {n.id: n for n in tester.workflows.load(slug).nodes}
+    out, titles = [], {}
+    for r in reads:
+        port, sid = r.get("port"), r.get("storage_id")
+        titles[str(port)] = r.get("title") or ""
+        if r.get("problem"):
+            out.append({"port": port, "storage_id": sid, "problem": r["problem"]})
+            continue
+        node = nodes.get(sid)
+        if node is None or node.type != "storage":
+            raise PacketError(f"storage {port}: {sid} is not a Storage node of this workflow now")
+        cfg = tester.registry.parse_config("storage", node.config)
+        if cfg.kind == "folder":
+            path = os.path.realpath(cfg.path)
+        elif cfg.kind == "server":
+            path = f"server {cfg.server}, folder {cfg.folder}"
+        else:
+            path = f"this workflow's managed storage {sid}"
+        out.append({"port": port, "storage_id": sid, "kind": cfg.kind, "path": path, "access": "read",
+                    "saved_access": cfg.access})
+    return out, titles

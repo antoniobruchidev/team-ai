@@ -78,16 +78,26 @@ class Verdict:
     digest: str = ""  # the digest of the packet this verdict was given for
 
 
-def _prompt() -> str:
-    """reviewer.md, read at call time so the owner can edit it without a restart; "" when missing."""
+def _read_prompt(path: Path = PROMPT_FILE) -> str:
+    """reviewer.md's text; "" when missing or unreadable."""
     try:
-        return PROMPT_FILE.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return ""
 
 
+# Read once, when the backend starts: nothing written to the file while it runs (an Operator's edit
+# included) reaches a review before the next start.
+PROMPT = _read_prompt()
+
+
+def _prompt() -> str:
+    """The reviewer's instructions as read at start; "" when the file was missing."""
+    return PROMPT
+
+
 def argv(claude: str, model: str | None, prompt: str | None = None) -> list[str]:
-    """The reviewer's whole command line. `prompt` is reviewer.md's text; None reads it now."""
+    """The reviewer's whole command line. `prompt` is reviewer.md's text; None: as read at start."""
     return [claude, "-p", "--output-format", "json",
             "--json-schema", json.dumps(SCHEMA, separators=(",", ":")),
             "--system-prompt", _prompt() if prompt is None else prompt,
@@ -343,7 +353,7 @@ async def review(packet, *, settings) -> Verdict:
 
 
 async def _review(packet, settings, model: str, passed, digest: str) -> Verdict:
-    prompt = _prompt()  # read once per review: the owner's edits apply from the next one
+    prompt = _prompt()  # as read when the backend started
     if not prompt.strip():
         return passed(NO_ANSWER.format(error=NO_PROMPT))
     if model and (model.startswith("-") or any(c.isspace() for c in model)):

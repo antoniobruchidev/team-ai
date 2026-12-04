@@ -297,11 +297,16 @@ async def agent_review(id: int, request: Request) -> dict:
     nothing the caller sends can be a verdict. Lasts as long as the reviewer; a caller that drops
     the connection does not stop the review."""
     try:
-        return await asyncio.shield(request.app.state.reviews.start(id))
+        out = await asyncio.shield(request.app.state.reviews.start(id))
     except LookupError:
         raise HTTPException(404, "review not found")
     except ValueError as exc:
         raise HTTPException(409, str(exc))
+    if not isinstance(out, dict):
+        return out
+    # A flag's text quotes the request's own code: the super-operator gets where it is, not the line.
+    flags = [{k: f.get(k) for k in ("rule", "where", "line")} for f in out.get("flags") or [] if isinstance(f, dict)]
+    return {**out, "flags": flags}
 
 
 @agent_router.post("/api/super/agent/files", status_code=201, dependencies=[Depends(require_super)])

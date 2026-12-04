@@ -182,7 +182,10 @@ class SuperService:
         mcp = files.write_private_text(self.work / "mcp.json", json.dumps({"mcpServers": {SERVER_NAME: server}}))
         # A guard rail, not a wall: the session runs as the owner, whose shell can read these anyway.
         tokens = self.settings.tokens_dir.resolve()
-        perms = {"allow": [f"mcp__{SERVER_NAME}__*"], "deny": [f"Read(/{tokens}/**)", f"Edit(/{tokens}/**)"]}
+        # The reviewer's code and instructions are not the super-operator's to change.
+        superop = (REPO / "backend" / "app" / "superop").resolve()
+        perms = {"allow": [f"mcp__{SERVER_NAME}__*"],
+                 "deny": [f"Read(/{tokens}/**)", f"Edit(/{tokens}/**)", f"Edit(/{superop}/**)", f"Write(/{superop}/**)"]}
         sf = files.write_private_text(self.work / "settings.json", json.dumps({"permissions": perms}, indent=2))
         return mcp, sf
 

@@ -814,3 +814,147 @@ def test_a_code_digest_follows_its_code(app):
     _operator_saves(app, "result = 2")
     b = _submit(app, "code", {"kind": "code", "case": CASE, "node_id": "py"})
     assert _packet(app, "proposal", b).digest != _packet(app, "proposal", a).digest
+
+
+# ---- whole-branch review ----
+
+def test_a_code_proposal_records_the_node_type_it_was_made_for(app):
+    _flow(app, code="result = 1")
+    pid = _submit(app, "code", {"kind": "code", "case": CASE, "node_id": "py"})
+    assert app.portal.call(app.app.state.run_store.proposal_get, pid)["body"]["node_type"] == "python_code"
+
+
+def _retype(app, node_id, node):
+    wf = app.get("/api/workflows/flow").json()["workflow"]
+    wf["nodes"] = [x for x in wf["nodes"] if x["id"] != node_id] + ([node] if node else [])
+    wf["edges"] = [e for e in wf["edges"] if node_id not in (e["source"], e["target"])]
+    assert app.op.put("/api/workflows/flow", json=wf).status_code == 200
+
+
+def test_a_code_proposal_whose_node_is_gone_goes_to_the_owner(app):
+    _flow(app, code="result = 1")
+    pid = _submit(app, "code", {"kind": "code", "case": CASE, "node_id": "py"})
+    _retype(app, "py", None)
+    with pytest.raises(PacketError, match="no node py"):
+        _packet(app, "proposal", pid)
+
+
+def test_a_code_proposal_whose_node_changed_type_goes_to_the_owner(app):
+    """The language its texts are read and scanned in is the one they were made for, never the
+    saved node's alone: a node retyped after submitting sends the request to the owner."""
+    _flow(app, code="result = 1")
+    pid = _submit(app, "code", {"kind": "code", "case": CASE, "node_id": "py"})
+    _retype(app, "py", {"id": "py", "type": "condition", "position": {"x": 0, "y": 0},
+                        "config": {"expression": "value == 'hi'"}})
+    with pytest.raises(PacketError, match="now a condition, not the python_code"):
+        _packet(app, "proposal", pid)
+
+
+def test_a_code_proposal_without_its_node_type_on_record_goes_to_the_owner(app):
+    _flow(app, code="result = 1")
+    pid = _submit(app, "code", {"kind": "code", "case": CASE, "node_id": "py"})
+    store = app.app.state.run_store
+    body = {k: v for k, v in app.portal.call(store.proposal_get, pid)["body"].items() if k != "node_type"}
+    app.portal.call(store.proposal_set_body, pid, body)
+    with pytest.raises(PacketError, match="not on record"):
+        _packet(app, "proposal", pid)
+
+
+def test_a_folder_under_a_home_folder_is_a_path_flag():
+    from app.superop.packet import _home_storage, _home_wires
+
+    wires = [{"port": "data", "storage": "st", "kind": "folder", "path": "/home/someone/notes", "access": "read"},
+             {"port": "srv", "storage": "s2", "kind": "folder", "path": "/srv/x", "access": "read"},
+             {"port": "r", "storage": "s3", "kind": "folder", "path": "/root", "access": "read"},
+             {"port": "m", "storage": "s4", "kind": "managed", "path": "", "access": "read"}]
+    flags = _home_wires(wires, "node:py")
+    assert [(f.rule, f.where, f.line) for f in flags] == [("path", "node:py storage wire data", None),
+                                                          ("path", "node:py storage wire r", None)]
+    assert "/home/someone/notes" in flags[0].text
+    [flag] = _home_storage(["storage:folder\npath:/home/someone\naccess:read\ncap_gb:10"], "st")
+    assert (flag.rule, flag.where, flag.line) == ("path", "node:st", 2)
+    assert _home_storage(["storage:folder\npath:/srv/data\naccess:read\ncap_gb:10"], "st") == []
+    assert _home_storage(["storage:managed\ncap_gb:10"], "st") == []
+
+
+def _storage_flow(app, folder):
+    save(app, "Flow", [{"id": "st", "type": "storage", "title": "My notes",
+                        "config": {"kind": "folder", "path": str(folder), "access": "read"}},
+                       {"id": "src", "type": "text", "config": {"text": "hi"}}], [])
+
+
+def _storage_test(operator):
+    spec = {**SPEC, "inputs": [*SPEC["inputs"], {"name": "docs", "type": "storage", "description": "notes"}]}
+    r = operator.post("/api/workflows/flow/tests", json={
+        "target": {"spec": spec}, "inputs": {"text": "hi"}, "expected": {"out": {"present": True}},
+        "storage": {"docs": "st"}})
+    assert r.status_code == 201 and r.json()["status"] == "waiting", r.text
+    return r.json()["id"]
+
+
+def test_a_tests_folders_are_resolved_and_in_the_digest(app, operator, tmp_path):
+    first, second = tmp_path / "notes", tmp_path / "elsewhere"
+    first.mkdir()
+    second.mkdir()
+    _storage_flow(app, first)
+    tid = _storage_test(operator)
+    p = _packet(app, "test", tid)
+    [read] = p.facts["reads_your_folders"]
+    assert read == {"port": "docs", "storage_id": "st", "kind": "folder", "path": str(first.resolve()),
+                    "access": "read", "saved_access": "read"}
+    assert "title" not in read
+    assert p.facts[AS_ASKED]["storage node titles"] == {"docs": "My notes"}
+    assert _packet(app, "test", tid).digest == p.digest
+    wf = app.get("/api/workflows/flow").json()["workflow"]  # repointed (an owner's save: approved)
+    for node in wf["nodes"]:
+        if node["id"] == "st":
+            node["config"]["path"] = str(second)
+    assert app.put("/api/workflows/flow", json=wf).status_code == 200
+    again = _packet(app, "test", tid)
+    assert again.facts["reads_your_folders"][0]["path"] == str(second.resolve())
+    assert again.digest != p.digest
+
+
+def test_the_packet_says_how_earlier_reviews_ended(app):
+    _flow(app, code="result = 1")
+    pid = _submit(app, "code", {"kind": "code", "case": CASE, "node_id": "py"})
+    state = app.app.state
+
+    async def build():
+        review = await state.run_store.review_add("proposal", pid, "flow")
+        return await build_packet(review, proposals=state.proposals, run_store=state.run_store,
+                                  manager=state.run_manager, tester=state.tester, workflows=state.workflow_store,
+                                  escalations=state.escalations, earlier={"rejected": 2, "passed": 1})
+
+    lines = app.portal.call(build).text().split("\n")
+    line = "earlier reviews of this workflow since the dogs went out: 2 rejected, 1 passed"
+    assert lines.index(line) == lines.index("WHAT TEAMAI KNOWS") + 1
+
+
+def test_a_write_digest_follows_the_live_node_type(app):
+    run_id, aid = _write_run(app)
+    p = _packet(app, "write", aid)
+    registry = app.app.state.registry
+    try:
+        registry.get("other_write")
+    except KeyError:
+        registry.register(type("OtherWrite", (type(_quoted_type()),), {"name": "other_write"})())
+    live = app.app.state.run_manager.live_run(run_id)
+    [node] = [x for x in live.workflow.nodes if x.id == "w"]
+    node.type = "other_write"  # as a live apply that swapped the node would leave it
+    try:
+        swapped = _packet(app, "write", aid)
+    finally:
+        node.type = "quoted_write"
+    assert swapped.digest != p.digest
+    assert _packet(app, "write", aid).digest == p.digest
+
+
+def test_a_write_packet_reads_only_its_request_event(app, monkeypatch):
+    _, aid = _write_run(app)
+
+    async def everything(*a, **kw):
+        raise AssertionError("every event of the run was loaded")
+
+    monkeypatch.setattr(app.app.state.run_store, "events", everything)
+    assert _packet(app, "write", aid).facts["price"]["cost_usd"] == 1.25

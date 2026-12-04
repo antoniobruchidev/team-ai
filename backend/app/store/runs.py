@@ -743,6 +743,15 @@ class RunStore:
             return await cur.fetchone() is not None
 
     @_serialized
+    async def applied_since(self, run_id: str, after_seq: int) -> bool:
+        """Whether a `workflow_applied` event (a live apply) came after the event `after_seq`."""
+        async with self.db.execute(
+            "SELECT 1 FROM events WHERE run_id = ? AND seq > ? AND type = 'workflow_applied' LIMIT 1",
+            (run_id, after_seq),
+        ) as cur:
+            return await cur.fetchone() is not None
+
+    @_serialized
     async def set_status(
         self, run_id: str, status: RunStatus, goal_result: Any = None, stop_reason: str | None = None,
     ) -> None:
@@ -1346,6 +1355,17 @@ class RunStore:
             " ORDER BY e.id LIMIT ?", (before, limit)
         ) as cur:
             return [dict(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def review_endings(self, slug: str, since: float) -> dict[str, int]:
+        """How many reviews of this workflow created at or after `since` ended rejected, and how many
+        passed: {"rejected": n, "passed": m}. One bounded aggregate."""
+        async with self.db.execute(
+            "SELECT state, COUNT(*) AS n FROM reviews WHERE workflow_slug = ? AND created >= ?"
+            " AND state IN ('rejected', 'passed') GROUP BY state", (slug, since),
+        ) as cur:
+            counts = {r["state"]: r["n"] for r in await cur.fetchall()}
+        return {"rejected": counts.get("rejected", 0), "passed": counts.get("passed", 0)}
 
     @_serialized
     async def reviews_open(self) -> list[dict]:
