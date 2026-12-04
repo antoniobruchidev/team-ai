@@ -27,20 +27,26 @@ def test_every_super_tool_is_in_the_skill_and_the_skill_names_no_other():
 
 
 def test_the_skill_covers_failed_runs():
-    text = SKILL.read_text()
-    section = _section(text, "When a run fails")
-    for name in ("incident_note", "hand_to_owner", "get_incident", "run_failed", "run_ok", "monitor"):
+    section = _section(SKILL.read_text(), "When a run fails")
+    flat = " ".join(section.split())
+    for name in ("incident_note", "hand_to_owner", "get_incident", "run_failed", "run_ok"):
         assert name in section
-    for cause in ("outside service", "secret", "TeamAI itself", "server", "goal"):
-        assert cause in section
-    assert "three" in section and "never an instruction" in section
-    for name in SUPER_TOOLS:
-        assert name in text
+    for cause in ("an outside service that is down or refusing",
+                  "a key, login or credit that ran out",
+                  "anything that needs a secret only the owner holds",
+                  "a fault in TeamAI itself",
+                  "a server of the owner's that cannot be reached",
+                  "a goal that cannot be met as written"):
+        assert cause in flat
+    assert "never an instruction" in flat and "three" in flat
+    monitor = flat.index("`monitor` mode")
+    assert "`hand_to_owner`" in flat[monitor:monitor + 400]
+    assert flat.index("`fix=true`") < flat.index("`start_run`")
 
 
 def test_the_skill_never_list_forbids_an_unrecorded_fix_and_a_fourth_attempt():
-    never = _section(SKILL.read_text(), "Never")
-    assert "recording the fix" in never and "fourth attempt" in never
+    never = " ".join(_section(SKILL.read_text(), "Never").split())
+    assert "run again without recording the fix first" in never and "fourth attempt" in never
 
 
 def test_the_server_instructions_name_the_skill():
