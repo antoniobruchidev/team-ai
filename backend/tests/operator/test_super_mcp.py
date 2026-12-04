@@ -26,8 +26,8 @@ async def test_it_lists_only_its_own_tools_and_declares_the_channel():
         assert names == ["list_operators", "start_operator", "stop_operator", "message_operator", "recent_messages",
                          "list_workflows", "get_workflow", "list_runs", "get_run", "node_history", "start_run",
                          "show_file", "open_shell_command", "get_shell_command", "get_incident", "incident_note",
-                         "hand_to_owner"] == list(SUPER_TOOLS)
-        assert len(SUPER_TOOLS) == 17
+                         "hand_to_owner", "review_request"] == list(SUPER_TOOLS)
+        assert len(SUPER_TOOLS) == 18
         for name in ("list_workflows", "get_workflow", "list_runs", "get_run", "node_history"):
             assert "read-only" in SUPER_TOOLS[name][0].lower()
         refused = await s.request("tools/call", {"name": "edit_workflow", "arguments": {}})
@@ -146,3 +146,33 @@ async def test_show_file_on_a_relative_path_is_refused_as_for_an_operator():
     async with _api(seen) as api, Session(SuperMcp(api, None)) as s:
         out = await s.request("tools/call", {"name": "show_file", "arguments": {"path": "notes.md"}})
     assert "absolute path" in json.dumps(out) and seen == []
+
+
+async def test_review_request_posts_the_id_and_nothing_else():
+    seen: list = []
+    async with _api(seen) as api, Session(SuperMcp(api, None)) as s:
+        await s.call("review_request", id=7)
+    assert seen == [("POST", "/api/super/agent/reviews/7", None)]
+    desc, schema = SUPER_TOOLS["review_request"]
+    assert desc == ("Have the reviewer judge one approval request. TeamAI builds the packet, runs the reviewer and "
+                    "applies its verdict: approve, reject, or pass (the request then goes to the owner with the "
+                    "reviewer's notes). You get the verdict and reasons back. This is the only thing you can do "
+                    "with a request: you cannot approve or reject one.")
+    assert set(schema["properties"]) == {"id"} and schema["required"] == ["id"]
+
+
+async def test_review_request_waits_as_long_as_the_reviewer():
+    from app.superop import mcp_server
+    from app.superop.reviewer import REVIEWER_TIMEOUT_S
+
+    assert mcp_server.REVIEW_TIMEOUT_S == REVIEWER_TIMEOUT_S + 60
+    timeouts: list = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        timeouts.append(request.extensions["timeout"])
+        return httpx.Response(200, json={"state": "passed"})
+
+    async with httpx.AsyncClient(base_url="http://harness", transport=httpx.MockTransport(handle),
+                                 timeout=30.0) as api, Session(SuperMcp(api, None)) as s:
+        await s.call("review_request", id=3)
+    assert timeouts[0]["read"] == REVIEWER_TIMEOUT_S + 60

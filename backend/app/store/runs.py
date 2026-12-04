@@ -1302,6 +1302,27 @@ class RunStore:
         return self._review(row)
 
     @_serialized
+    async def review_move(self, id: int, from_state: str, to_state: str, **fields: Any) -> bool:
+        """Compare-and-set: the review goes from `from_state` to `to_state` (with `fields`) in one
+        UPDATE; False, and nothing changed, when it is not in `from_state` (or does not exist)."""
+        unknown = set(fields) - (self._REVIEW_FIELDS - {"state"})
+        if unknown:
+            raise ValueError(f"unknown review fields: {sorted(unknown)}")
+        for state in (from_state, to_state):
+            if state not in REVIEW_STATES:
+                raise ValueError(f"unknown review state: {state!r}")
+        for key in ("reasons", "flags"):
+            if key in fields:
+                fields[key] = json.dumps(fields[key] or [])
+        sets = {"state": to_state, **fields}
+        cur = await self.db.execute(
+            f"UPDATE reviews SET {', '.join(f'{k} = ?' for k in sets)} WHERE id = ? AND state = ?",
+            (*sets.values(), id, from_state),
+        )
+        await self.db.commit()
+        return cur.rowcount == 1
+
+    @_serialized
     async def reviews_open(self) -> list[dict]:
         async with self.db.execute(
             "SELECT * FROM reviews WHERE state IN ('waiting', 'reviewing') ORDER BY id"

@@ -9,6 +9,8 @@ import pytest
 from app.config import Settings
 from app.engine.events import RunEvent
 from app.engine.graph import Node, Workflow
+from app.engine.runner import RunNotLive
+from app.library.proposals import ProposalDecided
 from app.operator.escalation import EscalationService
 from app.store.runs import RunStore
 from app.store.workflows import WorkflowStore
@@ -81,14 +83,46 @@ class FakeCatalog:
 
 
 class FakeTester:
-    """What a stored test asks of the owner, as Tester._asked answers it."""
+    """What a stored test asks of the owner, as Tester._asked answers it; `decide` as Tester.decide does."""
 
     def __init__(self):
         self.need = None
         self.services = FakeCatalog({"ollama"})
+        self.calls = []
 
     def _asked(self, slug, request):
         return None, self.need, "text"
+
+    async def decide(self, id, approved, via):
+        self.calls.append({"id": id, "approved": approved, "via": via})
+        row = await self.store.test_get(id)
+        if row is None or row["status"] != "waiting":
+            return False
+        await self.store.test_update(id, status="running" if approved else "rejected", via=via)
+        await self.esc.close_ref("test", id, via)
+        return True
+
+
+class FakeProposals:
+    """ProposalService.decide as far as a review sees it: single winner, closes the page."""
+
+    def __init__(self):
+        self.extra_kinds = {"deploy": object(), "update": object()}
+        self.calls = []
+        self.answer = None  # a dict returned instead of deciding
+        self.raises = None
+
+    async def decide(self, id, approved, reason, via, *, versions=None, **kw):
+        self.calls.append({"id": id, "approved": approved, "reason": reason, "via": via, "versions": versions})
+        if self.raises is not None:
+            raise self.raises
+        if self.answer is not None:
+            return {"id": id, **self.answer}
+        status = "approved" if approved else "rejected"
+        if not await self.store.proposal_decide(id, status, reason=reason, error=None, via=via, result=None):
+            raise ProposalDecided(id)
+        await self.esc.close_ref("proposal", id, via)
+        return await self.store.proposal_get(id)
 
 
 TEST_BODY = {"target": {"library": {"name": "x", "version": 1}}, "expected": {"out": {"present": True}}}
@@ -99,9 +133,20 @@ class FakeManager:
         self.lives = {}
         self.catalog = SimpleNamespace(find=lambda provider, model: None)
         self.services = None
+        self.calls = []
 
     def live_run(self, run_id):
         return self.lives.get(run_id)
+
+    async def decide_write(self, run_id, approval_id, approved, reason, via):
+        """As RunManager.decide_write: KeyError when not pending; the page is closed later, by the gate."""
+        self.calls.append({"run_id": run_id, "id": approval_id, "approved": approved, "reason": reason, "via": via})
+        if run_id not in self.lives:
+            raise RunNotLive(run_id)
+        row = await self.store.write_approval_get(approval_id)
+        if row is None or row["status"] != "pending":
+            raise KeyError(approval_id)
+        await self.store.write_approval_decide(approval_id, approved, reason, via)
 
 
 async def noop_event(run_id, type_, payload):
@@ -161,9 +206,12 @@ def settings(tmp_path):
                     super_claude=tmp_path / "bin" / "claude")
 
 
-def make_reviews(store, superop, esc, manager, settings, clock, tester=None):
-    proposals = SimpleNamespace(extra_kinds={"deploy": object(), "update": object()})
-    r = Reviews(store, superop, esc, proposals, manager, tester or FakeTester(), esc.workflow_store, settings,
+def make_reviews(store, superop, esc, manager, settings, clock, tester=None, proposals=None):
+    proposals = proposals or FakeProposals()
+    tester = tester or FakeTester()
+    for fake in (proposals, manager, tester):
+        fake.store, fake.esc = store, esc
+    r = Reviews(store, superop, esc, proposals, manager, tester, esc.workflow_store, settings,
                 clock=clock)
     esc.take = r.take
     return r
@@ -933,3 +981,520 @@ async def test_stopping_the_super_operator_returns_a_waiting_review_without_a_se
     assert r["state"] == "returned" and r["note"] == "the super-operator stopped"
     assert not await held(store, page)
     await reviews.close(grace_s=0)
+
+
+# -- review_request: running the review and applying its verdict -----------
+
+from app.superop.packet import PacketError  # noqa: E402
+from app.superop.reviewer import Verdict  # noqa: E402
+
+GOOD = ["it does only what the workflow's goal asks"]
+FLAGS = [{"id": 1, "rule": "network", "where": "code", "line": 2, "text": "httpx.get(URL)"}]
+
+
+def packet(digest="d1", versions=None, cut=False):
+    return SimpleNamespace(digest=digest, versions=versions, flags=FLAGS, cut=cut)
+
+
+@pytest.fixture
+def reviewer(monkeypatch):
+    """The reviewer and the packet, patched: `verdict` is what it answers, `before` runs first,
+    `packets` are what the two builds return (an exception is raised)."""
+    st = SimpleNamespace(verdict=Verdict("approve", GOOD, "", "m-test", 0.02, "d1"), before=None, seen=[],
+                         packets=[], built=0)
+
+    async def fake_review(p, *, settings):
+        st.seen.append(p)
+        if st.before is not None:
+            await st.before()
+        return st.verdict
+
+    async def fake_build(review, **kw):
+        st.built += 1
+        p = st.packets.pop(0) if st.packets else packet(versions={"shout": 2})
+        if isinstance(p, Exception):
+            raise p
+        return p
+
+    monkeypatch.setattr(reviews_mod, "review", fake_review)
+    monkeypatch.setattr(reviews_mod, "build_packet", fake_build)
+    return st
+
+
+def verdict(word, reasons=GOOD, note="", digest="d1"):
+    return Verdict(word, list(reasons), note, "m-test", 0.02, digest)
+
+
+async def request(kind, store, esc, manager):
+    """A held request of `kind` and its review."""
+    if kind == "proposal":
+        ref, page = await proposal(store, esc)
+    elif kind == "write":
+        ref, page = await write(store, esc, manager)
+    else:
+        ref, page = await a_test(store, esc)
+    review = await store.review_for(kind, ref)
+    assert review["state"] == "waiting" and await held(store, page)
+    return ref, page, review["id"]
+
+
+def calls(reviews, kind):
+    return {"proposal": reviews.proposals, "write": reviews.manager, "test": reviews.tester}[kind].calls
+
+
+async def closed(store, page):
+    return (await store.esc_get(page))["acked_at"] is not None
+
+
+@pytest.mark.parametrize("kind", ["proposal", "write", "test"])
+async def test_approve_decides_with_via_super(reviews, store, esc, manager, tg, reviewer, kind):
+    await reviews.turn_on()
+    ref, page, rid = await request(kind, store, esc, manager)
+    out = await reviews.run(rid)
+    assert out["state"] == "approved" and out["verdict"] == "approve" and out["reasons"] == GOOD
+    assert out["flags"] == FLAGS and out["model"] == "m-test" and out["cost"] == 0.02 and out["decided"]
+    [call] = calls(reviews, kind)
+    assert call["id"] == ref and call["approved"] is True and call["via"] == "super"
+    if kind == "proposal":
+        assert call["versions"] == {"shout": 2}
+    # the held page ends closed, never sent
+    assert await closed(store, page)
+    assert (await store.esc_get(page))["sends"] == 0
+    await esc.tick()
+    assert tg.pages() == []
+
+
+async def test_reject_carries_the_reasons_to_the_requester(reviews, store, esc, manager, tg, reviewer):
+    await reviews.turn_on()
+    reviewer.verdict = verdict("reject", ["it reads the owner's home", "x" * 600])
+    ref, page, rid = await request("proposal", store, esc, manager)
+    out = await reviews.run(rid)
+    assert out["state"] == "rejected" and out["reasons"][0] == "it reads the owner's home"
+    [call] = reviews.proposals.calls
+    assert call["approved"] is False and call["via"] == "super"
+    assert call["reason"].startswith("Rejected by the reviewer: it reads the owner's home; xxx")
+    assert len(call["reason"]) == 500
+    assert await closed(store, page)
+    await esc.tick()
+    assert tg.pages() == []
+
+    # a write's reason too
+    reviewer.verdict = verdict("reject", ["it mails a stranger"])
+    ref, page, rid = await request("write", store, esc, manager)
+    assert (await reviews.run(rid))["state"] == "rejected"
+    assert reviews.manager.calls[-1]["reason"] == "Rejected by the reviewer: it mails a stranger"
+    assert await closed(store, page)
+
+
+async def test_pass_releases_the_page_with_the_notes(reviews, store, esc, manager, tg, reviewer):
+    await reviews.turn_on()
+    reviewer.verdict = verdict("pass", ["it is unclear what the site serves", "ask the owner"])
+    ref, page, rid = await request("test", store, esc, manager)
+    out = await reviews.run(rid)
+    assert out["state"] == "passed" and out["verdict"] == "pass"
+    assert out["note"] == "pass. it is unclear what the site serves; ask the owner"
+    assert reviews.tester.calls == []
+    [sent] = tg.pages()
+    assert sent["text"].startswith("[flow] Reviewer: pass. it is unclear what the site serves; ask the owner test?")
+    assert not await held(store, page) and not await closed(store, page)
+
+
+async def test_a_long_pass_note_is_cut(reviews, store, esc, manager, reviewer):
+    await reviews.turn_on()
+    reviewer.verdict = verdict("pass", ["y" * 500, "z" * 500])
+    _, _, rid = await request("test", store, esc, manager)
+    assert len((await reviews.run(rid))["note"]) == 600
+
+
+async def test_an_approve_of_a_cut_packet_reaches_the_owner(reviews, store, esc, manager, tg, reviewer):
+    # the reviewer turns it into pass (its note says why); that pass reaches the owner
+    await reviews.turn_on()
+    reviewer.packets = [packet(cut=True), packet(cut=True)]
+    reviewer.verdict = verdict("pass", GOOD, note="the packet was too long to review whole")
+    _, page, rid = await request("proposal", store, esc, manager)
+    out = await reviews.run(rid)
+    assert out["state"] == "passed" and reviews.proposals.calls == []
+    assert "the packet was too long to review whole" in out["note"]
+    assert "Reviewer: pass. the packet was too long to review whole" in tg.pages()[0]["text"]
+
+
+async def test_the_owner_decided_first_drops_the_verdict(reviews, store, esc, manager, tg, reviewer):
+    await reviews.turn_on()
+    ref, page, rid = await request("proposal", store, esc, manager)
+
+    async def owner():
+        await store.proposal_decide(ref, "approved", reason=None, error=None, via="owner", result=None)
+        await esc.close_ref("proposal", ref, "owner")
+
+    reviewer.before = owner
+    out = await reviews.run(rid)
+    assert out["state"] == "owner" and reviews.proposals.calls == []
+    assert out["verdict"] == "approve" and out["reasons"] == GOOD  # kept for the record
+    await esc.tick()
+    assert tg.pages() == []
+
+
+@pytest.mark.parametrize("kind", ["proposal", "write", "test"])
+async def test_the_owner_winning_the_decide_itself_is_owner(reviews, store, esc, manager, tg, reviewer, monkeypatch,
+                                                           kind):
+    """The owner decides between the re-check and the decide: the decide's own refusal means owner."""
+    await reviews.turn_on()
+    ref, page, rid = await request(kind, store, esc, manager)
+    real = reviews._still
+
+    async def then_owner(review, *a, **kw):
+        out = await real(review, *a, **kw)
+        if reviewer.seen:  # the re-check after the review: the owner taps now
+            if kind == "proposal":
+                await store.proposal_decide(ref, "rejected", reason=None, error=None, via="owner", result=None)
+            elif kind == "write":
+                await store.write_approval_decide(ref, False, None, "owner")
+            else:
+                await store.test_update(ref, status="rejected", via="owner")
+            await esc.close_ref(kind, ref, "owner")
+        return out
+
+    monkeypatch.setattr(reviews, "_still", then_owner)
+    out = await reviews.run(rid)
+    assert out["state"] == "owner" and len(calls(reviews, kind)) == 1
+    await esc.tick()
+    assert tg.pages() == []
+
+
+async def test_a_write_whose_run_ended_is_owner(reviews, store, esc, manager, reviewer, monkeypatch):
+    await reviews.turn_on()
+    ref, page, rid = await request("write", store, esc, manager)
+    monkeypatch.setattr(reviews, "_still", _no_check)
+    manager.lives.clear()
+    assert (await reviews.run(rid))["state"] == "owner"
+
+
+async def _no_check(review, *a, **kw):
+    return None
+
+
+async def test_the_switch_off_mid_review_applies_nothing(reviews, store, esc, manager, sup, tg, reviewer):
+    await reviews.turn_on()
+    ref, page, rid = await request("proposal", store, esc, manager)
+
+    async def stop():
+        sup.running = False
+
+    reviewer.before = stop
+    out = await reviews.run(rid)
+    assert out["state"] == "returned" and out["note"] == "dogs are back in"
+    assert reviews.proposals.calls == [] and out["verdict"] == "approve"
+    assert not await held(store, page)
+    assert "Reviewer: dogs are back in" in tg.pages()[0]["text"]
+
+
+async def test_a_paid_write_now_over_budget_goes_to_the_owner(reviews, store, esc, manager, tg, reviewer):
+    await reviews.turn_on()
+    ref, page = await write(store, esc, manager, node_type="paid", price=1.0, budget=5.0)
+    rid = (await store.review_for("write", ref))["id"]
+    live = next(iter(manager.lives.values()))
+
+    async def spend():
+        live.cost = 4.5
+
+    reviewer.before = spend
+    out = await reviews.run(rid)
+    assert out["state"] == "returned" and manager.calls == []
+    assert out["note"] == reviews_mod.NOT_ELIGIBLE
+    assert not await held(store, page) and tg.pages()
+
+
+@pytest.mark.parametrize("answer, raises, said", [
+    ({"status": "pending", "not_applied": "the numbers changed"}, None, "the numbers changed"),
+    ({"status": "failed", "error": "pip broke"}, None, "pip broke"),
+    ({"status": "rejected", "reason": "service have no longer exists"}, None, "service have no longer exists"),
+    (None, RuntimeError("boom"), "boom"),
+])
+async def test_an_approve_that_fails_to_apply_goes_to_the_owner(reviews, store, esc, manager, tg, reviewer,
+                                                                answer, raises, said):
+    await reviews.turn_on()
+    reviews.proposals.answer, reviews.proposals.raises = answer, raises
+    ref, page, rid = await request("proposal", store, esc, manager)
+    out = await reviews.run(rid)
+    assert out["state"] == "passed" and out["verdict"] == "approve"
+    assert out["note"].startswith("approved by the reviewer but not applied: ") and said in out["note"]
+    assert not await held(store, page)
+    assert tg.pages()[0]["text"].startswith("[flow] Reviewer: approved by the reviewer but not applied")
+
+
+async def test_a_second_run_of_the_same_review_is_refused(reviews, store, esc, manager, reviewer):
+    await reviews.turn_on()
+    _, _, rid = await request("test", store, esc, manager)
+    await reviews.run(rid)
+    with pytest.raises(ValueError, match="This request is not waiting for a review."):
+        await reviews.run(rid)
+    with pytest.raises(LookupError):
+        await reviews.run(rid + 100)
+    assert len(reviews.tester.calls) == 1
+
+
+async def test_two_reviews_do_not_run_at_once(reviews, store, esc, manager, reviewer):
+    await reviews.turn_on()
+    _, _, a = await request("test", store, esc, manager)
+    _, _, b = await request("proposal", store, esc, manager)
+    running, most = 0, 0
+
+    async def slow():
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.2)
+        running -= 1
+
+    reviewer.before = slow
+    one, two = await asyncio.gather(reviews.run(a), reviews.run(b))
+    assert most == 1 and one["state"] == two["state"] == "approved"
+
+
+async def test_the_same_review_twice_at_once_runs_once(reviews, store, esc, manager, reviewer):
+    await reviews.turn_on()
+    _, _, rid = await request("test", store, esc, manager)
+    out = await asyncio.gather(reviews.run(rid), reviews.run(rid), return_exceptions=True)
+    assert sorted(type(o).__name__ for o in out) == ["ValueError", "dict"]
+    assert len(reviews.tester.calls) == 1
+
+
+async def test_the_switch_off_before_the_review_starts_returns_it(reviews, store, esc, manager, sup, tg, reviewer):
+    await reviews.turn_on()
+    _, page, rid = await request("test", store, esc, manager)
+    sup.running = False
+    out = await reviews.run(rid)
+    assert out["state"] == "returned" and reviewer.seen == [] and reviewer.built == 0
+    assert not await held(store, page)
+
+
+async def test_a_request_decided_before_the_review_starts_is_owner(reviews, store, esc, manager, reviewer):
+    await reviews.turn_on()
+    ref, _, rid = await request("test", store, esc, manager)
+    await store.test_update(ref, status="rejected", via="owner")
+    out = await reviews.run(rid)
+    assert out["state"] == "owner" and reviewer.seen == [] and reviews.tester.calls == []
+
+
+async def _running(reviewer):
+    """The reviewer sleeps until cancelled; returns (started, cancelled) events."""
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def hang():
+        started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    reviewer.before = hang
+    return started, cancelled
+
+
+async def test_tick_returning_it_mid_review_cancels_the_reviewer_and_applies_nothing(reviews, store, esc, manager,
+                                                                                    clock, reviewer):
+    await reviews.turn_on()
+    _, page, rid = await request("proposal", store, esc, manager)
+    started, cancelled = await _running(reviewer)
+    task = asyncio.create_task(reviews.run(rid))
+    await asyncio.wait_for(started.wait(), 2)
+    clock.t += REVIEWING_MAX_S + 1
+    await reviews.tick()
+    out = await asyncio.wait_for(task, 2)
+    assert cancelled.is_set()
+    assert out["state"] == "returned" and out["note"] == "the review took too long"
+    assert reviews.proposals.calls == [] and not await held(store, page)
+
+
+async def test_the_switch_going_off_mid_review_cancels_the_reviewer(reviews, store, esc, manager, reviewer):
+    await reviews.turn_on()
+    _, page, rid = await request("write", store, esc, manager)
+    started, cancelled = await _running(reviewer)
+    task = asyncio.create_task(reviews.run(rid))
+    await asyncio.wait_for(started.wait(), 2)
+    await asyncio.wait_for(reviews.turn_off("dogs are back in"), 2)
+    out = await asyncio.wait_for(task, 2)
+    assert cancelled.is_set() and out["state"] == "returned" and manager.calls == []
+    assert not await held(store, page)
+
+
+async def test_close_cancels_a_running_reviewer(reviews, store, esc, manager, reviewer):
+    await reviews.turn_on()
+    _, page, rid = await request("test", store, esc, manager)
+    started, cancelled = await _running(reviewer)
+    task = asyncio.create_task(reviews.run(rid))
+    await asyncio.wait_for(started.wait(), 2)
+    await asyncio.wait_for(reviews.close(), 3)
+    out = await asyncio.wait_for(task, 2)
+    assert cancelled.is_set() and out["state"] == "passed" and reviews.tester.calls == []
+    assert not await held(store, page)
+
+
+async def test_the_digest_changing_meanwhile_passes_it(reviews, store, esc, manager, tg, reviewer):
+    await reviews.turn_on()
+    reviewer.packets = [packet("d1"), packet("d2")]
+    _, page, rid = await request("proposal", store, esc, manager)
+    out = await reviews.run(rid)
+    assert out["state"] == "passed" and out["note"] == "the request changed while it was reviewed"
+    assert reviews.proposals.calls == [] and reviewer.built == 2
+    assert "Reviewer: the request changed while it was reviewed" in tg.pages()[0]["text"]
+
+
+@pytest.mark.parametrize("first", [True, False])
+async def test_a_packet_that_cannot_be_built_passes_it(reviews, store, esc, manager, tg, reviewer, first):
+    await reviews.turn_on()
+    err = PacketError("the request could not be read: KeyError: 'x'")
+    reviewer.packets = [err] if first else [packet(), PacketError("proposal 1 no longer reads " + "w" * 300)]
+    _, page, rid = await request("proposal", store, esc, manager)
+    out = await reviews.run(rid)
+    assert out["state"] == "passed" and reviews.proposals.calls == []
+    assert out["note"].startswith("the request could not be read: ") and len(out["note"]) <= 200
+    assert out["note"].count("the request could not be read") == 1
+    assert (reviewer.seen == []) is first
+    assert not await held(store, page) and tg.pages()
+
+
+async def test_any_failure_in_the_reviewer_call_passes_it(reviews, store, esc, manager, tg, reviewer):
+    await reviews.turn_on()
+
+    async def boom():
+        raise RuntimeError("unexpected")
+
+    reviewer.before = boom
+    _, page, rid = await request("test", store, esc, manager)
+    out = await reviews.run(rid)
+    assert out["state"] == "passed" and out["note"] == "the review failed: RuntimeError"
+    assert reviews.tester.calls == [] and not await held(store, page)
+    await esc.tick()
+    assert "Reviewer: the review failed: RuntimeError" in tg.pages()[0]["text"]
+
+
+async def test_a_store_failure_while_deciding_passes_it(reviews, store, esc, manager, tg, reviewer, monkeypatch):
+    await reviews.turn_on()
+    _, page, rid = await request("write", store, esc, manager)
+
+    async def broken(*a, **kw):
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(store, "write_approval_get", broken)
+    monkeypatch.setattr(reviews, "_still", _no_check)
+    out = await reviews.run(rid)
+    assert out["state"] == "passed" and out["note"] == "approved by the reviewer but not applied: disk gone"
+    assert not await held(store, page) and manager.calls == []
+
+
+async def test_any_failure_once_reviewing_passes_it(reviews, store, esc, manager, tg, reviewer, monkeypatch):
+    await reviews.turn_on()
+    _, page, rid = await request("proposal", store, esc, manager)
+
+    async def broken(*a, **kw):
+        raise KeyError("surprise")
+
+    monkeypatch.setattr(reviews, "_apply", broken)
+    out = await reviews.run(rid)  # not raised: a KeyError inside is not "unknown review"
+    assert out["state"] == "passed" and out["note"] == "the review failed: KeyError"
+    assert not await held(store, page)
+
+
+async def test_take_is_not_blocked_while_a_review_runs(reviews, store, esc, manager, reviewer):
+    await reviews.turn_on()
+    _, _, rid = await request("test", store, esc, manager)
+    started = asyncio.Event()
+
+    async def two_seconds():
+        started.set()
+        await asyncio.sleep(2)
+
+    reviewer.before = two_seconds
+    task = asyncio.create_task(reviews.run(rid))
+    await asyncio.wait_for(started.wait(), 2)
+    t0 = time.monotonic()
+    tid, page = await asyncio.wait_for(a_test(store, esc), 1.0)
+    assert time.monotonic() - t0 < 1.0 and await held(store, page)
+    await asyncio.wait_for(reviews.tick(), 1.0)
+    await task
+
+
+async def test_the_caller_going_away_does_not_cancel_the_review(reviews, store, esc, manager, reviewer):
+    from app.api.superop import agent_review
+
+    await reviews.turn_on()
+    _, page, rid = await request("test", store, esc, manager)
+    started = asyncio.Event()
+
+    async def a_while():
+        started.set()
+        await asyncio.sleep(0.3)
+
+    reviewer.before = a_while
+    req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(reviews=reviews)))
+    call = asyncio.create_task(agent_review(rid, req))
+    await asyncio.wait_for(started.wait(), 2)
+    call.cancel()  # the HTTP client dropped the connection
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    [run] = list(reviews._runs)
+    await asyncio.wait_for(asyncio.shield(run), 10)
+    assert (await store.review_get(rid))["state"] == "approved" and len(reviews.tester.calls) == 1
+    assert await closed(store, page)
+
+
+# -- end to end: a real sites proposal, a fake claude ------------------------
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.main import create_app  # noqa: E402
+
+APPROVING_CLAUDE = """\
+import json, re, sys
+packet = sys.stdin.read()
+ids = sorted({int(i) for i in re.findall(r"^flag (\\d+): ", packet, re.M)})
+out = {"verdict": "approve", "reasons": ["it adds one site to a service the workflow already uses"],
+       "flags": [{"id": i, "explanation": "this is the provider's own image host, which the goal needs"} for i in ids]}
+print(json.dumps({"type": "result", "is_error": False, "result": "", "structured_output": out,
+                  "total_cost_usd": 0.01, "model": "fake-model"}))
+"""
+
+
+def test_a_real_sites_proposal_is_approved_end_to_end(tmp_path, monkeypatch):
+    import stat
+    import sys
+
+    fake = tmp_path / "bin" / "claude"
+    fake.parent.mkdir()
+    fake.write_text(f"#!{sys.executable}\n" + APPROVING_CLAUDE)
+    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    s = Settings(workflows_dir=tmp_path / "wf", data_dir=tmp_path / "data", env_file=tmp_path / ".env",
+                 tokens_dir=tmp_path / "tokens", local_models_yaml=tmp_path / "local-models.yaml",
+                 local_services_yaml=tmp_path / "local-services.yaml", tickets_dir=tmp_path / "tickets",
+                 claude_sessions_dir=tmp_path / "sessions", operator_hosts=["127.0.0.1", "::1", "testclient"],
+                 super_claude=fake)
+    with TestClient(create_app(s)) as c:
+        c.headers["Authorization"] = f"Bearer {c.app.state.tokens.owner_token()}"
+        state = c.app.state
+        assert c.post("/api/workflows", json={"name": "Flow"}).json()["slug"] == "flow"
+        state.service_store.add_if_missing("have", {"title": "Have", "charge": "hour", "price": 2.0,
+                                                    "sites": ["api.example.com"]})
+        monkeypatch.setattr(state.superop, "is_running", lambda: True)
+        c.portal.call(state.reviews.turn_on)
+        pid = c.portal.call(state.proposals.submit, "flow", "sites",
+                            {"service": "have", "sites": ["api.example.com", "cdn.example.com"],
+                             "reason": "images"})["id"]
+        review = c.portal.call(state.run_store.review_for, "proposal", pid)
+        assert review is not None and review["state"] == "waiting"
+        out = c.portal.call(state.reviews.run, review["id"])
+        assert out["state"] == "approved", out
+        assert out["model"] == "fake-model" and out["cost"] == 0.01
+        row = c.portal.call(state.run_store.proposal_get, pid)
+        assert row["status"] == "approved" and row["via"] == "super"
+        assert "cdn.example.com" in state.proposals.services.find("have").sites
+
+        async def pages():
+            async with state.run_store.db.execute(
+                    "SELECT * FROM escalations WHERE kind = 'proposal' AND ref = ?", (pid,)) as cur:
+                return [dict(x) for x in await cur.fetchall()]
+
+        rows = c.portal.call(pages)
+        assert rows and all(p["acked_at"] is not None and p["sends"] == 0 and p["last_error"] is None
+                            for p in rows)

@@ -19,7 +19,11 @@ import time
 from collections.abc import Callable
 
 from app.engine.paid import _paid
+from app.engine.runner import RunNotLive
 from app.library.node_tests import TestRequest
+from app.library.proposals import ProposalDecided, ProposalNotFound
+from app.superop.packet import PacketError, build_packet
+from app.superop.reviewer import review
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +41,18 @@ RESTARTED = "TeamAI restarted"
 NOT_HELD = "it could not be held for review"
 UNDECIDED = ("waiting", "reviewing")
 
+NOT_WAITING = "This request is not waiting for a review."
+OWNER_FIRST = "the owner decided first"
+NOT_ELIGIBLE ="it no longer qualifies for a review (its workflow, mode or budget changed)"
+CHANGED = "the request changed while it was reviewed"
+UNREADABLE = "the request could not be read: "
+NOT_APPLIED = "approved by the reviewer but not applied: "
+NOT_REJECTED = "rejected by the reviewer but not applied: "
+FAILED = "the review failed: {error}"
+REJECTED_BY = "Rejected by the reviewer: "
+REASON_MAX = 500  # a reject's reason, as the requester reads it
+PASS_MAX = 600  # a pass's note on the row (the page clips it again)
+UNREADABLE_MAX = 200
 ON_LINE = "Dogs out: approvals in edit workflows go to the reviewer."
 NOTICE = ('Review request #{id}: a {kind} approval for workflow "{slug}" is waiting.\n'
           "Call review_request({id}). You cannot approve or reject it yourself.")
@@ -56,6 +72,12 @@ class Reviews:
         self.clock = clock
         self._flag = False
         self._background: set[asyncio.Task] = set()
+        # One review at a time; only `run` takes this lock, so take, tick, turn_off and startup never
+        # wait behind a reviewer (which may run for minutes).
+        self._run_lock = asyncio.Lock()
+        self._reviewer: asyncio.Task | None = None  # the reviewer of the review now running
+        self._reviewing_id: int | None = None
+        self._runs: set[asyncio.Task] = set()  # runs started for a caller that may go away
 
     # -- the switch ------------------------------------------------------------
 
@@ -112,7 +134,12 @@ class Reviews:
             await asyncio.gather(*list(self._background), return_exceptions=True)
 
     async def close(self, grace_s: float = 2.0) -> None:
-        """At shutdown: a bot line still going gets `grace_s`, then it is dropped."""
+        """At shutdown: a running reviewer is cancelled (its review passes to the owner), a bot line
+        still going gets `grace_s`, then it is dropped."""
+        self._cancel_reviewer()
+        runs = list(self._runs)
+        if runs:
+            await asyncio.wait(runs, timeout=grace_s)
         tasks = list(self._background)
         if tasks:
             await asyncio.wait(tasks, timeout=grace_s)
@@ -134,14 +161,24 @@ class Reviews:
         return n
 
     async def _return(self, review: dict, why: str) -> int:
-        """Its page un-held first (the timer sends it), then the review marked returned."""
+        """Its page un-held first (the timer sends it), then the review marked returned, only if it
+        is still in the state it was read in (a review that ended meanwhile keeps its ending). A
+        reviewer running for it is cancelled."""
         try:
             await self.escalations.release(review["kind"], review["ref"], why, send=False)
-            await self.run_store.review_set(review["id"], state="returned", note=why, decided=self.clock())
+            moved = await self.run_store.review_move(review["id"], review["state"], "returned", note=why,
+                                                     decided=self.clock())
         except Exception:  # noqa: BLE001 - one bad row must not keep the others from the owner
             log.exception("review %s: returning it failed", review["id"])
             return 0
-        return 1
+        if moved and review["id"] == self._reviewing_id:
+            self._cancel_reviewer()
+        return int(moved)
+
+    def _cancel_reviewer(self) -> None:
+        task = self._reviewer
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
 
     # -- which requests it takes -----------------------------------------------
 
@@ -318,6 +355,204 @@ class Reviews:
             total += price
         return total
 
+    # -- review_request: the review, and its verdict applied ---------------------
+
+    def start(self, id: int) -> asyncio.Task:
+        """`run` as a task of its own: a caller that goes away (a dropped HTTP connection) cannot
+        cancel it. Await it under asyncio.shield."""
+        task = asyncio.get_running_loop().create_task(self.run(id))
+        self._runs.add(task)
+        task.add_done_callback(self._ran)
+        return task
+
+    def _ran(self, task: asyncio.Task) -> None:
+        self._runs.discard(task)
+        if task.cancelled():
+            return
+        exc = task.exception()  # read, so a caller that left never leaves it unretrieved
+        if exc is not None and not isinstance(exc, (LookupError, ValueError)):
+            log.error("review run failed", exc_info=exc)
+
+    async def run(self, id: int) -> dict:
+        """Have the reviewer judge review `id` and apply its verdict; the review as it ends.
+        LookupError for an unknown id; ValueError(NOT_WAITING) when it is not waiting. Nothing else
+        leaves here as an exception: whatever goes wrong once it is `reviewing` passes the request
+        to the owner (a cancellation still passes it, then is raised)."""
+        async with self._run_lock:
+            rev = await self.run_store.review_get(id)
+            if rev is None:
+                raise LookupError(id)
+            if rev["state"] != "waiting" or not await self.run_store.review_move(id, "waiting", "reviewing"):
+                raise ValueError(NOT_WAITING)
+            owned = ["reviewing"]  # the state this run holds the review in; None once it has ended
+            try:
+                return await self._judge(rev, owned)
+            except BaseException as exc:
+                await asyncio.shield(self._failed(rev, owned[0], exc))
+                if not isinstance(exc, Exception):
+                    raise
+                log.exception("review %s failed", id)
+                return await self.run_store.review_get(id)
+
+    async def _failed(self, rev: dict, state: str | None, exc: BaseException) -> None:
+        """The request must not stay held: passed, its page released."""
+        if state is None:
+            return
+        name = "CancelledError" if isinstance(exc, (asyncio.CancelledError, _ReviewerStopped)) else type(exc).__name__
+        note = FAILED.format(error=name)
+        try:
+            if await self.run_store.review_move(rev["id"], state, "passed", note=note, decided=self.clock()):
+                await self.escalations.release(rev["kind"], rev["ref"], note, send=False)
+        except Exception:  # noqa: BLE001 - the timer's off path and startup release what is left
+            log.exception("review %s: could not pass it to the owner", rev["id"])
+
+    async def _judge(self, rev: dict, owned: list) -> dict:
+        id = rev["id"]
+        stop = await self._still(rev)
+        if stop is not None:
+            return await self._finish(rev, owned, *stop)
+        try:
+            packet = await self._packet(rev)
+        except PacketError as exc:
+            return await self._finish(rev, owned, "passed", _unreadable(exc))
+
+        verdict = await self._reviewed(rev, packet)
+        if verdict is None:  # its reviewer was cancelled
+            row = await self.run_store.review_get(id)
+            if row is None or row["state"] != "reviewing":
+                return row  # returned meanwhile (switch off, too long): nothing to apply
+            raise _ReviewerStopped()
+        # Kept for the record whatever happens next, without touching the state.
+        row = await self.run_store.review_set(id, verdict=verdict.verdict, reasons=verdict.reasons,
+                                              flags=packet.flags, model=verdict.model, cost=verdict.cost)
+        if row["state"] != "reviewing":
+            return row
+
+        stop = await self._still(rev)
+        if stop is not None:
+            return await self._finish(rev, owned, *stop)
+        try:
+            again = await self._packet(rev)
+        except PacketError as exc:
+            return await self._finish(rev, owned, "passed", _unreadable(exc))
+        if again.digest != verdict.digest:
+            return await self._finish(rev, owned, "passed", CHANGED)
+
+        if verdict.verdict not in ("approve", "reject"):
+            said = [verdict.note] if verdict.note and verdict.note not in verdict.reasons else []
+            return await self._finish(rev, owned, "passed", ("pass. " + "; ".join(said + verdict.reasons))[:PASS_MAX])
+        return await self._apply(rev, owned, verdict, packet)
+
+    async def _packet(self, rev: dict):
+        return await build_packet(rev, proposals=self.proposals, run_store=self.run_store, manager=self.manager,
+                                  tester=self.tester, workflows=self.workflows, escalations=self.escalations)
+
+    async def _reviewed(self, rev: dict, packet):
+        """The reviewer's verdict, or None when it was cancelled (by turn_off, tick or close). Run
+        as a task of its own so those can cancel it; its process group dies with it."""
+        task = asyncio.get_running_loop().create_task(review(packet, settings=self.settings))
+        self._reviewer, self._reviewing_id = task, rev["id"]
+        try:
+            await asyncio.wait({task})
+        finally:
+            self._reviewer = self._reviewing_id = None
+            if not task.done():  # this run itself was cancelled
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        if task.cancelled():
+            return None
+        return task.result()  # an exception here passes the request to the owner
+
+    async def _still(self, rev: dict) -> tuple[str, str] | None:
+        """None while the review may go on; else how it ends: (state, note)."""
+        if not self.on:
+            return "returned", BACK_IN
+        if not await self._pending(rev["kind"], rev["ref"]):
+            return "owner", OWNER_FIRST
+        if not await self._eligible(rev["kind"], rev["ref"], rev["slug"]):
+            return "returned", NOT_ELIGIBLE
+        return None
+
+    async def _pending(self, kind: str, ref: int) -> bool:
+        if kind == "proposal":
+            row = await self.run_store.proposal_get(ref)
+            return row is not None and row["status"] in ("pending", "failed")
+        if kind == "write":
+            row = await self.run_store.write_approval_get(ref)
+            return row is not None and row["status"] == "pending"
+        if kind == "test":
+            row = await self.run_store.test_get(ref)
+            return row is not None and row["status"] == "waiting"
+        return False
+
+    async def _finish(self, rev: dict, owned: list, state: str, note: str | None, *, release: bool = True) -> dict:
+        """End the review in `state` (only from the state this run holds it in); its page released
+        to the owner with `note` unless the request is decided."""
+        moved = await self.run_store.review_move(rev["id"], owned[0], state, note=note, decided=self.clock())
+        owned[0] = None
+        if moved and release and state != "owner":
+            try:
+                await self.escalations.release(rev["kind"], rev["ref"], note)
+            except Exception:  # noqa: BLE001
+                log.exception("review %s: its page could not be released", rev["id"])
+        return await self.run_store.review_get(rev["id"])
+
+    async def _apply(self, rev: dict, owned: list, verdict, packet) -> dict:
+        approved = verdict.verdict == "approve"
+        state = "approved" if approved else "rejected"
+        reason = None if approved else (REJECTED_BY + "; ".join(verdict.reasons))[:REASON_MAX]
+        # Claimed before the decision: from here on tick and turn_off leave this review alone.
+        if not await self.run_store.review_move(rev["id"], "reviewing", state, decided=self.clock()):
+            return await self.run_store.review_get(rev["id"])
+        owned[0] = state
+        try:
+            not_applied = await self._decide(rev, approved, reason, packet)
+        except _OwnerFirst:
+            return await self._finish(rev, owned, "owner", OWNER_FIRST)
+        except Exception as exc:  # noqa: BLE001 - not applied: the owner decides
+            log.exception("review %s: the %s could not be applied", rev["id"], verdict.verdict)
+            not_applied = " ".join((str(exc) or type(exc).__name__).split())
+        if not_applied is not None:
+            head = NOT_APPLIED if approved else NOT_REJECTED
+            return await self._finish(rev, owned, "passed", (head + not_applied)[:PASS_MAX])
+        owned[0] = None
+        return await self.run_store.review_get(rev["id"])
+
+    async def _decide(self, rev: dict, approved: bool, reason: str | None, packet) -> str | None:
+        """The decision through the owner's own decide functions, via "super". None when it took
+        effect; why not, when it did not. _OwnerFirst when the request was decided already."""
+        kind, ref = rev["kind"], rev["ref"]
+        if kind == "proposal":
+            try:
+                out = await self.proposals.decide(ref, approved, reason, "super", versions=packet.versions)
+            except (ProposalDecided, ProposalNotFound):
+                raise _OwnerFirst() from None
+            if out.get("not_applied"):  # undone, still pending
+                return str(out["not_applied"])
+            if out.get("status") != ("approved" if approved else "rejected"):  # failed, or refused for good
+                return str(out.get("error") or out.get("reason") or f"it is {out.get('status')}")
+            return None
+        if kind == "write":
+            row = await self.run_store.write_approval_get(ref)
+            if row is None:
+                raise _OwnerFirst()
+            try:
+                await self.manager.decide_write(row["run_id"], ref, approved, reason, "super")
+            except (RunNotLive, KeyError):
+                raise _OwnerFirst() from None
+            # The gate closes the page when it resumes; closed here already, so nothing re-sends it.
+            try:
+                await self.escalations.close_ref("write", ref, "super")
+            except Exception:  # noqa: BLE001 - the decision stands; the gate closes it too
+                log.exception("write approval %s: its page could not be closed", ref)
+            return None
+        if kind == "test":
+            # Tester.decide takes no reason: a rejected test reaches its Operator as "rejected".
+            if not await self.tester.decide(ref, approved, "super"):
+                raise _OwnerFirst()
+            return None
+        raise ValueError(f"no decision for a {kind} request")
+
     # -- the timer and a restart -----------------------------------------------
 
     async def tick(self) -> None:
@@ -350,6 +585,21 @@ class Reviews:
         """After a restart nothing is under review: every undecided review and held page goes to the owner."""
         await self._return_open(RESTARTED)
         await self._release_all()
+
+
+class _OwnerFirst(Exception):
+    """The decide function found the request decided already: the owner got there first."""
+
+
+class _ReviewerStopped(Exception):
+    """The reviewer was cancelled while its review was still `reviewing` (a shutdown)."""
+
+
+def _unreadable(exc: PacketError) -> str:
+    text = " ".join(str(exc).split()) or type(exc).__name__
+    if not text.startswith(UNREADABLE):
+        text = UNREADABLE + text
+    return text[:UNREADABLE_MAX]
 
 
 def _amount(x) -> bool:

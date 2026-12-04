@@ -66,7 +66,16 @@ SUPER_TOOLS: dict[str, tuple[str, dict]] = {
                       "is in monitor mode. The owner is pinged; failures there no longer wake you and your "
                       "start_run is refused until they clear it.",
                       _schema({"slug": _STR, "reason": _STR, "summary": _STR}, ("slug", "reason", "summary"))),
+    "review_request": ("Have the reviewer judge one approval request. TeamAI builds the packet, runs the reviewer "
+                       "and applies its verdict: approve, reject, or pass (the request then goes to the owner with "
+                       "the reviewer's notes). You get the verdict and reasons back. This is the only thing you can "
+                       "do with a request: you cannot approve or reject one.",
+                       _schema({"id": {"type": "integer"}}, ("id",))),
 }
+
+# review_request lasts as long as the reviewer: its REVIEWER_TIMEOUT_S (300, in app.superop.reviewer,
+# not imported here to keep this process light) plus a minute for the packet and the decision.
+REVIEW_TIMEOUT_S = 300 + 60
 
 
 class SuperMcp(HarnessMcp):
@@ -132,6 +141,9 @@ class SuperMcp(HarnessMcp):
     async def tool_hand_to_owner(self, slug: str, reason: str, summary: str):
         return await self._req("POST", f"/api/super/agent/workflows/{_p(slug)}/incident/hand",
                                json={"reason": reason, "summary": summary})
+
+    async def tool_review_request(self, id: int):
+        return await self._req("POST", f"/api/super/agent/reviews/{int(id)}", timeout=REVIEW_TIMEOUT_S)
 
     async def tool_show_file(self, path: str, title: str | None = None):
         return await self._req("POST", "/api/super/agent/files", json=await file_body(path, title))

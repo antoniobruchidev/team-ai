@@ -8,6 +8,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Added
 
+- Dogs out: with the switch on, approval requests from edit workflows are decided by a reviewer that reads the request itself. What it does not approve or reject comes to you with its notes.
 - Settings → Models: a hosted model can be marked Free. Its price is 0 and cannot be edited, and a workflow with a budget can use it.
 - The Super window lists each failing workflow with what was tried, and a Clear button for the ones handed to you.
 - A failed run wakes the super-operator. After three failed attempts on a workflow it stops, and you get a Telegram ping. It also hands the workflow to you at once, with no attempt, when the cause cannot be fixed by changing the workflow or its Operator is in monitor mode.

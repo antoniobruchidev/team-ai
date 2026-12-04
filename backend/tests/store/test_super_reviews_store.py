@@ -141,3 +141,21 @@ async def test_write_approvals_open_of_run_leaves_out_rejected_and_cancelled(sto
     other = await _run(store)
     await store.write_approval_add(other, "flow", "x", None, {})
     assert [r["id"] for r in await store.write_approvals_open_of_run(run)] == ids[:2]
+
+
+async def test_move_is_compare_and_set(store):
+    r = await store.review_add("test", 1, "flow")
+    assert await store.review_move(r["id"], "waiting", "reviewing")
+    assert not await store.review_move(r["id"], "waiting", "reviewing")  # not waiting any more
+    assert not await store.review_move(999, "waiting", "reviewing")
+    assert await store.review_move(r["id"], "reviewing", "approved", verdict="approve", reasons=["fine"],
+                                   flags=[{"id": 1}], note="n", model="m", cost=0.25, decided=3.0)
+    out = await store.review_get(r["id"])
+    assert out["state"] == "approved" and out["reasons"] == ["fine"] and out["flags"] == [{"id": 1}]
+    assert out["note"] == "n" and out["model"] == "m" and out["cost"] == 0.25 and out["decided"] == 3.0
+    assert not await store.review_move(r["id"], "reviewing", "returned")
+    assert (await store.review_get(r["id"]))["state"] == "approved"
+    with pytest.raises(ValueError):
+        await store.review_move(r["id"], "approved", "bogus")
+    with pytest.raises(ValueError):
+        await store.review_move(r["id"], "approved", "passed", state="owner")

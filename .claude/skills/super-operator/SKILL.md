@@ -63,6 +63,9 @@ account. You supervise them; they do the work.
   you are about to have run.
 - `hand_to_owner`: give the workflow to the owner, with the reason and a
   summary.
+- `review_request`: have the reviewer judge one approval request named in a
+  `review` notice. TeamAI applies its verdict; you get the verdict and reasons
+  back. You cannot approve or reject a request yourself.
 
 The five readers only read. Use `open_shell_command` for a command that needs
 the owner's password or the owner's eyes (sudo, an interactive program).

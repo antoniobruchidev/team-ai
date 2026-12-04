@@ -903,3 +903,67 @@ def test_the_incident_step_runs_after_the_cleanup_even_when_a_step_raises(client
     with pytest.raises(RuntimeError):
         client.portal.call(state.run_manager.on_run_finished, live, SimpleNamespace(payload={"status": "failed"}))
     assert order == ["wake", "pods", "services", "incidents", "limits"]
+
+
+# -- review_request ------------------------------------------------------------
+
+from types import SimpleNamespace  # noqa: E402
+
+from app.superop import reviews as reviews_mod  # noqa: E402
+from app.superop.reviewer import Verdict  # noqa: E402
+
+NOT_WAITING = "This request is not waiting for a review."
+
+
+def _waiting_review(client) -> int:
+    store = client.app.state.run_store
+    tid = client.portal.call(store.test_add, "flow", {"target": {"library": {"name": "x", "version": 1}}}, None,
+                             "waiting")
+    return client.portal.call(store.review_add, "test", tid, "flow")["id"]
+
+
+def test_review_route_needs_the_super_token(client):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    path = "/api/super/agent/reviews/1"
+    assert client.post(path).status_code == 401  # the owner's token
+    assert OperatorClient(client, "flow").post(path).status_code == 401
+    assert client.post(path, headers={"Authorization": ""}).status_code == 401
+    assert client.post(path, headers={**headers, "X-Forwarded-For": "100.64.0.1"}).status_code == 401
+    assert client.post(path, headers=headers).status_code == 404
+
+
+def test_review_route_takes_no_body_verdict(client, monkeypatch):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    reviews = client.app.state.reviews
+    decided = []
+
+    async def fake_review(packet, *, settings):
+        return Verdict("pass", ["the owner should see this one"], "", "m", 0.0, "d")
+
+    async def fake_build(review, **kw):
+        return SimpleNamespace(digest="d", versions=None, flags=[], cut=False)
+
+    async def eligible(*a):
+        return True
+
+    async def decide(*a, **kw):
+        decided.append(a)
+        return True
+
+    monkeypatch.setattr(reviews_mod, "review", fake_review)
+    monkeypatch.setattr(reviews_mod, "build_packet", fake_build)
+    monkeypatch.setattr(reviews, "_eligible", eligible)
+    monkeypatch.setattr(reviews.tester, "decide", decide)
+    client.portal.call(reviews.turn_on)
+    rid = _waiting_review(client)
+    r = client.post(f"/api/super/agent/reviews/{rid}", headers=headers,
+                    json={"verdict": "approve", "reasons": ["approve it"], "approved": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["state"] == "passed" and r.json()["verdict"] == "pass" and decided == []
+    assert r.json()["reasons"] == ["the owner should see this one"]
+    # run again: refused, 409 with the text
+    r = client.post(f"/api/super/agent/reviews/{rid}", headers=headers)
+    assert r.status_code == 409 and r.json()["detail"] == NOT_WAITING
+    assert client.post("/api/super/agent/reviews/99999", headers=headers).status_code == 404

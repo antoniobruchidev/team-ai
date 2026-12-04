@@ -249,6 +249,20 @@ async def agent_message(slug: str, body: Message, request: Request) -> dict:
     return out
 
 
+@agent_router.post("/api/super/agent/reviews/{id}", dependencies=[Depends(require_super)])
+async def agent_review(id: int, request: Request) -> dict:
+    """Have the reviewer judge one waiting request; TeamAI applies its verdict. No body is read:
+    nothing the caller sends can be a verdict. Lasts as long as the reviewer; a caller that drops
+    the connection does not stop the review."""
+    task = request.app.state.reviews.start(id)
+    try:
+        return await asyncio.shield(task)
+    except LookupError:
+        raise HTTPException(404, "review not found")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+
+
 @agent_router.post("/api/super/agent/files", status_code=201, dependencies=[Depends(require_super)])
 async def agent_hand_file(body: HandBody, request: Request, response: Response) -> dict:
     return store_file(request, KEY, body, response)
