@@ -28,6 +28,7 @@ import type {
   OperatorAgent,
   OperatorMode,
   OperatorStatus,
+  Incident,
   SuperOperatorRow,
   SuperStatus,
   PortInfo,
@@ -346,6 +347,8 @@ export const api = {
   superStatus: () => request<SuperStatus>('GET', '/api/super'),
   startSuper: () => request<SuperStatus>('POST', '/api/super/start'),
   stopSuper: () => request<SuperStatus>('POST', '/api/super/stop'),
+  superIncidents: () => request<Incident[]>('GET', '/api/super/incidents'),
+  clearIncident: (id: number) => request<Incident[]>('POST', `/api/super/incidents/${id}/clear`),
   superOperators: () => request<SuperOperatorRow[]>('GET', '/api/super/operators'),
   operator: (slug: string) => request<OperatorStatus>('GET', `/api/workflows/${enc(slug)}/operator`),
   startOperator: (slug: string) =>

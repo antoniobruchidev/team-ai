@@ -3,7 +3,7 @@ import { api, apiMessage, SUPER_SLUG } from '../api/client'
 import { connectHanded, superTerminalSocketUrl } from '../api/ws'
 import { createHanded, HandedContext } from '../store/handed'
 import { createShell, followDeviceLock, ShellContext } from '../store/shell'
-import type { SuperOperatorRow, SuperStatus } from '../types'
+import type { Incident, IncidentNote, SuperOperatorRow, SuperStatus } from '../types'
 import FileWindow from './files/FileWindow'
 import FloatingWindow from './FloatingWindow'
 import ShellWindows from './shell/ShellWindow'
@@ -73,19 +73,109 @@ function SuperCommands() {
   )
 }
 
+const NOTE_LABEL: Partial<Record<IncidentNote['kind'], string>> = {
+  run: 'Run failed', fix: 'Fix', handed: 'Handed over', message: 'Message sent',
+}
+const CLEAR_ASK = 'Clear this incident? The super-operator will work on this workflow again.'
+const at = (ts: number) => new Date(ts * 1000).toLocaleString()
+
+/** An incident's reason and notes, the same for a live one and an earlier one. */
+function IncidentSummary({ i }: { i: Incident }) {
+  return (
+    <>
+      {i.reason && <div className="super-incident-reason">{`Reason: ${i.reason}`}</div>}
+      <ul className="super-incident-notes">
+        {i.notes.map((n) => (
+          <li key={n.id}>
+            <time>{at(n.at)}</time>{' '}
+            {NOTE_LABEL[n.kind] && <><span className="super-incident-kind">{NOTE_LABEL[n.kind]}</span>{' '}</>}
+            <span className="super-incident-text">{n.text}</span>
+          </li>
+        ))}
+      </ul>
+    </>
+  )
+}
+
+/** What went wrong on each workflow and what was tried. Notes come from runs and the super-operator: plain text only. */
+function Incidents({ list, busy, error, onClear }: { list: Incident[] | null; busy: boolean; error: string | null; onClear: (i: Incident) => void }) {
+  const live = (list ?? []).filter((i) => i.state !== 'closed')
+  const earlier = (list ?? []).filter((i) => i.state === 'closed')
+  return (
+    <section className="super-incidents" aria-label="Incidents">
+      <div className="super-files-head">Incidents</div>
+      {error && <p className="super-error" role="alert">{error}</p>}
+      {list !== null && live.length === 0 && <div className="super-note">No workflow has failed.</div>}
+      {live.map((i) => (
+        <div key={i.id} className={`super-incident super-incident-${i.state}`}>
+          <div className="super-incident-head">
+            <strong>{i.slug}</strong>
+            <span>{i.state === 'handed' ? 'Handed to you' : `${i.attempts} of 3 fix attempts · ${i.failures} failed runs`}</span>
+            {i.state === 'handed' && (
+              <button type="button" disabled={busy} aria-label="Clear" onClick={() => onClear(i)}>Clear</button>
+            )}
+          </div>
+          <IncidentSummary i={i} />
+        </div>
+      ))}
+      {earlier.length > 0 && (
+        <details className="super-incident-earlier">
+          <summary>Earlier</summary>
+          {earlier.map((i) => (
+            <div key={i.id} className="super-incident">
+              <div className="super-incident-head">
+                <strong>{i.slug}</strong>
+                <span><time>{i.closed ? at(i.closed) : ''}</time>{i.closed_by ? ` · closed by ${i.closed_by}` : ''}</span>
+              </div>
+              <IncidentSummary i={i} />
+            </div>
+          ))}
+        </details>
+      )}
+    </section>
+  )
+}
+
 function SuperWindow({ status, onChange, onClose }: { status: SuperStatus | null; onChange: (s: SuperStatus) => void; onClose: () => void }) {
   const [rows, setRows] = useState<SuperOperatorRow[] | null>(null)
+  const [incidents, setIncidents] = useState<Incident[] | null>(null)
+  const [incidentsError, setIncidentsError] = useState<string | null>(null)
+  const [clearing, setClearing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const running = status !== null && status.state !== 'stopped'
 
-  const loadRows = useCallback(async () => {
+  const loadOperators = useCallback(async () => {
     try {
       setRows(await api.superOperators())
     } catch (err) {
       setError(apiMessage(err))
     }
   }, [])
+
+  const loadIncidents = useCallback(async () => {
+    try {
+      setIncidents(await api.superIncidents())
+      setIncidentsError(null)
+    } catch (err) {
+      setIncidentsError(apiMessage(err))
+    }
+  }, [])
+
+  const loadRows = useCallback(() => Promise.all([loadOperators(), loadIncidents()]), [loadOperators, loadIncidents])
+
+  const clear = async (i: Incident) => {
+    if (clearing || !window.confirm(CLEAR_ASK)) return
+    setClearing(true)
+    setIncidentsError(null)
+    try {
+      setIncidents(await api.clearIncident(i.id))
+    } catch (err) {
+      setIncidentsError(apiMessage(err))
+    } finally {
+      setClearing(false)
+    }
+  }
 
   useEffect(() => {
     void loadRows()
@@ -175,6 +265,7 @@ function SuperWindow({ status, onChange, onClose }: { status: SuperStatus | null
             ))}
           </tbody>
         </table>
+        <Incidents list={incidents} busy={busy || clearing} error={incidentsError} onClear={(i) => void clear(i)} />
         <SuperFiles />
         <SuperCommands />
         {running ? (
@@ -225,6 +316,7 @@ export default function SuperOperatorButton() {
         <span className="super-dot" aria-hidden="true" />
         Super
         {status && status.unread > 0 && <span className="super-unread">{status.unread}</span>}
+        {status && (status.handed ?? 0) > 0 && <span className="super-unread super-handed" title="Handed to you">{status.handed}</span>}
       </button>
       {open && <SuperWindow status={status} onChange={setStatus} onClose={() => setOpen(false)} />}
     </>

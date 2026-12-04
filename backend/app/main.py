@@ -60,6 +60,7 @@ from app.operator.routing import Router
 from app.operator.replies import ReplyService
 from app.operator.telegram import NotPaired, TelegramError, TelegramService
 from app.operator.wake import WakeService, shell_ended
+from app.superop.incidents import Incidents
 from app.superop.service import SuperService
 from app.packager.health import PackageHealth
 from app.pods.manager import PodManager
@@ -256,6 +257,7 @@ async def lifespan(app: FastAPI):
                 log.warning("ticket %s was left %s by a crash; reopened", id, stranded.get(id))
         escalations = EscalationService(run_store, app.state.telegram, app.state.workflow_store, manager.record_event)
         app.state.escalations = escalations
+        app.state.incidents = Incidents(run_store, app.state.superop, escalations)
         app.state.package_health = PackageHealth(run_store, wake, escalations.say, started_at=time.time())
         manager.escalations = escalations
         run_limits = RunLimits(run_store, manager, escalations)
@@ -286,11 +288,14 @@ async def lifespan(app: FastAPI):
                     try:
                         await app.state.services.on_run_finished(live, event)  # nor does a service
                     finally:
-                        try:
-                            await run_limits.run_finished(live)
-                        finally:  # nor do its steps' scratch folders
-                            await asyncio.to_thread(remove_run_scratch, app.state.operator.work_dir(live.slug),
-                                                    live.run_id)
+                        try:  # after the cleanup, so a retry it prompts finds no leftover pod or service
+                            await app.state.incidents.on_run_finished(live, event)  # never raises
+                        finally:
+                            try:
+                                await run_limits.run_finished(live)
+                            finally:  # nor do its steps' scratch folders
+                                await asyncio.to_thread(remove_run_scratch, app.state.operator.work_dir(live.slug),
+                                                        live.run_id)
 
         manager.on_run_finished = on_run_finished
 

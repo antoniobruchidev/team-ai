@@ -25,7 +25,9 @@ async def test_it_lists_only_its_own_tools_and_declares_the_channel():
         names = [t["name"] for t in (await s.request("tools/list"))["result"]["tools"]]
         assert names == ["list_operators", "start_operator", "stop_operator", "message_operator", "recent_messages",
                          "list_workflows", "get_workflow", "list_runs", "get_run", "node_history", "start_run",
-                         "show_file", "open_shell_command", "get_shell_command"] == list(SUPER_TOOLS)
+                         "show_file", "open_shell_command", "get_shell_command", "get_incident", "incident_note",
+                         "hand_to_owner"] == list(SUPER_TOOLS)
+        assert len(SUPER_TOOLS) == 17
         for name in ("list_workflows", "get_workflow", "list_runs", "get_run", "node_history"):
             assert "read-only" in SUPER_TOOLS[name][0].lower()
         refused = await s.request("tools/call", {"name": "edit_workflow", "arguments": {}})
@@ -103,6 +105,22 @@ async def test_start_run_posts_to_the_route():
         await s.call("start_run", slug="a/b")
     assert seen == [("POST", "/api/super/agent/workflows/a%2Fb/runs", None)]
     assert SUPER_TOOLS["start_run"][0].startswith("Starts a run of the stored workflow")
+
+
+async def test_the_incident_tools_call_their_routes():
+    seen: list = []
+    async with _api(seen) as api, Session(SuperMcp(api, None)) as s:
+        await s.call("get_incident", slug="a/b")
+        await s.call("incident_note", slug="a/b", text="found it")
+        await s.call("incident_note", slug="a/b", text="fixed", fix=True)
+        await s.call("hand_to_owner", slug="a/b", reason="r", summary="s")
+    assert seen == [
+        ("GET", "/api/super/agent/workflows/a%2Fb/incident", None),
+        ("POST", "/api/super/agent/workflows/a%2Fb/incident/notes", {"text": "found it", "fix": False}),
+        ("POST", "/api/super/agent/workflows/a%2Fb/incident/notes", {"text": "fixed", "fix": True}),
+        ("POST", "/api/super/agent/workflows/a%2Fb/incident/hand", {"reason": "r", "summary": "s"}),
+    ]
+    assert "read-only" in SUPER_TOOLS["get_incident"][0].lower()
 
 
 async def test_it_shows_a_file_and_hands_a_command(tmp_path):

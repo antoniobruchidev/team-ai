@@ -355,6 +355,30 @@ export interface SuperStatus {
   session_id: string | null
   /** Messages from Operators it has not been given yet. */
   unread: number
+  /** Workflows handed to the owner by an incident (only the poll of `GET /api/super` carries it). */
+  handed?: number
+}
+
+export interface IncidentNote {
+  id: number
+  at: number
+  kind: 'run' | 'note' | 'fix' | 'handed' | 'message'
+  text: string
+  run_id: string | null
+}
+
+export interface Incident {
+  id: number
+  slug: string
+  state: 'open' | 'handed' | 'closed'
+  attempts: number
+  failures: number
+  opened: number
+  closed: number | null
+  closed_by: string | null
+  reason: string | null
+  run_id: string | null
+  notes: IncidentNote[]
 }
 
 /** A workflow and its Operator, as the super-operator sees it. */

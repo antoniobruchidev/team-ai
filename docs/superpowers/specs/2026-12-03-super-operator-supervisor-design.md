@@ -171,12 +171,15 @@ look; only the Operator changes anything.
 
 ### Three attempts
 
-A `failed` run opens an incident on its workflow if none is open. An attempt is one fix followed by
-one failed run. The count is per workflow and is kept by TeamAI, not by the session's memory: every
-`failed` run of a workflow with an open incident counts as one attempt, whoever started it, so
-asking the Operator to run it is no way around the limit **(my call)**. After the third, the
-super-operator's `start_run` on that workflow is refused with the reason. After the third failed
-attempt:
+A `failed` run opens an incident on its workflow if none is open. Three failed fix attempts are not
+the same as three failures (the owner's correction, 2026-12-04): an attempt is one fix followed by
+one failed run. The count is per workflow and is kept by TeamAI, not by the session's memory. A
+`failed` run counts as an attempt only when it follows a fix the super-operator recorded
+(`incident_note` with `fix`), whoever started that run, or when the super-operator started the run
+itself, since a retry is an attempt too **(my call)**. Any other failure (a webhook burst, a
+schedule firing while the Operator is still working) counts nothing, and after the first notice
+such failures send no more until the super-operator has acted on the incident again **(my call)**.
+After the third failed attempt:
 
 - the workflow is marked "handed to the owner": further failures there no longer wake the
   super-operator;
@@ -190,7 +193,7 @@ completed run that missed them is something it reports, not an incident)**. The 
 to the owner" from the window; a `completed` run clears it too **(my call)**.
 
 The session records its work with TeamAI through two tools, so the summary does not depend on its
-memory: `incident_note(slug, text)` after each attempt, and `hand_to_owner(slug, reason, summary)`.
+memory: `incident_note(slug, text, fix)` for what it found and, with `fix`, for each change made, and `hand_to_owner(slug, reason, summary)`.
 
 ### Unfixable
 

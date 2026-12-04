@@ -55,7 +55,7 @@ def _super(client) -> dict:
 
 def test_stopped_until_started(client):
     assert client.get("/api/super").json() == {
-        "state": "stopped", "pid": None, "started_at": None, "channel": False, "session_id": None, "unread": 0}
+        "state": "stopped", "pid": None, "started_at": None, "channel": False, "session_id": None, "unread": 0, "handed": 0}
 
 
 def test_start_runs_claude_as_the_backends_own_user(client, settings):
@@ -665,3 +665,241 @@ def test_the_prompt_sends_it_to_its_guide_and_lists_no_tools(client):
     assert "as the owner's own user" in prompt and "report from" in prompt and "English" in prompt
     for tool in ("list_operators", "start_operator", "recent_messages", "message_operator"):
         assert tool not in prompt
+
+
+# -- incidents ---------------------------------------------------------------
+
+def _fail_run(client, slug, error="boom", status="failed"):
+    """A finished run row for `slug`, reported to the incident service as TeamAI's engine does."""
+    from types import SimpleNamespace
+
+    from app.engine.events import RunEvent
+    from app.engine.graph import Workflow
+
+    store, incidents = client.app.state.run_store, client.app.state.incidents
+
+    async def go():
+        run = await store.create_run(Workflow(name=slug, slug=slug, nodes=[], edges=[]), kind="run")
+        await store.append(RunEvent(seq=0, run_id=run.id, ts=1.0, type="node_failed", node_id="n1",
+                                    payload={"error": error}))
+        await incidents.on_run_finished(SimpleNamespace(run_id=run.id, slug=slug),
+                                        SimpleNamespace(payload={"status": status}))
+        return run.id
+
+    return client.portal.call(go)
+
+
+INCIDENT_PATHS = [("get", "/incident"), ("post", "/incident/notes"), ("post", "/incident/hand")]
+NONE_OPEN = "No incident is open on this workflow."
+
+
+def test_incident_routes_need_the_super_token(client):
+    _super(client)
+    human_workflow(client, name="flow")
+    for verb, tail in INCIDENT_PATHS:
+        path = f"/api/super/agent/workflows/flow{tail}"
+        body = {"text": "x", "reason": "r", "summary": "s"}
+        assert getattr(client, verb)(path, **({"json": body} if verb == "post" else {})).status_code == 401, path
+        op = OperatorClient(client, "flow")
+        assert getattr(op, verb)(path, **({"json": body} if verb == "post" else {})).status_code == 401, path
+
+
+def test_note_without_an_incident_is_409(client):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    r = client.post("/api/super/agent/workflows/flow/incident/notes", json={"text": "hi"}, headers=headers)
+    assert r.status_code == 409 and r.json()["detail"] == NONE_OPEN
+    r = client.post("/api/super/agent/workflows/flow/incident/hand", headers=headers,
+                    json={"reason": "r", "summary": "s"})
+    assert r.status_code == 409 and r.json()["detail"] == NONE_OPEN
+
+
+def test_get_incident_null_then_dict(client):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    path = "/api/super/agent/workflows/flow/incident"
+    assert client.get(path, headers=headers).json() is None
+    _fail_run(client, "flow")
+    inc = client.get(path, headers=headers).json()
+    assert inc["state"] == "open" and inc["attempts"] == 0 and inc["id"]
+    r = client.post(path + "/notes", json={"text": "looked at it"}, headers=headers)
+    assert r.status_code == 201 and r.json()["text"] == "looked at it"
+    assert any(n["text"] == "looked at it" for n in client.get(path, headers=headers).json()["notes"])
+
+
+def test_hand_then_start_run_is_refused(client):
+    headers = _super(client)
+    slug = llm_workflow(client, "feed", "hello")["slug"]
+    _fail_run(client, slug)
+    r = client.post(f"/api/super/agent/workflows/{slug}/incident/hand", headers=headers,
+                    json={"reason": "unfixable", "summary": "needs a key"})
+    assert r.status_code == 200 and r.json()["state"] == "handed"
+    r = client.post(f"/api/super/agent/workflows/{slug}/runs", headers=headers)
+    assert r.status_code == 409 and "handed to the owner" in r.json()["detail"]
+
+
+def test_hand_twice_is_409(client):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    _fail_run(client, "flow")
+    path = "/api/super/agent/workflows/flow/incident/hand"
+    body = {"reason": "r", "summary": "s"}
+    assert client.post(path, json=body, headers=headers).status_code == 200
+    r = client.post(path, json=body, headers=headers)
+    assert r.status_code == 409 and r.json()["detail"] == "Already handed to the owner."
+
+
+def test_a_fix_note_then_a_failure_counts_one_attempt(client):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    _fail_run(client, "flow")
+    r = client.post("/api/super/agent/workflows/flow/incident/notes", headers=headers,
+                    json={"text": "changed the prompt", "fix": True})
+    assert r.status_code == 201
+    _fail_run(client, "flow")
+    assert client.get("/api/super/agent/workflows/flow/incident", headers=headers).json()["attempts"] == 1
+
+
+def test_a_run_the_super_operator_starts_counts_when_it_fails(client):
+    headers = _super(client)
+    slug = human_workflow(client, name="flow")["slug"]
+    r = client.post(f"/api/super/agent/workflows/{slug}/runs", headers=headers)
+    assert r.status_code == 201, r.text
+    run_id = r.json()["id"]
+    from types import SimpleNamespace
+
+    incidents = client.app.state.incidents
+    client.portal.call(client.app.state.run_store.incident_create, slug, run_id)
+    client.portal.call(incidents.on_run_finished, SimpleNamespace(run_id=run_id, slug=slug),
+                       SimpleNamespace(payload={"status": "failed"}))
+    assert client.get(f"/api/super/agent/workflows/{slug}/incident", headers=headers).json()["attempts"] == 1
+
+
+def test_incident_list_and_clear_are_the_owners(client):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    _fail_run(client, "flow")
+    for path in ("/api/super/incidents", "/api/super/incidents/1/clear"):
+        method = client.get if path.endswith("incidents") else client.post
+        assert method(path, headers=headers).status_code in (401, 403), path
+        assert method(path, headers=OperatorClient(client, "flow").headers).status_code in (401, 403), path
+    live = client.get("/api/super/incidents").json()
+    assert [i["slug"] for i in live] == ["flow"] and live[0]["state"] == "open" and "notes" in live[0]
+    r = client.post(f"/api/super/incidents/{live[0]['id']}/clear")
+    assert r.status_code == 200 and all(i["state"] == "closed" for i in r.json())
+    assert client.post(f"/api/super/incidents/{live[0]['id']}/clear").status_code == 404
+
+
+def test_status_counts_handed(client):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    assert client.get("/api/super").json()["handed"] == 0
+    _fail_run(client, "flow")
+    client.post("/api/super/agent/workflows/flow/incident/hand", headers=headers,
+                json={"reason": "r", "summary": "s"})
+    assert client.get("/api/super").json()["handed"] == 1
+
+
+def test_blank_texts_are_refused(client):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    base = "/api/super/agent/workflows/flow/incident"
+    assert client.post(base + "/notes", json={"text": "   "}, headers=headers).status_code == 422
+    assert client.post(base + "/hand", json={"reason": " ", "summary": "s"}, headers=headers).status_code == 422
+    assert client.post(base + "/hand", json={"reason": "r", "summary": "\n"}, headers=headers).status_code == 422
+
+
+def test_message_operator_arms_the_next_notice(client):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    _fail_run(client, "flow")  # opens: one notice
+    store = client.app.state.run_store
+    open_ = lambda: client.portal.call(store.incident_open, "flow")  # noqa: E731
+
+    async def disarm():
+        await store.incident_set((await store.incident_open("flow"))["id"], armed=False)
+
+    client.portal.call(disarm)
+    assert open_()["armed"] is False
+    r = client.post("/api/super/agent/operators/flow/message", json={"text": "look"}, headers=headers)
+    assert r.status_code == 202
+    assert open_()["armed"] is True
+
+
+def test_overview_carries_the_incident(client):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    human_workflow(client, name="calm")
+    _fail_run(client, "flow")
+    rows = {r["slug"]: r for r in client.get("/api/super/agent/workflows", headers=headers).json()["workflows"]}
+    inc = rows["flow"]["incident"]
+    assert set(inc) == {"id", "state", "attempts"} and inc["state"] == "open" and inc["attempts"] == 0
+    assert rows["calm"]["incident"] is None
+
+
+def test_unknown_slug_is_404(client):
+    headers = _super(client)
+    base = "/api/super/agent/workflows/nope/incident"
+    assert client.get(base, headers=headers).status_code == 404
+    assert client.post(base + "/notes", json={"text": "x"}, headers=headers).status_code == 404
+    assert client.post(base + "/hand", json={"reason": "r", "summary": "s"}, headers=headers).status_code == 404
+
+
+def test_starting_it_announces_open_incidents_again(client):
+    human_workflow(client, name="flow")
+    _fail_run(client, "flow")  # opens and notifies: disarmed
+    store = client.app.state.run_store
+    assert client.portal.call(store.incident_open, "flow")["armed"] is False
+    _super(client)
+    assert client.portal.call(store.incident_open, "flow")["armed"] is True
+
+
+def test_start_and_stop_carry_the_handed_count(client):
+    human_workflow(client, name="flow")
+    _fail_run(client, "flow")
+    client.portal.call(client.app.state.incidents.hand, "flow", "r", "s")
+    r = client.post("/api/super/start")
+    assert r.status_code == 200 and r.json()["handed"] == 1
+    r = client.post("/api/super/stop")
+    assert r.json()["state"] == "stopped" and r.json()["handed"] == 1
+
+
+def test_a_message_to_a_handed_workflows_operator_is_recorded(client):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    _fail_run(client, "flow")
+    path = "/api/super/agent/workflows/flow/incident"
+    r = client.post("/api/super/agent/operators/flow/message", json={"text": "look"}, headers=headers)
+    assert r.status_code == 202
+    assert not any(n["kind"] == "message" for n in client.get(path, headers=headers).json()["notes"])
+    client.post(path + "/hand", headers=headers, json={"reason": "r", "summary": "s"})
+    r = client.post("/api/super/agent/operators/flow/message", json={"text": "look again"}, headers=headers)
+    assert r.status_code == 202
+    notes = client.get(path, headers=headers).json()["notes"]
+    assert [n["text"] for n in notes if n["kind"] == "message"] == [
+        "The super-operator messaged this workflow's Operator after the handover."]
+    assert client.get("/api/super/agent/operators", headers=headers).json()[0]["pending_wakes"] == 2
+
+
+def test_the_incident_step_runs_after_the_cleanup_even_when_a_step_raises(client):
+    """The real chain in main.py: wake, pods, services, then incidents, then limits and scratch."""
+    from types import SimpleNamespace
+
+    state, order = client.app.state, []
+
+    def step(name, boom=False):
+        async def go(*a, **k):
+            order.append(name)
+            if boom:
+                raise RuntimeError(name)
+        return go
+
+    state.wake.on_run_finished = step("wake")
+    state.pods.on_run_finished = step("pods", boom=True)
+    state.services.on_run_finished = step("services", boom=True)
+    state.incidents.on_run_finished = step("incidents")
+    state.run_limits.run_finished = step("limits")
+    live = SimpleNamespace(run_id="r1", slug="flow")
+    with pytest.raises(RuntimeError):
+        client.portal.call(state.run_manager.on_run_finished, live, SimpleNamespace(payload={"status": "failed"}))
+    assert order == ["wake", "pods", "services", "incidents", "limits"]

@@ -6,7 +6,8 @@ import json
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
+from typing import Annotated
 
 from app.api.identity import Principal, from_this_machine, principal_ws, require_owner, require_same_slug, token_from
 from app.api.handed import HandBody, store_file
@@ -15,6 +16,7 @@ from app.api.shell import HandoffBody, _of_slug, make_handoff
 from app.api.runs import StartRequest, launch_run, read_run, runs_page
 from app.api.workflows import read_workflow
 from app.operator.service import RESERVED_SLUG
+from app.superop.incidents import NOTE_MAX, REASON_MAX, SUMMARY_MAX
 from app.superop.service import KEY, TEXT_MAX, NotIdle
 
 log = logging.getLogger(__name__)
@@ -27,6 +29,24 @@ _same_slug = require_same_slug()
 
 class Message(BaseModel):
     text: str = Field(min_length=1, max_length=TEXT_MAX)
+
+
+def _text(limit: int):
+    """Stripped, then at least one character: a blank text is refused."""
+    return Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=limit)]
+
+
+class NoteBody(BaseModel):
+    text: _text(NOTE_MAX)
+    fix: bool = False
+
+
+class HandOverBody(BaseModel):
+    reason: _text(REASON_MAX)
+    summary: _text(SUMMARY_MAX)
+
+
+NO_INCIDENT = "No incident is open on this workflow."
 
 
 def _is_super(conn: Request | WebSocket) -> bool:
@@ -42,7 +62,26 @@ def require_super(request: Request) -> None:
 
 @router.get("/super")
 async def status(request: Request, _: Principal = Depends(require_owner)) -> dict:
-    return await request.app.state.superop.status()
+    return await _status(request)
+
+
+async def _status(request: Request, out: dict | None = None) -> dict:
+    """The super-operator's state, with how many workflows are handed to the owner."""
+    out = await request.app.state.superop.status() if out is None else out
+    out["handed"] = await request.app.state.incidents.handed_count()
+    return out
+
+
+@router.get("/super/incidents")
+async def incidents(request: Request, _: Principal = Depends(require_owner)) -> list[dict]:
+    return await request.app.state.incidents.list()
+
+
+@router.post("/super/incidents/{id}/clear")
+async def clear_incident(id: int, request: Request, _: Principal = Depends(require_owner)) -> list[dict]:
+    if not await request.app.state.incidents.clear(id):
+        raise HTTPException(404, "No live incident with that id.")
+    return await request.app.state.incidents.list()
 
 
 THIS_MACHINE = "The super-operator runs as your own user: start it and type in it from this machine only."
@@ -54,15 +93,17 @@ async def start(request: Request, _: Principal = Depends(require_owner)) -> dict
     if not from_this_machine(request):
         raise HTTPException(403, THIS_MACHINE)
     try:
-        return await request.app.state.superop.start()
+        out = await request.app.state.superop.start()
     except (RuntimeError, OSError) as exc:
         raise HTTPException(409, str(exc))
+    await request.app.state.incidents.rearm()  # a new session hears again of every open incident
+    return await _status(request, out)
 
 
 @router.post("/super/stop")
 async def stop(request: Request, _: Principal = Depends(require_owner)) -> dict:
     await request.app.state.superop.stop()
-    return await request.app.state.superop.status()
+    return await _status(request)
 
 
 @router.get("/super/operators")
@@ -98,7 +139,12 @@ async def agent_messages(request: Request) -> list[dict]:
 
 @agent_router.get("/api/super/agent/workflows", dependencies=[Depends(require_super)])
 async def agent_workflows(request: Request) -> dict:
-    return await request.app.state.superop.workflows_overview()
+    out = await request.app.state.superop.workflows_overview()
+    incidents = request.app.state.incidents
+    for entry in out["workflows"]:
+        inc = await incidents.get(entry["slug"])
+        entry["incident"] = None if inc is None else {k: inc[k] for k in ("id", "state", "attempts")}
+    return out
 
 
 @agent_router.get("/api/super/agent/workflows/{slug}", dependencies=[Depends(require_super)])
@@ -129,7 +175,13 @@ async def agent_start_run(slug: str, request: Request) -> dict:
     """A run of any workflow, monitor ones too: the ordinary refusals (errors, a serving run) still hold."""
     if slug == KEY:  # a workflow file of that name from before the reservation: readable, never run
         raise HTTPException(409, RESERVED_SLUG)
-    return (await launch_run(request, slug, StartRequest())).model_dump()
+    incidents = request.app.state.incidents
+    if (refusal := await incidents.refusal(slug)) is not None:
+        raise HTTPException(409, refusal)
+    run = await launch_run(request, slug, StartRequest())
+    incidents.started(run.id)
+    await incidents.touched(slug)
+    return run.model_dump()
 
 
 def _known(request: Request, slug: str) -> None:
@@ -137,6 +189,33 @@ def _known(request: Request, slug: str) -> None:
         request.app.state.superop._known(slug)
     except LookupError:
         raise HTTPException(404, "workflow not found")
+
+
+@agent_router.get("/api/super/agent/workflows/{slug}/incident", dependencies=[Depends(require_super)])
+async def agent_incident(slug: str, request: Request) -> dict | None:
+    _known(request, slug)
+    return await request.app.state.incidents.get(slug)
+
+
+@agent_router.post("/api/super/agent/workflows/{slug}/incident/notes", status_code=201,
+                   dependencies=[Depends(require_super)])
+async def agent_incident_note(slug: str, body: NoteBody, request: Request) -> dict:
+    _known(request, slug)
+    try:
+        return await request.app.state.incidents.note(slug, body.text, body.fix)
+    except LookupError:
+        raise HTTPException(409, NO_INCIDENT)
+
+
+@agent_router.post("/api/super/agent/workflows/{slug}/incident/hand", dependencies=[Depends(require_super)])
+async def agent_incident_hand(slug: str, body: HandOverBody, request: Request) -> dict:
+    _known(request, slug)
+    try:
+        return await request.app.state.incidents.hand(slug, body.reason, body.summary)
+    except LookupError:
+        raise HTTPException(409, NO_INCIDENT)
+    except ValueError:
+        raise HTTPException(409, "Already handed to the owner.")
 
 
 @agent_router.post("/api/super/agent/operators/{slug}/start", dependencies=[Depends(require_super)])
@@ -163,9 +242,11 @@ async def agent_stop(slug: str, request: Request) -> dict:
                    dependencies=[Depends(require_super)])
 async def agent_message(slug: str, body: Message, request: Request) -> dict:
     try:
-        return await request.app.state.superop.message_operator(slug, body.text)
+        out = await request.app.state.superop.message_operator(slug, body.text)
     except LookupError:
         raise HTTPException(404, "workflow not found")
+    await request.app.state.incidents.messaged(slug)
+    return out
 
 
 @agent_router.post("/api/super/agent/files", status_code=201, dependencies=[Depends(require_super)])

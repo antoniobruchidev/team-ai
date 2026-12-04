@@ -35,7 +35,7 @@ _RUN_TABLES = ("events", "blobs", "node_io", "wake_queue", "telegram_messages", 
 # Every table with a workflow_slug column: what a rename moves.
 _SLUG_TABLES = ("runs", "memory", "workflow_settings", "operator_sessions", "wake_queue",
                 "telegram_messages", "escalations", "write_approvals", "proposals", "pods", "node_tests",
-                "super_messages")
+                "super_messages", "incidents")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -193,6 +193,18 @@ CREATE TABLE IF NOT EXISTS deployments (
     step TEXT, error TEXT, log TEXT NOT NULL DEFAULT '[]', updated_at REAL NOT NULL, healthy_version INTEGER,
     local_keys TEXT NOT NULL DEFAULT '[]', PRIMARY KEY(server, slug)
 );
+CREATE TABLE IF NOT EXISTS incidents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_slug TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open',
+    attempts INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0,
+    fix_pending INTEGER NOT NULL DEFAULT 0, armed INTEGER NOT NULL DEFAULT 0, opened REAL NOT NULL, closed REAL, closed_by TEXT, reason TEXT,
+    run_id TEXT
+);
+CREATE TABLE IF NOT EXISTS incident_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, incident_id INTEGER NOT NULL, at REAL NOT NULL, kind TEXT NOT NULL,
+    text TEXT NOT NULL, run_id TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS incidents_live ON incidents(workflow_slug) WHERE state IN ('open','handed');
+CREATE INDEX IF NOT EXISTS incident_notes_inc ON incident_notes(incident_id);
 CREATE TABLE IF NOT EXISTS outbox_state (key TEXT PRIMARY KEY, value REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS outbox (
     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, destination TEXT NOT NULL, post_id TEXT NOT NULL,
@@ -1564,6 +1576,10 @@ class RunStore:
         for name in names:
             await self.db.execute("DELETE FROM webhook_posts WHERE name = ?", (name,))
         await self.db.execute("DELETE FROM webhooks WHERE slug = ?", (slug,))
+        # A deleted workflow keeps its rows, so a live incident is closed here, by the owner's delete.
+        await self.db.execute(
+            "UPDATE incidents SET state = 'closed', closed = ?, closed_by = 'owner'"
+            " WHERE workflow_slug = ? AND state IN ('open', 'handed')", (time.time(), slug))
         await self.db.commit()
         return names
 
@@ -2022,3 +2038,102 @@ class RunStore:
         await self.db.execute("UPDATE package_jobs SET state = 'queued', run_id = NULL, requeues = requeues + 1"
                               " WHERE id = ?", (id,))
         await self.db.commit()
+
+    async def _incident_dict(self, row) -> dict:
+        inc = dict(row)
+        inc["slug"] = inc.pop("workflow_slug")
+        inc["fix_pending"] = bool(inc["fix_pending"])
+        inc["armed"] = bool(inc["armed"])
+        async with self.db.execute(
+            "SELECT id, at, kind, text, run_id FROM incident_notes WHERE incident_id = ? ORDER BY id",
+            (inc["id"],),
+        ) as cur:
+            inc["notes"] = [dict(r) for r in await cur.fetchall()]
+        return inc
+
+    @_serialized
+    async def incident_open(self, slug: str) -> dict | None:
+        async with self.db.execute(
+            "SELECT * FROM incidents WHERE workflow_slug = ? AND state IN ('open', 'handed')"
+            " ORDER BY id DESC LIMIT 1", (slug,),
+        ) as cur:
+            row = await cur.fetchone()
+        return await self._incident_dict(row) if row is not None else None
+
+    @_serialized
+    async def incident_create(self, slug: str, run_id: str) -> dict:
+        cur = await self.db.execute(
+            "INSERT INTO incidents (workflow_slug, opened, run_id) VALUES (?, ?, ?)", (slug, time.time(), run_id))
+        await self.db.commit()
+        async with self.db.execute("SELECT * FROM incidents WHERE id = ?", (cur.lastrowid,)) as c2:
+            row = await c2.fetchone()
+        return await self._incident_dict(row)
+
+    @_serialized
+    async def incident_add_attempt(self, id: int) -> int:
+        await self.db.execute("UPDATE incidents SET attempts = attempts + 1, fix_pending = 0 WHERE id = ?", (id,))
+        await self.db.commit()
+        async with self.db.execute("SELECT attempts FROM incidents WHERE id = ?", (id,)) as cur:
+            return (await cur.fetchone())["attempts"]
+
+    @_serialized
+    async def incident_failed(self, id: int) -> int:
+        await self.db.execute("UPDATE incidents SET failures = failures + 1 WHERE id = ?", (id,))
+        await self.db.commit()
+        async with self.db.execute("SELECT failures FROM incidents WHERE id = ?", (id,)) as cur:
+            return (await cur.fetchone())["failures"]
+
+    @_serialized
+    async def incident_set(self, id: int, *, fix_pending: bool | None = None, armed: bool | None = None) -> None:
+        if fix_pending is not None:
+            await self.db.execute("UPDATE incidents SET fix_pending = ? WHERE id = ?", (int(fix_pending), id))
+        if armed is not None:
+            await self.db.execute("UPDATE incidents SET armed = ? WHERE id = ?", (int(armed), id))
+        await self.db.commit()
+
+    @_serialized
+    async def incident_note_add(self, id: int, kind: str, text: str, run_id: str | None = None) -> dict:
+        now = time.time()
+        cur = await self.db.execute(
+            "INSERT INTO incident_notes (incident_id, at, kind, text, run_id) VALUES (?, ?, ?, ?, ?)",
+            (id, now, kind, text, run_id))
+        await self.db.commit()
+        return {"id": cur.lastrowid, "at": now, "kind": kind, "text": text, "run_id": run_id}
+
+    @_serialized
+    async def incident_hand(self, id: int, reason: str) -> bool:
+        cur = await self.db.execute(
+            "UPDATE incidents SET state = 'handed', reason = ? WHERE id = ? AND state = 'open'", (reason, id))
+        await self.db.commit()
+        return cur.rowcount > 0
+
+    @_serialized
+    async def incident_close(self, id: int, by: str) -> bool:
+        cur = await self.db.execute(
+            "UPDATE incidents SET state = 'closed', closed = ?, closed_by = ?"
+            " WHERE id = ? AND state IN ('open', 'handed')", (time.time(), by, id))
+        await self.db.commit()
+        return cur.rowcount > 0
+
+    @_serialized
+    async def incidents_arm_open(self) -> int:
+        """Every open incident sends its next notice: the super-operator has just started."""
+        cur = await self.db.execute("UPDATE incidents SET armed = 1 WHERE state = 'open'")
+        await self.db.commit()
+        return cur.rowcount
+
+    @_serialized
+    async def incidents_handed_count(self) -> int:
+        async with self.db.execute("SELECT COUNT(*) FROM incidents WHERE state = 'handed'") as cur:
+            return (await cur.fetchone())[0]
+
+    @_serialized
+    async def incidents_list(self, closed_limit: int = 20) -> list[dict]:
+        async with self.db.execute(
+            "SELECT * FROM incidents WHERE state IN ('open', 'handed') ORDER BY opened DESC, id DESC") as cur:
+            rows = list(await cur.fetchall())
+        async with self.db.execute(
+            "SELECT * FROM incidents WHERE state = 'closed' ORDER BY closed DESC, id DESC LIMIT ?",
+            (closed_limit,)) as cur:
+            rows += list(await cur.fetchall())
+        return [await self._incident_dict(r) for r in rows]
