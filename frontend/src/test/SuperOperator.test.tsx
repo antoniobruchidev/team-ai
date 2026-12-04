@@ -15,7 +15,7 @@ vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
 
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
-  return { ...actual, api: { superStatus: vi.fn(), startSuper: vi.fn(), stopSuper: vi.fn(), superOperators: vi.fn(), startOperator: vi.fn(), stopOperator: vi.fn(), operator: vi.fn(), handedFiles: vi.fn() } }
+  return { ...actual, api: { superStatus: vi.fn(), startSuper: vi.fn(), stopSuper: vi.fn(), superOperators: vi.fn(), startOperator: vi.fn(), stopOperator: vi.fn(), operator: vi.fn(), handedFiles: vi.fn(), superIncidents: vi.fn(), clearIncident: vi.fn() } }
 })
 vi.mock('../components/TerminalPane', () => ({
   default: ({ socketUrl }: { socketUrl?: string }) => <div data-testid="term">{socketUrl}</div>,
@@ -27,10 +27,14 @@ import FilesButton from '../components/files/FilesButton'
 import ShellWindows from '../components/shell/ShellWindow'
 import { useHanded, type HandedFile } from '../store/handed'
 import { useShell, type Handoff } from '../store/shell'
-import type { SuperOperatorRow, SuperStatus } from '../types'
+import type { Incident, SuperOperatorRow, SuperStatus } from '../types'
 
 const status = (over: Partial<SuperStatus> = {}): SuperStatus => ({
   state: 'stopped', pid: null, started_at: null, channel: false, session_id: null, unread: 0, ...over,
+})
+const incident = (over: Partial<Incident> = {}): Incident => ({
+  id: 1, slug: 'chat', state: 'open', attempts: 2, failures: 5, opened: 1700000000, closed: null, closed_by: null,
+  reason: null, run_id: null, notes: [], ...over,
 })
 const rows: SuperOperatorRow[] = [
   { slug: 'chat', name: 'Chat', state: 'stopped', agent: 'claude_code', mode: 'edit', pending_wakes: 2 },
@@ -81,6 +85,8 @@ beforeEach(() => {
   vi.mocked(api.handedFiles).mockReset().mockImplementation(async (slug: string) => files[slug] ?? [])
   vi.mocked(api.superStatus).mockReset().mockResolvedValue(status())
   vi.mocked(api.superOperators).mockReset().mockResolvedValue(rows)
+  vi.mocked(api.superIncidents).mockReset().mockResolvedValue([])
+  vi.mocked(api.clearIncident).mockReset().mockResolvedValue([])
   vi.mocked(api.startSuper).mockReset().mockResolvedValue(status({ state: 'starting', pid: 7 }))
   vi.mocked(api.stopSuper).mockReset().mockResolvedValue(status())
   vi.mocked(api.startOperator).mockReset().mockResolvedValue({} as never)
@@ -218,5 +224,74 @@ describe('SuperOperatorButton', () => {
     emit('wf', { type: 'file_handed', file: file('w2', 'Second workflow file') })
     await waitFor(() => expect(useHanded.getState().files.map((f) => f.id)).toEqual(['w2', 'w1']))
     expect(within(win).queryByRole('button', { name: /Second workflow file/ })).not.toBeInTheDocument()
+  })
+
+  it('says so when no workflow has failed', async () => {
+    const win = await open()
+    expect(await within(win).findByText('No workflow has failed.')).toBeInTheDocument()
+  })
+
+  it('lists an open incident with its attempts and notes', async () => {
+    vi.mocked(api.superIncidents).mockResolvedValue([
+      incident({
+        notes: [
+          { id: 1, at: 1700000000, kind: 'run', text: 'n1: boom', run_id: 'r1' },
+          { id: 2, at: 1700000100, kind: 'fix', text: 'raised the timeout', run_id: null },
+        ],
+      }),
+      incident({ id: 2, slug: 'old', state: 'closed', closed: 1700000500, closed_by: 'owner' }),
+    ])
+    const win = await open()
+    const section = (await within(win).findByRole('region', { name: 'Incidents' }))
+    expect(within(section).getByText('chat')).toBeInTheDocument()
+    expect(within(section).getByText('2 of 3 fix attempts · 5 failed runs')).toBeInTheDocument()
+    expect(within(section).getByText('Run failed').closest('li')).toHaveTextContent(/Run failed n1: boom$/)
+    expect(within(section).getByText('Fix').closest('li')).toHaveTextContent(/Fix raised the timeout$/)
+    expect(within(section).getAllByRole('button', { name: 'Clear' })).toHaveLength(1)
+    expect(within(section).getByText('Earlier')).toBeInTheDocument()
+  })
+
+  it('marks a handed incident and shows its reason', async () => {
+    vi.mocked(api.superIncidents).mockResolvedValue([
+      incident({
+        state: 'handed', reason: 'needs an API key',
+        notes: [{ id: 3, at: 1700000200, kind: 'handed', text: 'needs an API key', run_id: null }],
+      }),
+    ])
+    const win = await open()
+    const section = await within(win).findByRole('region', { name: 'Incidents' })
+    expect(within(section).getByText('Handed to you')).toBeInTheDocument()
+    expect(within(section).queryByText(/fix attempts/)).not.toBeInTheDocument()
+    expect(within(section).getByText('Reason: needs an API key')).toBeInTheDocument()
+    expect(within(section).getByText('Handed over')).toBeInTheDocument()
+  })
+
+  it('Clear asks first and then calls the API', async () => {
+    vi.mocked(api.superIncidents).mockResolvedValue([incident({ id: 7 })])
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+    vi.stubGlobal('confirm', confirm)
+    const win = await open()
+    const button = await within(win).findByRole('button', { name: 'Clear' })
+    await userEvent.click(button)
+    expect(confirm).toHaveBeenCalledWith('Clear this incident? The super-operator will work on this workflow again.')
+    expect(api.clearIncident).not.toHaveBeenCalled()
+    await userEvent.click(button)
+    expect(api.clearIncident).toHaveBeenCalledWith(7)
+  })
+
+  it('shows the handed count on the toolbar button', async () => {
+    vi.mocked(api.superStatus).mockResolvedValue(status({ state: 'idle', handed: 2 }))
+    render(<SuperOperatorButton />)
+    const badge = await screen.findByTitle('Handed to you')
+    expect(badge).toHaveTextContent('2')
+  })
+
+  it("shows a note's text as text", async () => {
+    vi.mocked(api.superIncidents).mockResolvedValue([
+      incident({ notes: [{ id: 1, at: 1700000000, kind: 'note', text: '<b>x</b>', run_id: null }] }),
+    ])
+    const win = await open()
+    expect(await within(win).findByText('<b>x</b>')).toBeInTheDocument()
+    expect(win.querySelector('b')).toBeNull()
   })
 })

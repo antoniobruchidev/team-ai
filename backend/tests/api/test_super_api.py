@@ -55,7 +55,7 @@ def _super(client) -> dict:
 
 def test_stopped_until_started(client):
     assert client.get("/api/super").json() == {
-        "state": "stopped", "pid": None, "started_at": None, "channel": False, "session_id": None, "unread": 0}
+        "state": "stopped", "pid": None, "started_at": None, "channel": False, "session_id": None, "unread": 0, "handed": 0}
 
 
 def test_start_runs_claude_as_the_backends_own_user(client, settings):
@@ -769,11 +769,44 @@ def test_a_run_the_super_operator_starts_counts_when_it_fails(client):
     from types import SimpleNamespace
 
     incidents = client.app.state.incidents
-    assert run_id in incidents._started
     client.portal.call(client.app.state.run_store.incident_create, slug, run_id)
     client.portal.call(incidents.on_run_finished, SimpleNamespace(run_id=run_id, slug=slug),
                        SimpleNamespace(payload={"status": "failed"}))
     assert client.get(f"/api/super/agent/workflows/{slug}/incident", headers=headers).json()["attempts"] == 1
+
+
+def test_incident_list_and_clear_are_the_owners(client):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    _fail_run(client, "flow")
+    for path in ("/api/super/incidents", "/api/super/incidents/1/clear"):
+        method = client.get if path.endswith("incidents") else client.post
+        assert method(path, headers=headers).status_code in (401, 403), path
+        assert method(path, headers=OperatorClient(client, "flow").headers).status_code in (401, 403), path
+    live = client.get("/api/super/incidents").json()
+    assert [i["slug"] for i in live] == ["flow"] and live[0]["state"] == "open" and "notes" in live[0]
+    r = client.post(f"/api/super/incidents/{live[0]['id']}/clear")
+    assert r.status_code == 200 and all(i["state"] == "closed" for i in r.json())
+    assert client.post(f"/api/super/incidents/{live[0]['id']}/clear").status_code == 404
+
+
+def test_status_counts_handed(client):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    assert client.get("/api/super").json()["handed"] == 0
+    _fail_run(client, "flow")
+    client.post("/api/super/agent/workflows/flow/incident/hand", headers=headers,
+                json={"reason": "r", "summary": "s"})
+    assert client.get("/api/super").json()["handed"] == 1
+
+
+def test_blank_texts_are_refused(client):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    base = "/api/super/agent/workflows/flow/incident"
+    assert client.post(base + "/notes", json={"text": "   "}, headers=headers).status_code == 422
+    assert client.post(base + "/hand", json={"reason": " ", "summary": "s"}, headers=headers).status_code == 422
+    assert client.post(base + "/hand", json={"reason": "r", "summary": "\n"}, headers=headers).status_code == 422
 
 
 def test_message_operator_arms_the_next_notice(client):

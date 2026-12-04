@@ -6,7 +6,8 @@ import json
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
+from typing import Annotated
 
 from app.api.identity import Principal, from_this_machine, principal_ws, require_owner, require_same_slug, token_from
 from app.api.handed import HandBody, store_file
@@ -30,14 +31,19 @@ class Message(BaseModel):
     text: str = Field(min_length=1, max_length=TEXT_MAX)
 
 
+def _text(limit: int):
+    """Stripped, then at least one character: a blank text is refused."""
+    return Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=limit)]
+
+
 class NoteBody(BaseModel):
-    text: str = Field(min_length=1, max_length=NOTE_MAX)
+    text: _text(NOTE_MAX)
     fix: bool = False
 
 
 class HandOverBody(BaseModel):
-    reason: str = Field(min_length=1, max_length=REASON_MAX)
-    summary: str = Field(min_length=1, max_length=SUMMARY_MAX)
+    reason: _text(REASON_MAX)
+    summary: _text(SUMMARY_MAX)
 
 
 NO_INCIDENT = "No incident is open on this workflow."
@@ -56,7 +62,21 @@ def require_super(request: Request) -> None:
 
 @router.get("/super")
 async def status(request: Request, _: Principal = Depends(require_owner)) -> dict:
-    return await request.app.state.superop.status()
+    out = await request.app.state.superop.status()
+    out["handed"] = sum(1 for i in await request.app.state.incidents.list() if i["state"] == "handed")
+    return out
+
+
+@router.get("/super/incidents")
+async def incidents(request: Request, _: Principal = Depends(require_owner)) -> list[dict]:
+    return await request.app.state.incidents.list()
+
+
+@router.post("/super/incidents/{id}/clear")
+async def clear_incident(id: int, request: Request, _: Principal = Depends(require_owner)) -> list[dict]:
+    if not await request.app.state.incidents.clear(id):
+        raise HTTPException(404, "No live incident with that id.")
+    return await request.app.state.incidents.list()
 
 
 THIS_MACHINE = "The super-operator runs as your own user: start it and type in it from this machine only."
