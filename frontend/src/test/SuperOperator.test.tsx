@@ -247,8 +247,48 @@ describe('SuperOperatorButton', () => {
     expect(within(section).getByText('2 of 3 fix attempts · 5 failed runs')).toBeInTheDocument()
     expect(within(section).getByText('Run failed').closest('li')).toHaveTextContent(/Run failed n1: boom$/)
     expect(within(section).getByText('Fix').closest('li')).toHaveTextContent(/Fix raised the timeout$/)
-    expect(within(section).getAllByRole('button', { name: 'Clear' })).toHaveLength(1)
+    expect(within(section).queryByRole('button', { name: 'Clear' })).not.toBeInTheDocument()
     expect(within(section).getByText('Earlier')).toBeInTheDocument()
+  })
+
+  it('offers Clear only on a handed incident', async () => {
+    vi.mocked(api.superIncidents).mockResolvedValue([
+      incident({ id: 1, slug: 'open-one' }),
+      incident({ id: 2, slug: 'handed-one', state: 'handed', reason: 'needs a key' }),
+    ])
+    const win = await open()
+    const section = await within(win).findByRole('region', { name: 'Incidents' })
+    const buttons = within(section).getAllByRole('button', { name: 'Clear' })
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0].closest('.super-incident')).toHaveTextContent('handed-one')
+  })
+
+  it('an earlier incident keeps its reason and notes, without a button', async () => {
+    vi.mocked(api.superIncidents).mockResolvedValue([
+      incident({
+        id: 2, slug: 'old', state: 'closed', closed: 1700000500, closed_by: 'owner', reason: 'needs a key',
+        notes: [{ id: 9, at: 1700000100, kind: 'fix', text: 'rotated the key', run_id: null }],
+      }),
+    ])
+    const win = await open()
+    const section = await within(win).findByRole('region', { name: 'Incidents' })
+    await userEvent.click(within(section).getByText('Earlier'))
+    expect(within(section).getByText('rotated the key')).toBeInTheDocument()
+    expect(within(section).getByText('Reason: needs a key')).toBeInTheDocument()
+    expect(within(section).queryByRole('button', { name: 'Clear' })).not.toBeInTheDocument()
+  })
+
+  it('a message note says Message sent before its text', async () => {
+    vi.mocked(api.superIncidents).mockResolvedValue([
+      incident({
+        state: 'handed',
+        notes: [{ id: 4, at: 1700000300, kind: 'message', text: 'The super-operator messaged this workflow\'s Operator after the handover.', run_id: null }],
+      }),
+    ])
+    const win = await open()
+    const section = await within(win).findByRole('region', { name: 'Incidents' })
+    expect(within(section).getByText('Message sent').closest('li')).toHaveTextContent(
+      /Message sent The super-operator messaged this workflow's Operator after the handover\.$/)
   })
 
   it('marks a handed incident and shows its reason', async () => {
@@ -267,7 +307,7 @@ describe('SuperOperatorButton', () => {
   })
 
   it('Clear asks first and then calls the API', async () => {
-    vi.mocked(api.superIncidents).mockResolvedValue([incident({ id: 7 })])
+    vi.mocked(api.superIncidents).mockResolvedValue([incident({ id: 7, state: 'handed' })])
     const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
     vi.stubGlobal('confirm', confirm)
     const win = await open()
@@ -296,7 +336,7 @@ describe('SuperOperatorButton', () => {
   })
 
   it('removes a cleared incident and says no workflow has failed', async () => {
-    vi.mocked(api.superIncidents).mockResolvedValue([incident({ id: 7 })])
+    vi.mocked(api.superIncidents).mockResolvedValue([incident({ id: 7, state: 'handed' })])
     vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
     const win = await open()
     await userEvent.click(await within(win).findByRole('button', { name: 'Clear' }))
@@ -305,7 +345,7 @@ describe('SuperOperatorButton', () => {
   })
 
   it('shows a failed clear in the Incidents section and keeps the row', async () => {
-    vi.mocked(api.superIncidents).mockResolvedValue([incident({ id: 7 })])
+    vi.mocked(api.superIncidents).mockResolvedValue([incident({ id: 7, state: 'handed' })])
     vi.mocked(api.clearIncident).mockRejectedValue(new Error('not live'))
     vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
     const win = await open()
@@ -326,7 +366,7 @@ describe('SuperOperatorButton', () => {
   })
 
   it('a second click while a clear is in flight calls the API once', async () => {
-    vi.mocked(api.superIncidents).mockResolvedValue([incident({ id: 7 })])
+    vi.mocked(api.superIncidents).mockResolvedValue([incident({ id: 7, state: 'handed' })])
     let release!: (v: Incident[]) => void
     vi.mocked(api.clearIncident).mockReturnValue(new Promise((r) => { release = r }))
     vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))

@@ -98,3 +98,14 @@ async def test_handed_count_counts_only_handed(store):
     await store.incident_hand(c["id"], "y")
     await store.incident_close(c["id"], "owner")
     assert await store.incidents_handed_count() == 1
+
+
+async def test_arm_open_arms_only_open_ones(store):
+    o = await store.incident_create("o", "r1")
+    h = await store.incident_create("h", "r2")
+    await store.incident_hand(h["id"], "x")
+    c = await store.incident_create("c", "r3")
+    await store.incident_close(c["id"], "run")
+    assert await store.incidents_arm_open() == 1
+    assert (await store.incident_open("o"))["armed"] is True
+    assert (await store.incident_open("h"))["armed"] is False

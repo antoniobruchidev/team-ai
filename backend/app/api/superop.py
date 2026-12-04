@@ -62,7 +62,12 @@ def require_super(request: Request) -> None:
 
 @router.get("/super")
 async def status(request: Request, _: Principal = Depends(require_owner)) -> dict:
-    out = await request.app.state.superop.status()
+    return await _status(request)
+
+
+async def _status(request: Request, out: dict | None = None) -> dict:
+    """The super-operator's state, with how many workflows are handed to the owner."""
+    out = await request.app.state.superop.status() if out is None else out
     out["handed"] = await request.app.state.incidents.handed_count()
     return out
 
@@ -88,15 +93,17 @@ async def start(request: Request, _: Principal = Depends(require_owner)) -> dict
     if not from_this_machine(request):
         raise HTTPException(403, THIS_MACHINE)
     try:
-        return await request.app.state.superop.start()
+        out = await request.app.state.superop.start()
     except (RuntimeError, OSError) as exc:
         raise HTTPException(409, str(exc))
+    await request.app.state.incidents.rearm()  # a new session hears again of every open incident
+    return await _status(request, out)
 
 
 @router.post("/super/stop")
 async def stop(request: Request, _: Principal = Depends(require_owner)) -> dict:
     await request.app.state.superop.stop()
-    return await request.app.state.superop.status()
+    return await _status(request)
 
 
 @router.get("/super/operators")
@@ -238,7 +245,7 @@ async def agent_message(slug: str, body: Message, request: Request) -> dict:
         out = await request.app.state.superop.message_operator(slug, body.text)
     except LookupError:
         raise HTTPException(404, "workflow not found")
-    await request.app.state.incidents.touched(slug)
+    await request.app.state.incidents.messaged(slug)
     return out
 
 

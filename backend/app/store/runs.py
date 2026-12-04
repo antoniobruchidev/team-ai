@@ -2116,6 +2116,13 @@ class RunStore:
         return cur.rowcount > 0
 
     @_serialized
+    async def incidents_arm_open(self) -> int:
+        """Every open incident sends its next notice: the super-operator has just started."""
+        cur = await self.db.execute("UPDATE incidents SET armed = 1 WHERE state = 'open'")
+        await self.db.commit()
+        return cur.rowcount
+
+    @_serialized
     async def incidents_handed_count(self) -> int:
         async with self.db.execute("SELECT COUNT(*) FROM incidents WHERE state = 'handed'") as cur:
             return (await cur.fetchone())[0]

@@ -362,7 +362,7 @@ export interface SuperStatus {
 export interface IncidentNote {
   id: number
   at: number
-  kind: 'run' | 'note' | 'fix' | 'handed'
+  kind: 'run' | 'note' | 'fix' | 'handed' | 'message'
   text: string
   run_id: string | null
 }

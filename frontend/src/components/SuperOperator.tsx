@@ -73,9 +73,29 @@ function SuperCommands() {
   )
 }
 
-const NOTE_LABEL: Partial<Record<IncidentNote['kind'], string>> = { run: 'Run failed', fix: 'Fix', handed: 'Handed over' }
+const NOTE_LABEL: Partial<Record<IncidentNote['kind'], string>> = {
+  run: 'Run failed', fix: 'Fix', handed: 'Handed over', message: 'Message sent',
+}
 const CLEAR_ASK = 'Clear this incident? The super-operator will work on this workflow again.'
 const at = (ts: number) => new Date(ts * 1000).toLocaleString()
+
+/** An incident's reason and notes, the same for a live one and an earlier one. */
+function IncidentSummary({ i }: { i: Incident }) {
+  return (
+    <>
+      {i.reason && <div className="super-incident-reason">{`Reason: ${i.reason}`}</div>}
+      <ul className="super-incident-notes">
+        {i.notes.map((n) => (
+          <li key={n.id}>
+            <time>{at(n.at)}</time>{' '}
+            {NOTE_LABEL[n.kind] && <><span className="super-incident-kind">{NOTE_LABEL[n.kind]}</span>{' '}</>}
+            <span className="super-incident-text">{n.text}</span>
+          </li>
+        ))}
+      </ul>
+    </>
+  )
+}
 
 /** What went wrong on each workflow and what was tried. Notes come from runs and the super-operator: plain text only. */
 function Incidents({ list, busy, error, onClear }: { list: Incident[] | null; busy: boolean; error: string | null; onClear: (i: Incident) => void }) {
@@ -91,18 +111,11 @@ function Incidents({ list, busy, error, onClear }: { list: Incident[] | null; bu
           <div className="super-incident-head">
             <strong>{i.slug}</strong>
             <span>{i.state === 'handed' ? 'Handed to you' : `${i.attempts} of 3 fix attempts · ${i.failures} failed runs`}</span>
-            <button type="button" disabled={busy} aria-label="Clear" onClick={() => onClear(i)}>Clear</button>
+            {i.state === 'handed' && (
+              <button type="button" disabled={busy} aria-label="Clear" onClick={() => onClear(i)}>Clear</button>
+            )}
           </div>
-          {i.reason && <div className="super-incident-reason">{`Reason: ${i.reason}`}</div>}
-          <ul className="super-incident-notes">
-            {i.notes.map((n) => (
-              <li key={n.id}>
-                <time>{at(n.at)}</time>{' '}
-                {NOTE_LABEL[n.kind] && <><span className="super-incident-kind">{NOTE_LABEL[n.kind]}</span>{' '}</>}
-                <span className="super-incident-text">{n.text}</span>
-              </li>
-            ))}
-          </ul>
+          <IncidentSummary i={i} />
         </div>
       ))}
       {earlier.length > 0 && (
@@ -110,8 +123,11 @@ function Incidents({ list, busy, error, onClear }: { list: Incident[] | null; bu
           <summary>Earlier</summary>
           {earlier.map((i) => (
             <div key={i.id} className="super-incident">
-              <strong>{i.slug}</strong> <time>{i.closed ? at(i.closed) : ''}</time>
-              {i.closed_by ? ` · closed by ${i.closed_by}` : ''}
+              <div className="super-incident-head">
+                <strong>{i.slug}</strong>
+                <span><time>{i.closed ? at(i.closed) : ''}</time>{i.closed_by ? ` · closed by ${i.closed_by}` : ''}</span>
+              </div>
+              <IncidentSummary i={i} />
             </div>
           ))}
         </details>

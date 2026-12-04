@@ -843,3 +843,63 @@ def test_unknown_slug_is_404(client):
     assert client.get(base, headers=headers).status_code == 404
     assert client.post(base + "/notes", json={"text": "x"}, headers=headers).status_code == 404
     assert client.post(base + "/hand", json={"reason": "r", "summary": "s"}, headers=headers).status_code == 404
+
+
+def test_starting_it_announces_open_incidents_again(client):
+    human_workflow(client, name="flow")
+    _fail_run(client, "flow")  # opens and notifies: disarmed
+    store = client.app.state.run_store
+    assert client.portal.call(store.incident_open, "flow")["armed"] is False
+    _super(client)
+    assert client.portal.call(store.incident_open, "flow")["armed"] is True
+
+
+def test_start_and_stop_carry_the_handed_count(client):
+    human_workflow(client, name="flow")
+    _fail_run(client, "flow")
+    client.portal.call(client.app.state.incidents.hand, "flow", "r", "s")
+    r = client.post("/api/super/start")
+    assert r.status_code == 200 and r.json()["handed"] == 1
+    r = client.post("/api/super/stop")
+    assert r.json()["state"] == "stopped" and r.json()["handed"] == 1
+
+
+def test_a_message_to_a_handed_workflows_operator_is_recorded(client):
+    headers = _super(client)
+    human_workflow(client, name="flow")
+    _fail_run(client, "flow")
+    path = "/api/super/agent/workflows/flow/incident"
+    r = client.post("/api/super/agent/operators/flow/message", json={"text": "look"}, headers=headers)
+    assert r.status_code == 202
+    assert not any(n["kind"] == "message" for n in client.get(path, headers=headers).json()["notes"])
+    client.post(path + "/hand", headers=headers, json={"reason": "r", "summary": "s"})
+    r = client.post("/api/super/agent/operators/flow/message", json={"text": "look again"}, headers=headers)
+    assert r.status_code == 202
+    notes = client.get(path, headers=headers).json()["notes"]
+    assert [n["text"] for n in notes if n["kind"] == "message"] == [
+        "The super-operator messaged this workflow's Operator after the handover."]
+    assert client.get("/api/super/agent/operators", headers=headers).json()[0]["pending_wakes"] == 2
+
+
+def test_the_incident_step_runs_after_the_cleanup_even_when_a_step_raises(client):
+    """The real chain in main.py: wake, pods, services, then incidents, then limits and scratch."""
+    from types import SimpleNamespace
+
+    state, order = client.app.state, []
+
+    def step(name, boom=False):
+        async def go(*a, **k):
+            order.append(name)
+            if boom:
+                raise RuntimeError(name)
+        return go
+
+    state.wake.on_run_finished = step("wake")
+    state.pods.on_run_finished = step("pods", boom=True)
+    state.services.on_run_finished = step("services", boom=True)
+    state.incidents.on_run_finished = step("incidents")
+    state.run_limits.run_finished = step("limits")
+    live = SimpleNamespace(run_id="r1", slug="flow")
+    with pytest.raises(RuntimeError):
+        client.portal.call(state.run_manager.on_run_finished, live, SimpleNamespace(payload={"status": "failed"}))
+    assert order == ["wake", "pods", "services", "incidents", "limits"]

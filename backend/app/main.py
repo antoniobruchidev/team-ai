@@ -283,13 +283,13 @@ async def lifespan(app: FastAPI):
                 await wake.on_run_finished(live, event)
             finally:
                 try:
-                    await app.state.incidents.on_run_finished(live, event)  # never raises
+                    await app.state.pods.on_run_finished(live, event)  # a pod never outlives its run
                 finally:
                     try:
-                        await app.state.pods.on_run_finished(live, event)  # a pod never outlives its run
+                        await app.state.services.on_run_finished(live, event)  # nor does a service
                     finally:
-                        try:
-                            await app.state.services.on_run_finished(live, event)  # nor does a service
+                        try:  # after the cleanup, so a retry it prompts finds no leftover pod or service
+                            await app.state.incidents.on_run_finished(live, event)  # never raises
                         finally:
                             try:
                                 await run_limits.run_finished(live)
