@@ -254,9 +254,8 @@ async def agent_review(id: int, request: Request) -> dict:
     """Have the reviewer judge one waiting request; TeamAI applies its verdict. No body is read:
     nothing the caller sends can be a verdict. Lasts as long as the reviewer; a caller that drops
     the connection does not stop the review."""
-    task = request.app.state.reviews.start(id)
     try:
-        return await asyncio.shield(task)
+        return await asyncio.shield(request.app.state.reviews.start(id))
     except LookupError:
         raise HTTPException(404, "review not found")
     except ValueError as exc:

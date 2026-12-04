@@ -1323,6 +1323,30 @@ class RunStore:
         return cur.rowcount == 1
 
     @_serialized
+    async def reviews_in(self, states: tuple[str, ...], limit: int = 200) -> list[dict]:
+        """The newest `limit` reviews in any of `states`."""
+        for state in states:
+            if state not in REVIEW_STATES:
+                raise ValueError(f"unknown review state: {state!r}")
+        marks = ", ".join("?" for _ in states)
+        async with self.db.execute(
+            f"SELECT * FROM reviews WHERE state IN ({marks}) ORDER BY id DESC LIMIT ?", (*states, limit)
+        ) as cur:
+            return [self._review(r) for r in await cur.fetchall()]
+
+    @_serialized
+    async def esc_held_unreviewed(self, before: float, limit: int = 200) -> list[dict]:
+        """Open held pages of a proposal, write or test, created before `before`, with no review
+        waiting or reviewing for their request; the oldest `limit`."""
+        async with self.db.execute(
+            "SELECT * FROM escalations e WHERE e.held = 1 AND e.acked_at IS NULL AND e.created < ?"
+            " AND e.kind IN ('proposal', 'write', 'test') AND NOT EXISTS (SELECT 1 FROM reviews r"
+            " WHERE r.kind = e.kind AND r.ref = e.ref AND r.state IN ('waiting', 'reviewing'))"
+            " ORDER BY e.id LIMIT ?", (before, limit)
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+    @_serialized
     async def reviews_open(self) -> list[dict]:
         async with self.db.execute(
             "SELECT * FROM reviews WHERE state IN ('waiting', 'reviewing') ORDER BY id"

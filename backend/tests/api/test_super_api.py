@@ -967,3 +967,16 @@ def test_review_route_takes_no_body_verdict(client, monkeypatch):
     r = client.post(f"/api/super/agent/reviews/{rid}", headers=headers)
     assert r.status_code == 409 and r.json()["detail"] == NOT_WAITING
     assert client.post("/api/super/agent/reviews/99999", headers=headers).status_code == 404
+
+
+def test_review_route_refuses_while_another_review_runs(client, monkeypatch):
+    headers = _super(client)
+    reviews = client.app.state.reviews
+    rid = _waiting_review(client)
+    monkeypatch.setattr(reviews, "_claimed", rid + 1)  # another review is running
+    r = client.post(f"/api/super/agent/reviews/{rid}", headers=headers)
+    assert r.status_code == 409 and r.json()["detail"] == "Another review is running. Try this one again when it ends."
+    monkeypatch.setattr(reviews, "_claimed", rid)  # this one is running
+    r = client.post(f"/api/super/agent/reviews/{rid}", headers=headers)
+    assert r.status_code == 409 and r.json()["detail"] == NOT_WAITING
+    assert client.portal.call(client.app.state.run_store.review_get, rid)["state"] == "waiting"

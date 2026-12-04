@@ -93,12 +93,13 @@ class FakeTester:
     def _asked(self, slug, request):
         return None, self.need, "text"
 
-    async def decide(self, id, approved, via):
-        self.calls.append({"id": id, "approved": approved, "via": via})
+    async def decide(self, id, approved, via, reason=None):
+        self.calls.append({"id": id, "approved": approved, "via": via, "reason": reason})
         row = await self.store.test_get(id)
         if row is None or row["status"] != "waiting":
             return False
-        await self.store.test_update(id, status="running" if approved else "rejected", via=via)
+        await self.store.test_update(id, status="running" if approved else "rejected", via=via,
+                                     **({"error": reason} if reason else {}))
         await self.esc.close_ref("test", id, via)
         return True
 
@@ -111,9 +112,12 @@ class FakeProposals:
         self.calls = []
         self.answer = None  # a dict returned instead of deciding
         self.raises = None
+        self.during = None  # awaited inside decide (a re-page, a step that fails after storing)
 
     async def decide(self, id, approved, reason, via, *, versions=None, **kw):
         self.calls.append({"id": id, "approved": approved, "reason": reason, "via": via, "versions": versions})
+        if self.during is not None:
+            await self.during(id)
         if self.raises is not None:
             raise self.raises
         if self.answer is not None:
@@ -1085,6 +1089,13 @@ async def test_reject_carries_the_reasons_to_the_requester(reviews, store, esc, 
     assert reviews.manager.calls[-1]["reason"] == "Rejected by the reviewer: it mails a stranger"
     assert await closed(store, page)
 
+    # and a test's
+    reviewer.verdict = verdict("reject", ["it hands the draft a real key"])
+    ref, page, rid = await request("test", store, esc, manager)
+    assert (await reviews.run(rid))["state"] == "rejected"
+    assert reviews.tester.calls[-1]["reason"] == "Rejected by the reviewer: it hands the draft a real key"
+    assert (await store.test_get(ref))["error"] == "Rejected by the reviewer: it hands the draft a real key"
+
 
 async def test_pass_releases_the_page_with_the_notes(reviews, store, esc, manager, tg, reviewer):
     await reviews.turn_on()
@@ -1161,12 +1172,29 @@ async def test_the_owner_winning_the_decide_itself_is_owner(reviews, store, esc,
     assert tg.pages() == []
 
 
-async def test_a_write_whose_run_ended_is_owner(reviews, store, esc, manager, reviewer, monkeypatch):
+async def test_a_write_whose_run_ended_meanwhile_is_returned_not_owner(reviews, store, esc, manager, reviewer,
+                                                                      monkeypatch):
     await reviews.turn_on()
     ref, page, rid = await request("write", store, esc, manager)
     monkeypatch.setattr(reviews, "_still", _no_check)
-    manager.lives.clear()
-    assert (await reviews.run(rid))["state"] == "owner"
+    manager.lives.clear()  # decide_write: RunNotLive, the approval still pending
+    out = await reviews.run(rid)
+    assert out["state"] == "returned" and out["note"] == "the request ended before it was decided"
+
+
+async def test_a_write_whose_run_stopped_is_returned_not_owner(reviews, store, esc, manager, tg, reviewer):
+    await reviews.turn_on()
+    ref, page, rid = await request("write", store, esc, manager)
+
+    async def stopped():  # what the gate does when its run stops
+        await store.write_approval_cancel(ref, "stopped")
+        await esc.close_ref("write", ref, "stopped")
+        manager.lives.clear()
+
+    reviewer.before = stopped
+    out = await reviews.run(rid)
+    assert out["state"] == "returned" and out["note"] == "the request ended before it was decided"
+    assert manager.calls == []
 
 
 async def _no_check(review, *a, **kw):
@@ -1207,7 +1235,6 @@ async def test_a_paid_write_now_over_budget_goes_to_the_owner(reviews, store, es
 @pytest.mark.parametrize("answer, raises, said", [
     ({"status": "pending", "not_applied": "the numbers changed"}, None, "the numbers changed"),
     ({"status": "failed", "error": "pip broke"}, None, "pip broke"),
-    ({"status": "rejected", "reason": "service have no longer exists"}, None, "service have no longer exists"),
     (None, RuntimeError("boom"), "boom"),
 ])
 async def test_an_approve_that_fails_to_apply_goes_to_the_owner(reviews, store, esc, manager, tg, reviewer,
@@ -1237,18 +1264,21 @@ async def test_two_reviews_do_not_run_at_once(reviews, store, esc, manager, revi
     await reviews.turn_on()
     _, _, a = await request("test", store, esc, manager)
     _, _, b = await request("proposal", store, esc, manager)
-    running, most = 0, 0
+    entered, first, go = [], asyncio.Event(), asyncio.Event()
 
-    async def slow():
-        nonlocal running, most
-        running += 1
-        most = max(most, running)
-        await asyncio.sleep(0.2)
-        running -= 1
+    async def held_open():
+        entered.append(1)
+        first.set()
+        await go.wait()
 
-    reviewer.before = slow
-    one, two = await asyncio.gather(reviews.run(a), reviews.run(b))
-    assert most == 1 and one["state"] == two["state"] == "approved"
+    reviewer.before = held_open
+    both = asyncio.gather(reviews.run(a), reviews.run(b))
+    await asyncio.wait_for(first.wait(), 10)
+    await asyncio.sleep(0.1)  # time for a second reviewer to start, were it allowed to
+    assert len(entered) == 1
+    go.set()
+    one, two = await asyncio.wait_for(both, 10)
+    assert len(entered) == 2 and one["state"] == two["state"] == "approved"
 
 
 async def test_the_same_review_twice_at_once_runs_once(reviews, store, esc, manager, reviewer):
@@ -1400,20 +1430,21 @@ async def test_any_failure_once_reviewing_passes_it(reviews, store, esc, manager
 async def test_take_is_not_blocked_while_a_review_runs(reviews, store, esc, manager, reviewer):
     await reviews.turn_on()
     _, _, rid = await request("test", store, esc, manager)
-    started = asyncio.Event()
+    started, go = asyncio.Event(), asyncio.Event()
 
-    async def two_seconds():
+    async def until_released():
         started.set()
-        await asyncio.sleep(2)
+        await go.wait()
 
-    reviewer.before = two_seconds
+    reviewer.before = until_released
     task = asyncio.create_task(reviews.run(rid))
-    await asyncio.wait_for(started.wait(), 2)
-    t0 = time.monotonic()
-    tid, page = await asyncio.wait_for(a_test(store, esc), 1.0)
-    assert time.monotonic() - t0 < 1.0 and await held(store, page)
-    await asyncio.wait_for(reviews.tick(), 1.0)
-    await task
+    await asyncio.wait_for(started.wait(), 10)
+    # the reviewer cannot end until these do: a take or tick waiting on it would never return
+    tid, page = await asyncio.wait_for(a_test(store, esc), 10)
+    assert await held(store, page)
+    await asyncio.wait_for(reviews.tick(), 10)
+    go.set()
+    await asyncio.wait_for(task, 10)
 
 
 async def test_the_caller_going_away_does_not_cancel_the_review(reviews, store, esc, manager, reviewer):
@@ -1421,20 +1452,21 @@ async def test_the_caller_going_away_does_not_cancel_the_review(reviews, store, 
 
     await reviews.turn_on()
     _, page, rid = await request("test", store, esc, manager)
-    started = asyncio.Event()
+    started, go = asyncio.Event(), asyncio.Event()
 
-    async def a_while():
+    async def until_released():
         started.set()
-        await asyncio.sleep(0.3)
+        await go.wait()
 
-    reviewer.before = a_while
+    reviewer.before = until_released
     req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(reviews=reviews)))
     call = asyncio.create_task(agent_review(rid, req))
-    await asyncio.wait_for(started.wait(), 2)
+    await asyncio.wait_for(started.wait(), 10)
     call.cancel()  # the HTTP client dropped the connection
     with pytest.raises(asyncio.CancelledError):
         await call
     [run] = list(reviews._runs)
+    go.set()
     await asyncio.wait_for(asyncio.shield(run), 10)
     assert (await store.review_get(rid))["state"] == "approved" and len(reviews.tester.calls) == 1
     assert await closed(store, page)
@@ -1498,3 +1530,212 @@ def test_a_real_sites_proposal_is_approved_end_to_end(tmp_path, monkeypatch):
         rows = c.portal.call(pages)
         assert rows and all(p["acked_at"] is not None and p["sends"] == 0 and p["last_error"] is None
                             for p in rows)
+
+
+# -- fix round 1 -------------------------------------------------------------
+
+
+class SlowStop:
+    """turn_off started, held at its first store call: the flag is already down."""
+
+    def __init__(self, reviews, monkeypatch):
+        self.reviews, self.gate, self.task = reviews, asyncio.Event(), None
+        real = reviews._return_open
+
+        async def slow(*a, **kw):
+            await self.gate.wait()
+            return await real(*a, **kw)
+
+        monkeypatch.setattr(reviews, "_return_open", slow)
+
+    def start(self):
+        self.task = asyncio.get_running_loop().create_task(self.reviews.turn_off("dogs are back in"))
+
+    async def finish(self):
+        self.gate.set()
+        await asyncio.wait_for(self.task, 10)
+
+
+async def test_a_switch_off_during_the_second_build_applies_nothing(reviews, store, esc, manager, reviewer,
+                                                                    monkeypatch):
+    await reviews.turn_on()
+    _, page, rid = await request("proposal", store, esc, manager)
+    stop = SlowStop(reviews, monkeypatch)
+
+    async def build(review, **kw):
+        if reviewer.seen:  # the second build
+            stop.start()
+            await asyncio.sleep(0)  # turn_off runs up to its first await: the flag is down
+        return packet()
+
+    monkeypatch.setattr(reviews_mod, "build_packet", build)
+    out = await reviews.run(rid)
+    await stop.finish()
+    assert out["state"] == "returned" and out["note"] == "dogs are back in"
+    assert reviews.proposals.calls == [] and not await held(store, page)
+
+
+async def test_a_switch_off_after_the_last_check_applies_nothing(reviews, store, esc, manager, reviewer,
+                                                                 monkeypatch):
+    await reviews.turn_on()
+    _, page, rid = await request("write", store, esc, manager)
+    stop = SlowStop(reviews, monkeypatch)
+    real = reviews._still
+
+    async def then_off(rev):
+        out = await real(rev)
+        if reviewer.seen:  # the last check passed; the switch goes off before the claim lands
+            stop.start()
+        return out
+
+    monkeypatch.setattr(reviews, "_still", then_off)
+    out = await reviews.run(rid)
+    await stop.finish()
+    assert out["state"] == "returned" and out["note"] == "dogs are back in"
+    assert manager.calls == [] and not await held(store, page)
+
+
+async def reviews_of(store, kind, ref):
+    return [r for r in await store.reviews_recent() if r["kind"] == kind and r["ref"] == ref]
+
+
+async def test_after_a_pass_a_new_page_for_the_request_goes_to_the_owner(reviews, store, esc, manager, reviewer):
+    await reviews.turn_on()
+    reviewer.verdict = verdict("pass", ["the owner should look"])
+    ref, page, rid = await request("proposal", store, esc, manager)
+    assert (await reviews.run(rid))["state"] == "passed"
+    again = await esc.open("flow", "proposal again", kind="proposal", ref=ref)
+    assert not await held(store, again)
+    assert len(await reviews_of(store, "proposal", ref)) == 1
+
+
+async def test_a_re_page_inside_an_unapplied_approve_goes_to_the_owner(reviews, store, esc, manager, tg,
+                                                                       reviewer):
+    await reviews.turn_on()
+    ref, page, rid = await request("proposal", store, esc, manager)
+    repaged = []
+
+    async def new_page(id):  # as _new_page does when the numbers changed
+        await esc.close_ref("proposal", id, "superseded")
+        repaged.append(await esc.open("flow", "proposal with new numbers", kind="proposal", ref=id))
+
+    reviews.proposals.during = new_page
+    reviews.proposals.answer = {"status": "pending", "not_applied": "the numbers changed"}
+    out = await reviews.run(rid)
+    assert out["state"] == "passed" and out["note"].startswith("approved by the reviewer but not applied")
+    assert not await held(store, repaged[0])
+    assert len(await reviews_of(store, "proposal", ref)) == 1
+
+
+async def test_an_approve_that_can_never_apply_tells_the_owner(reviews, store, esc, manager, tg, reviewer):
+    await reviews.turn_on()
+    reviews.proposals.answer = {"status": "rejected", "reason": "service have no longer exists"}
+    ref, page, rid = await request("proposal", store, esc, manager)
+    out = await reviews.run(rid)
+    said = (f"proposal {ref}: approved by the reviewer, but it can no longer be applied: "
+            "service have no longer exists. It is rejected.")
+    assert out["state"] == "passed" and out["note"] == said
+    assert f"[flow] {said}" in tg.lines()
+
+
+async def test_a_failure_after_the_decision_was_stored_keeps_it(reviews, store, esc, manager, tg, reviewer):
+    await reviews.turn_on()
+    ref, page, rid = await request("proposal", store, esc, manager)
+
+    async def stored_then_boom(id):
+        await store.proposal_decide(id, "approved", reason=None, error=None, via="super", result=None)
+        await esc.close_ref("proposal", id, "super")
+        raise RuntimeError("the wake failed")
+
+    reviews.proposals.during = stored_then_boom
+    out = await reviews.run(rid)
+    assert out["state"] == "approved" and out["note"] == "applied; a later step failed: RuntimeError"
+    await esc.tick()
+    assert tg.pages() == []
+
+
+async def test_a_page_left_held_by_a_failed_release_is_released_by_the_next_tick(reviews, store, esc, manager,
+                                                                                tg, clock, reviewer,
+                                                                                monkeypatch):
+    await reviews.turn_on()
+    reviewer.verdict = verdict("pass", ["the owner should look"])
+    _, page, rid = await request("test", store, esc, manager)
+    real = esc.release
+
+    async def once(*a, **kw):
+        monkeypatch.setattr(esc, "release", real)
+        raise RuntimeError("store busy")
+
+    monkeypatch.setattr(esc, "release", once)
+    assert (await reviews.run(rid))["state"] == "passed"
+    assert await held(store, page)
+    await reviews.tick()
+    assert await held(store, page)  # too new: it may still be on its way into a review
+    clock.t += reviews_mod.HELD_GRACE_S + 1
+    await reviews.tick()
+    assert not await held(store, page)
+    await esc.tick()
+    assert "Reviewer: it could not be held for review" in tg.pages()[0]["text"]
+
+
+async def test_close_cancels_runs_still_going_after_its_grace(reviews, store, esc, manager, reviewer,
+                                                               monkeypatch):
+    await reviews.turn_on()
+    _, page, rid = await request("test", store, esc, manager)
+    started = asyncio.Event()
+
+    async def stuck(review, **kw):  # stuck before the reviewer: nothing for _cancel_reviewer to stop
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(reviews_mod, "build_packet", stuck)
+    task = reviews.start(rid)
+    await asyncio.wait_for(started.wait(), 10)
+    await asyncio.wait_for(reviews.close(grace_s=0.05), 10)
+    assert task.done()
+    r = await store.review_get(rid)
+    assert r["state"] == "passed" and r["note"] == "the review failed: CancelledError"
+    assert not await held(store, page)
+
+
+async def test_startup_passes_a_claimed_decision_that_never_landed(store, esc, tg, sup, manager, settings, clock):
+    pid = await store.proposal_add("flow", "node", {}, None)
+    page = await store.esc_add("flow", None, "held", 300, 1800, clock(), "proposal", pid, True)
+    r = await store.review_add("proposal", pid, "flow")
+    await store.review_set(r["id"], state="approved")
+    done_pid = await store.proposal_add("flow", "node", {}, None)
+    await store.proposal_decide(done_pid, "approved", reason=None, error=None, via="super", result=None)
+    d = await store.review_add("proposal", done_pid, "flow")
+    await store.review_set(d["id"], state="approved")
+    reviews = make_reviews(store, sup, esc, manager, settings, clock)
+    await reviews.startup()
+    r = await store.review_get(r["id"])
+    assert r["state"] == "passed" and r["note"] == "the backend restarted before the decision was applied"
+    assert (await store.review_get(d["id"]))["state"] == "approved"
+    assert not await held(store, page)
+    await esc.tick()
+    assert "Reviewer: the backend restarted before the decision was applied" in tg.pages()[0]["text"]
+
+
+async def test_start_refuses_while_another_review_runs(reviews, store, esc, manager, reviewer):
+    await reviews.turn_on()
+    _, _, a = await request("test", store, esc, manager)
+    _, _, b = await request("proposal", store, esc, manager)
+    started, go = asyncio.Event(), asyncio.Event()
+
+    async def until_released():
+        started.set()
+        await go.wait()
+
+    reviewer.before = until_released
+    first = reviews.start(a)
+    with pytest.raises(ValueError, match="Another review is running. Try this one again when it ends."):
+        reviews.start(b)  # at once, before it even started
+    await asyncio.wait_for(started.wait(), 10)
+    with pytest.raises(ValueError, match="Another review is running"):
+        reviews.start(b)
+    with pytest.raises(ValueError, match="This request is not waiting for a review."):
+        reviews.start(a)
+    go.set()
+    assert (await asyncio.wait_for(first, 10))["state"] == "approved"
+    assert (await asyncio.wait_for(reviews.start(b), 10))["state"] == "approved"

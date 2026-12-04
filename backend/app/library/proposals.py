@@ -948,7 +948,8 @@ class ProposalService:
         await self.escalations.open(slug, page, kind="proposal", ref=id)
         return {"id": id, "status": "pending"}
 
-    async def _apply_master(self, row: dict, *, versions: dict | None = None, page: int | None = None) -> dict:
+    async def _apply_master(self, row: dict, *, versions: dict | None = None, page: int | None = None,
+                            approved_by: str = "owner") -> dict:
         """Publishes, under the library lock: each draft as its next version, each group inside
         (innermost first) as a master node, then the master node, pinned to them; writes their
         registry entries and moves the proposing workflow's box. ProposalError when it cannot be
@@ -992,7 +993,7 @@ class ProposalService:
                     await self.envs.ensure(draft.packages)
                 # No await from here to the save: nothing sees the steps half done.
                 try:
-                    master = self._publish_master(row, proposal, plan, published)
+                    master = self._publish_master(row, proposal, plan, published, approved_by)
                     if plan["assign"]:
                         indexed = [n for n in plan["assign"] if self.registry_index.entry(n) is None]
                         self.registry_index.apply(plan["assign"], plan["families"])
@@ -1032,7 +1033,7 @@ class ProposalService:
         await self.escalations.open(row["workflow_slug"], page, kind="proposal", ref=row["id"])
 
     def _publish_master(self, row: dict, proposal: MasterProposal, plan: dict,
-                        published: list[LibraryVersion]) -> LibraryVersion:
+                        published: list[LibraryVersion], approved_by: str = "owner") -> LibraryVersion:
         """Publishes the drafts, then the groups inside (innermost first) and the master node,
         each at the number the page showed; `published` collects them as they are stored."""
         spec = proposal.spec
@@ -1042,7 +1043,7 @@ class ProposalService:
             version = publish_version(
                 self.library, self.envs, self.registry, self.secrets, version_spec, services=self.services,
                 proposal={"id": row["id"], "case": proposal.case.model_dump(), "replaces": replaces},
-                proposed_by=f"operator:{row['workflow_slug']}", proposed_at=row["created"], approved_by="owner",
+                proposed_by=f"operator:{row['workflow_slug']}", proposed_at=row["created"], approved_by=approved_by,
                 index=self.registry_index,
             )
             published.append(version)
@@ -1841,7 +1842,8 @@ class ProposalService:
         elif approved:
             status = "approved"
             try:
-                result = await self._apply(row, versions=versions, page=page)
+                result = await self._apply(row, versions=versions, page=page,
+                                            approved_by="super" if via == "super" else "owner")
             except _NotApplied as exc:  # undone: the proposal stays as it was
                 text = (f"proposal {id} was not applied: {_flat(str(exc))[:300]}. "
                         "It is still pending: tap Approve to retry or Reject.")
@@ -1874,7 +1876,9 @@ class ProposalService:
             raise refusal
         return await self.get(id)
 
-    async def _apply(self, row: dict, *, versions: dict | None = None, page: int | None = None) -> dict | None:
+    async def _apply(self, row: dict, *, versions: dict | None = None, page: int | None = None,
+                     approved_by: str = "owner") -> dict | None:
+        """`approved_by`: who the published versions name as approving them ("super": the reviewer)."""
         if row["kind"] == "limits":
             proposal = LimitsProposal.model_validate(row["body"])
             problem = ceiling_problem(proposal.budget_usd, proposal.ceiling_usd)
@@ -1902,7 +1906,7 @@ class ProposalService:
             await self._apply_sites(SitesProposal.model_validate(row["body"]))
             return None
         if row["kind"] == "master":
-            return await self._apply_master(row, versions=versions, page=page)
+            return await self._apply_master(row, versions=versions, page=page, approved_by=approved_by)
         if row["kind"] == "group":
             return await self._apply_group(row)
         if row["kind"] == "service_stop":
@@ -1949,7 +1953,7 @@ class ProposalService:
                 version = publish_version(
                     self.library, self.envs, self.registry, self.secrets, spec, services=self.services,
                     proposal={"id": row["id"], "case": proposal.case.model_dump(), "replaces": proposal.replaces},
-                    proposed_by=f"operator:{row['workflow_slug']}", proposed_at=row["created"], approved_by="owner",
+                    proposed_by=f"operator:{row['workflow_slug']}", proposed_at=row["created"], approved_by=approved_by,
                     index=self.registry_index,
                 )
             except KindError as exc:  # a master took the name meanwhile

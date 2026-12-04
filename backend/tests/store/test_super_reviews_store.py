@@ -159,3 +159,34 @@ async def test_move_is_compare_and_set(store):
         await store.review_move(r["id"], "approved", "bogus")
     with pytest.raises(ValueError):
         await store.review_move(r["id"], "approved", "passed", state="owner")
+
+
+async def test_reviews_in_lists_the_newest_in_those_states(store):
+    a = await store.review_add("test", 1, "flow")
+    b = await store.review_add("test", 2, "flow")
+    c = await store.review_add("test", 3, "flow")
+    await store.review_set(a["id"], state="approved")
+    await store.review_set(c["id"], state="rejected")
+    assert [r["id"] for r in await store.reviews_in(("approved", "rejected"))] == [c["id"], a["id"]]
+    assert [r["id"] for r in await store.reviews_in(("approved", "rejected"), 1)] == [c["id"]]
+    assert [r["id"] for r in await store.reviews_in(("waiting",))] == [b["id"]]
+    with pytest.raises(ValueError):
+        await store.reviews_in(("bogus",))
+
+
+async def test_held_unreviewed_pages(store):
+    def page(kind, ref, held=True, at=10.0):
+        return store.esc_add("flow", None, "t", 300, 1800, at, kind, ref, held)
+
+    lone = await page("proposal", 1)
+    reviewed = await page("write", 2)
+    await store.review_add("write", 2, "flow")
+    ended = await page("test", 3)
+    r = await store.review_add("test", 3, "flow")
+    await store.review_set(r["id"], state="passed")
+    await page("proposal", 4, held=False)
+    await page("budget", 5)
+    await page("proposal", 6, at=100.0)  # too new
+    assert [p["id"] for p in await store.esc_held_unreviewed(50.0)] == [lone, ended]
+    assert [p["id"] for p in await store.esc_held_unreviewed(50.0, 1)] == [lone]
+    assert reviewed not in [p["id"] for p in await store.esc_held_unreviewed(1000.0)]

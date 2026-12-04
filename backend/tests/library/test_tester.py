@@ -225,6 +225,15 @@ async def test_rejected_test_never_runs(w):
                              "value": {"test_id": started["id"], "status": "rejected"}, "mode": "edit"}]
 
 
+async def test_a_reviewers_reject_reason_is_stored_and_reaches_the_operator(w):
+    started = await w.tester.submit(SLUG, request(target=draft(secrets=["TOKEN"])))
+    why = "Rejected by the reviewer: it sends the key to a site the goal never names"
+    assert await w.tester.decide(started["id"], False, "super", why) is True
+    row = await done(w, started["id"])
+    assert row["status"] == "rejected" and row["via"] == "super" and row["error"] == why
+    assert w.wake.woken[0]["value"] == {"test_id": started["id"], "status": "rejected", "reason": why}
+
+
 async def test_stale_decision_is_ignored(w):
     started = await w.tester.submit(SLUG, request(target=draft(secrets=["TOKEN"])))
     assert await w.tester.decide(started["id"], False, "telegram") is True

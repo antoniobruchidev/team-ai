@@ -703,8 +703,9 @@ class Tester:
             return spec_hash(target.master.model_copy(update={"graph": without_agents(target.master.graph)}))
         return spec_hash(target.spec) if target.spec is not None else None
 
-    async def decide(self, id: int, approved: bool, via: str) -> bool:
-        """The owner's decision on a waiting test; False when it is not waiting (already decided)."""
+    async def decide(self, id: int, approved: bool, via: str, reason: str | None = None) -> bool:
+        """The owner's decision on a waiting test; False when it is not waiting (already decided).
+        `reason` (a reviewer's rejection) is stored as the test's error and reaches the Operator."""
         async with self._lock:
             row = await self.run_store.test_get(id)
             if row is None or row["status"] != "waiting":
@@ -713,14 +714,16 @@ class Tester:
             if approved:
                 await self.run_store.test_update(id, status="running", decided_at=now, via=via)
             else:
-                await self.run_store.test_update(id, status="rejected", decided_at=now, via=via, finished_at=now)
+                extra = {"error": reason} if reason else {}
+                await self.run_store.test_update(id, status="rejected", decided_at=now, via=via, finished_at=now,
+                                                 **extra)
         try:
             await self.escalations.close_ref("test", id, via)
         except Exception:  # noqa: BLE001 - the decision stands: the test must still start or end
             log.exception("test %s: could not stop paging for it", id)
         slug = row["workflow_slug"]
         if not approved:
-            await self._wake(slug, "", id, "rejected")
+            await self._wake(slug, "", id, "rejected", reason)
             return True
         try:
             request = TestRequest.model_validate(row["body"])
@@ -974,9 +977,12 @@ class Tester:
         finally:
             await self._wake(slug, run_id, id, status)
 
-    async def _wake(self, slug: str, run_id: str, id: int, status: str) -> None:
+    async def _wake(self, slug: str, run_id: str, id: int, status: str, reason: str | None = None) -> None:
         try:
             mode = (await self.run_store.get_workflow_settings(slug))["operator_mode"]
-            await self.wake.enqueue(slug, run_id, TEST_END, None, {"test_id": id, "status": status}, mode)
+            value = {"test_id": id, "status": status}
+            if reason:
+                value["reason"] = reason
+            await self.wake.enqueue(slug, run_id, TEST_END, None, value, mode)
         except Exception:  # noqa: BLE001 - the record holds the result; get_test still reads it
             log.exception("test %s: could not wake the Operator", id)
