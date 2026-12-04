@@ -63,7 +63,7 @@ def require_super(request: Request) -> None:
 @router.get("/super")
 async def status(request: Request, _: Principal = Depends(require_owner)) -> dict:
     out = await request.app.state.superop.status()
-    out["handed"] = sum(1 for i in await request.app.state.incidents.list() if i["state"] == "handed")
+    out["handed"] = await request.app.state.incidents.handed_count()
     return out
 
 

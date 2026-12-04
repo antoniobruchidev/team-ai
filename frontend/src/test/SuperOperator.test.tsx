@@ -294,4 +294,48 @@ describe('SuperOperatorButton', () => {
     expect(await within(win).findByText('<b>x</b>')).toBeInTheDocument()
     expect(win.querySelector('b')).toBeNull()
   })
+
+  it('removes a cleared incident and says no workflow has failed', async () => {
+    vi.mocked(api.superIncidents).mockResolvedValue([incident({ id: 7 })])
+    vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
+    const win = await open()
+    await userEvent.click(await within(win).findByRole('button', { name: 'Clear' }))
+    expect(await within(win).findByText('No workflow has failed.')).toBeInTheDocument()
+    expect(within(win).queryByText('chat')).not.toBeInTheDocument()
+  })
+
+  it('shows a failed clear in the Incidents section and keeps the row', async () => {
+    vi.mocked(api.superIncidents).mockResolvedValue([incident({ id: 7 })])
+    vi.mocked(api.clearIncident).mockRejectedValue(new Error('not live'))
+    vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
+    const win = await open()
+    await userEvent.click(await within(win).findByRole('button', { name: 'Clear' }))
+    const section = within(win).getByRole('region', { name: 'Incidents' })
+    expect(await within(section).findByRole('alert')).toHaveTextContent('not live')
+    expect(within(section).getByText('chat')).toBeInTheDocument()
+  })
+
+  it('a failed incidents load leaves the Operators table and shows no window error', async () => {
+    vi.mocked(api.superIncidents).mockRejectedValue(new Error('incidents down'))
+    const win = await open()
+    expect(await within(win).findByText('Chat')).toBeInTheDocument()
+    const alerts = await within(win).findAllByRole('alert')
+    expect(alerts).toHaveLength(1)
+    expect(win.querySelector('.super-incidents')).toContainElement(alerts[0])
+    expect(alerts[0]).toHaveTextContent('incidents down')
+  })
+
+  it('a second click while a clear is in flight calls the API once', async () => {
+    vi.mocked(api.superIncidents).mockResolvedValue([incident({ id: 7 })])
+    let release!: (v: Incident[]) => void
+    vi.mocked(api.clearIncident).mockReturnValue(new Promise((r) => { release = r }))
+    vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
+    const win = await open()
+    const button = await within(win).findByRole('button', { name: 'Clear' })
+    await userEvent.click(button)
+    await userEvent.click(button)
+    expect(api.clearIncident).toHaveBeenCalledTimes(1)
+    expect(button).toBeDisabled()
+    await act(async () => release([]))
+  })
 })

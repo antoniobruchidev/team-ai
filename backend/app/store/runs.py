@@ -2116,6 +2116,11 @@ class RunStore:
         return cur.rowcount > 0
 
     @_serialized
+    async def incidents_handed_count(self) -> int:
+        async with self.db.execute("SELECT COUNT(*) FROM incidents WHERE state = 'handed'") as cur:
+            return (await cur.fetchone())[0]
+
+    @_serialized
     async def incidents_list(self, closed_limit: int = 20) -> list[dict]:
         async with self.db.execute(
             "SELECT * FROM incidents WHERE state IN ('open', 'handed') ORDER BY opened DESC, id DESC") as cur:

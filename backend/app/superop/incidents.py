@@ -37,6 +37,9 @@ class Incidents:
     async def list(self) -> list[dict]:
         return await self.run_store.incidents_list()
 
+    async def handed_count(self) -> int:
+        return await self.run_store.incidents_handed_count()
+
     async def refusal(self, slug: str) -> str | None:
         inc = await self.run_store.incident_open(slug)
         if inc is not None and inc["state"] == "handed":

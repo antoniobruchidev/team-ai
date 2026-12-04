@@ -1556,7 +1556,7 @@ img.dw-clip { object-fit: contain; }
 .super-file { display: flex; gap: 10px; width: 100%; padding: 3px 12px; text-align: left; background: none; border: 0; color: inherit; cursor: pointer; }
 .super-file:hover { background: var(--line); }
 .super-file-path { color: var(--mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.super-incidents { border-top: 1px solid var(--line); max-height: 150px; overflow: auto; font-size: 12px; }
+.super-incidents { border-top: 1px solid var(--line); max-height: 260px; overflow: auto; font-size: 12px; }
 .super-incident { padding: 3px 12px; }
 .super-incident-head { display: flex; gap: 10px; align-items: center; }
 .super-incident-head span { color: var(--mut); flex: 1; }

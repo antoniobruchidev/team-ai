@@ -87,3 +87,14 @@ async def test_a_second_live_incident_for_one_workflow_is_refused(store):
         await store.incident_create("a", "r2")
     await store.incident_close(first["id"], "owner")
     assert (await store.incident_create("a", "r3"))["run_id"] == "r3"
+
+
+async def test_handed_count_counts_only_handed(store):
+    a = await store.incident_create("a", "r1")
+    await store.incident_create("b", "r2")
+    c = await store.incident_create("c", "r3")
+    assert await store.incidents_handed_count() == 0
+    await store.incident_hand(a["id"], "x")
+    await store.incident_hand(c["id"], "y")
+    await store.incident_close(c["id"], "owner")
+    assert await store.incidents_handed_count() == 1
