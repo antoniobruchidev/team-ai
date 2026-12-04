@@ -243,6 +243,8 @@ export interface SettingsModel {
   source: ModelSource
   shadows_shared: boolean
   priced: boolean
+  /** A hosted model marked free: every price is 0 and cannot be edited. */
+  free: boolean
 }
 
 /** USD per second of video: one number, or one per resolution label as the provider spells it. */

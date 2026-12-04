@@ -16,6 +16,7 @@ from typing import Any
 import yaml
 
 from app.providers.catalog import Catalog, Source, _load, _strip_prefix
+from app.providers.hosts import is_local_url
 
 HEADER = "# Prices are USD per 1M tokens. Edited by Settings → Models; comments are not kept.\n"
 EMPTY = "providers: {}\nmodels: []\n"
@@ -213,12 +214,16 @@ class CatalogStore:
         return removed
 
     @staticmethod
-    def _price_entry(provider: str, model_id: str, prices: dict[str, float | None], old: dict[str, Any]) -> dict[str, Any]:
+    def _price_entry(provider: str, model_id: str, prices: dict[str, float | None], old: dict[str, Any],
+                     free: bool = False) -> dict[str, Any]:
         entry = dict(old)
         entry["id"] = model_id
         entry["provider"] = provider
-        for key in PRICE_KEYS + MEDIA_KEYS:
+        for key in PRICE_KEYS + MEDIA_KEYS + ("free",):
             entry.pop(key, None)
+        if free:  # the server sets a free model's prices: none, whatever the body carried
+            entry["free"] = True
+            return entry
 
         def number(key: str, value: Any) -> float:
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
@@ -237,19 +242,23 @@ class CatalogStore:
         return entry
 
     @_locked
-    def put_model(self, provider: str, id: str, prices: dict[str, float | None], file: Source, create: bool = False) -> None:
+    def put_model(self, provider: str, id: str, prices: dict[str, float | None], file: Source, create: bool = False,
+                  free: bool = False) -> None:
         self._check_source(file)
         model_id = _strip_prefix(provider, id)
         if not model_id.strip():
             raise CatalogEditError("model id is empty")
         files = self._open(file)
-        if self._find_provider(files, provider) is None:
+        src = self._find_provider(files, provider)
+        if src is None:
             raise CatalogEditError(f"no provider {provider!r}")
+        if free and is_local_url(files[src]["providers"][provider].get("base_url")):
+            raise CatalogEditError("a local model is already free")
         if create and any(self._index(files[s], provider, model_id) is not None for s in ("shared", "local")):
             raise CatalogEditError(f"a model {provider}/{model_id} already exists")
         raw = files[file]
         i = self._index(raw, provider, model_id)
-        entry = self._price_entry(provider, model_id, prices, raw["models"][i] if i is not None else {})
+        entry = self._price_entry(provider, model_id, prices, raw["models"][i] if i is not None else {}, free)
         if i is None:
             raw["models"].append(entry)
         else:

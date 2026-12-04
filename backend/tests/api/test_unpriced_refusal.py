@@ -174,3 +174,18 @@ def test_a_webhook_run_is_refused_the_same_way(client):
     assert r.status_code == 409
     assert r.json()["detail"] == _refusal("service pdf-parse (node p)")
     assert _runs(client, slug) == []
+
+
+def test_a_budgeted_workflow_with_a_free_model_starts(client):
+    sm = "/api/settings/models"
+    r = client.put(f"{sm}/providers/acme",
+                   json={"kind": "openai_compat", "base_url": "https://api.acme.example/v1", "file": "local"})
+    assert r.status_code == 200, r.text
+    assert client.put(f"{sm}/models/acme/m", json={"file": "local"}).status_code == 200
+    slug = save(client, "freeflow", [{"id": "l", "type": "llm_call", "config": {"provider": "acme", "model": "m"}}], [])["slug"]
+    _budget(client, slug)
+    r = client.post(f"/api/workflows/{slug}/runs", json={})
+    assert r.status_code == 409 and r.json()["detail"] == _refusal("model acme/m (node l)")
+    assert client.put(f"{sm}/models/acme/m", json={"free": True, "file": "local"}).status_code == 200
+    r = client.post(f"/api/workflows/{slug}/runs", json={})
+    assert r.status_code == 201, r.text

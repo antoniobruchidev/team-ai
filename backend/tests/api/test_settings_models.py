@@ -190,3 +190,21 @@ def test_public_models_carry_the_media_flag(cl):
     assert pub["small"]["media"] is False
     listed = {m["id"] for m in cl.get(BASE).json()["models"]}
     assert {"img", "clip", "small"} <= listed  # the Models tab still lists everything
+
+
+def test_the_payload_carries_free(cl):
+    m = next(m for m in cl.get(BASE).json()["models"] if m["id"] == "small")
+    assert m["free"] is False
+    r = cl.put(f"{BASE}/models/acme/gratis", json={"free": True, "input_per_m": 9.0, "per_second": 1.0, "file": "shared"})
+    assert r.status_code == 200, r.text
+    m = next(m for m in r.json()["models"] if m["id"] == "gratis")
+    assert m["free"] is True and m["priced"] is True
+    assert m["input_per_m"] == 0 and m["per_second"] is None
+    assert "input_per_m" not in cl.shared_path.read_text().split("id: gratis")[1].split("- id:")[0]
+
+
+def test_a_local_model_cannot_be_marked_free_api(cl):
+    r = cl.put(f"{BASE}/providers/zed", json={"kind": "openai_compat", "base_url": "http://localhost:9/v1", "file": "local"})
+    assert r.status_code == 200
+    r = cl.put(f"{BASE}/models/zed/m", json={"free": True, "file": "local"})
+    assert r.status_code == 422 and r.json()["detail"] == "a local model is already free"

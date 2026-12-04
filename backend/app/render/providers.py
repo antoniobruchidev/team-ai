@@ -116,6 +116,8 @@ def _estimate(provider: Provider, payload: dict, catalog: Catalog) -> float | No
     """Seconds x the catalog's per-second price at the payload's resolution; None when unpriced."""
     secs = provider.seconds(payload)  # validates first: bad resolution -> SpecError
     info = catalog.find(provider.catalog_provider, provider.model(payload))
+    if info is not None and info.free:  # marked free in Settings → Models
+        return 0.0
     price = info.per_second_for(provider.resolution(payload)) if info is not None else 0
     return round(price * secs, 6) if price else None
 

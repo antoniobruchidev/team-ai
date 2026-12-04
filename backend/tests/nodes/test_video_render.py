@@ -617,6 +617,14 @@ async def test_video_unpriced_refused_before_submit(respx_mock, mounts, dirs, pr
 
 
 @respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_video_free_model_quotes_zero(respx_mock, mounts, dirs):
+    ctx = Ctx(mounts, media_catalog(ModelInfo(id="ByteDance/Seedance-2.5", provider="together", free=True)))
+    q = await node().quote(ctx, {"spec": sd_spec()}, cfg())
+    assert q.cost_usd == 0
+    assert respx_mock.calls.call_count == 0
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
 async def test_video_reported_cost_recorded(respx_mock, mounts, dirs):
     served(respx_mock)
     wan_ok(respx_mock, cost=0.47)

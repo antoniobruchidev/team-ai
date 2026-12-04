@@ -32,6 +32,8 @@ MODELS = (
     "  - {id: mine, provider: here}\n"
     "  - {id: kontext, provider: together, per_image: 0.04}\n"
     "  - {id: unpriced-image, provider: together}\n"
+    "  - {id: gratis, provider: cloud, free: true}\n"
+    "  - {id: gratis-image, provider: together, free: true}\n"
 )
 SERVICES = (
     "services:\n"
@@ -116,6 +118,20 @@ def test_a_priced_media_model_is_not_listed(tmp_path):
     assert _unpriced(tmp_path, priced, unpriced_img, overridden, video) == [
         Unpriced("j", "model", "together/unpriced-image"),
         Unpriced("v", "model", "together/ByteDance/Seedance-2.5")]
+
+
+def test_a_free_cloud_model_is_not_listed_unpriced(tmp_path):
+    llm = Node(id="l", type="llm_call", config={"provider": "cloud", "model": "gratis"})
+    img = Node(id="i", type="image_edit", config={"provider": "together", "model": "gratis-image"})
+    assert _unpriced(tmp_path, llm, img) == []
+
+
+def test_a_free_cloud_model_is_not_a_paid_node(tmp_path):
+    from app.engine.paid import paid_nodes
+
+    reg, cat, svc = _env(tmp_path)
+    llm = Node(id="l", type="llm_call", config={"provider": "cloud", "model": "gratis"})
+    assert paid_nodes(_wf(llm), reg, cat, svc) == []
 
 
 def _grouped(reg, wf, ids):

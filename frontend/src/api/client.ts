@@ -160,7 +160,7 @@ export const api = {
     request<SettingsModels>('PUT', `${SM}/providers/${enc(name)}`, body),
   deleteProvider: (name: string) =>
     request<SettingsModels & { removed_models: number }>('DELETE', `${SM}/providers/${enc(name)}`),
-  putModel: (provider: string, id: string, body: ModelPrices & { file: ModelSource; create?: boolean }) =>
+  putModel: (provider: string, id: string, body: ModelPrices & { file: ModelSource; create?: boolean; free?: boolean }) =>
     request<SettingsModels>('PUT', `${SM}/models/${enc(provider)}/${encPath(id)}`, body),
   deleteModel: (provider: string, id: string) =>
     request<SettingsModels>('DELETE', `${SM}/models/${enc(provider)}/${encPath(id)}`),

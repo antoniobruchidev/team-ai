@@ -266,3 +266,29 @@ def test_create_still_creates_and_edit_still_edits(store):
     store.put_provider("fresh", "openai_compat", "https://f.example/v1", "local", create=True)
     store.put_model("fresh", "m1", PRICES, "local", create=True)
     store.put_model("fresh", "m1", {"input_per_m": 3.0}, "local")
+
+
+# --- free ---
+
+
+def test_saving_free_writes_the_flag_and_drops_prices(store):
+    store.put_model("deepinfra", "x", {"input_per_m": 3.0, "per_image": 0.1}, "shared", free=True)
+    x = next(m for m in _read(store)["models"] if m["id"] == "x")
+    assert x == {"id": "x", "provider": "deepinfra", "free": True}
+    m = store.catalog.find("deepinfra", "x")
+    assert m.free is True and m.priced is True and m.input_per_m == 0
+
+
+def test_unticking_free_removes_the_flag(store):
+    store.put_model("deepinfra", "x", {}, "shared", free=True)
+    store.put_model("deepinfra", "x", PRICES, "shared", free=False)
+    x = next(m for m in _read(store)["models"] if m["id"] == "x")
+    assert "free" not in x and x["input_per_m"] == 0.5
+    assert store.catalog.find("deepinfra", "x").free is False
+
+
+def test_a_local_model_cannot_be_marked_free(both):
+    before = both.paths["local"].read_bytes()
+    with pytest.raises(CatalogEditError, match="^a local model is already free$"):
+        both.put_model("box", "m", {}, "local", free=True)
+    assert both.paths["local"].read_bytes() == before
