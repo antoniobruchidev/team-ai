@@ -14,6 +14,7 @@ from app.api.identity import (
     require_write_for_run,
 )
 from app.engine.graph import validate
+from app.engine.paid import refusal_text, unpriced
 from app.engine.runner import RunNotLive
 
 router = APIRouter()
@@ -85,6 +86,7 @@ async def launch_run(request: Request, slug: str, body: StartRequest, types: dic
             raise HTTPException(404, "parent run not found")
         if parent.workflow_slug != slug:
             raise HTTPException(404, "parent run not found")  # a run of another workflow
+    await refuse_unpriced(request, slug, wf)
     services = _services(request)  # a run holding a service refuses, waiting, paused or serving
     if services is not None and any(services.has_services(live.run_id) for live in _manager(request).live_runs(slug)):
         raise HTTPException(409, "a run of this workflow is serving: stop it first")
@@ -92,6 +94,17 @@ async def launch_run(request: Request, slug: str, body: StartRequest, types: dic
         return await _manager(request).start(wf, **body.model_dump(), types=types)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+
+
+async def refuse_unpriced(request: Request, slug: str, wf) -> None:
+    """409 when the workflow has a budget and something it uses that can cost money has no price:
+    the budget could not see that spending."""
+    state = request.app.state
+    if (await state.run_store.get_workflow_settings(slug))["budget_usd"] is None:
+        return
+    items = unpriced(wf, state.registry, state.catalog, state.service_catalog)
+    if items:
+        raise HTTPException(409, refusal_text(items))
 
 
 @router.get("/runs")

@@ -23,6 +23,7 @@ from app.engine.boxes import (
     GROUP_TYPE, LIBRARY_PREFIX, SEP, InnerGraph, Target, UnpackError, tested_box_refusal, unpack, without_agents,
 )
 from app.engine.graph import Node, Workflow
+from app.engine.paid import Unpriced, refusal_text, unpriced_services
 from app.library.node import DraftNodeType, LibraryNodeType, MasterNodeType, merge_reached
 from app.library.node_tests import TestRequest, check_reached, evaluate, spec_hash
 from app.library.proposals import PAGE_RESERVE, TITLE_MAX, _flat, _money
@@ -803,6 +804,7 @@ class Tester:
                 # A single draft's grant as it was; a box's by the type of each draft granted.
                 await self.run_store.test_update(
                     id, granted=granted if isinstance(spec, MasterSpec) else next(iter(granted.values())))
+            await self._refuse_unpriced(slug, types.values() if types else [self.registry.get(type_key)])
             wf = Workflow(name=f"{slug} test {id}", slug=slug, edges=[], nodes=[
                 Node(id=NODE_ID, type=type_key, title=spec.title, config=request.config)])
             record = await self.manager.start(wf, inputs={NODE_ID: inputs}, types=types, kind="test")
@@ -817,6 +819,17 @@ class Tester:
         task.add_done_callback(self._watchers.discard)
         await self.run_store.test_update(id, run_id=record.id)
         return "running"
+
+    async def _refuse_unpriced(self, slug: str, node_types) -> None:
+        """A test runs under its workflow's budget: with one set, a service the tested node (or a node
+        inside the tested box) uses that has no price is refused, as launch_run refuses a run."""
+        if (await self.run_store.get_workflow_settings(slug))["budget_usd"] is None:
+            return
+        catalog = self.services if self.services is not None else self.manager.services
+        ids = [sid for t in node_types for sid in getattr(t, "services", ())]
+        items = [Unpriced(NODE_ID, "service", sid) for sid in unpriced_services(ids, catalog)]
+        if items:
+            raise TestError(refusal_text(items))
 
     def _box_run(self, id: int, slug: str, request: TestRequest, spec: MasterSpec, type_key: str | None,
                  keys: bool, drafts: list[DraftNodeType]):

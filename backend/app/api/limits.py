@@ -1,10 +1,11 @@
 import math
+from dataclasses import asdict
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, field_validator
 
 from app.api.identity import Principal, require_owner, require_same_slug
-from app.engine.paid import paid_nodes
+from app.engine.paid import paid_nodes, unpriced
 
 router = APIRouter()
 
@@ -39,6 +40,7 @@ async def _limits(slug: str, request: Request) -> dict:
         "budget_usd": settings["budget_usd"],
         "ceiling_usd": settings["ceiling_usd"],
         "paid_nodes": paid_nodes(wf, state.registry, state.catalog, state.service_catalog),
+        "unpriced": [asdict(u) for u in unpriced(wf, state.registry, state.catalog, state.service_catalog)],
     }
 
 
