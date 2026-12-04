@@ -557,6 +557,8 @@ class Reviews:
             not_applied = await self._decide(rev, approved, reason, packet)
         except _OwnerFirst:
             return await self._finish(rev, owned, *await self._ended(rev["kind"], rev["ref"]))
+        except _BackIn:
+            return await self._finish(rev, owned, "returned", BACK_IN)
         except _Final as final:
             return await self._finish(rev, owned, "passed", final.note)
         except Exception as exc:  # noqa: BLE001 - not applied: the owner decides
@@ -566,8 +568,11 @@ class Reviews:
             except Exception:  # noqa: BLE001 - cannot tell: treated as not applied
                 still = True
             if not still:  # the decision was stored, a step after it failed: it stands
-                await self.run_store.review_set(rev["id"], note=LATER_STEP.format(error=type(exc).__name__))
-                owned[0] = None
+                owned[0] = None  # decided: nothing below may pass it or release its pages
+                try:
+                    await self.run_store.review_set(rev["id"], note=LATER_STEP.format(error=type(exc).__name__))
+                except Exception:  # noqa: BLE001
+                    log.exception("review %s: its note could not be stored", rev["id"])
                 return await self.run_store.review_get(rev["id"])
             not_applied = " ".join((str(exc) or type(exc).__name__).split())
         if not_applied is not None:
@@ -599,6 +604,8 @@ class Reviews:
             row = await self.run_store.write_approval_get(ref)
             if row is None:
                 raise _OwnerFirst()
+            if not self.on:  # turned off during that read: no await from here to the decision
+                raise _BackIn()
             try:
                 await self.manager.decide_write(row["run_id"], ref, approved, reason, "super")
             except (RunNotLive, KeyError):
@@ -683,6 +690,10 @@ class _Final(Exception):
     def __init__(self, note: str) -> None:
         super().__init__(note)
         self.note = note
+
+
+class _BackIn(Exception):
+    """The switch went off before the decision was made: nothing is decided."""
 
 
 class _OwnerFirst(Exception):

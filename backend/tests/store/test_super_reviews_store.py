@@ -190,3 +190,12 @@ async def test_held_unreviewed_pages(store):
     assert [p["id"] for p in await store.esc_held_unreviewed(50.0)] == [lone, ended]
     assert [p["id"] for p in await store.esc_held_unreviewed(50.0, 1)] == [lone]
     assert reviewed not in [p["id"] for p in await store.esc_held_unreviewed(1000.0)]
+
+
+async def test_a_review_claimed_approved_or_rejected_still_holds_its_page(store):
+    pages = []
+    for ref, state in ((1, "approved"), (2, "rejected"), (3, "passed")):
+        pages.append(await store.esc_add("flow", None, "t", 300, 1800, 10.0, "proposal", ref, True))
+        r = await store.review_add("proposal", ref, "flow")
+        await store.review_set(r["id"], state=state)
+    assert [p["id"] for p in await store.esc_held_unreviewed(50.0)] == [pages[2]]

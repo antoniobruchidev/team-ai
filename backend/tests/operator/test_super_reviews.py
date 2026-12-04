@@ -1739,3 +1739,68 @@ async def test_start_refuses_while_another_review_runs(reviews, store, esc, mana
     go.set()
     assert (await asyncio.wait_for(first, 10))["state"] == "approved"
     assert (await asyncio.wait_for(reviews.start(b), 10))["state"] == "approved"
+
+
+# -- fix round 2 -------------------------------------------------------------
+
+
+async def test_a_switch_off_while_the_write_is_read_decides_nothing(reviews, store, esc, manager, reviewer,
+                                                                    monkeypatch):
+    await reviews.turn_on()
+    _, page, rid = await request("write", store, esc, manager)
+    stop = SlowStop(reviews, monkeypatch)
+    real = store.write_approval_get
+    claimed = []
+
+    async def read(id):
+        if (await store.review_get(rid))["state"] == "approved":  # the read inside the decide
+            claimed.append(id)
+            stop.start()
+            await asyncio.sleep(0)  # turn_off runs up to its first await: the flag is down
+        return await real(id)
+
+    monkeypatch.setattr(store, "write_approval_get", read)
+    out = await reviews.run(rid)
+    await stop.finish()
+    assert claimed and manager.calls == []
+    assert out["state"] == "returned" and out["note"] == "dogs are back in" and not await held(store, page)
+
+
+async def test_tick_leaves_the_page_of_a_request_being_applied_held(reviews, store, esc, manager, clock):
+    await reviews.turn_on()
+    ref, page = await proposal(store, esc)
+    r = await store.review_for("proposal", ref)
+    await store.review_set(r["id"], state="approved")  # claimed: its decision is being applied
+    clock.t += reviews_mod.HELD_GRACE_S + 1
+    await reviews.tick()
+    assert await held(store, page)
+
+
+async def test_a_note_that_cannot_be_stored_after_the_decision_releases_nothing(reviews, store, esc, manager, tg,
+                                                                                reviewer, monkeypatch):
+    await reviews.turn_on()
+    ref, page, rid = await request("proposal", store, esc, manager)
+    released = []
+    real_release = esc.release
+
+    async def watch(*a, **kw):
+        released.append(a)
+        return await real_release(*a, **kw)
+
+    async def stored_then_boom(id):
+        await store.proposal_decide(id, "approved", reason=None, error=None, via="super", result=None)
+        real_set = store.review_set
+
+        async def no_note(review_id, **fields):
+            if "note" in fields:
+                raise OSError("disk full")
+            return await real_set(review_id, **fields)
+
+        monkeypatch.setattr(store, "review_set", no_note)
+        raise RuntimeError("the wake failed")
+
+    monkeypatch.setattr(esc, "release", watch)
+    reviews.proposals.during = stored_then_boom
+    out = await reviews.run(rid)
+    assert out["state"] == "approved" and released == []
+    assert await held(store, page)  # nothing released: the request is decided

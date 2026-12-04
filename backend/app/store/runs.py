@@ -1337,11 +1337,12 @@ class RunStore:
     @_serialized
     async def esc_held_unreviewed(self, before: float, limit: int = 200) -> list[dict]:
         """Open held pages of a proposal, write or test, created before `before`, with no review
-        waiting or reviewing for their request; the oldest `limit`."""
+        holding their request: waiting, reviewing, or claimed approved/rejected while its decision
+        is applied (a crash's claims are startup's); the oldest `limit`."""
         async with self.db.execute(
             "SELECT * FROM escalations e WHERE e.held = 1 AND e.acked_at IS NULL AND e.created < ?"
             " AND e.kind IN ('proposal', 'write', 'test') AND NOT EXISTS (SELECT 1 FROM reviews r"
-            " WHERE r.kind = e.kind AND r.ref = e.ref AND r.state IN ('waiting', 'reviewing'))"
+            " WHERE r.kind = e.kind AND r.ref = e.ref AND r.state IN ('waiting', 'reviewing', 'approved', 'rejected'))"
             " ORDER BY e.id LIMIT ?", (before, limit)
         ) as cur:
             return [dict(r) for r in await cur.fetchall()]
