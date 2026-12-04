@@ -139,26 +139,32 @@ class EscalationService:
             await self.record_event(row["run_id"], "notified",
                                     {"escalation_id": row["id"], "text": row["text"], "escalate": True})
 
-    async def _release_rows(self, rows: list[dict], note: str | None) -> int:
+    async def _release_rows(self, rows: list[dict], note: str | None, send: bool = True) -> int:
+        """send=False: un-held and due now, so the timer's next tick pages it; nothing goes out here."""
         note = clip(visible(" ".join((note or "").split())), MAX_NOTE)
         released = 0
         for row in rows:
-            text = clip(f"Reviewer: {note} {row['text']}", MAX_TEXT) if note else None
-            if not await self.run_store.esc_release(row["id"], self.clock(), text):
-                continue
-            released += 1
-            fresh = await self.run_store.esc_get(row["id"])
-            await self._notify(fresh)
-            await self._send_logged(fresh)
+            try:
+                text = clip(f"Reviewer: {note} {row['text']}", MAX_TEXT) if note else None
+                if not await self.run_store.esc_release(row["id"], self.clock(), text):
+                    continue
+                released += 1
+                fresh = await self.run_store.esc_get(row["id"])
+                await self._notify(fresh)
+                if send:
+                    await self._send_logged(fresh)
+            except Exception:  # noqa: BLE001 - one bad row must not keep the others held
+                log.exception("escalation %s: release failed", row["id"])
         return released
 
-    async def release(self, kind: str, ref: int, note: str | None = None) -> int:
-        """Page the owner now for every held page of this request; returns how many."""
+    async def release(self, kind: str, ref: int, note: str | None = None, *, send: bool = True) -> int:
+        """Page the owner for every held page of this request (now, or at the timer's next tick
+        with send=False); returns how many."""
         rows = [r for r in await self.run_store.esc_open_ref(kind, ref) if r["held"]]
-        return await self._release_rows(rows, note)
+        return await self._release_rows(rows, note, send)
 
-    async def release_all(self) -> int:
-        return await self._release_rows(await self.run_store.esc_held(), None)
+    async def release_all(self, *, send: bool = True) -> int:
+        return await self._release_rows(await self.run_store.esc_held(), None, send)
 
     async def _send(self, row: dict) -> None:
         """One attempt. The row is claimed first (the next slot is booked and the gap doubled), so

@@ -429,7 +429,10 @@ async def lifespan(app: FastAPI):
             resend = asyncio.create_task(wake.run_resend_loop())
             shell_expiry = asyncio.create_task(app.state.shell_handoffs.run_expire_loop())
             box_flush = asyncio.create_task(box_wakes.run_flush_loop())
-            await reviews.startup()  # before the pager's timer: nothing a restart left held stays held
+            try:
+                await reviews.startup()  # before the pager's timer: nothing a restart left held stays held
+            except Exception:  # noqa: BLE001 - the backend starts whatever this does
+                log.exception("dogs out: startup release failed")
             timer = asyncio.create_task(escalations.run_loop())
             review_timer = asyncio.create_task(reviews.run_loop())
             health_watch = asyncio.create_task(app.state.package_health.run_loop())
@@ -466,6 +469,7 @@ async def lifespan(app: FastAPI):
             await run_limits.close()
             await proposal_service.close()
             await tester.close()
+            await reviews.close()  # its last bot line, before the bot stops
             await escalations.close()
             await app.state.telegram.stop()
             await _cancel(shell_expiry)
