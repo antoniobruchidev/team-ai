@@ -78,6 +78,7 @@ Notable changes to TeamAI, in plain language. The format follows
 
 ### Changed
 
+- The Super window opens larger, with Incidents and Files as menus in its header, the workflows list folded away until you open it, and Hide in place of Close.
 - A workflow with a budget no longer starts while a paid service or model it uses has no price; the refusal names them.
 - A box no longer prints the raw value of its last run inside itself. Select a box that has run and a card under it shows each output by name: text as readable text, data as indented, coloured JSON, an error in red, and the text of a running node as it streams.
 - Every dialog shares one look. Dialogs that can hold a lot (Settings, Node library, Proposals, Save to library, Deploy, Write approval, Send to Claude) are 80% of the window wide, start at a 16:9 shape and lay their content out side by side; short prompts stay small. Fields and buttons look the same in all of them.

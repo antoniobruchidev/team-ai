@@ -104,6 +104,16 @@ const open = async () => {
   return screen.findByRole('dialog', { name: 'Super-operator' })
 }
 
+/** The Workflows section starts folded: the tests that read the table open it first. */
+const expand = async (win: HTMLElement) => {
+  await userEvent.click(within(win).getByRole('button', { name: /^Workflows/ }))
+}
+/** Incidents and Files are menus in the header: open one and get its panel. */
+const menu = async (win: HTMLElement, name: 'Incidents' | 'Files') => {
+  await userEvent.click(within(win).getByRole('button', { name: new RegExp(`^${name}`) }))
+  return within(win).findByRole('region', { name })
+}
+
 describe('SuperOperatorButton', () => {
   it('shows its state and the count of waiting messages on the button', async () => {
     vi.mocked(api.superStatus).mockResolvedValue(status({ state: 'idle', unread: 3 }))
@@ -116,6 +126,7 @@ describe('SuperOperatorButton', () => {
 
   it('lists every workflow Operator and offers Start only for one that is not running', async () => {
     const win = await open()
+    await expand(win)
     const table = await within(win).findByRole('table', { name: 'Workflow Operators' })
     const chat = (await within(table).findByText('Chat')).closest('tr')!
     const probe = within(table).getByText('Probe').closest('tr')!
@@ -135,6 +146,7 @@ describe('SuperOperatorButton', () => {
       { slug: 'gone', name: 'Gone', state: 'disconnected', agent: 'claude_code', mode: 'edit', pending_wakes: 0 },
     ])
     const win = await open()
+    await expand(win)
     await within(win).findByText('Probe')
     for (const name of ['Chat', 'Busy', 'Gone']) {
       expect(within(win).queryByRole('button', { name: `Stop the Operator of ${name}` })).not.toBeInTheDocument()
@@ -147,6 +159,7 @@ describe('SuperOperatorButton', () => {
   it('does not stop an Operator that started working since the list was read', async () => {
     vi.mocked(api.operator).mockResolvedValue({ state: 'busy' } as never)
     const win = await open()
+    await expand(win)
     await userEvent.click(await within(win).findByRole('button', { name: 'Stop the Operator of Probe' }))
     expect(await within(win).findByRole('alert')).toHaveTextContent('Probe was not stopped: its Operator is working, not idle')
     expect(api.stopOperator).not.toHaveBeenCalled()
@@ -175,6 +188,7 @@ describe('SuperOperatorButton', () => {
     files.super = [file('f1', 'Quarterly notes')]
     const win = await open()
     expect(api.handedFiles).toHaveBeenCalledWith('super')
+    await menu(win, 'Files')
     await userEvent.click(await within(win).findByRole('button', { name: /Quarterly notes/ }))
     expect(await screen.findByRole('dialog', { name: 'Quarterly notes' })).toBeInTheDocument()
   })
@@ -182,6 +196,7 @@ describe('SuperOperatorButton', () => {
   it('a file handed while the window is open appears without reload', async () => {
     const win = await open()
     await waitFor(() => expect(sock('super')).toHaveLength(2))
+    await menu(win, 'Files')
     expect(within(win).getByText('Nothing handed to you yet.')).toBeInTheDocument()
     emit('super', { type: 'file_handed', file: file('n', 'Fresh file') })
     expect(await within(win).findByRole('button', { name: /Fresh file/ })).toBeInTheDocument()
@@ -209,6 +224,7 @@ describe('SuperOperatorButton', () => {
     render(<><FilesButton slug="wf" /><ShellWindows slug="wf" /><SuperOperatorButton /></>)
     await userEvent.click(await screen.findByRole('button', { name: /Super/ }))
     const win = await screen.findByRole('dialog', { name: 'Super-operator' })
+    await menu(win, 'Files')
     await within(win).findByRole('button', { name: /Super file/ })
     expect(await screen.findByText('Workflow reason')).toBeInTheDocument()
     expect(await screen.findByText('Super reason')).toBeInTheDocument()
@@ -228,6 +244,7 @@ describe('SuperOperatorButton', () => {
 
   it('says so when no workflow has failed', async () => {
     const win = await open()
+    await menu(win, 'Incidents')
     expect(await within(win).findByText('No workflow has failed.')).toBeInTheDocument()
   })
 
@@ -242,7 +259,7 @@ describe('SuperOperatorButton', () => {
       incident({ id: 2, slug: 'old', state: 'closed', closed: 1700000500, closed_by: 'owner' }),
     ])
     const win = await open()
-    const section = (await within(win).findByRole('region', { name: 'Incidents' }))
+    const section = await menu(win, 'Incidents')
     expect(within(section).getByText('chat')).toBeInTheDocument()
     expect(within(section).getByText('2 of 3 fix attempts · 5 failed runs')).toBeInTheDocument()
     expect(within(section).getByText('Run failed').closest('li')).toHaveTextContent(/Run failed n1: boom$/)
@@ -257,7 +274,7 @@ describe('SuperOperatorButton', () => {
       incident({ id: 2, slug: 'handed-one', state: 'handed', reason: 'needs a key' }),
     ])
     const win = await open()
-    const section = await within(win).findByRole('region', { name: 'Incidents' })
+    const section = await menu(win, 'Incidents')
     const buttons = within(section).getAllByRole('button', { name: 'Clear' })
     expect(buttons).toHaveLength(1)
     expect(buttons[0].closest('.super-incident')).toHaveTextContent('handed-one')
@@ -271,7 +288,7 @@ describe('SuperOperatorButton', () => {
       }),
     ])
     const win = await open()
-    const section = await within(win).findByRole('region', { name: 'Incidents' })
+    const section = await menu(win, 'Incidents')
     await userEvent.click(within(section).getByText('Earlier'))
     expect(within(section).getByText('rotated the key')).toBeInTheDocument()
     expect(within(section).getByText('Reason: needs a key')).toBeInTheDocument()
@@ -286,7 +303,7 @@ describe('SuperOperatorButton', () => {
       }),
     ])
     const win = await open()
-    const section = await within(win).findByRole('region', { name: 'Incidents' })
+    const section = await menu(win, 'Incidents')
     expect(within(section).getByText('Message sent').closest('li')).toHaveTextContent(
       /Message sent The super-operator messaged this workflow's Operator after the handover\.$/)
   })
@@ -299,7 +316,7 @@ describe('SuperOperatorButton', () => {
       }),
     ])
     const win = await open()
-    const section = await within(win).findByRole('region', { name: 'Incidents' })
+    const section = await menu(win, 'Incidents')
     expect(within(section).getByText('Handed to you')).toBeInTheDocument()
     expect(within(section).queryByText(/fix attempts/)).not.toBeInTheDocument()
     expect(within(section).getByText('Reason: needs an API key')).toBeInTheDocument()
@@ -311,6 +328,7 @@ describe('SuperOperatorButton', () => {
     const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
     vi.stubGlobal('confirm', confirm)
     const win = await open()
+    await menu(win, 'Incidents')
     const button = await within(win).findByRole('button', { name: 'Clear' })
     await userEvent.click(button)
     expect(confirm).toHaveBeenCalledWith('Clear this incident? The super-operator will work on this workflow again.')
@@ -331,6 +349,7 @@ describe('SuperOperatorButton', () => {
       incident({ notes: [{ id: 1, at: 1700000000, kind: 'note', text: '<b>x</b>', run_id: null }] }),
     ])
     const win = await open()
+    await menu(win, 'Incidents')
     expect(await within(win).findByText('<b>x</b>')).toBeInTheDocument()
     expect(win.querySelector('b')).toBeNull()
   })
@@ -339,6 +358,7 @@ describe('SuperOperatorButton', () => {
     vi.mocked(api.superIncidents).mockResolvedValue([incident({ id: 7, state: 'handed' })])
     vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
     const win = await open()
+    await menu(win, 'Incidents')
     await userEvent.click(await within(win).findByRole('button', { name: 'Clear' }))
     expect(await within(win).findByText('No workflow has failed.')).toBeInTheDocument()
     expect(within(win).queryByText('chat')).not.toBeInTheDocument()
@@ -349,6 +369,7 @@ describe('SuperOperatorButton', () => {
     vi.mocked(api.clearIncident).mockRejectedValue(new Error('not live'))
     vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
     const win = await open()
+    await menu(win, 'Incidents')
     await userEvent.click(await within(win).findByRole('button', { name: 'Clear' }))
     const section = within(win).getByRole('region', { name: 'Incidents' })
     expect(await within(section).findByRole('alert')).toHaveTextContent('not live')
@@ -358,7 +379,9 @@ describe('SuperOperatorButton', () => {
   it('a failed incidents load leaves the Operators table and shows no window error', async () => {
     vi.mocked(api.superIncidents).mockRejectedValue(new Error('incidents down'))
     const win = await open()
+    await expand(win)
     expect(await within(win).findByText('Chat')).toBeInTheDocument()
+    await menu(win, 'Incidents')
     const alerts = await within(win).findAllByRole('alert')
     expect(alerts).toHaveLength(1)
     expect(win.querySelector('.super-incidents')).toContainElement(alerts[0])
@@ -371,11 +394,138 @@ describe('SuperOperatorButton', () => {
     vi.mocked(api.clearIncident).mockReturnValue(new Promise((r) => { release = r }))
     vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
     const win = await open()
+    await menu(win, 'Incidents')
     const button = await within(win).findByRole('button', { name: 'Clear' })
     await userEvent.click(button)
     await userEvent.click(button)
     expect(api.clearIncident).toHaveBeenCalledTimes(1)
     expect(button).toBeDisabled()
     await act(async () => release([]))
+  })
+  it('the last header button reads Hide and hides the window', async () => {
+    const win = await open()
+    const head = win.querySelector('header')!
+    const last = [...head.children].at(-1) as HTMLElement
+    expect(last).toHaveTextContent('Hide')
+    expect(last).toHaveAttribute('title', 'Hide the window; the super-operator keeps running')
+    expect(within(win).queryByRole('button', { name: 'Close' })).not.toBeInTheDocument()
+    await userEvent.click(last)
+    expect(screen.queryByRole('dialog', { name: 'Super-operator' })).not.toBeInTheDocument()
+  })
+
+  it('Escape with no menu open still hides the window', async () => {
+    const win = await open()
+    await userEvent.click(within(win).getByRole('button', { name: 'Start' }))
+    win.focus()
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog', { name: 'Super-operator' })).not.toBeInTheDocument()
+  })
+
+  it('Incidents and Files are header buttons with counts', async () => {
+    vi.mocked(api.superIncidents).mockResolvedValue([incident({ id: 1 }), incident({ id: 2, slug: 'b', state: 'handed' }), incident({ id: 3, state: 'closed' })])
+    files.super = [file('f1', 'Notes')]
+    const win = await open()
+    const head = win.querySelector('header')!
+    expect(await within(head as HTMLElement).findByRole('button', { name: 'Incidents (2)' })).toHaveAttribute('aria-haspopup', 'true')
+    expect(await within(head as HTMLElement).findByRole('button', { name: 'Files (1)' })).toHaveAttribute('aria-expanded', 'false')
+    const names = [...head.querySelectorAll('button')].map((b) => b.textContent)
+    expect(names.slice(-4)).toEqual(['Start', 'Incidents (2)', 'Files (1)', 'Hide'])
+  })
+
+  it('the Incidents menu shows the incidents and Clear still works from it', async () => {
+    vi.mocked(api.superIncidents).mockResolvedValue([incident({ id: 7, state: 'handed' })])
+    vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
+    const win = await open()
+    const button = await within(win).findByRole('button', { name: 'Incidents (1)' })
+    expect(within(win).queryByRole('region', { name: 'Incidents' })).not.toBeInTheDocument()
+    await userEvent.click(button)
+    expect(button).toHaveAttribute('aria-expanded', 'true')
+    const panel = within(win).getByRole('region', { name: 'Incidents' })
+    expect(win.querySelector('.super-body')).not.toContainElement(panel)
+    await userEvent.click(within(panel).getByRole('button', { name: 'Clear' }))
+    expect(api.clearIncident).toHaveBeenCalledWith(7)
+  })
+
+  it('a handed incident marks the Incidents button', async () => {
+    vi.mocked(api.superIncidents).mockResolvedValue([incident({ id: 1 })])
+    const win = await open()
+    expect(await within(win).findByRole('button', { name: 'Incidents (1)' })).not.toHaveClass('super-menu-alert')
+    vi.mocked(api.superIncidents).mockResolvedValue([incident({ id: 1 }), incident({ id: 2, state: 'handed' })])
+    await userEvent.click(within(win).getByRole('button', { name: 'Start' }))
+    expect(await within(win).findByRole('button', { name: 'Incidents (2)' })).toHaveClass('super-menu-alert')
+  })
+
+  it('opening Files closes Incidents, and a second click on the button closes it', async () => {
+    const win = await open()
+    await menu(win, 'Incidents')
+    await menu(win, 'Files')
+    expect(within(win).queryByRole('region', { name: 'Incidents' })).not.toBeInTheDocument()
+    expect(within(win).getByRole('button', { name: 'Incidents' })).toHaveAttribute('aria-expanded', 'false')
+    await userEvent.click(within(win).getByRole('button', { name: 'Files' }))
+    expect(within(win).queryByRole('region', { name: 'Files' })).not.toBeInTheDocument()
+  })
+
+  it('Escape closes an open menu and leaves the window open', async () => {
+    const win = await open()
+    await menu(win, 'Incidents')
+    await userEvent.keyboard('{Escape}')
+    expect(within(win).queryByRole('region', { name: 'Incidents' })).not.toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Super-operator' })).toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog', { name: 'Super-operator' })).not.toBeInTheDocument()
+  })
+
+  it('a click outside closes the menu', async () => {
+    const win = await open()
+    const panel = await menu(win, 'Files')
+    await userEvent.click(within(panel).getByText('Nothing handed to you yet.'))
+    expect(within(win).getByRole('region', { name: 'Files' })).toBeInTheDocument()
+    await userEvent.click(within(win).getByText(/Runs as your own user/))
+    expect(within(win).queryByRole('region', { name: 'Files' })).not.toBeInTheDocument()
+  })
+
+  it('opening a file closes the Files menu', async () => {
+    files.super = [file('f1', 'Quarterly notes')]
+    const win = await open()
+    await menu(win, 'Files')
+    await userEvent.click(await within(win).findByRole('button', { name: /Quarterly notes/ }))
+    expect(await screen.findByRole('dialog', { name: 'Quarterly notes' })).toBeInTheDocument()
+    expect(within(win).queryByRole('region', { name: 'Files' })).not.toBeInTheDocument()
+  })
+
+  it('workflows start collapsed: the table is not in the document', async () => {
+    const win = await open()
+    const heading = await within(win).findByRole('button', { name: /^Workflows \(2\)/ })
+    expect(heading).toHaveAttribute('aria-expanded', 'false')
+    expect(within(win).queryByRole('table')).not.toBeInTheDocument()
+    expect(win.querySelector('.super-body')).not.toHaveClass('super-split')
+  })
+
+  it('expanding Workflows shows the table and gives the body the class super-split', async () => {
+    const win = await open()
+    await userEvent.click(await within(win).findByRole('button', { name: /^Workflows/ }))
+    expect(within(win).getByRole('button', { name: /^Workflows/ })).toHaveAttribute('aria-expanded', 'true')
+    expect(await within(win).findByRole('table', { name: 'Workflow Operators' })).toBeInTheDocument()
+    expect(win.querySelector('.super-body')).toHaveClass('super-split')
+    await userEvent.click(within(win).getByRole('button', { name: /^Workflows/ }))
+    expect(within(win).queryByRole('table')).not.toBeInTheDocument()
+  })
+
+  it('the heading shows the count and what is waiting', async () => {
+    vi.mocked(api.superOperators).mockResolvedValue([
+      ...rows,
+      { slug: 'c', name: 'C', state: 'idle', agent: 'claude_code', mode: 'edit', pending_wakes: 0 },
+    ])
+    const win = await open()
+    expect(await within(win).findByRole('button', { name: 'Workflows (3) · 2 waiting' })).toBeInTheDocument()
+  })
+
+  it('the choice survives hiding and showing the window', async () => {
+    const win = await open()
+    await userEvent.click(await within(win).findByRole('button', { name: /^Workflows/ }))
+    await userEvent.click(within(win).getByRole('button', { name: 'Hide' }))
+    await userEvent.click(screen.getByRole('button', { name: /Super/ }))
+    const again = await screen.findByRole('dialog', { name: 'Super-operator' })
+    expect(within(again).getByRole('button', { name: /^Workflows/ })).toHaveAttribute('aria-expanded', 'true')
   })
 })

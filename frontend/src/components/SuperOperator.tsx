@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { api, apiMessage, SUPER_SLUG } from '../api/client'
 import { connectHanded, superTerminalSocketUrl } from '../api/ws'
 import { createHanded, HandedContext } from '../store/handed'
@@ -27,9 +27,64 @@ const OPERATOR_LABEL: Record<SuperOperatorRow['state'], string> = {
   disconnected: 'not reachable',
 }
 
+type MenuName = 'incidents' | 'files'
+
+/** A button in the window header that opens a panel under the header, over the body. Only the owner of
+ * `open` decides which one is open; a click outside or Escape closes it (and Escape stops there, so the
+ * window is not hidden). The pointer-down is kept from the header so neither the button nor the panel drags the window. */
+function HeaderMenu({ label, count, alert, open, onToggle, onClose, children }: {
+  label: string
+  count?: number
+  alert?: boolean
+  open: boolean
+  onToggle: () => void
+  onClose: () => void
+  children: ReactNode
+}) {
+  const wrap = useRef<HTMLSpanElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: PointerEvent) => {
+      if (!wrap.current?.contains(e.target as Node)) onClose()
+    }
+    // capture on the document: it runs before the window's own Escape handler, which it then never reaches
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.stopPropagation()
+      e.preventDefault()
+      onClose()
+    }
+    document.addEventListener('pointerdown', onDown, true)
+    document.addEventListener('keydown', onKey, true)
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true)
+      document.removeEventListener('keydown', onKey, true)
+    }
+  }, [open, onClose])
+
+  return (
+    <span ref={wrap} className="super-menu" onPointerDown={(e) => e.stopPropagation()}>
+      <button
+        type="button"
+        className={alert ? 'super-menu-alert' : undefined}
+        aria-haspopup="true"
+        aria-expanded={open}
+        onClick={onToggle}
+      >
+        {count ? `${label} (${count})` : label}
+      </button>
+      {open && (
+        <div className="super-menu-panel" role="region" aria-label={label}>
+          {children}
+        </div>
+      )}
+    </span>
+  )
+}
+
 /** What the super-operator showed the owner, kept live from the `super` workflow socket. Its own store:
- * the open workflow's Files never see these. */
-function SuperFiles() {
+ * the open workflow's Files never see these. It is the Files menu of the header. */
+function SuperFiles({ open: menuOpen, onToggle, onClose }: { open: boolean; onToggle: () => void; onClose: () => void }) {
   const [store] = useState(createHanded)
   const files = store((s) => s.files)
   const open = store((s) => s.open)
@@ -43,16 +98,25 @@ function SuperFiles() {
 
   return (
     <HandedContext.Provider value={store}>
-      <div className="super-files">
-        <div className="super-files-head">Files</div>
-        {files.length === 0 && <div className="super-note">Nothing handed to you yet.</div>}
-        {files.map((f) => (
-          <button key={f.id} type="button" className="super-file" onClick={() => store.getState().openFile(f.id)}>
-            <span className="super-file-title">{f.title}</span>
-            <span className="super-file-path">{f.path}</span>
-          </button>
-        ))}
-      </div>
+      <HeaderMenu label="Files" count={files.length} open={menuOpen} onToggle={onToggle} onClose={onClose}>
+        <div className="super-files">
+          {files.length === 0 && <div className="super-note">Nothing handed to you yet.</div>}
+          {files.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              className="super-file"
+              onClick={() => {
+                store.getState().openFile(f.id)
+                onClose()
+              }}
+            >
+              <span className="super-file-title">{f.title}</span>
+              <span className="super-file-path">{f.path}</span>
+            </button>
+          ))}
+        </div>
+      </HeaderMenu>
       {open.map((id) => {
         const file = files.find((f) => f.id === id)
         return file ? <FileWindow key={id} slug={SUPER_SLUG} file={file} /> : null
@@ -102,8 +166,7 @@ function Incidents({ list, busy, error, onClear }: { list: Incident[] | null; bu
   const live = (list ?? []).filter((i) => i.state !== 'closed')
   const earlier = (list ?? []).filter((i) => i.state === 'closed')
   return (
-    <section className="super-incidents" aria-label="Incidents">
-      <div className="super-files-head">Incidents</div>
+    <div className="super-incidents">
       {error && <p className="super-error" role="alert">{error}</p>}
       {list !== null && live.length === 0 && <div className="super-note">No workflow has failed.</div>}
       {live.map((i) => (
@@ -132,11 +195,20 @@ function Incidents({ list, busy, error, onClear }: { list: Incident[] | null; bu
           ))}
         </details>
       )}
-    </section>
+    </div>
   )
 }
 
-function SuperWindow({ status, onChange, onClose }: { status: SuperStatus | null; onChange: (s: SuperStatus) => void; onClose: () => void }) {
+function SuperWindow({ status, onChange, onClose, workflowsOpen, onWorkflowsOpen }: {
+  status: SuperStatus | null
+  onChange: (s: SuperStatus) => void
+  onClose: () => void
+  workflowsOpen: boolean
+  onWorkflowsOpen: (open: boolean) => void
+}) {
+  const [menu, setMenu] = useState<MenuName | null>(null)
+  const closeMenu = useCallback(() => setMenu(null), [])
+  const toggle = (name: MenuName) => () => setMenu((m) => (m === name ? null : name))
   const [rows, setRows] = useState<SuperOperatorRow[] | null>(null)
   const [incidents, setIncidents] = useState<Incident[] | null>(null)
   const [incidentsError, setIncidentsError] = useState<string | null>(null)
@@ -144,6 +216,9 @@ function SuperWindow({ status, onChange, onClose }: { status: SuperStatus | null
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const running = status !== null && status.state !== 'stopped'
+  const liveIncidents = (incidents ?? []).filter((i) => i.state !== 'closed')
+  const waiting = (rows ?? []).reduce((n, r) => n + r.pending_wakes, 0)
+  const workflowsLabel = `Workflows${rows ? ` (${rows.length})` : ''}${waiting > 0 ? ` · ${waiting} waiting` : ''}`
 
   const loadOperators = useCallback(async () => {
     try {
@@ -212,61 +287,81 @@ function SuperWindow({ status, onChange, onClose }: { status: SuperStatus | null
       subtitle={status ? STATE_LABEL[status.state] : '…'}
       className="super-window"
       onClose={onClose}
+      closeLabel="Hide"
+      closeTitle="Hide the window; the super-operator keeps running"
       actions={
-        running ? (
-          <button type="button" disabled={busy} onClick={() => void act(api.stopSuper)}>Stop</button>
-        ) : (
-          <button type="button" disabled={busy || status === null} onClick={() => void act(api.startSuper)}>Start</button>
-        )
+        <>
+          {running ? (
+            <button type="button" disabled={busy} onClick={() => void act(api.stopSuper)}>Stop</button>
+          ) : (
+            <button type="button" disabled={busy || status === null} onClick={() => void act(api.startSuper)}>Start</button>
+          )}
+          <HeaderMenu
+            label="Incidents"
+            count={liveIncidents.length}
+            alert={liveIncidents.some((i) => i.state === 'handed')}
+            open={menu === 'incidents'}
+            onToggle={toggle('incidents')}
+            onClose={closeMenu}
+          >
+            <Incidents list={incidents} busy={busy || clearing} error={incidentsError} onClear={(i) => void clear(i)} />
+          </HeaderMenu>
+          <SuperFiles open={menu === 'files'} onToggle={toggle('files')} onClose={closeMenu} />
+        </>
       }
     >
-      <div className="super-body">
+      <div className={`super-body${workflowsOpen ? ' super-split' : ''}`}>
         <p className="super-note">
           Runs as your own user on this machine, not in the Operators' restricted account.
           {status && status.unread > 0 && ` ${status.unread} message${status.unread === 1 ? '' : 's'} from Operators waiting.`}
           {running && !status?.channel && ' Not connected to the Operators yet.'}
         </p>
         {error && <p className="super-error" role="alert">{error}</p>}
-        <table className="super-operators" aria-label="Workflow Operators">
-          <thead>
-            <tr><th>Workflow</th><th>Operator</th><th>Waiting</th><th /></tr>
-          </thead>
-          <tbody>
-            {rows === null && <tr><td colSpan={4}>Loading…</td></tr>}
-            {rows?.length === 0 && <tr><td colSpan={4}>No workflows yet.</td></tr>}
-            {rows?.map((r) => (
-              <tr key={r.slug}>
-                <td title={r.slug}>{r.name}</td>
-                <td className={`super-state super-state-${r.state}`}>{OPERATOR_LABEL[r.state]}</td>
-                <td>{r.pending_wakes || ''}</td>
-                <td>
-                  {r.state === 'stopped' && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      aria-label={`Start the Operator of ${r.name}`}
-                      onClick={() => void act(() => api.startOperator(r.slug))}
-                    >
-                      Start
-                    </button>
-                  )}
-                  {r.state === 'idle' && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      aria-label={`Stop the Operator of ${r.name}`}
-                      onClick={() => void act(() => stopIdle(r))}
-                    >
-                      Stop
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <Incidents list={incidents} busy={busy || clearing} error={incidentsError} onClear={(i) => void clear(i)} />
-        <SuperFiles />
+        <section className="super-workflows">
+          <button type="button" className="super-workflows-head" aria-expanded={workflowsOpen} onClick={() => onWorkflowsOpen(!workflowsOpen)}>
+            <span aria-hidden="true">{workflowsOpen ? '▾' : '▸'}</span> {workflowsLabel}
+          </button>
+          {workflowsOpen && (
+            <table className="super-operators" aria-label="Workflow Operators">
+              <thead>
+                <tr><th>Workflow</th><th>Operator</th><th>Waiting</th><th /></tr>
+              </thead>
+              <tbody>
+                {rows === null && <tr><td colSpan={4}>Loading…</td></tr>}
+                {rows?.length === 0 && <tr><td colSpan={4}>No workflows yet.</td></tr>}
+                {rows?.map((r) => (
+                  <tr key={r.slug}>
+                    <td title={r.slug}>{r.name}</td>
+                    <td className={`super-state super-state-${r.state}`}>{OPERATOR_LABEL[r.state]}</td>
+                    <td>{r.pending_wakes || ''}</td>
+                    <td>
+                      {r.state === 'stopped' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          aria-label={`Start the Operator of ${r.name}`}
+                          onClick={() => void act(() => api.startOperator(r.slug))}
+                        >
+                          Start
+                        </button>
+                      )}
+                      {r.state === 'idle' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          aria-label={`Stop the Operator of ${r.name}`}
+                          onClick={() => void act(() => stopIdle(r))}
+                        >
+                          Stop
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </section>
         <SuperCommands />
         {running ? (
           <div className="super-term">
@@ -284,6 +379,8 @@ function SuperWindow({ status, onChange, onClose }: { status: SuperStatus | null
 export default function SuperOperatorButton() {
   const [status, setStatus] = useState<SuperStatus | null>(null)
   const [open, setOpen] = useState(false)
+  // kept here, above the window, so hiding and showing it keeps the choice; never stored
+  const [workflowsOpen, setWorkflowsOpen] = useState(false)
 
   useEffect(() => {
     let gone = false
@@ -318,7 +415,15 @@ export default function SuperOperatorButton() {
         {status && status.unread > 0 && <span className="super-unread">{status.unread}</span>}
         {status && (status.handed ?? 0) > 0 && <span className="super-unread super-handed" title="Handed to you">{status.handed}</span>}
       </button>
-      {open && <SuperWindow status={status} onChange={setStatus} onClose={() => setOpen(false)} />}
+      {open && (
+        <SuperWindow
+          status={status}
+          onChange={setStatus}
+          onClose={() => setOpen(false)}
+          workflowsOpen={workflowsOpen}
+          onWorkflowsOpen={setWorkflowsOpen}
+        />
+      )}
     </>
   )
 }

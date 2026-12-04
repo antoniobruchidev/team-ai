@@ -1538,7 +1538,9 @@ img.dw-clip { object-fit: contain; }
   min-width: 16px; padding: 0 4px; border-radius: 8px; font-size: 11px; line-height: 16px;
   background: var(--acc); color: var(--bg);
 }
-.fw.super-window { width: 760px; height: 560px; }
+.fw.super-window { width: 1100px; height: 780px; }
+.fw.super-window .fw-head { position: relative; }
+.fw.super-window .fw-head button { margin-left: 0; }
 .fw.super-window .fw-body { display: flex; padding: 0; overflow: hidden; }
 .super-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .super-note { margin: 0; padding: 8px 12px; color: var(--mut); font-size: 12px; }
@@ -1546,17 +1548,31 @@ img.dw-clip { object-fit: contain; }
 .super-operators { width: 100%; border-collapse: collapse; font-size: 12px; }
 .super-operators th, .super-operators td { text-align: left; padding: 3px 12px; }
 .super-operators th { color: var(--mut); font-weight: 500; }
-.super-operators tbody { display: block; max-height: 132px; overflow: auto; }
-.super-operators thead, .super-operators tbody tr { display: table; width: 100%; table-layout: fixed; }
+/* Workflows: folded, the terminal takes the height; open (.super-split), the two share it half and half */
+.super-workflows { flex: 0 0 auto; display: flex; flex-direction: column; min-height: 0; }
+.super-workflows-head { display: block; width: 100%; padding: 4px 12px; text-align: left; background: none; border: 0; border-top: 1px solid var(--line); color: var(--mut); font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; }
+.super-workflows-head:hover { background: var(--line); }
+.super-split .super-workflows { flex: 1 1 0; overflow: auto; }
+.super-split .super-term { flex: 1 1 0; }
+/* Header menus: a panel under the header's right side, over the body */
+.super-menu { display: inline-block; }
+.super-menu-alert { border-color: var(--err); color: var(--err); }
+.fw.super-window .super-menu-panel {
+  position: absolute; top: 100%; right: 0; z-index: 5; width: min(560px, 100%); max-height: min(60vh, 520px); overflow: auto;
+  background: var(--panel); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 6px 6px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5); cursor: auto; user-select: text; font-size: 12px; font-weight: 400;
+}
+.fw.super-window .super-menu-panel button { margin-left: 0; }
+.fw.super-window .super-menu-panel .super-file { border: 0; padding: 3px 12px; }
+.fw.super-window .super-menu-panel .super-incident-head button { margin-left: auto; }
 .super-state-stopped, .super-state-disconnected { color: var(--mut); }
 .super-state-idle { color: var(--ok); }
 .super-state-busy, .super-state-starting { color: var(--run); }
-.super-files { border-top: 1px solid var(--line); max-height: 110px; overflow: auto; font-size: 12px; }
-.super-files-head { padding: 4px 12px 0; color: var(--mut); font-weight: 500; }
+.super-files { font-size: 12px; padding: 4px 0; }
 .super-file { display: flex; gap: 10px; width: 100%; padding: 3px 12px; text-align: left; background: none; border: 0; color: inherit; cursor: pointer; }
 .super-file:hover { background: var(--line); }
 .super-file-path { color: var(--mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.super-incidents { border-top: 1px solid var(--line); max-height: 260px; overflow: auto; font-size: 12px; }
+.super-incidents { font-size: 12px; padding: 4px 0; }
 .super-incident { padding: 3px 12px; }
 .super-incident-head { display: flex; gap: 10px; align-items: center; }
 .super-incident-head span { color: var(--mut); flex: 1; }
